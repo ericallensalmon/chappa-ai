@@ -9,6 +9,11 @@ edition = "2021"
 # every OS with the software authenticator.
 
 [dependencies]
+# PIN protocol 1 for security keys spoken to over CTAP2 (AES-256-CBC).
+aes = "0.8"
+# The passphrase key (the weaker fallback where no built-in authenticator
+# exists): Argon2id, pure Rust.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 # Credentials and records are stored as text.
 base64 = "0.22"
 # The attestation object, authenticator data and COSE keys are CBOR.
@@ -24,6 +29,22 @@ thiserror = "1"
 # Attestation certificates: strict DER decoding of the chain, the subject,
 # the extensions; the signatures themselves go through `ring`.
 x509-cert = { version = "0.2", default-features = false, features = ["pem", "std"] }
+# Wipes the passphrase-derived seed after use.
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# poll(2) on the security key's hidraw node.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The Secure Enclave key (Security.framework) and the Touch ID context
+# (LocalAuthentication) that every signature goes through.
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext"] }
+security-framework-sys = "2.17"
 
 [target.'cfg(windows)'.dependencies]
 # The system's WebAuthn API (webauthn.dll): its dialog runs on the secure

@@ -158,6 +158,12 @@ impl VerifiedState {
             .collect()
     }
 
+    /// Whether an accepted key was registered with user verification, so
+    /// a backend that can skip it (a security key's PIN) must not.
+    pub fn needs_uv(&self) -> bool {
+        self.keys.iter().any(|k| self.accepts(&k.key) && k.key.uv)
+    }
+
     /// Whether a key may approve under the current settings.
     pub fn accepts(&self, key: &VerifiedKey) -> bool {
         !(self.body.settings.require_security_key && key.kind != KeyKind::SecurityKey)
@@ -175,7 +181,7 @@ impl VerifiedState {
             .ok_or_else(|| GateError::refused("the approval is by a key that is not registered"))?;
         if !self.accepts(&key.key) {
             return Err(GateError::refused(
-                "only a security key approves this: Windows Hello is not accepted under the current setting",
+                "only a security key approves this: a built-in authenticator or a passphrase is not accepted under the current setting",
             ));
         }
         verify::verify_assertion(&key.key, a, challenge, last_count)

@@ -2,8 +2,8 @@
 // the touch-window countdown, the first-launch setup and the hold before a
 // high-impact change of the gate.
 //
-// The system dialog (Windows Hello, "touch your security key") is opened by
-// Rust only through `gate_approve`, and this module calls that only:
+// The system dialog (Windows Hello, Touch ID, "touch your security key") is
+// opened by Rust only through `gate_approve`, and this module calls that only:
 // - right after showing the in-app text naming the action, for an action the
 //   person just started in this window (a gated command answered
 //   `touch-required:`), or
@@ -12,6 +12,11 @@
 //   dialog by itself: Windows Hello face recognition needs no deliberate
 //   act, so a dialog nobody expected could be approved by a glance.
 // There is no fallback to a click: Cancel cancels.
+//
+// A passphrase (the weaker fallback on Linux) and a security key's PIN have
+// no system dialog: Rust asks for them through `gate://secret` and this
+// module shows the field, saying plainly that typing in the app is weaker
+// than a touch.
 
 import * as ipc from "./ipc";
 
@@ -36,10 +41,70 @@ const PILL_CSS =
   "position:fixed;z-index:250;border:1px solid #2f5c8f;border-radius:14px;background:#1d232b;" +
   "color:#5ea6ff;font:12px system-ui,sans-serif;padding:4px 12px;cursor:pointer;";
 
-/** The in-app text while the system dialog is open. */
+/** The in-app text while the system dialog is open (Windows' wording; the
+ *  status names each platform's own, see `setPromptText`). */
 export const TOUCH_PROMPT = "Touch your security key or confirm with Windows Hello";
 /** What a locked gated action says. */
-export const LOCKED_TEXT = "Set up a security key or Windows Hello to trust projects";
+export const LOCKED_TEXT = "Set up confirmation of protected actions to trust projects";
+/** The shortest passphrase Rust accepts. */
+export const MIN_PASSPHRASE = 12;
+/** What a typed secret is worth, said where it is typed. */
+export const TYPED_SECRET_TEXT =
+  "Typed here, in the app: a program running as you that reads the app's memory or types for you can defeat " +
+  "a passphrase. A security key's touch cannot be faked that way.";
+
+let promptText = TOUCH_PROMPT;
+
+/** This platform's in-app prompt (from the gate's status). */
+export function setPromptText(text: string | undefined): void {
+  if (text) promptText = text;
+}
+
+/** One way to set up the gate (or add a key) on a platform. */
+export interface SetupChoice {
+  label: string;
+  attachment: ipc.GateAttachment;
+  /** The documented weaker option: said on the button. */
+  weaker: boolean;
+}
+
+/** The setup choices a platform offers. Pure. Linux has no built-in
+ *  authenticator: a security key, or a passphrase labelled weaker. macOS:
+ *  Touch ID (a Secure Enclave key). Windows: whatever the system dialog
+ *  offers (Windows Hello or a security key). */
+export function setupChoices(platform: ipc.GateStatusDto["platform"] | undefined): SetupChoice[] {
+  switch (platform) {
+    case "linux":
+      return [
+        { label: "Use a security key", attachment: "cross-platform", weaker: false },
+        { label: "Use a passphrase instead (weaker)", attachment: "passphrase", weaker: true },
+      ];
+    case "macos":
+      return [{ label: "Set up Touch ID", attachment: "platform", weaker: false }];
+    default:
+      return [{ label: "Set up", attachment: "any", weaker: false }];
+  }
+}
+
+/** The setup dialog's title. Pure. */
+export function setupTitle(platform: ipc.GateStatusDto["platform"] | undefined): string {
+  switch (platform) {
+    case "linux":
+      return "Set up a security key";
+    case "macos":
+      return "Set up Touch ID";
+    default:
+      return "Set up a security key or Windows Hello";
+  }
+}
+
+/** A setup choice's key label. Pure. */
+export function choiceLabel(choice: SetupChoice): string {
+  if (choice.attachment === "passphrase") return "Passphrase";
+  if (choice.attachment === "platform") return "This Mac";
+  if (choice.attachment === "cross-platform") return "Security key";
+  return "This computer or security key";
+}
 
 /** `m:ss`. Pure. */
 export function formatCountdown(secs: number): string {
@@ -89,7 +154,7 @@ export function askTouch(request: ipc.GatePendingDto, deps: TouchGateDeps = real
   box.appendChild(el("div", TITLE_CSS, request.verb));
   box.appendChild(el("p", LINE_CSS, request.description));
   if (request.waitsForApprove) box.appendChild(el("p", MUTED_CSS, `Asked by ${request.requester}.`));
-  box.appendChild(el("p", LINE_CSS, `${TOUCH_PROMPT}.`));
+  box.appendChild(el("p", LINE_CSS, `${promptText}.`));
   const row = el("div", ROW_CSS);
   const cancel = el("button", BTN_CSS, "Cancel");
   cancel.dataset.role = "touchCancel";
@@ -119,7 +184,7 @@ export async function withHold<T>(what: string, run: () => Promise<T>, holdSecs 
   const { box, close } = overlay();
   box.dataset.role = "gateHold";
   box.appendChild(el("div", TITLE_CSS, what));
-  const line = el("p", LINE_CSS, `${TOUCH_PROMPT}.`);
+  const line = el("p", LINE_CSS, `${promptText}.`);
   box.appendChild(line);
   const row = el("div", ROW_CSS);
   const cancel = el("button", BTN_CSS, "Cancel");
@@ -171,6 +236,7 @@ export class GateIndicators {
 
   render(status: ipc.GateStatusDto): void {
     this.status = status;
+    setPromptText(status.prompt);
     const waiting = status.pending.filter((p) => p.waitsForApprove);
     this.pill.style.display = waiting.length ? "" : "none";
     this.pill.textContent = waitingLabel(waiting.length);
@@ -249,7 +315,7 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
   if (status.state !== "setup-required") return false;
   const { box, close } = overlay();
   box.dataset.role = "gateSetup";
-  box.appendChild(el("div", TITLE_CSS, "Set up a security key or Windows Hello"));
+  box.appendChild(el("div", TITLE_CSS, setupTitle(status.platform)));
   box.appendChild(
     el(
       "p",
@@ -259,33 +325,144 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
         "computer cannot do. One system prompt.",
     ),
   );
+  const choices = setupChoices(status.platform);
+  if (choices.some((c) => c.weaker)) {
+    box.appendChild(
+      el(
+        "p",
+        MUTED_CSS,
+        "No built-in authenticator exists here. A passphrase is the weaker fallback: a program running as " +
+          "you can defeat it. A security key cannot be faked.",
+      ),
+    );
+  }
   if (status.detail) box.appendChild(el("p", MUTED_CSS, status.detail));
   const error = el("p", "margin:0 0 10px;color:#f0883e;");
   box.appendChild(error);
   const row = el("div", ROW_CSS);
   const later = el("button", BTN_CSS, "Not now");
-  const setUp = el("button", OK_CSS, "Set up");
-  setUp.dataset.role = "gateSetUp";
-  row.append(later, setUp);
+  row.append(later);
+  const buttons = choices.map((c) => {
+    const b = el("button", c.weaker ? BTN_CSS : OK_CSS, c.label);
+    b.dataset.role = c.weaker ? "gateSetUpWeaker" : "gateSetUp";
+    row.append(b);
+    return { b, c };
+  });
   box.appendChild(row);
   return new Promise((resolve) => {
     later.addEventListener("click", () => {
       close();
       resolve(false);
     });
-    setUp.addEventListener("click", () => {
-      setUp.disabled = true;
-      error.textContent = `${TOUCH_PROMPT}.`;
-      ipc.gateSetup("This computer or security key", "any").then(
-        () => {
-          close();
-          resolve(true);
-        },
-        (err) => {
-          setUp.disabled = false;
-          error.textContent = String(err);
-        },
-      );
+    for (const { b, c } of buttons) {
+      b.addEventListener("click", () => {
+        for (const x of buttons) x.b.disabled = true;
+        error.textContent = c.attachment === "passphrase" ? "" : `${status.prompt || promptText}.`;
+        ipc.gateSetup(choiceLabel(c), c.attachment).then(
+          () => {
+            close();
+            resolve(true);
+          },
+          (err) => {
+            for (const x of buttons) x.b.disabled = false;
+            error.textContent = String(err);
+          },
+        );
+      });
+    }
+  });
+}
+
+/** The passphrase or PIN prompt: resolves with what to send to Rust
+ *  (`secret` / `useKey`), or `null` when cancelled. A new passphrase is
+ *  typed twice and must be long enough before anything is sent. */
+export function askSecret(
+  request: ipc.GateSecretRequest,
+): { done: Promise<{ secret: string | null; useKey: boolean }>; close: () => void } {
+  const { box, close } = overlay();
+  box.dataset.role = "gateSecret";
+  const isNew = request.kind === "new-passphrase";
+  const isPin = request.kind === "pin";
+  box.appendChild(el("div", TITLE_CSS, isPin ? "Security key PIN" : "Passphrase"));
+  box.appendChild(el("p", LINE_CSS, request.message));
+  if (!isPin) box.appendChild(el("p", MUTED_CSS, TYPED_SECRET_TEXT));
+  const field = (role: string, placeholder: string) => {
+    const f = document.createElement("input");
+    f.type = "password";
+    f.autocomplete = "off";
+    f.placeholder = placeholder;
+    f.dataset.role = role;
+    f.style.cssText =
+      "width:100%;box-sizing:border-box;margin:0 0 8px;padding:5px 8px;border:1px solid #2a2c31;" +
+      "border-radius:6px;background:#16181d;color:#d6d8dc;font:13px system-ui,sans-serif;";
+    box.appendChild(f);
+    return f;
+  };
+  const first = field("gateSecretInput", isPin ? "PIN" : "Passphrase");
+  const again = isNew ? field("gateSecretAgain", "The same passphrase again") : null;
+  const error = el("p", "margin:0 0 10px;color:#f0883e;");
+  box.appendChild(error);
+  const row = el("div", ROW_CSS);
+  const cancel = el("button", BTN_CSS, "Cancel");
+  cancel.dataset.role = "gateSecretCancel";
+  row.appendChild(cancel);
+  let useKey: HTMLButtonElement | null = null;
+  if (request.kind === "passphrase-or-key") {
+    useKey = el("button", BTN_CSS, "Use my security key");
+    useKey.dataset.role = "gateSecretUseKey";
+    row.appendChild(useKey);
+  }
+  const ok = el("button", OK_CSS, "OK");
+  ok.dataset.role = "gateSecretOk";
+  row.appendChild(ok);
+  box.appendChild(row);
+  const done = new Promise<{ secret: string | null; useKey: boolean }>((resolve) => {
+    cancel.addEventListener("click", () => {
+      close();
+      resolve({ secret: null, useKey: false });
+    });
+    useKey?.addEventListener("click", () => {
+      close();
+      resolve({ secret: null, useKey: true });
+    });
+    const submit = () => {
+      const value = first.value;
+      if (isNew && [...value].length < MIN_PASSPHRASE) {
+        error.textContent = `At least ${MIN_PASSPHRASE} characters.`;
+        return;
+      }
+      if (again && again.value !== value) {
+        error.textContent = "The two passphrases differ.";
+        return;
+      }
+      if (value === "") return;
+      close();
+      resolve({ secret: value, useKey: false });
+    };
+    ok.addEventListener("click", submit);
+    for (const f of [first, again]) {
+      f?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submit();
+      });
+    }
+  });
+  queueMicrotask(() => first.focus());
+  return { done, close };
+}
+
+/** Show Rust's passphrase / PIN prompts and send the answers back. */
+export async function installSecretPrompt(): Promise<void> {
+  let open: { id: number; close: () => void } | null = null;
+  await ipc.onGateSecret((request) => {
+    open?.close();
+    open = null;
+    if (!request) return;
+    const prompt = askSecret(request);
+    const mine = { id: request.id, close: prompt.close };
+    open = mine;
+    void prompt.done.then(({ secret, useKey }) => {
+      if (open === mine) open = null;
+      return ipc.gateSecret(request.id, secret, useKey).catch(() => undefined);
     });
   });
 }
@@ -303,6 +480,7 @@ export async function installTouchGate(): Promise<void> {
     }
   });
   await ipc.onGateChanged(() => void indicators.refresh());
+  await installSecretPrompt();
   await indicators.refresh();
   try {
     const status = await ipc.gateStatus();

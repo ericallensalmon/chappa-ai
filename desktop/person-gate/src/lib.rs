@@ -22,9 +22,11 @@
 //! - [`grant`]: remembered decisions, each signed by a registered key over
 //!   its own hash, so no plain allow flag exists to hand-write.
 //!
-//! Backends: Windows (`webauthn.dll`) in [`windows`]; the software
-//! authenticator in `soft` exists only under the `soft-authenticator`
-//! feature, which a release build cannot carry.
+//! Backends: Windows (`webauthn.dll`) in `windows`; macOS (a Secure
+//! Enclave key behind Touch ID) in `macos`; Linux (security keys over
+//! CTAP2 on hidraw, see [`ctap`], or a passphrase key, see [`local`]) in
+//! `linux`. The software authenticator in `soft` exists only under the
+//! `soft-authenticator` feature, which a release build cannot carry.
 
 #[cfg(all(feature = "soft-authenticator", not(debug_assertions)))]
 compile_error!(
@@ -37,7 +39,9 @@ pub mod authenticator;
 pub mod b64;
 mod chain;
 pub mod cose;
+pub mod ctap;
 pub mod grant;
+pub mod local;
 pub mod ops;
 pub mod roots;
 pub mod state;
@@ -47,8 +51,14 @@ pub mod verify;
 #[cfg(feature = "soft-authenticator")]
 pub mod soft;
 #[cfg(feature = "soft-authenticator")]
+pub mod soft_ctap;
+#[cfg(feature = "soft-authenticator")]
 mod soft_der;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(windows)]
 pub mod windows;
 

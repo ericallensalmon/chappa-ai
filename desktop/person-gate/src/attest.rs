@@ -5,6 +5,12 @@
 //! statement chains to a bundled vendor root: `packed` with an `x5c` chain
 //! for security keys, `tpm` for Windows Hello. `none`, self attestation
 //! (`packed` without `x5c`) and every other format are refused.
+//!
+//! Two credentials the app makes itself have no vendor chain and are
+//! accepted only where [`crate::roots::LocalPolicy`] says so: a Secure
+//! Enclave key (macOS, checked live on this machine) and a
+//! passphrase-derived key (Linux, the documented weaker fallback). See
+//! [`crate::local`].
 
 use ciborium::value::Value;
 use x509_cert::der::asn1::ObjectIdentifier;
@@ -27,8 +33,12 @@ const OID_OU: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.11");
 pub enum KeyKind {
     /// A removable security key (`packed`).
     SecurityKey,
-    /// The machine's TPM behind Windows Hello (`tpm`).
+    /// The machine's own authenticator: the TPM behind Windows Hello
+    /// (`tpm`) or a Secure Enclave key behind Touch ID.
     Platform,
+    /// A key derived from a passphrase typed in the app: no hardware, the
+    /// weaker fallback.
+    Passphrase,
 }
 
 /// The parts of an attestation object.
@@ -142,6 +152,14 @@ pub fn verify_statement(
         "tpm" => {
             crate::tpm::verify(&obj.att_stmt, &signed, attested, roots, now)?;
             Ok(KeyKind::Platform)
+        }
+        crate::local::FMT_SECURE_ENCLAVE => {
+            crate::local::verify_enclave_statement(&obj.att_stmt, &signed, attested, roots)?;
+            Ok(KeyKind::Platform)
+        }
+        crate::local::FMT_PASSPHRASE => {
+            crate::local::verify_passphrase_statement(&obj.att_stmt, &signed, attested, roots)?;
+            Ok(KeyKind::Passphrase)
         }
         "none" => Err(GateError::refused(
             "the authenticator gave no attestation, so it cannot be told from software; use a security key or Windows Hello with a TPM",

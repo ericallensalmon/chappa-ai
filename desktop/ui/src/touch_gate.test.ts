@@ -6,8 +6,19 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => undefined }));
 
 import * as ipc from "./ipc";
-import { GateIndicators, TOUCH_PROMPT, askTouch, formatCountdown, waitingLabel } from "./touch_gate";
-import { RESIDUAL_TEXT, REQUIRE_TEXT, statusLine } from "./gate_section";
+import {
+  GateIndicators,
+  MIN_PASSPHRASE,
+  TOUCH_PROMPT,
+  TYPED_SECRET_TEXT,
+  askSecret,
+  askTouch,
+  formatCountdown,
+  offerSetup,
+  setupChoices,
+  waitingLabel,
+} from "./touch_gate";
+import { RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine } from "./gate_section";
 
 function request(over: Partial<ipc.GatePendingDto> = {}): ipc.GatePendingDto {
   return {
@@ -34,6 +45,8 @@ function status(over: Partial<ipc.GateStatusDto> = {}): ipc.GateStatusDto {
     requireSecurityKey: false,
     windowSecsLeft: null,
     pending: [],
+    platform: "windows",
+    prompt: TOUCH_PROMPT,
     ...over,
   };
 }
@@ -140,5 +153,68 @@ describe("the Settings copy", () => {
     expect(RESIDUAL_TEXT).toContain("inject");
     expect(RESIDUAL_TEXT).toContain("press Approve");
     expect(REQUIRE_TEXT).toContain("face recognition needs no deliberate act");
+  });
+});
+
+describe("platforms without Windows Hello", () => {
+  it("offers a passphrase only on Linux, labelled weaker, and never as the first choice", () => {
+    const linux = setupChoices("linux");
+    expect(linux[0].attachment).toBe("cross-platform");
+    expect(linux.filter((c) => c.attachment === "passphrase")).toEqual([
+      { label: "Use a passphrase instead (weaker)", attachment: "passphrase", weaker: true },
+    ]);
+    for (const p of ["windows", "macos", "other"] as const) {
+      expect(setupChoices(p).some((c) => c.attachment === "passphrase")).toBe(false);
+    }
+    expect(setupChoices("macos")).toEqual([{ label: "Set up Touch ID", attachment: "platform", weaker: false }]);
+    expect(keyLine({ id: "a", label: "Passphrase", kind: "passphrase", added: 1_700_000_000 })).toContain(
+      "passphrase (weaker)",
+    );
+    expect(keyLine({ id: "a", label: "This Mac", kind: "platform", added: 1_700_000_000 }, "macos")).toContain(
+      "Touch ID",
+    );
+    expect(requireLabel("linux")).toBe("Require a security key (passphrase not accepted)");
+    expect(requireLabel("macos")).toBe("Require a security key (Touch ID not accepted)");
+  });
+
+  it("the Linux setup dialog says the passphrase is weaker and sets up the chosen kind", async () => {
+    invoke.mockResolvedValue(status());
+    const done = offerSetup(status({ state: "setup-required", platform: "linux", prompt: "Touch your security key" }));
+    expect(document.body.textContent).toContain("weaker fallback");
+    const weaker = document.querySelector<HTMLButtonElement>('[data-role="gateSetUpWeaker"]')!;
+    weaker.click();
+    await done;
+    expect(invoke).toHaveBeenCalledWith("gate_setup", { label: "Passphrase", attachment: "passphrase" });
+  });
+
+  it("a new passphrase must be long enough and typed twice the same before anything is sent", async () => {
+    const { done } = askSecret({ id: 3, kind: "new-passphrase", message: "Choose a passphrase" });
+    expect(document.body.textContent).toContain(TYPED_SECRET_TEXT);
+    const [first, again] = [
+      document.querySelector<HTMLInputElement>('[data-role="gateSecretInput"]')!,
+      document.querySelector<HTMLInputElement>('[data-role="gateSecretAgain"]')!,
+    ];
+    const ok = document.querySelector<HTMLButtonElement>('[data-role="gateSecretOk"]')!;
+    first.value = "x".repeat(MIN_PASSPHRASE - 1);
+    again.value = first.value;
+    ok.click();
+    expect(document.body.textContent).toContain(`At least ${MIN_PASSPHRASE} characters`);
+    first.value = "correct horse battery staple";
+    again.value = "correct horse battery stapler";
+    ok.click();
+    expect(document.body.textContent).toContain("differ");
+    again.value = first.value;
+    ok.click();
+    await expect(done).resolves.toEqual({ secret: "correct horse battery staple", useKey: false });
+  });
+
+  it("a passphrase prompt can switch to the security key, and Cancel sends nothing typed", async () => {
+    const a = askSecret({ id: 4, kind: "passphrase-or-key", message: "Enter your passphrase" });
+    document.querySelector<HTMLButtonElement>('[data-role="gateSecretUseKey"]')!.click();
+    await expect(a.done).resolves.toEqual({ secret: null, useKey: true });
+    const b = askSecret({ id: 5, kind: "pin", message: "PIN" });
+    document.querySelector<HTMLInputElement>('[data-role="gateSecretInput"]')!.value = "1234";
+    document.querySelector<HTMLButtonElement>('[data-role="gateSecretCancel"]')!.click();
+    await expect(b.done).resolves.toEqual({ secret: null, useKey: false });
   });
 });

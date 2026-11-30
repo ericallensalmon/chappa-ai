@@ -158,12 +158,23 @@ pub fn run() {
             {
                 let gate = std::sync::Arc::new(touch_gate::TouchGate::new(
                     touch_gate::platform_authenticator(app.handle()),
-                    person_gate::roots::Roots::bundled(),
+                    person_gate::roots::Roots::for_this_platform(),
                     stack_core::gate_store::GateStore::new(stack_core::gate_store::root_in(
                         &config_dir,
                     ))
                     .app(),
                 ));
+                // A passphrase or a security key's PIN is typed in the
+                // main window (no system dialog exists for either).
+                let secret_handle = app.handle().clone();
+                touch_gate::secret_bridge().set_emitter(Box::new(move |req| {
+                    use tauri::Emitter;
+                    let _ = secret_handle.emit_to(
+                        crate::sources::MAIN_WINDOW_LABEL,
+                        "gate://secret",
+                        req,
+                    );
+                }));
                 let handle = app.handle().clone();
                 gate.set_listener(Box::new(move |pending| {
                     use tauri::Emitter;
@@ -460,6 +471,7 @@ pub fn run() {
         touch_gate::gate_dismiss,
         touch_gate::gate_cancel,
         touch_gate::gate_close_window,
+        touch_gate::gate_secret,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -558,6 +570,7 @@ pub fn run() {
         touch_gate::gate_dismiss,
         touch_gate::gate_cancel,
         touch_gate::gate_close_window,
+        touch_gate::gate_secret,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

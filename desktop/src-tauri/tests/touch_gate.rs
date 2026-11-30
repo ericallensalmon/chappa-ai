@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use app_lib::agent_tools::{AgentTool, ToolType};
 use app_lib::sources::store::SourceStore;
 use app_lib::touch_gate::{self, Action, Mode, Requester, TouchGate, LOCKED, TOUCH_REQUIRED};
-use person_gate::authenticator::{Attachment, Authenticator};
+use person_gate::authenticator::{Attachment, Authenticator, SecretAnswer};
 use person_gate::grant::ActionKind;
+use person_gate::local::PassphraseAuthenticator;
 use person_gate::soft::{test_roots, Mode as SoftMode, SoftAuthenticator};
 use stack_core::gate_store::GateStore;
 
@@ -382,4 +383,83 @@ fn a_hand_written_plain_allow_flag_is_ignored() {
     // A different program behind the same name is not covered.
     tool.program = "other".into();
     assert!(tool.agent_args_refusal(&extra).is_some());
+}
+
+/// Answer the next passphrase prompt (after `seen` earlier ones) with
+/// `text`; an answer naming another prompt id is refused first.
+fn answer_next(
+    bridge: Arc<touch_gate::SecretBridge>,
+    asked: Arc<std::sync::Mutex<Vec<u64>>>,
+    seen: usize,
+    text: &'static str,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let id = loop {
+            if let Some(id) = asked.lock().unwrap().get(seen).copied() {
+                break id;
+            }
+            assert!(Instant::now() < deadline, "no prompt was shown");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(bridge
+            .answer(id + 1, Some(SecretAnswer::Secret(text.into())))
+            .is_err());
+        bridge
+            .answer(id, Some(SecretAnswer::Secret(text.into())))
+            .unwrap();
+    })
+}
+
+/// Where a typed passphrase is the only built-in option, the gate still
+/// fails closed until it is set up, takes the passphrase only as the
+/// answer to the prompt that is open, and a wrong passphrase approves
+/// nothing.
+#[test]
+fn the_passphrase_gate_locks_until_set_up_and_a_wrong_passphrase_approves_nothing() {
+    const PASS: &str = "correct horse battery staple";
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = Arc::new(touch_gate::SecretBridge::default());
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let asked = asked.clone();
+        bridge.set_emitter(Box::new(move |r| {
+            if let Some(r) = r {
+                asked.lock().unwrap().push(r.id);
+            }
+        }));
+    }
+    let auth: Arc<dyn Authenticator> = Arc::new(PassphraseAuthenticator::new(bridge.clone()));
+    let gate = TouchGate::new(
+        Some(auth),
+        test_roots().with_passphrase(true),
+        GateStore::new(dir.path().join("gate-state")).app(),
+    );
+    assert!(matches!(gate.mode(), Mode::SetupRequired(_)));
+    assert_eq!(
+        gate.require(&once("p"), &Requester::Window).unwrap_err(),
+        LOCKED
+    );
+
+    let t = answer_next(bridge.clone(), asked.clone(), 0, PASS);
+    gate.setup("passphrase", Attachment::Passphrase).unwrap();
+    t.join().unwrap();
+    assert!(matches!(gate.mode(), Mode::On(_)));
+
+    let id = pending_id(&gate.require(&once("p"), &Requester::Window).unwrap_err());
+    let t = answer_next(
+        bridge.clone(),
+        asked.clone(),
+        1,
+        "correct horse battery stapler",
+    );
+    assert!(gate.approve(&id).is_err());
+    t.join().unwrap();
+    assert!(gate.require(&once("p"), &Requester::Window).is_err());
+
+    let id = pending_id(&gate.require(&once("p"), &Requester::Window).unwrap_err());
+    let t = answer_next(bridge.clone(), asked.clone(), 2, PASS);
+    gate.approve(&id).unwrap();
+    t.join().unwrap();
+    gate.require(&once("p"), &Requester::Window).unwrap();
 }

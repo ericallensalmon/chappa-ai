@@ -220,16 +220,26 @@ Linux and WSL2); it does not cover a tool started with its permissions
 bypassed, or a script that opens files itself outside that sandbox.
 Settings ▸ Agents says per tool whether it applies.
 
-**A security key for the highest-impact actions (Windows; macOS and Linux
-to follow).** Trusting a project, stack or source, acknowledging a
-secret-scan or data-safety finding, removing data volumes or restoring a
-saved state over data, letting agents pass a tool more arguments, and
-changing this gate each need a touch of a security key or a Windows Hello
-confirmation in the system's own dialog, which software cannot fake. It is
-on by default: the first launch asks you to register a key (one system
-prompt), and until then those actions are locked. Registration accepts
-only hardware with a vendor attestation (a security key, or Windows Hello
-backed by the TPM). Decisions the app keeps (a trusted project, an allowed
+**A security key for the highest-impact actions.** Trusting a project,
+stack or source, acknowledging a secret-scan or data-safety finding,
+removing data volumes or restoring a saved state over data, letting agents
+pass a tool more arguments, and changing this gate each need a touch of a
+security key or a confirmation in the system's own dialog (Windows Hello,
+Touch ID), which software cannot fake. It is on by default on Windows,
+macOS and Linux: the first launch asks you to register a key (one prompt),
+and until then those actions are locked. Registration accepts only
+hardware: a security key with a vendor attestation, Windows Hello backed
+by the TPM, or on macOS a Secure Enclave key the app makes, which needs
+Touch ID (or your login password) for every use. No attestation exists
+for that last one; the app checks on your Mac that the key is in the
+Secure Enclave and will not sign without you. Security keys on macOS are
+not supported yet. Linux has no built-in authenticator: use a security key
+(the app talks to it directly; your session needs access to the key's
+`/dev/hidraw*` node, which systemd grants for FIDO keys, otherwise add a
+udev rule), or a passphrase as the documented weaker fallback. A
+passphrase is typed in the app, so a program running as you that reads
+the app's memory or types for you defeats it, and "Require a security
+key" refuses it. Decisions the app keeps (a trusted project, an allowed
 argument list) are stored signed by your key, so a hand-edited record
 opens nothing. A request that did not start in the app's window never
 opens the system dialog by itself: it waits in a list until you press
@@ -237,7 +247,9 @@ Approve. Windows Hello face recognition needs no deliberate act, so
 Settings ▸ Security can require a security key. What it does not stop:
 anything running as you can replace a per-user install (install for all
 users to prevent that), inject into the running app, or click Approve for
-you. Lost every key? Close the app, delete `<app-config>/gate-state/app`,
+you; and without a vendor attestation (a Touch ID key, a passphrase) it
+can write a fresh gate state around a key of its own, which shows as a new
+"On since" date in Settings ▸ Security. Lost every key? Close the app, delete `<app-config>/gate-state/app`,
 and register again; every kept approval is gone with it.
 
 <!-- screenshot: assets/screenshots/trust-prompt.png — The trust prompt for a newly opened project, listing its auto-start commands with their environment and working folder -->

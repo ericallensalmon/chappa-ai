@@ -151,8 +151,8 @@ pub(crate) fn strip_zeros(b: &[u8]) -> Vec<u8> {
     b[start..].to_vec()
 }
 
-/// A COSE map key as a CBOR integer (for writers, the software authenticator).
-#[cfg(feature = "soft-authenticator")]
+/// A COSE map key as a CBOR integer (for writers: the app-made credentials
+/// and the software authenticator).
 pub(crate) fn key(k: i64) -> Value {
     Value::Integer(Integer::from(k))
 }

@@ -9,7 +9,7 @@
 //! to an unknown root, no user presence) for the negative controls.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ciborium::value::Value;
 use ring::rand::SystemRandom;
@@ -20,9 +20,9 @@ use crate::authenticator::{
     AssertRequest, Assertion, AuthError, Authenticator, RegisterRequest, Registration,
 };
 use crate::cose::{self, key};
-use crate::roots::{Family, Roots};
+use crate::roots::{EnclaveCheck, Family, Roots};
 use crate::soft_der as der;
-use crate::{sha256, RP_ID};
+use crate::{sha256, GateError, RP_ID};
 
 /// The AAGUID the test authenticator reports.
 pub const TEST_AAGUID: [u8; 16] = *b"chappa-soft-auth";
@@ -113,18 +113,55 @@ pub enum Mode {
     SelfAttestation,
     /// `packed`, chained to a root nobody bundled.
     UnknownRoot,
+    /// A Secure Enclave key as the macOS backend makes it: self-signed,
+    /// accepted only through [`SoftAuthenticator::enclave_check`].
+    SecureEnclave,
+    /// The same shape, but a key that signs without a person (what an
+    /// agent could make for itself): the enclave check refuses it.
+    EnclaveWithoutPresence,
 }
 
 struct Cred {
     id: Vec<u8>,
     pkcs8: Vec<u8>,
     count: u32,
+    /// A Secure Enclave key: whether it needs a person to sign.
+    enclave: Option<bool>,
+}
+
+/// The test stand-in for the macOS live check: a credential counts only
+/// if this authenticator made it as an enclave key that needs a person.
+struct SoftEnclaveCheck {
+    creds: Arc<Mutex<Vec<Cred>>>,
+}
+
+impl EnclaveCheck for SoftEnclaveCheck {
+    fn check(&self, credential_id: &[u8], point: &[u8]) -> Result<(), GateError> {
+        let creds = self.creds.lock().unwrap();
+        let not_here = || GateError::refused("the key is not in this Mac's Secure Enclave");
+        let c = creds
+            .iter()
+            .find(|c| c.id == credential_id)
+            .ok_or_else(not_here)?;
+        if public_point(&c.pkcs8) != point {
+            return Err(GateError::refused(
+                "the Secure Enclave key does not match the registered one",
+            ));
+        }
+        match c.enclave {
+            Some(true) => Ok(()),
+            Some(false) => Err(GateError::refused(
+                "the Secure Enclave key signs without a person",
+            )),
+            None => Err(not_here()),
+        }
+    }
 }
 
 /// The software authenticator.
 pub struct SoftAuthenticator {
     mode: Mutex<Mode>,
-    creds: Mutex<Vec<Cred>>,
+    creds: Arc<Mutex<Vec<Cred>>>,
     present: Mutex<bool>,
     verified: Mutex<bool>,
     calls: AtomicUsize,
@@ -137,7 +174,7 @@ impl SoftAuthenticator {
     pub fn new(mode: Mode) -> SoftAuthenticator {
         SoftAuthenticator {
             mode: Mutex::new(mode),
-            creds: Mutex::new(Vec::new()),
+            creds: Arc::new(Mutex::new(Vec::new())),
             present: Mutex::new(true),
             verified: Mutex::new(true),
             calls: AtomicUsize::new(0),
@@ -168,6 +205,13 @@ impl SoftAuthenticator {
         *self.force_cred.lock().unwrap() = n;
     }
 
+    /// The live check that accepts this authenticator's enclave keys.
+    pub fn enclave_check(&self) -> Arc<dyn EnclaveCheck> {
+        Arc::new(SoftEnclaveCheck {
+            creds: self.creds.clone(),
+        })
+    }
+
     /// The `n`th credential's id.
     pub fn credential_id(&self, n: usize) -> Vec<u8> {
         self.creds.lock().unwrap()[n].id.clone()
@@ -187,6 +231,34 @@ impl SoftAuthenticator {
     /// Register without the trait (tests that want the raw answer).
     pub fn make_credential(&self, client_data_json: &[u8]) -> Registration {
         let mode = *self.mode.lock().unwrap();
+        if matches!(mode, Mode::SecureEnclave | Mode::EnclaveWithoutPresence) {
+            let pkcs8 = new_key();
+            let id = crate::random_bytes().expect("random").to_vec();
+            let reg = crate::local::enclave_registration(
+                &id,
+                &public_point(&pkcs8),
+                client_data_json,
+                |m| Ok(sign(&pkcs8, m)),
+            )
+            .expect("an enclave registration");
+            self.creds.lock().unwrap().push(Cred {
+                id,
+                pkcs8,
+                count: 0,
+                enclave: Some(mode == Mode::SecureEnclave),
+            });
+            return reg;
+        }
+        Registration {
+            attestation_object: self.attestation_for_hash(&sha256(client_data_json), 0),
+            client_data_json: client_data_json.to_vec(),
+        }
+    }
+
+    /// A packed / tpm / none attestation object over a client data hash,
+    /// with `extra_flags` (UV after a PIN) added. The CTAP test key uses it.
+    pub(crate) fn attestation_for_hash(&self, cdh: &[u8; 32], extra_flags: u8) -> Vec<u8> {
+        let mode = *self.mode.lock().unwrap();
         let pkcs8 = new_key();
         let id = crate::random_bytes().expect("random").to_vec();
         let point = public_point(&pkcs8);
@@ -200,18 +272,20 @@ impl SoftAuthenticator {
         let mut cose_bytes = Vec::new();
         ciborium::into_writer(&cose_key, &mut cose_bytes).unwrap();
         let mut auth = sha256(RP_ID.as_bytes()).to_vec();
-        auth.push(self.flags() | FLAG_AT);
+        auth.push(self.flags() | extra_flags | FLAG_AT);
         auth.extend_from_slice(&0u32.to_be_bytes());
         auth.extend_from_slice(&TEST_AAGUID);
         auth.extend_from_slice(&(id.len() as u16).to_be_bytes());
         auth.extend_from_slice(&id);
         auth.extend_from_slice(&cose_bytes);
         let mut signed = auth.clone();
-        signed.extend_from_slice(&sha256(client_data_json));
+        signed.extend_from_slice(cdh);
 
         let text = |s: &str| Value::Text(s.into());
         let (fmt, stmt) = match mode {
-            Mode::NoAttestation => ("none", vec![]),
+            Mode::NoAttestation | Mode::SecureEnclave | Mode::EnclaveWithoutPresence => {
+                ("none", vec![])
+            }
             Mode::SelfAttestation => (
                 "packed",
                 vec![
@@ -326,16 +400,43 @@ impl SoftAuthenticator {
             id,
             pkcs8,
             count: 0,
+            enclave: None,
         });
-        Registration {
-            attestation_object,
-            client_data_json: client_data_json.to_vec(),
-        }
+        attestation_object
     }
 
     /// Sign an assertion with the `n`th credential, whatever is allowed.
     pub fn sign_with(&self, n: usize, client_data_json: &[u8]) -> Assertion {
-        let flags = self.flags();
+        let (id, pkcs8, enclave) = {
+            let creds = self.creds.lock().unwrap();
+            (
+                creds[n].id.clone(),
+                creds[n].pkcs8.clone(),
+                creds[n].enclave,
+            )
+        };
+        if enclave.is_some() {
+            return crate::local::enclave_assertion(&id, client_data_json, |m| Ok(sign(&pkcs8, m)))
+                .expect("an enclave assertion");
+        }
+        let (id, auth, signature) = self.sign_hash(n, &sha256(client_data_json), 0);
+        Assertion {
+            credential_id: id,
+            authenticator_data: auth,
+            client_data_json: client_data_json.to_vec(),
+            signature,
+        }
+    }
+
+    /// Sign a client data hash with the `n`th credential: (id,
+    /// authenticator data, signature). The CTAP test key uses it.
+    pub(crate) fn sign_hash(
+        &self,
+        n: usize,
+        cdh: &[u8; 32],
+        extra_flags: u8,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let flags = self.flags() | extra_flags;
         let mut creds = self.creds.lock().unwrap();
         let cred = &mut creds[n];
         cred.count += 1;
@@ -343,13 +444,17 @@ impl SoftAuthenticator {
         auth.push(flags);
         auth.extend_from_slice(&cred.count.to_be_bytes());
         let mut signed = auth.clone();
-        signed.extend_from_slice(&sha256(client_data_json));
-        Assertion {
-            credential_id: cred.id.clone(),
-            authenticator_data: auth,
-            client_data_json: client_data_json.to_vec(),
-            signature: sign(&cred.pkcs8, &signed),
-        }
+        signed.extend_from_slice(cdh);
+        (cred.id.clone(), auth, sign(&cred.pkcs8, &signed))
+    }
+
+    /// The first credential made here among `ids`.
+    pub(crate) fn find(&self, ids: &[Vec<u8>]) -> Option<usize> {
+        self.creds
+            .lock()
+            .unwrap()
+            .iter()
+            .position(|c| ids.contains(&c.id))
     }
 }
 

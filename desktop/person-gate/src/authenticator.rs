@@ -6,11 +6,11 @@
 //! through [`crate::verify`] before the app acts on it, so a backend that
 //! cannot run in a test (it needs a real key) stays thin.
 //!
-//! Backends: Windows (`webauthn.dll`). macOS (security keys through
-//! AuthenticationServices, Touch ID through a Secure Enclave key) and Linux
-//! (libfido2, or a passphrase-derived key as the weaker fallback) implement
-//! the same trait; until one exists for a platform the app reports the
-//! gate as not available there.
+//! Backends: Windows (`webauthn.dll`), macOS (a Secure Enclave key the app
+//! creates, every use behind Touch ID or the login password), Linux
+//! (security keys over CTAP2/HID, or a passphrase-derived key as the
+//! documented weaker fallback). A platform with none of these reports the
+//! gate as not available.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,9 @@ pub enum Attachment {
     Platform,
     /// A removable security key.
     CrossPlatform,
+    /// A key derived from a passphrase the person types in the app: the
+    /// weaker fallback where no built-in authenticator exists.
+    Passphrase,
 }
 
 /// A registration request. `client_data_json` is built by the app
@@ -56,6 +59,9 @@ pub struct Registration {
 pub struct AssertRequest {
     pub client_data_json: Vec<u8>,
     pub allow: Vec<Vec<u8>>,
+    /// An allowed key was registered with user verification (a PIN), so
+    /// its assertions must be verified too.
+    pub uv: bool,
     pub timeout_ms: u32,
 }
 
@@ -82,6 +88,37 @@ pub enum AuthError {
     NotAvailable(String),
     #[error("{0}")]
     Failed(String),
+}
+
+/// What the app asks the person to type, in its own window: there is no
+/// system dialog for a passphrase or a security key's PIN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecretKind {
+    /// A new passphrase, typed twice.
+    NewPassphrase,
+    /// The registered passphrase.
+    Passphrase,
+    /// The registered passphrase, or a touch of a security key instead.
+    PassphraseOrKey,
+    /// The security key's PIN.
+    Pin,
+}
+
+/// The person's answer to a [`SecretPrompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretAnswer {
+    Secret(String),
+    /// Use a security key instead of the passphrase.
+    UseKey,
+}
+
+/// Asks the person for a passphrase or PIN in the app's window. Blocks
+/// until they answer or cancel.
+pub trait SecretPrompt: Send + Sync {
+    fn ask(&self, kind: SecretKind, message: &str) -> Result<SecretAnswer, AuthError>;
+    /// Close a prompt that is open, if any.
+    fn cancel(&self) {}
 }
 
 /// A platform's authenticator.

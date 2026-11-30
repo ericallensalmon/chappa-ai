@@ -165,6 +165,20 @@ disabling_waits_out_the_hold_and_cancel_stops_it
 adding_and_removing_keys_needs_a_registered_key
 the_test_authenticator_is_absent_from_the_release_feature_set
 a_hand_written_plain_allow_flag_is_ignored
+a_secure_enclave_key_is_accepted_only_with_the_live_check_of_this_mac
+a_secure_enclave_key_that_signs_without_a_person_is_refused
+a_secure_enclave_registration_not_signed_by_its_own_key_is_refused
+a_secure_enclave_assertion_is_refused_while_a_security_key_is_required
+a_passphrase_key_registers_and_approves_where_no_built_in_authenticator_exists
+a_passphrase_key_is_refused_where_a_built_in_authenticator_exists
+a_wrong_passphrase_is_refused
+a_short_passphrase_or_a_cheap_derivation_is_refused
+a_passphrase_state_signed_with_a_different_salt_is_refused
+a_passphrase_key_is_refused_while_a_security_key_is_required
+a_security_key_over_ctap_registers_and_approves_through_the_same_checks
+a_security_key_with_a_pin_needs_the_right_pin_and_its_assertions_must_be_verified
+the_platform_roots_accept_a_passphrase_only_on_linux_and_an_enclave_key_only_on_macos
+the_passphrase_gate_locks_until_set_up_and_a_wrong_passphrase_approves_nothing
 
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
@@ -187,6 +201,8 @@ shows each tool's protection from Rust, the full wording as its tooltip, and fol
 a touch request shows the action, asks for the touch, and sends the command once more
 names the action and the touch, and Cancel cancels instead of falling back to a click
 a request from outside the window waits for Approve before the dialog opens
+offers a passphrase only on Linux, labelled weaker, and never as the first choice
+a new passphrase must be long enough and typed twice the same before anything is sent
 
 [node]
 gh missing gives an empty list and one clear error

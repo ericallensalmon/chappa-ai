@@ -124,6 +124,7 @@ pub fn change(
     let assertion = auth.assert(&AssertRequest {
         client_data_json: client_data(Ceremony::Get, &challenge),
         allow: current.credential_ids(),
+        uv: current.needs_uv(),
         timeout_ms: DIALOG_TIMEOUT_MS,
     })?;
     let entry = Entry {
@@ -185,6 +186,7 @@ pub fn approve(
     let assertion = auth.assert(&AssertRequest {
         client_data_json: client_data(Ceremony::Get, &grant.challenge()),
         allow,
+        uv: state.needs_uv(),
         timeout_ms: DIALOG_TIMEOUT_MS,
     })?;
     let last = last_count(&assertion.credential_id);

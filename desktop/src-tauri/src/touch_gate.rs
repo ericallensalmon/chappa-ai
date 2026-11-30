@@ -3,7 +3,8 @@
 //!
 //! An agent running unsandboxed as the person can read the app's token,
 //! edit its stores and click through its window. It cannot touch a
-//! security key or pass Windows Hello in the system's own dialog. So the
+//! security key or pass the system's own confirmation (Windows Hello, Touch
+//! ID). So the
 //! highest-impact actions — trusting a project, stack or source,
 //! acknowledging secret-scan or data-safety findings, removing data
 //! volumes or restoring over data, widening a tool's agent arguments,
@@ -11,9 +12,9 @@
 //! registered. The checks themselves are in the `person-gate` crate; this
 //! module keeps the state, the waiting list and the touch window.
 //!
-//! States: *unavailable* (no backend on this platform yet: gated actions
-//! behave as before), *setup required* (no valid signed state — missing,
-//! hand-edited, unsigned, or signed by a dropped key: every gated action is
+//! States: *unavailable* (no backend exists on this platform at all:
+//! gated actions behave as before; Windows, macOS and Linux all have one),
+//! *setup required* (no valid signed state — missing, hand-edited, unsigned, or signed by a dropped key: every gated action is
 //! locked, never open), *on*, *off* (a signed "off": the person turned it
 //! off with a touch; gated actions behave as before and Settings says
 //! since when).
@@ -42,7 +43,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use person_gate::authenticator::{Attachment, Authenticator};
+use person_gate::authenticator::{
+    Attachment, AuthError, Authenticator, SecretAnswer, SecretKind, SecretPrompt,
+};
 use person_gate::grant::{verify_grant, ActionKind, Grant, SignedGrant, SCOPE_KEPT, SCOPE_ONCE};
 use person_gate::ops::{self, OpError};
 use person_gate::roots::Roots;
@@ -55,11 +58,27 @@ use stack_core::gate_store::{GateProject, Scope};
 /// shows the request and calls `gate_approve` with the id.
 pub const TOUCH_REQUIRED: &str = "touch-required:";
 /// How a gated call fails while the gate is not set up.
-pub const LOCKED: &str = "Set up a security key or Windows Hello to trust projects (Settings > Security). Until then this action is locked.";
-/// What Settings says on a platform without a backend yet.
-pub const UNAVAILABLE: &str = "Security key confirmation is not available on this platform yet: trust, acknowledgements and destructive actions work as before, with a click.";
+pub const LOCKED: &str = "Set up confirmation of protected actions to trust projects (Settings > Security). Until then this action is locked.";
+/// What Settings says on a platform without any backend.
+pub const UNAVAILABLE: &str = "Confirmation of protected actions is not available on this platform: trust, acknowledgements and destructive actions work as before, with a click.";
 /// The in-app text while the system dialog is open.
+#[cfg(windows)]
 pub const TOUCH_PROMPT: &str = "Touch your security key or confirm with Windows Hello";
+#[cfg(target_os = "macos")]
+pub const TOUCH_PROMPT: &str = "Confirm with Touch ID or your password";
+#[cfg(target_os = "linux")]
+pub const TOUCH_PROMPT: &str = "Touch your security key, or enter your passphrase";
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub const TOUCH_PROMPT: &str = "Touch your security key";
+/// This platform's name for the status (the window words its copy by it).
+#[cfg(windows)]
+pub const PLATFORM: &str = "windows";
+#[cfg(target_os = "macos")]
+pub const PLATFORM: &str = "macos";
+#[cfg(target_os = "linux")]
+pub const PLATFORM: &str = "linux";
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub const PLATFORM: &str = "other";
 /// How long a one-off approval waits for its action to run.
 pub const ONCE_TTL: Duration = Duration::from_secs(120);
 /// The countdown before disabling the gate, removing a key or changing
@@ -175,6 +194,10 @@ pub struct StatusDto {
     /// Seconds left in an open touch window.
     pub window_secs_left: Option<u64>,
     pub pending: Vec<PendingDto>,
+    /// windows | macos | linux | other.
+    pub platform: &'static str,
+    /// The in-app text while the system dialog is open.
+    pub prompt: &'static str,
 }
 
 /// A request for one gated action.
@@ -666,6 +689,8 @@ impl TouchGate {
                 None
             },
             pending: self.pending(),
+            platform: PLATFORM,
+            prompt: TOUCH_PROMPT,
         }
     }
 
@@ -848,8 +873,108 @@ fn window_only(window: &tauri::Window) -> Result<(), String> {
     }
 }
 
+// ---- Passphrase and PIN prompts ---------------------------------------------
+
+/// A passphrase or PIN prompt the window shows (`gate://secret`; `null`
+/// closes it).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRequestDto {
+    pub id: u64,
+    pub kind: SecretKind,
+    pub message: String,
+}
+
+type SecretEmitter = Box<dyn Fn(Option<&SecretRequestDto>) + Send + Sync>;
+
+/// Where a backend asks the person to type a passphrase or a security
+/// key's PIN: there is no system dialog for either, so the app's own
+/// window asks, and only an answer to the prompt that is open counts.
+#[derive(Default)]
+pub struct SecretBridge {
+    emit: Mutex<Option<SecretEmitter>>,
+    open: Mutex<Option<(u64, std::sync::mpsc::Sender<Option<SecretAnswer>>)>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+/// The process's prompt bridge.
+pub fn secret_bridge() -> Arc<SecretBridge> {
+    static BRIDGE: OnceLock<Arc<SecretBridge>> = OnceLock::new();
+    BRIDGE.get_or_init(Default::default).clone()
+}
+
+impl SecretBridge {
+    /// How a prompt reaches the window.
+    pub fn set_emitter(&self, emit: SecretEmitter) {
+        *self.emit.lock().unwrap_or_else(|e| e.into_inner()) = Some(emit);
+    }
+
+    fn emit(&self, req: Option<&SecretRequestDto>) -> bool {
+        match self.emit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(e) => {
+                e(req);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The window's answer to prompt `id` (`None`: cancelled).
+    pub fn answer(&self, id: u64, answer: Option<SecretAnswer>) -> Result<(), String> {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        match open.take() {
+            Some((open_id, tx)) if open_id == id => {
+                let _ = tx.send(answer);
+                Ok(())
+            }
+            other => {
+                *open = other;
+                Err("that prompt is no longer open".to_owned())
+            }
+        }
+    }
+}
+
+impl SecretPrompt for SecretBridge {
+    fn ask(&self, kind: SecretKind, message: &str) -> Result<SecretAnswer, AuthError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        *self.open.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
+        let req = SecretRequestDto {
+            id,
+            kind,
+            message: message.to_owned(),
+        };
+        if !self.emit(Some(&req)) {
+            self.open.lock().unwrap_or_else(|e| e.into_inner()).take();
+            return Err(AuthError::NotAvailable("no window to type into".into()));
+        }
+        let got = rx.recv_timeout(Duration::from_millis(ops::DIALOG_TIMEOUT_MS as u64));
+        {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            if open.as_ref().is_some_and(|(i, _)| *i == id) {
+                open.take();
+            }
+        }
+        self.emit(None);
+        match got {
+            Ok(Some(answer)) => Ok(answer),
+            _ => Err(AuthError::Cancelled),
+        }
+    }
+
+    fn cancel(&self) {
+        if let Some((_, tx)) = self.open.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = tx.send(None);
+        }
+    }
+}
+
 /// The platform's authenticator, behind the app's main window: Windows'
-/// own WebAuthn API. `None` where no backend exists yet.
+/// own WebAuthn API; a Secure Enclave key behind Touch ID on macOS;
+/// security keys over CTAP2 or a passphrase key on Linux (both ask for
+/// what must be typed through [`secret_bridge`]). `None` only where no
+/// backend exists, and on a Windows without the WebAuthn API.
 pub fn platform_authenticator(app: &tauri::AppHandle) -> Option<Arc<dyn Authenticator>> {
     #[cfg(windows)]
     {
@@ -866,7 +991,19 @@ pub fn platform_authenticator(app: &tauri::AppHandle) -> Option<Arc<dyn Authenti
             hwnd,
         )))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        Some(Arc::new(person_gate::macos::MacAuthenticator::new()))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        Some(Arc::new(person_gate::linux::LinuxAuthenticator::new(
+            secret_bridge(),
+        )))
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = app;
         None
@@ -902,6 +1039,7 @@ pub enum AttachmentArg {
     Any,
     Platform,
     CrossPlatform,
+    Passphrase,
 }
 
 impl From<AttachmentArg> for Attachment {
@@ -910,6 +1048,7 @@ impl From<AttachmentArg> for Attachment {
             AttachmentArg::Any => Attachment::Any,
             AttachmentArg::Platform => Attachment::Platform,
             AttachmentArg::CrossPlatform => Attachment::CrossPlatform,
+            AttachmentArg::Passphrase => Attachment::Passphrase,
         }
     }
 }
@@ -994,6 +1133,24 @@ pub fn gate_cancel(window: tauri::Window) -> Result<(), String> {
     window_only(&window)?;
     gate()?.cancel();
     Ok(())
+}
+
+/// The window's answer to a passphrase or PIN prompt: the text typed,
+/// "use my security key instead", or nothing (cancelled).
+#[tauri::command]
+pub fn gate_secret(
+    window: tauri::Window,
+    id: u64,
+    secret: Option<String>,
+    use_key: bool,
+) -> Result<(), String> {
+    window_only(&window)?;
+    let answer = if use_key {
+        Some(SecretAnswer::UseKey)
+    } else {
+        secret.map(SecretAnswer::Secret)
+    };
+    secret_bridge().answer(id, answer)
 }
 
 #[tauri::command]

@@ -6,6 +6,8 @@
 //! list as [`Role::Intermediate`]: they help build a chain but never end
 //! one, so they add no trust of their own.
 
+use std::sync::Arc;
+
 use x509_cert::der::{DecodePem, Encode};
 use x509_cert::Certificate;
 
@@ -92,10 +94,39 @@ pub struct Anchor {
     pub cert: Certificate,
 }
 
-/// The certificates registrations are checked against.
+/// Confirms that a Secure Enclave credential is a key of this machine's
+/// Secure Enclave that refuses to sign without a person. No attestation
+/// exists for these keys, so this live check is what anchors them; only the
+/// macOS backend can answer it.
+pub trait EnclaveCheck: Send + Sync {
+    fn check(&self, credential_id: &[u8], public_point: &[u8]) -> Result<(), GateError>;
+}
+
+/// Which credentials without a vendor chain this build accepts.
+#[derive(Clone, Default)]
+pub struct LocalPolicy {
+    /// Passphrase-derived keys: only where no built-in authenticator
+    /// exists (Linux), so nowhere else can the gate be downgraded to one.
+    pub passphrase: bool,
+    /// Secure Enclave keys, checked live on this machine (macOS).
+    pub enclave: Option<Arc<dyn EnclaveCheck>>,
+}
+
+impl std::fmt::Debug for LocalPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalPolicy")
+            .field("passphrase", &self.passphrase)
+            .field("enclave", &self.enclave.is_some())
+            .finish()
+    }
+}
+
+/// The certificates registrations are checked against, and the credentials
+/// without a vendor chain this build accepts.
 #[derive(Debug, Clone)]
 pub struct Roots {
     anchors: Vec<Anchor>,
+    local: LocalPolicy,
 }
 
 impl Roots {
@@ -110,14 +141,51 @@ impl Roots {
                     .expect("a bundled attestation certificate parses"),
             })
             .collect();
-        Roots { anchors }
+        Roots {
+            anchors,
+            local: LocalPolicy::default(),
+        }
+    }
+
+    /// What the app on this platform trusts: the bundled list, plus a
+    /// passphrase-derived key on Linux and a live-checked Secure Enclave
+    /// key on macOS.
+    pub fn for_this_platform() -> Roots {
+        #[allow(unused_mut)]
+        let mut roots = Roots::bundled();
+        #[cfg(target_os = "linux")]
+        {
+            roots = roots.with_passphrase(true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            roots = roots.with_enclave(Arc::new(crate::macos::LiveEnclaveCheck));
+        }
+        roots
     }
 
     /// An empty list (nothing is trusted).
     pub fn none() -> Roots {
         Roots {
             anchors: Vec::new(),
+            local: LocalPolicy::default(),
         }
+    }
+
+    /// Accept passphrase-derived keys or not.
+    pub fn with_passphrase(mut self, on: bool) -> Roots {
+        self.local.passphrase = on;
+        self
+    }
+
+    /// Accept Secure Enclave keys that `check` confirms.
+    pub fn with_enclave(mut self, check: Arc<dyn EnclaveCheck>) -> Roots {
+        self.local.enclave = Some(check);
+        self
+    }
+
+    pub fn local(&self) -> &LocalPolicy {
+        &self.local
     }
 
     /// The list plus one more root, for tests: the software authenticator's
