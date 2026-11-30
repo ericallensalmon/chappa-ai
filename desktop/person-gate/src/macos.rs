@@ -177,7 +177,7 @@ fn create_key() -> Result<Vec<u8>, AuthError> {
     let attrs: CFDictionary<CFString, CFType> =
         unsafe { CFDictionary::wrap_under_create_rule(attrs) };
     attrs
-        .find(&CFString::new(TOKEN_OBJECT_ID))
+        .find(CFString::new(TOKEN_OBJECT_ID))
         .and_then(|v| v.downcast::<CFData>())
         .map(|d| d.bytes().to_vec())
         .ok_or_else(|| AuthError::Failed("the new key has no enclave handle".into()))
@@ -343,11 +343,6 @@ impl Authenticator for MacAuthenticator {
             Attachment::CrossPlatform => {
                 return Err(AuthError::NotAvailable(
                     "security keys are not supported on macOS yet: use Touch ID".into(),
-                ))
-            }
-            Attachment::Passphrase => {
-                return Err(AuthError::NotAvailable(
-                    "a passphrase is not offered where Touch ID is".into(),
                 ))
             }
         }

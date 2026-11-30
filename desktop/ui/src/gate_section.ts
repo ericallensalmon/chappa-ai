@@ -8,7 +8,7 @@
 // wait out a short countdown after the touch, with Cancel.
 
 import * as ipc from "./ipc";
-import { choiceLabel, setupChoices, withHold } from "./touch_gate";
+import { UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoice, withHold } from "./touch_gate";
 import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** The touch window choices (minutes; 0 = off). */
@@ -19,11 +19,10 @@ export const RESIDUAL_TEXT =
   "What this does not stop: anything running as you can replace a per-user install of the app (install it " +
   "for all users to prevent that) or inject into the running app; and an agent that can click for you can " +
   "press Approve, after which Windows Hello face recognition approves without a deliberate act — require a " +
-  "security key to close that. On Linux a passphrase is the weaker fallback: typed in the app, so a program " +
-  "running as you that reads the app's memory or types for you defeats it. On macOS, Touch ID keys have no " +
-  "vendor attestation: the app checks on this Mac that the key is in the Secure Enclave and needs you to sign. " +
-  "Without a vendor attestation (Touch ID, a passphrase) a program running as you can write a fresh gate state " +
-  "around a key of its own; the status above then shows a new date.";
+  "security key to close that. On macOS, Touch ID keys have no vendor attestation: the app checks on this Mac " +
+  "that the key is in the Secure Enclave and needs you to sign, but a program running as you can write a " +
+  "fresh gate state around a Secure Enclave key of its own; the status above then shows a new date. The app " +
+  "never takes a typed secret (no passphrase, no security-key PIN): the touch is the proof.";
 
 /** The window's copy. */
 export const WINDOW_TEXT =
@@ -32,9 +31,8 @@ export const WINDOW_TEXT =
 
 /** The security-key requirement's copy. */
 export const REQUIRE_TEXT =
-  "Windows Hello face recognition needs no deliberate act: a glance approves whatever dialog is open, and a " +
-  "passphrase can be typed by a program running as you. A security key needs a touch, so it is the stronger " +
-  "choice. When on, only security keys approve.";
+  "Windows Hello face recognition needs no deliberate act: a glance approves whatever dialog is open. A " +
+  "security key needs a touch, so it is the stronger choice. When on, only security keys approve.";
 
 /** The platform's built-in authenticator, as people know it. Pure. */
 export function builtInName(platform: ipc.GateStatusDto["platform"] | undefined): string {
@@ -43,7 +41,7 @@ export function builtInName(platform: ipc.GateStatusDto["platform"] | undefined)
 
 /** What "Require a security key" turns away on this platform. Pure. */
 export function requireLabel(platform: ipc.GateStatusDto["platform"] | undefined): string {
-  if (platform === "linux") return "Require a security key (passphrase not accepted)";
+  if (platform === "linux") return "Require a security key";
   return `Require a security key (${builtInName(platform)} not accepted)`;
 }
 
@@ -51,8 +49,8 @@ export function requireLabel(platform: ipc.GateStatusDto["platform"] | undefined
 export function statusLine(s: ipc.GateStatusDto): string {
   const date = (secs: number | null) => (secs ? new Date(secs * 1000).toLocaleString() : "");
   switch (s.state) {
-    case "unavailable":
-      return s.detail ?? "Not available on this platform yet.";
+    case "unprotected":
+      return `${UNPROTECTED_TEXT} (${s.policyPath ?? "machine-wide policy"}). Gated actions run without a touch.`;
     case "setup-required":
       return `Not set up: trusting projects and the other gated actions are locked. ${s.detail ?? ""}`.trim();
     case "on":
@@ -65,7 +63,7 @@ export function statusLine(s: ipc.GateStatusDto): string {
 /** A key's line. Pure. */
 export function keyLine(k: ipc.GateKeyDto, platform?: ipc.GateStatusDto["platform"]): string {
   const kind =
-    k.kind === "platform" ? builtInName(platform) : k.kind === "passphrase" ? "passphrase (weaker)" : "security key";
+    k.kind === "platform" ? builtInName(platform) : "security key";
   return `${k.label} — ${kind}, added ${new Date(k.added * 1000).toLocaleDateString()}`;
 }
 
@@ -77,9 +75,8 @@ export class GateSection {
   private readonly windowSelect: HTMLSelectElement;
   private readonly requireBox: HTMLInputElement;
   private readonly setUp: HTMLButtonElement;
-  private readonly setUpWeaker: HTMLButtonElement;
   private readonly addKey: HTMLButtonElement;
-  private readonly addWeaker: HTMLButtonElement;
+  private readonly adminSlot: HTMLDivElement;
   private readonly requireLabel: HTMLElement | null;
   private readonly disable: HTMLButtonElement;
   private readonly controls: HTMLDivElement;
@@ -100,28 +97,21 @@ export class GateSection {
     this.error.style.color = "#f0883e";
     this.keys = document.createElement("div");
     this.keys.dataset.role = "gateKeys";
-    // Per platform: the first choice is the strong one, a second (Linux:
-    // passphrase) is the weaker fallback and says so.
-    const choice = (i: number) => setupChoices(this.current?.platform)[i];
+    const choice = () => setupChoice(this.current?.platform);
     this.setUp = this.button("Set up", "gateSetUp", () =>
-      this.run(() => ipc.gateSetup(choiceLabel(choice(0)), choice(0).attachment)),
-    );
-    this.setUpWeaker = this.button("Use a passphrase instead (weaker)", "gateSetUpWeaker", () =>
-      this.run(() => ipc.gateSetup("Passphrase", "passphrase")),
+      this.run(() => ipc.gateSetup(choiceLabel(choice()), choice().attachment)),
     );
     this.addKey = this.button("Add a key", "gateAddKey", () =>
-      this.run(() => ipc.gateAddKey(choice(0).attachment === "platform" ? "This Mac" : "Spare key", choice(0).attachment)),
+      this.run(() => ipc.gateAddKey(choice().attachment === "platform" ? "This Mac" : "Spare key", choice().attachment)),
     );
-    this.addWeaker = this.button("Add a passphrase (weaker)", "gateAddWeaker", () =>
-      this.run(() => ipc.gateAddKey("Passphrase", "passphrase")),
-    );
+    this.adminSlot = document.createElement("div");
     this.disable = this.button("Turn off", "gateDisable", () =>
       this.run(() => withHold("Turning the gate off", () => ipc.gateDisable())),
     );
     const buttons = document.createElement("div");
     buttons.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
-    buttons.append(this.setUp, this.setUpWeaker, this.addKey, this.addWeaker, this.disable);
-    section.card.appendChild(settingsBlock(this.status, this.keys, buttons, this.error));
+    buttons.append(this.setUp, this.addKey, this.disable);
+    section.card.appendChild(settingsBlock(this.status, this.keys, buttons, this.error, this.adminSlot));
 
     this.controls = document.createElement("div");
     this.windowSelect = document.createElement("select");
@@ -192,14 +182,13 @@ export class GateSection {
     this.status.textContent = statusLine(s);
     const on = s.state === "on";
     const settingUp = s.state === "setup-required" || s.state === "off";
-    const choices = setupChoices(s.platform);
-    const weaker = choices.some((c) => c.weaker);
     this.setUp.style.display = settingUp ? "" : "none";
-    this.setUp.textContent = s.state === "off" ? "Turn on again" : choices[0].label === "Set up" ? "Set up" : choices[0].label;
-    this.setUpWeaker.style.display = settingUp && weaker ? "" : "none";
+    this.setUp.disabled = !s.authenticator;
+    this.setUp.textContent = s.state === "off" ? "Turn on again" : setupChoice(s.platform).label;
     this.addKey.style.display = on ? "" : "none";
     this.addKey.textContent = s.platform === "linux" ? "Add a security key" : "Add a key";
-    this.addWeaker.style.display = on && weaker && !s.keys.some((k) => k.kind === "passphrase") ? "" : "none";
+    this.adminSlot.replaceChildren();
+    if (s.state === "setup-required" && s.adminCommand) this.adminSlot.appendChild(adminHelp(s));
     if (this.requireLabel) this.requireLabel.textContent = requireLabel(s.platform);
     this.disable.style.display = on ? "" : "none";
     this.controls.style.display = on ? "" : "none";

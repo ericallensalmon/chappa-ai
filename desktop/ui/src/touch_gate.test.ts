@@ -8,14 +8,12 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => undefined })
 import * as ipc from "./ipc";
 import {
   GateIndicators,
-  MIN_PASSPHRASE,
   TOUCH_PROMPT,
-  TYPED_SECRET_TEXT,
-  askSecret,
+  UNPROTECTED_TEXT,
   askTouch,
   formatCountdown,
   offerSetup,
-  setupChoices,
+  setupChoice,
   waitingLabel,
 } from "./touch_gate";
 import { RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine } from "./gate_section";
@@ -47,6 +45,8 @@ function status(over: Partial<ipc.GateStatusDto> = {}): ipc.GateStatusDto {
     pending: [],
     platform: "windows",
     prompt: TOUCH_PROMPT,
+    adminCommand: "admin command",
+    policyPath: "C:\\ProgramData\\Chappa AI\\gate-policy",
     ...over,
   };
 }
@@ -156,65 +156,41 @@ describe("the Settings copy", () => {
   });
 });
 
-describe("platforms without Windows Hello", () => {
-  it("offers a passphrase only on Linux, labelled weaker, and never as the first choice", () => {
-    const linux = setupChoices("linux");
-    expect(linux[0].attachment).toBe("cross-platform");
-    expect(linux.filter((c) => c.attachment === "passphrase")).toEqual([
-      { label: "Use a passphrase instead (weaker)", attachment: "passphrase", weaker: true },
-    ]);
-    for (const p of ["windows", "macos", "other"] as const) {
-      expect(setupChoices(p).some((c) => c.attachment === "passphrase")).toBe(false);
-    }
-    expect(setupChoices("macos")).toEqual([{ label: "Set up Touch ID", attachment: "platform", weaker: false }]);
-    expect(keyLine({ id: "a", label: "Passphrase", kind: "passphrase", added: 1_700_000_000 })).toContain(
-      "passphrase (weaker)",
-    );
+describe("no typed secrets, and the administrator's way out", () => {
+  it("offers only a touch on every platform: never a passphrase or a PIN field", () => {
+    expect(setupChoice("linux")).toEqual({ label: "Use a security key", attachment: "cross-platform" });
+    expect(setupChoice("macos")).toEqual({ label: "Set up Touch ID", attachment: "platform" });
+    expect(setupChoice("windows")).toEqual({ label: "Set up", attachment: "any" });
+    void offerSetup(status({ state: "setup-required", platform: "linux", prompt: "Touch your security key" }));
+    expect(document.querySelectorAll('input[type="password"]').length).toBe(0);
+    expect(document.body.textContent).not.toMatch(/passphrase field|enter your PIN/i);
     expect(keyLine({ id: "a", label: "This Mac", kind: "platform", added: 1_700_000_000 }, "macos")).toContain(
       "Touch ID",
     );
-    expect(requireLabel("linux")).toBe("Require a security key (passphrase not accepted)");
     expect(requireLabel("macos")).toBe("Require a security key (Touch ID not accepted)");
   });
 
-  it("the Linux setup dialog says the passphrase is weaker and sets up the chosen kind", async () => {
+  it("with no authenticator, setup shows the admin command as text and offers no button that runs it", async () => {
     invoke.mockResolvedValue(status());
-    const done = offerSetup(status({ state: "setup-required", platform: "linux", prompt: "Touch your security key" }));
-    expect(document.body.textContent).toContain("weaker fallback");
-    const weaker = document.querySelector<HTMLButtonElement>('[data-role="gateSetUpWeaker"]')!;
-    weaker.click();
-    await done;
-    expect(invoke).toHaveBeenCalledWith("gate_setup", { label: "Passphrase", attachment: "passphrase" });
+    void offerSetup(
+      status({ state: "setup-required", authenticator: null, detail: "No security key", adminCommand: "sudo tee x" }),
+    );
+    const cmd = document.querySelector('[data-role="gateAdminCommand"]')!;
+    expect(cmd.textContent).toBe("sudo tee x");
+    expect(document.querySelector<HTMLButtonElement>('[data-role="gateSetUp"]')!.disabled).toBe(true);
+    for (const b of Array.from(document.querySelectorAll("button"))) b.click();
+    await Promise.resolve();
+    expect(invoke).not.toHaveBeenCalledWith("gate_setup", expect.anything());
   });
 
-  it("a new passphrase must be long enough and typed twice the same before anything is sent", async () => {
-    const { done } = askSecret({ id: 3, kind: "new-passphrase", message: "Choose a passphrase" });
-    expect(document.body.textContent).toContain(TYPED_SECRET_TEXT);
-    const [first, again] = [
-      document.querySelector<HTMLInputElement>('[data-role="gateSecretInput"]')!,
-      document.querySelector<HTMLInputElement>('[data-role="gateSecretAgain"]')!,
-    ];
-    const ok = document.querySelector<HTMLButtonElement>('[data-role="gateSecretOk"]')!;
-    first.value = "x".repeat(MIN_PASSPHRASE - 1);
-    again.value = first.value;
-    ok.click();
-    expect(document.body.textContent).toContain(`At least ${MIN_PASSPHRASE} characters`);
-    first.value = "correct horse battery staple";
-    again.value = "correct horse battery stapler";
-    ok.click();
-    expect(document.body.textContent).toContain("differ");
-    again.value = first.value;
-    ok.click();
-    await expect(done).resolves.toEqual({ secret: "correct horse battery staple", useKey: false });
-  });
-
-  it("a passphrase prompt can switch to the security key, and Cancel sends nothing typed", async () => {
-    const a = askSecret({ id: 4, kind: "passphrase-or-key", message: "Enter your passphrase" });
-    document.querySelector<HTMLButtonElement>('[data-role="gateSecretUseKey"]')!.click();
-    await expect(a.done).resolves.toEqual({ secret: null, useKey: true });
-    const b = askSecret({ id: 5, kind: "pin", message: "PIN" });
-    document.querySelector<HTMLInputElement>('[data-role="gateSecretInput"]')!.value = "1234";
-    document.querySelector<HTMLButtonElement>('[data-role="gateSecretCancel"]')!.click();
-    await expect(b.done).resolves.toEqual({ secret: null, useKey: false });
+  it("with the administrator's policy, a banner stays up and Settings says the gate is off for the machine", () => {
+    const ind = new GateIndicators();
+    ind.render(status({ state: "unprotected", detail: UNPROTECTED_TEXT }));
+    const banner = document.querySelector<HTMLElement>('[data-role="gateUnprotected"]')!;
+    expect(banner.style.display).toBe("");
+    expect(banner.textContent).toBe(UNPROTECTED_TEXT);
+    expect(statusLine(status({ state: "unprotected" }))).toContain(UNPROTECTED_TEXT);
+    ind.render(status({ state: "on" }));
+    expect(banner.style.display).toBe("none");
   });
 });

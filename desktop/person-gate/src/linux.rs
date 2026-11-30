@@ -1,5 +1,5 @@
-//! The Linux backend: security keys over CTAP2 on the kernel's hidraw
-//! devices, or the passphrase key as the documented weaker fallback.
+//! The Linux backend: security keys over CTAP2 or U2F on the kernel's
+//! hidraw devices, touch only.
 //!
 //! Linux has no system WebAuthn dialog and no built-in authenticator, so
 //! the app talks to the key itself ([`crate::ctap`]): it writes reports to
@@ -9,25 +9,23 @@
 //! keys; elsewhere a udev rule is needed (the app says so when it finds a
 //! key it cannot open).
 //!
-//! The touch happens on the key, which a program cannot fake. A PIN, when
-//! the key has one, is typed in the app's window ([`SecretPrompt`]): a
-//! same-user program that reads the app's memory could learn it, but still
-//! cannot touch the key.
+//! The touch happens on the key, which a program cannot fake. The app never
+//! asks for the key's PIN: typed into the app it would sit in the same
+//! session as any agent and separate nothing (see [`crate::ctap`]). A
+//! machine without a key stays locked.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::authenticator::{
     AssertRequest, Assertion, Attachment, AuthError, Authenticator, RegisterRequest, Registration,
-    SecretAnswer, SecretKind, SecretPrompt,
 };
 use crate::ctap::{self, RawHid, REPORT};
-use crate::local::{is_passphrase_id, PassphraseAuthenticator};
 
 /// One hidraw node.
 struct Hidraw {
@@ -106,34 +104,15 @@ fn fido_nodes() -> Vec<(PathBuf, Result<Hidraw, String>)> {
 type KeyOp<'a, T> =
     dyn Fn(&dyn RawHid, Instant, &dyn Fn() -> bool) -> Result<T, AuthError> + Sync + 'a;
 
-/// Security keys over CTAP2, plus the passphrase key.
+/// Security keys over CTAP2 or U2F.
+#[derive(Default)]
 pub struct LinuxAuthenticator {
-    prompt: Arc<dyn SecretPrompt>,
-    passphrase: PassphraseAuthenticator,
     stop: Arc<AtomicBool>,
-    /// One PIN prompt at a time, whichever key asks.
-    pin_lock: Mutex<()>,
 }
 
 impl LinuxAuthenticator {
-    pub fn new(prompt: Arc<dyn SecretPrompt>) -> LinuxAuthenticator {
-        LinuxAuthenticator {
-            passphrase: PassphraseAuthenticator::new(prompt.clone()),
-            prompt,
-            stop: Arc::new(AtomicBool::new(false)),
-            pin_lock: Mutex::new(()),
-        }
-    }
-
-    fn ask_pin(&self) -> Result<String, AuthError> {
-        let _one = self.pin_lock.lock().unwrap_or_else(|e| e.into_inner());
-        match self
-            .prompt
-            .ask(SecretKind::Pin, "Enter your security key's PIN")?
-        {
-            SecretAnswer::Secret(pin) => Ok(pin),
-            SecretAnswer::UseKey => Err(AuthError::Cancelled),
-        }
+    pub fn new() -> LinuxAuthenticator {
+        LinuxAuthenticator::default()
     }
 
     /// Run `op` on every FIDO key present (waiting for one to be plugged
@@ -205,59 +184,29 @@ impl LinuxAuthenticator {
         }
         last
     }
-
-    fn assert_key(&self, req: &AssertRequest, allow: Vec<Vec<u8>>) -> Result<Assertion, AuthError> {
-        let (credential_id, authenticator_data, signature) =
-            self.on_keys(req.timeout_ms, &|dev, deadline, stop| {
-                ctap::assert_on(
-                    dev,
-                    &req.client_data_json,
-                    &allow,
-                    req.uv,
-                    deadline,
-                    stop,
-                    &|| self.ask_pin(),
-                )
-            })?;
-        Ok(Assertion {
-            credential_id,
-            authenticator_data,
-            client_data_json: req.client_data_json.clone(),
-            signature,
-        })
-    }
 }
 
 impl Authenticator for LinuxAuthenticator {
     fn name(&self) -> &str {
-        "a security key, or a passphrase"
+        "a security key"
     }
 
     fn register(&self, req: &RegisterRequest) -> Result<Registration, AuthError> {
-        if req.attachment == Attachment::Passphrase {
-            return self.passphrase.register(req);
-        }
         if req.attachment == Attachment::Platform {
             return Err(AuthError::NotAvailable(
                 "Linux has no built-in authenticator: use a security key".into(),
             ));
         }
-        let exclude: Vec<Vec<u8>> = req
-            .exclude
-            .iter()
-            .filter(|id| !is_passphrase_id(id))
-            .cloned()
-            .collect();
+        let exclude = &req.exclude;
         let attestation_object = self.on_keys(req.timeout_ms, &|dev, deadline, stop| {
             ctap::register_on(
                 dev,
                 &req.client_data_json,
                 &req.user_id,
                 &req.user_name,
-                &exclude,
+                exclude,
                 deadline,
                 stop,
-                &|| self.ask_pin(),
             )
         })?;
         Ok(Registration {
@@ -267,28 +216,19 @@ impl Authenticator for LinuxAuthenticator {
     }
 
     fn assert(&self, req: &AssertRequest) -> Result<Assertion, AuthError> {
-        let keys: Vec<Vec<u8>> = req
-            .allow
-            .iter()
-            .filter(|id| !is_passphrase_id(id))
-            .cloned()
-            .collect();
-        let has_passphrase = req.allow.iter().any(|id| is_passphrase_id(id));
-        match (has_passphrase, keys.is_empty()) {
-            (true, true) => self.passphrase.assert(req),
-            (false, _) => self.assert_key(req, keys),
-            (true, false) => match self.prompt.ask(
-                SecretKind::PassphraseOrKey,
-                "Enter your passphrase, or use your security key",
-            )? {
-                SecretAnswer::Secret(pass) => self.passphrase.assert_with(req, &pass),
-                SecretAnswer::UseKey => self.assert_key(req, keys),
-            },
-        }
+        let (credential_id, authenticator_data, signature) =
+            self.on_keys(req.timeout_ms, &|dev, deadline, stop| {
+                ctap::assert_on(dev, &req.client_data_json, &req.allow, deadline, stop)
+            })?;
+        Ok(Assertion {
+            credential_id,
+            authenticator_data,
+            client_data_json: req.client_data_json.clone(),
+            signature,
+        })
     }
 
     fn cancel(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.prompt.cancel();
     }
 }

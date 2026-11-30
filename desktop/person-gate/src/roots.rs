@@ -105,18 +105,19 @@ pub trait EnclaveCheck: Send + Sync {
 /// Which credentials without a vendor chain this build accepts.
 #[derive(Clone, Default)]
 pub struct LocalPolicy {
-    /// Passphrase-derived keys: only where no built-in authenticator
-    /// exists (Linux), so nowhere else can the gate be downgraded to one.
-    pub passphrase: bool,
     /// Secure Enclave keys, checked live on this machine (macOS).
     pub enclave: Option<Arc<dyn EnclaveCheck>>,
+    /// `fido-u2f` attestation: security keys the app registers itself over
+    /// U2F because CTAP2 would need the key's PIN (Linux). Still chained to
+    /// the bundled roots.
+    pub fido_u2f: bool,
 }
 
 impl std::fmt::Debug for LocalPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalPolicy")
-            .field("passphrase", &self.passphrase)
             .field("enclave", &self.enclave.is_some())
+            .field("fido_u2f", &self.fido_u2f)
             .finish()
     }
 }
@@ -147,15 +148,15 @@ impl Roots {
         }
     }
 
-    /// What the app on this platform trusts: the bundled list, plus a
-    /// passphrase-derived key on Linux and a live-checked Secure Enclave
-    /// key on macOS.
+    /// What the app on this platform trusts: the bundled list, plus on
+    /// Linux security keys registered over U2F, and on macOS a
+    /// live-checked Secure Enclave key.
     pub fn for_this_platform() -> Roots {
         #[allow(unused_mut)]
         let mut roots = Roots::bundled();
         #[cfg(target_os = "linux")]
         {
-            roots = roots.with_passphrase(true);
+            roots = roots.with_fido_u2f(true);
         }
         #[cfg(target_os = "macos")]
         {
@@ -172,9 +173,9 @@ impl Roots {
         }
     }
 
-    /// Accept passphrase-derived keys or not.
-    pub fn with_passphrase(mut self, on: bool) -> Roots {
-        self.local.passphrase = on;
+    /// Accept `fido-u2f` attestation (chained to the same roots) or not.
+    pub fn with_fido_u2f(mut self, on: bool) -> Roots {
+        self.local.fido_u2f = on;
         self
     }
 

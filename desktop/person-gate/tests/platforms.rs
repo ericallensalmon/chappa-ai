@@ -1,79 +1,24 @@
-//! The negative controls of the macOS and Linux credential kinds: the
-//! Secure Enclave key (checked live; a software stand-in here), the
-//! passphrase key, and security keys spoken to over CTAP2 (a software key
-//! behind the real framing and protocol code).
+//! The negative controls of the macOS and Linux credential paths: the
+//! Secure Enclave key (checked live; a software stand-in here) and
+//! security keys spoken to over HID, touch only (a software key behind the
+//! real framing and protocol code: CTAP2 and U2F).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use person_gate::attest::KeyKind;
 use person_gate::authenticator::{
     client_data, AssertRequest, Assertion, Attachment, AuthError, Authenticator, Ceremony,
-    RegisterRequest, Registration, SecretAnswer, SecretKind, SecretPrompt,
+    RegisterRequest, Registration,
 };
 use person_gate::ctap;
-use person_gate::local::{self, KdfParams, PassphraseAuthenticator, PassphraseId, KDF};
 use person_gate::ops;
 use person_gate::roots::Roots;
 use person_gate::soft::{test_roots, Mode, SoftAuthenticator};
-use person_gate::soft_ctap::SoftCtapKey;
-use person_gate::state::{verify_log, Settings};
+use person_gate::soft_ctap::{SoftCtapKey, SoftKeyOptions};
+use person_gate::state::Settings;
 use person_gate::verify::{verify_assertion, verify_registration};
 use person_gate::{now_secs, random_bytes};
-
-const PASS: &str = "correct horse battery staple";
-
-/// Answers every prompt with the next queued answer.
-struct Answers(Mutex<Vec<SecretAnswer>>);
-
-impl Answers {
-    fn new(a: &[&str]) -> Arc<Answers> {
-        Arc::new(Answers(Mutex::new(
-            a.iter()
-                .rev()
-                .map(|s| SecretAnswer::Secret((*s).to_owned()))
-                .collect(),
-        )))
-    }
-}
-
-impl SecretPrompt for Answers {
-    fn ask(&self, _: SecretKind, _: &str) -> Result<SecretAnswer, AuthError> {
-        self.0.lock().unwrap().pop().ok_or(AuthError::Cancelled)
-    }
-}
-
-fn linux_roots() -> Roots {
-    test_roots().with_passphrase(true)
-}
-
-fn register_over(auth: &dyn Authenticator, attachment: Attachment) -> ([u8; 32], Registration) {
-    let challenge = random_bytes().unwrap();
-    let reg = auth
-        .register(&RegisterRequest {
-            client_data_json: client_data(Ceremony::Create, &challenge),
-            user_id: vec![1; 16],
-            user_name: "gate".into(),
-            exclude: vec![],
-            attachment,
-            timeout_ms: 1000,
-        })
-        .expect("registration");
-    (challenge, reg)
-}
-
-fn assert_over(auth: &dyn Authenticator, allow: Vec<Vec<u8>>) -> ([u8; 32], Assertion) {
-    let challenge = random_bytes().unwrap();
-    let a = auth
-        .assert(&AssertRequest {
-            client_data_json: client_data(Ceremony::Get, &challenge),
-            allow,
-            uv: false,
-            timeout_ms: 1000,
-        })
-        .expect("assertion");
-    (challenge, a)
-}
 
 // ---- Secure Enclave ---------------------------------------------------------
 
@@ -219,291 +164,244 @@ impl Authenticator for Split {
     fn cancel(&self) {}
 }
 
-// ---- Passphrase -------------------------------------------------------------
-
-#[test]
-fn a_passphrase_key_registers_and_approves_where_no_built_in_authenticator_exists() {
-    let auth = PassphraseAuthenticator::new(Answers::new(&[PASS, PASS]));
-    let (challenge, reg) = register_over(&auth, Attachment::Passphrase);
-    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
-    assert_eq!(key.kind, KeyKind::Passphrase);
-    let (challenge, a) = assert_over(&auth, vec![key.credential_id.clone()]);
-    verify_assertion(&key, &a, &challenge, 0).unwrap();
-}
-
-#[test]
-fn a_passphrase_key_is_refused_where_a_built_in_authenticator_exists() {
-    let auth = PassphraseAuthenticator::new(Answers::new(&[PASS]));
-    let (challenge, reg) = register_over(&auth, Attachment::Passphrase);
-    let err = verify_registration(&reg, &challenge, &test_roots(), Some(now_secs())).unwrap_err();
-    assert!(
-        err.to_string().contains("without a built-in authenticator"),
-        "{err}"
-    );
-}
-
-#[test]
-fn a_wrong_passphrase_is_refused() {
-    let auth = PassphraseAuthenticator::new(Answers::new(&[PASS, "correct horse battery stapler"]));
-    let (challenge, reg) = register_over(&auth, Attachment::Passphrase);
-    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
-    let (challenge, a) = assert_over(&auth, vec![key.credential_id.clone()]);
-    assert!(verify_assertion(&key, &a, &challenge, 0).is_err());
-}
-
-#[test]
-fn a_short_passphrase_or_a_cheap_derivation_is_refused() {
-    let cd = client_data(Ceremony::Create, &random_bytes().unwrap());
-    assert!(local::passphrase_registration("short", &cd).is_err());
-    let cheap = PassphraseId {
-        params: KdfParams {
-            m_kib: 8 * 1024,
-            t: 1,
-            p: 1,
-        },
-        salt: random_bytes().unwrap(),
-    };
-    let challenge = random_bytes().unwrap();
-    let cd = client_data(Ceremony::Create, &challenge);
-    let reg = local::passphrase_registration_with_id(PASS, &cheap.encode(), &cd).unwrap();
-    let err = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap_err();
-    assert!(err.to_string().contains("less work"), "{err}");
-}
-
-#[test]
-fn a_passphrase_state_signed_with_a_different_salt_is_refused() {
-    let auth = PassphraseAuthenticator::new(Answers::new(&[PASS]));
-    let roots = linux_roots();
-    let (log, state) = ops::setup(
-        &auth,
-        &roots,
-        "passphrase",
-        Attachment::Passphrase,
-        Settings::default(),
-    )
-    .unwrap();
-    let registered = state.keys[0].key.credential_id.clone();
-    let other_salt = PassphraseId {
-        params: KDF,
-        salt: random_bytes().unwrap(),
-    }
-    .encode();
-    let challenge = random_bytes().unwrap();
-    let cd = client_data(Ceremony::Get, &challenge);
-
-    // The same passphrase with another salt is another key: as itself it
-    // is not registered, and under the registered id it does not verify.
-    let a = local::passphrase_assertion(PASS, &other_salt, &cd).unwrap();
-    assert!(state.verify_assertion(&a, &challenge, 0).is_err());
-    let mut swapped = a.clone();
-    swapped.credential_id = registered.clone();
-    assert!(state.verify_assertion(&swapped, &challenge, 0).is_err());
-    // The right salt verifies (the control).
-    let good = local::passphrase_assertion(PASS, &registered, &cd).unwrap();
-    state.verify_assertion(&good, &challenge, 0).unwrap();
-
-    // A change of the stored state approved by the passphrase with another
-    // salt: the whole state stops verifying (read as setup required).
-    let mut body = state.body.clone();
-    body.settings.touch_window_minutes = 5;
-    let change = person_gate::state::change_challenge(&state.head, &body);
-    let forged =
-        local::passphrase_assertion(PASS, &other_salt, &client_data(Ceremony::Get, &change))
-            .unwrap();
-    let mut forged_under_registered = forged.clone();
-    forged_under_registered.credential_id = registered.clone();
-    for a in [forged, forged_under_registered] {
-        let mut edited = log.clone();
-        edited.entries.push(person_gate::state::Entry {
-            body: body.clone(),
-            prev: state.head.clone(),
-            assertion: Some(a),
-        });
-        assert!(verify_log(&edited, &roots, None).is_err());
-    }
-    // The control: the same change approved with the registered salt.
-    let mut edited = log.clone();
-    edited.entries.push(person_gate::state::Entry {
-        body,
-        prev: state.head.clone(),
-        assertion: Some(
-            local::passphrase_assertion(PASS, &registered, &client_data(Ceremony::Get, &change))
-                .unwrap(),
-        ),
-    });
-    verify_log(&edited, &roots, None).unwrap();
-}
-
-#[test]
-fn a_passphrase_key_is_refused_while_a_security_key_is_required() {
-    let key = Arc::new(SoftAuthenticator::new(Mode::SecurityKey));
-    let pass = Arc::new(PassphraseAuthenticator::new(Answers::new(&[PASS])));
-    let roots = linux_roots();
-    let (log, state) = ops::setup(
-        key.as_ref(),
-        &roots,
-        "key",
-        Attachment::Any,
-        Settings::default(),
-    )
-    .unwrap();
-    let both = Split {
-        register: pass.clone(),
-        assert: key.clone(),
-    };
-    let (log, state) = ops::change(
-        &both,
-        &roots,
-        &log,
-        ops::with_new_key(&state, "passphrase"),
-        Attachment::Passphrase,
-    )
-    .unwrap();
-    let pp = state
-        .keys
-        .iter()
-        .find(|k| k.key.kind == KeyKind::Passphrase)
-        .unwrap()
-        .key
-        .credential_id
-        .clone();
-    let challenge = random_bytes().unwrap();
-    let a =
-        local::passphrase_assertion(PASS, &pp, &client_data(Ceremony::Get, &challenge)).unwrap();
-    state.verify_assertion(&a, &challenge, 0).unwrap();
-
-    let mut body = state.body.clone();
-    body.settings.require_security_key = true;
-    let (_, state) = ops::change(key.as_ref(), &roots, &log, body, Attachment::Any).unwrap();
-    let err = state.verify_assertion(&a, &challenge, 0).unwrap_err();
-    assert!(err.to_string().contains("only a security key"), "{err}");
-    assert!(!state.credential_ids().contains(&pp));
-}
-
-// ---- Security keys over CTAP2 ---------------------------------------------
+// ---- Security keys over HID: touch only, never a PIN -------------------------
 
 fn never() -> bool {
     false
 }
 
-#[test]
-fn a_security_key_over_ctap_registers_and_approves_through_the_same_checks() {
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+/// The roots the Linux app uses, with the test roots injected.
+fn linux_roots() -> Roots {
+    test_roots().with_fido_u2f(true)
+}
+
+fn key(opts: SoftKeyOptions) -> (Arc<SoftAuthenticator>, SoftCtapKey) {
     let soft = Arc::new(SoftAuthenticator::new(Mode::SecurityKey));
+    // A real key reports no verification when none was asked for.
     soft.set_verified(false);
-    let dev = SoftCtapKey::new(soft.clone(), None);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let dev = SoftCtapKey::new(soft.clone(), opts);
+    (soft, dev)
+}
+
+/// Register on `dev` and check the result with `roots`.
+fn register(dev: &SoftCtapKey, exclude: &[Vec<u8>]) -> ([u8; 32], Registration) {
     let challenge = random_bytes().unwrap();
     let cd = client_data(Ceremony::Create, &challenge);
-    let no_pin = || -> Result<String, AuthError> { panic!("no PIN is needed") };
-    let obj =
-        ctap::register_on(&dev, &cd, &[7; 16], "gate", &[], deadline, &never, &no_pin).unwrap();
-    let reg = Registration {
-        attestation_object: obj,
-        client_data_json: cd,
-    };
-    let key = verify_registration(&reg, &challenge, &test_roots(), Some(now_secs())).unwrap();
+    let obj = ctap::register_on(dev, &cd, &[7; 16], "gate", exclude, deadline(), &never).unwrap();
+    (
+        challenge,
+        Registration {
+            attestation_object: obj,
+            client_data_json: cd,
+        },
+    )
+}
+
+fn assert_with(dev: &SoftCtapKey, allow: &[Vec<u8>]) -> ([u8; 32], Assertion) {
+    let challenge = random_bytes().unwrap();
+    let cd = client_data(Ceremony::Get, &challenge);
+    let (id, auth, sig) = ctap::assert_on(dev, &cd, allow, deadline(), &never).unwrap();
+    (
+        challenge,
+        Assertion {
+            credential_id: id,
+            authenticator_data: auth,
+            client_data_json: cd,
+            signature: sig,
+        },
+    )
+}
+
+fn fmt_of(obj: &[u8]) -> String {
+    let v: ciborium::value::Value = ciborium::from_reader(obj).unwrap();
+    v.as_map()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| k.as_text() == Some("fmt"))
+        .unwrap()
+        .1
+        .as_text()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_security_key_over_ctap_registers_and_approves_with_a_touch_and_no_verification() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: true,
+        pin_set: false,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: false,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    assert_eq!(fmt_of(&reg.attestation_object), "packed");
+    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
     assert_eq!(key.kind, KeyKind::SecurityKey);
-    assert!(!key.uv);
+    assert!(!key.uv, "no verification was asked, none is expected later");
     // The same key from the bundled roots only: refused (software root).
     assert!(verify_registration(&reg, &challenge, &Roots::bundled(), Some(now_secs())).is_err());
 
-    let challenge = random_bytes().unwrap();
-    let cd = client_data(Ceremony::Get, &challenge);
     let allow = vec![key.credential_id.clone()];
-    let (id, auth, sig) =
-        ctap::assert_on(&dev, &cd, &allow, false, deadline, &never, &no_pin).unwrap();
-    let a = Assertion {
-        credential_id: id,
-        authenticator_data: auth,
-        client_data_json: cd,
-        signature: sig,
-    };
+    let (challenge, a) = assert_with(&dev, &allow);
     verify_assertion(&key, &a, &challenge, 0).unwrap();
+    assert!(!dev.asked_for_verification());
+
     // Excluded when already registered.
     let cd = client_data(Ceremony::Create, &random_bytes().unwrap());
-    let err = ctap::register_on(
-        &dev, &cd, &[7; 16], "gate", &allow, deadline, &never, &no_pin,
-    )
-    .unwrap_err();
+    let err =
+        ctap::register_on(&dev, &cd, &[7; 16], "gate", &allow, deadline(), &never).unwrap_err();
     assert!(err.to_string().contains("already registered"), "{err}");
 }
 
 #[test]
-fn a_security_key_with_a_pin_needs_the_right_pin_and_its_assertions_must_be_verified() {
-    let soft = Arc::new(SoftAuthenticator::new(Mode::SecurityKey));
-    soft.set_verified(false);
-    let dev = SoftCtapKey::new(soft.clone(), Some("4826"));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let pin = |p: &'static str| move || -> Result<String, AuthError> { Ok(p.to_owned()) };
-
-    let challenge = random_bytes().unwrap();
-    let cd = client_data(Ceremony::Create, &challenge);
-    let err = ctap::register_on(
-        &dev,
-        &cd,
-        &[7; 16],
-        "gate",
-        &[],
-        deadline,
-        &never,
-        &pin("1111"),
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("PIN is wrong"), "{err}");
-    let obj = ctap::register_on(
-        &dev,
-        &cd,
-        &[7; 16],
-        "gate",
-        &[],
-        deadline,
-        &never,
-        &pin("4826"),
-    )
-    .unwrap();
-    let reg = Registration {
-        attestation_object: obj,
-        client_data_json: cd,
-    };
-    let key = verify_registration(&reg, &challenge, &test_roots(), Some(now_secs())).unwrap();
-    assert!(key.uv, "a PIN registration is user-verified");
-
-    let allow = vec![key.credential_id.clone()];
-    let challenge = random_bytes().unwrap();
-    let cd = client_data(Ceremony::Get, &challenge);
-    // Without the PIN the assertion is not verified: refused for this key.
-    let (id, auth, sig) =
-        ctap::assert_on(&dev, &cd, &allow, false, deadline, &never, &pin("4826")).unwrap();
-    let a = Assertion {
-        credential_id: id,
-        authenticator_data: auth,
-        client_data_json: cd.clone(),
-        signature: sig,
-    };
-    assert!(verify_assertion(&key, &a, &challenge, 0).is_err());
-    // A wrong PIN: refused by the key.
-    assert!(ctap::assert_on(&dev, &cd, &allow, true, deadline, &never, &pin("0000")).is_err());
-    // The right PIN: verified.
-    let (id, auth, sig) =
-        ctap::assert_on(&dev, &cd, &allow, true, deadline, &never, &pin("4826")).unwrap();
-    let a = Assertion {
-        credential_id: id,
-        authenticator_data: auth,
-        client_data_json: cd,
-        signature: sig,
-    };
-    let last = 1;
-    verify_assertion(&key, &a, &challenge, last).unwrap();
+fn a_security_key_with_a_pin_set_registers_and_approves_without_the_pin() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: true,
+        pin_set: true,
+        make_cred_uv_not_rqd: true,
+        demands_pin_anyway: false,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    assert_eq!(dev.registered_over(), (true, false));
+    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
+    assert!(!key.uv);
+    let (challenge, a) = assert_with(&dev, std::slice::from_ref(&key.credential_id));
+    verify_assertion(&key, &a, &challenge, 0).unwrap();
+    assert!(
+        !dev.asked_for_verification(),
+        "the app asked the key for its PIN or for verification"
+    );
 }
 
-/// What each platform's app accepts without a vendor chain: a passphrase
-/// key only on Linux, a Secure Enclave key only on macOS (live-checked),
-/// neither on Windows, where Windows Hello and security keys attest.
 #[test]
-fn the_platform_roots_accept_a_passphrase_only_on_linux_and_an_enclave_key_only_on_macos() {
+fn a_key_that_needs_its_pin_for_ctap2_registers_over_u2f_and_approves_with_a_touch() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: true,
+        pin_set: true,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: false,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    assert_eq!(dev.registered_over(), (false, true));
+    assert_eq!(fmt_of(&reg.attestation_object), "fido-u2f");
+    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
+    assert_eq!(key.kind, KeyKind::SecurityKey);
+    assert!(!key.uv);
+    let allow = vec![key.credential_id.clone()];
+    let (challenge, a) = assert_with(&dev, &allow);
+    verify_assertion(&key, &a, &challenge, 0).unwrap();
+    assert!(!dev.asked_for_verification());
+    // Already registered: the U2F path refuses it too.
+    let cd = client_data(Ceremony::Create, &random_bytes().unwrap());
+    let err =
+        ctap::register_on(&dev, &cd, &[7; 16], "gate", &allow, deadline(), &never).unwrap_err();
+    assert!(err.to_string().contains("already registered"), "{err}");
+}
+
+#[test]
+fn a_key_that_demands_its_pin_despite_its_options_falls_back_to_u2f() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: true,
+        pin_set: false,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: true,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    assert_eq!(dev.registered_over(), (false, true));
+    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
+    assert!(!key.uv);
+    assert!(!dev.asked_for_verification());
+}
+
+#[test]
+fn a_u2f_only_key_registers_and_approves_over_u2f() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: false,
+        pin_set: false,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: false,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    let key = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap();
+    let (challenge, a) = assert_with(&dev, std::slice::from_ref(&key.credential_id));
+    verify_assertion(&key, &a, &challenge, 0).unwrap();
+    // A second assertion: the counter moves on.
+    let (challenge, b) = assert_with(&dev, std::slice::from_ref(&key.credential_id));
+    verify_assertion(&key, &b, &challenge, 1).unwrap();
+    // Assertions are bound to their own challenge.
+    assert!(verify_assertion(&key, &a, &challenge, 0).is_err());
+}
+
+#[test]
+fn a_fido_u2f_attestation_chaining_to_an_unknown_root_is_refused() {
+    let (soft, dev) = key(SoftKeyOptions {
+        ctap2: false,
+        pin_set: false,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: false,
+    });
+    soft.set_mode(Mode::UnknownRoot);
+    let (challenge, reg) = register(&dev, &[]);
+    let err = verify_registration(&reg, &challenge, &linux_roots(), Some(now_secs())).unwrap_err();
+    assert!(err.to_string().contains("trusted hardware root"), "{err}");
+    // Chained to the test root but checked against the bundled roots only.
+    soft.set_mode(Mode::SecurityKey);
+    let (challenge, reg) = register(&dev, &[]);
+    let bundled = Roots::bundled().with_fido_u2f(true);
+    assert!(verify_registration(&reg, &challenge, &bundled, Some(now_secs())).is_err());
+}
+
+#[test]
+fn a_fido_u2f_attestation_is_refused_outside_the_linux_security_key_path() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: false,
+        pin_set: false,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: false,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    let err = verify_registration(&reg, &challenge, &test_roots(), Some(now_secs())).unwrap_err();
+    assert!(err.to_string().contains("fido-u2f"), "{err}");
+}
+
+#[test]
+fn a_fido_u2f_registration_whose_signature_does_not_cover_it_is_refused() {
+    let (_, dev) = key(SoftKeyOptions {
+        ctap2: false,
+        pin_set: false,
+        make_cred_uv_not_rqd: false,
+        demands_pin_anyway: false,
+    });
+    let (challenge, reg) = register(&dev, &[]);
+    // The same registration presented for another challenge.
+    let other = random_bytes().unwrap();
+    let moved = Registration {
+        attestation_object: reg.attestation_object.clone(),
+        client_data_json: client_data(Ceremony::Create, &other),
+    };
+    assert!(verify_registration(&moved, &other, &linux_roots(), Some(now_secs())).is_err());
+    // Another registration's signature.
+    let (_, second) = register(&dev, &[]);
+    let mut forged = reg.clone();
+    forged.attestation_object =
+        with_sig(&reg.attestation_object, sig_of(&second.attestation_object));
+    let err =
+        verify_registration(&forged, &challenge, &linux_roots(), Some(now_secs())).unwrap_err();
+    assert!(err.to_string().contains("does not verify"), "{err}");
+}
+
+/// What each platform's app accepts beyond the vendor-attested formats:
+/// `fido-u2f` (security keys the app registers over U2F) only on Linux, a
+/// Secure Enclave key only on macOS (live-checked), neither on Windows.
+#[test]
+fn the_platform_roots_accept_u2f_only_on_linux_and_an_enclave_key_only_on_macos() {
     let roots = Roots::for_this_platform();
-    assert_eq!(roots.local().passphrase, cfg!(target_os = "linux"));
+    assert_eq!(roots.local().fido_u2f, cfg!(target_os = "linux"));
     assert_eq!(roots.local().enclave.is_some(), cfg!(target_os = "macos"));
-    assert!(!Roots::bundled().local().passphrase);
+    assert!(!Roots::bundled().local().fido_u2f);
     assert!(Roots::bundled().local().enclave.is_none());
 }

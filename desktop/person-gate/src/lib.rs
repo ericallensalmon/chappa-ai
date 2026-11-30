@@ -24,7 +24,7 @@
 //!
 //! Backends: Windows (`webauthn.dll`) in `windows`; macOS (a Secure
 //! Enclave key behind Touch ID) in `macos`; Linux (security keys over
-//! CTAP2 on hidraw, see [`ctap`], or a passphrase key, see [`local`]) in
+//! CTAP2 or U2F on hidraw, touch only, see [`ctap`]) in
 //! `linux`. The software authenticator in `soft` exists only under the
 //! `soft-authenticator` feature, which a release build cannot carry.
 

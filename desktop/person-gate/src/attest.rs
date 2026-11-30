@@ -6,11 +6,11 @@
 //! for security keys, `tpm` for Windows Hello. `none`, self attestation
 //! (`packed` without `x5c`) and every other format are refused.
 //!
-//! Two credentials the app makes itself have no vendor chain and are
-//! accepted only where [`crate::roots::LocalPolicy`] says so: a Secure
-//! Enclave key (macOS, checked live on this machine) and a
-//! passphrase-derived key (Linux, the documented weaker fallback). See
-//! [`crate::local`].
+//! Two formats are accepted only where [`crate::roots::LocalPolicy`] says
+//! so: a Secure Enclave key the app makes itself (macOS, no vendor chain,
+//! checked live on this machine; see [`crate::local`]) and `fido-u2f`
+//! (Linux, security keys the app registers over U2F so it never needs the
+//! key's PIN; chained to the same bundled roots).
 
 use ciborium::value::Value;
 use x509_cert::der::asn1::ObjectIdentifier;
@@ -36,9 +36,6 @@ pub enum KeyKind {
     /// The machine's own authenticator: the TPM behind Windows Hello
     /// (`tpm`) or a Secure Enclave key behind Touch ID.
     Platform,
-    /// A key derived from a passphrase typed in the app: no hardware, the
-    /// weaker fallback.
-    Passphrase,
 }
 
 /// The parts of an attestation object.
@@ -153,13 +150,13 @@ pub fn verify_statement(
             crate::tpm::verify(&obj.att_stmt, &signed, attested, roots, now)?;
             Ok(KeyKind::Platform)
         }
+        "fido-u2f" => {
+            verify_fido_u2f(obj, auth, attested, client_data_hash, roots, now)?;
+            Ok(KeyKind::SecurityKey)
+        }
         crate::local::FMT_SECURE_ENCLAVE => {
             crate::local::verify_enclave_statement(&obj.att_stmt, &signed, attested, roots)?;
             Ok(KeyKind::Platform)
-        }
-        crate::local::FMT_PASSPHRASE => {
-            crate::local::verify_passphrase_statement(&obj.att_stmt, &signed, attested, roots)?;
-            Ok(KeyKind::Passphrase)
         }
         "none" => Err(GateError::refused(
             "the authenticator gave no attestation, so it cannot be told from software; use a security key or Windows Hello with a TPM",
@@ -168,6 +165,63 @@ pub fn verify_statement(
             "attestation format `{other}` is not accepted; only security keys (packed) and TPM-backed Windows Hello (tpm) are"
         ))),
     }
+}
+
+/// `fido-u2f` (WebAuthn §8.6): accepted only where the app registers
+/// security keys over U2F itself (Linux, where CTAP2 would need the key's
+/// PIN). One P-256 attestation certificate, its signature over
+/// `00 ‖ rpIdHash ‖ clientDataHash ‖ credentialId ‖ publicKey`, and that
+/// certificate chained to the bundled security-key roots.
+fn verify_fido_u2f(
+    obj: &AttestationObject,
+    auth: &AuthData,
+    attested: &crate::authdata::AttestedCredential,
+    client_data_hash: &[u8; 32],
+    roots: &Roots,
+    now: Option<u64>,
+) -> Result<(), GateError> {
+    if !roots.local().fido_u2f {
+        return Err(GateError::refused(
+            "attestation format `fido-u2f` is accepted only from the app's own security-key client",
+        ));
+    }
+    if obj
+        .att_stmt
+        .iter()
+        .any(|(k, _)| !matches!(k.as_text(), Some("sig") | Some("x5c")))
+    {
+        return Err(GateError::malformed(
+            "attestation statement",
+            "an unexpected member",
+        ));
+    }
+    let x5c = stmt_x5c(&obj.att_stmt)?;
+    if x5c.len() != 1 {
+        return Err(GateError::refused(
+            "a U2F attestation carries exactly one certificate",
+        ));
+    }
+    if chain::key_type(&x5c[0])? != chain::KeyType::P256 {
+        return Err(GateError::refused("a U2F attestation certificate is P-256"));
+    }
+    let cose::PublicKey::Es256 { point } = &attested.public_key else {
+        return Err(GateError::refused("a U2F credential is P-256"));
+    };
+    if attested.aaguid != [0u8; 16] {
+        return Err(GateError::refused("a U2F credential names no model"));
+    }
+    let mut data = vec![0u8];
+    data.extend_from_slice(&auth.rp_id_hash);
+    data.extend_from_slice(client_data_hash);
+    data.extend_from_slice(&attested.credential_id);
+    data.extend_from_slice(point);
+    chain::verify_with(
+        &x5c[0],
+        Hash::Sha256,
+        &data,
+        stmt_bytes(&obj.att_stmt, "sig")?,
+    )?;
+    chain::verify_chain(&x5c, roots, Family::SecurityKey, now)
 }
 
 /// The packed leaf's requirements (WebAuthn §8.2.1): version 3, OU

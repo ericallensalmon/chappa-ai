@@ -64,6 +64,7 @@
 //! unknown placeholder is an error that names it, never silently kept, so a
 //! typo in a URL template fails at validation instead of at runtime.
 
+pub mod admin_policy;
 pub mod checks;
 pub mod child_env;
 pub mod cli;

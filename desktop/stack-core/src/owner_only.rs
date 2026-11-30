@@ -176,7 +176,7 @@ pub fn is_owner_only(_path: &Path) -> io::Result<bool> {
 /// The Win32 calls behind the Windows side: the process token's user SID
 /// and the file's access list as the system holds it.
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::io;
     use std::path::Path;
     use std::sync::OnceLock;
@@ -249,6 +249,88 @@ mod win {
             }
             let user = &*(buf.as_ptr() as *const TOKEN_USER);
             sid_string(user.User.Sid)
+        }
+    }
+
+    /// The owner's SID and the access list of `path`, each entry with
+    /// whether it applies to this process's token (`None`: no access list,
+    /// which grants everyone everything). For the machine-wide policy.
+    pub fn owner_and_aces(
+        path: &Path,
+    ) -> io::Result<(String, Option<Vec<crate::admin_policy::AceFact>>)> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::{
+            CheckTokenMembership, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: as in `is_owner_only`; the owner SID, DACL and ACE
+        // pointers point into the descriptor and are read before it is
+        // freed.
+        unsafe {
+            let mut owner: PSID = std::ptr::null_mut();
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let rc = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            if rc != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+            let result = (|| -> io::Result<(String, Option<Vec<crate::admin_policy::AceFact>>)> {
+                if owner.is_null() {
+                    return Err(io::Error::other("no owner"));
+                }
+                let owner_sid = sid_string(owner)?;
+                if dacl.is_null() {
+                    return Ok((owner_sid, None));
+                }
+                let mut info = ACL_SIZE_INFORMATION::default();
+                if GetAclInformation(
+                    dacl,
+                    (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+                    std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut aces = Vec::new();
+                for i in 0..info.AceCount {
+                    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                    if GetAce(dacl, i, &mut ace) == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let header = &*(ace as *const ACE_HEADER);
+                    let (mask, applies) = if header.AceType <= 1 {
+                        // Allow and deny entries share one layout.
+                        let entry = ace as *const ACCESS_ALLOWED_ACE;
+                        let sid = std::ptr::addr_of!((*entry).SidStart) as PSID;
+                        let mut member = 0;
+                        if CheckTokenMembership(std::ptr::null_mut(), sid, &mut member) == 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        ((*entry).Mask, member != 0)
+                    } else {
+                        (0, false)
+                    };
+                    aces.push(crate::admin_policy::AceFact {
+                        ace_type: header.AceType,
+                        inherit_only: header.AceFlags as u32 & INHERIT_ONLY_ACE != 0,
+                        mask,
+                        applies_to_me: applies,
+                    });
+                }
+                Ok((owner_sid, Some(aces)))
+            })();
+            LocalFree(sd);
+            result
         }
     }
 

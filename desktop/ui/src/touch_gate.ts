@@ -11,12 +11,10 @@
 //   request that came from anywhere else. Such a request never opens the
 //   dialog by itself: Windows Hello face recognition needs no deliberate
 //   act, so a dialog nobody expected could be approved by a glance.
-// There is no fallback to a click: Cancel cancels.
-//
-// A passphrase (the weaker fallback on Linux) and a security key's PIN have
-// no system dialog: Rust asks for them through `gate://secret` and this
-// module shows the field, saying plainly that typing in the app is weaker
-// than a touch.
+// There is no fallback to a click: Cancel cancels. The app never takes a
+// secret typed into its own window (no passphrase, no security-key PIN): a
+// machine without an authenticator stays locked unless an administrator
+// turns the gate off for it, and then a banner says so.
 
 import * as ipc from "./ipc";
 
@@ -46,12 +44,12 @@ const PILL_CSS =
 export const TOUCH_PROMPT = "Touch your security key or confirm with Windows Hello";
 /** What a locked gated action says. */
 export const LOCKED_TEXT = "Set up confirmation of protected actions to trust projects";
-/** The shortest passphrase Rust accepts. */
-export const MIN_PASSPHRASE = 12;
-/** What a typed secret is worth, said where it is typed. */
-export const TYPED_SECRET_TEXT =
-  "Typed here, in the app: a program running as you that reads the app's memory or types for you can defeat " +
-  "a passphrase. A security key's touch cannot be faked that way.";
+/** The banner while an administrator's policy turns the gate off. */
+export const UNPROTECTED_TEXT = "Unprotected — an administrator turned off the security-key gate on this machine";
+/** What setup says when this machine has no authenticator. */
+export const NO_AUTHENTICATOR_TEXT =
+  "No security key or built-in authenticator? Gated actions stay locked. An administrator can turn the gate " +
+  "off for this machine by running this once (the app never does it):";
 
 let promptText = TOUCH_PROMPT;
 
@@ -64,26 +62,49 @@ export function setPromptText(text: string | undefined): void {
 export interface SetupChoice {
   label: string;
   attachment: ipc.GateAttachment;
-  /** The documented weaker option: said on the button. */
-  weaker: boolean;
 }
 
-/** The setup choices a platform offers. Pure. Linux has no built-in
- *  authenticator: a security key, or a passphrase labelled weaker. macOS:
- *  Touch ID (a Secure Enclave key). Windows: whatever the system dialog
- *  offers (Windows Hello or a security key). */
-export function setupChoices(platform: ipc.GateStatusDto["platform"] | undefined): SetupChoice[] {
+/** The setup choice a platform offers. Pure. Linux has no built-in
+ *  authenticator: a security key, touch only. macOS: Touch ID (a Secure
+ *  Enclave key). Windows: whatever the system dialog offers (Windows Hello
+ *  or a security key). Never a typed secret. */
+export function setupChoice(platform: ipc.GateStatusDto["platform"] | undefined): SetupChoice {
   switch (platform) {
     case "linux":
-      return [
-        { label: "Use a security key", attachment: "cross-platform", weaker: false },
-        { label: "Use a passphrase instead (weaker)", attachment: "passphrase", weaker: true },
-      ];
+      return { label: "Use a security key", attachment: "cross-platform" };
     case "macos":
-      return [{ label: "Set up Touch ID", attachment: "platform", weaker: false }];
+      return { label: "Set up Touch ID", attachment: "platform" };
     default:
-      return [{ label: "Set up", attachment: "any", weaker: false }];
+      return { label: "Set up", attachment: "any" };
   }
+}
+
+/** The administrator's way out, as the window shows it: plain text, the
+ *  command to copy, where the policy file goes. Never a button that runs
+ *  it. */
+export function adminHelp(status: ipc.GateStatusDto): HTMLDivElement {
+  const box = el("div", "margin:0 0 10px;");
+  box.dataset.role = "gateAdminHelp";
+  box.appendChild(el("p", MUTED_CSS, NO_AUTHENTICATOR_TEXT));
+  const cmd = el(
+    "pre",
+    "margin:0 0 6px;padding:6px 8px;white-space:pre-wrap;word-break:break-all;background:#16181d;" +
+      "border:1px solid #2a2c31;border-radius:6px;font:12px ui-monospace,monospace;user-select:all;",
+    status.adminCommand,
+  );
+  cmd.dataset.role = "gateAdminCommand";
+  box.appendChild(cmd);
+  const where = status.platform === "windows" ? "an elevated PowerShell" : "a terminal (it asks for your password)";
+  box.appendChild(
+    el(
+      "p",
+      MUTED_CSS,
+      `Run it in ${where}. It writes ${status.policyPath ?? "the policy file"}, which only an administrator can ` +
+        "change; the app then shows a permanent “Unprotected” banner. Anyone with administrator rights can do " +
+        "anything on this machine anyway.",
+    ),
+  );
+  return box;
 }
 
 /** The setup dialog's title. Pure. */
@@ -100,7 +121,6 @@ export function setupTitle(platform: ipc.GateStatusDto["platform"] | undefined):
 
 /** A setup choice's key label. Pure. */
 export function choiceLabel(choice: SetupChoice): string {
-  if (choice.attachment === "passphrase") return "Passphrase";
   if (choice.attachment === "platform") return "This Mac";
   if (choice.attachment === "cross-platform") return "Security key";
   return "This computer or security key";
@@ -211,6 +231,7 @@ export async function withHold<T>(what: string, run: () => Promise<T>, holdSecs 
 export class GateIndicators {
   private readonly pill: HTMLButtonElement;
   private readonly windowPill: HTMLButtonElement;
+  private readonly banner: HTMLDivElement;
   private status: ipc.GateStatusDto | null = null;
   private tick: ReturnType<typeof setInterval> | null = null;
   private windowLeft = 0;
@@ -223,7 +244,14 @@ export class GateIndicators {
     this.windowPill.dataset.role = "gateWindow";
     this.windowPill.title = "Approvals in the app go through without a touch until this runs out. Click to close it now.";
     this.windowPill.addEventListener("click", () => void ipc.gateCloseWindow().then(() => this.refresh()));
-    document.body.append(this.pill, this.windowPill);
+    this.banner = el(
+      "div",
+      "position:fixed;z-index:240;left:0;right:0;bottom:0;padding:4px 12px;text-align:center;" +
+        "background:#3b2300;color:#f0b35e;font:12px system-ui,sans-serif;display:none;",
+      UNPROTECTED_TEXT,
+    );
+    this.banner.dataset.role = "gateUnprotected";
+    document.body.append(this.pill, this.windowPill, this.banner);
   }
 
   async refresh(): Promise<void> {
@@ -237,6 +265,7 @@ export class GateIndicators {
   render(status: ipc.GateStatusDto): void {
     this.status = status;
     setPromptText(status.prompt);
+    this.banner.style.display = status.state === "unprotected" ? "" : "none";
     const waiting = status.pending.filter((p) => p.waitsForApprove);
     this.pill.style.display = waiting.length ? "" : "none";
     this.pill.textContent = waitingLabel(waiting.length);
@@ -325,144 +354,37 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
         "computer cannot do. One system prompt.",
     ),
   );
-  const choices = setupChoices(status.platform);
-  if (choices.some((c) => c.weaker)) {
-    box.appendChild(
-      el(
-        "p",
-        MUTED_CSS,
-        "No built-in authenticator exists here. A passphrase is the weaker fallback: a program running as " +
-          "you can defeat it. A security key cannot be faked.",
-      ),
-    );
-  }
   if (status.detail) box.appendChild(el("p", MUTED_CSS, status.detail));
+  if (status.adminCommand) box.appendChild(adminHelp(status));
   const error = el("p", "margin:0 0 10px;color:#f0883e;");
   box.appendChild(error);
   const row = el("div", ROW_CSS);
   const later = el("button", BTN_CSS, "Not now");
-  row.append(later);
-  const buttons = choices.map((c) => {
-    const b = el("button", c.weaker ? BTN_CSS : OK_CSS, c.label);
-    b.dataset.role = c.weaker ? "gateSetUpWeaker" : "gateSetUp";
-    row.append(b);
-    return { b, c };
-  });
+  const choice = setupChoice(status.platform);
+  const setUp = el("button", OK_CSS, choice.label);
+  setUp.dataset.role = "gateSetUp";
+  // No authenticator found at all: nothing to set up with.
+  if (!status.authenticator) setUp.disabled = true;
+  row.append(later, setUp);
   box.appendChild(row);
   return new Promise((resolve) => {
     later.addEventListener("click", () => {
       close();
       resolve(false);
     });
-    for (const { b, c } of buttons) {
-      b.addEventListener("click", () => {
-        for (const x of buttons) x.b.disabled = true;
-        error.textContent = c.attachment === "passphrase" ? "" : `${status.prompt || promptText}.`;
-        ipc.gateSetup(choiceLabel(c), c.attachment).then(
-          () => {
-            close();
-            resolve(true);
-          },
-          (err) => {
-            for (const x of buttons) x.b.disabled = false;
-            error.textContent = String(err);
-          },
-        );
-      });
-    }
-  });
-}
-
-/** The passphrase or PIN prompt: resolves with what to send to Rust
- *  (`secret` / `useKey`), or `null` when cancelled. A new passphrase is
- *  typed twice and must be long enough before anything is sent. */
-export function askSecret(
-  request: ipc.GateSecretRequest,
-): { done: Promise<{ secret: string | null; useKey: boolean }>; close: () => void } {
-  const { box, close } = overlay();
-  box.dataset.role = "gateSecret";
-  const isNew = request.kind === "new-passphrase";
-  const isPin = request.kind === "pin";
-  box.appendChild(el("div", TITLE_CSS, isPin ? "Security key PIN" : "Passphrase"));
-  box.appendChild(el("p", LINE_CSS, request.message));
-  if (!isPin) box.appendChild(el("p", MUTED_CSS, TYPED_SECRET_TEXT));
-  const field = (role: string, placeholder: string) => {
-    const f = document.createElement("input");
-    f.type = "password";
-    f.autocomplete = "off";
-    f.placeholder = placeholder;
-    f.dataset.role = role;
-    f.style.cssText =
-      "width:100%;box-sizing:border-box;margin:0 0 8px;padding:5px 8px;border:1px solid #2a2c31;" +
-      "border-radius:6px;background:#16181d;color:#d6d8dc;font:13px system-ui,sans-serif;";
-    box.appendChild(f);
-    return f;
-  };
-  const first = field("gateSecretInput", isPin ? "PIN" : "Passphrase");
-  const again = isNew ? field("gateSecretAgain", "The same passphrase again") : null;
-  const error = el("p", "margin:0 0 10px;color:#f0883e;");
-  box.appendChild(error);
-  const row = el("div", ROW_CSS);
-  const cancel = el("button", BTN_CSS, "Cancel");
-  cancel.dataset.role = "gateSecretCancel";
-  row.appendChild(cancel);
-  let useKey: HTMLButtonElement | null = null;
-  if (request.kind === "passphrase-or-key") {
-    useKey = el("button", BTN_CSS, "Use my security key");
-    useKey.dataset.role = "gateSecretUseKey";
-    row.appendChild(useKey);
-  }
-  const ok = el("button", OK_CSS, "OK");
-  ok.dataset.role = "gateSecretOk";
-  row.appendChild(ok);
-  box.appendChild(row);
-  const done = new Promise<{ secret: string | null; useKey: boolean }>((resolve) => {
-    cancel.addEventListener("click", () => {
-      close();
-      resolve({ secret: null, useKey: false });
-    });
-    useKey?.addEventListener("click", () => {
-      close();
-      resolve({ secret: null, useKey: true });
-    });
-    const submit = () => {
-      const value = first.value;
-      if (isNew && [...value].length < MIN_PASSPHRASE) {
-        error.textContent = `At least ${MIN_PASSPHRASE} characters.`;
-        return;
-      }
-      if (again && again.value !== value) {
-        error.textContent = "The two passphrases differ.";
-        return;
-      }
-      if (value === "") return;
-      close();
-      resolve({ secret: value, useKey: false });
-    };
-    ok.addEventListener("click", submit);
-    for (const f of [first, again]) {
-      f?.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") submit();
-      });
-    }
-  });
-  queueMicrotask(() => first.focus());
-  return { done, close };
-}
-
-/** Show Rust's passphrase / PIN prompts and send the answers back. */
-export async function installSecretPrompt(): Promise<void> {
-  let open: { id: number; close: () => void } | null = null;
-  await ipc.onGateSecret((request) => {
-    open?.close();
-    open = null;
-    if (!request) return;
-    const prompt = askSecret(request);
-    const mine = { id: request.id, close: prompt.close };
-    open = mine;
-    void prompt.done.then(({ secret, useKey }) => {
-      if (open === mine) open = null;
-      return ipc.gateSecret(request.id, secret, useKey).catch(() => undefined);
+    setUp.addEventListener("click", () => {
+      setUp.disabled = true;
+      error.textContent = `${status.prompt || promptText}.`;
+      ipc.gateSetup(choiceLabel(choice), choice.attachment).then(
+        () => {
+          close();
+          resolve(true);
+        },
+        (err) => {
+          setUp.disabled = false;
+          error.textContent = String(err);
+        },
+      );
     });
   });
 }
@@ -480,7 +402,6 @@ export async function installTouchGate(): Promise<void> {
     }
   });
   await ipc.onGateChanged(() => void indicators.refresh());
-  await installSecretPrompt();
   await indicators.refresh();
   try {
     const status = await ipc.gateStatus();

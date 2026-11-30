@@ -114,11 +114,6 @@ impl Authenticator for WindowsAuthenticator {
     }
 
     fn register(&self, req: &RegisterRequest) -> Result<Registration, AuthError> {
-        if req.attachment == Attachment::Passphrase {
-            return Err(AuthError::NotAvailable(
-                "a passphrase is not offered where Windows Hello and security keys are".into(),
-            ));
-        }
         let rp_id = wide(RP_ID);
         let rp_name = wide(RP_NAME);
         let user_name = wide(&req.user_name);
@@ -168,7 +163,7 @@ impl Authenticator for WindowsAuthenticator {
                 pCredentials: exclude_list.as_mut_ptr(),
             },
             dwAuthenticatorAttachment: match req.attachment {
-                Attachment::Any | Attachment::Passphrase => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_ANY,
+                Attachment::Any => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_ANY,
                 Attachment::Platform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM,
                 Attachment::CrossPlatform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM,
             },

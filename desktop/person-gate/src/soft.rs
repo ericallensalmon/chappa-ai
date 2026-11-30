@@ -448,6 +448,66 @@ impl SoftAuthenticator {
         (cred.id.clone(), auth, sign(&cred.pkcs8, &signed))
     }
 
+    /// A U2F register response (without the status word) for `app` over
+    /// `chal`: a new P-256 credential whose key handle is its id, and an
+    /// attestation certificate chained to the test security-key root (in
+    /// `UnknownRoot` mode, to a root nobody bundled).
+    pub(crate) fn u2f_register(&self, app: &[u8; 32], chal: &[u8; 32]) -> Vec<u8> {
+        let mode = *self.mode.lock().unwrap();
+        let issuer = if mode == Mode::UnknownRoot {
+            unknown_ca()
+        } else {
+            ca(Family::SecurityKey)
+        };
+        let pkcs8 = new_key();
+        let point = public_point(&pkcs8);
+        let kh = crate::random_bytes().expect("random").to_vec();
+        let att_key = new_key();
+        let tbs = der::tbs(
+            3,
+            &issuer.subject,
+            &der::name(&[("2.5.4.3", "Test U2F Key")]),
+            &der::spki_p256(&public_point(&att_key)),
+            &[],
+        );
+        let cert = der::cert(&tbs, &sign(&issuer.pkcs8, &tbs));
+        let mut signed = vec![0u8];
+        signed.extend_from_slice(app);
+        signed.extend_from_slice(chal);
+        signed.extend_from_slice(&kh);
+        signed.extend_from_slice(&point);
+        let sig = sign(&att_key, &signed);
+        let mut out = vec![0x05];
+        out.extend_from_slice(&point);
+        out.push(kh.len() as u8);
+        out.extend_from_slice(&kh);
+        out.extend_from_slice(&cert);
+        out.extend_from_slice(&sig);
+        self.creds.lock().unwrap().push(Cred {
+            id: kh,
+            pkcs8,
+            count: 0,
+            enclave: None,
+        });
+        out
+    }
+
+    /// A U2F authenticate response (presence, counter, signature) by the
+    /// credential `kh`, or `None` when it is not this authenticator's.
+    pub(crate) fn u2f_sign(&self, kh: &[u8], app: &[u8; 32], chal: &[u8; 32]) -> Option<Vec<u8>> {
+        let mut creds = self.creds.lock().unwrap();
+        let c = creds.iter_mut().find(|c| c.id == kh)?;
+        c.count += 1;
+        let mut head = vec![0x01];
+        head.extend_from_slice(&c.count.to_be_bytes());
+        let mut signed = app.to_vec();
+        signed.extend_from_slice(&head);
+        signed.extend_from_slice(chal);
+        let mut out = head;
+        out.extend_from_slice(&sign(&c.pkcs8, &signed));
+        Some(out)
+    }
+
     /// The first credential made here among `ids`.
     pub(crate) fn find(&self, ids: &[Vec<u8>]) -> Option<usize> {
         self.creds

@@ -2044,14 +2044,15 @@ export interface GatePendingDto {
 export interface GateKeyDto {
   id: string;
   label: string;
-  /** `platform`: Windows Hello or Touch ID; `passphrase`: the weaker
-   *  fallback where no built-in authenticator exists (Linux). */
-  kind: "security-key" | "platform" | "passphrase";
+  /** `platform`: Windows Hello or Touch ID. */
+  kind: "security-key" | "platform";
   added: number;
 }
 
 export interface GateStatusDto {
-  state: "unavailable" | "setup-required" | "on" | "off";
+  /** `unprotected`: an administrator turned the gate off for this machine
+   *  with the machine-wide policy file. */
+  state: "setup-required" | "on" | "off" | "unprotected";
   detail: string | null;
   authenticator: string | null;
   since: number | null;
@@ -2064,17 +2065,14 @@ export interface GateStatusDto {
   platform: "windows" | "macos" | "linux" | "other";
   /** The in-app text while the system dialog is open. */
   prompt: string;
+  /** The administrator's command that turns the gate off for this machine
+   *  (shown to the person, never run by the app). */
+  adminCommand: string;
+  /** Where that policy file lives. */
+  policyPath: string | null;
 }
 
-export type GateAttachment = "any" | "platform" | "cross-platform" | "passphrase";
-
-/** A passphrase or a security key's PIN the window asks for
- *  (`touch_gate::SecretRequestDto`): no system dialog exists for either. */
-export interface GateSecretRequest {
-  id: number;
-  kind: "new-passphrase" | "passphrase" | "passphrase-or-key" | "pin";
-  message: string;
-}
+export type GateAttachment = "any" | "platform" | "cross-platform";
 
 /** The request a gated command's error carries, or null for any other error. */
 export function touchRequest(err: unknown): GatePendingDto | null {
@@ -2150,17 +2148,6 @@ export function gateCancel(): Promise<void> {
 
 export function gateCloseWindow(): Promise<void> {
   return call("gate_close_window");
-}
-
-/** Answers the open passphrase or PIN prompt `id`: the text typed, the
- *  security key instead (`useKey`), or `null` to cancel. */
-export function gateSecret(id: number, secret: string | null, useKey = false): Promise<void> {
-  return call("gate_secret", { id, secret, useKey });
-}
-
-/** `gate://secret`: a passphrase or PIN prompt to show, or `null` to close it. */
-export function onGateSecret(handler: (request: GateSecretRequest | null) => void): Promise<UnlistenFn> {
-  return listen<GateSecretRequest | null>("gate://secret", (e) => handler(e.payload));
 }
 
 /** `gate://changed`: the gate's state or its waiting list changed. */

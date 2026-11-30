@@ -233,13 +233,15 @@ by the TPM, or on macOS a Secure Enclave key the app makes, which needs
 Touch ID (or your login password) for every use. No attestation exists
 for that last one; the app checks on your Mac that the key is in the
 Secure Enclave and will not sign without you. Security keys on macOS are
-not supported yet. Linux has no built-in authenticator: use a security key
-(the app talks to it directly; your session needs access to the key's
-`/dev/hidraw*` node, which systemd grants for FIDO keys, otherwise add a
-udev rule), or a passphrase as the documented weaker fallback. A
-passphrase is typed in the app, so a program running as you that reads
-the app's memory or types for you defeats it, and "Require a security
-key" refuses it. Decisions the app keeps (a trusted project, an allowed
+not supported yet. Linux has no built-in authenticator, so it takes a
+security key; the app talks to it directly (your session needs access to
+the key's `/dev/hidraw*` node, which systemd grants for FIDO keys,
+otherwise add a udev rule). The app never takes a secret typed into its
+own window: no passphrase, and never a security key's PIN — typed into
+the app it would sit in the same session as any agent, so the touch is the
+proof. A key with a PIN set still registers and approves with a touch
+alone (without the PIN, over the key's U2F interface when its FIDO2 side
+insists on the PIN). Decisions the app keeps (a trusted project, an allowed
 argument list) are stored signed by your key, so a hand-edited record
 opens nothing. A request that did not start in the app's window never
 opens the system dialog by itself: it waits in a list until you press
@@ -247,10 +249,35 @@ Approve. Windows Hello face recognition needs no deliberate act, so
 Settings ▸ Security can require a security key. What it does not stop:
 anything running as you can replace a per-user install (install for all
 users to prevent that), inject into the running app, or click Approve for
-you; and without a vendor attestation (a Touch ID key, a passphrase) it
-can write a fresh gate state around a key of its own, which shows as a new
-"On since" date in Settings ▸ Security. Lost every key? Close the app, delete `<app-config>/gate-state/app`,
-and register again; every kept approval is gone with it.
+you; and without a vendor attestation (a Touch ID key) it can write a fresh
+gate state around a key of its own, which shows as a new "On since" date in
+Settings ▸ Security. Lost every key? Close the app, delete
+`<app-config>/gate-state/app`, and register again; every kept approval is
+gone with it.
+
+**A machine with no authenticator** (no security key, an older Mac
+without a Secure Enclave, a Windows without the WebAuthn API) stays
+locked. Only an administrator can turn the gate off for such a machine,
+with a machine-wide policy file that says `unprotected = true` (blank lines
+and `#` comments allowed, nothing else):
+
+| Platform | Policy file |
+|---|---|
+| Linux | `/etc/chappa-ai/gate-policy` |
+| macOS | `/Library/Application Support/Chappa AI/gate-policy` |
+| Windows | `%ProgramData%\Chappa AI\gate-policy` |
+
+The app honours it only when the file and every folder above it are owned
+by root (Windows: Administrators, SYSTEM or TrustedInstaller) and the
+current user can neither write the file or its folder nor replace or
+re-permission anything on the path; it re-checks on every read. Setup
+shows the exact command for your platform (`sudo …`, or an elevated
+PowerShell on Windows); the app never runs it. While the policy is in
+force, Settings and a permanent banner say "Unprotected — an administrator
+turned off the security-key gate on this machine". Nothing a program
+running as you can write — the app's config, data or gate state — reads
+as unprotected. Anyone with administrator or root rights can do anything
+on the machine anyway, the gate included.
 
 <!-- screenshot: assets/screenshots/trust-prompt.png — The trust prompt for a newly opened project, listing its auto-start commands with their environment and working folder -->
 

@@ -14,12 +14,5 @@ members = ["term-core", "project-model", "stack-core", "chappa-stack", "src-taur
 # vendor/README.md describes, and update the version named here. If cargo
 # warns this patch was not used, the upstream crate is in use again and the
 # fix is gone.
-# The passphrase key's Argon2id runs at full cost in tests too: optimise
-# it even in debug builds so they stay quick.
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.blake2]
-opt-level = 3
-
 [patch.crates-io]
 tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }

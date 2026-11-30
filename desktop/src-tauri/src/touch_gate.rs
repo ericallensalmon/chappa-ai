@@ -12,12 +12,17 @@
 //! registered. The checks themselves are in the `person-gate` crate; this
 //! module keeps the state, the waiting list and the touch window.
 //!
-//! States: *unavailable* (no backend exists on this platform at all:
-//! gated actions behave as before; Windows, macOS and Linux all have one),
-//! *setup required* (no valid signed state — missing, hand-edited, unsigned, or signed by a dropped key: every gated action is
-//! locked, never open), *on*, *off* (a signed "off": the person turned it
-//! off with a touch; gated actions behave as before and Settings says
-//! since when).
+//! States: *setup required* (no valid signed state — missing, hand-edited,
+//! unsigned, or signed by a dropped key — or no authenticator on this
+//! machine at all: every gated action is locked, never open), *on*, *off*
+//! (a signed "off": the person turned it off with a touch; gated actions
+//! behave as before and Settings says since when), *unprotected* (an
+//! administrator wrote the machine-wide policy, see
+//! `stack_core::admin_policy`: gated actions behave as before and the
+//! window says so on a banner). Nothing a same-user process writes into
+//! the app's config or data can produce "off" or "unprotected": the first
+//! needs a key's signature, the second a file only an administrator can
+//! write, re-read on every state read.
 //!
 //! The flow of a gated action: the action calls [`TouchGate::require`].
 //! With a valid approval it goes ahead. Otherwise the request lands in the
@@ -43,9 +48,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use person_gate::authenticator::{
-    Attachment, AuthError, Authenticator, SecretAnswer, SecretKind, SecretPrompt,
-};
+use person_gate::authenticator::{Attachment, Authenticator};
 use person_gate::grant::{verify_grant, ActionKind, Grant, SignedGrant, SCOPE_KEPT, SCOPE_ONCE};
 use person_gate::ops::{self, OpError};
 use person_gate::roots::Roots;
@@ -59,15 +62,18 @@ use stack_core::gate_store::{GateProject, Scope};
 pub const TOUCH_REQUIRED: &str = "touch-required:";
 /// How a gated call fails while the gate is not set up.
 pub const LOCKED: &str = "Set up confirmation of protected actions to trust projects (Settings > Security). Until then this action is locked.";
-/// What Settings says on a platform without any backend.
-pub const UNAVAILABLE: &str = "Confirmation of protected actions is not available on this platform: trust, acknowledgements and destructive actions work as before, with a click.";
+/// Why the gate stays locked on a machine with no authenticator at all.
+pub const NO_AUTHENTICATOR: &str = "No security key or built-in authenticator is available on this machine, so gated actions stay locked. An administrator can turn the gate off for this machine (Settings > Security shows how).";
+/// What the window shows while the machine-wide policy is in force.
+pub const UNPROTECTED: &str =
+    "Unprotected — an administrator turned off the security-key gate on this machine";
 /// The in-app text while the system dialog is open.
 #[cfg(windows)]
 pub const TOUCH_PROMPT: &str = "Touch your security key or confirm with Windows Hello";
 #[cfg(target_os = "macos")]
 pub const TOUCH_PROMPT: &str = "Confirm with Touch ID or your password";
 #[cfg(target_os = "linux")]
-pub const TOUCH_PROMPT: &str = "Touch your security key, or enter your passphrase";
+pub const TOUCH_PROMPT: &str = "Touch your security key";
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub const TOUCH_PROMPT: &str = "Touch your security key";
 /// This platform's name for the status (the window words its copy by it).
@@ -164,7 +170,8 @@ pub fn is_kept(kind: ActionKind) -> bool {
 /// The gate's state as the app judges it.
 #[derive(Debug, Clone)]
 pub enum Mode {
-    Unavailable,
+    /// The machine-wide policy an administrator wrote is in force.
+    Unprotected,
     SetupRequired(String),
     On(VerifiedState),
     Off(VerifiedState),
@@ -182,7 +189,7 @@ pub struct KeyDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusDto {
-    /// unavailable | setup-required | on | off
+    /// setup-required | on | off | unprotected
     pub state: &'static str,
     pub detail: Option<String>,
     pub authenticator: Option<String>,
@@ -198,6 +205,11 @@ pub struct StatusDto {
     pub platform: &'static str,
     /// The in-app text while the system dialog is open.
     pub prompt: &'static str,
+    /// The administrator's command that turns the gate off for this
+    /// machine (shown, never run).
+    pub admin_command: &'static str,
+    /// Where that policy lives.
+    pub policy_path: Option<String>,
 }
 
 /// A request for one gated action.
@@ -233,6 +245,9 @@ pub struct TouchGate {
     /// Told on every change; with the request when one that waits for
     /// Approve arrived (the app raises a notification for it).
     listener: Mutex<Option<Listener>>,
+    /// Whether the machine-wide policy is in force; asked on every state
+    /// read (never cached, so nothing can be planted in between).
+    unprotected: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 static INSTALLED: OnceLock<Arc<TouchGate>> = OnceLock::new();
@@ -244,14 +259,15 @@ pub fn install(gate: Arc<TouchGate>) -> Result<(), String> {
         .map_err(|_| "the touch gate is already installed".to_owned())
 }
 
-/// The installed gate. `None` before setup installs one (and in tests that
-/// do not): gated actions then behave as on a platform without a backend.
+/// The installed gate. `None` only before the app's setup installs one
+/// (first thing at start-up, before any store loads) and in tests that do
+/// not: gated actions then behave as before.
 pub fn installed() -> Option<Arc<TouchGate>> {
     INSTALLED.get().cloned()
 }
 
 /// Whether a kept decision may be used: see [`TouchGate::granted`]. With
-/// no gate installed, as on a platform without a backend: yes.
+/// no gate installed (see [`installed`]): yes.
 pub fn granted(kind: ActionKind, target: &str, content_hash: &str) -> bool {
     installed().is_none_or(|g| g.granted(kind, target, content_hash))
 }
@@ -333,7 +349,8 @@ fn op_error(e: OpError) -> String {
 
 impl TouchGate {
     /// A gate over `store` (the app's own gate records) with the platform's
-    /// authenticator (`None`: no backend here, the gate is unavailable).
+    /// authenticator (`None`: none on this machine; the gate stays locked
+    /// unless an administrator turned it off).
     pub fn new(
         auth: Option<Arc<dyn Authenticator>>,
         roots: Roots,
@@ -345,7 +362,15 @@ impl TouchGate {
             store,
             inner: Mutex::new(Inner::default()),
             listener: Mutex::new(None),
+            unprotected: Box::new(stack_core::admin_policy::machine_unprotected),
         }
+    }
+
+    /// Where the machine-wide policy is asked (tests put a stand-in here;
+    /// the default reads the administrator's file).
+    pub fn with_admin_policy(mut self, unprotected: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.unprotected = unprotected;
+        self
     }
 
     pub fn set_listener(&self, listener: Listener) {
@@ -370,8 +395,11 @@ impl TouchGate {
     /// The gate's state now, from its stored log. Anything that is not a
     /// valid signed log reads as setup required.
     pub fn mode(&self) -> Mode {
+        if (self.unprotected)() {
+            return Mode::Unprotected;
+        }
         if self.auth.is_none() {
-            return Mode::Unavailable;
+            return Mode::SetupRequired(NO_AUTHENTICATOR.to_owned());
         }
         let log = match self.store.read::<GateLog>(Scope::Project, STATE_RECORD) {
             Ok(Some(log)) => log,
@@ -406,13 +434,13 @@ impl TouchGate {
     }
 
     /// Whether a kept decision (`kind` on `target`, for exactly
-    /// `content_hash`) may be used. Unavailable or off: yes (the plain
+    /// `content_hash`) may be used. Unprotected or off: yes (the plain
     /// record decides, as before). Setup required: no. On: only with a
     /// signed grant for exactly this that still verifies against a
     /// registered key; a plain allow flag anywhere else counts for nothing.
     pub fn granted(&self, kind: ActionKind, target: &str, content_hash: &str) -> bool {
         match self.mode() {
-            Mode::Unavailable | Mode::Off(_) => true,
+            Mode::Unprotected | Mode::Off(_) => true,
             Mode::SetupRequired(_) => false,
             Mode::On(state) => self.stored_grant(&state, kind, target, content_hash),
         }
@@ -441,7 +469,7 @@ impl TouchGate {
     /// [`TOUCH_REQUIRED`] with the waiting request.
     pub fn require(&self, action: &Action<'_>, requester: &Requester) -> Result<(), String> {
         let state = match self.mode() {
-            Mode::Unavailable | Mode::Off(_) => return Ok(()),
+            Mode::Unprotected | Mode::Off(_) => return Ok(()),
             Mode::SetupRequired(_) => return Err(LOCKED.to_owned()),
             Mode::On(state) => state,
         };
@@ -568,7 +596,7 @@ impl TouchGate {
         target: &str,
         content_hash: &str,
     ) -> Result<SignedGrant, String> {
-        let auth = self.auth.clone().ok_or(UNAVAILABLE)?;
+        let auth = self.auth.clone().ok_or(NO_AUTHENTICATOR)?;
         let state = match self.mode() {
             Mode::On(s) => s,
             Mode::SetupRequired(_) => return Err(LOCKED.to_owned()),
@@ -646,7 +674,7 @@ impl TouchGate {
     pub fn status(&self) -> StatusDto {
         let mode = self.mode();
         let (state, detail, body, keys) = match &mode {
-            Mode::Unavailable => ("unavailable", Some(UNAVAILABLE.to_owned()), None, vec![]),
+            Mode::Unprotected => ("unprotected", Some(UNPROTECTED.to_owned()), None, vec![]),
             Mode::SetupRequired(why) => ("setup-required", Some(why.clone()), None, vec![]),
             Mode::On(s) | Mode::Off(s) => (
                 if s.body.enabled { "on" } else { "off" },
@@ -691,6 +719,9 @@ impl TouchGate {
             pending: self.pending(),
             platform: PLATFORM,
             prompt: TOUCH_PROMPT,
+            admin_command: stack_core::admin_policy::admin_command(),
+            policy_path: stack_core::admin_policy::machine_policy_path()
+                .map(|p| p.display().to_string()),
         }
     }
 
@@ -714,9 +745,11 @@ impl TouchGate {
     /// prompt registers a key, and a fresh state replaces the old one. The
     /// old keys and every grant they signed are dropped.
     pub fn setup(&self, label: &str, attachment: Attachment) -> Result<(), String> {
-        let auth = self.auth.clone().ok_or(UNAVAILABLE)?;
-        if let Mode::On(_) = self.mode() {
-            return Err("the gate is already on; add a key instead".to_owned());
+        let auth = self.auth.clone().ok_or(NO_AUTHENTICATOR)?;
+        match self.mode() {
+            Mode::On(_) => return Err("the gate is already on; add a key instead".to_owned()),
+            Mode::Unprotected => return Err(UNPROTECTED.to_owned()),
+            _ => {}
         }
         let label = clean_label(label);
         let (log, _) = ops::setup(
@@ -740,7 +773,7 @@ impl TouchGate {
     }
 
     fn change(&self, body: StateBody, attachment: Attachment, hold: bool) -> Result<(), String> {
-        let auth = self.auth.clone().ok_or(UNAVAILABLE)?;
+        let auth = self.auth.clone().ok_or(NO_AUTHENTICATOR)?;
         let Mode::On(_) = self.mode() else {
             return Err("the gate is not on".to_owned());
         };
@@ -861,7 +894,7 @@ pub fn content_hash<T: Serialize>(value: &T) -> String {
 // ---- Tauri commands ---------------------------------------------------------
 
 fn gate() -> Result<Arc<TouchGate>, String> {
-    installed().ok_or_else(|| UNAVAILABLE.to_owned())
+    installed().ok_or_else(|| "the gate is not installed".to_owned())
 }
 
 /// Every gate command runs only for the app's main window.
@@ -873,108 +906,11 @@ fn window_only(window: &tauri::Window) -> Result<(), String> {
     }
 }
 
-// ---- Passphrase and PIN prompts ---------------------------------------------
-
-/// A passphrase or PIN prompt the window shows (`gate://secret`; `null`
-/// closes it).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretRequestDto {
-    pub id: u64,
-    pub kind: SecretKind,
-    pub message: String,
-}
-
-type SecretEmitter = Box<dyn Fn(Option<&SecretRequestDto>) + Send + Sync>;
-
-/// Where a backend asks the person to type a passphrase or a security
-/// key's PIN: there is no system dialog for either, so the app's own
-/// window asks, and only an answer to the prompt that is open counts.
-#[derive(Default)]
-pub struct SecretBridge {
-    emit: Mutex<Option<SecretEmitter>>,
-    open: Mutex<Option<(u64, std::sync::mpsc::Sender<Option<SecretAnswer>>)>>,
-    next: std::sync::atomic::AtomicU64,
-}
-
-/// The process's prompt bridge.
-pub fn secret_bridge() -> Arc<SecretBridge> {
-    static BRIDGE: OnceLock<Arc<SecretBridge>> = OnceLock::new();
-    BRIDGE.get_or_init(Default::default).clone()
-}
-
-impl SecretBridge {
-    /// How a prompt reaches the window.
-    pub fn set_emitter(&self, emit: SecretEmitter) {
-        *self.emit.lock().unwrap_or_else(|e| e.into_inner()) = Some(emit);
-    }
-
-    fn emit(&self, req: Option<&SecretRequestDto>) -> bool {
-        match self.emit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            Some(e) => {
-                e(req);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// The window's answer to prompt `id` (`None`: cancelled).
-    pub fn answer(&self, id: u64, answer: Option<SecretAnswer>) -> Result<(), String> {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        match open.take() {
-            Some((open_id, tx)) if open_id == id => {
-                let _ = tx.send(answer);
-                Ok(())
-            }
-            other => {
-                *open = other;
-                Err("that prompt is no longer open".to_owned())
-            }
-        }
-    }
-}
-
-impl SecretPrompt for SecretBridge {
-    fn ask(&self, kind: SecretKind, message: &str) -> Result<SecretAnswer, AuthError> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        *self.open.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
-        let req = SecretRequestDto {
-            id,
-            kind,
-            message: message.to_owned(),
-        };
-        if !self.emit(Some(&req)) {
-            self.open.lock().unwrap_or_else(|e| e.into_inner()).take();
-            return Err(AuthError::NotAvailable("no window to type into".into()));
-        }
-        let got = rx.recv_timeout(Duration::from_millis(ops::DIALOG_TIMEOUT_MS as u64));
-        {
-            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-            if open.as_ref().is_some_and(|(i, _)| *i == id) {
-                open.take();
-            }
-        }
-        self.emit(None);
-        match got {
-            Ok(Some(answer)) => Ok(answer),
-            _ => Err(AuthError::Cancelled),
-        }
-    }
-
-    fn cancel(&self) {
-        if let Some((_, tx)) = self.open.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = tx.send(None);
-        }
-    }
-}
-
 /// The platform's authenticator, behind the app's main window: Windows'
 /// own WebAuthn API; a Secure Enclave key behind Touch ID on macOS;
-/// security keys over CTAP2 or a passphrase key on Linux (both ask for
-/// what must be typed through [`secret_bridge`]). `None` only where no
-/// backend exists, and on a Windows without the WebAuthn API.
+/// security keys over HID on Linux, touch only. `None` where none exists
+/// (and on a Windows without the WebAuthn API): the gate then stays
+/// locked unless an administrator turned it off for the machine.
 pub fn platform_authenticator(app: &tauri::AppHandle) -> Option<Arc<dyn Authenticator>> {
     #[cfg(windows)]
     {
@@ -999,9 +935,7 @@ pub fn platform_authenticator(app: &tauri::AppHandle) -> Option<Arc<dyn Authenti
     #[cfg(target_os = "linux")]
     {
         let _ = app;
-        Some(Arc::new(person_gate::linux::LinuxAuthenticator::new(
-            secret_bridge(),
-        )))
+        Some(Arc::new(person_gate::linux::LinuxAuthenticator::new()))
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -1039,7 +973,6 @@ pub enum AttachmentArg {
     Any,
     Platform,
     CrossPlatform,
-    Passphrase,
 }
 
 impl From<AttachmentArg> for Attachment {
@@ -1048,7 +981,6 @@ impl From<AttachmentArg> for Attachment {
             AttachmentArg::Any => Attachment::Any,
             AttachmentArg::Platform => Attachment::Platform,
             AttachmentArg::CrossPlatform => Attachment::CrossPlatform,
-            AttachmentArg::Passphrase => Attachment::Passphrase,
         }
     }
 }
@@ -1133,24 +1065,6 @@ pub fn gate_cancel(window: tauri::Window) -> Result<(), String> {
     window_only(&window)?;
     gate()?.cancel();
     Ok(())
-}
-
-/// The window's answer to a passphrase or PIN prompt: the text typed,
-/// "use my security key instead", or nothing (cancelled).
-#[tauri::command]
-pub fn gate_secret(
-    window: tauri::Window,
-    id: u64,
-    secret: Option<String>,
-    use_key: bool,
-) -> Result<(), String> {
-    window_only(&window)?;
-    let answer = if use_key {
-        Some(SecretAnswer::UseKey)
-    } else {
-        secret.map(SecretAnswer::Secret)
-    };
-    secret_bridge().answer(id, answer)
 }
 
 #[tauri::command]

@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use app_lib::agent_tools::{AgentTool, ToolType};
 use app_lib::sources::store::SourceStore;
-use app_lib::touch_gate::{self, Action, Mode, Requester, TouchGate, LOCKED, TOUCH_REQUIRED};
-use person_gate::authenticator::{Attachment, Authenticator, SecretAnswer};
+use app_lib::touch_gate::{
+    self, Action, Mode, Requester, TouchGate, LOCKED, NO_AUTHENTICATOR, TOUCH_REQUIRED, UNPROTECTED,
+};
+use person_gate::authenticator::{Attachment, Authenticator};
 use person_gate::grant::ActionKind;
-use person_gate::local::PassphraseAuthenticator;
 use person_gate::soft::{test_roots, Mode as SoftMode, SoftAuthenticator};
 use stack_core::gate_store::GateStore;
 
@@ -385,81 +386,87 @@ fn a_hand_written_plain_allow_flag_is_ignored() {
     assert!(tool.agent_args_refusal(&extra).is_some());
 }
 
-/// Answer the next passphrase prompt (after `seen` earlier ones) with
-/// `text`; an answer naming another prompt id is refused first.
-fn answer_next(
-    bridge: Arc<touch_gate::SecretBridge>,
-    asked: Arc<std::sync::Mutex<Vec<u64>>>,
-    seen: usize,
-    text: &'static str,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let id = loop {
-            if let Some(id) = asked.lock().unwrap().get(seen).copied() {
-                break id;
-            }
-            assert!(Instant::now() < deadline, "no prompt was shown");
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        assert!(bridge
-            .answer(id + 1, Some(SecretAnswer::Secret(text.into())))
-            .is_err());
-        bridge
-            .answer(id, Some(SecretAnswer::Secret(text.into())))
-            .unwrap();
-    })
+fn every_action() -> Vec<Action<'static>> {
+    ActionKind::ALL
+        .iter()
+        .map(|&kind| Action {
+            kind,
+            target: "t",
+            content_hash: "h",
+            description: "d",
+        })
+        .collect()
 }
 
-/// Where a typed passphrase is the only built-in option, the gate still
-/// fails closed until it is set up, takes the passphrase only as the
-/// answer to the prompt that is open, and a wrong passphrase approves
-/// nothing.
+/// A machine with no authenticator (no key at setup, no Secure Enclave,
+/// no WebAuthn API) and no administrator's policy stays locked.
 #[test]
-fn the_passphrase_gate_locks_until_set_up_and_a_wrong_passphrase_approves_nothing() {
-    const PASS: &str = "correct horse battery staple";
+fn no_authenticator_and_no_policy_locks_every_gated_action() {
     let dir = tempfile::tempdir().unwrap();
-    let bridge = Arc::new(touch_gate::SecretBridge::default());
-    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
-    {
-        let asked = asked.clone();
-        bridge.set_emitter(Box::new(move |r| {
-            if let Some(r) = r {
-                asked.lock().unwrap().push(r.id);
-            }
-        }));
+    let gate = TouchGate::new(None, test_roots(), GateStore::new(dir.path()).app())
+        .with_admin_policy(Box::new(|| false));
+    assert!(matches!(gate.mode(), Mode::SetupRequired(_)));
+    let status = gate.status();
+    assert_eq!(status.state, "setup-required");
+    assert_eq!(status.detail.as_deref(), Some(NO_AUTHENTICATOR));
+    for action in every_action() {
+        assert_eq!(
+            gate.require(&action, &Requester::Window).unwrap_err(),
+            LOCKED
+        );
+        assert!(!gate.granted(action.kind, "t", "h"));
     }
-    let auth: Arc<dyn Authenticator> = Arc::new(PassphraseAuthenticator::new(bridge.clone()));
-    let gate = TouchGate::new(
-        Some(auth),
-        test_roots().with_passphrase(true),
-        GateStore::new(dir.path().join("gate-state")).app(),
-    );
+    assert!(gate.setup("key", Attachment::Any).is_err());
+}
+
+/// What a same-user process can write into the app's own storage never
+/// reads as "unprotected" or "off": a hand-written state that says so,
+/// unsigned, is setup-required.
+#[test]
+fn a_hand_written_unprotected_or_off_gate_state_without_the_policy_reads_as_setup_required() {
+    let f = fixture();
+    let store = GateStore::new(&f.root).app();
+    let forged = [
+        serde_json::json!({"unprotected": true}),
+        serde_json::json!({"version": 1, "entries": [], "unprotected": true}),
+        serde_json::json!({"version": 1, "entries": [{
+            "body": {"enabled": false, "since": 1, "settings": {"touchWindowMinutes": 0, "requireSecurityKey": false}, "credentials": []},
+            "prev": ""
+        }]}),
+    ];
+    for value in forged {
+        store
+            .write(stack_core::gate_store::Scope::Project, "touch-gate", &value)
+            .unwrap();
+        assert!(matches!(f.gate.mode(), Mode::SetupRequired(_)), "{value}");
+        assert_eq!(
+            f.gate.require(&once("p"), &Requester::Window).unwrap_err(),
+            LOCKED
+        );
+    }
+}
+
+/// Only the administrator's policy reads as unprotected; it is asked on
+/// every read, so it takes effect and ends without a restart.
+#[test]
+fn the_admin_policy_opens_the_gate_as_unprotected_and_says_so() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let on = Arc::new(AtomicBool::new(true));
+    let flag = on.clone();
+    let gate = TouchGate::new(None, test_roots(), GateStore::new(dir.path()).app())
+        .with_admin_policy(Box::new(move || flag.load(Ordering::SeqCst)));
+    assert!(matches!(gate.mode(), Mode::Unprotected));
+    let status = gate.status();
+    assert_eq!(status.state, "unprotected");
+    assert_eq!(status.detail.as_deref(), Some(UNPROTECTED));
+    for action in every_action() {
+        gate.require(&action, &Requester::Window).unwrap();
+    }
+    on.store(false, Ordering::SeqCst);
     assert!(matches!(gate.mode(), Mode::SetupRequired(_)));
     assert_eq!(
         gate.require(&once("p"), &Requester::Window).unwrap_err(),
         LOCKED
     );
-
-    let t = answer_next(bridge.clone(), asked.clone(), 0, PASS);
-    gate.setup("passphrase", Attachment::Passphrase).unwrap();
-    t.join().unwrap();
-    assert!(matches!(gate.mode(), Mode::On(_)));
-
-    let id = pending_id(&gate.require(&once("p"), &Requester::Window).unwrap_err());
-    let t = answer_next(
-        bridge.clone(),
-        asked.clone(),
-        1,
-        "correct horse battery stapler",
-    );
-    assert!(gate.approve(&id).is_err());
-    t.join().unwrap();
-    assert!(gate.require(&once("p"), &Requester::Window).is_err());
-
-    let id = pending_id(&gate.require(&once("p"), &Requester::Window).unwrap_err());
-    let t = answer_next(bridge.clone(), asked.clone(), 2, PASS);
-    gate.approve(&id).unwrap();
-    t.join().unwrap();
-    gate.require(&once("p"), &Requester::Window).unwrap();
 }

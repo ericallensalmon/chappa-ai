@@ -1,41 +1,64 @@
 //! A software security key behind the CTAPHID framing, for tests only:
-//! it answers makeCredential, getAssertion and the PIN exchange the way a
-//! real key does, with the software authenticator's credentials, so the
-//! CTAP client is tested end to end without hardware.
+//! it answers getInfo, makeCredential and getAssertion (CTAP2) and U2F
+//! register / authenticate the way a real key does, with the software
+//! authenticator's credentials, so the client is tested end to end without
+//! hardware. It can have a PIN set (then CTAP2 registration refuses
+//! without it unless it advertises `makeCredUvNotRqd`), speak U2F only,
+//! and it records whether a request ever asked for user verification or
+//! carried a PIN proof — the app must never.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ciborium::value::{Integer, Value};
-use ring::agreement;
 
-use crate::authdata::FLAG_UV;
 use crate::authenticator::AuthError;
 use crate::ctap::{self, RawHid, REPORT};
-use crate::sha256;
 use crate::soft::SoftAuthenticator;
 
 const CID: u32 = 0x0102_0304;
+
+/// How the software key behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoftKeyOptions {
+    /// Speaks CTAP2 (else U2F only).
+    pub ctap2: bool,
+    /// A PIN is set on the key.
+    pub pin_set: bool,
+    /// It advertises `makeCredUvNotRqd`.
+    pub make_cred_uv_not_rqd: bool,
+    /// It demands its PIN for makeCredential whatever its options say.
+    pub demands_pin_anyway: bool,
+}
 
 #[derive(Default)]
 struct Wire {
     /// The message being received: (cid, cmd, length, data).
     incoming: Option<(u32, u8, usize, Vec<u8>)>,
     outgoing: VecDeque<[u8; REPORT]>,
-    agreement: Option<agreement::EphemeralPrivateKey>,
-    token: Option<Vec<u8>>,
+    /// Every U2F request that needs a touch answers "no touch yet" once
+    /// first, as a real key does until it is touched.
+    touched: bool,
 }
 
 /// The software key.
 pub struct SoftCtapKey {
     auth: Arc<SoftAuthenticator>,
-    pin: Option<String>,
+    opts: SoftKeyOptions,
     wire: Mutex<Wire>,
+    asked_for_verification: AtomicBool,
+    used_ctap2_register: AtomicBool,
+    used_u2f_register: AtomicBool,
 }
 
 fn int(n: i64) -> Value {
     Value::Integer(Integer::from(n))
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
 }
 
 fn member(m: &[(Value, Value)], k: i64) -> Option<&Value> {
@@ -60,15 +83,46 @@ fn ids(v: Option<&Value>) -> Vec<Vec<u8>> {
     }
 }
 
+fn option(m: &[(Value, Value)], key: i64, name: &str) -> Option<bool> {
+    match member(m, key) {
+        Some(Value::Map(o)) => o
+            .iter()
+            .find(|(k, _)| k.as_text() == Some(name))
+            .and_then(|(_, v)| v.as_bool()),
+        _ => None,
+    }
+}
+
+fn touch(wire: &mut Wire) -> bool {
+    let t = wire.touched;
+    wire.touched = !t;
+    t
+}
+
 impl SoftCtapKey {
-    /// A key with the software authenticator's credentials; with `pin`,
-    /// it insists on the PIN for registrations.
-    pub fn new(auth: Arc<SoftAuthenticator>, pin: Option<&str>) -> SoftCtapKey {
+    pub fn new(auth: Arc<SoftAuthenticator>, opts: SoftKeyOptions) -> SoftCtapKey {
         SoftCtapKey {
             auth,
-            pin: pin.map(str::to_owned),
+            opts,
             wire: Mutex::new(Wire::default()),
+            asked_for_verification: AtomicBool::new(false),
+            used_ctap2_register: AtomicBool::new(false),
+            used_u2f_register: AtomicBool::new(false),
         }
+    }
+
+    /// Whether any request asked for user verification or carried a PIN
+    /// proof.
+    pub fn asked_for_verification(&self) -> bool {
+        self.asked_for_verification.load(Ordering::SeqCst)
+    }
+
+    /// Whether a registration went through (CTAP2, U2F).
+    pub fn registered_over(&self) -> (bool, bool) {
+        (
+            self.used_ctap2_register.load(Ordering::SeqCst),
+            self.used_u2f_register.load(Ordering::SeqCst),
+        )
     }
 
     fn reply(wire: &mut Wire, cid: u32, cmd: u8, data: &[u8]) {
@@ -77,15 +131,7 @@ impl SoftCtapKey {
         }
     }
 
-    /// Check a pinAuth: `None` none given, `Some(Ok)` valid, `Some(Err)` not.
-    fn pin_ok(wire: &Wire, m: &[(Value, Value)], key: i64, cdh: &[u8; 32]) -> Option<bool> {
-        let given = member(m, key)?.as_bytes()?.clone();
-        let token = wire.token.as_ref()?;
-        let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, token);
-        Some(ring::hmac::sign(&k, cdh).as_ref()[..16] == given[..])
-    }
-
-    fn handle_cbor(&self, wire: &mut Wire, req: &[u8]) -> Vec<u8> {
+    fn handle_cbor(&self, req: &[u8]) -> Vec<u8> {
         let (&cmd, body) = req.split_first().expect("a command byte");
         let m = match ciborium::from_reader::<Value, _>(body) {
             Ok(Value::Map(m)) => m,
@@ -103,18 +149,36 @@ impl SoftCtapKey {
                 .unwrap_or([0u8; 32])
         };
         match cmd {
+            ctap::CTAP2_GET_INFO => ok(Value::Map(vec![
+                (
+                    int(1),
+                    Value::Array(vec![text("U2F_V2"), text("FIDO_2_0"), text("FIDO_2_1")]),
+                ),
+                (
+                    int(4),
+                    Value::Map(vec![
+                        (text("clientPin"), Value::Bool(self.opts.pin_set)),
+                        (
+                            text("makeCredUvNotRqd"),
+                            Value::Bool(self.opts.make_cred_uv_not_rqd),
+                        ),
+                    ]),
+                ),
+            ])),
             ctap::CTAP2_MAKE_CREDENTIAL => {
-                let cdh = cdh_of(1);
+                if member(&m, 8).is_some() || option(&m, 7, "uv") == Some(true) {
+                    self.asked_for_verification.store(true, Ordering::SeqCst);
+                }
                 if self.auth.find(&ids(member(&m, 5))).is_some() {
                     return vec![ctap::ERR_CREDENTIAL_EXCLUDED];
                 }
-                let uv = match (Self::pin_ok(wire, &m, 8, &cdh), &self.pin) {
-                    (Some(true), _) => FLAG_UV,
-                    (Some(false), _) => return vec![ctap::ERR_PIN_AUTH_INVALID],
-                    (None, Some(_)) => return vec![ctap::ERR_PIN_REQUIRED],
-                    (None, None) => 0,
-                };
-                let obj = self.auth.attestation_for_hash(&cdh, uv);
+                if self.opts.demands_pin_anyway
+                    || (self.opts.pin_set && !self.opts.make_cred_uv_not_rqd)
+                {
+                    return vec![ctap::ERR_PIN_REQUIRED];
+                }
+                self.used_ctap2_register.store(true, Ordering::SeqCst);
+                let obj = self.auth.attestation_for_hash(&cdh_of(1), 0);
                 let Ok(Value::Map(o)) = ciborium::from_reader::<Value, _>(&obj[..]) else {
                     unreachable!("the soft authenticator writes a map")
                 };
@@ -131,82 +195,69 @@ impl SoftCtapKey {
                 ]))
             }
             ctap::CTAP2_GET_ASSERTION => {
-                let cdh = cdh_of(2);
+                if member(&m, 6).is_some() || option(&m, 5, "uv") == Some(true) {
+                    self.asked_for_verification.store(true, Ordering::SeqCst);
+                }
+                if option(&m, 5, "up") != Some(true) {
+                    // The app always asks for presence explicitly.
+                    return vec![0x2C];
+                }
                 let Some(n) = self.auth.find(&ids(member(&m, 3))) else {
                     return vec![ctap::ERR_NO_CREDENTIALS];
                 };
-                let uv = match Self::pin_ok(wire, &m, 6, &cdh) {
-                    Some(true) => FLAG_UV,
-                    Some(false) => return vec![ctap::ERR_PIN_AUTH_INVALID],
-                    None => 0,
-                };
-                let (id, auth, sig) = self.auth.sign_hash(n, &cdh, uv);
+                let (id, auth, sig) = self.auth.sign_hash(n, &cdh_of(2), 0);
                 ok(Value::Map(vec![
                     (
                         int(1),
                         Value::Map(vec![
-                            (Value::Text("id".into()), Value::Bytes(id)),
-                            (Value::Text("type".into()), Value::Text("public-key".into())),
+                            (text("id"), Value::Bytes(id)),
+                            (text("type"), text("public-key")),
                         ]),
                     ),
                     (int(2), Value::Bytes(auth)),
                     (int(3), Value::Bytes(sig)),
                 ]))
             }
-            ctap::CTAP2_CLIENT_PIN => match member(&m, 2).and_then(|v| match v {
-                Value::Integer(i) => Some(i128::from(*i)),
-                _ => None,
-            }) {
-                Some(2) => {
-                    let rng = ring::rand::SystemRandom::new();
-                    let k = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng)
-                        .unwrap();
-                    let p = k.compute_public_key().unwrap().as_ref().to_vec();
-                    wire.agreement = Some(k);
-                    ok(Value::Map(vec![(
-                        int(1),
-                        Value::Map(vec![
-                            (int(1), int(2)),
-                            (int(3), int(-25)),
-                            (int(-1), int(1)),
-                            (int(-2), Value::Bytes(p[1..33].to_vec())),
-                            (int(-3), Value::Bytes(p[33..].to_vec())),
-                        ]),
-                    )]))
-                }
-                Some(5) => {
-                    let Some(Value::Map(peer)) = member(&m, 3) else {
-                        return vec![0x11];
-                    };
-                    let mut point = vec![4u8];
-                    for k in [-2, -3] {
-                        point.extend_from_slice(member(peer, k).unwrap().as_bytes().unwrap());
-                    }
-                    let shared = agreement::agree_ephemeral(
-                        wire.agreement.take().expect("an agreement first"),
-                        &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &point),
-                        sha256,
-                    )
-                    .unwrap();
-                    let enc = member(&m, 6).unwrap().as_bytes().unwrap().clone();
-                    let got = ctap::aes_cbc(&shared, &enc, false).unwrap();
-                    let want = sha256(self.pin.as_deref().unwrap_or("").as_bytes());
-                    if self.pin.is_none() {
-                        return vec![ctap::ERR_PIN_NOT_SET];
-                    }
-                    if got[..] != want[..16] {
-                        return vec![ctap::ERR_PIN_INVALID];
-                    }
-                    let token = crate::random_bytes().unwrap().to_vec();
-                    wire.token = Some(token.clone());
-                    ok(Value::Map(vec![(
-                        int(2),
-                        Value::Bytes(ctap::aes_cbc(&shared, &token, true).unwrap()),
-                    )]))
-                }
-                _ => vec![0x11],
-            },
             _ => vec![0x01],
+        }
+    }
+
+    fn handle_apdu(&self, wire: &mut Wire, apdu: &[u8]) -> Vec<u8> {
+        let sw = |w: u16| w.to_be_bytes().to_vec();
+        if apdu.len() < 7 {
+            return sw(0x6700);
+        }
+        let (ins, p1) = (apdu[1], apdu[2]);
+        let len = u16::from_be_bytes([apdu[5], apdu[6]]) as usize;
+        let data = &apdu[7..(7 + len).min(apdu.len())];
+        let arr = |b: &[u8]| -> [u8; 32] { b.try_into().unwrap() };
+        match ins {
+            ctap::U2F_REGISTER if data.len() == 64 => {
+                if !touch(wire) {
+                    return sw(ctap::SW_NO_TOUCH);
+                }
+                self.used_u2f_register.store(true, Ordering::SeqCst);
+                let mut out = self.auth.u2f_register(&arr(&data[32..]), &arr(&data[..32]));
+                out.extend(sw(ctap::SW_OK));
+                out
+            }
+            ctap::U2F_AUTHENTICATE if data.len() > 65 => {
+                let (chal, app) = (arr(&data[..32]), arr(&data[32..64]));
+                let kh = &data[65..];
+                if self.auth.find(&[kh.to_vec()]).is_none() {
+                    return sw(ctap::SW_WRONG_DATA);
+                }
+                if p1 == ctap::U2F_CHECK_ONLY {
+                    return sw(ctap::SW_NO_TOUCH);
+                }
+                if !touch(wire) {
+                    return sw(ctap::SW_NO_TOUCH);
+                }
+                let mut out = self.auth.u2f_sign(kh, &app, &chal).unwrap();
+                out.extend(sw(ctap::SW_OK));
+                out
+            }
+            _ => sw(0x6D00),
         }
     }
 }
@@ -231,15 +282,20 @@ impl RawHid for SoftCtapKey {
             ctap::CMD_INIT => {
                 let mut out = data[..8].to_vec();
                 out.extend_from_slice(&CID.to_be_bytes());
-                out.extend_from_slice(&[2, 1, 0, 0, 0x05]);
+                let caps = if self.opts.ctap2 { 0x05 } else { 0x01 };
+                out.extend_from_slice(&[2, 1, 0, 0, caps]);
                 Self::reply(&mut wire, cid, ctap::CMD_INIT, &out);
             }
-            ctap::CMD_CBOR => {
+            ctap::CMD_CBOR if self.opts.ctap2 => {
                 Self::reply(&mut wire, cid, ctap::CMD_KEEPALIVE, &[2]);
-                let out = self.handle_cbor(&mut wire, &data);
+                let out = self.handle_cbor(&data);
                 Self::reply(&mut wire, cid, ctap::CMD_CBOR, &out);
             }
-            _ => {}
+            ctap::CMD_MSG => {
+                let out = self.handle_apdu(&mut wire, &data);
+                Self::reply(&mut wire, cid, ctap::CMD_MSG, &out);
+            }
+            _ => Self::reply(&mut wire, cid, ctap::CMD_ERROR, &[0x01]),
         }
         Ok(())
     }
