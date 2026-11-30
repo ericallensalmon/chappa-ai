@@ -428,10 +428,17 @@ fn execute(
 ) -> Result<(), Failure> {
     let mut loaded = Loaded::load(project_dir, Some(&rec.stack), rec.slot)
         .map_err(|e| (EXIT_REFUSED, format!("cannot load the stack: {e}")))?;
-    if let Some(trusted) = &rec.trusted_definition {
-        if loaded.definition_hash.as_ref() != Some(trusted) {
-            return Err((EXIT_REFUSED, crate::server::UNTRUSTED_JOB.to_string()));
-        }
+    // A record names the definition hash it was accepted under; one without
+    // it was not written by a runner that checked anything, so it runs
+    // nothing (absent is never "skip the check").
+    let Some(trusted) = &rec.trusted_definition else {
+        return Err((
+            EXIT_REFUSED,
+            crate::server::UNTRUSTED_JOB_RECORD.to_string(),
+        ));
+    };
+    if loaded.definition_hash.as_ref() != Some(trusted) {
+        return Err((EXIT_REFUSED, crate::server::UNTRUSTED_JOB.to_string()));
     }
     if let JobWork::Workspace { op } = &rec.work {
         if let WorkspaceOp::Archive {

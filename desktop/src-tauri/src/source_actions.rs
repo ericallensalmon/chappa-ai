@@ -402,32 +402,39 @@ fn run_found(
             if let Some(note) = note {
                 body["note"] = Value::String(note.to_owned());
             }
-            // Acknowledgements and actions that destroy data need the
-            // person's key, over exactly this call (its plan fingerprint,
-            // inputs and note), before it is sent.
-            if let Some(kind) = crate::touch_gate::source_action_kind(&id) {
-                let requester = match caller {
-                    CallActor::Human(_) => crate::touch_gate::Requester::Window,
-                    CallActor::Agent(who) => crate::touch_gate::Requester::Other {
-                        who: format!("agent {who}"),
-                    },
-                };
-                crate::touch_gate::require_as(
-                    &crate::touch_gate::Action {
-                        kind,
-                        target: &format!("{}/{view}/{}", info.manifest_id, key.unwrap_or("")),
-                        content_hash: &crate::touch_gate::content_hash(&body),
-                        description: &format!("{}: {action_label}", info.label),
-                    },
-                    &requester,
-                )?;
-            }
             // Set by the app, only after the dialog; a non-mutating action
             // needs none and sends none.
             if mutates && confirmed {
                 body["confirmed"] = Value::Bool(true);
             }
-            let reply = deps.sources.call_endpoint(source_id, &body, caller)?;
+            // Acknowledgements and actions that destroy data need the person's
+            // key, over exactly this call (its plan fingerprint, inputs and
+            // note), before it is sent; the proof goes with it, and the
+            // stack runner checks it again.
+            let label = format!("{}: {action_label}", info.label);
+            if let Some(kind) = crate::touch_gate::source_action_kind(&id) {
+                attach_person_proof(deps, caller, source_id, &info, &label, kind, &mut body)?;
+            }
+            let mut reply = deps.sources.call_endpoint(source_id, &body, caller)?;
+            // A workflow move only a person may make: the runner says so, and
+            // the call goes again with the person's proof once they touched
+            // the key (the first answer changed nothing).
+            if reply.status == 403
+                && reply.body["kind"] == PERSON_PROOF_KIND
+                && body.get(person_gate::proof::PROOF_FIELD).is_none()
+                && person_gate::proof::is_workflow_action(&id)
+            {
+                attach_person_proof(
+                    deps,
+                    caller,
+                    source_id,
+                    &info,
+                    &label,
+                    person_gate::grant::ActionKind::PersonMove,
+                    &mut body,
+                )?;
+                reply = deps.sources.call_endpoint(source_id, &body, caller)?;
+            }
             journal_endpoint(
                 deps,
                 &info,
@@ -593,6 +600,58 @@ fn run_found(
     }
 }
 
+/// How the stack runner refuses a call that needs the person's proof.
+pub const PERSON_PROOF_KIND: &str = "person-proof-required";
+
+/// Attach the person's proof (see `person_gate::proof`) to the gated call
+/// `body` to `source_id`: the gate asks the person first (a call that did
+/// not start in the app's window waits for Approve in the list) and hands
+/// out what they signed; the launch MAC names this call, this source's
+/// address and a fresh nonce, keyed by the runner's launch key. Nothing is
+/// attached without the gate's approval: an error leaves `body` as it was.
+fn attach_person_proof(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    info: &SourceInfo,
+    description: &str,
+    kind: person_gate::grant::ActionKind,
+    body: &mut Value,
+) -> Result<(), String> {
+    use person_gate::proof;
+    let requester = match caller {
+        CallActor::Human(_) => crate::touch_gate::Requester::Window,
+        CallActor::Agent(who) => crate::touch_gate::Requester::Other {
+            who: format!("agent {who}"),
+        },
+    };
+    let hash = proof::call_hash(body);
+    let approved = crate::touch_gate::require_signed(
+        &crate::touch_gate::Action {
+            kind,
+            target: &proof::call_target(&info.manifest_id, body),
+            content_hash: &hash,
+            description,
+        },
+        &requester,
+        false,
+    )?;
+    let (instance, key) = deps
+        .sources
+        .proof_binding(source_id)
+        .ok_or_else(|| format!("no source {source_id}"))?;
+    let nonce = proof::new_nonce().map_err(|e| e.to_string())?;
+    let id = body["id"].as_str().unwrap_or_default().to_owned();
+    let p = proof::PersonProof {
+        mac: key.map(|k| proof::launch_mac(&k, &id, &hash, &nonce, &instance)),
+        window: approved.as_ref().is_some_and(|(_, w)| *w),
+        grant: approved.map(|(g, _)| g),
+        nonce,
+    };
+    body[proof::PROOF_FIELD] = serde_json::to_value(p).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// An endpoint call's journal line lands on the source's own process row
 /// (a launched source); an attached source has no row, so the log gets it.
 fn journal_endpoint(deps: &ActionDeps, info: &SourceInfo, actor: &str, text: &str) {
@@ -654,6 +713,7 @@ fn spawn_terminal_row(
             env: env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             cols: 80,
             rows: 24,
+            handoff: None,
         }
     };
     let cfg = actor_config(spec.clone(), None, &settings);

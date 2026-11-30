@@ -56,6 +56,7 @@ fn exiting_spec() -> PtySpec {
         env: Vec::new(),
         cols: 20,
         rows: 5,
+        handoff: None,
     }
 }
 
@@ -68,6 +69,7 @@ fn exiting_spec() -> PtySpec {
         env: Vec::new(),
         cols: 20,
         rows: 5,
+        handoff: None,
     }
 }
 
@@ -81,6 +83,7 @@ fn lingering_spec() -> PtySpec {
         env: Vec::new(),
         cols: 20,
         rows: 5,
+        handoff: None,
     }
 }
 
@@ -97,6 +100,7 @@ fn lingering_spec() -> PtySpec {
         env: Vec::new(),
         cols: 20,
         rows: 5,
+        handoff: None,
     }
 }
 

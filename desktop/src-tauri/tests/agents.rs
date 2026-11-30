@@ -60,6 +60,7 @@ fn spec() -> PtySpec {
         env: Vec::new(),
         cols: 80,
         rows: 24,
+        handoff: None,
     }
 }
 

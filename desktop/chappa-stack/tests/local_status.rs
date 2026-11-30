@@ -87,16 +87,7 @@ fn owner(key: &str, status: &str) -> Value {
 }
 
 fn call(ws: &Ws, body: Value, actor: Option<&str>) -> (u16, Value) {
-    ws.src.handle_as(
-        "POST",
-        "/api/actions",
-        Some(&bearer()),
-        &Caller {
-            runs_jobs: true,
-            actor: actor.map(str::to_string),
-        },
-        &body.to_string(),
-    )
+    post_as(&ws.src, "/api/actions", &body, true, actor)
 }
 
 fn start_from(ws: &Ws, source: &str, key: &str, status: &str, actor: Option<&str>) {
@@ -910,4 +901,40 @@ fn an_owner_update_refreshes_the_tracker_status_without_an_action() {
     }
     let (code, _) = ws.src.handle("POST", "/api/work/owner", None, false, "{}");
     assert_eq!(code, 401);
+}
+
+/// A move only a person may make, from a caller that names a person but
+/// carries no proof of the person's approval, is refused and changes
+/// nothing: the header alone never makes anyone a person.
+#[test]
+fn a_person_only_move_named_as_a_person_without_the_persons_proof_is_refused() {
+    let ws = setup();
+    start(&ws, "ABC-1", "In Progress");
+    run(&ws, "ABC-1", "move:done", Some("all green"), AGENT);
+    let a = action(&row(&ws, "ABC-1"), "approve").unwrap().clone();
+    let status = rec(&ws, "ABC-1").status.unwrap().label;
+    let body = json!({
+        "id": "approve",
+        "target": { "view": "work", "key": "ABC-1", "source": "tracker", "item": owner("ABC-1", &status) },
+        "params": a["params"],
+        "note": "ok",
+        "confirmed": true,
+    });
+    let bare = ws.src.handle_as(
+        "POST",
+        "/api/actions",
+        Some(&bearer()),
+        &Caller {
+            runs_jobs: true,
+            actor: Some(HUMAN.into()),
+        },
+        &body.to_string(),
+    );
+    assert_eq!(kind(&bare), (403, "person-proof-required"), "{}", bare.1);
+    assert_eq!(state(&ws, "ABC-1"), "dev");
+    assert!(wf(&ws, "ABC-1").unwrap().pending.is_some());
+    // With the person's proof it is made.
+    let (code, reply) = call(&ws, body, Some(HUMAN));
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(state(&ws, "ABC-1"), "done");
 }

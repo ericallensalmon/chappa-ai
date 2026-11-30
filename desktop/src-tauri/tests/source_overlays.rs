@@ -181,7 +181,9 @@ fn a_second_source_adds_to_the_first_ones_items_and_acts_on_its_rows() {
         ("fixture-source", tracker_dir.clone()),
         ("workspaces-source", fixture_dir().join("data-overlay")),
     ] {
-        let launch = sources.prepare_launch(project_id, &root, command).unwrap();
+        let launch = sources
+            .prepare_launch(project_id, &root, command, false)
+            .unwrap();
         children.push(
             Command::new("node")
                 .arg(fixture_dir().join("index.mjs"))

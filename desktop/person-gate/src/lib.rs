@@ -43,6 +43,7 @@ pub mod ctap;
 pub mod grant;
 pub mod local;
 pub mod ops;
+pub mod proof;
 pub mod roots;
 pub mod state;
 mod tpm;

@@ -1566,6 +1566,7 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
             env,
             cols,
             rows,
+            handoff: None,
         },
         None,
         &settings,

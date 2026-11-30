@@ -12,6 +12,12 @@
 //!   finding was on ([`line_hash`]). No value field is ever written.
 //! - [`NOTES_RECORD`]: who acknowledged each fingerprint, why and when.
 //!   Kept apart so the baseline stays in the scanner's shape.
+//! - [`APPROVALS_RECORD`]: the person's approval of each acknowledgement
+//!   (see [`crate::approvals`]), which each entry names. While the
+//!   physical-confirmation gate is on, an entry counts only through an
+//!   approval that verifies and lists its fingerprint with its line hash: a
+//!   hand-written entry, or one whose line hash was rewritten, suppresses
+//!   nothing.
 //!
 //! A fingerprint is gitleaks' own: `file:rule:line`, with `commit:` in
 //! front for a finding from a commit scan. The baseline is applied here,
@@ -31,6 +37,7 @@
 //! ([`Baseline::acked_before`]), so the person can confirm them again in
 //! one step. They suppress nothing.
 
+use crate::approvals::{self, RecordApproval};
 use crate::gate_store::{GateError, GateProject, Scope};
 use crate::safety::{Finding, Location, SafetyError};
 use indexmap::IndexMap;
@@ -45,6 +52,8 @@ use std::time::Duration;
 pub const BASELINE_RECORD: &str = "secrets-baseline";
 /// The notes' record name.
 pub const NOTES_RECORD: &str = "secrets-baseline-notes";
+/// The approvals' record name.
+pub const APPROVALS_RECORD: &str = "secrets-baseline-approvals";
 /// The work-folder file older versions kept the baseline in.
 pub const LEGACY_BASELINE_FILE: &str = "secrets-baseline.json";
 /// The notes file older versions kept beside it.
@@ -176,6 +185,10 @@ pub struct BaselineEntry {
     /// without one matches nothing.
     #[serde(rename = "LineHash", default)]
     pub line_hash: String,
+    /// The id of the approval (in [`APPROVALS_RECORD`]) it was made under;
+    /// empty when it was made while the gate did not ask for one.
+    #[serde(rename = "Approval", default, skip_serializing_if = "String::is_empty")]
+    pub approval: String,
 }
 
 impl BaselineEntry {
@@ -191,6 +204,7 @@ impl BaselineEntry {
             commit: commit.clone().unwrap_or_default(),
             fingerprint,
             line_hash,
+            approval: String::new(),
         })
     }
 
@@ -221,6 +235,7 @@ pub struct AckNote {
 pub struct Baseline {
     entries: IndexMap<String, BaselineEntry>,
     notes: IndexMap<String, AckNote>,
+    approvals: IndexMap<String, RecordApproval>,
     /// Fingerprints the work-folder file of an older version listed. They
     /// suppress nothing; see the module docs.
     legacy: BTreeSet<String>,
@@ -263,6 +278,14 @@ impl Baseline {
                         .filter(|(k, _)| b.entries.contains_key(k))
                         .collect();
                 }
+                // An approvals record that does not parse approves nothing;
+                // the entries it would have covered then count only while
+                // plain records do.
+                if let Ok(Some(approvals)) =
+                    gate.read::<IndexMap<String, RecordApproval>>(Scope::Project, APPROVALS_RECORD)
+                {
+                    b.approvals = approvals;
+                }
             }
             None => b.legacy = legacy_fingerprints(gate.project_dir()),
         }
@@ -273,10 +296,32 @@ impl Baseline {
     /// version is no longer read at all.
     pub fn save(&self, gate: &GateProject) -> Result<(), SafetyError> {
         let entries: Vec<&BaselineEntry> = self.entries.values().collect();
+        let used: IndexMap<&String, &RecordApproval> = self
+            .approvals
+            .iter()
+            .filter(|(id, _)| self.entries.values().any(|e| &e.approval == *id))
+            .collect();
+        gate.write(Scope::Project, APPROVALS_RECORD, &used)
+            .map_err(gate_err)?;
         gate.write(Scope::Project, BASELINE_RECORD, &entries)
             .map_err(gate_err)?;
         gate.write(Scope::Project, NOTES_RECORD, &self.notes)
             .map_err(gate_err)
+    }
+
+    /// The lines an acknowledgement of `findings` covers, as their lines
+    /// read now: each finding's fingerprint with its line hash, in order.
+    /// A finding whose line cannot be read is left out (it cannot be
+    /// acknowledged). A confirm's fingerprint is taken over these.
+    pub fn cover_lines(findings: &[Finding], lines: &dyn LineSource) -> Vec<String> {
+        findings
+            .iter()
+            .filter_map(|f| {
+                let fp = fingerprint(f)?;
+                let line = lines.line(f)?;
+                Some(approvals::finding_line(&fp, &line_hash(&fp, &line)))
+            })
+            .collect()
     }
 
     /// Record `findings` as acknowledged, each bound to its line as
@@ -291,6 +336,26 @@ impl Baseline {
         why: &str,
         at_utc: &str,
     ) -> usize {
+        self.acknowledge_approved(findings, lines, who, why, at_utc, None)
+    }
+
+    /// [`Baseline::acknowledge`] under the person's `approval`: each entry
+    /// names it, and counts through it while it verifies and lists the
+    /// entry's line as it is now.
+    pub fn acknowledge_approved(
+        &mut self,
+        findings: &[Finding],
+        lines: &dyn LineSource,
+        who: &str,
+        why: &str,
+        at_utc: &str,
+        approval: Option<RecordApproval>,
+    ) -> usize {
+        let approval_id = approval.map(|a| {
+            let id = approval_id(&a);
+            self.approvals.insert(id.clone(), a);
+            id
+        });
         let mut added = 0;
         for f in findings {
             let Some(fp) = fingerprint(f) else {
@@ -299,9 +364,10 @@ impl Baseline {
             let Some(line) = lines.line(f) else {
                 continue;
             };
-            let Some(entry) = BaselineEntry::from_finding(f, line_hash(&fp, &line)) else {
+            let Some(mut entry) = BaselineEntry::from_finding(f, line_hash(&fp, &line)) else {
                 continue;
             };
+            entry.approval = approval_id.clone().unwrap_or_default();
             if self.entries.insert(fp.clone(), entry).is_none() {
                 added += 1;
             }
@@ -335,9 +401,15 @@ impl Baseline {
         if entry.line_hash.is_empty() {
             return false;
         }
-        lines
+        let line_matches = lines
             .line(f)
-            .is_some_and(|line| line_hash(&fp, &line) == entry.line_hash)
+            .is_some_and(|line| line_hash(&fp, &line) == entry.line_hash);
+        line_matches
+            && approvals::record_counts(
+                approvals::ACK_SECRET_SCAN,
+                self.approvals.get(&entry.approval),
+                &approvals::finding_line(&fp, &entry.line_hash),
+            )
     }
 
     /// Whether an older version's work-folder baseline listed `f`: shown so
@@ -375,6 +447,19 @@ impl Baseline {
     }
 }
 
+/// The id an approval is kept under: a hash of all of it.
+fn approval_id(a: &RecordApproval) -> String {
+    let text = serde_json::to_vec(a).unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(b"chappa-baseline-approval-v1\0");
+    h.update(&text);
+    h.finalize()
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The fingerprints in an older version's
 /// `<project>/.work/secrets-baseline.json`. Unreadable or absent: none.
 fn legacy_fingerprints(project: &Path) -> BTreeSet<String> {
@@ -405,6 +490,7 @@ fn legacy_fingerprints(project: &Path) -> BTreeSet<String> {
                 commit: o.commit,
                 fingerprint: String::new(),
                 line_hash: String::new(),
+                approval: String::new(),
             }
             .derived_fingerprint()
         })

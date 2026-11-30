@@ -841,6 +841,7 @@ fn build_spec(def: &ProcessDef, root: &Path, settings: &Settings) -> Result<PtyS
             .collect(),
         cols: 80,
         rows: 24,
+        handoff: None,
     })
 }
 
@@ -983,11 +984,15 @@ fn spawn_process(
     // A source gets its loopback address and a fresh token for THIS launch,
     // through the same env the yml variables take (the actor applies
     // `spec.env` over the inherited environment). New on every respawn, so a
-    // restarted source proves itself again.
+    // restarted source proves itself again. The stack runner gets its token
+    // and its proof key over an inherited pipe instead, never in its
+    // environment, where other processes of the user could read them.
     let is_source = proc.def.is_source();
     if is_source {
-        let launch = sources.prepare_launch(project_id, &root, name)?;
+        let runner = crate::stack_trust::is_stack_runner(&proc.def);
+        let launch = sources.prepare_launch(project_id, &root, name, runner)?;
         spec.env.extend(launch.env());
+        spec.handoff = launch.handoff();
         let cwd = spec.cwd.clone().unwrap_or_else(|| root.clone());
         sources.set_launch_folder(
             &root,
@@ -3324,7 +3329,13 @@ fn trust_line(def: &ProcessDef) -> String {
     }
     // A source also receives variables the yml does not spell out; the
     // prompt names them so what it lists is everything the process gets.
-    if def.is_source() {
+    if crate::stack_trust::is_stack_runner(def) {
+        line.push_str(&format!(
+            "\n    source: receives {} and {} from the app, its token and proof key over an inherited pipe, and is polled for its views",
+            crate::sources::identity::ADDR_ENV,
+            stack_core::child_env::RESERVED_PORTS_ENV
+        ));
+    } else if def.is_source() {
         line.push_str(&format!(
             "\n    source: receives {}, {} and {} from the app and is polled for its views",
             crate::sources::identity::ADDR_ENV,

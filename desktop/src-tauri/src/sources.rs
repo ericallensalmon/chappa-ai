@@ -224,6 +224,9 @@ enum Origin {
         addr: String,
         token: String,
         term_id: Option<u32>,
+        /// The stack runner's key for the person's proofs; `None` for any
+        /// other source.
+        proof_key: Option<[u8; 32]>,
     },
     Attached {
         addr: String,
@@ -366,24 +369,53 @@ impl Default for Sources {
     }
 }
 
-/// What a launched source receives in its environment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a launched source receives: in its environment, and for the stack
+/// runner over an inherited pipe.
+#[derive(Clone, PartialEq, Eq)]
 pub struct LaunchEnv {
     pub addr: String,
     pub token: String,
     /// The app's own loopback ports (its control surface and every
     /// source's listener): the source must not hand them on.
     pub reserved_ports: Vec<u16>,
+    /// The stack runner's key for the person's proofs (see
+    /// `person_gate::proof`). With one, the token travels with it over the
+    /// inherited pipe ([`LaunchEnv::handoff`]) and never in the environment.
+    pub proof_key: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for LaunchEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchEnv")
+            .field("addr", &self.addr)
+            .field("reserved_ports", &self.reserved_ports)
+            .field("runner", &self.proof_key.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LaunchEnv {
-    /// The variables, ready to extend a spawn spec's env with: the address
-    /// and token, and the reserved ports when there are any.
+    /// The secrets the stack runner reads from its inherited pipe: the token
+    /// and the proof key. `None` for any other source.
+    pub fn handoff(&self) -> Option<term_core::pty::Handoff> {
+        let key = self.proof_key.as_ref()?;
+        let secrets = person_gate::proof::LaunchSecrets {
+            token: self.token.clone(),
+            proof_key: person_gate::hex(key),
+        };
+        Some(term_core::pty::Handoff(
+            serde_json::to_vec(&secrets).expect("launch secrets serialize"),
+        ))
+    }
+
+    /// The variables, ready to extend a spawn spec's env with: the address,
+    /// the token (only for a source that is not handed it over a pipe), and
+    /// the reserved ports when there are any.
     pub fn env(&self) -> Vec<(String, String)> {
-        let mut env = vec![
-            (identity::ADDR_ENV.to_owned(), self.addr.clone()),
-            (identity::TOKEN_ENV.to_owned(), self.token.clone()),
-        ];
+        let mut env = vec![(identity::ADDR_ENV.to_owned(), self.addr.clone())];
+        if self.proof_key.is_none() {
+            env.push((identity::TOKEN_ENV.to_owned(), self.token.clone()));
+        }
         if !self.reserved_ports.is_empty() {
             let ports: Vec<String> = self.reserved_ports.iter().map(u16::to_string).collect();
             env.push((
@@ -486,16 +518,25 @@ impl Sources {
     /// Before a `source:` command spawns: a free loopback port and a fresh
     /// token for THIS launch. A source that was launched before keeps its
     /// cached payloads but gets a new address and token (the old worker, if
-    /// any, ends), and proves itself again before anything is polled.
+    /// any, ends), and proves itself again before anything is polled. The
+    /// stack runner (`runner`) also gets a fresh key for the person's proofs
+    /// on its gated actions, handed over with its token on an inherited
+    /// pipe.
     pub fn prepare_launch(
         &self,
         project_id: u32,
         project_path: &Path,
         command: &str,
+        runner: bool,
     ) -> Result<LaunchEnv, String> {
         let port = free_loopback_port()?;
         let addr = format!("127.0.0.1:{port}");
         let token = identity::new_token_hex()?;
+        let proof_key = if runner {
+            Some(person_gate::proof::new_launch_key().map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         let key = SourceStore::launched_key(project_path, command);
         let reserved;
         {
@@ -508,6 +549,7 @@ impl Sources {
                 addr: addr.clone(),
                 token: token.clone(),
                 term_id: None,
+                proof_key,
             };
             let state = inner
                 .sources
@@ -538,6 +580,7 @@ impl Sources {
             addr,
             token,
             reserved_ports: reserved,
+            proof_key,
         })
     }
 
@@ -2027,6 +2070,20 @@ impl Sources {
     /// `POST {actions}` with the app's runs-jobs header and who asked
     /// ([`ACTOR_HEADER`]). The status is the outcome: 200 done, 202
     /// started, 503 uncertain, anything else the source's refusal.
+    /// What a person's proof to `source_id` is bound to: the address the
+    /// app reaches it at (what the launch MAC names as the instance) and,
+    /// for a stack runner the app launched, its proof key.
+    pub fn proof_binding(&self, source_id: &str) -> Option<(String, Option<[u8; 32]>)> {
+        let inner = self.lock();
+        let state = inner.sources.values().find(|s| s.id == source_id)?;
+        Some(match &state.origin {
+            Origin::Launched {
+                addr, proof_key, ..
+            } => (addr.clone(), *proof_key),
+            Origin::Attached { addr, .. } => (addr.clone(), None),
+        })
+    }
+
     pub fn call_endpoint(
         &self,
         source_id: &str,
@@ -2899,6 +2956,7 @@ mod tests {
             addr: "127.0.0.1:5000".into(),
             token: "ab".repeat(32),
             reserved_ports: Vec::new(),
+            proof_key: None,
         };
         assert_eq!(
             env.env(),
@@ -2912,6 +2970,34 @@ mod tests {
             env.env()[2],
             ("CHAPPA_RESERVED_PORTS".to_owned(), "5000,8324".to_owned())
         );
+        assert!(env.handoff().is_none(), "no pipe for another source");
+    }
+
+    /// The stack runner's token never goes into its environment: it and the
+    /// proof key go over the inherited pipe, and nothing printable about
+    /// the launch shows either.
+    #[test]
+    fn the_runners_launch_token_is_absent_from_its_environment() {
+        let env = LaunchEnv {
+            addr: "127.0.0.1:5000".into(),
+            token: "ab".repeat(32),
+            reserved_ports: vec![5000],
+            proof_key: Some([7; 32]),
+        };
+        let vars = env.env();
+        assert!(
+            !vars.iter().any(|(k, v)| k == identity::TOKEN_ENV
+                || v.contains(&"ab".repeat(32))
+                || v.contains(&"07".repeat(32))),
+            "{vars:?}"
+        );
+        assert!(vars.iter().any(|(k, _)| k == identity::ADDR_ENV));
+        let handoff = env.handoff().expect("the runner gets a pipe");
+        let secrets: person_gate::proof::LaunchSecrets =
+            serde_json::from_slice(&handoff.0).unwrap();
+        assert_eq!(secrets.token, "ab".repeat(32));
+        assert_eq!(secrets.proof_key_bytes(), Some([7; 32]));
+        assert!(!format!("{env:?} {handoff:?}").contains(&"ab".repeat(32)));
     }
 
     #[test]
@@ -3010,6 +3096,7 @@ mod tests {
                 addr: "127.0.0.1:1".into(),
                 token: "t".into(),
                 term_id: None,
+                proof_key: None,
             },
         );
         state.status = status;
@@ -3761,7 +3848,7 @@ mod tests {
     /// does (fresh address and token, the launch folder set); the worker is
     /// not started. Answers its trust key.
     fn launch(sources: &Sources, project: &Path, command: &str) -> String {
-        sources.prepare_launch(1, project, command).unwrap();
+        sources.prepare_launch(1, project, command, false).unwrap();
         sources.set_launch_folder(project, command, project.to_path_buf());
         SourceStore::launched_key(project, command)
     }
@@ -3872,7 +3959,7 @@ mod tests {
         // Crashing or failing to start keeps everything: it still blocks.
         first.process_gone(&project, "stack", "exited with code 1");
         assert!(crate::data_safety::check_launch(&first, &inside).is_err());
-        first.prepare_launch(1, &project, "stack").unwrap();
+        first.prepare_launch(1, &project, "stack", false).unwrap();
         first.launch_failed(&project, "stack", "no such program");
         assert!(crate::data_safety::check_launch(&first, &inside).is_err());
         assert_eq!(kept(&config, &key), (true, true));

@@ -2,7 +2,7 @@
   "acknowledged": {
     "ack": {
       "atUtc": "2026-11-14T12:00:00Z",
-      "by": "dev-1",
+      "by": "human:dev-1",
       "note": "fixture rows, known"
     },
     "ackActionId": "data-safety-ack",

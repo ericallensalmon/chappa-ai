@@ -255,6 +255,19 @@ Settings ▸ Security. Lost every key? Close the app, delete
 `<app-config>/gate-state/app`, and register again; every kept approval is
 gone with it.
 
+**The stack runner checks your approval itself.** An acknowledgement,
+removing data volumes, restoring over data and a workflow move only a
+person may make are refused by `chappa-stack` unless the call names a
+person and carries your signed approval of exactly that call, which it
+verifies against the gate's own signed state (not anything the caller
+says). The app hands the runner its token, and a key that proves a call
+came through the app, over an inherited pipe, never in its environment.
+An acknowledgement keeps your signed approval with its record: while the
+gate is on, a record without one (written by hand, or by anything else
+running as you) suppresses nothing. A runner you start by hand
+(`--addr --token-file`) takes these actions only while the gate is on, and
+a touch window does not reach it.
+
 **A machine with no authenticator** (no security key, an older Mac
 without a Secure Enclave, a Windows without the WebAuthn API) stays
 locked. Only an administrator can turn the gate off for such a machine,
@@ -442,6 +455,9 @@ keeps the last block in force: it fails closed.
   `CHAPPA_SOURCE_TOKEN` are removed from the app's own environment at
   startup, and the stack runner removes them from everything it starts, so
   code built from a worktree cannot call the source with your authority.
+  The stack runner never gets its token in its environment at all: it
+  reads it from a pipe only it inherits (`CHAPPA_LAUNCH_PIPE` names the
+  pipe, not the token).
 - **The control surface** listens on loopback only (`127.0.0.1:8324`, or
   a port the OS picks under a profile, see [Profiles](#profiles)), requires a
   bearer token kept in an owner-only file, and proves its identity before

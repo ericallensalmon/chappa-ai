@@ -2052,6 +2052,7 @@ pub fn accept(
     inp: &WorkInputs<'_, '_>,
     body: &Value,
     actor: Option<&str>,
+    person: local_status::PersonProof<'_>,
 ) -> Accepted {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let confirmed = body.get("confirmed").and_then(Value::as_bool) == Some(true);
@@ -2123,6 +2124,7 @@ pub fn accept(
             actor,
             confirmed,
             inp.now_utc,
+            person,
         );
     }
     if id == crate::seeds::SET_SEEDS_ID {

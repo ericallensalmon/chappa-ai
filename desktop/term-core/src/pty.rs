@@ -32,6 +32,74 @@ pub struct PtySpec {
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
+    /// Bytes the child reads from a pipe it inherits, instead of from its
+    /// environment or a file (see [`Handoff`]).
+    pub handoff: Option<Handoff>,
+}
+
+/// The variable a child handed a [`Handoff`] finds the pipe's number in (a
+/// descriptor on Unix, a handle value on Windows). The number is not a
+/// secret; what the pipe carries is.
+pub const HANDOFF_ENV: &str = "CHAPPA_LAUNCH_PIPE";
+
+/// Secrets for one child, delivered over an anonymous pipe it alone
+/// inherits: written in full and closed before the child starts, so the
+/// child reads them and an end of file, and nothing else ever holds the
+/// pipe. Unlike an environment variable, nothing else running as the same
+/// user can read them from the child later. Never printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Handoff(pub Vec<u8>);
+
+impl std::fmt::Debug for Handoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Handoff({} bytes)", self.0.len())
+    }
+}
+
+/// The read end of a handoff pipe, ready to be inherited, and the number
+/// the child is told.
+struct HandoffPipe {
+    reader: io::PipeReader,
+    number: u64,
+}
+
+impl HandoffPipe {
+    /// A pipe holding `bytes` (written and its write end closed), whose read
+    /// end the next child may inherit.
+    fn new(bytes: &[u8]) -> Result<HandoffPipe> {
+        // The whole payload must fit the pipe's buffer, since nothing reads
+        // it before the child starts; a handoff is a few hundred bytes.
+        if bytes.len() > 4096 {
+            return Err(io::Error::other("a handoff is limited to 4096 bytes"));
+        }
+        let (reader, mut writer) = io::pipe()?;
+        writer.write_all(bytes)?;
+        drop(writer);
+        let number = inheritable(&reader)?;
+        Ok(HandoffPipe { reader, number })
+    }
+}
+
+/// Make the read end inheritable by the next child (only the child listed
+/// it inherits it: portable-pty names it alone) and give its number.
+#[cfg(windows)]
+fn inheritable(reader: &io::PipeReader) -> Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    let raw = reader.as_raw_handle();
+    // SAFETY: `raw` is the live handle `reader` owns.
+    if unsafe { SetHandleInformation(raw as _, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(raw as usize as u64)
+}
+
+/// On Unix the descriptor stays close-on-exec here; portable-pty clears
+/// the flag in the child alone, between fork and exec.
+#[cfg(unix)]
+fn inheritable(reader: &io::PipeReader) -> Result<u64> {
+    use std::os::fd::AsRawFd;
+    Ok(reader.as_raw_fd() as u64)
 }
 
 /// Process exit information observed from the pty child.
@@ -95,9 +163,20 @@ impl PtySession {
         if let Some(cwd) = &spec.cwd {
             cmd.cwd(cwd);
         }
+        let handoff = match &spec.handoff {
+            Some(h) => {
+                let pipe = HandoffPipe::new(&h.0)?;
+                cmd.inherit_handle(pipe.number);
+                cmd.env(HANDOFF_ENV, pipe.number.to_string());
+                Some(pipe)
+            }
+            None => None,
+        };
 
         let child = pair.slave.spawn_command(cmd).map_err(to_io_err)?;
         drop(pair.slave);
+        // The child has its own copy now; this process keeps none.
+        drop(handoff.map(|p| p.reader));
 
         let reader = pair.master.try_clone_reader().map_err(to_io_err)?;
         let writer = pair.master.take_writer().map_err(to_io_err)?;

@@ -14,5 +14,12 @@ members = ["term-core", "project-model", "stack-core", "chappa-stack", "src-taur
 # vendor/README.md describes, and update the version named here. If cargo
 # warns this patch was not used, the upstream crate is in use again and the
 # fix is gone.
+#
+# Local copy of portable-pty 0.9.0 with one addition: a pty child can be
+# made to inherit exactly one named handle (Windows) or descriptor (Unix).
+# The stack runner receives its token and proof key over such an inherited
+# pipe instead of its environment. Same maintenance rule as above: on a
+# portable-pty bump, re-vendor and re-apply (vendor/README.md).
 [patch.crates-io]
 tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }
+portable-pty = { path = "vendor/portable-pty" }

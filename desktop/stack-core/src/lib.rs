@@ -65,6 +65,7 @@
 //! typo in a URL template fails at validation instead of at runtime.
 
 pub mod admin_policy;
+pub mod approvals;
 pub mod checks;
 pub mod child_env;
 pub mod cli;

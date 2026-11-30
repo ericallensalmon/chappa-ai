@@ -34,10 +34,14 @@ pub enum ActionKind {
     ToolArgs,
     /// Change this gate: keys, settings, off.
     ChangeGate,
+    /// A workflow move only a person may make: leaving a state only a
+    /// person may leave, entering one a person must approve, approving or
+    /// sending back a waiting move.
+    PersonMove,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 7] = [
+    pub const ALL: [ActionKind; 8] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -45,6 +49,7 @@ impl ActionKind {
         ActionKind::DestructiveStack,
         ActionKind::ToolArgs,
         ActionKind::ChangeGate,
+        ActionKind::PersonMove,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -56,6 +61,7 @@ impl ActionKind {
             ActionKind::DestructiveStack => "destructive-stack",
             ActionKind::ToolArgs => "tool-args",
             ActionKind::ChangeGate => "change-gate",
+            ActionKind::PersonMove => "person-move",
         }
     }
 
@@ -69,6 +75,7 @@ impl ActionKind {
             ActionKind::DestructiveStack => "Run a destructive stack action",
             ActionKind::ToolArgs => "Let agents pass this tool more arguments",
             ActionKind::ChangeGate => "Change the security key gate",
+            ActionKind::PersonMove => "Make a workflow move only a person may make",
         }
     }
 }

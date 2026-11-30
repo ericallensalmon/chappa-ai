@@ -264,6 +264,7 @@ pub(crate) fn to_pty_spec(dto: PtySpecDto, settings: &Settings) -> PtySpec {
         env: dto.env.unwrap_or_default().into_iter().collect(),
         cols: dto.cols.unwrap_or(80),
         rows: dto.rows.unwrap_or(24),
+        handoff: None,
     }
 }
 

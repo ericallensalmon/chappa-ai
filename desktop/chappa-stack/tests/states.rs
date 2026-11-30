@@ -1797,3 +1797,61 @@ fn a_job_records_who_asked_for_it_and_a_state_it_saves_says_so() {
     assert_eq!(rec.actor, None);
     assert!(!serde_json::to_string(&rec).unwrap().contains("actor"));
 }
+
+/// Removing the data volumes needs the person's proof of exactly that
+/// call: without it (or from an agent with one) no job is accepted and
+/// nothing runs; with it the job is accepted.
+#[test]
+fn removing_the_data_volumes_without_the_persons_proof_accepts_no_job() {
+    let p = project(&yml("in-volume", "", true));
+    deploy(&p, DIGEST_A, DIGEST_A);
+    let (f, _) = world(running(&clean_sample()));
+    let src = source(f.world.clone(), &p.dir);
+    let dv = stack_action(&src, "down-volumes").unwrap();
+    let before = records::record_ids(&p.work()).len();
+    let body = json!({ "id": "down-volumes", "target": { "view": "environment", "key": null },
+                       "params": dv["params"], "confirmed": true });
+    let (status, reply) = post_unsigned(&src, "/api/actions", &body, true);
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (403, Some("person-proof-required")),
+        "{reply}"
+    );
+    // Named as a person, but without the proof.
+    let (status, reply) = src.handle_as(
+        "POST",
+        "/api/actions",
+        Some(&bearer()),
+        &chappa_stack::server::Caller {
+            runs_jobs: true,
+            actor: Some(person::PERSON.into()),
+        },
+        &body.to_string(),
+    );
+    assert_eq!(status, 403, "{reply}");
+    let signed = person::signed(&src, &body);
+    let (status, reply) = src.handle_as(
+        "POST",
+        "/api/actions",
+        Some(&bearer()),
+        &chappa_stack::server::Caller {
+            runs_jobs: true,
+            actor: Some("agent:7".into()),
+        },
+        &signed.to_string(),
+    );
+    assert_eq!(status, 403, "{reply}");
+    assert_eq!(
+        records::record_ids(&p.work()).len(),
+        before,
+        "no job was recorded"
+    );
+    let (status, reply) = act(
+        &src,
+        "environment",
+        "down-volumes",
+        None,
+        dv["params"].clone(),
+    );
+    assert_eq!(status, 202, "{reply}");
+}

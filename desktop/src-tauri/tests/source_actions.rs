@@ -193,6 +193,7 @@ fn stage() -> Option<Stage> {
                     env: Vec::new(),
                     cols: 80,
                     rows: 24,
+                    handoff: None,
                 },
                 scrollback_lines: 1000,
                 ..ActorConfig::default()
@@ -208,7 +209,7 @@ fn stage() -> Option<Stage> {
         Arc::new(Collector(Mutex::new(Vec::new()))),
     );
     let launch = sources
-        .prepare_launch(project_id, &root, "fixture-source")
+        .prepare_launch(project_id, &root, "fixture-source", false)
         .unwrap();
     let child = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sources/fixture/index.mjs"))

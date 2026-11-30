@@ -52,6 +52,17 @@ fn words(def: &ProcessDef) -> Vec<String> {
 /// machines, and the same file must give the same trust hash wherever it
 /// is opened.
 pub fn is_stack_serve(def: &ProcessDef) -> bool {
+    runner_verb(def, &["serve"])
+}
+
+/// Whether `def` starts the stack runner as a source (`serve`, or the
+/// relay alone): it takes its token and its proof key over an inherited
+/// pipe rather than its environment.
+pub fn is_stack_runner(def: &ProcessDef) -> bool {
+    runner_verb(def, &["serve", "relay"])
+}
+
+fn runner_verb(def: &ProcessDef, verbs: &[&str]) -> bool {
     if !def.is_source() {
         return false;
     }
@@ -66,7 +77,7 @@ pub fn is_stack_serve(def: &ProcessDef) -> bool {
     named.is_some_and(|i| {
         w[i + 1..]
             .iter()
-            .any(|x| x.trim_matches(['"', '\'']) == "serve")
+            .any(|x| verbs.contains(&x.trim_matches(['"', '\''])))
     })
 }
 

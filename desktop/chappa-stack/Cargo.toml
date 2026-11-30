@@ -25,6 +25,9 @@ chappa-ai-mcp = { path = "../chappa-ai-mcp" }
 # characters (already built for project-model).
 term-core = { path = "../term-core" }
 tiny_http = "0.12"
+# The person's proof on gated calls: the signed grant checked against the
+# gate's own signed state, and the launch MAC.
+person-gate = { path = "../person-gate" }
 # The identity proof the app checks before it sends the token.
 hmac = "0.12"
 sha2 = "0.10"
@@ -49,3 +52,6 @@ libc = "0.2"
 tempfile = "3"
 # Its `test_support` helpers: the shared gate storage the tests install.
 stack-core = { path = "../stack-core", features = ["test-support"] }
+# The software authenticator and its test root: the tests make real signed
+# grants and gate states.
+person-gate = { path = "../person-gate", features = ["soft-authenticator"] }

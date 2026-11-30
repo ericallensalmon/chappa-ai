@@ -41,8 +41,11 @@
 //! can be replaced, and a same-user process can inject into the app.
 //!
 //! [`TouchGate::verify_person_approval`] is the one function that turns a
-//! touch into a checked approval of one action; a later proof to the stack
-//! runner is produced from what it returns.
+//! touch into a checked approval of one action. The stack runner checks
+//! the person's approval itself: [`TouchGate::require_signed`] hands out
+//! the signed grant a gated runner call carries (see
+//! `person_gate::proof`), and [`AppApprovals`] judges the approvals kept
+//! in the records that open gates by the same signed state.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -138,6 +141,9 @@ struct Pending {
     description: String,
     requester: Requester,
     created: Instant,
+    /// Kept as a signed grant in the gate storage once approved (a
+    /// decision the app re-reads), or held for its one action.
+    kept: bool,
 }
 
 impl Pending {
@@ -228,8 +234,11 @@ pub struct Action<'a> {
 struct Inner {
     cache: Option<(GateLog, VerifiedState)>,
     pending: Vec<Pending>,
-    approvals: Vec<(Grant, Instant)>,
+    approvals: Vec<(SignedGrant, Instant)>,
     window_until: Option<Instant>,
+    /// The approval whose touch opened the window: what a runner call the
+    /// window covers carries as the person's recent touch.
+    window_grant: Option<SignedGrant>,
     counters: Option<HashMap<String, u32>>,
     cancel_hold: bool,
 }
@@ -292,24 +301,57 @@ pub fn require_as(action: &Action<'_>, requester: &Requester) -> Result<(), Stri
 
 /// The gate a source action needs, by its id: acknowledging a finding,
 /// removing data volumes, restoring a saved state over data. Judged by id
-/// whatever the source, so a source cannot rename its way past it.
+/// whatever the source, so a source cannot rename its way past it; the
+/// stack runner judges by the same list.
 pub fn source_action_kind(action_id: &str) -> Option<ActionKind> {
-    const DESTRUCTIVE_PREFIXES: [&str; 6] = [
-        "resume:",
-        "resume-no-save:",
-        "resume-tips:",
-        "resume-tips-no-save:",
-        "resume-exact:",
-        "resume-exact-no-save:",
-    ];
-    match action_id {
-        "data-safety-ack" => Some(ActionKind::AckDataSafety),
-        "secret-scan-ack" => Some(ActionKind::AckSecretScan),
-        "down-volumes" => Some(ActionKind::DestructiveStack),
-        id if DESTRUCTIVE_PREFIXES.iter().any(|p| id.starts_with(p)) => {
-            Some(ActionKind::DestructiveStack)
-        }
-        _ => None,
+    person_gate::proof::runner_action_kind(action_id)
+}
+
+/// [`TouchGate::require_signed`] on the installed gate. With no gate
+/// installed: nobody signs (`Ok(None)`).
+pub fn require_signed(
+    action: &Action<'_>,
+    requester: &Requester,
+    kept: bool,
+) -> Result<Option<(SignedGrant, bool)>, String> {
+    match installed() {
+        Some(g) => g.require_signed(action, requester, kept),
+        None => Ok(None),
+    }
+}
+
+/// The approvals kept in the records that open gates (acknowledged
+/// findings), judged by this gate: while it is on, a record counts only
+/// with a signed grant by a key registered now over exactly the call it
+/// records; while it is off (or an administrator turned it off), records
+/// count as written; while it is not set up, none do. See
+/// `stack_core::approvals`.
+pub struct AppApprovals(pub Arc<TouchGate>);
+
+impl stack_core::approvals::ApprovalCheck for AppApprovals {
+    fn plain_records_count(&self) -> bool {
+        matches!(self.0.mode(), Mode::Unprotected | Mode::Off(_))
+    }
+
+    fn approves(&self, kind: &str, grant: &serde_json::Value, call: &serde_json::Value) -> bool {
+        let state = match self.0.mode() {
+            Mode::On(state) => state,
+            Mode::Unprotected | Mode::Off(_) => return true,
+            Mode::SetupRequired(_) => return false,
+        };
+        let Some(kind) = ActionKind::ALL.into_iter().find(|k| k.as_str() == kind) else {
+            return false;
+        };
+        let Ok(sg) = serde_json::from_value::<SignedGrant>(grant.clone()) else {
+            return false;
+        };
+        person_gate::proof::check_record_grant(
+            &state,
+            &sg,
+            kind,
+            &person_gate::proof::call_hash(call),
+        )
+        .is_ok()
     }
 }
 
@@ -453,14 +495,28 @@ impl TouchGate {
         target: &str,
         content_hash: &str,
     ) -> bool {
+        self.stored_grant_of(state, kind, target, content_hash)
+            .is_some()
+    }
+
+    /// The kept grant for exactly this, when it still verifies.
+    fn stored_grant_of(
+        &self,
+        state: &VerifiedState,
+        kind: ActionKind,
+        target: &str,
+        content_hash: &str,
+    ) -> Option<SignedGrant> {
         let name = grant_name(kind, target, content_hash);
         match self.store.read::<SignedGrant>(Scope::Project, &name) {
-            Ok(Some(sg)) => {
-                sg.grant.covers(kind, target, content_hash)
+            Ok(Some(sg))
+                if sg.grant.covers(kind, target, content_hash)
                     && sg.grant.scope == SCOPE_KEPT
-                    && verify_grant(state, &sg, now()).is_ok()
+                    && verify_grant(state, &sg, now()).is_ok() =>
+            {
+                Some(sg)
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -468,15 +524,34 @@ impl TouchGate {
     /// Otherwise the error says why: locked (not set up), or
     /// [`TOUCH_REQUIRED`] with the waiting request.
     pub fn require(&self, action: &Action<'_>, requester: &Requester) -> Result<(), String> {
+        self.require_signed(action, requester, is_kept(action.kind))
+            .map(|_| ())
+    }
+
+    /// [`TouchGate::require`], handing out what the person signed: for a
+    /// call the stack runner checks itself. `kept`: the approval is kept as
+    /// a signed grant (re-read later), else it is held for this one action.
+    /// `Ok(None)`: the gate is off (or an administrator turned it off), so
+    /// nobody signs. `Ok(Some((grant, false)))`: the approval of exactly
+    /// this action. `Ok(Some((grant, true)))`: an open touch window covers
+    /// it, and the grant is the one whose touch opened the window.
+    pub fn require_signed(
+        &self,
+        action: &Action<'_>,
+        requester: &Requester,
+        kept: bool,
+    ) -> Result<Option<(SignedGrant, bool)>, String> {
         let state = match self.mode() {
-            Mode::Unprotected | Mode::Off(_) => return Ok(()),
+            Mode::Unprotected | Mode::Off(_) => return Ok(None),
             Mode::SetupRequired(_) => return Err(LOCKED.to_owned()),
             Mode::On(state) => state,
         };
-        if is_kept(action.kind)
-            && self.stored_grant(&state, action.kind, action.target, action.content_hash)
-        {
-            return Ok(());
+        if kept {
+            if let Some(sg) =
+                self.stored_grant_of(&state, action.kind, action.target, action.content_hash)
+            {
+                return Ok(Some((sg, false)));
+            }
         }
         {
             let mut inner = self.inner();
@@ -484,28 +559,31 @@ impl TouchGate {
             inner
                 .approvals
                 .retain(|(_, at)| now_i.duration_since(*at) < ONCE_TTL);
-            if let Some(i) = inner
-                .approvals
-                .iter()
-                .position(|(g, _)| g.covers(action.kind, action.target, action.content_hash))
-            {
-                inner.approvals.remove(i);
-                return Ok(());
+            if let Some(i) = inner.approvals.iter().position(|(sg, _)| {
+                sg.grant
+                    .covers(action.kind, action.target, action.content_hash)
+            }) {
+                let (sg, _) = inner.approvals.remove(i);
+                return Ok(Some((sg, false)));
             }
             // An open window covers one-off actions the person starts in the
             // app, never a change of the gate, never a kept decision (that
-            // needs a signature of its own) and never a request from outside
-            // the window.
+            // needs a signature of its own), never an acknowledgement (its
+            // record keeps the approval of exactly what it covers) and never
+            // a request from outside the window. The stack runner applies
+            // the same rule to the touch that opened the window.
             let window_open = inner.window_until.is_some_and(|u| now_i < u);
             if window_open
-                && !is_kept(action.kind)
-                && action.kind != ActionKind::ChangeGate
+                && !kept
+                && person_gate::proof::window_may_cover(action.kind)
                 && *requester == Requester::Window
             {
-                return Ok(());
+                if let Some(sg) = inner.window_grant.clone() {
+                    return Ok(Some((sg, true)));
+                }
             }
         }
-        let dto = self.add_pending(action, requester)?;
+        let dto = self.add_pending(action, requester, kept)?;
         Err(format!(
             "{TOUCH_REQUIRED}{}",
             serde_json::to_string(&dto).unwrap_or_default()
@@ -516,6 +594,7 @@ impl TouchGate {
         &self,
         action: &Action<'_>,
         requester: &Requester,
+        kept: bool,
     ) -> Result<PendingDto, String> {
         let id = person_gate::hex(&person_gate::random_bytes().map_err(|e| e.to_string())?[..12]);
         let pending = Pending {
@@ -526,6 +605,7 @@ impl TouchGate {
             description: action.description.to_owned(),
             requester: requester.clone(),
             created: Instant::now(),
+            kept,
         };
         let dto = pending.dto();
         {
@@ -558,24 +638,24 @@ impl TouchGate {
     /// approval is kept (a signed grant) or held for its one action.
     /// Only the app's window calls this.
     pub fn approve(&self, id: &str) -> Result<(), String> {
-        let (kind, target, hash) = {
+        let (kind, target, hash, kept) = {
             let inner = self.inner();
             let p = inner
                 .pending
                 .iter()
                 .find(|p| p.id == id)
                 .ok_or("that request is no longer waiting")?;
-            (p.kind, p.target.clone(), p.content_hash.clone())
+            (p.kind, p.target.clone(), p.content_hash.clone(), p.kept)
         };
-        let signed = self.verify_person_approval(kind, &target, &hash)?;
+        let signed = self.verify_person_approval_as(kind, &target, &hash, kept)?;
         {
             let mut inner = self.inner();
             inner.pending.retain(|p| p.id != id);
-            if !is_kept(kind) {
-                inner.approvals.push((signed.grant.clone(), Instant::now()));
+            if !kept {
+                inner.approvals.push((signed.clone(), Instant::now()));
             }
         }
-        if is_kept(kind) {
+        if kept {
             self.store
                 .write(Scope::Project, &grant_name(kind, &target, &hash), &signed)
                 .map_err(|e| e.to_string())?;
@@ -596,18 +676,26 @@ impl TouchGate {
         target: &str,
         content_hash: &str,
     ) -> Result<SignedGrant, String> {
+        self.verify_person_approval_as(kind, target, content_hash, is_kept(kind))
+    }
+
+    /// [`TouchGate::verify_person_approval`], kept (no expiry) or one-off
+    /// (expiring after [`ONCE_TTL`]) as `kept` says.
+    pub fn verify_person_approval_as(
+        &self,
+        kind: ActionKind,
+        target: &str,
+        content_hash: &str,
+        kept: bool,
+    ) -> Result<SignedGrant, String> {
         let auth = self.auth.clone().ok_or(NO_AUTHENTICATOR)?;
         let state = match self.mode() {
             Mode::On(s) => s,
             Mode::SetupRequired(_) => return Err(LOCKED.to_owned()),
             _ => return Err("the gate is not on".to_owned()),
         };
-        let scope = if is_kept(kind) {
-            SCOPE_KEPT
-        } else {
-            SCOPE_ONCE
-        };
-        let expiry = (!is_kept(kind)).then(|| now() + ONCE_TTL.as_secs());
+        let scope = if kept { SCOPE_KEPT } else { SCOPE_ONCE };
+        let expiry = (!kept).then(|| now() + ONCE_TTL.as_secs());
         let grant =
             Grant::new(kind, target, content_hash, scope, expiry).map_err(|e| e.to_string())?;
         let counters = self.counters();
@@ -621,15 +709,21 @@ impl TouchGate {
         self.note_counter(&signed.assertion.credential_id, asserted.sign_count);
         let minutes = state.body.settings.touch_window_minutes;
         if minutes > 0 && kind != ActionKind::ChangeGate {
-            self.inner().window_until =
+            let mut inner = self.inner();
+            inner.window_until =
                 Some(Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+            inner.window_grant = Some(signed.clone());
         }
         Ok(signed)
     }
 
     /// Close an open touch window now.
     pub fn close_window(&self) {
-        self.inner().window_until = None;
+        {
+            let mut inner = self.inner();
+            inner.window_until = None;
+            inner.window_grant = None;
+        }
         self.changed(None);
     }
 

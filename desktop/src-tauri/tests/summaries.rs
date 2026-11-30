@@ -234,6 +234,7 @@ fn posting_entry(
             env: vec![],
             cols: 40,
             rows: 6,
+            handoff: None,
         },
         scrollback_lines: 100,
         ..ActorConfig::default()

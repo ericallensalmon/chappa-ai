@@ -178,6 +178,14 @@ pub fn run() {
                             .show();
                     }
                 }));
+                // The records that open gates (acknowledged findings) are
+                // judged by the same gate: while it is on, only with the
+                // person's signed approval.
+                if let Err(err) = stack_core::approvals::install(std::sync::Arc::new(
+                    touch_gate::AppApprovals(gate.clone()),
+                )) {
+                    log::error!("[gate] {err}");
+                }
                 if let Err(err) = touch_gate::install(gate) {
                     log::error!("[gate] {err}");
                 }

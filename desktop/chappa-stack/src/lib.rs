@@ -48,6 +48,7 @@ pub mod identity;
 pub mod interrupt;
 pub mod lease;
 pub mod local_status;
+pub mod person;
 pub mod procs;
 pub mod project;
 pub mod records;

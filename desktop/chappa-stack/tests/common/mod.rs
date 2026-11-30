@@ -3,6 +3,8 @@
 //! them.
 #![allow(dead_code)]
 
+pub mod person;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -187,13 +189,17 @@ pub fn fakes(cli: FakeCli, http: FakeHttp) -> Fakes {
     }
 }
 
+/// A runner over the project in `dir`, as the app launched it: it holds the
+/// launch key and reads the shared test gate (see [`person`]).
 pub fn source(world: World, dir: &Path) -> Arc<Source> {
-    Source::new(
+    let src = Source::new(
         world,
         ProjectConfig::new(dir),
         Token::parse(TOKEN).unwrap(),
         "127.0.0.1:5000".into(),
-    )
+    );
+    src.set_person_check(person::launched_check());
+    src
 }
 
 /// The gate records of the project (or work folder) in `dir`.
@@ -230,7 +236,47 @@ pub fn get(src: &Source, path: &str) -> (u16, Value) {
     src.handle("GET", path, Some(&bearer()), false, "")
 }
 
+/// POST through the handler with the token. A call that needs the person's
+/// approval (an acknowledgement, a destructive action, a workflow move) is
+/// made the way the app makes it after the person's touch: named as a
+/// person and carrying the proof. [`post_unsigned`] sends it bare.
 pub fn post(src: &Source, path: &str, body: &Value, runs_jobs: bool) -> (u16, Value) {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    if person_gate::proof::runner_action_kind(id).is_none() {
+        return post_unsigned(src, path, body, runs_jobs);
+    }
+    post_as(src, path, body, runs_jobs, Some(person::PERSON))
+}
+
+/// POST as `actor`, signed as the app signs a call the person approved
+/// when the call needs it and `actor` is a person.
+pub fn post_as(
+    src: &Source,
+    path: &str,
+    body: &Value,
+    runs_jobs: bool,
+    actor: Option<&str>,
+) -> (u16, Value) {
+    let human = actor.is_some_and(|a| a.starts_with("human:"));
+    let body = if human {
+        person::signed(src, body)
+    } else {
+        body.clone()
+    };
+    src.handle_as(
+        "POST",
+        path,
+        Some(&bearer()),
+        &chappa_stack::server::Caller {
+            runs_jobs,
+            actor: actor.map(str::to_string),
+        },
+        &body.to_string(),
+    )
+}
+
+/// POST exactly `body`, with no actor and no proof.
+pub fn post_unsigned(src: &Source, path: &str, body: &Value, runs_jobs: bool) -> (u16, Value) {
     src.handle("POST", path, Some(&bearer()), runs_jobs, &body.to_string())
 }
 

@@ -220,9 +220,30 @@ fn refused(kind: &'static str, message: impl Into<String>) -> Accepted {
     Accepted::Refused(409, kind, message.into())
 }
 
+/// The check of the person's proof for a workflow action: `Ok` when the
+/// call carries a valid one, else the refusal.
+pub type PersonProof<'a> = &'a dyn Fn() -> Result<(), (u16, &'static str, String)>;
+
+/// Whether `req` on `wrec` is a move only a person may make: approving or
+/// sending back a waiting move, leaving a state only a person may leave,
+/// entering a state a person must approve.
+pub fn needs_person(def: &WorkflowDef, wrec: &WorkflowRecord, req: &Request) -> bool {
+    match req {
+        Request::Approve | Request::SendBack => true,
+        Request::Move { to, .. } => {
+            workflow::exit_needs_human(def, wrec)
+                || def
+                    .state(to)
+                    .is_some_and(|s| s.gate() == Some(stack_core::definition::Gate::Human))
+        }
+    }
+}
+
 /// Accept (or refuse) a workflow action on `rec`, made by `actor` (the
 /// `X-Chappa-Actor` header) with `note`. A move made is saved in
-/// `item.json` at once.
+/// `item.json` at once. A caller naming a person for a move only a person
+/// may make must carry the person's proof (`person`): without it the call
+/// is refused, so a header alone never makes anyone a person.
 #[allow(clippy::too_many_arguments)]
 pub fn accept(
     loaded: &Loaded,
@@ -234,6 +255,7 @@ pub fn accept(
     actor: Option<&str>,
     confirmed: bool,
     now_utc: &str,
+    person: PersonProof<'_>,
 ) -> Accepted {
     let Some(def) = loaded.stack.workflow.as_ref() else {
         return refused("not-offered", "this stack has no workflow");
@@ -290,6 +312,11 @@ pub fn accept(
         }
     }
     let actor = clean_actor(actor);
+    if workflow::is_human(&actor) && needs_person(def, &wrec, &req) {
+        if let Err((status, kind, message)) = person() {
+            return Accepted::Refused(status, kind, message);
+        }
+    }
     let note = clean_note(note);
     let key = rec.item_ref.key.clone();
     let caller = Caller {

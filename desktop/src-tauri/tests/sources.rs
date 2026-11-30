@@ -348,7 +348,7 @@ fn the_fixture_source_is_launched_proved_trusted_polled_and_survives_a_restart()
 
     // Launch: a fresh port and token, handed to the process in its env.
     let launch = sources
-        .prepare_launch(7, &project, "fixture-source")
+        .prepare_launch(7, &project, "fixture-source", false)
         .unwrap();
     assert!(launch.addr.starts_with("127.0.0.1:"));
     assert_eq!(launch.token.len(), 64);
@@ -441,7 +441,7 @@ fn the_fixture_source_is_launched_proved_trusted_polled_and_survives_a_restart()
     // Restart: a NEW port and token, identity proved again, trust already on
     // record for the same manifest, so polling resumes without a prompt.
     let relaunch = sources
-        .prepare_launch(7, &project, "fixture-source")
+        .prepare_launch(7, &project, "fixture-source", false)
         .unwrap();
     assert_ne!(relaunch.addr, launch.addr);
     assert_ne!(relaunch.token, launch.token);
@@ -480,7 +480,7 @@ fn a_launched_source_that_never_answers_is_down_with_a_reason_and_its_restart_ge
         SourceStore::new(dir.path().join("sources.json")),
         Arc::new(Collector(Mutex::new(Vec::new()))),
     );
-    let launch = sources.prepare_launch(1, &project, "dead").unwrap();
+    let launch = sources.prepare_launch(1, &project, "dead", false).unwrap();
     sources.launched(&project, "dead", 9);
     // Nothing binds the port; the process row then dies.
     sources.process_gone(&project, "dead", "exited with code 2");
@@ -495,7 +495,7 @@ fn a_launched_source_that_never_answers_is_down_with_a_reason_and_its_restart_ge
         s.origin,
         app_lib::sources::OriginDto::Launched { project_id: 1, .. }
     ));
-    let again = sources.prepare_launch(1, &project, "dead").unwrap();
+    let again = sources.prepare_launch(1, &project, "dead", false).unwrap();
     assert_ne!(again.token, launch.token);
     assert_eq!(sources.listing().sources.len(), 1);
     sources.shutdown();

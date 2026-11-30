@@ -29,6 +29,13 @@ a random 32-byte token and passes both in the environment:
 | `CHAPPA_SOURCE_ADDR` | `127.0.0.1:<port>`; bind exactly this address |
 | `CHAPPA_SOURCE_TOKEN` | 64 lowercase hex characters (32 bytes) |
 
+The stack runner (`chappa-stack serve` or `relay`) is the exception: it
+gets no token in its environment. The app writes `{"token", "proofKey"}`
+as JSON into an anonymous pipe that only the runner's process inherits,
+closes its end, and names the pipe's descriptor (Unix) or handle (Windows)
+in `CHAPPA_LAUNCH_PIPE`; the runner reads it to its end at startup. The
+proof key MACs the person's proof on the runner's gated calls.
+
 The source is ready when the identity check below answers. Only loopback
 addresses are accepted. A source that exits is restarted like any command.
 A server started elsewhere can instead be attached in Settings, with an

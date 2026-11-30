@@ -26,8 +26,9 @@ export const RESIDUAL_TEXT =
 
 /** The window's copy. */
 export const WINDOW_TEXT =
-  "After a touch, further one-off actions you start in the app go through without another touch for this " +
-  "long. An agent running as you can use an open window too. Never covers trusting content or changing this gate.";
+  "After a touch, further destructive stack actions and person-only workflow moves you start in the app go " +
+  "through without another touch for this long, on stacks the app launched. An agent running as you can use an " +
+  "open window too. Never covers acknowledgements, trusting content or changing this gate.";
 
 /** The security-key requirement's copy. */
 export const REQUIRE_TEXT =

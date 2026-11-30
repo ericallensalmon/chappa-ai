@@ -2243,6 +2243,7 @@ pub fn spawn_agent_with(
                 .collect(),
             cols,
             rows,
+            handoff: None,
         },
         scrollback_lines: 10_000,
         synthetic_prompt_marks: settings.synthetic_prompt_marks,

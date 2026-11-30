@@ -6,7 +6,7 @@
 //! | `GET /chappa/v1/identity?challenge=<64 hex>` | none (that is its point) | `{proof}` |
 //! | `GET /chappa/v1/manifest` | bearer | the manifest |
 //! | `GET /api/environment` | bearer | the Environment payload |
-//! | `POST /api/actions` | bearer | `202 {jobId, run}` with `X-Chappa-Runs-Jobs: 1`, `202 {jobId}` without (the job runs headless), `200 {message}` for an acknowledgement or a cancel, `409` unconfirmed / no longer offered / stale plan / plan preview still pending / note missing / `busy` (another change of the instance is running), `404` unknown target |
+//! | `POST /api/actions` | bearer | `202 {jobId, run}` with `X-Chappa-Runs-Jobs: 1`, `202 {jobId}` without (the job runs headless), `200 {message}` for an acknowledgement or a cancel, `409` unconfirmed / no longer offered / stale plan / plan preview still pending / note missing / `busy` (another change of the instance is running), `403 person-proof-required` (see below), `404` unknown target |
 //! | `GET /api/work` | bearer | the Work view: one overlay per item workspace (see [`crate::workspaces`]) |
 //! | `GET /api/work/archived` | bearer | the Archived panel |
 //! | `GET /api/work/reviews` | bearer | the Review workspaces panel (see [`crate::reviews`]) |
@@ -15,9 +15,20 @@
 //! | `POST /api/jobs/{id}` | bearer | the pane's exit report, recorded; `200 {}` |
 //!
 //! `X-Chappa-Actor` on an actions call names who acted (an acknowledgement
-//! records it; without it the actor is "the app"). A work item's local
-//! status moves record it too, and their human gates read it: only an
-//! actor starting `human:` counts as a person (see [`crate::local_status`]).
+//! records it). A work item's local status moves record it too, and their
+//! human gates read it: only an actor starting `human:` counts as a person
+//! (see [`crate::local_status`]).
+//!
+//! **The person's proof.** Acknowledgements (`data-safety-ack`,
+//! `secret-scan-ack`), `down-volumes`, the `resume…:` actions (on the
+//! Environment and on item overlays) and the workflow moves only a person
+//! may make are refused with `403 person-proof-required` unless the actor is
+//! `human:…` AND the body carries `personProof` for exactly that call (see
+//! [`crate::person`]). The other refusals (`409` not offered, unconfirmed,
+//! stale, note missing) come first, so a proof is checked only on a call
+//! that would run. An acknowledgement keeps the person's signed grant with
+//! its record; while the security-key gate is on, a record without one
+//! opens nothing.
 //!
 //! The listener binds a loopback address only, and every route but the
 //! identity check needs the bearer token, compared in constant time.
@@ -58,6 +69,7 @@ use crate::data_safety::{
 use crate::env_view::{self, EnvInputs};
 use crate::identity::{is_valid_challenge, Token, IDENTITY_PATH, MANIFEST_PATH};
 use crate::lease::{self, JobsView};
+use crate::person::{GateReader, PersonCheck, Proven};
 use crate::procs::ProcessTable;
 use crate::project::{Loaded, ProjectConfig};
 use crate::records::{self, JobRecord, JobStatus, JobWork};
@@ -239,6 +251,10 @@ pub const UNTRUSTED_DISABLED: &str =
 /// What a job says when the definition changed after it was accepted.
 pub const UNTRUSTED_JOB: &str =
     "the stack definition changed after this job was accepted; nothing ran. Review it in the app.";
+/// What a job says when its record names no definition hash: no runner
+/// that checked the definition wrote it.
+pub const UNTRUSTED_JOB_RECORD: &str =
+    "this job record names no trusted stack definition, so it was not written by a runner that checked one; nothing ran.";
 
 /// The source's state across requests.
 pub struct Source {
@@ -279,6 +295,9 @@ pub struct Source {
     last_work_dir: Mutex<Option<PathBuf>>,
     /// The instance's changing jobs as last read, and when.
     jobs_seen: Mutex<Option<(std::time::Instant, JobsView)>>,
+    /// How the person's proof on gated calls is checked (see
+    /// [`crate::person`]).
+    person: Mutex<Arc<PersonCheck>>,
 }
 
 /// The least time between two looks at the workspaces on the refresher
@@ -323,6 +342,12 @@ impl Source {
             pin: Mutex::new(DefinitionPin::Unchecked),
             last_work_dir: Mutex::new(None),
             jobs_seen: Mutex::new(None),
+            // Until told otherwise: started by hand, reading the gate in
+            // the installed gate storage.
+            person: Mutex::new(Arc::new(PersonCheck::new(
+                Arc::new(GateReader::installed()),
+                None,
+            ))),
         });
         let _ = source.me.set(Arc::downgrade(&source));
         let weak: Weak<dyn Periodic + Send + Sync> = Arc::downgrade(&source) as Weak<Source>;
@@ -331,6 +356,42 @@ impl Source {
             Arc::downgrade(&source) as Weak<Source>;
         background.set_gate(gate);
         source
+    }
+
+    /// How this source checks the person's proof: its gate reader and, when
+    /// the app launched it, the launch key.
+    pub fn set_person_check(&self, check: PersonCheck) {
+        *self.person.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(check);
+    }
+
+    pub fn person_check(&self) -> Arc<PersonCheck> {
+        self.person
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Check the person's proof on the gated call `body` (`action_id` of
+    /// `kind`) against this runner.
+    fn prove(
+        &self,
+        kind: person_gate::grant::ActionKind,
+        action_id: &str,
+        body: &Value,
+        caller: &Caller,
+        loaded: &Loaded,
+    ) -> Result<Proven, Reply> {
+        self.person_check()
+            .check(
+                kind,
+                action_id,
+                body,
+                caller.actor.as_deref(),
+                &manifest_id(&loaded.stack_name),
+                &self.addr,
+                person_gate::now_secs(),
+            )
+            .map_err(|(status, kind, message)| error(status, kind, message))
     }
 
     /// What the definition must hash to before this source runs anything.
@@ -564,7 +625,7 @@ impl Source {
         };
         json!({
             "contract": CONTRACT,
-            "source": { "id": format!("stack:{id}"), "label": label, "version": env!("CARGO_PKG_VERSION") },
+            "source": { "id": manifest_id(&id), "label": label, "version": env!("CARGO_PKG_VERSION") },
             "views": {
                 "environment": { "list": ENVIRONMENT_PATH, "pollSeconds": POLL_SECONDS },
                 "work": { "list": WORK_PATH, "pollSeconds": workspaces::WORK_POLL_SECONDS },
@@ -907,6 +968,14 @@ impl Source {
                 "the stack definition has errors; fix them first",
             );
         }
+        // A restore over an item's data needs the person's proof here as
+        // on the Environment view.
+        let gated_id = body.get("id").and_then(Value::as_str).unwrap_or("");
+        if let Some(kind) = person_gate::proof::runner_action_kind(gated_id) {
+            if let Err(r) = self.prove(kind, gated_id, body, caller, &loaded) {
+                return r;
+            }
+        }
         let runner = loaded.runner(&self.world, &now);
         let (inst, intent) = match runner.instance(loaded.slot) {
             Ok(i) => i,
@@ -945,7 +1014,24 @@ impl Source {
                 format!("no action `{id}` on PR rows"),
             )
         } else {
-            workspaces::accept(&self.world, &inputs, body, caller.actor.as_deref())
+            let person = || {
+                self.prove(
+                    person_gate::grant::ActionKind::PersonMove,
+                    id,
+                    body,
+                    caller,
+                    &loaded,
+                )
+                .map(|_| ())
+                .map_err(|(status, reply)| {
+                    (
+                        status,
+                        crate::person::PROOF_KIND,
+                        reply["message"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+            };
+            workspaces::accept(&self.world, &inputs, body, caller.actor.as_deref(), &person)
         };
         self.work.invalidate();
         match accepted {
@@ -1047,6 +1133,12 @@ impl Source {
                 "the stack definition has errors; fix them first",
             );
         }
+        // Acknowledgements and actions that destroy data need the person's
+        // proof for exactly this call (`gated`). It is checked once the call
+        // is otherwise acceptable (offered, confirmed, current), right
+        // before anything is changed, so the refusals that say what to fix
+        // come first and a proof is only spent on a call that would run.
+        let gated = person_gate::proof::runner_action_kind(id);
         if id == secret_scan::ACK_ACTION_ID {
             return self.secret_ack(body, caller, &loaded);
         }
@@ -1182,6 +1274,12 @@ impl Source {
                 return error(409, "script", e.to_string());
             }
         }
+        if let Some(kind) = gated {
+            let original = body.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Err(r) = self.prove(kind, original, body, caller, &loaded) {
+                return r;
+            }
+        }
         self.start_job(&loaded, &inst, &obs, &chosen, true, caller, &now)
     }
 
@@ -1237,10 +1335,9 @@ impl Source {
             log: JobRecord::log_path(&work_dir, &job_id),
             result: JobRecord::result_path(&work_dir, &job_id),
             work: chosen.work.clone(),
-            trusted_definition: match self.definition_pin() {
-                DefinitionPin::Unchecked => None,
-                _ => loaded.definition_hash.clone(),
-            },
+            // Always the hash it was accepted under: `run-job` refuses a
+            // record without one, so a hand-written record runs nothing.
+            trusted_definition: loaded.definition_hash.clone(),
             report: None,
             error: None,
             actor: caller
@@ -1400,8 +1497,19 @@ impl Source {
             .map(|a| data_safety::clean_text(a, ACTOR_CAP))
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| DEFAULT_ACTOR.to_string());
+        let proven = match self.prove(
+            person_gate::grant::ActionKind::AckDataSafety,
+            ACK_ACTION_ID,
+            body,
+            caller,
+            loaded,
+        ) {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
         let at = self.world.clock.now_utc();
-        match safety.acknowledge_all(&work_dir, &inst.id, &who, &note, &at) {
+        let approval = proven.approval(body, safety.ack_lines());
+        match safety.acknowledge_all(&work_dir, &inst.id, &who, &note, &at, approval) {
             Ok(n) => (
                 200,
                 json!({
@@ -1467,7 +1575,18 @@ impl Source {
             .map(|a| data_safety::clean_text(a, ACTOR_CAP))
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| DEFAULT_ACTOR.to_string());
-        match view.acknowledge(loaded, &who, &note, &self.world.clock.now_utc()) {
+        let proven = match self.prove(
+            person_gate::grant::ActionKind::AckSecretScan,
+            secret_scan::ACK_ACTION_ID,
+            body,
+            caller,
+            loaded,
+        ) {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        let approval = proven.approval(body, view.ack_lines().to_vec());
+        match view.acknowledge(loaded, &who, &note, &self.world.clock.now_utc(), approval) {
             Ok((findings, errors)) => {
                 let mut parts = Vec::new();
                 if findings > 0 {
@@ -1873,6 +1992,12 @@ fn view_of(body: &Value) -> &str {
 
 fn loaded_instance(loaded: &Loaded) -> String {
     data_safety::instance_name(&loaded.stack_name, loaded.slot)
+}
+
+/// The manifest's `source.id` for a stack: what the app names this runner
+/// by, and what a person's approval of one of its calls targets.
+pub fn manifest_id(stack: &str) -> String {
+    format!("stack:{stack}")
 }
 
 /// Bind the listener on a loopback address.

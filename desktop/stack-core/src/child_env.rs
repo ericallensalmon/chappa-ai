@@ -27,10 +27,16 @@ pub const RESERVED_PORTS_ENV: &str = "CHAPPA_RESERVED_PORTS";
 /// default rules.
 pub const GITLEAKS_CONFIG_ENVS: [&str; 2] = ["GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML"];
 
+/// The number of the inherited pipe a launched stack runner reads its
+/// token and proof key from. Not secret itself; removed so nothing the
+/// runner starts goes looking for a pipe that is closed by then.
+pub const LAUNCH_PIPE_ENV: &str = "CHAPPA_LAUNCH_PIPE";
+
 /// Every variable [`scrub`] removes.
-pub const SCRUBBED: [&str; 4] = [
+pub const SCRUBBED: [&str; 5] = [
     SOURCE_ADDR_ENV,
     SOURCE_TOKEN_ENV,
+    LAUNCH_PIPE_ENV,
     GITLEAKS_CONFIG_ENVS[0],
     GITLEAKS_CONFIG_ENVS[1],
 ];

@@ -107,13 +107,13 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use stack_core::approvals::RecordApproval;
 use stack_core::definition::Mode;
 use stack_core::driver::ResolvedInstance;
 use stack_core::gate_store::Scope;
@@ -312,6 +312,10 @@ pub struct ErrorAck {
     pub at_utc: String,
     /// The target keys acknowledged; each goes once its scan succeeds.
     pub covers: Vec<String>,
+    /// The person's approval it was made under; while the gate asks for
+    /// approvals, a key counts only when this lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<RecordApproval>,
 }
 
 /// Every target's last scan on one instance.
@@ -370,9 +374,14 @@ impl ScanStore {
     }
 
     fn covered(&self, key: &str) -> bool {
-        self.error_ack
-            .as_ref()
-            .is_some_and(|a| a.covers.iter().any(|k| k == key))
+        self.error_ack.as_ref().is_some_and(|a| {
+            a.covers.iter().any(|k| k == key)
+                && stack_core::approvals::record_counts(
+                    stack_core::approvals::ACK_SECRET_SCAN,
+                    a.approval.as_ref(),
+                    &stack_core::approvals::error_line(key),
+                )
+        })
     }
 }
 
@@ -1432,6 +1441,11 @@ pub struct SecretsView {
     /// Findings an older version's work-folder baseline listed: still
     /// findings, to be confirmed again.
     pub acked_before: usize,
+    /// What an acknowledgement would cover now, one line per live finding
+    /// (its fingerprint and line hash) and per failed scan agents wait on:
+    /// the confirm's fingerprint is taken over these, and the person's
+    /// approval keeps them.
+    pub ack_lines: Vec<String>,
 }
 
 /// Put together the view from the definition, the binding, the stored
@@ -1456,6 +1470,7 @@ pub fn summarize(
         ack: Value::Null,
         state: "clean",
         acked_before: 0,
+        ack_lines: Vec::new(),
     };
     if !wanted(loaded, scanner_found) {
         // Nothing can scan here, and the stack asks for nothing: the bound
@@ -1596,6 +1611,13 @@ pub fn summarize(
     } else {
         "clean"
     };
+    let live: Vec<Finding> = view.live().cloned().collect();
+    let mut ack_lines = Baseline::cover_lines(&live, &lines);
+    ack_lines.extend(
+        view.agent_errors()
+            .map(|e| stack_core::approvals::error_line(&e.key)),
+    );
+    view.ack_lines = ack_lines;
     view
 }
 
@@ -1771,20 +1793,12 @@ impl SecretsView {
 
     /// What an acknowledgement would cover now.
     pub fn ack_fingerprint(&self) -> String {
-        let mut h = Sha256::new();
-        for f in self.live() {
-            h.update(
-                stack_core::safety::secrets::fingerprint(f)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-            h.update(b"\n");
-        }
-        for e in self.agent_errors() {
-            h.update(e.key.as_bytes());
-            h.update(b"\n");
-        }
-        crate::identity::to_hex(&h.finalize())
+        stack_core::approvals::covers_fingerprint(&self.ack_lines)
+    }
+
+    /// The lines [`Self::ack_fingerprint`] is taken over.
+    pub fn ack_lines(&self) -> &[String] {
+        &self.ack_lines
     }
 
     /// The confirm: every finding as `file:line (rule)`, every failed
@@ -1830,21 +1844,30 @@ impl SecretsView {
         })
     }
 
-    /// Record the acknowledgement: findings into the baseline, failed
-    /// worktree scans on the instance. How many of each.
+    /// Record the acknowledgement under the person's `approval` (absent
+    /// while the gate does not ask for one): findings into the baseline,
+    /// failed worktree scans on the instance. How many of each.
     pub fn acknowledge(
         &self,
         loaded: &Loaded,
         who: &str,
         note: &str,
         now_utc: &str,
+        approval: Option<RecordApproval>,
     ) -> Result<(usize, usize), String> {
         let live: Vec<Finding> = self.live().cloned().collect();
         let mut added = 0;
         if !live.is_empty() {
             let gate = stack_core::gate_store::for_dir(&loaded.dir).map_err(|e| e.to_string())?;
             let mut baseline = Baseline::load(&gate).map_err(|e| e.to_string())?;
-            added = baseline.acknowledge(&live, &lines_of(loaded), who, note, now_utc);
+            added = baseline.acknowledge_approved(
+                &live,
+                &lines_of(loaded),
+                who,
+                note,
+                now_utc,
+                approval.clone(),
+            );
             baseline.save(&gate).map_err(|e| e.to_string())?;
         }
         let keys: Vec<String> = self.agent_errors().map(|e| e.key.clone()).collect();
@@ -1853,7 +1876,14 @@ impl SecretsView {
             let work_dir = loaded.work_dir();
             let instance = loaded.instance_id();
             let mut store = ScanStore::load(&work_dir, &instance).unwrap_or_default();
-            let mut covers = store.error_ack.take().map(|a| a.covers).unwrap_or_default();
+            // An approval lists exactly the scans it was given for: keys an
+            // earlier acknowledgement covered are not carried under it (they
+            // are asked about again), so the record never claims more than
+            // was approved.
+            let mut covers = match &approval {
+                Some(_) => Vec::new(),
+                None => store.error_ack.take().map(|a| a.covers).unwrap_or_default(),
+            };
             for k in keys {
                 if !covers.contains(&k) {
                     covers.push(k);
@@ -1864,6 +1894,7 @@ impl SecretsView {
                 note: note.to_string(),
                 at_utc: now_utc.to_string(),
                 covers,
+                approval,
             });
             store.save(&work_dir, &instance)?;
         }
@@ -2097,6 +2128,7 @@ mod tests {
                 note: "b".into(),
                 at_utc: "t".into(),
                 covers: vec!["tree:x".into(), "tree:y".into()],
+                approval: None,
             }),
             ..ScanStore::default()
         };

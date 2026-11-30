@@ -42,6 +42,7 @@ fn spec() -> PtySpec {
         env: Vec::new(),
         cols: 20,
         rows: 5,
+        handoff: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn spec() -> PtySpec {
         env: Vec::new(),
         cols: 20,
         rows: 5,
+        handoff: None,
     }
 }
 

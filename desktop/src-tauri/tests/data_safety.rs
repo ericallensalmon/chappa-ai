@@ -213,7 +213,7 @@ fn a_block_refuses_launches_in_its_folder_holds_deliveries_and_lifts_on_a_person
     registry.set_hold_gate(Arc::new(sources.clone()));
 
     let launch = sources
-        .prepare_launch(project_id, &root, "fixture-source")
+        .prepare_launch(project_id, &root, "fixture-source", false)
         .unwrap();
     let child = Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sources/fixture/index.mjs"))

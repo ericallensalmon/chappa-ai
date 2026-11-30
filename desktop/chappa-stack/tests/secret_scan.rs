@@ -286,17 +286,7 @@ fn ack(
         "confirmed": confirmed,
         "note": note,
     });
-    let caller = chappa_stack::server::Caller {
-        runs_jobs: true,
-        actor: actor.map(str::to_string),
-    };
-    src.handle_as(
-        "POST",
-        "/api/actions",
-        Some(&bearer()),
-        &caller,
-        &body.to_string(),
-    )
+    post_as(src, "/api/actions", &body, true, actor)
 }
 
 #[test]

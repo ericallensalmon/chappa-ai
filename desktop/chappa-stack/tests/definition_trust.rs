@@ -10,6 +10,7 @@ mod common;
 use serde_json::{json, Value};
 use std::fs;
 
+use chappa_stack::records::JobRecord;
 use chappa_stack::runjob::{run_job, EXIT_REFUSED};
 use chappa_stack::server::{DefinitionPin, UNTRUSTED_KIND, UNTRUSTED_TEXT};
 use common::*;
@@ -307,4 +308,48 @@ fn the_relay_listens_only_for_a_trusted_definition_and_never_on_the_apps_port() 
     let text = get(&src, ENV).1.to_string();
     assert!(!text.contains("cannot listen"), "stopped again: {text}");
     assert!(text.contains("off until the stack definition is trusted"));
+}
+
+/// A job record that names no trusted definition hash was not written by a
+/// runner that checked one: `run-job` refuses it and runs nothing, whatever
+/// the record asks for.
+#[test]
+fn a_job_record_without_a_trusted_definition_runs_nothing() {
+    let project = Project::with(YML, &[]);
+    let cli = FakeCli::new().on(&["node", "scripts/status.js"], STATUS);
+    let f = fakes(cli, FakeHttp::default());
+    let src = source(f.world.clone(), &project.dir);
+    src.set_definition_pin(DefinitionPin::Trusted(hash_of(&project.dir)));
+    let env = get(&src, ENV).1;
+    let offered = env["components"][0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "up")
+        .cloned()
+        .unwrap_or_else(|| panic!("no up action in {env}"));
+    let mut body =
+        json!({"id": "up", "target": {"view": "environment", "key": "app"}, "confirmed": true});
+    if let Some(p) = offered.get("params") {
+        body["params"] = p.clone();
+    }
+    let (code, accepted) = post(&src, "/api/actions", &body, true);
+    assert_eq!(code, 202, "{accepted}");
+    let job = accepted["jobId"].as_str().unwrap().to_string();
+    let mut rec = JobRecord::load(&project.work(), &job).unwrap().unwrap();
+    assert_eq!(
+        rec.trusted_definition.as_deref(),
+        Some(hash_of(&project.dir).as_str()),
+        "the runner records the hash it accepted the job under"
+    );
+    rec.trusted_definition = None;
+    rec.save(&project.work()).unwrap();
+    let mut pane = Vec::new();
+    let code = run_job(&f.world, &project.dir, &job, &mut pane);
+    let text = String::from_utf8_lossy(&pane);
+    assert_eq!(code, EXIT_REFUSED, "{text}");
+    assert!(text.contains("names no trusted stack definition"), "{text}");
+    assert!(f
+        .cli
+        .with(|c| c.calls_matching(&["node", "scripts/up.js"]).is_empty()));
 }

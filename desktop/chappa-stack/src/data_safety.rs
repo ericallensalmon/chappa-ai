@@ -136,11 +136,11 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use stack_core::approvals::RecordApproval;
 use stack_core::cli::{CliError, Invocation};
 use stack_core::compose::parse_utc;
 use stack_core::definition::{ComponentDef, ScanWhen};
@@ -149,7 +149,7 @@ use stack_core::gate_store::Scope;
 use stack_core::placeholders;
 use stack_core::runner::Observation;
 use stack_core::safety::data::{
-    ack_survives, acknowledge, enforcement, evaluate, on_finding_policy, unscanned_policy,
+    ack_survives, acknowledge_approved, enforcement, evaluate, on_finding_policy, unscanned_policy,
     DataRules, DataVerdict, EnforcementCause, HookRun, MarkerVerdict, SampleStatus,
     UnscrubbedReason,
 };
@@ -885,18 +885,21 @@ impl InstanceSafety {
     /// component's verdict keys, so a confirm given for one verdict cannot
     /// acknowledge another.
     pub fn ack_fingerprint(&self) -> String {
-        let mut h = Sha256::new();
-        for c in self.not_clean() {
-            if let Some(v) = c.entry.as_ref().and_then(|e| e.verdict.as_ref()) {
-                h.update(c.id.as_bytes());
-                h.update(b"\n");
-                for k in v.ack_keys() {
-                    h.update(k.as_bytes());
-                    h.update(b"\n");
-                }
-            }
-        }
-        crate::identity::to_hex(&h.finalize())
+        stack_core::approvals::covers_fingerprint(&self.ack_lines())
+    }
+
+    /// The lines [`Self::ack_fingerprint`] is taken over: every not-clean
+    /// component's verdict keys, each named with its component. The
+    /// person's approval keeps them, so each acknowledgement can be checked
+    /// against what was approved.
+    pub fn ack_lines(&self) -> Vec<String> {
+        self.not_clean()
+            .filter_map(|c| {
+                let v = c.entry.as_ref()?.verdict.as_ref()?;
+                Some(stack_core::safety::data::approval_lines(&c.id, v))
+            })
+            .flatten()
+            .collect()
     }
 
     /// The confirm text: what is acknowledged, named by rule, table, column
@@ -931,7 +934,8 @@ impl InstanceSafety {
         })
     }
 
-    /// Acknowledge every not-clean component's verdict; how many.
+    /// Acknowledge every not-clean component's verdict under the person's
+    /// `approval` (absent while the gate does not ask for one); how many.
     pub fn acknowledge_all(
         &self,
         work_dir: &Path,
@@ -939,6 +943,7 @@ impl InstanceSafety {
         who: &str,
         why: &str,
         now_utc: &str,
+        approval: Option<RecordApproval>,
     ) -> Result<usize, String> {
         let mut store = CheckStore::load(work_dir, instance_id)?;
         let mut n = 0;
@@ -947,7 +952,14 @@ impl InstanceSafety {
                 continue;
             };
             let Some(v) = &entry.verdict else { continue };
-            entry.ack = Some(acknowledge(v, who, why, now_utc));
+            entry.ack = Some(acknowledge_approved(
+                v,
+                &c.id,
+                who,
+                why,
+                now_utc,
+                approval.clone(),
+            ));
             n += 1;
         }
         store.save(work_dir, instance_id)?;

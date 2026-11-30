@@ -550,15 +550,29 @@ pub fn acknowledge(
     who: &str,
     note: &str,
 ) -> Result<usize, String> {
+    acknowledge_approved(project_root, findings, who, note, None)
+}
+
+/// [`acknowledge`] under the person's `approval` (see
+/// `stack_core::approvals`): while the gate is on, an entry counts only
+/// through it.
+pub fn acknowledge_approved(
+    project_root: &Path,
+    findings: &[FindingDto],
+    who: &str,
+    note: &str,
+    approval: Option<stack_core::approvals::RecordApproval>,
+) -> Result<usize, String> {
     let gate = stack_core::gate_store::for_dir(project_root).map_err(|e| e.to_string())?;
     let mut baseline = Baseline::load(&gate).map_err(|e| e.to_string())?;
     let upstream: Vec<Finding> = findings.iter().map(FindingDto::to_finding).collect();
-    let added = baseline.acknowledge(
+    let added = baseline.acknowledge_approved(
         &upstream,
         &TreeLines::new(project_root),
         who,
         note,
         &crate::sources::iso_utc(term_core::actor::epoch_ms()),
+        approval,
     );
     baseline.save(&gate).map_err(|e| e.to_string())?;
     log::info!(
@@ -723,31 +737,56 @@ pub fn acknowledge_secret_findings(
     if let Some(why) = projects.stack_refusal(project_id, None) {
         return Err(why);
     }
-    // The person's key approves exactly these findings first.
-    let mut listed: Vec<(&str, &str, Option<u32>)> = findings
-        .iter()
-        .map(|f| (f.file.as_str(), f.rule.as_str(), f.line))
-        .collect();
-    listed.sort();
-    listed.dedup();
-    crate::touch_gate::require(&crate::touch_gate::Action {
-        kind: person_gate::grant::ActionKind::AckSecretScan,
-        target: &crate::touch_gate::project_target(&root),
-        content_hash: &crate::touch_gate::content_hash(&listed),
-        description: &format!(
-            "Acknowledge {} possible secret{} in {} so agents may launch there",
-            listed.len(),
-            if listed.len() == 1 { "" } else { "s" },
-            root.display()
-        ),
-    })?;
-    acknowledge(
+    // The person's key approves exactly these findings, each on its line
+    // as it reads now, first; the baseline keeps that approval, and while
+    // the gate is on an entry counts only through it.
+    let (call, lines) = ack_call(&root, &findings);
+    let target = crate::touch_gate::project_target(&root);
+    let approved = crate::touch_gate::require_signed(
+        &crate::touch_gate::Action {
+            kind: person_gate::grant::ActionKind::AckSecretScan,
+            target: &target,
+            content_hash: &person_gate::proof::call_hash(&call),
+            description: &format!(
+                "Acknowledge {} possible secret{} in {} so agents may launch there",
+                lines.len(),
+                if lines.len() == 1 { "" } else { "s" },
+                root.display()
+            ),
+        },
+        &crate::touch_gate::Requester::Window,
+        false,
+    )?;
+    let approval = match approved {
+        Some((grant, _)) => Some(stack_core::approvals::RecordApproval {
+            grant: serde_json::to_value(grant).map_err(|e| e.to_string())?,
+            call,
+            covers: lines,
+        }),
+        None => None,
+    };
+    acknowledge_approved(
         &root,
         &findings,
         "user",
         note.as_deref()
             .unwrap_or("acknowledged from the launch dialog"),
+        approval,
     )
+}
+
+/// The call the person approves to acknowledge `findings` in the project at
+/// `root`, and the lines its fingerprint is over: each finding with the
+/// hash of its line as it reads now.
+pub fn ack_call(root: &Path, findings: &[FindingDto]) -> (serde_json::Value, Vec<String>) {
+    let upstream: Vec<Finding> = findings.iter().map(FindingDto::to_finding).collect();
+    let lines = Baseline::cover_lines(&upstream, &TreeLines::new(root));
+    let call = serde_json::json!({
+        "id": "secret-scan-ack",
+        "target": { "project": crate::touch_gate::project_target(root) },
+        "params": { "fingerprint": stack_core::approvals::covers_fingerprint(&lines) },
+    });
+    (call, lines)
 }
 
 #[cfg(test)]

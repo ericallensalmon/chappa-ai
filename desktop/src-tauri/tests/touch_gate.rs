@@ -470,3 +470,86 @@ fn the_admin_policy_opens_the_gate_as_unprotected_and_says_so() {
         LOCKED
     );
 }
+
+/// What a gated stack-runner call carries is the person's signed grant,
+/// handed out only after the gate approved exactly that call: an agent's
+/// request yields nothing until the person presses Approve (and then once),
+/// an open touch window never carries an agent's request or an
+/// acknowledgement, and with the gate off nothing is signed at all.
+#[test]
+fn an_agent_request_for_a_gated_runner_action_never_yields_a_proof_without_the_persons_approval() {
+    let f = fixture();
+    set_up(&f);
+    let calls = f.auth.calls();
+    for _ in 0..3 {
+        let err = f
+            .gate
+            .require_signed(&once("stack"), &other(), false)
+            .unwrap_err();
+        assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
+    }
+    assert_eq!(f.auth.calls(), calls, "no dialog, no signature");
+    let id = pending_id(
+        &f.gate
+            .require_signed(&once("stack"), &other(), false)
+            .unwrap_err(),
+    );
+    f.gate.approve(&id).unwrap();
+    let (grant, window) = f
+        .gate
+        .require_signed(&once("stack"), &other(), false)
+        .unwrap()
+        .expect("signed once approved");
+    assert!(!window);
+    assert!(grant
+        .grant
+        .covers(ActionKind::DestructiveStack, "stack", "plan-1"));
+    assert_eq!(grant.grant.scope, person_gate::grant::SCOPE_ONCE);
+    assert!(grant.grant.expiry.is_some());
+    assert!(
+        f.gate
+            .require_signed(&once("stack"), &other(), false)
+            .is_err(),
+        "used up"
+    );
+
+    // A window the person opened covers the person's own one-off actions,
+    // with the touch that opened it; never an agent's, never an
+    // acknowledgement.
+    f.gate.set_settings(5, false).unwrap();
+    let id = pending_id(
+        &f.gate
+            .require_signed(&once("a"), &Requester::Window, false)
+            .unwrap_err(),
+    );
+    f.gate.approve(&id).unwrap();
+    f.gate
+        .require_signed(&once("a"), &Requester::Window, false)
+        .unwrap()
+        .unwrap();
+    let (_, window) = f
+        .gate
+        .require_signed(&once("b"), &Requester::Window, false)
+        .unwrap()
+        .expect("the window covers it");
+    assert!(window);
+    assert!(f.gate.require_signed(&once("c"), &other(), false).is_err());
+    let ack = Action {
+        kind: ActionKind::AckDataSafety,
+        target: "stack",
+        content_hash: "findings-1",
+        description: "Acknowledge",
+    };
+    assert!(f
+        .gate
+        .require_signed(&ack, &Requester::Window, false)
+        .is_err());
+
+    // Off: nothing is signed (the runner then asks for its launch MAC).
+    f.gate.disable().unwrap();
+    assert!(f
+        .gate
+        .require_signed(&once("d"), &other(), false)
+        .unwrap()
+        .is_none());
+}

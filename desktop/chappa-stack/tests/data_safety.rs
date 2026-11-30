@@ -21,7 +21,7 @@ use chappa_stack::identity::Token;
 use chappa_stack::project::{Loaded, ProjectConfig};
 use chappa_stack::records::{self, JobRecord, JobResult, JobStatus};
 use chappa_stack::runjob::{run_job, EXIT_DONE, EXIT_FAILED};
-use chappa_stack::server::{Caller, Source};
+use chappa_stack::server::Source;
 use chappa_stack::world::{CliSteps, Locked, ManualClock, World};
 use common::*;
 use stack_core::cli::{CliError, CliOutput, EngineCli, FakeCli, Invocation};
@@ -159,16 +159,7 @@ fn env(src: &Source) -> Value {
 }
 
 fn actor(src: &Source, body: &Value, who: Option<&str>) -> (u16, Value) {
-    src.handle_as(
-        "POST",
-        "/api/actions",
-        Some(&bearer()),
-        &Caller {
-            runs_jobs: true,
-            actor: who.map(str::to_string),
-        },
-        &body.to_string(),
-    )
+    post_as(src, "/api/actions", body, true, who)
 }
 
 /// Run the check action for db in a "pane"; the exit code and the pane.
@@ -426,7 +417,7 @@ fn the_wire_block_in_every_state() {
     let (status, body) = actor(
         &src,
         &ack_body(&a, Some("fixture rows, known"), true),
-        Some("dev-1"),
+        Some("human:dev-1"),
     );
     assert_eq!(status, 200, "{body}");
     states.insert("acknowledged".into(), mask(env(&src)["dataSafety"].clone()));
@@ -808,7 +799,7 @@ fn acknowledging_needs_a_confirm_and_a_note_and_ends_on_a_count_change() {
     let (status, body) = actor(
         &src,
         &ack_body(&a, Some("fixture rows, known"), true),
-        Some("dev-1"),
+        Some("human:dev-1"),
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(
@@ -822,7 +813,7 @@ fn acknowledging_needs_a_confirm_and_a_note_and_ends_on_a_count_change() {
     assert_eq!(ds["policy"], Value::Null);
     assert_eq!(
         ds["ack"],
-        json!({ "by": "dev-1", "note": "fixture rows, known", "atUtc": NOW })
+        json!({ "by": "human:dev-1", "note": "fixture rows, known", "atUtc": NOW })
     );
     assert!(ack_action(&e).is_none(), "nothing left to acknowledge");
     assert!(e["banners"]
@@ -833,7 +824,10 @@ fn acknowledging_needs_a_confirm_and_a_note_and_ends_on_a_count_change() {
 
     // The same verdict again keeps it.
     let (_, pane) = check(&src, &f.world, &p.dir);
-    assert!(pane.contains("(still acknowledged by dev-1)"), "{pane}");
+    assert!(
+        pane.contains("(still acknowledged by human:dev-1)"),
+        "{pane}"
+    );
     assert_eq!(env(&src)["dataSafety"]["state"], "acknowledged");
 
     // One more matching card: a different count ends it.
@@ -849,11 +843,15 @@ fn acknowledging_needs_a_confirm_and_a_note_and_ends_on_a_count_change() {
             .is_none()
     );
 
-    // Without an actor header the app is named.
+    // Without an actor naming a person it is refused: an acknowledgement
+    // always names the person who gave it.
     let a = ack_action(&env(&src)).unwrap();
-    let (status, _) = actor(&src, &ack_body(&a, Some("known"), true), None);
-    assert_eq!(status, 200);
-    assert_eq!(env(&src)["dataSafety"]["ack"]["by"], "the app");
+    let (status, body) = actor(&src, &ack_body(&a, Some("known"), true), None);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (403, Some("person-proof-required"))
+    );
+    assert_eq!(env(&src)["dataSafety"]["ack"], Value::Null);
 }
 
 // ------------------------------------------------------------- schedule
@@ -1215,7 +1213,11 @@ fn no_sampled_value_reaches_the_payload_the_logs_or_any_file() {
     );
     let e = env(&src);
     if let Some(a) = ack_action(&e) {
-        let (status, _) = actor(&src, &ack_body(&a, Some("reviewed"), true), Some("dev-1"));
+        let (status, _) = actor(
+            &src,
+            &ack_body(&a, Some("reviewed"), true),
+            Some("human:dev-1"),
+        );
         assert_eq!(status, 200);
     }
     let (_, pane) = check(&src, &f.world, &p.dir);
@@ -1264,4 +1266,69 @@ fn no_sampled_value_reaches_the_payload_the_logs_or_any_file() {
     let store = CheckStore::load(&p.work(), "app-0").unwrap();
     let v = store.components["db"].verdict.as_ref().unwrap();
     assert!(!v.clean && !v.findings.is_empty(), "{v:?}");
+}
+
+/// An acknowledgement needs the person's proof of exactly that call, and
+/// names a person: without a proof, with one made for another call, or
+/// from an agent even with a valid one, it is refused and nothing is
+/// recorded; the approved call goes through once, and the same proof sent
+/// again is refused.
+#[test]
+fn an_acknowledgement_without_the_persons_proof_or_from_an_agent_is_refused() {
+    let p = project("block-agents", "warn", "");
+    let f = world_at(running_cli(Ok(MARKER_OK), &dirty_sample(&[CARD_1])));
+    let src = source(f.world.clone(), &p.dir);
+    check(&src, &f.world, &p.dir);
+    let a = ack_action(&env(&src)).expect("offered while not clean");
+    let body = ack_body(&a, Some("fixture rows, known"), true);
+    let unacked = || {
+        CheckStore::load(&p.work(), "app-0").unwrap().components["db"]
+            .ack
+            .is_none()
+    };
+    let refused = |reply: (u16, Value)| {
+        assert_eq!(
+            (reply.0, reply.1["kind"].as_str()),
+            (403, Some("person-proof-required")),
+            "{}",
+            reply.1
+        );
+    };
+    // Named as a person, no proof.
+    refused(post_unsigned_as(&src, &body, Some(person::PERSON)));
+    // A proof made for another call (another note).
+    let mut other = body.clone();
+    other["note"] = json!("another note");
+    let mut moved = body.clone();
+    moved[person_gate::proof::PROOF_FIELD] =
+        person::signed(&src, &other)[person_gate::proof::PROOF_FIELD].clone();
+    refused(post_unsigned_as(&src, &moved, Some(person::PERSON)));
+    // A valid proof, sent by an agent.
+    refused(post_unsigned_as(
+        &src,
+        &person::signed(&src, &body),
+        Some("agent:7"),
+    ));
+    assert!(unacked(), "nothing recorded");
+    // The person's proof: once.
+    let proven = person::signed(&src, &body);
+    let (status, reply) = post_unsigned_as(&src, &proven, Some(person::PERSON));
+    assert_eq!(status, 200, "{reply}");
+    assert!(!unacked());
+    let ds = env(&src)["dataSafety"].clone();
+    assert_eq!(ds["state"], "acknowledged", "{ds}");
+}
+
+/// POST exactly `body` as `actor`.
+fn post_unsigned_as(src: &Source, body: &Value, actor: Option<&str>) -> (u16, Value) {
+    src.handle_as(
+        "POST",
+        "/api/actions",
+        Some(&bearer()),
+        &chappa_stack::server::Caller {
+            runs_jobs: true,
+            actor: actor.map(str::to_string),
+        },
+        &body.to_string(),
+    )
 }

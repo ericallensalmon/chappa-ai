@@ -250,6 +250,7 @@ fn build_workspace_spec(def: &ProcessDef, settings: &Settings) -> Result<PtySpec
             .collect(),
         cols: 80,
         rows: 24,
+        handoff: None,
     })
 }
 

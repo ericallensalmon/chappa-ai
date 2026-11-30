@@ -192,6 +192,14 @@ pub struct Acknowledgement {
     pub at_utc: String,
     /// [`Finding::key`] of each acknowledged finding.
     pub covers: Vec<String>,
+    /// The component whose verdict it acknowledges (data safety), as the
+    /// approval's lines name it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub component: String,
+    /// The person's approval it was made under (see
+    /// [`crate::approvals`]); absent when the gate did not ask for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::approvals::RecordApproval>,
 }
 
 impl Acknowledgement {
@@ -554,6 +562,8 @@ mod tests {
             why: "fixture data".into(),
             at_utc: "2026-01-01T00:00:00Z".into(),
             covers: vec![f1.key()],
+            component: String::new(),
+            approval: None,
         };
         assert!(ack.clears(std::slice::from_ref(&f1)));
         assert!(!ack.clears(&[f1, f2]));

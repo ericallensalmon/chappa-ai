@@ -1305,6 +1305,7 @@ fn cfg(cols: u16, rows: u16) -> ActorConfig {
             env: Vec::new(),
             cols,
             rows,
+            handoff: None,
         },
         scrollback_lines: 1_000,
         // Settings at their defaults (marks OFF, wheel 3x).

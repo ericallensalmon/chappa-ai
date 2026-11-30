@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use chappa_stack::hidden_output::LineHider;
 use chappa_stack::identity::{Token, ADDR_ENV, TOKEN_ENV};
+use chappa_stack::person::{read_launch_pipe, GateReader, PersonCheck, RunnerApprovals};
 use chappa_stack::project::ProjectConfig;
 use chappa_stack::server::{self, DefinitionPin, Source};
 use chappa_stack::world::{
@@ -29,10 +30,18 @@ const USAGE: &str = "usage:
   chappa-stack follow <file> [--hide-generated <work dir>]
   chappa-stack follow-command --hide-generated <work dir> -- <command…>
 
-serve: launched by the app as a `source:` command, it reads CHAPPA_SOURCE_ADDR
-and CHAPPA_SOURCE_TOKEN. With --addr it runs on its own (attached mode): the
-token is read from --token-file, which is created with a fresh token when it
-does not exist. The project is the working folder unless --project names one.
+serve: launched by the app as a `source:` command, it reads its address from
+CHAPPA_SOURCE_ADDR, and its token and the key the app's proofs are signed
+with from the inherited pipe CHAPPA_LAUNCH_PIPE names (never from the
+environment). With --addr it runs on its own (attached mode): the token is
+read from --token-file, which is created with a fresh token when it does not
+exist. The project is the working folder unless --project names one.
+
+Acknowledgements, removing data volumes, restoring over data and the workflow
+moves only a person may make need the person's approval of exactly that call:
+a touch of the security key the app's gate checks, verified here against the
+gate's own state. A runner started by hand accepts them only while that gate
+is on.
 
 --trusted-definition is the stack definition hash the person trusted in the
 app (`none` when nothing was): scripts, hooks, scans and jobs run only while
@@ -73,6 +82,7 @@ with every value generated for an instance (`{secret:<name>}`) as ••••."
 struct LaunchEnv {
     addr: Option<String>,
     token: Option<String>,
+    pipe: Option<String>,
 }
 
 struct Args {
@@ -107,6 +117,7 @@ fn main() -> ExitCode {
     let launch = LaunchEnv {
         addr: stack_core::child_env::take_from_process_env(ADDR_ENV),
         token: stack_core::child_env::take_from_process_env(TOKEN_ENV),
+        pipe: stack_core::child_env::take_from_process_env(stack_core::child_env::LAUNCH_PIPE_ENV),
     };
     stack_core::child_env::scrub_process_env();
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
@@ -161,17 +172,21 @@ fn project_scan_config(args: &mut Args) -> Result<ProjectScanConfig, String> {
     ProjectScanConfig::from_args(path, hash.as_deref())
 }
 
-/// Set this process's gate storage: `--state-dir`, else the app's own.
-fn install_state_dir(args: &mut Args) -> Result<(), String> {
+/// Set this process's gate storage: `--state-dir`, else the app's own. The
+/// records that open gates are judged from then on by the gate in it.
+fn install_state_dir(args: &mut Args) -> Result<std::sync::Arc<GateReader>, String> {
     let root = match args.take(STATE_DIR_ARG)? {
         Some(d) if !d.trim().is_empty() => PathBuf::from(d),
         _ => stack_core::gate_store::root_in(&chappa_ai_mcp::profile::config_dir()),
     };
-    stack_core::gate_store::install(root)
+    stack_core::gate_store::install(root)?;
+    let gate = std::sync::Arc::new(GateReader::installed());
+    stack_core::approvals::install(std::sync::Arc::new(RunnerApprovals::new(gate.clone())))?;
+    Ok(gate)
 }
 
 fn serve(args: &mut Args, launch: LaunchEnv) -> Result<u8, String> {
-    install_state_dir(args)?;
+    let gate = install_state_dir(args)?;
     let mut config = ProjectConfig::new(project_dir(args)?);
     config.stack = args.take("--stack")?;
     if let Some(s) = args.take("--slot")? {
@@ -191,7 +206,12 @@ fn serve(args: &mut Args, launch: LaunchEnv) -> Result<u8, String> {
     let gitleaks_config = gitleaks_config(args)?;
     let project_scan = project_scan_config(args)?;
     args.done()?;
-    let (addr, token, attached) = address_and_token(addr_flag, token_file, launch)?;
+    let Listen {
+        addr,
+        token,
+        attached,
+        launch_key,
+    } = address_and_token(addr_flag, token_file, launch)?;
     let pin = match pin_flag {
         Some(p) => p,
         // Launched by the app, which always says what was trusted: without
@@ -212,6 +232,7 @@ fn serve(args: &mut Args, launch: LaunchEnv) -> Result<u8, String> {
         .with_gitleaks_config(gitleaks_config)
         .with_project_scan_config(project_scan);
     let source = Source::new(world.clone(), config, token, proof_addr.clone());
+    source.set_person_check(PersonCheck::new(gate, launch_key));
     if pin == DefinitionPin::Nothing {
         eprintln!("chappa-stack: no trusted stack definition; read-only until it is trusted");
     }
@@ -235,25 +256,60 @@ fn serve(args: &mut Args, launch: LaunchEnv) -> Result<u8, String> {
     Ok(0)
 }
 
-/// Where to listen and the token: from `--addr` and `--token-file`
-/// (attached), else from what the app put in the environment (launched).
+/// Where a source listens and how it proves itself.
+struct Listen {
+    addr: String,
+    token: Token,
+    /// Started by hand (`--addr`), not launched by the app.
+    attached: bool,
+    /// The key the app's person proofs are MACed with; only when launched.
+    launch_key: Option<[u8; 32]>,
+}
+
+/// Where to listen, the token, whether attached, and the launch key: from
+/// `--addr` and `--token-file` (attached, no launch key), else the address
+/// from the environment and the token and launch key from the inherited
+/// launch pipe (launched). A token in the environment is never used: any
+/// process that can read this one's environment could take it from there.
 fn address_and_token(
     addr_flag: Option<String>,
     token_file: Option<String>,
     launch: LaunchEnv,
-) -> Result<(String, Token, bool), String> {
+) -> Result<Listen, String> {
     match addr_flag {
         Some(addr) => {
             let file = token_file.ok_or("--addr needs --token-file")?;
-            Ok((addr, token_from_file(&PathBuf::from(file))?, true))
+            Ok(Listen {
+                addr,
+                token: token_from_file(&PathBuf::from(file))?,
+                attached: true,
+                launch_key: None,
+            })
         }
         None => {
             let addr = launch
                 .addr
                 .ok_or_else(|| format!("{ADDR_ENV} is not set (or pass --addr)"))?;
-            let token = Token::parse(&launch.token.unwrap_or_default())
-                .map_err(|e| format!("{TOKEN_ENV}: {e}"))?;
-            Ok((addr, token, false))
+            let Some(pipe) = launch.pipe else {
+                return Err(match launch.token {
+                    Some(_) => format!(
+                        "{TOKEN_ENV} is not accepted: the token comes over the launch pipe ({}); update the app",
+                        stack_core::child_env::LAUNCH_PIPE_ENV
+                    ),
+                    None => format!(
+                        "{} is not set (or pass --addr and --token-file)",
+                        stack_core::child_env::LAUNCH_PIPE_ENV
+                    ),
+                });
+            };
+            let secrets = read_launch_pipe(&pipe)?;
+            let token = Token::parse(&secrets.token)?;
+            Ok(Listen {
+                addr,
+                token,
+                attached: false,
+                launch_key: secrets.proof_key_bytes(),
+            })
         }
     }
 }
@@ -279,7 +335,12 @@ fn relay(args: &mut Args, launch: LaunchEnv) -> Result<u8, String> {
         return Err("relay needs --ports".into());
     }
     let ports = parse_ports(&specs.join(","))?;
-    let (addr, token, attached) = address_and_token(addr_flag, token_file, launch)?;
+    let Listen {
+        addr,
+        token,
+        attached,
+        ..
+    } = address_and_token(addr_flag, token_file, launch)?;
     let (http, bound) = server::bind(&addr)?;
     let proof_addr = if attached { bound.to_string() } else { addr };
     let cli: std::sync::Arc<dyn stack_core::cli::EngineCli + Send + Sync> =

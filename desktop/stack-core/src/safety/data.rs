@@ -1126,6 +1126,54 @@ pub fn acknowledge(verdict: &DataVerdict, who: &str, why: &str, at_utc: &str) ->
         why: why.into(),
         at_utc: at_utc.into(),
         covers: verdict.ack_keys(),
+        component: String::new(),
+        approval: None,
+    }
+}
+
+/// [`acknowledge`] of `component`'s verdict under the person's `approval`,
+/// which must list every key it covers for it to count while the gate asks
+/// for approvals.
+pub fn acknowledge_approved(
+    verdict: &DataVerdict,
+    component: &str,
+    who: &str,
+    why: &str,
+    at_utc: &str,
+    approval: Option<crate::approvals::RecordApproval>,
+) -> Acknowledgement {
+    Acknowledgement {
+        component: component.into(),
+        approval,
+        ..acknowledge(verdict, who, why, at_utc)
+    }
+}
+
+/// The lines an approval of `component`'s verdict lists.
+pub fn approval_lines(component: &str, verdict: &DataVerdict) -> Vec<String> {
+    verdict
+        .ack_keys()
+        .iter()
+        .map(|k| crate::approvals::verdict_line(component, k))
+        .collect()
+}
+
+/// Whether `ack` counts at all: through an approval that holds and lists
+/// every key it covers, else only while records without one count (see
+/// [`crate::approvals`]).
+pub fn ack_is_approved(ack: &Acknowledgement) -> bool {
+    use crate::approvals;
+    match &ack.approval {
+        Some(a)
+            if a.holds(approvals::ACK_DATA_SAFETY)
+                && ack.covers.iter().all(|k| {
+                    a.covers
+                        .contains(&approvals::verdict_line(&ack.component, k))
+                }) =>
+        {
+            true
+        }
+        _ => approvals::plain_records_count(),
     }
 }
 
@@ -1134,6 +1182,8 @@ pub fn acknowledge(verdict: &DataVerdict, who: &str, why: &str, at_utc: &str) ->
 /// key the ack lacks (a new finding, a changed count, a marker or rules
 /// change) and a key the verdict lacks (a vanished finding) both mean the
 /// data is not what was looked at. A clean verdict has nothing to clear.
+/// An acknowledgement the person's approval does not carry clears nothing
+/// while the gate asks for approvals ([`ack_is_approved`]).
 pub fn ack_clears(ack: &Acknowledgement, verdict: &DataVerdict) -> bool {
     if verdict.clean {
         return true;
@@ -1141,7 +1191,7 @@ pub fn ack_clears(ack: &Acknowledgement, verdict: &DataVerdict) -> bool {
     let mut covers = ack.covers.clone();
     covers.sort();
     covers.dedup();
-    covers == verdict.ack_keys()
+    covers == verdict.ack_keys() && ack_is_approved(ack)
 }
 
 /// Whether an acknowledgement stays on record after a rescan produced
