@@ -290,6 +290,17 @@ impl World {
         self.last_run(record_id).and_then(|run| run.session)
     }
 
+    /// The session on the newest ledger row. The ledger is written after the
+    /// record head, so a test that saw the head must still wait for this.
+    fn ledger_session(&self, record_id: &str) -> Option<Session> {
+        self.records
+            .runs(record_id, 20)
+            .ok()?
+            .into_iter()
+            .next()?
+            .session
+    }
+
     fn screen(&self, id: u32) -> String {
         self.registry
             .handle(id)
@@ -418,9 +429,9 @@ fn an_announced_session_lands_on_the_run_and_a_later_one_replaces_it() {
         listed.last_run.unwrap().session.unwrap().session_id,
         "ses-one"
     );
-    // The ledger row too.
-    let runs = w.records.runs("a-announce", 20).unwrap();
-    assert_eq!(runs[0].session.as_ref().unwrap().session_id, "ses-one");
+    // The ledger row too. It is written after the head, so wait for it.
+    let ledger = wait_until(|| w.ledger_session("a-announce"));
+    assert_eq!(ledger.session_id, "ses-one");
     // The broadcast names the record and the run.
     let event = sink
         .events
@@ -512,11 +523,7 @@ fn a_regex_capture_keeps_the_latest_printed_id() {
     assert_eq!(session.session_id, "ses-last", "the later match wins");
     assert_eq!(session.source, SessionSource::Regex);
     assert_eq!(
-        w.records.runs(&record_id, 20).unwrap()[0]
-            .session
-            .as_ref()
-            .unwrap()
-            .session_id,
+        wait_until(|| w.ledger_session(&record_id)).session_id,
         "ses-last"
     );
     // The tool has no resume command: a resume is unavailable, not a fresh start.
@@ -724,7 +731,11 @@ fn resume_distinguishes_no_session_rejection_and_acceptance() {
         w.registry.term_of_record(&record_id).map(|(t, _)| t),
         Some(*term_id)
     );
-    let runs = w.records.runs(&record_id, 20).unwrap();
+    // The ledger row is written after the head; wait until it shows the exit.
+    let runs = wait_until(|| {
+        let runs = w.records.runs(&record_id, 20).ok()?;
+        (runs.len() == 2 && runs[0].ended_at_ms.is_some()).then_some(runs)
+    });
     assert_eq!(runs.len(), 2);
     assert!(
         runs[0].tail.iter().any(|l| l
