@@ -285,12 +285,13 @@ impl AgentTool {
     /// every word must be on [`AgentTool::agent_args_allowed`] unless the
     /// person turned on [`AgentTool::agent_args_any`].
     pub fn agent_args_refusal(&self, extra: &[String]) -> Option<String> {
-        if self.agent_args_any {
+        let granted = self.agent_args_granted();
+        if granted && self.agent_args_any {
             return None;
         }
         let refused: Vec<&str> = extra
             .iter()
-            .filter(|w| !self.agent_args_allowed.iter().any(|a| a == *w))
+            .filter(|w| !granted || !self.agent_args_allowed.iter().any(|a| a == *w))
             .map(String::as_str)
             .collect();
         if refused.is_empty() {
@@ -306,6 +307,35 @@ impl AgentTool {
                 .join(", "),
             if refused.len() == 1 { "is" } else { "are" },
         ))
+    }
+
+    /// Whether this tool lets agents pass anything beyond the default
+    /// (nothing): any arguments, or a non-empty list.
+    pub fn agent_args_widened(&self) -> bool {
+        self.agent_args_any || !self.agent_args_allowed.is_empty()
+    }
+
+    /// What the person's key approves for this tool's agent arguments: the
+    /// program they reach and exactly which words (or any).
+    pub fn agent_args_hash(&self) -> String {
+        crate::touch_gate::content_hash(&(
+            &self.program,
+            self.agent_args_any,
+            &self.agent_args_allowed,
+        ))
+    }
+
+    /// Whether the agent-argument setting counts. The default (nothing)
+    /// always does; anything wider only with the person's signed grant for
+    /// exactly this setting while the security key gate is on, so a tools
+    /// file edited by hand widens nothing.
+    pub fn agent_args_granted(&self) -> bool {
+        !self.agent_args_widened()
+            || crate::touch_gate::granted(
+                person_gate::grant::ActionKind::ToolArgs,
+                &self.name,
+                &self.agent_args_hash(),
+            )
     }
 }
 
@@ -1061,6 +1091,22 @@ impl AgentToolStore {
         }
         if tool.name.is_empty() {
             tool.name = tool.program.clone();
+        }
+        // Letting agents pass more than nothing needs the person's key, for
+        // exactly this program and these words; an unchanged setting that
+        // was approved before asks nothing.
+        if !tool.agent_args_granted() {
+            let what = if tool.agent_args_any {
+                "any arguments".to_owned()
+            } else {
+                tool.agent_args_allowed.join(" ")
+            };
+            crate::touch_gate::require(&crate::touch_gate::Action {
+                kind: person_gate::grant::ActionKind::ToolArgs,
+                target: &tool.name,
+                content_hash: &tool.agent_args_hash(),
+                description: &format!("Let agents pass {what} to the tool \"{}\"", tool.name),
+            })?;
         }
         if tool.id == 0 {
             if let Some(hooks) = self.claude_hooks.as_deref() {

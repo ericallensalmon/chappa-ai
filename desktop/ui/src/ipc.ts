@@ -505,7 +505,7 @@ export function listAgentTools(): Promise<AgentToolsListingDto> {
 }
 
 export function upsertAgentTool(tool: AgentToolDto): Promise<AgentToolDto> {
-  return call("upsert_agent_tool", { tool });
+  return gatedCall("upsert_agent_tool", { tool });
 }
 
 /** Rejects with a message NAMING the live processes when one references the
@@ -1197,7 +1197,7 @@ export interface SecretScanNoticeEvent {
 /** Acknowledge findings into the project's local baseline; answers how
  *  many were new. */
 export function acknowledgeSecretFindings(projectId: number, findings: SecretFindingDto[], note: string | null): Promise<number> {
-  return call("acknowledge_secret_findings", { projectId, findings, note });
+  return gatedCall("acknowledge_secret_findings", { projectId, findings, note });
 }
 
 /** One agent settings file git would commit (see `agent://agent-settings`). */
@@ -1343,7 +1343,7 @@ export function openProject(id: number): Promise<OpenProjectResult> {
  *  file changed after the prompt was shown. `false` declines (the gate
  *  re-arms on the next open). */
 export function confirmProjectTrust(id: number, run: boolean, hash?: string): Promise<void> {
-  return call("confirm_project_trust", { id, run, hash: hash ?? null });
+  return gatedCall("confirm_project_trust", { id, run, hash: hash ?? null });
 }
 
 /** The trust prompt for an open project's loaded content (every command,
@@ -1840,7 +1840,7 @@ export function sourceRunAction(
   if (owner) args.owner = owner;
   if (values) args.values = values;
   if (promptHash) args.promptHash = promptHash;
-  return call("source_run_action", args);
+  return gatedCall("source_run_action", args);
 }
 
 export function sourceJob(sourceId: string, jobId: string): Promise<SourceJobDto> {
@@ -1919,7 +1919,7 @@ export function listSources(): Promise<SourcesListingDto> {
  *  starts; Rust refuses when the manifest moved on since. `false` records
  *  nothing. */
 export function sourceTrustAnswer(sourceId: string, trust: boolean, hash: string): Promise<SourcesListingDto> {
-  return call("source_trust_answer", { sourceId, trust, hash });
+  return gatedCall("source_trust_answer", { sourceId, trust, hash });
 }
 
 export function sourceView(sourceId: string, view: string): Promise<SourceViewDto> {
@@ -2020,4 +2020,125 @@ export const DATA_SAFETY_EVENT = "term://data-safety";
 
 export function dataSafetyState(): Promise<DataSafetyStateDto> {
   return call("data_safety_state");
+}
+
+// --- The security key gate -----------------------------------------------------
+
+/** How a gated command fails when it needs the person's touch: this, then
+ *  the waiting request as JSON. */
+export const TOUCH_REQUIRED = "touch-required:";
+
+/** A request waiting for the person's touch (`touch_gate::PendingDto`). */
+export interface GatePendingDto {
+  id: string;
+  kind: string;
+  verb: string;
+  target: string;
+  description: string;
+  requester: string;
+  /** Not started in the app's window: it waits for Approve. */
+  waitsForApprove: boolean;
+  ageSecs: number;
+}
+
+export interface GateKeyDto {
+  id: string;
+  label: string;
+  kind: "security-key" | "platform";
+  added: number;
+}
+
+export interface GateStatusDto {
+  state: "unavailable" | "setup-required" | "on" | "off";
+  detail: string | null;
+  authenticator: string | null;
+  since: number | null;
+  keys: GateKeyDto[];
+  touchWindowMinutes: number;
+  requireSecurityKey: boolean;
+  windowSecsLeft: number | null;
+  pending: GatePendingDto[];
+}
+
+export type GateAttachment = "any" | "platform" | "cross-platform";
+
+/** The request a gated command's error carries, or null for any other error. */
+export function touchRequest(err: unknown): GatePendingDto | null {
+  const text = typeof err === "string" ? err : err instanceof Error ? err.message : "";
+  if (!text.startsWith(TOUCH_REQUIRED)) return null;
+  try {
+    return JSON.parse(text.slice(TOUCH_REQUIRED.length)) as GatePendingDto;
+  } catch {
+    return null;
+  }
+}
+
+/** Answers a touch request: resolves once approved, rejects when cancelled. */
+export type TouchHandler = (request: GatePendingDto) => Promise<void>;
+let touchHandler: TouchHandler | null = null;
+
+/** Set by the gate's UI at startup. */
+export function setTouchHandler(handler: TouchHandler | null): void {
+  touchHandler = handler;
+}
+
+/** A gated command: when it answers that it needs the person's touch, the
+ *  handler shows the request and asks for the touch, and the command is
+ *  sent once more. Without a handler the error goes to the caller. */
+export async function gatedCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await call<T>(cmd, args);
+  } catch (err) {
+    const request = touchRequest(err);
+    if (!request || !touchHandler) throw err;
+    await touchHandler(request);
+    return call<T>(cmd, args);
+  }
+}
+
+export function gateStatus(): Promise<GateStatusDto> {
+  return call("gate_status");
+}
+
+export function gateSetup(label: string, attachment: GateAttachment): Promise<GateStatusDto> {
+  return call("gate_setup", { label, attachment });
+}
+
+export function gateAddKey(label: string, attachment: GateAttachment): Promise<GateStatusDto> {
+  return call("gate_add_key", { label, attachment });
+}
+
+export function gateRemoveKey(id: string): Promise<GateStatusDto> {
+  return call("gate_remove_key", { id });
+}
+
+export function gateSetSettings(touchWindowMinutes: number, requireSecurityKey: boolean): Promise<GateStatusDto> {
+  return call("gate_set_settings", { touchWindowMinutes, requireSecurityKey });
+}
+
+export function gateDisable(): Promise<GateStatusDto> {
+  return call("gate_disable");
+}
+
+/** Opens the system dialog for the waiting request `id`. */
+export function gateApprove(id: string): Promise<void> {
+  return call("gate_approve", { id });
+}
+
+export function gateDismiss(id: string): Promise<void> {
+  return call("gate_dismiss", { id });
+}
+
+/** Cancels the open system dialog and a running hold. */
+export function gateCancel(): Promise<void> {
+  return call("gate_cancel");
+}
+
+export function gateCloseWindow(): Promise<void> {
+  return call("gate_close_window");
+}
+
+/** `gate://changed`: the gate's state or its waiting list changed. */
+export function onGateChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("gate://changed", () => handler());
 }

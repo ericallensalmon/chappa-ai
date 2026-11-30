@@ -136,6 +136,36 @@ a_tool_without_support_reports_not_supported
 every_platform_folder_with_app_state_is_private
 a_claude_launch_carries_deny_rules_for_the_app_folders_and_not_its_own_project @unix
 
+# Gated actions need a touch of a registered, hardware-attested key; the
+# gate's own state and every kept approval are signed by such a key.
+a_software_attested_registration_is_refused_by_the_bundled_roots
+a_registration_without_hardware_attestation_is_refused
+a_registration_for_another_challenge_or_without_presence_is_refused
+an_assertion_verifies_only_for_its_own_challenge_ceremony_and_origin
+an_assertion_without_presence_a_skipped_verification_or_a_counter_going_back_is_refused
+a_gated_action_without_a_valid_assertion_is_refused
+a_replayed_assertion_for_a_different_grant_is_refused
+a_remembered_grant_with_a_hand_edited_target_or_hash_is_refused
+an_expired_grant_or_one_by_a_removed_key_no_longer_counts
+adding_or_removing_a_key_without_a_touch_is_refused
+every_field_of_the_gate_state_is_signed
+wiped_or_unsigned_gate_state_gives_no_state_never_off
+a_hand_written_off_is_ignored
+an_off_signed_by_a_dropped_key_is_ignored
+turning_the_gate_on_again_starts_afresh_and_nothing_follows_an_off
+a_platform_assertion_is_refused_while_a_security_key_is_required
+changing_the_security_key_setting_without_an_assertion_is_refused
+the_touch_window_is_capped
+an_api_requested_gated_action_does_not_call_the_authenticator_until_approve
+a_gated_control_api_call_by_an_agent_token_without_an_assertion_is_refused
+a_touch_window_never_covers_changing_the_gate_or_a_kept_decision
+wiped_gate_state_locks_every_gated_action_and_is_never_off
+a_kept_approval_is_a_signed_grant_and_a_hand_edited_one_counts_for_nothing
+disabling_waits_out_the_hold_and_cancel_stops_it
+adding_and_removing_keys_needs_a_registered_key
+the_test_authenticator_is_absent_from_the_release_feature_set
+a_hand_written_plain_allow_flag_is_ignored
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set
@@ -154,6 +184,9 @@ lists a pane's held deliveries and says why they wait
 shows the sender, the text and the reason before a release
 mark a finding acknowledged before this update, which still blocks until confirmed
 shows each tool's protection from Rust, the full wording as its tooltip, and follows an edit
+a touch request shows the action, asks for the touch, and sends the command once more
+names the action and the touch, and Cancel cancels instead of falling back to a click
+a request from outside the window waits for Approve before the dialog opens
 
 [node]
 gh missing gives an empty list and one clear error

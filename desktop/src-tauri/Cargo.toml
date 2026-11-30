@@ -40,6 +40,10 @@ chappa-ai-mcp = { path = "../chappa-ai-mcp" }
 # The secret-scan runner (gitleaks over a working tree, redacted findings,
 # the local baseline) that gates every agent launch.
 stack-core = { path = "../stack-core" }
+# The physical-confirmation gate: WebAuthn checks, the signed gate state and
+# grants, the platform authenticator. Never with its software authenticator
+# here: that feature is for tests only (see the dev-dependency below).
+person-gate = { path = "../person-gate" }
 indexmap = { version = "2", features = ["serde"] }
 # The per-tool session-id capture pattern (`session_capture: regex`).
 regex = "1"
@@ -66,6 +70,8 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 tempfile = "3"
 # Its `test_support` helpers (scripts the tests write and then run).
 stack-core = { path = "../stack-core", features = ["test-support"] }
+# The software authenticator and its test root, for the gate's tests only.
+person-gate = { path = "../person-gate", features = ["soft-authenticator"] }
 # A port held bound but not listening, so a "nothing listens here" test
 # cannot meet another program that took the port. Already in the
 # dependency tree.

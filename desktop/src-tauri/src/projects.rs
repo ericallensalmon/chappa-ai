@@ -284,11 +284,27 @@ fn content_trusted(inner: &Inner, id: u32) -> bool {
     )
 }
 
+/// Whether `hash` is project `id`'s trusted content: the store's record
+/// names it, and while the security key gate is on, the person's signed
+/// grant for exactly that content still verifies. The record alone is a
+/// line in a file anything running as the person can write; the grant is
+/// signed by a key it does not hold.
+fn trusted_content(store: &ProjectStore, id: u32, hash: &str) -> bool {
+    store.is_trusted(id, hash)
+        && store.get(id).is_some_and(|p| {
+            crate::touch_gate::granted(
+                person_gate::grant::ActionKind::TrustProject,
+                &crate::touch_gate::project_target(&p.path),
+                hash,
+            )
+        })
+}
+
 /// [`content_trusted`] on its parts: `loaded` is the open project's
 /// loaded content hash (`None`: not open, nothing to start).
 fn loaded_content_trusted(store: Option<&ProjectStore>, id: u32, loaded: Option<&str>) -> bool {
     match (store, loaded) {
-        (Some(store), Some(hash)) => store.is_trusted(id, hash),
+        (Some(store), Some(hash)) => trusted_content(store, id, hash),
         _ => false,
     }
 }
@@ -546,7 +562,7 @@ impl Projects {
             self.inner
                 .lock()
                 .ok()
-                .and_then(|i| i.store.as_ref().map(|s| s.is_trusted(id, &h)))
+                .and_then(|i| i.store.as_ref().map(|s| trusted_content(s, id, &h)))
                 .unwrap_or(false)
         });
         scan.pinned(trusted)
@@ -581,7 +597,7 @@ impl Projects {
             self.inner
                 .lock()
                 .ok()
-                .and_then(|i| i.store.as_ref().map(|s| s.is_trusted(id, hash)))
+                .and_then(|i| i.store.as_ref().map(|s| trusted_content(s, id, hash)))
                 .unwrap_or(false)
         })
     }
@@ -1680,7 +1696,7 @@ pub fn open_project(
         let yml_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
         // Trust is read here, while `store`'s borrow of `inner` is still live —
         // below we need `inner` mutably for the runtime swap.
-        let trust_pending = !store.is_trusted(id, &yml_hash);
+        let trust_pending = !trusted_content(store, id, &yml_hash);
         let mut processes: IndexMap<String, ProcessRuntime> = yml
             .processes
             .into_iter()
@@ -1886,6 +1902,23 @@ pub fn confirm_project_trust(
         })?;
         let loaded = inner.runtimes.get(&id).map(|r| r.yml_hash.as_str());
         trust_answer_matches(shown.as_deref(), loaded, &hash)?;
+        // The person's key approves exactly this content before it is
+        // trusted; the signed grant is what later reads of the trust check.
+        let name = inner
+            .store
+            .as_ref()
+            .and_then(|s| s.get(id))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| root.display().to_string());
+        crate::touch_gate::require(&crate::touch_gate::Action {
+            kind: person_gate::grant::ActionKind::TrustProject,
+            target: &crate::touch_gate::project_target(&root),
+            content_hash: &hash,
+            description: &format!(
+                "Trust what {name}'s {} runs (its commands, stacks and scan config)",
+                project_model::yml::CHAPPA_YML_NAME
+            ),
+        })?;
         mark_trusted_with_config(inner.store.as_mut().unwrap(), id, &root, hash.clone())?;
         // The sources this content stopped declaring may let go of their
         // kept records now; read the declared ones from exactly what was
@@ -2456,9 +2489,7 @@ fn trusted_snapshot(inner: &Inner, id: u32) -> Option<TrustSnapshot> {
     let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
     let scan = ScanConfigSource::of(&root, &yml);
     let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
-    store
-        .is_trusted(id, &hash)
-        .then_some(TrustSnapshot { stacks, scan })
+    trusted_content(store, id, &hash).then_some(TrustSnapshot { stacks, scan })
 }
 
 /// A refused write-back, before it propagates to the caller's modal: the
@@ -3019,7 +3050,7 @@ fn reload_locked(
     // gate at open. Content we have not confirmed — an external edit, an
     // editor, a git pull — must never be EXECUTED by a reload; the gate
     // re-arms instead.
-    let trusted = inner.store.as_ref().unwrap().is_trusted(id, &new_hash);
+    let trusted = trusted_content(inner.store.as_ref().unwrap(), id, &new_hash);
     let new_defs = yml.processes;
     let mut held_back: Vec<String> = Vec::new();
     let runtime = inner.runtimes.get_mut(&id).unwrap();

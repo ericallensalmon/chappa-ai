@@ -1,0 +1,296 @@
+//! The gate's own state: which keys are registered, on or off and since
+//! when, and its settings, as a chain of signed entries.
+//!
+//! Every entry carries its whole state and the hash of the entry before
+//! it. The first entry (genesis) is authorised by the registration of its
+//! keys: each registration's challenge is the hash of that entry with the
+//! new registrations left out, so every other field of it (on, since,
+//! settings, labels) is bound into a hardware-attested signature. Every
+//! later entry is authorised by an assertion of a key registered in the
+//! entry before it, over this entry's hash and the previous one: a field
+//! cannot be swapped on its own, a key cannot be added or removed, and the
+//! gate cannot be turned off, without a touch of a key already registered.
+//! A key that appears in a later entry must also come with its own
+//! attested registration.
+//!
+//! Reading: a log that is missing, does not parse, or fails any of these
+//! checks gives no state at all, and the app reads that as "setup
+//! required" (every gated action locked), never as "off". An "off" entry
+//! ends its log; turning the gate on again starts a fresh genesis with
+//! fresh keys, so an "off" signed by a key of an older log is not part of
+//! the new one.
+//!
+//! Not closed (documented): a whole older log, keys included, restored by
+//! someone who kept a copy, reads as valid. Settings shows "off since
+//! <date>" so such a roll-back is visible.
+
+use serde::{Deserialize, Serialize};
+
+use crate::attest::KeyKind;
+use crate::authenticator::{Assertion, Registration};
+use crate::roots::Roots;
+use crate::verify::{self, Asserted, VerifiedKey};
+use crate::{hex, tagged_hash, GateError};
+
+/// The log's format version.
+pub const VERSION: u32 = 1;
+/// The longest touch window a person can set, in minutes.
+pub const MAX_TOUCH_WINDOW_MINUTES: u32 = 15;
+
+/// The gate's settings; every one is part of the signed state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Settings {
+    /// Minutes one touch covers further one-off actions (0: off). Held in
+    /// the app's memory only; never covers changing the gate.
+    pub touch_window_minutes: u32,
+    /// Only security keys approve gated actions: a platform authenticator
+    /// (Windows Hello) does not. Face recognition needs no deliberate act.
+    pub require_security_key: bool,
+}
+
+/// A registered key: its label, when it was added, and the registration
+/// that proves it is hardware.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Credential {
+    pub label: String,
+    pub added: u64,
+    pub registration: Registration,
+}
+
+/// The whole state at one point.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StateBody {
+    pub enabled: bool,
+    /// When `enabled` last changed (seconds since the epoch).
+    pub since: u64,
+    pub settings: Settings,
+    pub credentials: Vec<Credential>,
+}
+
+/// One entry of the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Entry {
+    pub body: StateBody,
+    /// The previous entry's hash; empty for the genesis.
+    pub prev: String,
+    /// The approval by a key of the previous entry; none for the genesis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<Assertion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GateLog {
+    pub version: u32,
+    pub entries: Vec<Entry>,
+}
+
+fn json<T: Serialize>(v: &T) -> Vec<u8> {
+    serde_json::to_vec(v).expect("state serializes")
+}
+
+/// An entry's hash, as the next entry's `prev`.
+pub fn entry_hash(e: &Entry) -> String {
+    hex(&tagged_hash("state-entry", &[&json(e)]))
+}
+
+/// The challenge the registrations new in `body` are made over: `body`
+/// with every registration not in `previous` blanked, after `prev`.
+pub fn registration_challenge(
+    prev: &str,
+    body: &StateBody,
+    previous: Option<&StateBody>,
+) -> [u8; 32] {
+    let mut template = body.clone();
+    for c in &mut template.credentials {
+        if !is_known(previous, &c.registration) {
+            c.registration = Registration {
+                attestation_object: Vec::new(),
+                client_data_json: Vec::new(),
+            };
+        }
+    }
+    tagged_hash("state-register", &[prev.as_bytes(), &json(&template)])
+}
+
+/// The challenge an assertion approving `body` after `prev` signs.
+pub fn change_challenge(prev: &str, body: &StateBody) -> [u8; 32] {
+    tagged_hash("state-change", &[prev.as_bytes(), &json(body)])
+}
+
+fn is_known(previous: Option<&StateBody>, reg: &Registration) -> bool {
+    previous.is_some_and(|p| p.credentials.iter().any(|c| c.registration == *reg))
+}
+
+/// A registered key, verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    pub label: String,
+    pub added: u64,
+    pub key: VerifiedKey,
+}
+
+/// A log that passed every check: its current state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedState {
+    pub body: StateBody,
+    pub keys: Vec<Key>,
+    /// The hash of the last entry (what a next entry's `prev` must be).
+    pub head: String,
+}
+
+impl VerifiedState {
+    pub fn key(&self, credential_id: &[u8]) -> Option<&Key> {
+        self.keys
+            .iter()
+            .find(|k| k.key.credential_id == credential_id)
+    }
+
+    pub fn credential_ids(&self) -> Vec<Vec<u8>> {
+        self.keys
+            .iter()
+            .filter(|k| self.accepts(&k.key))
+            .map(|k| k.key.credential_id.clone())
+            .collect()
+    }
+
+    /// Whether a key may approve under the current settings.
+    pub fn accepts(&self, key: &VerifiedKey) -> bool {
+        !(self.body.settings.require_security_key && key.kind != KeyKind::SecurityKey)
+    }
+
+    /// Verify an assertion by one of the keys over `challenge`.
+    pub fn verify_assertion(
+        &self,
+        a: &Assertion,
+        challenge: &[u8; 32],
+        last_count: u32,
+    ) -> Result<Asserted, GateError> {
+        let key = self
+            .key(&a.credential_id)
+            .ok_or_else(|| GateError::refused("the approval is by a key that is not registered"))?;
+        if !self.accepts(&key.key) {
+            return Err(GateError::refused(
+                "only a security key approves this: Windows Hello is not accepted under the current setting",
+            ));
+        }
+        verify::verify_assertion(&key.key, a, challenge, last_count)
+    }
+}
+
+/// Check a whole log; `now`: check certificate validity of the newest
+/// entry's new registrations at that time (when it is being made).
+pub fn verify_log(
+    log: &GateLog,
+    roots: &Roots,
+    now: Option<u64>,
+) -> Result<VerifiedState, GateError> {
+    if log.version != VERSION {
+        return Err(GateError::refused("an unknown gate state version"));
+    }
+    if log.entries.is_empty() {
+        return Err(GateError::refused("the gate state has no entries"));
+    }
+    let mut current: Option<VerifiedState> = None;
+    let last = log.entries.len() - 1;
+    for (i, entry) in log.entries.iter().enumerate() {
+        let at = if i == last { now } else { None };
+        current = Some(verify_entry(current.as_ref(), entry, roots, at)?);
+    }
+    Ok(current.expect("a non-empty log has a state"))
+}
+
+/// Check one entry on top of `previous` (None: the genesis).
+pub fn verify_entry(
+    previous: Option<&VerifiedState>,
+    entry: &Entry,
+    roots: &Roots,
+    now: Option<u64>,
+) -> Result<VerifiedState, GateError> {
+    let body = &entry.body;
+    let prev_hash = previous.map(|p| p.head.as_str()).unwrap_or("");
+    if entry.prev != prev_hash {
+        return Err(GateError::refused("the gate state's chain is broken"));
+    }
+    if body.settings.touch_window_minutes > MAX_TOUCH_WINDOW_MINUTES {
+        return Err(GateError::refused(
+            "the touch window is longer than allowed",
+        ));
+    }
+    match previous {
+        None => {
+            if entry.assertion.is_some() || !body.enabled || body.credentials.is_empty() {
+                return Err(GateError::refused(
+                    "the first gate state must turn the gate on with a new key",
+                ));
+            }
+        }
+        Some(p) => {
+            if !p.body.enabled {
+                return Err(GateError::refused(
+                    "nothing follows an off state: turning the gate on again starts afresh",
+                ));
+            }
+            let a = entry
+                .assertion
+                .as_ref()
+                .ok_or_else(|| GateError::refused("a change of the gate needs a touch"))?;
+            p.verify_assertion(a, &change_challenge(prev_hash, body), 0)?;
+            if body.enabled && body.credentials.is_empty() {
+                return Err(GateError::refused("an enabled gate needs a key"));
+            }
+            if body.enabled != p.body.enabled && body.since == p.body.since {
+                return Err(GateError::refused("turning the gate off records when"));
+            }
+        }
+    }
+    let reg_challenge = registration_challenge(prev_hash, body, previous.map(|p| &p.body));
+    let mut keys: Vec<Key> = Vec::new();
+    for c in &body.credentials {
+        let key = match previous.and_then(|p| {
+            p.body
+                .credentials
+                .iter()
+                .position(|pc| pc.registration == c.registration)
+                .map(|i| p.keys[i].key.clone())
+        }) {
+            Some(k) => k,
+            None => verify::verify_registration(&c.registration, &reg_challenge, roots, now)?,
+        };
+        if keys
+            .iter()
+            .any(|k| k.key.credential_id == key.credential_id)
+        {
+            return Err(GateError::refused("a key is registered twice"));
+        }
+        keys.push(Key {
+            label: c.label.clone(),
+            added: c.added,
+            key,
+        });
+    }
+    if body.settings.require_security_key
+        && body.enabled
+        && !keys.iter().any(|k| k.key.kind == KeyKind::SecurityKey)
+    {
+        return Err(GateError::refused(
+            "requiring a security key needs a security key registered",
+        ));
+    }
+    Ok(VerifiedState {
+        body: body.clone(),
+        keys,
+        head: entry_hash(entry),
+    })
+}
+
+/// Parse and check a stored log's text.
+pub fn read_log(text: &str, roots: &Roots) -> Result<VerifiedState, GateError> {
+    let log: GateLog = serde_json::from_str(text)
+        .map_err(|e| GateError::malformed("gate state", e.to_string()))?;
+    verify_log(&log, roots, None)
+}

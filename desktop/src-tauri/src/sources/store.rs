@@ -139,9 +139,13 @@ impl SourceStore {
         format!("attached:{addr}")
     }
 
-    /// Whether `hash` is exactly the hash on record for `key`.
+    /// Whether `hash` is exactly the hash on record for `key`, and while the
+    /// security key gate is on, the person's signed grant for exactly that
+    /// manifest still verifies (the record alone is a line anything running
+    /// as the person could write).
     pub fn is_trusted(&self, key: &str, hash: &str) -> bool {
         self.data.trust.get(key).is_some_and(|h| h == hash)
+            && crate::touch_gate::granted(person_gate::grant::ActionKind::TrustSource, key, hash)
     }
 
     pub fn mark_trusted(&mut self, key: &str, hash: &str) -> Result<(), String> {

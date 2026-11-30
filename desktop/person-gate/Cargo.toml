@@ -1,0 +1,40 @@
+[package]
+name = "person-gate"
+version = "0.1.0"
+description = "Physical confirmation for the app's highest-impact actions: WebAuthn registration and assertion checks, hardware attestation, the signed gate state and signed grants"
+edition = "2021"
+
+# Pure checks plus thin platform backends. No tauri, tokio or HTTP: the app
+# and the stack runner both link this, and the checks are tested headless on
+# every OS with the software authenticator.
+
+[dependencies]
+# Credentials and records are stored as text.
+base64 = "0.22"
+# The attestation object, authenticator data and COSE keys are CBOR.
+ciborium = "0.2"
+# The random challenges' nonces.
+getrandom = "0.3"
+# Every signature check: ECDSA P-256/P-384, RSA PKCS#1 v1.5 and Ed25519, plus
+# SHA-1/256/384 for the TPM structures. One audited crate covers them all.
+ring = "0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1"
+# Attestation certificates: strict DER decoding of the chain, the subject,
+# the extensions; the signatures themselves go through `ring`.
+x509-cert = { version = "0.2", default-features = false, features = ["pem", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+# The system's WebAuthn API (webauthn.dll): its dialog runs on the secure
+# desktop path, where a touch or a Hello gesture cannot be synthesised.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices"] }
+
+[features]
+# A software authenticator and its test attestation root, for tests only.
+# Never enabled by a release build: the crate refuses to compile with it
+# outside a debug build, and the app's release dependency does not name it.
+soft-authenticator = []
+
+[dev-dependencies]
+person-gate = { path = ".", features = ["soft-authenticator"] }

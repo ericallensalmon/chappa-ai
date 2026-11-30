@@ -402,6 +402,26 @@ fn run_found(
             if let Some(note) = note {
                 body["note"] = Value::String(note.to_owned());
             }
+            // Acknowledgements and actions that destroy data need the
+            // person's key, over exactly this call (its plan fingerprint,
+            // inputs and note), before it is sent.
+            if let Some(kind) = crate::touch_gate::source_action_kind(&id) {
+                let requester = match caller {
+                    CallActor::Human(_) => crate::touch_gate::Requester::Window,
+                    CallActor::Agent(who) => crate::touch_gate::Requester::Other {
+                        who: format!("agent {who}"),
+                    },
+                };
+                crate::touch_gate::require_as(
+                    &crate::touch_gate::Action {
+                        kind,
+                        target: &format!("{}/{view}/{}", info.manifest_id, key.unwrap_or("")),
+                        content_hash: &crate::touch_gate::content_hash(&body),
+                        description: &format!("{}: {action_label}", info.label),
+                    },
+                    &requester,
+                )?;
+            }
             // Set by the app, only after the dialog; a non-mutating action
             // needs none and sends none.
             if mutates && confirmed {

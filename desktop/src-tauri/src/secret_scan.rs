@@ -723,6 +723,24 @@ pub fn acknowledge_secret_findings(
     if let Some(why) = projects.stack_refusal(project_id, None) {
         return Err(why);
     }
+    // The person's key approves exactly these findings first.
+    let mut listed: Vec<(&str, &str, Option<u32>)> = findings
+        .iter()
+        .map(|f| (f.file.as_str(), f.rule.as_str(), f.line))
+        .collect();
+    listed.sort();
+    listed.dedup();
+    crate::touch_gate::require(&crate::touch_gate::Action {
+        kind: person_gate::grant::ActionKind::AckSecretScan,
+        target: &crate::touch_gate::project_target(&root),
+        content_hash: &crate::touch_gate::content_hash(&listed),
+        description: &format!(
+            "Acknowledge {} possible secret{} in {} so agents may launch there",
+            listed.len(),
+            if listed.len() == 1 { "" } else { "s" },
+            root.display()
+        ),
+    })?;
     acknowledge(
         &root,
         &findings,

@@ -35,6 +35,7 @@ pub mod startup_questions;
 pub mod stats;
 pub mod timers;
 pub mod timers_http;
+pub mod touch_gate;
 pub mod workspace;
 
 // A mimalloc global allocator was tried here to keep the app's allocations
@@ -150,6 +151,36 @@ pub fn run() {
                 stack_core::gate_store::install(stack_core::gate_store::root_in(&config_dir))
             {
                 log::error!("[gate] {err}");
+            }
+            // The physical-confirmation gate: its signed state and grants
+            // live in the same app-private storage. Installed before any
+            // store loads, so no trust decision is read without it.
+            {
+                let gate = std::sync::Arc::new(touch_gate::TouchGate::new(
+                    touch_gate::platform_authenticator(app.handle()),
+                    person_gate::roots::Roots::bundled(),
+                    stack_core::gate_store::GateStore::new(stack_core::gate_store::root_in(
+                        &config_dir,
+                    ))
+                    .app(),
+                ));
+                let handle = app.handle().clone();
+                gate.set_listener(Box::new(move |pending| {
+                    use tauri::Emitter;
+                    let _ = handle.emit("gate://changed", ());
+                    if let Some(p) = pending {
+                        use tauri_plugin_notification::NotificationExt;
+                        let _ = handle
+                            .notification()
+                            .builder()
+                            .title("Approval waiting")
+                            .body(format!("{} asks: {}", p.requester, p.description))
+                            .show();
+                    }
+                }));
+                if let Err(err) = touch_gate::install(gate) {
+                    log::error!("[gate] {err}");
+                }
             }
             // Crash evidence first, before anything that could fail:
             // module inventory now, minidump + report on a native crash,
@@ -419,6 +450,16 @@ pub fn run() {
         data_safety::held_deliveries,
         data_safety::release_held_delivery,
         data_safety::drop_held_delivery,
+        touch_gate::gate_status,
+        touch_gate::gate_setup,
+        touch_gate::gate_add_key,
+        touch_gate::gate_remove_key,
+        touch_gate::gate_set_settings,
+        touch_gate::gate_disable,
+        touch_gate::gate_approve,
+        touch_gate::gate_dismiss,
+        touch_gate::gate_cancel,
+        touch_gate::gate_close_window,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -507,6 +548,16 @@ pub fn run() {
         data_safety::held_deliveries,
         data_safety::release_held_delivery,
         data_safety::drop_held_delivery,
+        touch_gate::gate_status,
+        touch_gate::gate_setup,
+        touch_gate::gate_add_key,
+        touch_gate::gate_remove_key,
+        touch_gate::gate_set_settings,
+        touch_gate::gate_disable,
+        touch_gate::gate_approve,
+        touch_gate::gate_dismiss,
+        touch_gate::gate_cancel,
+        touch_gate::gate_close_window,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

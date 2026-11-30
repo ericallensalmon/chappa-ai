@@ -16,6 +16,7 @@
 import * as ipc from "./ipc";
 import { SECRET_SCAN_POLICIES, type Settings, type SettingsStore } from "./settings";
 import { INPUT_CSS, SELECT_CSS, settingsRow, settingsSection } from "./settings_widgets";
+import { GateSection } from "./gate_section";
 
 export type ScanSwitch = "auto" | "on" | "off";
 
@@ -83,12 +84,16 @@ export class SecuritySection {
   private configRefusedNow: string | null = null;
   private info: ipc.ScannerInfoDto | null = null;
   private unsubscribe: (() => void) | null = null;
+  /** The security key gate, above the secret scan. */
+  readonly gate: GateSection;
 
   constructor(opts: SecuritySectionOptions) {
     this.settings = opts.settings;
     this.scannerInfo = opts.scannerInfo ?? ipc.secretScanInfo;
     this.element = document.createElement("div");
     this.element.className = "chappa-security-section";
+    this.gate = new GateSection();
+    this.element.appendChild(this.gate.element);
     const section = settingsSection(
       "SECRETS",
       "Before an agent launches, the folder it will work in is scanned for credentials — untracked and " +
@@ -191,6 +196,7 @@ export class SecuritySection {
     this.unsubscribe = this.settings.subscribe((s) => this.sync(s));
     this.sync(this.settings.get());
     void this.refreshInfo();
+    void this.gate.refresh();
   }
 
   deactivate(): void {

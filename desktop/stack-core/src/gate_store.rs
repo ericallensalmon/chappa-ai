@@ -48,6 +48,8 @@ use std::sync::OnceLock;
 pub const DIR_NAME: &str = "gate-state";
 /// The scanner's scratch space, under the root.
 pub const SCRATCH_DIR: &str = "scratch";
+/// The app's own records' folder (project keys all start with `p-`).
+const APP_DIR: &str = "app";
 /// The project-wide records' folder.
 const PROJECT_DIR: &str = "project";
 /// The per-instance records' parent folder.
@@ -168,6 +170,18 @@ impl GateStore {
             root: self.root.clone(),
             dir: self.root.join(key),
             project: canonical,
+        }
+    }
+
+    /// The records that belong to the app rather than to a project (the
+    /// physical-confirmation gate's state and its grants), in their own
+    /// folder beside the projects'. Read and written like a project's
+    /// [`Scope::Project`] records.
+    pub fn app(&self) -> GateProject {
+        GateProject {
+            root: self.root.clone(),
+            dir: self.root.join(APP_DIR),
+            project: PathBuf::new(),
         }
     }
 

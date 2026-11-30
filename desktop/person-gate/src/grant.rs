@@ -1,0 +1,151 @@
+//! Approvals, signed by a registered key over their own hash.
+//!
+//! Every gated action is approved as a [`Grant`]: what (the action kind),
+//! on what (the target), exactly which content (its hash), for how long.
+//! The authenticator signs the grant's hash, so the assertion is bound to
+//! that one approval: replayed for anything else it does not verify. A
+//! decision the app keeps (a trusted project, an acknowledged finding, a
+//! tool's argument list) is kept as the signed grant itself, re-verified on
+//! every use; there is no plain allow flag to hand-write, and a grant with
+//! an edited target or hash no longer matches its signature.
+
+use serde::{Deserialize, Serialize};
+
+use crate::authenticator::Assertion;
+use crate::state::VerifiedState;
+use crate::verify::Asserted;
+use crate::{tagged_hash, GateError};
+
+/// What a grant allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActionKind {
+    /// Trust a project's definitions (its chappa.yml, stacks, scan config).
+    TrustProject,
+    /// Trust a source's manifest.
+    TrustSource,
+    /// Acknowledge secret-scan findings.
+    AckSecretScan,
+    /// Acknowledge a data-safety finding.
+    AckDataSafety,
+    /// Remove data volumes, restore a saved state over data.
+    DestructiveStack,
+    /// Let agents pass a tool more arguments than before.
+    ToolArgs,
+    /// Change this gate: keys, settings, off.
+    ChangeGate,
+}
+
+impl ActionKind {
+    pub const ALL: [ActionKind; 7] = [
+        ActionKind::TrustProject,
+        ActionKind::TrustSource,
+        ActionKind::AckSecretScan,
+        ActionKind::AckDataSafety,
+        ActionKind::DestructiveStack,
+        ActionKind::ToolArgs,
+        ActionKind::ChangeGate,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActionKind::TrustProject => "trust-project",
+            ActionKind::TrustSource => "trust-source",
+            ActionKind::AckSecretScan => "ack-secret-scan",
+            ActionKind::AckDataSafety => "ack-data-safety",
+            ActionKind::DestructiveStack => "destructive-stack",
+            ActionKind::ToolArgs => "tool-args",
+            ActionKind::ChangeGate => "change-gate",
+        }
+    }
+
+    /// What the person is asked to approve, in words.
+    pub fn verb(self) -> &'static str {
+        match self {
+            ActionKind::TrustProject => "Trust this project's definitions",
+            ActionKind::TrustSource => "Trust this source",
+            ActionKind::AckSecretScan => "Acknowledge these secret-scan findings",
+            ActionKind::AckDataSafety => "Acknowledge this data-safety finding",
+            ActionKind::DestructiveStack => "Run a destructive stack action",
+            ActionKind::ToolArgs => "Let agents pass this tool more arguments",
+            ActionKind::ChangeGate => "Change the security key gate",
+        }
+    }
+}
+
+/// One approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Grant {
+    pub kind: ActionKind,
+    /// What it applies to (a project's folder, a source's key, a tool).
+    pub target: String,
+    /// Exactly which content (a trust hash, a finding's line hash, an
+    /// argument list's hash, a plan's fingerprint).
+    pub content_hash: String,
+    /// `once` for an action that runs now; `kept` for a decision the app
+    /// keeps.
+    pub scope: String,
+    /// Seconds since the epoch after which it no longer counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry: Option<u64>,
+    pub created: u64,
+    /// Random, so two approvals of the same thing are two challenges.
+    pub nonce: String,
+}
+
+pub const SCOPE_ONCE: &str = "once";
+pub const SCOPE_KEPT: &str = "kept";
+
+impl Grant {
+    pub fn new(
+        kind: ActionKind,
+        target: &str,
+        content_hash: &str,
+        scope: &str,
+        expiry: Option<u64>,
+    ) -> Result<Grant, GateError> {
+        Ok(Grant {
+            kind,
+            target: target.to_owned(),
+            content_hash: content_hash.to_owned(),
+            scope: scope.to_owned(),
+            expiry,
+            created: crate::now_secs(),
+            nonce: crate::hex(&crate::random_bytes()?),
+        })
+    }
+
+    /// The challenge an authenticator signs to approve this grant.
+    pub fn challenge(&self) -> [u8; 32] {
+        let json = serde_json::to_vec(self).expect("a grant serializes");
+        tagged_hash("grant", &[&json])
+    }
+
+    /// Whether it is the approval for exactly this.
+    pub fn covers(&self, kind: ActionKind, target: &str, content_hash: &str) -> bool {
+        self.kind == kind && self.target == target && self.content_hash == content_hash
+    }
+}
+
+/// A grant and the assertion over its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SignedGrant {
+    pub grant: Grant,
+    pub assertion: Assertion,
+}
+
+/// Verify a signed grant against the gate's current keys: signed by a key
+/// still registered (and of an accepted kind), over this grant's own hash,
+/// not expired at `now`.
+pub fn verify_grant(
+    state: &VerifiedState,
+    sg: &SignedGrant,
+    now: u64,
+) -> Result<Asserted, GateError> {
+    if sg.grant.expiry.is_some_and(|e| now > e) {
+        return Err(GateError::refused("the approval has expired"));
+    }
+    state.verify_assertion(&sg.assertion, &sg.grant.challenge(), 0)
+}

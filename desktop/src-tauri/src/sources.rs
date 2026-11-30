@@ -810,6 +810,13 @@ impl Sources {
             if !trust {
                 return Ok(());
             }
+            // The person's key approves exactly this manifest first.
+            crate::touch_gate::require(&crate::touch_gate::Action {
+                kind: person_gate::grant::ActionKind::TrustSource,
+                target: &key,
+                content_hash: hash,
+                description: &format!("Trust the source `{source_id}` as its manifest declares it"),
+            })?;
             let store = inner
                 .store
                 .as_mut()
