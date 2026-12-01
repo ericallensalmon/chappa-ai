@@ -9,7 +9,8 @@
 // scrolling page the close control disappeared as soon as a long tab was
 // scrolled, and reaching for it closed the window instead.
 //
-// Tabs: Terminal (behavior, opening files, appearance, shell profiles), Agents (the tool
+// Tabs: Terminal (behavior, opening files, appearance, shell profiles),
+// Appearance (the app's theme and density), Agents (the tool
 // registry and the agent knobs), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
 // with content exist; the last tab used is remembered.
@@ -36,7 +37,8 @@ import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
-import type { AtLaunchMode, ClipboardWritesMode } from "./ipc";
+import type { AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
+import { DENSITIES, THEME_CHOICES } from "./theme";
 import { openLogFolder } from "./ipc";
 import {
   AT_LAUNCH_MODES,
@@ -64,12 +66,13 @@ import {
   settingsSection,
 } from "./settings_widgets";
 
-export type SettingsTab = "terminal" | "projects" | "agents" | "sources" | "security" | "timers" | "about";
+export type SettingsTab = "terminal" | "appearance" | "projects" | "agents" | "sources" | "security" | "timers" | "about";
 
 /** Every tab in display order. Projects only renders when the app lends the
  *  pane its project adapter (a bare pane has no projects to show). */
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "terminal", label: "Terminal" },
+  { id: "appearance", label: "Appearance" },
   { id: "projects", label: "Projects" },
   { id: "agents", label: "Agents" },
   { id: "sources", label: "Sources" },
@@ -191,6 +194,8 @@ export class SettingsPane {
   private readonly wheelPicker: Segmented<number>;
   /** OSC 52 clipboard writes from terminal output: Off | Ask | Allow. */
   private readonly clipboardWritesPicker: Segmented<ClipboardWritesMode>;
+  private readonly themePicker: Segmented<ThemeChoice>;
+  private readonly densityPicker: Segmented<Density>;
   private readonly atLaunchPicker: Segmented<AtLaunchMode>;
   private readonly lineHeightPicker: Segmented<number>;
   private readonly fontSizeValue: HTMLSpanElement;
@@ -500,6 +505,36 @@ export class SettingsPane {
     this.lineHeightPicker.element.dataset.setting = "lineHeight";
     appearance.card.appendChild(settingsRow("Line height", this.lineHeightPicker.element));
 
+    // --- Appearance tab ------------------------------------------------------
+    // The app's colours and spacing. Security prompts and banners keep their
+    // own fixed colours under every choice, so this never changes how a
+    // question about trust or deletion looks.
+    const look = settingsSection("Theme", "Colours and spacing of the app. The terminal keeps its own colours.");
+    this.themePicker = new Segmented<ThemeChoice>({
+      label: "Theme",
+      options: THEME_CHOICES.map((t) => ({
+        value: t,
+        label: t === "dark" ? "Dark" : t === "light" ? "Light" : "Follow system",
+      })),
+      value: "dark",
+      onChange: (t) => void this.store.update({ theme: t }),
+    });
+    this.themePicker.element.dataset.setting = "theme";
+    look.card.appendChild(
+      settingsRow("Theme", this.themePicker.element, "Follow system switches with the operating system's light or dark setting."),
+    );
+    this.densityPicker = new Segmented<Density>({
+      label: "Density",
+      options: DENSITIES.map((d) => ({ value: d, label: d === "comfortable" ? "Comfortable" : "Compact" })),
+      value: "comfortable",
+      onChange: (d) => void this.store.update({ density: d }),
+    });
+    this.densityPicker.element.dataset.setting = "density";
+    look.card.appendChild(
+      settingsRow("Density", this.densityPicker.element, "Compact fits more rows in the sidebar and the tables."),
+    );
+    this.panels.get("appearance")!.appendChild(look.element);
+
     const shells = settingsSection(
       "Shell profiles",
       "The shells the new-terminal menu offers. A disabled profile is hidden from the menu but stays available as the command runner.",
@@ -700,6 +735,8 @@ export class SettingsPane {
     this.close();
     this.wheelPicker.dispose();
     this.clipboardWritesPicker.dispose();
+    this.themePicker.dispose();
+    this.densityPicker.dispose();
     this.atLaunchPicker.dispose();
     this.lineHeightPicker.dispose();
     this.agents.dispose();
@@ -722,6 +759,8 @@ export class SettingsPane {
     this.jobPanesToggle.checked = s.closeSuccessfulJobPanes;
     this.wheelPicker.setValue(s.scrollWheelSpeed);
     this.clipboardWritesPicker.setValue(s.clipboardWrites);
+    this.themePicker.setValue(s.theme);
+    this.densityPicker.setValue(s.density);
     this.atLaunchPicker.setValue(s.atLaunch);
     // An off-ladder stored value (hand-edited config; Rust round-trips those)
     // displays as its nearest step — the store keeps the exact number.

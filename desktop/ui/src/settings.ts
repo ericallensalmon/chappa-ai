@@ -15,6 +15,7 @@
 
 import { cssFontFamily } from "./term/atlas";
 import * as ipc from "./ipc";
+import { clampDensity, clampThemeChoice } from "./theme";
 
 export type ShellProfile = ipc.ShellProfileDto;
 export type Settings = ipc.SettingsDto;
@@ -115,6 +116,9 @@ export function defaultSettings(): Settings {
     secretScanPolicy: "block-agents",
     secretScanProgram: "",
     secretScanConfig: "",
+    // Today's look (matches `project_model`).
+    theme: "dark",
+    density: "comfortable",
   };
 }
 
@@ -298,6 +302,8 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     secretScanPolicy: clampSecretScanPolicy(s.secretScanPolicy),
     secretScanProgram: clampEditorCommand(s.secretScanProgram),
     secretScanConfig: clampConfigPath(s.secretScanConfig),
+    theme: clampThemeChoice(s.theme),
+    density: clampDensity(s.density),
   };
 }
 

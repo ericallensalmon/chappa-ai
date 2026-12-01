@@ -1189,7 +1189,16 @@ export interface SettingsDto {
    *  (gitleaks' rules plus rules for credentials written inline). A config
    *  inside a scanned folder is never used. */
   secretScanConfig: string;
+  /** The app's colours: built-in Dark, Light, or whichever the OS is set
+   *  to (switching live). FRONTEND-ONLY consumer. Default "dark". */
+  theme: ThemeChoice;
+  /** Row heights, paddings and type sizes: "comfortable" or "compact".
+   *  FRONTEND-ONLY consumer. Default "comfortable". */
+  density: Density;
 }
+
+export type ThemeChoice = "dark" | "light" | "system";
+export type Density = "comfortable" | "compact";
 
 export type ClipboardWritesMode = "off" | "ask" | "allow";
 export type AtLaunchMode = "nothing" | "select-last" | "reopen-last";
