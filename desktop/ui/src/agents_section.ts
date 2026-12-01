@@ -14,6 +14,7 @@
 // half-typed tool must not be written on every keystroke. Every commit
 // round-trips through the store, which adopts what Rust returns.
 
+import { secureAccountCheckCss, secureAccountSummaryCss } from "./security_palette";
 import { Segmented } from "./segmented";
 import {
   AGENT_TOOL_TYPES,
@@ -464,14 +465,15 @@ export class AgentsSection {
     const account = tool.run_as ?? null;
     const checked = document.createElement("span");
     checked.className = "chappa-agent-runas-check";
-    checked.style.cssText = MUTED_CSS;
+    // The verdict is an agent-boundary status line: fixed palette.
+    checked.style.cssText = secureAccountCheckCss(null);
     checked.style.display = account ? "" : "none";
     if (account) {
       const key = `${account}\u0000${tool.program}`;
       const show = (r: AccountReportDto | string): void => {
         const passed = typeof r !== "string" && r.passed;
         checked.dataset.passed = String(passed);
-        checked.style.color = passed ? "#3fb950" : "#f0b429";
+        checked.style.cssText = secureAccountCheckCss(passed);
         checked.textContent = typeof r === "string" ? `check failed: ${r}` : passed ? r.summary : "not a separate user";
         checked.title = typeof r === "string" ? r : r.summary;
       };
@@ -920,7 +922,7 @@ export class AgentsSection {
       const head = document.createElement("div");
       head.className = "chappa-agent-runas-summary";
       head.dataset.passed = String(report.passed);
-      head.style.color = report.passed ? "#3fb950" : "#f0b429";
+      head.style.cssText = secureAccountSummaryCss(report.passed);
       head.textContent = report.passed ? report.summary : `not a separate user: ${report.summary}`;
       runAsReport.append(head);
       if (report.sudoers_rule) {

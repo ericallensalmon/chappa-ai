@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+//
+// A theme decides how the app looks, never how a security question looks.
+// Each security surface is rendered under a hostile token set (every colour
+// the same grey, so background equals text; every size zero; a novelty font)
+// and must keep its own palette: no `var()` in its styles, its colours the
+// fixed ones, explicit non-zero type, and readable contrast.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => undefined, Channel: class {} }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => undefined }));
+
+import type * as ipc from "./ipc";
+import { choiceDialog, confirmDialog, promptDialog, trustDialog } from "./dialog";
+import { GateSection } from "./gate_section";
+import {
+  SECURE_HELD_CHIP_CSS,
+  SECURITY,
+  secureAccountCheckCss,
+  secureAccountSummaryCss,
+  secureStatusCss,
+} from "./security_palette";
+import { COMFORTABLE, DARK, TOKEN_NAMES, applyAppearance, contrastRatio } from "./theme";
+import { GateIndicators, askTouch } from "./touch_gate";
+
+/** Every colour token the same grey, every size zero, an odd font. */
+function hostileTokens(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of TOKEN_NAMES) {
+    if (name in COMFORTABLE) out[name] = "0px";
+    else if (name.startsWith("font") || name === "header-font") out[name] = "cursive";
+    else if (name in DARK) out[name] = "#808080";
+  }
+  return out;
+}
+
+/** jsdom's form of a colour, for comparing an element's style with the
+ *  palette. */
+function canon(color: string): string {
+  const probe = document.createElement("div");
+  probe.style.color = color;
+  return probe.style.color;
+}
+
+/** Everything a surface draws must be fixed: no token anywhere in it, and
+ *  any font size it sets is a real size. */
+function expectFixed(root: Element): void {
+  for (const el of [root, ...root.querySelectorAll("*")]) {
+    const style = el.getAttribute("style") ?? "";
+    expect(style, `${el.tagName} ${style}`).not.toContain("var(");
+    const size = (el as HTMLElement).style.fontSize;
+    if (size) expect(parseFloat(size)).toBeGreaterThan(0);
+  }
+}
+
+function expectColours(el: HTMLElement, fg: string, bg: string | null): void {
+  expect(el.style.color).toBe(canon(fg));
+  if (bg !== null) expect(el.style.background).toBe(canon(bg));
+  expect(parseFloat(el.style.fontSize)).toBeGreaterThanOrEqual(11);
+  if (bg !== null) expect(contrastRatio(fg, bg)!).toBeGreaterThanOrEqual(4.5);
+}
+
+const pending: ipc.GatePendingDto = {
+  id: "w1",
+  kind: "destructive-stack",
+  verb: "Run a destructive stack action",
+  target: "stack",
+  description: "Remove the data volumes of app/0",
+  requester: "agent 7 (claude)",
+  waitsForApprove: true,
+  ageSecs: 0,
+};
+
+const deps = { approve: vi.fn(async () => {}), cancel: vi.fn(async () => {}), dismiss: vi.fn(async () => {}) };
+
+beforeEach(() => {
+  applyAppearance("dark", "compact", hostileTokens());
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  document.head.querySelector("style[data-theme-tokens]")?.remove();
+});
+
+describe("security surfaces under a hostile theme", () => {
+  it("the hostile theme is in force, and an ordinary themed dialog does follow it", () => {
+    const sheet = document.head.querySelector("style[data-theme-tokens]")!.textContent!;
+    expect(sheet).toContain("--ui-bg:#808080;");
+    expect(sheet).toContain("--ui-text:#808080;");
+    expect(sheet).toContain("--ui-size-body:0px;");
+    void promptDialog("Name");
+    const box = document.querySelector<HTMLElement>(".chappa-dialog")!;
+    expect(box.getAttribute("style")).toContain("var(--ui-bg-menu)");
+  });
+
+  it("the security-key prompt keeps its fixed palette", () => {
+    void askTouch(pending, deps);
+    const box = document.querySelector<HTMLElement>("[data-role=touchPrompt]")!;
+    expectFixed(box.parentElement!);
+    expectColours(box, SECURITY.text, SECURITY.surface);
+    const title = box.firstElementChild as HTMLElement;
+    expect(title.textContent).toBe(pending.verb);
+    expect(title.style.color).toBe(canon(SECURITY.title));
+    expect(contrastRatio(SECURITY.title, SECURITY.surface)!).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(SECURITY.muted, SECURITY.surface)!).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("the waiting list, the countdown pill and the Unprotected banner keep their fixed palette", async () => {
+    const ind = new GateIndicators(deps);
+    ind.render({
+      state: "unprotected",
+      detail: null,
+      authenticator: "a key",
+      since: 1_700_000_000,
+      keys: [],
+      touchWindowMinutes: 5,
+      requireSecurityKey: false,
+      windowSecsLeft: 90,
+      pending: [pending],
+      platform: "windows",
+      prompt: "Touch your key",
+      adminCommand: "admin",
+      policyPath: "policy",
+    } as ipc.GateStatusDto);
+    const banner = document.querySelector<HTMLElement>("[data-role=gateUnprotected]")!;
+    expect(banner.style.display).toBe("");
+    expectFixed(banner);
+    expectColours(banner, SECURITY.unprotectedFg, SECURITY.unprotectedBg);
+    for (const role of ["gateWaiting", "gateWindow"]) {
+      const pill = document.querySelector<HTMLElement>(`[data-role=${role}]`)!;
+      expect(pill.style.display).toBe("");
+      expectFixed(pill);
+      expectColours(pill, SECURITY.accent, SECURITY.accentBg);
+    }
+    await ind.openList();
+    const list = document.querySelector<HTMLElement>("[data-role=gateList]")!;
+    expectFixed(list.parentElement!);
+    expectColours(list, SECURITY.text, SECURITY.surface);
+    expect(list.querySelector("[data-role=gatePending]")).not.toBeNull();
+  });
+
+  it("confirmation, trust and choice dialogs keep the fixed palette", () => {
+    void confirmDialog("Delete command \"dev\"?", { okLabel: "Delete" });
+    void trustDialog("Run these commands?", ["npm run dev"]);
+    void choiceDialog("Release the held message?", { label: "Keep", value: 0 }, [{ label: "Drop", value: 1 }]);
+    const boxes = [...document.querySelectorAll<HTMLElement>(".chappa-dialog")];
+    expect(boxes).toHaveLength(3);
+    for (const box of boxes) {
+      expectFixed(box.parentElement!);
+      expectColours(box, SECURITY.text, SECURITY.surface);
+      const ok = box.querySelector<HTMLElement>(".chappa-dialog-ok")!;
+      expectColours(ok, SECURITY.accent, SECURITY.accentBg);
+      const cancel = box.querySelector<HTMLElement>(".chappa-dialog-cancel")!;
+      expectColours(cancel, SECURITY.muted, SECURITY.control);
+    }
+  });
+
+  it("the gate status lines in Settings and the agent-boundary lines keep the fixed palette", () => {
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    const status = section.element.querySelector<HTMLElement>("[data-role=gateStatus]")!;
+    expect(status.getAttribute("style")).toBe(new GateSectionProbe(secureStatusCss("plain")).attr);
+    expectFixed(status);
+    expect(status.style.color).toBe(canon(SECURITY.muted));
+    for (const [css, color] of [
+      [secureStatusCss("notice"), SECURITY.notice],
+      [secureAccountCheckCss(true), SECURITY.ok],
+      [secureAccountCheckCss(false), SECURITY.warn],
+      [secureAccountSummaryCss(true), SECURITY.ok],
+      [secureAccountSummaryCss(false), SECURITY.warn],
+      [SECURE_HELD_CHIP_CSS, SECURITY.heldFg],
+    ] as const) {
+      const probe = new GateSectionProbe(css);
+      expect(css).not.toContain("var(");
+      expect(probe.el.style.color).toBe(canon(color));
+      expect(parseFloat(probe.el.style.fontSize)).toBeGreaterThanOrEqual(10);
+      // Readable on the card or rail the line sits on.
+      expect(contrastRatio(color, SECURITY.card)!).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+/** An element carrying one CSS string, to read it back the way jsdom
+ *  serialises it. */
+class GateSectionProbe {
+  readonly el = document.createElement("div");
+  constructor(css: string) {
+    this.el.style.cssText = css;
+  }
+  get attr(): string | null {
+    return this.el.getAttribute("style");
+  }
+}

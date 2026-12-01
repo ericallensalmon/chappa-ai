@@ -17,27 +17,19 @@
 // turns the gate off for it, and then a banner says so.
 
 import * as ipc from "./ipc";
+import { SECURE_GATE } from "./security_palette";
 
-const BACKDROP_CSS =
-  "position:fixed;top:0;right:0;bottom:0;left:0;z-index:300;display:flex;align-items:center;" +
-  "justify-content:center;padding:24px;box-sizing:border-box;background:rgba(0,0,0,.6);";
-const BOX_CSS =
-  "min-width:320px;max-width:520px;width:100%;box-sizing:border-box;background:#1b1d21;" +
-  "border:1px solid #2a2c31;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6);" +
-  "padding:18px 20px 14px;color:#d6d8dc;font:13px system-ui,sans-serif;line-height:1.5;";
-const TITLE_CSS = "margin:0 0 6px;font:600 14px system-ui,sans-serif;color:#e6e8ec;";
+// Fixed palette: this module draws security surfaces only (see
+// security_palette.ts for why no theme reaches them).
+const BACKDROP_CSS = SECURE_GATE.backdrop;
+const BOX_CSS = SECURE_GATE.box;
+const TITLE_CSS = SECURE_GATE.title;
 const LINE_CSS = "margin:0 0 10px;word-break:break-word;";
-const MUTED_CSS = "margin:0 0 10px;color:#8b949e;font-size:12px;";
+const MUTED_CSS = SECURE_GATE.muted;
 const ROW_CSS = "display:flex;justify-content:flex-end;gap:8px;";
-const BTN_CSS =
-  "border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;" +
-  "font:13px system-ui,sans-serif;cursor:pointer;padding:5px 14px;";
-const OK_CSS =
-  "border:1px solid #2f5c8f;border-radius:6px;background:#1d232b;color:#5ea6ff;" +
-  "font:13px system-ui,sans-serif;cursor:pointer;padding:5px 14px;";
-const PILL_CSS =
-  "position:fixed;z-index:250;border:1px solid #2f5c8f;border-radius:14px;background:#1d232b;" +
-  "color:#5ea6ff;font:12px system-ui,sans-serif;padding:4px 12px;cursor:pointer;";
+const BTN_CSS = SECURE_GATE.button;
+const OK_CSS = SECURE_GATE.ok;
+const PILL_CSS = SECURE_GATE.pill;
 
 /** The in-app text while the system dialog is open (Windows' wording; the
  *  status names each platform's own, see `setPromptText`). */
@@ -88,8 +80,7 @@ export function adminHelp(status: ipc.GateStatusDto): HTMLDivElement {
   box.appendChild(el("p", MUTED_CSS, NO_AUTHENTICATOR_TEXT));
   const cmd = el(
     "pre",
-    "margin:0 0 6px;padding:6px 8px;white-space:pre-wrap;word-break:break-all;background:#16181d;" +
-      "border:1px solid #2a2c31;border-radius:6px;font:12px ui-monospace,monospace;user-select:all;",
+    SECURE_GATE.command,
     status.adminCommand,
   );
   cmd.dataset.role = "gateAdminCommand";
@@ -246,8 +237,7 @@ export class GateIndicators {
     this.windowPill.addEventListener("click", () => void ipc.gateCloseWindow().then(() => this.refresh()));
     this.banner = el(
       "div",
-      "position:fixed;z-index:240;left:0;right:0;bottom:0;padding:4px 12px;text-align:center;" +
-        "background:#3b2300;color:#f0b35e;font:12px system-ui,sans-serif;display:none;",
+      SECURE_GATE.banner,
       UNPROTECTED_TEXT,
     );
     this.banner.dataset.role = "gateUnprotected";
@@ -304,7 +294,7 @@ export class GateIndicators {
       ),
     );
     for (const p of waiting) {
-      const item = el("div", "border-top:1px solid #2a2c31;padding:8px 0;");
+      const item = el("div", SECURE_GATE.item);
       item.dataset.role = "gatePending";
       item.appendChild(el("div", "font-weight:600;", p.verb));
       item.appendChild(el("div", LINE_CSS, p.description));
@@ -356,7 +346,7 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
   );
   if (status.detail) box.appendChild(el("p", MUTED_CSS, status.detail));
   if (status.adminCommand) box.appendChild(adminHelp(status));
-  const error = el("p", "margin:0 0 10px;color:#f0883e;");
+  const error = el("p", SECURE_GATE.error);
   box.appendChild(error);
   const row = el("div", ROW_CSS);
   const later = el("button", BTN_CSS, "Not now");

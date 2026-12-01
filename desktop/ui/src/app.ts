@@ -21,6 +21,7 @@ import { TerminalPanel, tauriApi, type OpenPathTarget, type PanelHost, type Term
 import { TranscriptPanel } from "./transcript";
 import { isPanelShortcut, isProjectShortcut, quotePaths } from "./term/input";
 import { shortcutLabel } from "./platform";
+import { SECURE_HELD_CHIP_CSS } from "./security_palette";
 import { closeForCmdW } from "./close_shortcut";
 import { makeHScroller, type HScroller } from "./h_scroller";
 import { baseFor, type Mount, type PathBase } from "./term/paths";
@@ -1079,7 +1080,7 @@ const APP_CSS = `
    ring (accent, distinct from the amber heuristic badge), the transcript
    host (a column flex so the log scrolls and the box stays put). */
 .chappa-rail-transport{flex:none;color:#5ea6ff;font:10px ui-monospace,monospace;letter-spacing:.06em;border:1px solid #274a6b;border-radius:3px;padding:0 3px;line-height:14px;}
-.chappa-rail-held{flex:none;color:#f5b3ae;font:10px ui-monospace,monospace;border:1px solid #5c1f1c;border-radius:3px;padding:0 3px;line-height:14px;white-space:nowrap;}
+.chappa-rail-held{${SECURE_HELD_CHIP_CSS}}
 .chappa-rail-item.attention[data-attention="agent-waiting"]{box-shadow:inset 0 0 0 1px #5ea6ff;}
 /* Subagent nesting. A child row indents one dot-column per depth
    (the VALUE is the visual cap --chappa-sub-depth, min(depth,3); the model

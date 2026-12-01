@@ -307,6 +307,14 @@ run as: saved with the tool, Check shows a failing account's reasons and the sud
 run as on Windows: the password goes through the system prompt, never a field of the app's own
 an agent that runs as another account says so on its rail row; one that runs as you says nothing
 
+# A theme cannot reach the security surfaces: under a hostile token set they
+# keep their fixed colours, sizes and contrast.
+the hostile theme is in force, and an ordinary themed dialog does follow it
+the security-key prompt keeps its fixed palette
+the waiting list, the countdown pill and the Unprotected banner keep their fixed palette
+confirmation, trust and choice dialogs keep the fixed palette
+the gate status lines in Settings and the agent-boundary lines keep the fixed palette
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up

@@ -8,6 +8,7 @@
 // wait out a short countdown after the touch, with Cancel.
 
 import * as ipc from "./ipc";
+import { secureStatusCss } from "./security_palette";
 import { UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoice, withHold } from "./touch_gate";
 import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
@@ -92,10 +93,13 @@ export class GateSection {
         "letting agents pass a tool more arguments each need a confirmation by a registered security key or the " +
         "system's own (Windows Hello, Touch ID).",
     );
+    // The gate's state (on, off, Unprotected) and its errors are security
+    // status lines: fixed palette, whatever the theme.
     this.status = hint("");
+    this.status.style.cssText = secureStatusCss("plain");
     this.status.dataset.role = "gateStatus";
     this.error = hint("");
-    this.error.style.color = "#f0883e";
+    this.error.style.cssText = secureStatusCss("notice");
     this.keys = document.createElement("div");
     this.keys.dataset.role = "gateKeys";
     const choice = () => setupChoice(this.current?.platform);
