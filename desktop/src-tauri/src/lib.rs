@@ -40,6 +40,7 @@ pub mod timers;
 pub mod timers_http;
 pub mod touch_gate;
 pub mod workspace;
+pub mod workspace_file;
 
 // A mimalloc global allocator was tried here to keep the app's allocations
 // off the OS process heap that injected hooks corrupt. It surfaced a
@@ -234,6 +235,13 @@ pub fn run() {
             // project command spawns, so it is initialized BEFORE projects.
             app.state::<Sources>()
                 .init(app.handle(), config_dir.clone());
+            // The workspace file the settings name loads now (nothing of it
+            // starts here: the window starts the trusted file's auto-start
+            // commands at launch, before it restores the open project).
+            app.state::<Workspace>().attach(
+                app.state::<Registry>().inner().clone(),
+                app.state::<Sources>().inner().clone(),
+            );
             // Point the projects store at the app-config dir and start the
             // 500ms-alive ticker. Idempotent: setup runs once.
             app.state::<Projects>().init(
@@ -291,6 +299,7 @@ pub fn run() {
                     agent_tools: app.state::<AgentToolsState>().inner().clone(),
                     coordination: app.state::<Coordination>().inner().clone(),
                     records: app.state::<Records>().inner().clone(),
+                    workspace: app.state::<Workspace>().inner().clone(),
                     timers,
                     // The webview adoption broadcast rides this.
                     app: Some(app.handle().clone()),
@@ -412,6 +421,12 @@ pub fn run() {
         workspace::start_workspace_command,
         workspace::stop_workspace_command,
         workspace::restart_workspace_command,
+        workspace::workspace_file_status,
+        workspace::link_workspace_file,
+        workspace::unlink_workspace_file,
+        workspace::trust_workspace_file,
+        workspace::project_stack_choice,
+        workspace::pick_workspace_file,
         agent_tools::list_agent_tools,
         agent_tools::upsert_agent_tool,
         agent_tools::delete_agent_tool,
@@ -574,6 +589,12 @@ pub fn run() {
         workspace::start_workspace_command,
         workspace::stop_workspace_command,
         workspace::restart_workspace_command,
+        workspace::workspace_file_status,
+        workspace::link_workspace_file,
+        workspace::unlink_workspace_file,
+        workspace::trust_workspace_file,
+        workspace::project_stack_choice,
+        workspace::pick_workspace_file,
     ]);
 
     let app = builder

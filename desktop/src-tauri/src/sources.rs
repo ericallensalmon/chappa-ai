@@ -218,7 +218,9 @@ pub enum SourceStatus {
 #[derive(Debug, Clone)]
 enum Origin {
     Launched {
-        project_id: u32,
+        /// `None` for a command of the workspace file, which belongs to no
+        /// project (its `project_path` is then the file).
+        project_id: Option<u32>,
         project_path: PathBuf,
         command: String,
         addr: String,
@@ -525,6 +527,30 @@ impl Sources {
     pub fn prepare_launch(
         &self,
         project_id: u32,
+        project_path: &Path,
+        command: &str,
+        runner: bool,
+    ) -> Result<LaunchEnv, String> {
+        self.prepare(Some(project_id), project_path, command, runner)
+    }
+
+    /// [`Sources::prepare_launch`] for a command of the workspace file at
+    /// `file` (its canonical path): a source of no project, connected the
+    /// same way (address and token from the app, no attach step), whose
+    /// jobs open in the workspace records. Its record key is the file path
+    /// and the command name, so it is never confused with a project's.
+    pub fn prepare_workspace_launch(
+        &self,
+        file: &Path,
+        command: &str,
+        runner: bool,
+    ) -> Result<LaunchEnv, String> {
+        self.prepare(None, file, command, runner)
+    }
+
+    fn prepare(
+        &self,
+        project_id: Option<u32>,
         project_path: &Path,
         command: &str,
         runner: bool,
@@ -1557,7 +1583,7 @@ impl Sources {
                 term_id,
                 ..
             } => (
-                Some(*project_id),
+                *project_id,
                 Some(project_path.clone()),
                 Some(command.clone()),
                 *term_id,
@@ -2557,7 +2583,8 @@ pub struct SourcesListing {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OriginDto {
     Launched {
-        project_id: u32,
+        /// `null` for a command of the workspace file.
+        project_id: Option<u32>,
         project_path: String,
         command: String,
     },
@@ -3090,7 +3117,7 @@ mod tests {
         let mut state = fresh_state(
             "stack",
             Origin::Launched {
-                project_id: 1,
+                project_id: Some(1),
                 project_path: project.to_path_buf(),
                 command: "stack".into(),
                 addr: "127.0.0.1:1".into(),

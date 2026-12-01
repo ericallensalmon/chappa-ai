@@ -1,32 +1,48 @@
 //! Workspace-level commands.
 //!
-//! v1 of the workspace scope treats the app's existing top level (the bottom
-//! rail area) as THE workspace; the only stored entity is a flat map of
-//! workspace commands in `workspace.json` (beside projects.json). The STORE
-//! half (read/write/validate/round-trip) lives in `project_model::workspace`;
-//! this module is the thin Tauri glue: the managed state, the six frontend
-//! commands, and the app-exit shutdown.
+//! Two groups of commands belong to no project:
+//!
+//! - **App-only commands** in `workspace.json` (beside projects.json),
+//!   added and edited in the app. No trust gate: workspace.json is written
+//!   only by the app, so every definition is the person's own (the
+//!   native-store rationale).
+//! - **Workspace-file commands**: the commands of the shared workspace
+//!   file chosen in Settings ▸ Workspace (see
+//!   `project_model::workspace_file`). That file lives wherever the person
+//!   keeps it, often in a repository others push to, so it is trusted like
+//!   a project's `chappa.yml` (see [`crate::workspace_file`]): nothing in it
+//!   starts, its sources are not connected and its stack runner does not
+//!   run until its content is trusted, and a change asks again. Its
+//!   sources get an address and a token from the app like a project's,
+//!   and their jobs open in the workspace records.
+//!
+//! The STORE half (read/write/validate/round-trip) lives in
+//! `project_model::workspace`; this module is the Tauri glue: the managed
+//! state, the frontend commands, the file's lifecycle, and the app-exit
+//! shutdown. Both groups share one runtime map keyed by command name; a
+//! file command named like an app-only command is not run (it is listed
+//! with the clash) so every name-keyed surface stays unambiguous.
 //!
 //! The lifecycle reuses the SAME machinery the project processes use — the
-//! registry (terminals, frames channels, exit handlers), the
-//! project-model `Lifecycle`/`ProcessStatus` (incl. the 500ms-alive tick), and
-//! the execution profile — but rows are addressed by a workspace
-//! scope (command NAME) instead of a project id. No trust gate: workspace.json
-//! is written only by the app (the native-store rationale).
+//! registry (terminals, frames channels, exit handlers), the project-model
+//! `Lifecycle`/`ProcessStatus` (incl. the 500ms-alive tick), and the
+//! execution profile.
 //!
 //! `restart_when_changed` is ACCEPTED on the stored definition but IGNORED
 //! here — no watcher. The field rides the DTO/editor (the modal keeps its
 //! row, exactly like the project editor; hiding it would be confusing), and
-//! the spawn simply never watches. (A watcher for workspace commands is a
-//! deliberate non-goal for now.)
+//! the spawn simply never watches.
 //!
 //! Auto_start at launch is FRONTEND-driven, exactly like project auto-starts:
 //! a spawn MUST have the webview's frames channel, which Rust cannot
 //! fabricate (the control-surface constraint). The UI reads the
-//! stored `autoStart` flags off `list_workspace_commands` and starts each one
-//! after settings load. `init` independently builds a never-started runtime
-//! for every stored command so the rows are ready regardless.
+//! `autoStart` flags off `list_workspace_commands` (and, for the file's
+//! commands, whether the file is trusted) and starts each one after
+//! settings load, before it restores the open project. `init` builds a
+//! never-started runtime for every stored command so the rows are ready
+//! regardless.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -35,7 +51,9 @@ use project_model::backoff::RestartBackoff;
 use project_model::records::{RecordKind, Run, RunHead, TailKind};
 use project_model::settings::Settings;
 use project_model::status::{Lifecycle, ProcessEvent, RUNNING_AFTER_MS};
+use project_model::watcher::RestartWatcher;
 use project_model::workspace::{validate_workspace_def, WorkspaceStore};
+use project_model::workspace_file::LinkedFile;
 use project_model::yml::ProcessDef;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -49,6 +67,8 @@ use crate::projects::{process_command, ProcessDefDto};
 use crate::records::RunLedger;
 use crate::registry::{actor_config, ChannelSink, ExitHandler, RecordBinding, Registry, TermId};
 use crate::settings::SettingsState;
+use crate::sources::Sources;
+use crate::workspace_file::{self as wsfile, Content};
 
 /// One workspace command at runtime. Same shape as a project `ProcessRuntime`,
 /// minus the project-root / watcher fields (no project, no restart_when_changed
@@ -67,6 +87,20 @@ struct WsProc {
     /// carries the generation it was scheduled under and bails if a user
     /// action superseded it while it waited.
     generation: u32,
+    /// A command of the workspace file (else an app-only command).
+    from_file: bool,
+    /// The definition the live terminal was spawned with: a trusted change
+    /// of the file restarts only the commands whose definition changed.
+    spawned_def: Option<ProcessDef>,
+    /// The stack definition hash a stack runner of the file is launched
+    /// with (`None`: nothing trusted, it runs nothing).
+    trusted_definition: Option<String>,
+    /// Why this file command cannot run, if it cannot (a path outside the
+    /// file's folder).
+    problem: Option<String>,
+    /// Started at least once since the app launched (the launch and a first
+    /// trust start only the auto-start commands that never ran).
+    started_once: bool,
 }
 
 fn fresh(def: ProcessDef) -> WsProc {
@@ -79,19 +113,53 @@ fn fresh(def: ProcessDef) -> WsProc {
         channel: None,
         spawned_at: Instant::now(),
         generation: 0,
+        from_file: false,
+        spawned_def: None,
+        trusted_definition: None,
+        problem: None,
+        started_once: false,
     }
+}
+
+fn fresh_file(def: ProcessDef, problem: Option<String>) -> WsProc {
+    WsProc {
+        from_file: true,
+        problem,
+        ..fresh(def)
+    }
+}
+
+/// The linked workspace file.
+struct FileLink {
+    file: LinkedFile,
+    target: String,
+    /// What the file says now, or why it does not load.
+    content: Result<Content, String>,
+    /// File commands not run because an app-only command has their name.
+    clashes: Vec<String>,
+    /// Watches the file; dropped with the link.
+    _watcher: Option<RestartWatcher>,
 }
 
 struct WsInner {
     store: Option<WorkspaceStore>,
     app: Option<AppHandle>,
     settings: SettingsState,
-    /// Lifecycle state per command name, in stored order.
+    /// Lifecycle state per command name: app-only commands in stored
+    /// order, then the file's commands in file order.
     procs: IndexMap<String, WsProc>,
     shutting_down: bool,
     /// The run ledger a command's runs are written to (see the projects
     /// runtime for why the ledger handle lives beside the store).
     ledger: RunLedger,
+    file: Option<FileLink>,
+    /// The setting names a file that cannot be located.
+    file_error: Option<String>,
+    /// Bumped on every link and unlink: a file watcher started for an
+    /// earlier link stops reloading.
+    link_generation: u64,
+    sources: Sources,
+    registry: Option<Registry>,
 }
 
 impl Default for WsInner {
@@ -103,7 +171,47 @@ impl Default for WsInner {
             procs: IndexMap::new(),
             shutting_down: false,
             ledger: RunLedger::default(),
+            file: None,
+            file_error: None,
+            link_generation: 0,
+            sources: Sources::default(),
+            registry: None,
         }
+    }
+}
+
+/// What a file command's spawn needs of the link, cloned out before the
+/// command itself is borrowed.
+#[derive(Clone)]
+struct FileCtx {
+    file: LinkedFile,
+    sources: Sources,
+}
+
+impl WsInner {
+    fn file_ctx(&self) -> Option<FileCtx> {
+        self.file.as_ref().map(|l| FileCtx {
+            file: l.file.clone(),
+            sources: self.sources.clone(),
+        })
+    }
+
+    /// Whether the linked file's loaded content is the trusted content.
+    fn file_trusted(&self) -> bool {
+        match (&self.file, &self.store) {
+            (Some(link), Some(store)) => link.content.as_ref().is_ok_and(|c| {
+                wsfile::is_trusted(store, &link.target, &c.trust_hash, wsfile::gate_granted)
+            }),
+            _ => false,
+        }
+    }
+
+    fn file_command_names(&self) -> Vec<String> {
+        self.procs
+            .iter()
+            .filter(|(_, p)| p.from_file)
+            .map(|(n, _)| n.clone())
+            .collect()
     }
 }
 
@@ -145,12 +253,51 @@ impl Workspace {
         spawn_ticker(self.inner.clone());
     }
 
+    /// Called once from setup, after the source registry is up: load the
+    /// workspace file the settings name, if any. Nothing starts here; the
+    /// window starts the trusted file's auto-start commands at launch, as
+    /// it does the app-only ones.
+    pub fn attach(&self, registry: Registry, sources: Sources) {
+        let Ok(mut inner) = self.lock() else {
+            return;
+        };
+        inner.registry = Some(registry);
+        inner.sources = sources;
+        let setting = inner.settings.snapshot().workspace_file;
+        if !setting.trim().is_empty() {
+            match LinkedFile::locate(Path::new(setting.trim())) {
+                Ok(file) => link_locked(&mut inner, &self.inner, file),
+                Err(e) => {
+                    log::warn!("[workspace] the workspace file is not loaded: {e}");
+                    inner.file_error = Some(e);
+                }
+            }
+        }
+    }
+
     /// A workspace state over an explicit store and no app handle (tests,
     /// headless services).
     pub fn with_store(store: WorkspaceStore) -> Self {
         let this = Self::default();
-        this.inner.lock().unwrap().store = Some(store);
+        {
+            let mut inner = this.inner.lock().unwrap();
+            inner.procs = store
+                .commands()
+                .into_iter()
+                .map(|(n, d)| (n, fresh(d)))
+                .collect();
+            inner.store = Some(store);
+        }
         this
+    }
+
+    /// Tests and headless services: the settings and source registry a
+    /// workspace without an app handle works with.
+    pub fn set_parts(&self, settings: SettingsState, sources: Sources) {
+        if let Ok(mut inner) = self.lock() {
+            inner.settings = settings;
+            inner.sources = sources;
+        }
     }
 
     /// The store handle (stateless: every call reads the file fresh).
@@ -168,7 +315,9 @@ impl Workspace {
             .ok_or_else(|| "app handle not initialized".to_owned())
     }
 
-    /// The frontend's start (a frames channel in hand) for a record start.
+    /// The frontend's start (a frames channel in hand) for a record start
+    /// of an app-only command (never a workspace file command that took the
+    /// name of a deleted one).
     pub fn start_with_frames(
         &self,
         app: &AppHandle,
@@ -176,6 +325,35 @@ impl Workspace {
         name: String,
         frames: Channel<InvokeResponseBody>,
     ) -> Result<TermId, String> {
+        if self.lock()?.procs.get(&name).is_some_and(|p| p.from_file) {
+            return Err(format!("no app-only command named `{name}`"));
+        }
+        start_ws(app, registry, self, name, frames)
+    }
+
+    /// [`Workspace::start_with_frames`] for a record of the workspace file
+    /// `target`: only while that file is the linked one, and only its own
+    /// command of that name (never an app-only command that shares it).
+    pub fn start_file_with_frames(
+        &self,
+        app: &AppHandle,
+        registry: &Registry,
+        target: &str,
+        name: String,
+        frames: Channel<InvokeResponseBody>,
+    ) -> Result<TermId, String> {
+        {
+            let inner = self.lock()?;
+            let linked = inner.file.as_ref().map(|l| l.target.as_str());
+            if linked != Some(target) {
+                return Err(format!(
+                    "`{name}` belongs to a workspace file that is not linked now"
+                ));
+            }
+            if !inner.procs.get(&name).is_some_and(|p| p.from_file) {
+                return Err(format!("the workspace file has no command named `{name}`"));
+            }
+        }
         start_ws(app, registry, self, name, frames)
     }
 
@@ -189,10 +367,17 @@ impl Workspace {
         registry: &Registry,
         name: &str,
     ) -> Result<Vec<WorkspaceCommandDto>, String> {
-        let store = self.store()?;
+        let mut inner = self.lock()?;
+        if inner.procs.get(name).is_some_and(|p| p.from_file) {
+            delete_file_command(&mut inner, registry, Some(app), &self.inner, name)?;
+            return Ok(dtos(&inner));
+        }
+        let store = inner
+            .store
+            .clone()
+            .ok_or_else(|| "workspace store not initialized".to_owned())?;
         let record_id = store.command_record_id(name);
         store.delete_command(name)?;
-        let mut inner = self.lock()?;
         if let Some(record_id) = record_id {
             if let Err(e) = inner.ledger.delete_records(&[record_id]) {
                 log::warn!("workspace delete `{name}`: run history not pruned: {e}");
@@ -200,6 +385,55 @@ impl Workspace {
         }
         rebuild(&mut inner, registry, app, self.arc());
         Ok(dtos(&inner))
+    }
+
+    /// Stop one command by name (idempotent). `app` may be absent (no
+    /// window, as in tests): nothing is told then.
+    pub fn stop(
+        &self,
+        registry: &Registry,
+        app: Option<&AppHandle>,
+        name: &str,
+    ) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        stop_locked(&mut inner, registry, app, name)
+    }
+
+    /// The status of the workspace file's commands, for a caller of the
+    /// control surface: names, statuses and flags only (no command lines,
+    /// environment or paths). Reading it is open to agents; starting,
+    /// stopping and editing these commands is the person's.
+    pub fn file_status_json(&self) -> serde_json::Value {
+        let Ok(inner) = self.lock() else {
+            return serde_json::json!({"linked": false});
+        };
+        let Some(link) = &inner.file else {
+            return serde_json::json!({"linked": false});
+        };
+        let trusted = inner.file_trusted();
+        let commands: Vec<serde_json::Value> = inner
+            .procs
+            .iter()
+            .filter(|(_, p)| p.from_file)
+            .map(|(name, p)| {
+                serde_json::json!({
+                    "name": name,
+                    "status": p.lifecycle.status().as_str(),
+                    "auto_start": p.def.auto_start,
+                    "source": p.def.is_source(),
+                    "term_id": live_term(p),
+                    "runnable": p.problem.is_none() && trusted,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "linked": true,
+            "file": link.file.file_name(),
+            "name": link.content.as_ref().ok().and_then(|c| c.yml.name.clone()),
+            "loads": link.content.is_ok(),
+            "trusted": trusted,
+            "commands": commands,
+        })
     }
 
     /// App-exit: stop every workspace command, cancel pending restarts, and
@@ -213,6 +447,103 @@ impl Workspace {
                 registry.close(id);
             }
         }
+    }
+
+    /// Link the workspace file at `path` (choose, or change): the old
+    /// file's commands stop and its sources disconnect first, then the new
+    /// file loads. Nothing of the new file starts until its content is
+    /// trusted (the window asks with the status this answers).
+    pub fn link(
+        &self,
+        registry: &Registry,
+        app: Option<&AppHandle>,
+        path: &Path,
+    ) -> Result<WorkspaceFileStatusDto, String> {
+        let file = LinkedFile::locate(path)?;
+        let mut inner = self.lock()?;
+        unlink_locked(&mut inner, registry, app);
+        inner
+            .settings
+            .set_workspace_file(&file.path.display().to_string())?;
+        link_locked(&mut inner, &self.inner, file);
+        Ok(status_dto(&inner))
+    }
+
+    /// Unlink the workspace file: its commands stop, its sources
+    /// disconnect, and the setting is cleared. The window confirms first.
+    pub fn unlink(&self, registry: &Registry, app: Option<&AppHandle>) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        unlink_locked(&mut inner, registry, app);
+        inner.settings.set_workspace_file("")
+    }
+
+    /// The linked file's status: where it is, whether it loads, whether it
+    /// is trusted, and the trust prompt when it is not.
+    pub fn file_status(&self) -> Result<WorkspaceFileStatusDto, String> {
+        let inner = self.lock()?;
+        Ok(status_dto(&inner))
+    }
+
+    /// The trust answer for the linked file's content as its prompt showed
+    /// it (`shown`); see [`trust_locked`]. Answers the auto-start commands
+    /// the window starts now.
+    pub fn trust(
+        &self,
+        registry: Option<&Registry>,
+        app: Option<&AppHandle>,
+        shown: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut inner = self.lock()?;
+        trust_locked(&mut inner, registry, app, &self.inner, shown)
+    }
+
+    /// Read the linked file again now (the file watcher does this on every
+    /// change).
+    pub fn reload(&self) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        let registry = inner.registry.clone();
+        let app = inner.app.clone();
+        reload_file_locked(&mut inner, registry.as_ref(), app.as_ref(), &self.inner);
+        Ok(())
+    }
+
+    /// Save an edit of the workspace file's command `original` (the
+    /// window's editor, Settings ▸ Workspace): written back to the file,
+    /// drafted from the file on disk, and followed like any change of the
+    /// file. See [`save_file_command`] for how trust is carried.
+    pub fn save_file_definition(&self, original: &str, def: ProcessDefDto) -> Result<(), String> {
+        let (name, def) = def.into_def();
+        let mut inner = self.lock()?;
+        if !inner.procs.get(original).is_some_and(|p| p.from_file) {
+            return Err(format!(
+                "the workspace file has no command named `{original}`"
+            ));
+        }
+        save_file_command(&mut inner, Some(original), &name, def)?;
+        let registry = inner.registry.clone();
+        let app = inner.app.clone();
+        reload_file_locked(&mut inner, registry.as_ref(), app.as_ref(), &self.inner);
+        Ok(())
+    }
+
+    /// The COMMANDS rows, both groups.
+    pub fn rows(&self) -> Result<Vec<WorkspaceCommandDto>, String> {
+        let inner = self.lock()?;
+        Ok(dtos(&inner))
+    }
+
+    /// Whether the workspace file `target` is the linked one and defines a
+    /// command `name` now.
+    pub fn defines_file_command(&self, target: &str, name: &str) -> bool {
+        self.lock().is_ok_and(|inner| {
+            inner.file.as_ref().is_some_and(|l| l.target == target)
+                && inner.procs.get(name).is_some_and(|p| p.from_file)
+        })
+    }
+
+    /// The canonical path of the linked file, if one is linked.
+    pub fn linked_file(&self) -> Option<std::path::PathBuf> {
+        self.lock().ok()?.file.as_ref().map(|l| l.file.path.clone())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, WsInner>, String> {
@@ -255,35 +586,121 @@ fn build_workspace_spec(def: &ProcessDef, settings: &Settings) -> Result<PtySpec
     })
 }
 
+/// A workspace-file command's spawn spec: its working folder resolved
+/// inside the file's folder (re-checked at every spawn, so a hand edit
+/// cannot slip an escaping path through), the file's folder when it names
+/// none.
+fn build_file_spec(
+    file: &LinkedFile,
+    def: &ProcessDef,
+    settings: &Settings,
+) -> Result<PtySpec, String> {
+    let cwd = file.working_dir(def)?;
+    let (command, args, indirection_env) = process_command(&def.command, settings)?;
+    Ok(PtySpec {
+        command,
+        args,
+        cwd: Some(cwd),
+        env: def
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .chain(indirection_env)
+            .collect(),
+        cols: 80,
+        rows: 24,
+        handoff: None,
+        run_as: None,
+    })
+}
+
+/// The spawn spec of `proc`, whichever group it is in. A stack runner of
+/// the file is launched with the definition hash the person trusted (it
+/// runs nothing under any other) and the gitleaks config from Settings.
+fn spec_for(
+    proc: &WsProc,
+    file: Option<&LinkedFile>,
+    settings: &Settings,
+) -> Result<PtySpec, String> {
+    if !proc.from_file {
+        return build_workspace_spec(&proc.def, settings);
+    }
+    let file = file.ok_or_else(|| "the workspace file is not linked".to_owned())?;
+    if crate::stack_trust::is_stack_serve(&proc.def) {
+        let def = crate::stack_trust::launch_def(
+            &proc.def,
+            proc.trusted_definition.as_deref(),
+            &settings.secret_scan_config,
+            &stack_core::safety::secrets::config::ProjectScanConfig::None,
+        )?;
+        return build_file_spec(file, &def, settings);
+    }
+    build_file_spec(file, &proc.def, settings)
+}
+
+/// The definition `proc` is launched with: a stack runner's carries the
+/// trusted definition hash and the gitleaks config on its command line, so
+/// a change of either is a change of what runs.
+fn effective_def(proc: &WsProc, settings: &Settings) -> ProcessDef {
+    if proc.from_file && crate::stack_trust::is_stack_serve(&proc.def) {
+        if let Ok(def) = crate::stack_trust::launch_def(
+            &proc.def,
+            proc.trusted_definition.as_deref(),
+            &settings.secret_scan_config,
+            &stack_core::safety::secrets::config::ProjectScanConfig::None,
+        ) {
+            return def;
+        }
+    }
+    proc.def.clone()
+}
+
 /// Emit `workspace://status` — the card-status channel for the COMMANDS rows
 /// (the terminals themselves emit `term://status` from the registry pump, the
 /// same events plain shells use; this mirrors `project://process_status`).
 fn emit_status(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     name: &str,
     status: ProcessStatus,
     exit_code: Option<i32>,
     term_id: Option<TermId>,
 ) {
-    let _ = app.emit(
-        "workspace://status",
-        &serde_json::json!({
-            "name": name,
-            "status": status.as_str(),
-            "exit_code": exit_code,
-            "term_id": term_id,
-        }),
-    );
+    if let Some(app) = app {
+        let _ = app.emit(
+            "workspace://status",
+            &serde_json::json!({
+                "name": name,
+                "status": status.as_str(),
+                "exit_code": exit_code,
+                "term_id": term_id,
+            }),
+        );
+    }
+}
+
+/// Tell the window the workspace file changed state (loaded, changed on
+/// disk, trusted, unlinked): it re-reads the rows and the status, and asks
+/// for trust when the content is not trusted.
+fn emit_file_changed(inner: &WsInner) {
+    if let Some(app) = &inner.app {
+        let _ = app.emit("workspace://file", &status_dto(inner));
+    }
 }
 
 /// Begin a run for workspace command `name` (the projects runtime's
 /// `begin_command_run`, workspace edition): record id on first use, a fresh
 /// run uuid, the store head and the ledger row, all before the terminal
-/// exists. Callers hold the workspace lock; `None` (logged) leaves this run
+/// exists. A file command's record is kept under its file's trust key.
+/// Callers hold the workspace lock; `None` (logged) leaves this run
 /// unrecorded.
 fn begin_command_run(inner: &WsInner, name: &str) -> Option<RecordBinding> {
     let store = inner.store.as_ref()?;
-    let record_id = match store.ensure_command_record_id(name) {
+    let from_file = inner.procs.get(name).is_some_and(|p| p.from_file);
+    let assigned = match (&inner.file, from_file) {
+        (Some(link), true) => store.ensure_file_record_id(&link.target, name),
+        _ => store.ensure_command_record_id(name),
+    };
+    let record_id = match assigned {
         Ok(record_id) => record_id,
         Err(e) => {
             log::warn!("workspace `{name}`: no record for this run: {e}");
@@ -318,7 +735,11 @@ fn begin_command_run(inner: &WsInner, name: &str) -> Option<RecordBinding> {
 
 /// Wire one command's terminal spawn up with its auto_restart hook. `name` is
 /// the command's key (there is no project id). `record` is this run's
-/// binding ([`begin_command_run`]). Callers hold the workspace lock.
+/// binding ([`begin_command_run`]). A source of the workspace file gets a
+/// fresh loopback address and token for this launch (the stack runner its
+/// token and proof key over an inherited pipe), exactly as a project's
+/// source does. Callers hold the workspace lock.
+#[allow(clippy::too_many_arguments)]
 fn spawn_proc(
     registry: &Registry,
     app: &AppHandle,
@@ -327,8 +748,24 @@ fn spawn_proc(
     settings: &Settings,
     proc: &mut WsProc,
     record: Option<RecordBinding>,
+    file: Option<&FileCtx>,
 ) -> Result<TermId, String> {
-    let spec = build_workspace_spec(&proc.def, settings)?;
+    let mut spec = spec_for(proc, file.map(|f| &f.file), settings)?;
+    let source = file.filter(|_| proc.from_file && proc.def.is_source());
+    if let Some(f) = source {
+        let runner = crate::stack_trust::is_stack_runner(&proc.def);
+        let launch = f
+            .sources
+            .prepare_workspace_launch(&f.file.path, name, runner)?;
+        spec.env.extend(launch.env());
+        spec.handoff = launch.handoff();
+        let cwd = spec.cwd.clone().unwrap_or_else(|| f.file.folder.clone());
+        f.sources.set_launch_folder(
+            &f.file.path,
+            name,
+            crate::sources::launch_folder_of(&cwd, &spec.args),
+        );
+    }
     let channel = proc
         .channel
         .clone()
@@ -338,8 +775,9 @@ fn spawn_proc(
     proc.spawned_at = Instant::now();
     proc.lifecycle.on(ProcessEvent::Spawned, now_ms());
 
-    let on_exit = make_exit_handler(registry.clone(), app.clone(), ws, name.to_owned());
-    let term_id = match proc.term_id {
+    let gone = source.map(|f| (f.sources.clone(), f.file.path.clone()));
+    let on_exit = make_exit_handler(registry.clone(), app.clone(), ws, name.to_owned(), gone);
+    let created = match proc.term_id {
         Some(id) => registry.respawn_terminal(
             id,
             cfg,
@@ -348,7 +786,7 @@ fn spawn_proc(
             name.to_owned(),
             Some(on_exit),
             record,
-        )?,
+        ),
         None => registry.create_terminal_with_exit(
             cfg,
             Arc::new(ChannelSink::new(channel, app.clone())),
@@ -356,15 +794,29 @@ fn spawn_proc(
             name.to_owned(),
             Some(on_exit),
             record,
-        )?,
+        ),
+    };
+    let term_id = match created {
+        Ok(id) => id,
+        Err(e) => {
+            if let Some(f) = source {
+                f.sources.launch_failed(&f.file.path, name, &e);
+            }
+            return Err(e);
+        }
     };
     proc.term_id = Some(term_id);
+    proc.spawned_def = Some(effective_def(proc, settings));
+    proc.started_once = true;
+    if let Some(f) = source {
+        f.sources.launched(&f.file.path, name, term_id);
+    }
     // Deliberately workspace-scoped: never bound to a project, so its
     // notification resolution follows the plain-shell rule (the UI's
     // expanded-project default fallback), "same rule as plain
     // shells".
     emit_status(
-        app,
+        Some(app),
         name,
         ProcessStatus::Starting,
         proc.exit_code,
@@ -376,13 +828,18 @@ fn spawn_proc(
 /// The pump's exited-event hook: update the lifecycle, and when an
 /// auto_restart command dies (not user-stopped) schedule a backoff respawn.
 /// The respawn runs on a separate thread so this hook never blocks the pump.
+/// A source's process ending marks the source down (`gone`).
 fn make_exit_handler(
     registry: Registry,
     app: AppHandle,
     ws: Arc<Mutex<WsInner>>,
     name: String,
+    gone: Option<(Sources, std::path::PathBuf)>,
 ) -> ExitHandler {
     Arc::new(move |_term_id, code, success| {
+        if let Some((sources, file)) = &gone {
+            sources.process_gone(file, &name, "exited");
+        }
         let restart_plan = {
             let mut inner = match ws.lock() {
                 Ok(inner) => inner,
@@ -399,7 +856,7 @@ fn make_exit_handler(
             let status = proc
                 .lifecycle
                 .on(ProcessEvent::Exited { success }, now_ms());
-            emit_status(&app, &name, status, code, proc.term_id);
+            emit_status(Some(&app), &name, status, code, proc.term_id);
 
             if proc.def.auto_restart
                 && proc.lifecycle.status() != ProcessStatus::Stopped
@@ -426,7 +883,10 @@ fn make_exit_handler(
 }
 
 /// One auto-restart respawn, on its own thread. `generation` is the value the
-/// scheduling side captured; a user stop/start since then supersedes it.
+/// scheduling side captured; a user stop/start since then supersedes it. A
+/// command of the workspace file respawns only while the file's content is
+/// trusted: an edit waiting for its prompt starts nothing, a restart
+/// included.
 fn respawn_proc(
     registry: &Registry,
     app: &AppHandle,
@@ -442,6 +902,8 @@ fn respawn_proc(
         return;
     }
     let settings = inner.settings.snapshot();
+    let trusted = inner.file_trusted();
+    let file = inner.file_ctx();
     let Some(proc) = inner.procs.get(name) else {
         return;
     };
@@ -454,12 +916,24 @@ fn respawn_proc(
     if proc.term_id.is_none() {
         return; // never started: nothing to respawn
     }
+    if proc.from_file && wsfile::start_refusal(name, trusted, proc.problem.as_deref()).is_some() {
+        return;
+    }
     // Every respawn is a new run of the same record.
     let record = begin_command_run(&inner, name);
     let Some(proc) = inner.procs.get_mut(name) else {
         return;
     };
-    let _ = spawn_proc(registry, app, ws.clone(), name, &settings, proc, record);
+    let _ = spawn_proc(
+        registry,
+        app,
+        ws.clone(),
+        name,
+        &settings,
+        proc,
+        record,
+        file.as_ref(),
+    );
 }
 
 /// One ticker: commands alive ≥500ms with no output graduate starting →
@@ -486,7 +960,7 @@ fn spawn_ticker(ws: Arc<Mutex<WsInner>>) {
             {
                 let status = proc.lifecycle.tick(now);
                 if matches!(status, ProcessStatus::Running) {
-                    emit_status(&app, name, status, proc.exit_code, proc.term_id);
+                    emit_status(Some(&app), name, status, proc.exit_code, proc.term_id);
                 }
             }
         }
@@ -503,12 +977,12 @@ fn live_term(proc: &WsProc) -> Option<TermId> {
     }
 }
 
-/// Rebuild the runtime map from the store after a mutation, mirroring the
-/// project reload: ADDED → fresh; CHANGED spawn inputs of a LIVE command →
-/// restarted IN PLACE under the new definition (native-store rule: no trust
-/// gate, so no hold-back; a bad new working_dir leaves it running on the old
-/// def with its true status); REMOVED → stopped and dropped. Order follows
-/// the store.
+/// Rebuild the app-only commands from the store after a mutation, mirroring
+/// the project reload: ADDED → fresh; CHANGED spawn inputs of a LIVE command
+/// → restarted IN PLACE under the new definition (native-store rule: no
+/// trust gate, so no hold-back; a bad new working_dir leaves it running on
+/// the old def with its true status); REMOVED → stopped and dropped. The
+/// workspace file's commands are left as they are, after the app's own.
 fn rebuild(inner: &mut WsInner, registry: &Registry, app: &AppHandle, ws: Arc<Mutex<WsInner>>) {
     let defs = inner
         .store
@@ -516,6 +990,15 @@ fn rebuild(inner: &mut WsInner, registry: &Registry, app: &AppHandle, ws: Arc<Mu
         .map(|s| s.commands())
         .unwrap_or_default();
     let settings = inner.settings.snapshot();
+    let mut file_procs: IndexMap<String, WsProc> = IndexMap::new();
+    let mut app_procs: IndexMap<String, WsProc> = IndexMap::new();
+    for (name, p) in inner.procs.drain(..) {
+        if p.from_file {
+            file_procs.insert(name, p);
+        } else {
+            app_procs.insert(name, p);
+        }
+    }
     let mut next: IndexMap<String, WsProc> = IndexMap::new();
     for (name, def) in defs {
         // A command the file gained is a record too.
@@ -524,7 +1007,7 @@ fn rebuild(inner: &mut WsInner, registry: &Registry, app: &AppHandle, ws: Arc<Mu
                 log::warn!("workspace `{name}`: record id not assigned: {e}");
             }
         }
-        match inner.procs.shift_remove(&name) {
+        match app_procs.shift_remove(&name) {
             Some(mut p) => {
                 let was_live = p.term_id.is_some()
                     && matches!(
@@ -543,8 +1026,16 @@ fn rebuild(inner: &mut WsInner, registry: &Registry, app: &AppHandle, ws: Arc<Mu
                         p.lifecycle.on(ProcessEvent::Stop, now_ms());
                         p.generation += 1;
                         let record = begin_command_run(inner, &name);
-                        let _ =
-                            spawn_proc(registry, app, ws.clone(), &name, &settings, &mut p, record);
+                        let _ = spawn_proc(
+                            registry,
+                            app,
+                            ws.clone(),
+                            &name,
+                            &settings,
+                            &mut p,
+                            record,
+                            None,
+                        );
                     } else {
                         log::warn!(
                             "workspace `{name}` keeps running on its old definition — the new one does not spawn"
@@ -558,18 +1049,531 @@ fn rebuild(inner: &mut WsInner, registry: &Registry, app: &AppHandle, ws: Arc<Mu
             }
         }
     }
-    // Anything left in `inner.procs` is no longer in the store → stop + drop.
-    for (name, mut p) in inner.procs.drain(..) {
+    // Anything left of the app's own is no longer in the store → stop + drop.
+    for (name, mut p) in app_procs.drain(..) {
         if p.term_id.is_some() {
             let status = p.lifecycle.on(ProcessEvent::Stop, now_ms());
             p.generation += 1;
             if let Some(id) = p.term_id.take() {
                 registry.close(id);
             }
+            emit_status(Some(app), &name, status, p.exit_code, None);
+        }
+    }
+    next.extend(file_procs);
+    inner.procs = next;
+}
+
+// ---- the workspace file ------------------------------------------------------
+
+/// Load `file` as the linked workspace file and watch it. Callers hold the
+/// lock and have unlinked any earlier file.
+fn link_locked(inner: &mut WsInner, ws: &Arc<Mutex<WsInner>>, file: LinkedFile) {
+    inner.link_generation += 1;
+    inner.file_error = None;
+    let watcher = watch_file(ws, &file, inner.link_generation);
+    inner.file = Some(FileLink {
+        target: file.trust_target(),
+        content: wsfile::read(&file),
+        file,
+        clashes: Vec::new(),
+        _watcher: watcher,
+    });
+    sync_file_procs(inner, None);
+    if inner.file_trusted() {
+        pin_stack_runners(inner);
+    }
+    if let Some(link) = &inner.file {
+        if let Err(e) = &link.content {
+            log::warn!("[workspace] {}: {e}", link.file.path.display());
+        }
+    }
+    emit_file_changed(inner);
+}
+
+/// Watch the linked file's folder for changes of the file itself (not
+/// recursive): each burst reloads it like a project reload.
+fn watch_file(
+    ws: &Arc<Mutex<WsInner>>,
+    file: &LinkedFile,
+    generation: u64,
+) -> Option<RestartWatcher> {
+    let (watcher, rx) = match RestartWatcher::start_for_file(file.folder.clone(), &file.file_name())
+    {
+        Ok(pair) => pair,
+        Err(e) => {
+            log::warn!(
+                "[workspace] not watching {}: {e}; changes load at the next launch",
+                file.path.display()
+            );
+            return None;
+        }
+    };
+    let ws = ws.clone();
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            let Ok(mut inner) = ws.lock() else {
+                return;
+            };
+            if inner.link_generation != generation || inner.shutting_down {
+                return;
+            }
+            let registry = inner.registry.clone();
+            let app = inner.app.clone();
+            reload_file_locked(&mut inner, registry.as_ref(), app.as_ref(), &ws);
+        }
+    });
+    Some(watcher)
+}
+
+/// The file changed on disk (or the app wrote it): read it again and
+/// follow it. While the new content is not trusted nothing new starts and
+/// running commands keep running on what they were started with; the window
+/// asks for trust. When it is trusted (an in-app save of trusted content,
+/// or a change the person already trusted), the commands whose definition
+/// changed restart.
+fn reload_file_locked(
+    inner: &mut WsInner,
+    registry: Option<&Registry>,
+    app: Option<&AppHandle>,
+    ws: &Arc<Mutex<WsInner>>,
+) {
+    let Some(link) = inner.file.as_mut() else {
+        return;
+    };
+    link.content = wsfile::read(&link.file);
+    if link.content.is_err() {
+        // A file that does not load (half saved, broken by hand) changes
+        // nothing that runs; the status shows why.
+        emit_file_changed(inner);
+        return;
+    }
+    sync_file_procs(inner, registry);
+    if inner.file_trusted() {
+        pin_stack_runners(inner);
+        if let (Some(registry), Some(app)) = (registry, app) {
+            restart_changed(inner, registry, app, ws);
+        }
+    }
+    emit_file_changed(inner);
+}
+
+/// Bring the file commands in the runtime in line with what the file says
+/// (its loaded content): added commands appear (never started here),
+/// changed ones take the new definition as their row (a live one keeps
+/// running on the one it was started with), removed ones stop and their
+/// sources disconnect. A command named like an app-only command is not
+/// taken in (listed as a clash).
+fn sync_file_procs(inner: &mut WsInner, registry: Option<&Registry>) {
+    let Some(link) = inner.file.as_mut() else {
+        return;
+    };
+    let defs = match &link.content {
+        Ok(c) => c.yml.processes.clone(),
+        Err(_) => IndexMap::new(),
+    };
+    let folder = link.file.folder.clone();
+    let path = link.file.path.clone();
+    let target = link.target.clone();
+    let mut app_procs: IndexMap<String, WsProc> = IndexMap::new();
+    let mut old: IndexMap<String, WsProc> = IndexMap::new();
+    for (name, p) in inner.procs.drain(..) {
+        if p.from_file {
+            old.insert(name, p);
+        } else {
+            app_procs.insert(name, p);
+        }
+    }
+    let mut clashes = Vec::new();
+    let mut file_procs: IndexMap<String, WsProc> = IndexMap::new();
+    for (name, def) in defs {
+        if app_procs.contains_key(&name) {
+            clashes.push(name);
+            continue;
+        }
+        let problem = project_model::workspace_file::validate_def(&folder, &def).err();
+        if let Some(store) = &inner.store {
+            if let Err(e) = store.ensure_file_record_id(&target, &name) {
+                log::warn!("workspace file `{name}`: record id not assigned: {e}");
+            }
+        }
+        match old.shift_remove(&name) {
+            Some(mut p) => {
+                if p.def.is_source() && !def.is_source() {
+                    inner.sources.undeclare_launched(&path, &name);
+                }
+                p.def = def;
+                p.problem = problem;
+                file_procs.insert(name, p);
+            }
+            None => {
+                file_procs.insert(name, fresh_file(def, problem));
+            }
+        }
+    }
+    // What the file no longer defines stops (stopping never runs anything).
+    for (name, mut p) in old {
+        p.generation += 1;
+        p.lifecycle.on(ProcessEvent::Stop, now_ms());
+        if let Some(id) = p.term_id.take() {
+            if let Some(r) = registry {
+                r.close(id);
+            }
+        }
+        if p.def.is_source() {
+            inner.sources.undeclare_launched(&path, &name);
+        }
+        emit_status(
+            inner.app.as_ref(),
+            &name,
+            ProcessStatus::Stopped,
+            p.exit_code,
+            None,
+        );
+    }
+    if let Some(link) = inner.file.as_mut() {
+        link.clashes = clashes;
+    }
+    app_procs.extend(file_procs);
+    inner.procs = app_procs;
+}
+
+/// The stack runners of trusted content run under the definition hash the
+/// person trusted.
+fn pin_stack_runners(inner: &mut WsInner) {
+    let Some(Ok(content)) = inner.file.as_ref().map(|l| &l.content) else {
+        return;
+    };
+    let pins: Vec<(String, Option<String>)> = content
+        .stacks
+        .iter()
+        .map(|s| (s.name.clone(), s.runnable_hash()))
+        .collect();
+    for (name, hash) in pins {
+        if let Some(p) = inner.procs.get_mut(&name).filter(|p| p.from_file) {
+            p.trusted_definition = hash;
+        }
+    }
+}
+
+/// Restart, in place, every live file command whose definition (or stack
+/// pin) changed since it was started. Callers checked the content is
+/// trusted.
+fn restart_changed(
+    inner: &mut WsInner,
+    registry: &Registry,
+    app: &AppHandle,
+    ws: &Arc<Mutex<WsInner>>,
+) {
+    let settings = inner.settings.snapshot();
+    let file = inner.file_ctx();
+    let names: Vec<String> = inner
+        .procs
+        .iter()
+        .filter(|(_, p)| {
+            p.from_file
+                && p.problem.is_none()
+                && live_term(p).is_some()
+                && p.channel.is_some()
+                && p.spawned_def
+                    .as_ref()
+                    .is_some_and(|s| !s.runtime_eq(&effective_def(p, &settings)))
+        })
+        .map(|(n, _)| n.clone())
+        .collect();
+    for name in names {
+        let record = begin_command_run(inner, &name);
+        let Some(p) = inner.procs.get_mut(&name) else {
+            continue;
+        };
+        p.lifecycle.on(ProcessEvent::Stop, now_ms());
+        p.generation += 1;
+        if let Err(e) = spawn_proc(
+            registry,
+            app,
+            ws.clone(),
+            &name,
+            &settings,
+            p,
+            record,
+            file.as_ref(),
+        ) {
+            log::warn!("workspace file `{name}` did not restart on its new definition: {e}");
+        }
+    }
+}
+
+/// Stop the file's commands, disconnect its sources (they leave the
+/// listing; their trust records stay, so linking the same file again under
+/// the same manifest asks nothing new) and drop the link.
+fn unlink_locked(inner: &mut WsInner, registry: &Registry, app: Option<&AppHandle>) {
+    inner.link_generation += 1;
+    inner.file_error = None;
+    let Some(link) = inner.file.take() else {
+        return;
+    };
+    let names = inner.file_command_names();
+    for name in names {
+        if let Some(mut p) = inner.procs.shift_remove(&name) {
+            p.generation += 1;
+            let status = p.lifecycle.on(ProcessEvent::Stop, now_ms());
+            if let Some(id) = p.term_id.take() {
+                registry.close(id);
+            }
+            if p.def.is_source() {
+                inner.sources.forget_launched(&link.file.path, &name);
+            }
             emit_status(app, &name, status, p.exit_code, None);
         }
     }
-    inner.procs = next;
+    emit_file_changed(inner);
+}
+
+fn stop_locked(
+    inner: &mut WsInner,
+    registry: &Registry,
+    app: Option<&AppHandle>,
+    name: &str,
+) -> Result<(), String> {
+    let file_path = inner.file.as_ref().map(|l| l.file.path.clone());
+    let sources = inner.sources.clone();
+    let proc = inner
+        .procs
+        .get_mut(name)
+        .ok_or_else(|| format!("no command named `{name}`"))?;
+    let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
+    proc.generation += 1; // cancels any scheduled auto-restart
+    if let Some(id) = proc.term_id.take() {
+        registry.close(id);
+    }
+    if proc.from_file && proc.def.is_source() {
+        if let Some(path) = file_path {
+            sources.process_gone(&path, name, "was stopped");
+        }
+    }
+    let exit_code = proc.exit_code;
+    emit_status(app, name, status, exit_code, None);
+    Ok(())
+}
+
+/// Trust the linked file's content as the window's prompt showed it
+/// (`shown`). The content on disk must still be exactly that, and the
+/// person's security key approves exactly that key and hash before
+/// anything is recorded. Answers the file commands the window starts now:
+/// the auto-start ones that never ran this session.
+fn trust_locked(
+    inner: &mut WsInner,
+    registry: Option<&Registry>,
+    app: Option<&AppHandle>,
+    ws: &Arc<Mutex<WsInner>>,
+    shown: &str,
+) -> Result<Vec<String>, String> {
+    let link = inner
+        .file
+        .as_ref()
+        .ok_or_else(|| "no workspace file is linked".to_owned())?;
+    let on_disk = wsfile::read(&link.file)?;
+    let loaded = link.content.as_ref().ok().map(|c| c.trust_hash.clone());
+    if on_disk.trust_hash != shown || loaded.as_deref() != Some(shown) {
+        let registry = registry.cloned();
+        let app = app.cloned();
+        reload_file_locked(inner, registry.as_ref(), app.as_ref(), ws);
+        return Err(
+            "the workspace file changed after the prompt was shown; nothing was trusted".into(),
+        );
+    }
+    let target = link.target.clone();
+    let path = link.file.path.clone();
+    crate::touch_gate::require(&crate::touch_gate::Action {
+        kind: person_gate::grant::ActionKind::TrustProject,
+        target: &target,
+        content_hash: shown,
+        description: &format!(
+            "Trust what the workspace file {} runs (its commands and stacks)",
+            path.display()
+        ),
+    })?;
+    inner
+        .store
+        .as_ref()
+        .ok_or_else(|| "workspace store not initialized".to_owned())?
+        .mark_file_trusted(&target, shown)?;
+    let declared: Vec<String> = on_disk
+        .yml
+        .processes
+        .iter()
+        .filter(|(_, d)| d.is_source())
+        .map(|(n, _)| n.clone())
+        .collect();
+    inner.sources.content_trusted(&path, &declared);
+    if let Some(link) = inner.file.as_mut() {
+        link.content = Ok(on_disk);
+    }
+    pin_stack_runners(inner);
+    if let (Some(registry), Some(app)) = (registry, app) {
+        restart_changed(inner, registry, app, ws);
+    }
+    let start = inner
+        .procs
+        .iter()
+        .filter(|(_, p)| p.from_file && p.def.auto_start && p.problem.is_none() && !p.started_once)
+        .map(|(n, _)| n.clone())
+        .collect();
+    emit_file_changed(inner);
+    Ok(start)
+}
+
+/// An in-app save of one of the file's commands. The draft is the file as
+/// it is on disk (see `LinkedFile::mutate`). Trust is not widened: when the
+/// content on disk is not trusted (an external edit waiting for its
+/// prompt), what is written is not trusted either; when it is, the draft is
+/// pinned to exactly that content, so an edit landing in between is refused
+/// rather than written and trusted as the app's own, and the new content is
+/// recorded only when its stack definitions are still the ones trusted.
+fn save_file_command(
+    inner: &mut WsInner,
+    original: Option<&str>,
+    name: &str,
+    def: ProcessDef,
+) -> Result<(), String> {
+    let link = inner
+        .file
+        .as_ref()
+        .ok_or_else(|| "no workspace file is linked".to_owned())?;
+    let file = link.file.clone();
+    let target = link.target.clone();
+    let store = inner
+        .store
+        .clone()
+        .ok_or_else(|| "workspace store not initialized".to_owned())?;
+    let now = wsfile::read(&file)?;
+    let was_trusted = wsfile::is_trusted(&store, &target, &now.trust_hash, |_, _| true);
+    let base = was_trusted.then(|| now.file_hash.clone());
+    let (written_defs, written) = file.mutate(base.as_deref(), |defs| {
+        let mut def = def;
+        crate::projects::resolve_unchanged(&mut def, original.and_then(|old| defs.get(old)))?;
+        match original {
+            Some(old) => project_model::native::edit_process(defs, old, name, def),
+            None => project_model::native::add_process(defs, name, def),
+        }
+    })?;
+    if was_trusted {
+        carry_trust(&store, &target, &file, &now, &written_defs, &written)?;
+    }
+    if let Some(old) = original.filter(|old| *old != name) {
+        if let Err(e) = store.rename_file_record(&target, old, name) {
+            log::warn!("workspace file `{old}` -> `{name}`: record not moved: {e}");
+        }
+        if let Some(idx) = inner.procs.get_index_of(old) {
+            let (_, p) = inner
+                .procs
+                .shift_remove_index(idx)
+                .expect("index just found");
+            inner.procs.insert(name.to_owned(), p);
+            let last = inner.procs.len() - 1;
+            inner.procs.move_index(last, idx);
+        }
+    }
+    Ok(())
+}
+
+/// The app's own write to trusted content is trusted too: what is recorded
+/// is the hash of the bytes the app WROTE together with the stack
+/// definitions as they were trusted, never a fresh read of the folder, and
+/// only while the stack definitions the new commands name are still those
+/// (otherwise the prompt asks). With the security-key gate on, the person's
+/// grant decides as for any content.
+fn carry_trust(
+    store: &WorkspaceStore,
+    target: &str,
+    file: &LinkedFile,
+    before: &Content,
+    written_defs: &IndexMap<String, ProcessDef>,
+    written: &str,
+) -> Result<(), String> {
+    let stacks_now = crate::stack_trust::stack_sources(&file.folder, written_defs);
+    let same_stacks = stacks_now.len() == before.stacks.len()
+        && stacks_now
+            .iter()
+            .zip(&before.stacks)
+            .all(|(a, b)| a.name == b.name && a.hash() == b.hash());
+    if same_stacks {
+        let hash = crate::stack_trust::project_trust_hash(written, &before.stacks, None);
+        store.mark_file_trusted(target, &hash)?;
+    }
+    Ok(())
+}
+
+/// Delete one of the file's commands through the file: written first, then
+/// the runtime follows the file (the command stops, its source disconnects).
+fn delete_file_command(
+    inner: &mut WsInner,
+    registry: &Registry,
+    app: Option<&AppHandle>,
+    ws: &Arc<Mutex<WsInner>>,
+    name: &str,
+) -> Result<(), String> {
+    let link = inner
+        .file
+        .as_ref()
+        .ok_or_else(|| "no workspace file is linked".to_owned())?;
+    let file = link.file.clone();
+    let target = link.target.clone();
+    let store = inner
+        .store
+        .clone()
+        .ok_or_else(|| "workspace store not initialized".to_owned())?;
+    let now = wsfile::read(&file)?;
+    let was_trusted = wsfile::is_trusted(&store, &target, &now.trust_hash, |_, _| true);
+    let base = was_trusted.then(|| now.file_hash.clone());
+    let (written_defs, written) = file.mutate(base.as_deref(), |defs| {
+        project_model::native::remove_process(defs, name)
+    })?;
+    if was_trusted {
+        carry_trust(&store, &target, &file, &now, &written_defs, &written)?;
+    }
+    reload_file_locked(inner, Some(registry), app, ws);
+    Ok(())
+}
+
+fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
+    let setting = inner.settings.snapshot().workspace_file;
+    let Some(link) = &inner.file else {
+        return WorkspaceFileStatusDto {
+            setting: (!setting.is_empty()).then_some(setting),
+            path: None,
+            name: None,
+            error: inner.file_error.clone(),
+            trusted: false,
+            trust_hash: None,
+            prompt: Vec::new(),
+            clashes: Vec::new(),
+        };
+    };
+    let trusted = inner.file_trusted();
+    let (name, error, trust_hash, prompt) = match &link.content {
+        Ok(c) => (
+            c.yml.name.clone(),
+            None,
+            Some(c.trust_hash.clone()),
+            if trusted {
+                Vec::new()
+            } else {
+                wsfile::prompt_lines(c)
+            },
+        ),
+        Err(e) => (None, Some(e.clone()), None, Vec::new()),
+    };
+    WorkspaceFileStatusDto {
+        setting: (!setting.is_empty()).then_some(setting),
+        path: Some(link.file.path.display().to_string()),
+        name,
+        error,
+        trusted,
+        trust_hash,
+        prompt,
+        clashes: link.clashes.clone(),
+    }
 }
 
 fn dtos(inner: &WsInner) -> Vec<WorkspaceCommandDto> {
@@ -580,10 +1584,22 @@ fn dtos(inner: &WsInner) -> Vec<WorkspaceCommandDto> {
         .as_ref()
         .map(|s| s.load().process_overrides)
         .unwrap_or_default();
+    let file_overrides = match (&inner.store, &inner.file) {
+        (Some(s), Some(link)) => s.file_overrides(&link.target),
+        _ => Default::default(),
+    };
+    let trusted = inner.file_trusted();
     inner
         .procs
         .iter()
-        .map(|(name, p)| WorkspaceCommandDto::from_proc(name, p, overrides.get(name)))
+        .map(|(name, p)| {
+            let record = if p.from_file {
+                file_overrides.get(name)
+            } else {
+                overrides.get(name)
+            };
+            WorkspaceCommandDto::from_proc(name, p, record, trusted)
+        })
         .collect()
 }
 
@@ -610,6 +1626,17 @@ pub struct WorkspaceCommandDto {
     /// project rows carry the same pair).
     pub record_id: Option<String>,
     pub last_run: Option<RunHead>,
+    /// `app` (workspace.json, edited in the app) or `file` (the workspace
+    /// file).
+    pub group: &'static str,
+    /// A source (feeds views).
+    pub source: bool,
+    /// May start now: always for an app-only command; for a file command,
+    /// only while the file's content is trusted and the command has no
+    /// problem.
+    pub runnable: bool,
+    /// Why a file command cannot run.
+    pub problem: Option<String>,
 }
 
 impl WorkspaceCommandDto {
@@ -617,6 +1644,7 @@ impl WorkspaceCommandDto {
         name: &str,
         p: &WsProc,
         record: Option<&project_model::projects::ProcessOverride>,
+        file_trusted: bool,
     ) -> Self {
         Self {
             name: name.to_owned(),
@@ -637,8 +1665,45 @@ impl WorkspaceCommandDto {
                 .collect(),
             record_id: record.and_then(|r| r.record_id.clone()),
             last_run: record.and_then(|r| r.last_run.as_ref().map(Run::head)),
+            group: if p.from_file { "file" } else { "app" },
+            source: p.def.is_source(),
+            runnable: !p.from_file
+                || wsfile::start_refusal(name, file_trusted, p.problem.as_deref()).is_none(),
+            problem: p.problem.clone(),
         }
     }
+}
+
+/// The workspace file as Settings ▸ Workspace shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileStatusDto {
+    /// What the setting holds (empty = none).
+    pub setting: Option<String>,
+    /// The canonical path of the linked file.
+    pub path: Option<String>,
+    /// The file's `name:`.
+    pub name: Option<String>,
+    /// Why the file is not loaded (not found, does not parse, a key it may
+    /// not hold, …).
+    pub error: Option<String>,
+    pub trusted: bool,
+    /// The hash a trust answer must name.
+    pub trust_hash: Option<String>,
+    /// While not trusted: every command and what its stack runs, exactly as
+    /// the trust covers it.
+    pub prompt: Vec<String>,
+    /// File commands not run because an app-only command has their name.
+    pub clashes: Vec<String>,
+}
+
+/// What a trust answer starts.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTrustDto {
+    /// The auto-start commands the window starts now.
+    pub start: Vec<String>,
+    pub rows: Vec<WorkspaceCommandDto>,
 }
 
 /// `List the COMMANDS rows` (name → runtime status, stored order).
@@ -651,32 +1716,51 @@ pub fn list_workspace_commands(
 }
 
 /// `+ Add command` (`original_name = None`) / `Edit command…`
-/// (`Some`). Validates (working_dir absolute/empty, else refused), writes
-/// workspace.json atomically, then rebuilds the runtimes. Returns the rows.
+/// (`Some`). An app-only command validates (working_dir absolute/empty,
+/// else refused), writes workspace.json atomically, then rebuilds the
+/// runtimes. A command of the workspace file is written back to the file,
+/// drafted from the file on disk. Returns the rows.
 #[tauri::command]
 pub fn save_workspace_command(
+    window: tauri::Window,
     app: AppHandle,
     registry: State<'_, Registry>,
     workspace: State<'_, Workspace>,
     original_name: Option<String>,
     def: ProcessDefDto,
 ) -> Result<Vec<WorkspaceCommandDto>, String> {
-    let store = {
+    crate::sources::main_window_only(&window)?;
+    let editing_file = {
         let inner = workspace.lock()?;
-        inner
-            .store
-            .clone()
-            .ok_or_else(|| "workspace store not initialized".to_owned())?
+        original_name
+            .as_deref()
+            .and_then(|old| inner.procs.get(old))
+            .is_some_and(|p| p.from_file)
     };
+    if let (true, Some(old)) = (editing_file, original_name.as_deref()) {
+        workspace.save_file_definition(old, def)?;
+        return workspace.rows();
+    }
     let (name, mut ws_def) = def.into_def();
+    let mut inner = workspace.lock()?;
+    // One name, one command: an app-only command may not take a name the
+    // workspace file uses (every row, record and control call is by name).
+    if inner.procs.get(&name).is_some_and(|p| p.from_file) {
+        return Err(format!(
+            "the workspace file has a command named `{name}`; pick another name"
+        ));
+    }
+    let store = inner
+        .store
+        .clone()
+        .ok_or_else(|| "workspace store not initialized".to_owned())?;
     // A masked value the editor kept comes back as a marker: the stored
     // original goes back in before anything is written.
     let existing = original_name
         .as_deref()
-        .and_then(|old| workspace.lock().ok()?.procs.get(old).map(|p| p.def.clone()));
+        .and_then(|old| inner.procs.get(old).map(|p| p.def.clone()));
     crate::projects::resolve_unchanged(&mut ws_def, existing.as_ref())?;
     store.save_command(original_name.as_deref(), &name, ws_def)?;
-    let mut inner = workspace.lock()?;
     rebuild(&mut inner, &registry, &app, workspace.arc());
     Ok(dtos(&inner))
 }
@@ -685,11 +1769,13 @@ pub fn save_workspace_command(
 /// not have killed anything), then the running process, if any, is stopped.
 #[tauri::command]
 pub fn delete_workspace_command(
+    window: tauri::Window,
     app: AppHandle,
     registry: State<'_, Registry>,
     workspace: State<'_, Workspace>,
     name: String,
 ) -> Result<Vec<WorkspaceCommandDto>, String> {
+    crate::sources::main_window_only(&window)?;
     workspace.delete_command(&app, &registry, &name)
 }
 
@@ -719,14 +1805,22 @@ fn start_ws(
         return Ok(id); // already live: idempotent
     }
     let settings = inner.settings.snapshot();
-    let def = inner
+    let trusted = inner.file_trusted();
+    let file = inner.file_ctx();
+    let proc = inner
         .procs
         .get(&name)
-        .map(|p| p.def.clone())
         .ok_or_else(|| format!("no command named `{name}`"))?;
+    // Nothing of the workspace file starts while its content is not the
+    // trusted content, whoever asks (a row click, the launch, a record).
+    if proc.from_file {
+        if let Some(why) = wsfile::start_refusal(&name, trusted, proc.problem.as_deref()) {
+            return Err(why);
+        }
+    }
     // The run begins only for a spec that can spawn (a failed attempt leaves
     // the record's previous run as it was), before `proc` is borrowed.
-    let spec = build_workspace_spec(&def, &settings);
+    let spec = spec_for(proc, file.as_ref().map(|f| &f.file), &settings);
     let record = if spec.is_ok() {
         begin_command_run(&inner, &name)
     } else {
@@ -751,6 +1845,7 @@ fn start_ws(
                 &settings,
                 proc,
                 record,
+                file.as_ref(),
             ) {
                 Ok(id) => {
                     proc.backoff.reset();
@@ -758,7 +1853,7 @@ fn start_ws(
                 }
                 Err(e) => {
                     proc.lifecycle.on(ProcessEvent::SpawnFailed, now_ms());
-                    emit_status(app, &name, ProcessStatus::Failed, None, proc.term_id);
+                    emit_status(Some(app), &name, ProcessStatus::Failed, None, proc.term_id);
                     Err(e)
                 }
             }
@@ -766,7 +1861,7 @@ fn start_ws(
         Err(e) => {
             proc.generation += 1;
             proc.lifecycle.on(ProcessEvent::SpawnFailed, now_ms());
-            emit_status(app, &name, ProcessStatus::Failed, None, proc.term_id);
+            emit_status(Some(app), &name, ProcessStatus::Failed, None, proc.term_id);
             Err(e)
         }
     }
@@ -781,28 +1876,7 @@ pub fn stop_workspace_command(
     workspace: State<'_, Workspace>,
     name: String,
 ) -> Result<(), String> {
-    stop_ws(&registry, &app, &workspace, &name)
-}
-
-fn stop_ws(
-    registry: &Registry,
-    app: &AppHandle,
-    workspace: &Workspace,
-    name: &str,
-) -> Result<(), String> {
-    let mut inner = workspace.lock()?;
-    let proc = inner
-        .procs
-        .get_mut(name)
-        .ok_or_else(|| format!("no command named `{name}`"))?;
-    let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
-    proc.generation += 1; // cancels any scheduled auto-restart
-    if let Some(id) = proc.term_id.take() {
-        registry.close(id);
-    }
-    let exit_code = proc.exit_code;
-    emit_status(app, name, status, exit_code, None);
-    Ok(())
+    workspace.stop(&registry, Some(&app), &name)
 }
 
 /// Restart one command: stop if live, then start (a stopped one just starts —
@@ -816,8 +1890,133 @@ pub fn restart_workspace_command(
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    stop_ws(&registry, &app, &workspace, &name)?;
+    workspace.stop(&registry, Some(&app), &name)?;
     start_ws(&app, &registry, &workspace, name, frames)
+}
+
+/// Settings ▸ Workspace: the linked file's status.
+#[tauri::command]
+pub fn workspace_file_status(
+    window: tauri::Window,
+    workspace: State<'_, Workspace>,
+) -> Result<WorkspaceFileStatusDto, String> {
+    crate::sources::main_window_only(&window)?;
+    workspace.file_status()
+}
+
+/// Settings ▸ Workspace: choose or change the workspace file. A project's
+/// own `chappa.yml` is refused (its commands are the project's, and would
+/// run twice).
+#[tauri::command]
+pub fn link_workspace_file(
+    window: tauri::Window,
+    app: AppHandle,
+    registry: State<'_, Registry>,
+    workspace: State<'_, Workspace>,
+    projects: State<'_, crate::projects::Projects>,
+    path: String,
+) -> Result<WorkspaceFileStatusDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let file = LinkedFile::locate(Path::new(path.trim()))?;
+    let project_files: Vec<std::path::PathBuf> = projects
+        .store_access(|s| {
+            s.list()
+                .iter()
+                .filter_map(|p| {
+                    LinkedFile::locate(&p.path.join(project_model::yml::CHAPPA_YML_NAME))
+                        .ok()
+                        .map(|f| f.path)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if project_files.contains(&file.path) {
+        return Err(format!(
+            "{} is a project's own {}; its commands run with that project",
+            file.path.display(),
+            project_model::yml::CHAPPA_YML_NAME
+        ));
+    }
+    workspace.link(&registry, Some(&app), &file.path)
+}
+
+/// Settings ▸ Workspace: the native file picker for the workspace file
+/// (`.yml` / `.yaml`). Async and on the blocking pool for the reason
+/// `pick_directory` is; one picker at a time.
+#[tauri::command]
+pub async fn pick_workspace_file(window: tauri::Window) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let slot = crate::projects::PICKER_GATE.claim()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Choose the workspace file")
+            .add_filter("Workspace file", &["yml", "yaml"])
+            .blocking_pick_file()
+            .and_then(|picked| picked.into_path().ok())
+            .map(|p| p.display().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Settings ▸ Workspace: unlink the workspace file (after the window's
+/// confirm): its commands stop and its sources disconnect.
+#[tauri::command]
+pub fn unlink_workspace_file(
+    window: tauri::Window,
+    app: AppHandle,
+    registry: State<'_, Registry>,
+    workspace: State<'_, Workspace>,
+) -> Result<(), String> {
+    crate::sources::main_window_only(&window)?;
+    workspace.unlink(&registry, Some(&app))
+}
+
+/// The trust answer for the workspace file: `hash` is the one its prompt
+/// showed. Gated by the person's security key.
+#[tauri::command]
+pub fn trust_workspace_file(
+    window: tauri::Window,
+    app: AppHandle,
+    registry: State<'_, Registry>,
+    workspace: State<'_, Workspace>,
+    hash: String,
+) -> Result<WorkspaceTrustDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let mut inner = workspace.lock()?;
+    let start = trust_locked(
+        &mut inner,
+        Some(&registry),
+        Some(&app),
+        &workspace.arc(),
+        &hash,
+    )?;
+    Ok(WorkspaceTrustDto {
+        start,
+        rows: dtos(&inner),
+    })
+}
+
+/// The project settings line: which stacks project `id` uses (its own, or
+/// the workspace file's).
+#[tauri::command]
+pub fn project_stack_choice(
+    projects: State<'_, crate::projects::Projects>,
+    workspace: State<'_, Workspace>,
+    id: u32,
+) -> Result<wsfile::StackChoice, String> {
+    let root = projects
+        .store_access(|s| s.get(id).map(|p| p.path.clone()))?
+        .ok_or_else(|| format!("no such project: {id}"))?;
+    Ok(wsfile::stack_choice(
+        &root,
+        workspace.linked_file().as_deref(),
+    ))
 }
 
 #[cfg(test)]
@@ -876,5 +2075,29 @@ mod tests {
             ..Default::default()
         };
         assert!(build_workspace_spec(&rel, &s).is_err());
+    }
+
+    /// A workspace-file command spawns in the file's folder (or a folder
+    /// inside it) and never anywhere else, however the file was edited.
+    #[test]
+    fn a_workspace_file_command_spawns_only_inside_the_files_folder() {
+        let s = settings_with("sh");
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("ws");
+        std::fs::create_dir_all(folder.join("tools")).unwrap();
+        std::fs::write(folder.join("team.yml"), "processes: {}\n").unwrap();
+        let file = LinkedFile::locate(&folder.join("team.yml")).unwrap();
+        let def = |dir: Option<&str>| ProcessDef {
+            command: "echo hi".into(),
+            working_dir: dir.map(Into::into),
+            ..Default::default()
+        };
+        let spec = build_file_spec(&file, &def(None), &s).unwrap();
+        assert_eq!(spec.cwd.as_deref(), Some(file.folder.as_path()));
+        let spec = build_file_spec(&file, &def(Some("tools")), &s).unwrap();
+        assert_eq!(spec.cwd, Some(file.folder.join("tools")));
+        assert!(build_file_spec(&file, &def(Some("../elsewhere")), &s).is_err());
+        let abs = tmp.path().display().to_string();
+        assert!(build_file_spec(&file, &def(Some(&abs)), &s).is_err());
     }
 }

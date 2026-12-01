@@ -48,6 +48,9 @@ export interface ProjectsSettingsApi {
   setSecretScan(id: number, enabled: boolean | null): Promise<void>;
   remove(id: number): Promise<void>;
   add(): Promise<void>;
+  /** Which stacks the project uses: its own, or the workspace file's (the
+   *  line shown under its path). Absent = no line. */
+  stackLine?(id: number): Promise<string>;
 }
 
 const ROW_CSS = "display:flex;align-items:center;gap:12px;flex-wrap:wrap;";
@@ -215,6 +218,19 @@ export class ProjectsSection {
     path.textContent = row.open ? `${row.path} · open` : row.path;
     path.title = row.path;
 
+    const stacks = document.createElement("div");
+    stacks.style.cssText = PATH_CSS;
+    stacks.dataset.role = "stacks";
+    stacks.hidden = true;
+    void this.api
+      .stackLine?.(row.id)
+      .then((line) => {
+        stacks.textContent = line;
+        stacks.title = line;
+        stacks.hidden = false;
+      })
+      .catch(() => {});
+
     line.append(
       badge,
       this.field("Name", name),
@@ -223,6 +239,7 @@ export class ProjectsSection {
       this.field("Secrets", scan),
       remove,
       path,
+      stacks,
     );
     const block = settingsBlock(line);
     block.className += " chappa-projects-row";

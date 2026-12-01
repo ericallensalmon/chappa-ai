@@ -24,5 +24,6 @@ pub mod status;
 pub mod watcher;
 pub mod words;
 pub mod workspace;
+pub mod workspace_file;
 pub mod writeback;
 pub mod yml;

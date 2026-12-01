@@ -493,7 +493,10 @@ fn a_launched_source_that_never_answers_is_down_with_a_reason_and_its_restart_ge
     assert!(s.trust.is_none());
     assert!(matches!(
         s.origin,
-        app_lib::sources::OriginDto::Launched { project_id: 1, .. }
+        app_lib::sources::OriginDto::Launched {
+            project_id: Some(1),
+            ..
+        }
     ));
     let again = sources.prepare_launch(1, &project, "dead", false).unwrap();
     assert_ne!(again.token, launch.token);

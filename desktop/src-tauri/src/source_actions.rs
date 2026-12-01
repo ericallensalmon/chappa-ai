@@ -139,9 +139,27 @@ pub fn cap_output(lines: &[String], cap: usize) -> String {
 
 /// The roots an action of `info`'s source may use: its project's (every
 /// open project's for an attached source) plus the roots it was trusted
-/// with itself.
+/// with itself. A command of the workspace file (launched, of no project)
+/// also works in the file's own folder, the folder its content was trusted
+/// in.
 fn roots_for(deps: &ActionDeps, info: &SourceInfo) -> Vec<Root> {
-    deps.projects.cwd_roots(info.project_id, Some(&info.id))
+    source_roots(&deps.projects, info)
+}
+
+/// [`roots_for`] over the projects alone.
+pub fn source_roots(projects: &Projects, info: &SourceInfo) -> Vec<Root> {
+    let mut roots = projects.cwd_roots(info.project_id, Some(&info.id));
+    if let (None, Some(file), Some(_)) = (info.project_id, &info.project_path, &info.command) {
+        if let Some(folder) = file.parent() {
+            roots.push(Root::new(
+                folder,
+                crate::roots::RootKind::Source {
+                    source_id: info.id.clone(),
+                },
+            ));
+        }
+    }
+    roots
 }
 
 /// Why a call of `info`'s source is refused because it is a stack runner
@@ -1105,7 +1123,7 @@ pub fn source_actions(
 ) -> Result<Vec<ActionDto>, String> {
     main_window_only(&window)?;
     let info = sources.info(&source_id)?;
-    let roots = projects.cwd_roots(info.project_id, Some(&info.id));
+    let roots = source_roots(&projects, &info);
     match (owner, key) {
         (Some(owner), Some(key)) => {
             sources.item_actions(&source_id, &view, &owner, &key, &tools.list(), &roots)

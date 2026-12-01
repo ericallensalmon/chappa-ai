@@ -1,0 +1,374 @@
+//! What the app decides about the shared workspace file: its trust, its
+//! trust prompt, and which stack a project uses.
+//!
+//! The file itself (where it is, what it says, its containment rule and
+//! the write-back) is `project_model::workspace_file`; the runtime that
+//! starts its commands is [`crate::workspace`]. This module is the part in
+//! between, kept free of the window runtime so it is tested on its own.
+//!
+//! **Trust** works as a project's `chappa.yml` does: the hash covers the
+//! file's bytes and, for each stack-runner command, the stack definition it
+//! serves ([`crate::stack_trust::project_trust_hash`]). It is keyed by
+//! `workspace:<canonical file path>`, so the same content at another path
+//! (the setting pointed somewhere else — settings are writable by anything
+//! running as the person) is another file and asks again. A record in the
+//! store counts only together with the person's signed grant for exactly
+//! that key and hash while the security-key gate is on: the record alone
+//! is a line any same-user process can write.
+
+use std::path::{Path, PathBuf};
+
+use project_model::workspace::WorkspaceStore;
+use project_model::workspace_file::LinkedFile;
+use project_model::yml::{ProcessDef, ProjectYml};
+use serde::Serialize;
+use stack_core::definition::StacksDocument;
+
+use crate::stack_trust::StackSource;
+
+/// What the workspace file says now.
+#[derive(Debug, Clone)]
+pub struct Content {
+    pub yml: ProjectYml,
+    /// The content hash of the file's bytes.
+    pub file_hash: String,
+    /// Each stack-runner command and the definition it serves.
+    pub stacks: Vec<StackSource>,
+    /// What trusting this content records (and what a grant covers).
+    pub trust_hash: String,
+}
+
+/// Read the file and hash what it can run.
+pub fn read(file: &LinkedFile) -> Result<Content, String> {
+    let (yml, file_hash) = file.load()?;
+    let stacks = crate::stack_trust::stack_sources(&file.folder, &yml.processes);
+    let trust_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, None);
+    Ok(Content {
+        yml,
+        file_hash,
+        stacks,
+        trust_hash,
+    })
+}
+
+/// Whether `hash` is the trusted content of the workspace file `target`:
+/// the store's record names exactly it, AND `granted` (the security-key
+/// gate's signed grant, see [`gate_granted`]) covers exactly that key and
+/// hash.
+pub fn is_trusted(
+    store: &WorkspaceStore,
+    target: &str,
+    hash: &str,
+    granted: impl Fn(&str, &str) -> bool,
+) -> bool {
+    store.file_trust(target).as_deref() == Some(hash) && granted(target, hash)
+}
+
+/// The gate's half of [`is_trusted`]: a workspace file is trusted with the
+/// grant kind a project's content takes, under its own `workspace:` key.
+pub fn gate_granted(target: &str, hash: &str) -> bool {
+    crate::touch_gate::granted(person_gate::grant::ActionKind::TrustProject, target, hash)
+}
+
+/// Why a command of the workspace file may not start, `None` when it may:
+/// nothing in the file starts until its content is trusted, and a command
+/// the file cannot run (a path outside its folder, a clash with an
+/// app-only command) never starts.
+pub fn start_refusal(name: &str, trusted: bool, problem: Option<&str>) -> Option<String> {
+    if let Some(p) = problem {
+        return Some(format!("`{name}` cannot start: {p}"));
+    }
+    (!trusted).then(|| {
+        format!(
+            "`{name}` is a command of the workspace file, which is not trusted in this app (it is new, or it changed since it was trusted); review the file in Settings ▸ Workspace and trust it first"
+        )
+    })
+}
+
+/// The trust prompt's entries: every command, as a project's prompt shows
+/// it, then what each stack runner's definition can run.
+pub fn prompt_lines(content: &Content) -> Vec<String> {
+    let mut out: Vec<String> = content
+        .yml
+        .processes
+        .iter()
+        .map(|(name, def)| crate::projects::trust_entry(name, def, false))
+        .collect();
+    out.extend(crate::stack_trust::prompt_lines(&content.stacks));
+    out
+}
+
+/// The commands a changed file asks for: new or changed definitions
+/// between `before` (what ran) and `after` (what the file says now).
+pub fn changed_commands(
+    before: &indexmap::IndexMap<String, ProcessDef>,
+    after: &indexmap::IndexMap<String, ProcessDef>,
+) -> Vec<String> {
+    after
+        .iter()
+        .filter(|(name, def)| before.get(*name).is_none_or(|old| !old.runtime_eq(def)))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Which stacks a project uses, for the project settings line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackChoice {
+    /// `own` (the project's `stacks:`), `workspace` (the workspace file's)
+    /// or `none`.
+    pub source: &'static str,
+    /// The stacks it uses.
+    pub stacks: Vec<String>,
+    /// Workspace stacks this project's own stacks of the same name replace.
+    pub overridden: Vec<String>,
+    /// The workspace file the stacks come from (`workspace` only).
+    pub workspace_file: Option<String>,
+    /// Why a definition could not be read, if one could not.
+    pub error: Option<String>,
+}
+
+impl StackChoice {
+    /// The one line the project settings show.
+    pub fn line(&self) -> String {
+        let list = |v: &[String]| v.join(", ");
+        let mut line = match self.source {
+            "own" => format!("Stacks: its own ({})", list(&self.stacks)),
+            "workspace" => format!(
+                "Stacks: the workspace file's ({}){}",
+                list(&self.stacks),
+                self.workspace_file
+                    .as_deref()
+                    .map(|f| format!(" from {f}"))
+                    .unwrap_or_default()
+            ),
+            _ => "Stacks: none".to_owned(),
+        };
+        if !self.overridden.is_empty() {
+            line.push_str(&format!(
+                "; its own replace the workspace's {}",
+                list(&self.overridden)
+            ));
+        }
+        if let Some(e) = &self.error {
+            line.push_str(&format!(" ({e})"));
+        }
+        line
+    }
+}
+
+/// Which stacks the project at `project_root` uses: its own when its
+/// `chappa.yml` (or `chappa.stack.yml`) defines any; else the workspace
+/// file's, when one is linked and defines any; else none. A project stack
+/// with the same name as a workspace stack wins for that project.
+pub fn stack_choice(project_root: &Path, workspace: Option<&Path>) -> StackChoice {
+    let mut error = None;
+    let own: Vec<String> = match StacksDocument::load_from_project(project_root) {
+        Ok(Some((_, doc))) => doc.stacks.keys().cloned().collect(),
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            error = Some(e.to_string());
+            Vec::new()
+        }
+    };
+    let shared: Vec<String> = match workspace.map(workspace_stacks) {
+        Some(Ok(names)) => names,
+        Some(Err(e)) => {
+            error.get_or_insert(e);
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    if !own.is_empty() {
+        let overridden = shared.iter().filter(|s| own.contains(s)).cloned().collect();
+        return StackChoice {
+            source: "own",
+            stacks: own,
+            overridden,
+            workspace_file: None,
+            error,
+        };
+    }
+    if !shared.is_empty() {
+        return StackChoice {
+            source: "workspace",
+            stacks: shared,
+            overridden: Vec::new(),
+            workspace_file: workspace.map(|p| p.display().to_string()),
+            error,
+        };
+    }
+    StackChoice {
+        source: "none",
+        stacks: Vec::new(),
+        overridden: Vec::new(),
+        workspace_file: None,
+        error,
+    }
+}
+
+/// The stack names the workspace file defines.
+fn workspace_stacks(path: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(StacksDocument::parse_from_project_file(&text)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .map(|doc| doc.stacks.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+/// The canonical file the setting names, when it can be located.
+pub fn linked_path(setting: &str) -> Option<PathBuf> {
+    let setting = setting.trim();
+    (!setting.is_empty())
+        .then(|| LinkedFile::locate(Path::new(setting)).ok())
+        .flatten()
+        .map(|f| f.path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STACK: &str = "stacks:\n  app:\n    components:\n      web:\n        driver: script\n        up: [node, up.js]\n        status: [node, status.js]\n";
+
+    fn store(dir: &Path) -> WorkspaceStore {
+        WorkspaceStore::new(dir.join("workspace.json"))
+    }
+
+    fn file(dir: &Path, name: &str, text: &str) -> LinkedFile {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(name), text).unwrap();
+        LinkedFile::locate(&dir.join(name)).unwrap()
+    }
+
+    /// The record alone trusts nothing while the gate does not grant it:
+    /// a hand-written line in workspace.json starts nothing.
+    #[test]
+    fn a_workspace_file_trust_record_without_the_persons_grant_trusts_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let f = file(
+            &tmp.path().join("ws"),
+            "team.yml",
+            "processes:\n  a:\n    command: echo a\n",
+        );
+        let c = read(&f).unwrap();
+        s.mark_file_trusted(&f.trust_target(), &c.trust_hash)
+            .unwrap();
+        assert!(!is_trusted(&s, &f.trust_target(), &c.trust_hash, |_, _| {
+            false
+        }));
+        assert!(is_trusted(&s, &f.trust_target(), &c.trust_hash, |t, h| {
+            t == f.trust_target() && h == c.trust_hash
+        }));
+    }
+
+    /// Editing the file changes its trust hash: what was trusted no longer
+    /// covers it, so nothing in it starts and the prompt is asked.
+    #[test]
+    fn a_changed_workspace_file_is_not_trusted_and_nothing_in_it_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let f = file(
+            &tmp.path().join("ws"),
+            "team.yml",
+            "processes:\n  a:\n    command: echo a\n",
+        );
+        let before = read(&f).unwrap();
+        s.mark_file_trusted(&f.trust_target(), &before.trust_hash)
+            .unwrap();
+        let yes = |_: &str, _: &str| true;
+        assert!(is_trusted(&s, &f.trust_target(), &before.trust_hash, yes));
+        assert_eq!(start_refusal("a", true, None), None);
+        std::fs::write(&f.path, "processes:\n  a:\n    command: echo b\n").unwrap();
+        let after = read(&f).unwrap();
+        assert_ne!(after.trust_hash, before.trust_hash);
+        let trusted = is_trusted(&s, &f.trust_target(), &after.trust_hash, yes);
+        assert!(!trusted);
+        let why = start_refusal("a", trusted, None).unwrap();
+        assert!(why.contains("not trusted"), "{why}");
+        assert_eq!(
+            changed_commands(&before.yml.processes, &after.yml.processes),
+            ["a"]
+        );
+    }
+
+    /// The same bytes at another path are another file: pointing the
+    /// setting somewhere else asks again.
+    #[test]
+    fn a_re_pointed_workspace_file_asks_for_trust_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let text = "processes:\n  a:\n    command: echo a\n";
+        let first = file(&tmp.path().join("one"), "team.yml", text);
+        let second = file(&tmp.path().join("two"), "team.yml", text);
+        let c1 = read(&first).unwrap();
+        let c2 = read(&second).unwrap();
+        assert_eq!(c1.trust_hash, c2.trust_hash, "same content");
+        s.mark_file_trusted(&first.trust_target(), &c1.trust_hash)
+            .unwrap();
+        let yes = |_: &str, _: &str| true;
+        assert!(is_trusted(&s, &first.trust_target(), &c1.trust_hash, yes));
+        assert!(!is_trusted(&s, &second.trust_target(), &c2.trust_hash, yes));
+    }
+
+    /// A stack runner's definition is part of what is trusted: editing the
+    /// stack alone changes the hash, and the prompt lists what it runs.
+    #[test]
+    fn the_workspace_trust_covers_the_stack_its_runner_serves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = format!(
+            "processes:\n  stack:\n    command: chappa-stack serve\n    source: {{}}\n{STACK}"
+        );
+        let f = file(&tmp.path().join("ws"), "chappa.yml", &text);
+        let c = read(&f).unwrap();
+        assert_eq!(c.stacks.len(), 1);
+        let lines = prompt_lines(&c).join("\n");
+        assert!(lines.contains("status.js"), "{lines}");
+        std::fs::write(&f.path, text.replace("status.js", "other.js")).unwrap();
+        assert_ne!(read(&f).unwrap().trust_hash, c.trust_hash);
+    }
+
+    #[test]
+    fn a_project_stack_overrides_the_same_named_workspace_stack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = file(
+            &tmp.path().join("ws"),
+            "chappa.yml",
+            &format!("{STACK}  db:\n    components: {{}}\n"),
+        );
+        let own = tmp.path().join("own");
+        file(&own, "chappa.yml", STACK);
+        let bare = tmp.path().join("bare");
+        file(&bare, "chappa.yml", "processes: {}\n");
+
+        let c = stack_choice(&own, Some(&ws.path));
+        assert_eq!(c.source, "own");
+        assert_eq!(c.stacks, ["app"]);
+        assert_eq!(c.overridden, ["app"]);
+        assert!(
+            c.line().contains("replace the workspace's app"),
+            "{}",
+            c.line()
+        );
+
+        let c = stack_choice(&bare, Some(&ws.path));
+        assert_eq!(c.source, "workspace");
+        assert_eq!(c.stacks, ["app", "db"]);
+        assert!(c.line().contains("workspace file's"), "{}", c.line());
+
+        let c = stack_choice(&bare, None);
+        assert_eq!(c.source, "none");
+        assert_eq!(c.line(), "Stacks: none");
+    }
+
+    #[test]
+    fn an_untrusted_or_broken_command_gives_its_reason() {
+        assert!(
+            start_refusal("a", true, Some("named like an app-only command"))
+                .unwrap()
+                .contains("app-only")
+        );
+        assert_eq!(start_refusal("a", true, None), None);
+    }
+}

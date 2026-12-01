@@ -5531,6 +5531,18 @@ async function workspaceApp(
 }
 
 describe("App workspace commands", () => {
+  it("starts at launch only the auto-start commands that may run: a workspace file waiting for trust starts nothing", async () => {
+    const { api, app } = await workspaceApp([
+      wsCmdDto("app-only", "npm run watch", { autoStart: true }),
+      wsCmdDto("feed", "node feed.mjs", { autoStart: true, group: "file", source: true, runnable: false }),
+      wsCmdDto("docs", "mkdocs serve", { autoStart: true, group: "file", runnable: true }),
+    ]);
+    await FLUSH();
+    const started = vi.mocked(api.startWorkspaceCommand).mock.calls.map((c) => c[0]);
+    expect(started).toEqual(["app-only", "docs"]);
+    panelDispose(app);
+  });
+
   it("renders the COMMANDS section with a count, directly above the TERMINALS header", async () => {
     const { root, app } = await workspaceApp([
       wsCmdDto("watch", "npm run watch", { autoStart: true }),

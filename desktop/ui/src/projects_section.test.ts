@@ -132,4 +132,22 @@ describe("Projects settings section", () => {
     expect(s.element.textContent).toContain("No projects yet.");
     s.dispose();
   });
+
+  it("shows which stacks each project uses under its path", async () => {
+    const api = {
+      ...fakeApi([row(1, "web"), row(2, "api")]),
+      stackLine: vi.fn(async (id: number) =>
+        id === 1 ? "Stacks: its own (app); its own replace the workspace's app" : "Stacks: the workspace file's (app, db)",
+      ),
+    };
+    const s = new ProjectsSection(api);
+    await FLUSH();
+    const lines = [...s.element.querySelectorAll<HTMLElement>('[data-role="stacks"]')];
+    expect(lines.map((l) => l.textContent)).toEqual([
+      "Stacks: its own (app); its own replace the workspace's app",
+      "Stacks: the workspace file's (app, db)",
+    ]);
+    expect(lines.every((l) => !l.hidden)).toBe(true);
+    s.dispose();
+  });
 });

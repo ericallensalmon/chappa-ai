@@ -89,6 +89,26 @@ impl ChangeMatcher {
         m
     }
 
+    /// A matcher for exactly one file, `name`, in `folder` (the workspace
+    /// file's reload watcher). Glob characters in the name match only
+    /// themselves, and the name is matched even when it is the project
+    /// file's own name.
+    pub fn for_file(folder: PathBuf, name: &str) -> Self {
+        let mut pattern = String::with_capacity(name.len());
+        for c in name.chars() {
+            if "*?[]{}".contains(c) {
+                pattern.push('[');
+                pattern.push(c);
+                pattern.push(']');
+            } else {
+                pattern.push(c);
+            }
+        }
+        let mut m = Self::new(folder, &[pattern]);
+        m.skip_own_yml = false;
+        m
+    }
+
     /// The patterns that compiled successfully (empty when none did).
     pub fn patterns(&self) -> &[String] {
         &self.patterns
@@ -191,6 +211,14 @@ impl RestartWatcher {
             },
             out_rx,
         ))
+    }
+}
+
+impl RestartWatcher {
+    /// Watch one file: `name` in `folder`, not recursively.
+    pub fn start_for_file(folder: PathBuf, name: &str) -> Result<(Self, Receiver<()>), String> {
+        let matcher = ChangeMatcher::for_file(folder.clone(), name);
+        Self::start_with_mode(folder, matcher, RecursiveMode::NonRecursive)
     }
 }
 

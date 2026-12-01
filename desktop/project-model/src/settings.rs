@@ -447,6 +447,13 @@ pub struct Settings {
     /// A config inside a scanned folder is never used.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub secret_scan_config: String,
+    /// The shared workspace definition file this profile uses (its full
+    /// path; empty = none). Changed only through Settings ▸ Workspace's
+    /// link and unlink, which run their own flows; a whole-settings save
+    /// keeps whatever is stored. Same-user writable like every setting, so
+    /// pointing it elsewhere only brings the trust prompt for that file.
+    #[serde(deserialize_with = "deserialize_editor_command")]
+    pub workspace_file: String,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -491,6 +498,7 @@ impl Default for Settings {
             secret_scan_policy: SecretScanPolicy::default(),
             secret_scan_program: String::new(),
             secret_scan_config: String::new(),
+            workspace_file: String::new(),
         }
     }
 }
@@ -569,6 +577,13 @@ impl Settings {
         }
         if self.secret_scan_config.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
             self.secret_scan_config.clear();
+        }
+        let trimmed = self.workspace_file.trim();
+        if trimmed.len() != self.workspace_file.len() {
+            self.workspace_file = trimmed.to_owned();
+        }
+        if self.workspace_file.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
+            self.workspace_file.clear();
         }
     }
 

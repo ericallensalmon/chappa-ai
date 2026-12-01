@@ -19,7 +19,9 @@ use app_lib::projects::Projects;
 use app_lib::registry::Registry;
 use app_lib::settings::SettingsState;
 use app_lib::timers::TimerService;
+use app_lib::workspace::Workspace;
 use project_model::projects::ProjectStore;
+use project_model::workspace::WorkspaceStore;
 use serde_json::{json, Value};
 
 const PERSON: &str = "the-persons-token-for-tests";
@@ -117,6 +119,7 @@ struct World {
     settings: SettingsState,
     project_id: u32,
     tool_id: u32,
+    workspace: WorkspaceStore,
 }
 
 impl World {
@@ -166,6 +169,7 @@ impl World {
             projects: projects.clone(),
             settings: settings.clone(),
         }));
+        let workspace = WorkspaceStore::new(dir.path().join("workspace.json"));
         let state = ControlState {
             registry: registry.clone(),
             projects,
@@ -173,6 +177,7 @@ impl World {
             agent_tools: tools,
             coordination,
             timers,
+            workspace: Workspace::with_store(workspace.clone()),
             ..ControlState::default()
         };
         // Published as the app does after a bind, so an MCP client can find
@@ -196,6 +201,7 @@ impl World {
             settings,
             project_id,
             tool_id,
+            workspace,
         }
     }
 
@@ -599,6 +605,39 @@ fn an_agent_token_cannot_claim_another_actor() {
     // Nor can an agent reach a timer list of every actor.
     let (status, body) = w.call("GET", "/timers?all=true", &token, Value::Null);
     assert_eq!(status, 200, "{body}");
+    w.registry.close(id as u32);
+}
+
+/// The workspace file's commands belong to no project: an agent token reads
+/// their status and nothing more. Stopping one, starting or removing its
+/// record is refused (403) for the agent; the person's token reaches the
+/// same routes.
+#[test]
+fn an_agent_token_cannot_start_stop_or_remove_workspace_commands() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let (status, body) = w.call("GET", "/workspace", &token, Value::Null);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["linked"], false);
+
+    let (status, body) = w.call("POST", "/workspace/commands/feed/stop", &token, Value::Null);
+    assert_eq!(status, 403, "{body}");
+    let (status, body) = w.call("POST", "/workspace/commands/feed/stop", PERSON, Value::Null);
+    assert_eq!(status, 404, "the person reaches the route: {body}");
+
+    let record = w
+        .workspace
+        .ensure_file_record_id("workspace:/shared/team.yml", "feed")
+        .unwrap();
+    for action in ["start", "remove"] {
+        let (status, body) = w.call(
+            "POST",
+            &format!("/records/{record}/{action}"),
+            &token,
+            Value::Null,
+        );
+        assert_eq!(status, 403, "{action}: {body}");
+    }
     w.registry.close(id as u32);
 }
 

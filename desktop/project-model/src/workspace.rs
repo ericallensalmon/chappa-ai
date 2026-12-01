@@ -61,6 +61,17 @@ pub struct WorkspaceFile {
     /// Panes attached sources (no project) opened for their jobs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<JobRecord>,
+    /// The trusted content of each workspace file, by trust key
+    /// (`workspace:<canonical path>`) → trust hash. A line any same-user
+    /// process can write: the app reads it together with the person's
+    /// signed grant for exactly that key and hash, never alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_trust: BTreeMap<String, String>,
+    /// The record state of the workspace file's commands, by trust key,
+    /// then command name. Kept per file, so linking another file never
+    /// mixes histories and linking the first again finds its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_overrides: BTreeMap<String, BTreeMap<String, ProcessOverride>>,
 }
 
 impl WorkspaceFile {
@@ -97,11 +108,35 @@ impl WorkspaceFile {
             job: None,
         });
         let jobs = self.jobs.iter().map(StoredRecord::of_job);
+        let file_commands = self.file_overrides.values().flat_map(|m| {
+            m.iter().filter_map(|(name, o)| {
+                o.record_id.as_ref().map(|record_id| StoredRecord {
+                    record_id: record_id.clone(),
+                    kind: RecordKind::Command,
+                    name: name.clone(),
+                    last_run: o.last_run.clone(),
+                    agent: None,
+                    terminal: None,
+                    job: None,
+                })
+            })
+        });
         commands
+            .chain(file_commands)
             .chain(agents)
             .chain(terminals)
             .chain(jobs)
             .collect()
+    }
+
+    /// The workspace file command `record_id` belongs to: its file's trust
+    /// key and its name.
+    pub fn file_command_of(&self, record_id: &str) -> Option<(String, String)> {
+        self.file_overrides.iter().find_map(|(target, m)| {
+            m.iter()
+                .find(|(_, o)| o.record_id.as_deref() == Some(record_id))
+                .map(|(name, _)| (target.clone(), name.clone()))
+        })
     }
 
     /// The `last_run` slot of `record_id`, whatever its kind.
@@ -109,6 +144,11 @@ impl WorkspaceFile {
         if let Some(o) = self
             .process_overrides
             .values_mut()
+            .chain(
+                self.file_overrides
+                    .values_mut()
+                    .flat_map(|m| m.values_mut()),
+            )
             .find(|o| o.record_id.as_deref() == Some(record_id))
         {
             return Some(&mut o.last_run);
@@ -129,6 +169,11 @@ impl WorkspaceFile {
         let commands = self
             .process_overrides
             .values_mut()
+            .chain(
+                self.file_overrides
+                    .values_mut()
+                    .flat_map(|m| m.values_mut()),
+            )
             .filter_map(|o| o.last_run.as_mut());
         let agents = self.agents.iter_mut().filter_map(|a| a.last_run.as_mut());
         let terminals = self
@@ -294,6 +339,92 @@ impl WorkspaceStore {
             .ok_or_else(|| format!("no command named `{name}`"))?;
         file.process_overrides.remove(name);
         self.write_atomic(&file)
+    }
+
+    // ---- the workspace file ---------------------------------------------
+
+    /// The trust hash on record for the workspace file `target`.
+    pub fn file_trust(&self, target: &str) -> Option<String> {
+        self.load().file_trust.get(target).cloned()
+    }
+
+    /// Record `hash` as the trusted content of the workspace file `target`.
+    pub fn mark_file_trusted(&self, target: &str, hash: &str) -> Result<(), String> {
+        let _guard = self.guard();
+        let mut file = self.read();
+        file.file_trust.insert(target.to_owned(), hash.to_owned());
+        self.write_atomic(&file)
+    }
+
+    /// The record id of the workspace file `target`'s command `name`,
+    /// assigning one on first use.
+    pub fn ensure_file_record_id(&self, target: &str, name: &str) -> Result<String, String> {
+        let _guard = self.guard();
+        let mut file = self.read();
+        if let Some(id) = file
+            .file_overrides
+            .get(target)
+            .and_then(|m| m.get(name))
+            .and_then(|o| o.record_id.clone())
+        {
+            return Ok(id);
+        }
+        let record_id = new_record_id()?;
+        file.file_overrides
+            .entry(target.to_owned())
+            .or_default()
+            .entry(name.to_owned())
+            .or_default()
+            .record_id = Some(record_id.clone());
+        self.write_atomic(&file)?;
+        Ok(record_id)
+    }
+
+    /// The record state of the workspace file `target`'s commands.
+    pub fn file_overrides(&self, target: &str) -> BTreeMap<String, ProcessOverride> {
+        self.load()
+            .file_overrides
+            .get(target)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Which workspace file command `record_id` is: `(trust key, name)`.
+    pub fn file_command_of(&self, record_id: &str) -> Option<(String, String)> {
+        self.load().file_command_of(record_id)
+    }
+
+    /// A workspace file command renamed in the file: its record state moves
+    /// with it, as a project command's does.
+    pub fn rename_file_record(&self, target: &str, old: &str, new: &str) -> Result<(), String> {
+        let _guard = self.guard();
+        let mut file = self.read();
+        let Some(m) = file.file_overrides.get_mut(target) else {
+            return Ok(());
+        };
+        let Some(record) = m.remove(old) else {
+            return Ok(());
+        };
+        m.insert(new.to_owned(), record);
+        self.write_atomic(&file)
+    }
+
+    /// Forget the record state of one workspace file command (its history:
+    /// the definition is the file's). Answers whether there was one.
+    pub fn remove_file_record(&self, record_id: &str) -> Result<bool, String> {
+        let _guard = self.guard();
+        let mut file = self.read();
+        let Some((target, name)) = file.file_command_of(record_id) else {
+            return Ok(false);
+        };
+        if let Some(m) = file.file_overrides.get_mut(&target) {
+            m.remove(&name);
+            if m.is_empty() {
+                file.file_overrides.remove(&target);
+            }
+        }
+        self.write_atomic(&file)?;
+        Ok(true)
     }
 
     // ---- durable records ----------------------------------------------
@@ -778,6 +909,57 @@ mod tests {
         s.save_command(None, "second", no_auto).unwrap();
         s.save_command(None, "third", def("echo c")).unwrap();
         assert_eq!(s.auto_start_commands(), vec!["first", "third"]);
+    }
+
+    /// The workspace file's trust record and its commands' records are kept
+    /// per file: another file's key finds neither, a rename carries the
+    /// record, a run follows the run rule, and forgetting a record leaves
+    /// the app's own commands alone.
+    #[test]
+    fn workspace_file_trust_and_records_are_kept_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        s.save_command(None, "build", def("make")).unwrap();
+        assert_eq!(s.file_trust("workspace:/a/team.yml"), None);
+        s.mark_file_trusted("workspace:/a/team.yml", "h1").unwrap();
+        assert_eq!(s.file_trust("workspace:/a/team.yml").as_deref(), Some("h1"));
+        assert_eq!(s.file_trust("workspace:/b/team.yml"), None);
+
+        let id = s
+            .ensure_file_record_id("workspace:/a/team.yml", "feed")
+            .unwrap();
+        assert_eq!(
+            s.ensure_file_record_id("workspace:/a/team.yml", "feed")
+                .unwrap(),
+            id
+        );
+        let other = s
+            .ensure_file_record_id("workspace:/b/team.yml", "feed")
+            .unwrap();
+        assert_ne!(id, other, "another file's command is another record");
+        assert_eq!(
+            s.file_command_of(&id),
+            Some(("workspace:/a/team.yml".into(), "feed".into()))
+        );
+        assert_eq!(
+            s.find_record(&id).map(|r| r.kind),
+            Some(RecordKind::Command)
+        );
+        assert!(s
+            .begin_run(&id, Run::begin("run-f", 1, Default::default()))
+            .unwrap());
+        s.rename_file_record("workspace:/a/team.yml", "feed", "news")
+            .unwrap();
+        assert_eq!(
+            s.file_command_of(&id),
+            Some(("workspace:/a/team.yml".into(), "news".into()))
+        );
+        assert_eq!(s.record(&id).unwrap().last_run.unwrap().run_uuid, "run-f");
+        assert!(s.remove_file_record(&id).unwrap());
+        assert!(!s.remove_file_record(&id).unwrap());
+        assert!(s.record(&id).is_none());
+        assert!(s.command_record_id("build").is_none());
+        assert_eq!(s.commands().len(), 1, "the app's own commands stay");
     }
 
     /// An attached source's job pane is a workspace record of kind `job`:

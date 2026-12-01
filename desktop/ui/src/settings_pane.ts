@@ -34,6 +34,7 @@ import { SourcesSection } from "./sources_section";
 import { SecuritySection } from "./security_section";
 import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
+import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
 import type { AtLaunchMode, ClipboardWritesMode } from "./ipc";
@@ -64,13 +65,22 @@ import {
   settingsSection,
 } from "./settings_widgets";
 
-export type SettingsTab = "terminal" | "projects" | "agents" | "sources" | "security" | "timers" | "about";
+export type SettingsTab =
+  | "terminal"
+  | "projects"
+  | "workspace"
+  | "agents"
+  | "sources"
+  | "security"
+  | "timers"
+  | "about";
 
-/** Every tab in display order. Projects only renders when the app lends the
- *  pane its project adapter (a bare pane has no projects to show). */
+/** Every tab in display order. Projects and Workspace only render when the
+ *  app lends the pane their adapters (a bare pane has nothing to show). */
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "terminal", label: "Terminal" },
   { id: "projects", label: "Projects" },
+  { id: "workspace", label: "Workspace" },
   { id: "agents", label: "Agents" },
   { id: "sources", label: "Sources" },
   { id: "security", label: "Security" },
@@ -159,6 +169,9 @@ export interface SettingsPaneOptions {
   /** The app's project list + mutations, behind the Projects tab. Absent =
    *  no Projects tab. */
   projects?: ProjectsSettingsApi;
+  /** The workspace file and commands, behind the Workspace tab. Absent = no
+   *  Workspace tab. */
+  workspace?: WorkspaceSettingsApi;
   /** Opens the app's log folder (About tab). Defaults to the app's command;
    *  tests inject one. */
   openLogFolder?: () => Promise<void>;
@@ -220,6 +233,8 @@ export class SettingsPane {
   private readonly timers: TimersSection;
   /** The Projects tab, when the app lent its adapter. */
   private readonly projectsSection: ProjectsSection | null;
+  /** The Workspace tab, when the app lent its adapter. */
+  private readonly workspaceSection: WorkspaceSection | null;
 
   private profileRows: ProfileRowRefs[] = [];
   /** The profile-name list the current rows were built from; rebuilding on
@@ -232,7 +247,11 @@ export class SettingsPane {
   constructor(opts: SettingsPaneOptions) {
     this.opts = opts;
     this.store = opts.store;
-    this.tabs = TABS.filter((t) => t.id !== "projects" || opts.projects !== undefined);
+    this.tabs = TABS.filter(
+      (t) =>
+        (t.id !== "projects" || opts.projects !== undefined) &&
+        (t.id !== "workspace" || opts.workspace !== undefined),
+    );
     injectSettingsStyles();
 
     this.wrap = document.createElement("div");
@@ -547,6 +566,14 @@ export class SettingsPane {
       this.projectsSection = null;
     }
 
+    // --- Workspace tab ---------------------------------------------------------
+    if (opts.workspace) {
+      this.workspaceSection = new WorkspaceSection(opts.workspace);
+      this.panels.get("workspace")!.appendChild(this.workspaceSection.element);
+    } else {
+      this.workspaceSection = null;
+    }
+
     // --- Agents tab ------------------------------------------------------------
     this.agents = new AgentsSection({
       store: opts.agentTools ?? agentToolsStore,
@@ -615,6 +642,11 @@ export class SettingsPane {
     this.projectsSection?.refresh();
   }
 
+  /** Repaint the Workspace tab (the file changed state, or its rows did). */
+  refreshWorkspace(): void {
+    void this.workspaceSection?.refresh();
+  }
+
   /** The pane's root element (tests drive the controls through it). */
   get element(): HTMLDivElement {
     return this.wrap;
@@ -653,6 +685,7 @@ export class SettingsPane {
     this.opened = true;
     this.sync(this.store.get());
     this.projectsSection?.refresh();
+    void this.workspaceSection?.refresh();
     this.unsubscribe = this.store.subscribe((s) => this.sync(s));
     this.agents.activate();
     this.sources.activate();
@@ -707,6 +740,7 @@ export class SettingsPane {
     this.security.dispose();
     this.timers.dispose();
     this.projectsSection?.dispose();
+    this.workspaceSection?.dispose();
     this.wrap.remove();
   }
 

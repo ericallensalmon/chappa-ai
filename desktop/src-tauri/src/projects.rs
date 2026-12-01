@@ -1393,7 +1393,7 @@ impl Drop for PickerSlot<'_> {
     }
 }
 
-static PICKER_GATE: PickerGate = PickerGate::new();
+pub(crate) static PICKER_GATE: PickerGate = PickerGate::new();
 
 /// Open the OS folder picker and answer the chosen directory as a PLAIN path
 /// string (never a `file://` URI — the frontend feeds it straight back into
@@ -3398,7 +3398,7 @@ fn trust_prompt_entries(
 }
 
 /// One command's entry: its name and when it runs, then [`trust_line`].
-fn trust_entry(name: &str, def: &ProcessDef, held_back: bool) -> String {
+pub(crate) fn trust_entry(name: &str, def: &ProcessDef, held_back: bool) -> String {
     let when = if def.auto_start {
         " (auto-start)"
     } else if held_back {

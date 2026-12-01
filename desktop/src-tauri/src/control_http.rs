@@ -76,6 +76,7 @@ use crate::settings::SettingsState;
 use crate::spawn_gate::{refusal_status, AppSpawnGate, GateRequest, SpawnKind};
 use crate::timers::TimerService;
 use crate::timers_http as timers;
+use crate::workspace::Workspace;
 
 /// The everyday app's address: fixed, so clients without an endpoint file
 /// (a curl, an older client) still know where to look.
@@ -147,6 +148,8 @@ pub struct ControlState {
     /// ledger). The default is inert: spawns through it are ephemeral and the
     /// record routes answer a clear error.
     pub records: Records,
+    /// The workspace commands (app-only and the workspace file's).
+    pub workspace: Workspace,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -463,6 +466,23 @@ pub const ROUTES: &[Route] = &[
         fields: &["wait_ms?"],
         description: "Restart = stop (no-op if not running) then start.",
         handler: restart_process,
+        access: Access::Person,
+    },
+    // ---- the workspace file ----
+    Route {
+        method: "GET",
+        path: "/workspace",
+        fields: &[],
+        description: "The workspace file's commands, read-only: {linked, file (its file name), name, loads, trusted, commands: [{name, status, auto_start, source, term_id, runnable}]}. No command lines, environment or paths. These commands belong to no project: an agent reads their status here and nothing more; starting, stopping and editing them is the person's (the app window, or the person's token).",
+        handler: workspace_status,
+        access: Access::Project,
+    },
+    Route {
+        method: "POST",
+        path: "/workspace/commands/{name}/stop",
+        fields: &[],
+        description: "Stop a workspace command (the workspace file's or an app-only one). Non-running = no-op success. Starting one is done from the app (its terminal needs the window).",
+        handler: workspace_stop,
         access: Access::Person,
     },
     // ---- records ----
@@ -2514,6 +2534,22 @@ fn restart_process(state: &ControlState, params: &Params, _: &str, body: &str) -
             .projects
             .control_restart(&state.registry, project, &name, wait_ms),
     )
+}
+
+fn workspace_status(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp {
+    json(200, state.workspace.file_status_json())
+}
+
+fn workspace_stop(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+    let name = params.name.clone().unwrap_or_default();
+    match state
+        .workspace
+        .stop(&state.registry, state.app.as_ref(), &name)
+    {
+        Ok(()) => json(200, json!({"name": name, "stopped": true})),
+        Err(e) if e.starts_with("no command named") => json(404, json!({"error": e})),
+        Err(e) => json(500, json!({"error": e})),
+    }
 }
 
 // ---- helpers ----------------------------------------------------------------

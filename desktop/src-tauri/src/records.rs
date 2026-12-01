@@ -881,6 +881,29 @@ impl Records {
                 })
             }
             (RecordKind::Command, Scope::Workspace) => {
+                // A command of a workspace file is defined in that file, not
+                // here: its record (the run history) can be forgotten once
+                // the file no longer defines it, and never deletes anything
+                // in the file or an app-only command of the same name.
+                let store = parts.workspace.store()?;
+                if let Some((target, file_name)) = store.file_command_of(record_id) {
+                    if parts.workspace.defines_file_command(&target, &file_name) {
+                        return Err(RecordError::Invalid(format!(
+                            "`{file_name}` is defined in the workspace file; remove it there (or edit it from Settings ▸ Workspace)"
+                        )));
+                    }
+                    store.remove_file_record(record_id)?;
+                    let runs_deleted = parts
+                        .ledger
+                        .delete_records(&[record_id.to_owned()])
+                        .map_err(|e| RecordError::Internal(e.to_string()))?;
+                    return Ok(RemovedDto {
+                        record_id: record_id.to_owned(),
+                        kind,
+                        removed: true,
+                        runs_deleted,
+                    });
+                }
                 let app = app
                     .cloned()
                     .or_else(|| parts.workspace.app_handle().ok())
@@ -1107,7 +1130,19 @@ impl Records {
                         .app
                         .clone()
                         .ok_or_else(|| RecordError::Internal("app handle not initialized".into()))?;
-                    let id = parts.workspace.start_with_frames(&app, deps.registry, record.name, frames)?;
+                    // A workspace file's record starts only that file's own
+                    // command, and only while that file is the linked one.
+                    let file = parts.workspace.store()?.file_command_of(record_id);
+                    let id = match file {
+                        Some((target, _)) => parts.workspace.start_file_with_frames(
+                            &app,
+                            deps.registry,
+                            &target,
+                            record.name,
+                            frames,
+                        )?,
+                        None => parts.workspace.start_with_frames(&app, deps.registry, record.name, frames)?,
+                    };
                     (Some(id), false)
                 }
                 None => {

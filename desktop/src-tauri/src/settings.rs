@@ -56,6 +56,23 @@ impl SettingsState {
             .and_then(|guard| guard.as_ref().map(|store| store.get().clone()))
             .unwrap_or_default()
     }
+
+    /// Point the workspace file setting at `path` (empty = none). Only the
+    /// link and unlink flows of Settings ▸ Workspace call this; a
+    /// whole-settings save keeps what is stored. Without a store (tests,
+    /// headless services) there is nothing to persist.
+    pub fn set_workspace_file(&self, path: &str) -> Result<(), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "settings state poisoned".to_owned())?;
+        let Some(store) = guard.as_mut() else {
+            return Ok(());
+        };
+        let mut next = store.get().clone();
+        next.workspace_file = path.to_owned();
+        store.set(next).map(|_| ())
+    }
 }
 
 /// Current settings (the frontend loads these once at boot).
@@ -99,6 +116,11 @@ pub fn set_settings(
         if gitleaks_config_changed(&old, &settings) {
             refuse_config_inside(&settings, &open_roots)?;
         }
+        // The workspace file changes only through its own link and unlink
+        // flows (they stop and start what the file runs); a whole-settings
+        // save from the window keeps what is stored.
+        let mut settings = settings;
+        settings.workspace_file = old.workspace_file.clone();
         let stored = store.set(settings)?;
         (old, stored)
     };

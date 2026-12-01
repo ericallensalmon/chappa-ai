@@ -28,6 +28,7 @@ import { openFileTarget, tauriFileOpener, type FileOpenerApi } from "./open_file
 import { SettingsPane, type SettingsTab } from "./settings_pane";
 import { projectBadge } from "./project_badge";
 import type { ProjectsSettingsApi } from "./projects_section";
+import type { WorkspaceSettingsApi } from "./workspace_section";
 import { EditPane, type ProjectEditInfo } from "./edit_pane";
 import {
   addProjectDialog,
@@ -565,6 +566,10 @@ export interface WorkspaceCommandRow {
   /** The command's durable record and its stored last run. */
   recordId: string | null;
   lastRun: PaneRun | null;
+  /** `file`: a command of the workspace file; app-only otherwise. */
+  group?: "app" | "file";
+  /** False while it may not start (a workspace file not trusted yet). */
+  runnable?: boolean;
   panel: TerminalPanel | null;
   host: HTMLElement | null;
   /** DOM refs for in-place status updates (the section is not rebuilt per
@@ -2455,6 +2460,10 @@ export class App {
     // or reloading — the vite-reload orphan / parked item).
     await this.reconcileAdoption();
     await this.loadWorkspaceCommands();
+    // The workspace file before the auto-starts: its trusted auto-start
+    // commands start with the app-only ones, and all of them before the
+    // open project is restored.
+    await this.checkWorkspaceFile();
     await this.startAutoStartWorkspace();
     // The source views follow the listing from here on; Needs you is in the
     // rail from the first paint, the other views as sources appear.
@@ -3401,6 +3410,7 @@ export class App {
     // Workspace-command card status (the appointed terminal still
     // emits term://status for its rail row).
     on<ipc.WorkspaceStatusEvent>("workspace://status", (p) => this.applyWorkspaceStatus(p));
+    on<ipc.WorkspaceFileStatusDto>("workspace://file", (s) => void this.applyWorkspaceFile(s));
     // Chappa.yml changed on disk (a hand edit, or our
     // own write-back echoing through the watcher) — re-fetch the rows, or show
     // the reason.
@@ -4297,6 +4307,7 @@ export class App {
         store: this.settings,
         agentTools: this.agentTools,
         projects: this.projectsSettingsApi(),
+        workspace: this.workspaceSettingsApi(),
         sources: this.sources,
         onClose: () => {
           this.gear.classList.remove("open");
@@ -4337,6 +4348,7 @@ export class App {
       },
       remove: (id) => this.removeProjectFlow(id),
       add: () => this.addProjectFlow(),
+      stackLine: async (id) => ipc.stackChoiceLine(await ipc.projectStackChoice(id)),
     };
   }
 
@@ -6169,8 +6181,105 @@ export class App {
    *  webview-only artifact Rust cannot fabricate). */
   private async startAutoStartWorkspace(): Promise<void> {
     for (const row of this.wsCmds.values()) {
-      if (row.autoStart) await this.startWorkspace(row.name);
+      if (row.autoStart && row.runnable !== false) await this.startWorkspace(row.name);
     }
+  }
+
+  /** Re-read the workspace rows after the workspace file changed state
+   *  (linked, unlinked, edited, trusted): rows that stay keep their panels,
+   *  rows that went away lose theirs. */
+  private async reloadWorkspaceRows(): Promise<void> {
+    let list: ipc.WorkspaceCommandDto[];
+    try {
+      list = await this.api.listWorkspaceCommands();
+    } catch {
+      return;
+    }
+    const next = new Map<string, WorkspaceCommandRow>();
+    for (const dto of list) {
+      const row = wsRowFromDto(dto);
+      const old = this.wsCmds.get(dto.name);
+      if (old) {
+        row.panel = old.panel;
+        row.host = old.host;
+      }
+      next.set(dto.name, row);
+    }
+    for (const [name, old] of this.wsCmds) if (!next.has(name)) this.disposeWorkspacePanel(old);
+    this.wsCmds.clear();
+    for (const [name, row] of next) this.wsCmds.set(name, row);
+    this.wsCmdsSig = "\u0000never-rendered";
+    this.renderWorkspaceCmds();
+  }
+
+  /** At launch: a linked workspace file whose content is not trusted asks
+   *  first (nothing in it starts otherwise). */
+  private async checkWorkspaceFile(): Promise<void> {
+    let status: ipc.WorkspaceFileStatusDto;
+    try {
+      status = await ipc.workspaceFileStatus();
+    } catch {
+      return; // not in Tauri / no workspace state
+    }
+    await this.askWorkspaceTrust(status);
+  }
+
+  /** The workspace file's trust prompt, when its content is not trusted:
+   *  exactly what the file runs; Trust records it (the person's key approves
+   *  it) and answers the auto-start commands that may start now. */
+  private async askWorkspaceTrust(status: ipc.WorkspaceFileStatusDto): Promise<string[]> {
+    if (!status.path || status.trusted || status.error || !status.trustHash) return [];
+    const hash = status.trustHash;
+    const ok = await this.ask("trust:workspace", () => this.workspaceTrustDialog(status.prompt));
+    if (!ok) return [];
+    try {
+      const answer = await ipc.trustWorkspaceFile(hash);
+      await this.reloadWorkspaceRows();
+      return answer.start;
+    } catch (err) {
+      await this.showError(`The workspace file was not trusted: ${err}`);
+      return [];
+    }
+  }
+
+  private workspaceTrustDialog(entries: string[]): Promise<boolean> {
+    return trustDialog(
+      "Trust the workspace file's commands? Trusting covers everything listed below, exactly as shown; " +
+        "commands marked auto-start then run at every launch without asking, and its sources are connected.",
+      entries,
+      { okLabel: "Trust" },
+    );
+  }
+
+  /** `workspace://file`: the workspace file was linked, unlinked, changed on
+   *  disk or trusted. The rows follow it; untrusted content asks. */
+  private async applyWorkspaceFile(status: ipc.WorkspaceFileStatusDto): Promise<void> {
+    await this.reloadWorkspaceRows();
+    this.settingsPane?.refreshWorkspace();
+    for (const name of await this.askWorkspaceTrust(status)) await this.startWorkspace(name);
+  }
+
+  /** What the Settings Workspace tab reads and calls. */
+  private workspaceSettingsApi(): WorkspaceSettingsApi {
+    return {
+      status: () => ipc.workspaceFileStatus(),
+      rows: () => this.api.listWorkspaceCommands(),
+      pick: () => ipc.pickWorkspaceFile(),
+      link: (path) => ipc.linkWorkspaceFile(path),
+      unlink: () => ipc.unlinkWorkspaceFile(),
+      trust: (hash) => ipc.trustWorkspaceFile(hash),
+      confirmTrust: async (entries) =>
+        (await this.ask("trust:workspace", () => this.workspaceTrustDialog(entries))) === true,
+      confirmUnlink: (path) =>
+        confirmDialog(
+          `Unlink the workspace file ${path}?\n\nIts commands stop and its sources disconnect. The file stays on disk.`,
+          { okLabel: "Unlink", safeDefault: true },
+        ),
+      changed: async (start) => {
+        await this.reloadWorkspaceRows();
+        for (const name of start) await this.startWorkspace(name);
+      },
+    };
   }
 
   /** The frames-channel spawn a workspace command panel uses. */
@@ -8809,6 +8918,8 @@ function wsRowFromDto(dto: ipc.WorkspaceCommandDto): WorkspaceCommandRow {
     termId: dto.termId,
     recordId: dto.recordId ?? null,
     lastRun: dto.lastRun ?? null,
+    group: dto.group ?? "app",
+    runnable: dto.runnable ?? true,
     panel: null,
     host: null,
     el: null,

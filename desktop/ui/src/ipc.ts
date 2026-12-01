@@ -1588,6 +1588,98 @@ export interface WorkspaceCommandDto {
    *  only so older fixtures still type. */
   recordId?: string | null;
   lastRun?: RunHeadDto | null;
+  /** `app`: an app-only command (workspace.json, edited in the app).
+   *  `file`: a command of the workspace file. Absent in older fixtures =
+   *  `app`. */
+  group?: "app" | "file";
+  /** The command is a source (feeds views). */
+  source?: boolean;
+  /** May start now: always for an app-only command; a file command only
+   *  while the workspace file is trusted and the command has no problem. */
+  runnable?: boolean;
+  /** Why a file command cannot run (a path outside the file's folder). */
+  problem?: string | null;
+}
+
+/** The workspace file as Settings ▸ Workspace shows it. */
+export interface WorkspaceFileStatusDto {
+  /** What the setting holds (null = none). */
+  setting: string | null;
+  /** The linked file's canonical path. */
+  path: string | null;
+  /** The file's `name:`. */
+  name: string | null;
+  /** Why the file is not loaded. */
+  error: string | null;
+  trusted: boolean;
+  /** The hash a trust answer must name. */
+  trustHash: string | null;
+  /** While untrusted: every command and what its stack runs, exactly as the
+   *  trust covers it. */
+  prompt: string[];
+  /** File commands not run because an app-only command has their name. */
+  clashes: string[];
+}
+
+/** What a trust answer starts. */
+export interface WorkspaceTrustDto {
+  /** The auto-start commands to start now. */
+  start: string[];
+  rows: WorkspaceCommandDto[];
+}
+
+export function workspaceFileStatus(): Promise<WorkspaceFileStatusDto> {
+  return call("workspace_file_status", {});
+}
+
+/** Choose or change the workspace file: the old one's commands stop and its
+ *  sources disconnect; nothing of the new one starts until it is trusted. */
+export function linkWorkspaceFile(path: string): Promise<WorkspaceFileStatusDto> {
+  return call("link_workspace_file", { path });
+}
+
+/** Unlink the workspace file (confirm first): its commands stop and its
+ *  sources disconnect. */
+export function unlinkWorkspaceFile(): Promise<void> {
+  return call("unlink_workspace_file", {});
+}
+
+/** Trust the workspace file's content as its prompt showed it (`hash`).
+ *  Gated: the person's security key approves it. */
+export function trustWorkspaceFile(hash: string): Promise<WorkspaceTrustDto> {
+  return gatedCall("trust_workspace_file", { hash });
+}
+
+/** The native file picker for the workspace file; null when cancelled. */
+export function pickWorkspaceFile(): Promise<string | null> {
+  return call("pick_workspace_file", {});
+}
+
+/** Which stacks project `id` uses: its own or the workspace file's. */
+export interface StackChoiceDto {
+  source: "own" | "workspace" | "none";
+  stacks: string[];
+  overridden: string[];
+  workspaceFile: string | null;
+  error: string | null;
+}
+
+export function projectStackChoice(id: number): Promise<StackChoiceDto> {
+  return call("project_stack_choice", { id });
+}
+
+/** The project settings line for a stack choice. */
+export function stackChoiceLine(c: StackChoiceDto): string {
+  const list = (v: string[]): string => v.join(", ");
+  let line =
+    c.source === "own"
+      ? `Stacks: its own (${list(c.stacks)})`
+      : c.source === "workspace"
+        ? `Stacks: the workspace file's (${list(c.stacks)})`
+        : "Stacks: none";
+  if (c.overridden.length > 0) line += `; its own replace the workspace's ${list(c.overridden)}`;
+  if (c.error) line += ` (${c.error})`;
+  return line;
 }
 
 /** A `workspace://status` event payload (the card-status source for the
