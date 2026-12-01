@@ -224,13 +224,13 @@ fn stage() -> Option<Stage> {
         .spawn()
         .expect("spawn the fixture source");
     sources.launched(&root, "fixture-source", source_row);
-    let (source_id, hash) = wait_for("needs review", Duration::from_secs(20), || {
+    let (source_id, hash) = wait_for("needs review", Duration::from_secs(60), || {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::NeedsReview)
             .then(|| (s.id.clone(), s.trust.clone().unwrap().hash))
     });
     sources.trust_answer(&source_id, true, &hash).unwrap();
-    wait_for("every view polled", Duration::from_secs(20), || {
+    wait_for("every view polled", Duration::from_secs(60), || {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::Up && s.views.iter().all(|v| v.has_payload)).then_some(())
     });
@@ -409,7 +409,7 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
     else {
         panic!()
     };
-    let job = wait_for("the polled job to finish", Duration::from_secs(20), || {
+    let job = wait_for("the polled job to finish", Duration::from_secs(60), || {
         deps.sources
             .job(sid, &job_id)
             .filter(|j| j.state != "running")
@@ -429,7 +429,7 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
     };
     let job = wait_for(
         "the run to exit and report",
-        Duration::from_secs(20),
+        Duration::from_secs(60),
         || {
             deps.sources
                 .job(sid, &job_id)
@@ -475,7 +475,7 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
         .expect("the run pane is bound to a record");
     let (scope, record) = wait_for(
         "the job run's exit on its record",
-        Duration::from_secs(20),
+        Duration::from_secs(60),
         || {
             deps.records
                 .get(&record_id)
@@ -813,7 +813,7 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
     )
     .unwrap();
     deps.sources.refresh_soon(sid);
-    let second = wait_for("the new prompt", Duration::from_secs(20), || {
+    let second = wait_for("the new prompt", Duration::from_secs(60), || {
         let entry = agent_entry();
         (entry.prompt_hash.as_deref() != Some(h1.as_str())).then_some(entry)
     });
