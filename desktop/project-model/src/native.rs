@@ -13,8 +13,11 @@
 //!   read, watched and backwritten with the full pipeline (round-trip
 //!   passthrough, one-time `.chappa-bak`, atomic tmp+rename, concurrent-change
 //!   guard). The store is canonical BETWEEN reads; every mutation backwrites
-//!   the file, and an external edit is an import ([`import`]) that replaces
-//!   the store wholesale — last import wins, no merge.
+//!   the file, and an external edit is an import ([`import`],
+//!   [`note_loaded`]) that replaces the store wholesale — last import wins,
+//!   no merge. A mutation drafts from the file as loaded at that moment
+//!   ([`mutate`]), so it never works on a working copy older than the rows
+//!   the person sees, and never writes one back over an external edit.
 //! - A project with no commands has no file; the first added command creates
 //!   it ([`persist`] materializes `chappa.yml` when absent).
 //!
@@ -91,7 +94,8 @@ fn persist(
 ///   project file's defs (a directory that carries `chappa.yml` is
 ///   authoritative); a missing file is a bare project — empty defs, no error.
 ///   A row with store defs never re-reads the file: its defs are already in
-///   the store (migration ran first), and imports are user-requested.
+///   the store (migration ran first), and the next load of the file
+///   records whatever it holds ([`note_loaded`]).
 /// - A project with definitions materializes `chappa.yml` if (and only if) it
 ///   does not exist yet — so the migration is idempotent across launches and
 ///   never clobbers an external edit.
@@ -141,26 +145,73 @@ pub fn import(store: &mut ProjectStore, id: u32) -> Result<(ProjectYml, String),
     Ok((yml, hash))
 }
 
-/// Run one mutation against project `id`'s process definitions. The mutation
-/// drafts from the store's defs, then backwrites the WHOLE store map to
-/// `chappa.yml` ([`persist`]): fresh load preserves top-level unknown keys, a
-/// concurrent disk change refuses the whole mutation with the store untouched,
-/// and a definition-less project gains its file on the first added command.
+/// Record the definitions just read from project `id`'s `chappa.yml` as the
+/// store's working copy, when they differ from it (no write otherwise).
+/// Every load of the file is an import: the rows the app shows come from the
+/// file, so the working copy follows it whether or not that content is
+/// trusted yet. Trust is judged on the file's content hash, never on the
+/// store, so holding untrusted definitions here makes nothing runnable.
+pub fn note_loaded(
+    store: &mut ProjectStore,
+    id: u32,
+    defs: &IndexMap<String, ProcessDef>,
+) -> Result<(), String> {
+    match store.get(id) {
+        None => Ok(()),
+        Some(p) if p.processes.as_ref() == Some(defs) => Ok(()),
+        Some(_) => store.set_processes(id, defs.clone()),
+    }
+}
+
+/// Run one mutation against project `id`'s process definitions.
+///
+/// The draft is the project file as it is on disk right now (loaded fresh
+/// inside the guarded write-back), not the store's working copy: the rows
+/// the person edits are the file's rows, and a command added to the file
+/// outside the app must be editable and must survive an edit of another
+/// command. Drafting from a working copy that lags an external edit made
+/// the edit fail ("no command named") or wrote the stale set back over the
+/// file, dropping what was added there. A project without the file drafts
+/// from no commands, which is what it shows; the first added command
+/// creates the file.
+///
+/// `base` pins the content the caller judged (its trust decision covers
+/// exactly that file content hash): when the file on disk is no longer that
+/// content, the mutation refuses with [`crate::writeback::CHANGED_ON_DISK`]
+/// and writes nothing. Without the pin, an edit landing between the caller's
+/// trust check and the load would be drafted from, written back, and then
+/// trusted as the app's own write.
+///
+/// The whole committed map is validated, written (fresh load preserves
+/// top-level unknown keys, a concurrent disk change refuses the whole
+/// mutation with the store untouched), and recorded in the store.
 ///
 /// Returns the defs as committed.
 pub fn mutate(
     store: &mut ProjectStore,
     id: u32,
+    base: Option<&str>,
     edit: impl FnOnce(&mut IndexMap<String, ProcessDef>) -> Result<(), String>,
 ) -> Result<IndexMap<String, ProcessDef>, String> {
     let root = store
         .get(id)
         .map(|p| p.path.clone())
         .ok_or_else(|| no_project(id))?;
-    let mut draft = store.process_defs(id);
-    edit(&mut draft)?;
-    validate_defs(&root, &draft)?;
-    let written = persist(store, id, draft)?;
+    let written = if root.join(CHAPPA_YML_NAME).exists() {
+        crate::writeback::apply_on(store, id, base, |root, yml| {
+            edit(&mut yml.processes)?;
+            validate_defs(root, &yml.processes)
+        })?
+        .processes
+    } else {
+        if base.is_some() {
+            return Err(crate::writeback::CHANGED_ON_DISK.to_owned());
+        }
+        let mut draft = IndexMap::new();
+        edit(&mut draft)?;
+        validate_defs(&root, &draft)?;
+        persist(store, id, draft)?
+    };
     store.set_processes(id, written)?;
     Ok(store.process_defs(id))
 }
@@ -357,7 +408,7 @@ processes:
 
         // Mutate ONE process through the store; the others' unknown keys and
         // the process order must survive the backwrite byte-for-byte.
-        let committed = mutate(&mut store, id, |defs| {
+        let committed = mutate(&mut store, id, None, |defs| {
             let mut def = defs["beta"].clone();
             def.command = "py b2.py".into();
             defs.insert("beta".into(), def);
@@ -404,7 +455,7 @@ processes:
 
         // First command materializes the file; subsequent edits go through the
         // guarded write-back.
-        mutate(&mut store, id, |defs| {
+        mutate(&mut store, id, None, |defs| {
             add_process(
                 defs,
                 "app",
@@ -434,7 +485,7 @@ processes:
         fs::write(root.join(CHAPPA_YML_NAME), broken).unwrap();
         let before_defs = store.process_defs(id);
 
-        let err = mutate(&mut store, id, |defs| {
+        let err = mutate(&mut store, id, None, |defs| {
             defs.insert(
                 "new".into(),
                 ProcessDef {
@@ -459,7 +510,7 @@ processes:
         // A validation failure (blank command) also refuses with nothing
         // persisted.
         let before = store.process_defs(id);
-        assert!(mutate(&mut store, id, |defs| {
+        assert!(mutate(&mut store, id, None, |defs| {
             defs.insert(
                 "bad".into(),
                 ProcessDef {
@@ -491,7 +542,7 @@ processes:
         );
 
         // A store edit no longer competes with an earlier import.
-        let committed = mutate(&mut store, id, |defs| {
+        let committed = mutate(&mut store, id, None, |defs| {
             defs.insert(
                 "mine".into(),
                 ProcessDef {
@@ -508,6 +559,95 @@ processes:
             on_disk.processes.keys().collect::<Vec<_>>(),
             vec!["added", "mine"]
         );
+    }
+
+    /// The working copy lags an external edit that added a command (nothing
+    /// imported it): editing that command works, because the draft is the
+    /// file the rows were read from.
+    #[test]
+    fn a_command_added_outside_the_app_is_editable_while_the_store_lags() {
+        let (_dir, mut store, id) = project_with_chappa(FIXTURE);
+        let root = store.get(id).unwrap().path.clone();
+        let external = format!("{FIXTURE}  delta:\n    command: py d.py\n");
+        fs::write(root.join(CHAPPA_YML_NAME), external).unwrap();
+        assert!(!store.process_defs(id).contains_key("delta"));
+
+        mutate(&mut store, id, None, |defs| {
+            edit_process(defs, "delta", "delta", def("py d2.py"))
+        })
+        .unwrap();
+        let on_disk = ProjectYml::load_result(&root).unwrap();
+        assert_eq!(on_disk.processes["delta"].command, "py d2.py");
+        assert_eq!(store.process_defs(id), on_disk.processes);
+    }
+
+    /// Editing a command the store knows never writes the stale working
+    /// copy over the file: the command added outside the app survives.
+    #[test]
+    fn an_in_app_edit_keeps_a_command_added_outside_the_app() {
+        let (_dir, mut store, id) = project_with_chappa(FIXTURE);
+        let root = store.get(id).unwrap().path.clone();
+        let external = format!("{FIXTURE}  delta:\n    command: py d.py\n");
+        fs::write(root.join(CHAPPA_YML_NAME), external).unwrap();
+
+        mutate(&mut store, id, None, |defs| {
+            edit_process(defs, "beta", "beta", def("py b2.py"))
+        })
+        .unwrap();
+        let on_disk = ProjectYml::load_result(&root).unwrap();
+        assert_eq!(
+            on_disk.processes.keys().collect::<Vec<_>>(),
+            vec!["alpha", "beta", "gamma", "delta"]
+        );
+        assert_eq!(on_disk.processes["delta"].command, "py d.py");
+        assert_eq!(on_disk.processes["beta"].command, "py b2.py");
+    }
+
+    /// A pinned base that is not the file on disk refuses the mutation with
+    /// nothing written and the store untouched; the matching base writes.
+    #[test]
+    fn a_mutation_pinned_to_other_content_refuses_and_writes_nothing() {
+        let (_dir, mut store, id) = project_with_chappa(FIXTURE);
+        let root = store.get(id).unwrap().path.clone();
+        let (_, judged) = ProjectYml::load_result_with_hash(&root).unwrap();
+        let external = format!("{FIXTURE}  delta:\n    command: py d.py\n");
+        fs::write(root.join(CHAPPA_YML_NAME), &external).unwrap();
+        let before = store.process_defs(id);
+
+        let err = mutate(&mut store, id, Some(&judged), |defs| {
+            edit_process(defs, "beta", "beta", def("py b2.py"))
+        })
+        .unwrap_err();
+        assert_eq!(err, crate::writeback::CHANGED_ON_DISK);
+        assert_eq!(
+            fs::read_to_string(root.join(CHAPPA_YML_NAME)).unwrap(),
+            external
+        );
+        assert_eq!(store.process_defs(id), before);
+
+        let (_, now) = ProjectYml::load_result_with_hash(&root).unwrap();
+        mutate(&mut store, id, Some(&now), |defs| {
+            edit_process(defs, "beta", "beta", def("py b2.py"))
+        })
+        .unwrap();
+    }
+
+    /// Loading the file records its definitions as the working copy, and
+    /// writes nothing when they already match.
+    #[test]
+    fn a_load_records_the_file_definitions_as_the_working_copy() {
+        let (dir, mut store, id) = project_with_chappa(FIXTURE);
+        let mut defs = store.process_defs(id);
+        defs.insert("delta".into(), def("py d.py"));
+        note_loaded(&mut store, id, &defs).unwrap();
+        assert_eq!(store.process_defs(id), defs);
+        let reopened = ProjectStore::new(dir.path().join("projects.json"));
+        assert_eq!(reopened.process_defs(id), defs);
+        // Same defs again: no write.
+        let json = dir.path().join("projects.json");
+        fs::remove_file(&json).unwrap();
+        note_loaded(&mut store, id, &defs).unwrap();
+        assert!(!json.exists());
     }
 
     // ---- migration ----------------------------------------------------------
@@ -763,7 +903,7 @@ processes:
         let mut store = ProjectStore::new(dir.path().join("projects.json"));
         let id = store.add(root.clone(), "bare".into(), None).unwrap().id;
 
-        mutate(&mut store, id, |defs| {
+        mutate(&mut store, id, None, |defs| {
             add_process(defs, "app", def("py app.py"))
         })
         .unwrap();
@@ -773,7 +913,7 @@ processes:
             "first command created it"
         );
 
-        mutate(&mut store, id, |defs| {
+        mutate(&mut store, id, None, |defs| {
             edit_process(defs, "app", "server", def("py server.py"))
         })
         .unwrap();
@@ -782,7 +922,7 @@ processes:
             vec!["server"]
         );
 
-        mutate(&mut store, id, |defs| {
+        mutate(&mut store, id, None, |defs| {
             duplicate_process(defs, "server", def("py server.py")).map(|_| ())
         })
         .unwrap();
@@ -790,7 +930,12 @@ processes:
 
         let before = store.process_defs(id);
         let file_before = fs::read(root.join(CHAPPA_YML_NAME)).unwrap();
-        assert!(mutate(&mut store, id, |defs| add_process(defs, "bad", def("  "))).is_err());
+        assert!(mutate(&mut store, id, None, |defs| add_process(
+            defs,
+            "bad",
+            def("  ")
+        ))
+        .is_err());
         assert_eq!(store.process_defs(id), before);
         // A refused mutation leaves both the store AND the file untouched.
         assert_eq!(fs::read(root.join(CHAPPA_YML_NAME)).unwrap(), file_before);

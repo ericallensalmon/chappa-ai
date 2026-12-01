@@ -1780,6 +1780,18 @@ pub fn open_project(
     }
 
     let trust_commands = trust_prompt_entries(&processes, &[], stack_lines);
+    // The file is an import: the store's working copy follows the rows
+    // shown (after the settle above, which reads what it held before).
+    if project_file.exists() {
+        let defs: IndexMap<String, ProcessDef> = processes
+            .iter()
+            .map(|(n, p)| (n.clone(), p.def.clone()))
+            .collect();
+        if let Err(e) = project_model::native::note_loaded(inner.store.as_mut().unwrap(), id, &defs)
+        {
+            log::warn!("open project {id}: working copy not updated: {e}");
+        }
+    }
 
     // Watch chappa.yml itself so an external edit (or our own
     // write-back) hot-reloads through the diffing path.
@@ -2241,9 +2253,9 @@ pub(crate) fn resolve_unchanged(
 /// the file was still written).
 ///
 /// The project file is unconditional — edits run through
-/// `project_model::native::mutate` (store draft → validate → backwrite
-/// chappa.yml, creating it on the first added command), then reload through
-/// the diffing path.
+/// `project_model::native::mutate` (draft from the file as on disk →
+/// validate → backwrite chappa.yml, creating it on the first added command),
+/// then reload through the diffing path.
 #[tauri::command]
 pub fn save_project_process(
     app: AppHandle,
@@ -2254,35 +2266,67 @@ pub fn save_project_process(
     def: ProcessDefDto,
 ) -> Result<Vec<ProjectProcessDto>, String> {
     let mut inner = projects.store()?;
-    refuse_while_load_error(&inner, id)?;
+    save_definition_locked(&mut inner, id, original_name.as_deref(), def)
+        .map_err(|e| refused_write(&mut inner, &registry, &app, projects.arc(), id, e))?;
+    reload_locked(&mut inner, &registry, &app, projects.arc(), id);
+    Ok(process_dtos(&inner, id))
+}
+
+impl Projects {
+    /// The definition half of `Edit command…` / `+ Add command`: the project
+    /// file is written and the trust carried exactly as the editor's save
+    /// does, without the reload of an open project's rows (which needs the
+    /// window; the file watcher brings it).
+    pub fn save_process_definition(
+        &self,
+        id: u32,
+        original_name: Option<&str>,
+        def: ProcessDefDto,
+    ) -> Result<(), String> {
+        let mut inner = self.store()?;
+        save_definition_locked(&mut inner, id, original_name, def)
+    }
+}
+
+/// Write one editor save to the project file and carry trust across it.
+///
+/// The draft is `chappa.yml` as it is on disk (the rows the person sees are
+/// read from it), so a command added there outside the app can be edited,
+/// and an edit of another command never writes an older set back over it.
+///
+/// Trust is not widened by a save: when the content on disk is not trusted
+/// (an external edit waiting for its prompt), the written content is not
+/// trusted either, and nothing it defines can start until the person
+/// answers the prompt for it. When it is trusted, the draft is pinned to
+/// exactly the content judged, so an edit landing in between is refused
+/// rather than written and trusted as the app's own.
+fn save_definition_locked(
+    inner: &mut Inner,
+    id: u32,
+    original_name: Option<&str>,
+    def: ProcessDefDto,
+) -> Result<(), String> {
+    refuse_while_load_error(inner, id)?;
     let (name, def) = def.into_def();
-    // The project file is unconditional: the mutation drafts from
-    // the store, validates, and backwrites chappa.yml, creating it on the
-    // first added command. A concurrent-change or load-error refusal refuses
-    // the WHOLE mutation with the store untouched (`mutate`), and `refused_write`
-    // reloads the project when the refusal was a concurrent disk change.
-    let was_trusted = trusted_snapshot(&inner, id);
-    project_model::native::mutate(inner.store.as_mut().unwrap(), id, |defs| {
+    let was_trusted = trusted_snapshot(inner, id);
+    let base = was_trusted.as_ref().map(|s| s.file_hash.clone());
+    project_model::native::mutate(inner.store.as_mut().unwrap(), id, base.as_deref(), |defs| {
         let mut def = def;
-        resolve_unchanged(
-            &mut def,
-            original_name.as_deref().and_then(|old| defs.get(old)),
-        )?;
-        match &original_name {
+        resolve_unchanged(&mut def, original_name.and_then(|old| defs.get(old)))?;
+        match original_name {
             Some(old) => project_model::native::edit_process(defs, old, &name, def),
             None => project_model::native::add_process(defs, &name, def),
         }
-    })
-    .map_err(|e| refused_write(&mut inner, &registry, &app, projects.arc(), id, e))?;
+    })?;
     // A rename is a key move in the file, so it is a key move
     // in the runtime too — the live terminal, panel and status carry across
     // under the new name instead of the reload reading remove+add and killing
     // the process. The chappa-side override record moves with it.
-    if let Some(old) = original_name.as_deref().filter(|old| *old != name) {
-        move_runtime_on_rename(&mut inner, id, old, &name);
+    if let Some(old) = original_name.filter(|old| *old != name) {
+        move_runtime_on_rename(inner, id, old, &name);
     }
-    after_own_write(&mut inner, &registry, &app, projects.arc(), id, was_trusted);
-    Ok(process_dtos(&inner, id))
+    trust_own_write(inner.store.as_mut().unwrap(), id, was_trusted.as_ref());
+    Ok(())
 }
 
 /// `Delete command "<name>"`. The project file is written FIRST — `mutate`
@@ -2315,7 +2359,8 @@ impl Projects {
         let mut inner = self.store()?;
         refuse_while_load_error(&inner, id)?;
         let was_trusted = trusted_snapshot(&inner, id);
-        project_model::native::mutate(inner.store.as_mut().unwrap(), id, |defs| {
+        let base = was_trusted.as_ref().map(|s| s.file_hash.clone());
+        project_model::native::mutate(inner.store.as_mut().unwrap(), id, base.as_deref(), |defs| {
             project_model::native::remove_process(defs, name)
         })
         .map_err(|e| refused_write(&mut inner, registry, app, self.arc(), id, e))?;
@@ -2353,17 +2398,12 @@ impl Projects {
 }
 
 /// `Duplicate to ▸` (one name) / `Duplicate all commands to ▸` (`names`
-/// EMPTY = every command of the source, read from the SOURCE's own regime — a
-/// UI snapshot of names can lag an external edit and must not fail the whole
-/// batch; review). Definitions are read FRESH from the source (the
-/// project file when backed, the STORE when native-only) and written ONLY to
-/// the target;
-/// the source project is not touched. `target == source` is the same-project
-/// copy (` copy` suffix). Returns the TARGET's rows when it is open (it
-/// hot-reloads).
-///
-/// The write honors the TARGET project's own regime — sync ON
-/// backwrites the yml, native-only mutates the target's STORE.
+/// EMPTY = every command of the source as its file holds it now — a UI
+/// snapshot of names can lag an external edit and must not fail the whole
+/// batch). Definitions are read FRESH from the source's project file and
+/// written ONLY to the target's; the source project is not touched.
+/// `target == source` is the same-project copy (` copy` suffix). Returns the
+/// TARGET's rows when it is open (it hot-reloads).
 #[tauri::command]
 pub fn duplicate_project_processes(
     app: AppHandle,
@@ -2374,10 +2414,68 @@ pub fn duplicate_project_processes(
     target_id: u32,
 ) -> Result<Vec<ProjectProcessDto>, String> {
     let mut inner = projects.store()?;
-    refuse_while_load_error(&inner, target_id)?;
-    // Source = the store's defs (canonical between reads, refreshed by every
-    // import and mutation). Definitions are written ONLY to the target.
-    let source_processes = inner.store.as_ref().unwrap().process_defs(source_id);
+    duplicate_definitions_locked(&mut inner, source_id, names, target_id)
+        .map_err(|e| refused_write(&mut inner, &registry, &app, projects.arc(), target_id, e))?;
+    reload_locked(&mut inner, &registry, &app, projects.arc(), target_id);
+    Ok(process_dtos(&inner, target_id))
+}
+
+impl Projects {
+    /// The definition half of `Duplicate to ▸`: the target's project file is
+    /// written and its trust carried exactly as the menu action does,
+    /// without the reload of an open target's rows.
+    pub fn duplicate_process_definitions(
+        &self,
+        source_id: u32,
+        names: Vec<String>,
+        target_id: u32,
+    ) -> Result<(), String> {
+        let mut inner = self.store()?;
+        duplicate_definitions_locked(&mut inner, source_id, names, target_id)
+    }
+}
+
+/// The source project's definitions as its `chappa.yml` holds them now (the
+/// rows the person picked from), and whether that content is trusted. No
+/// file: no commands.
+fn source_definitions(
+    inner: &Inner,
+    id: u32,
+) -> Result<(IndexMap<String, ProcessDef>, bool), String> {
+    let store = inner.store.as_ref().unwrap();
+    let root = store
+        .get(id)
+        .map(|p| p.path.clone())
+        .ok_or_else(|| format!("no such project: {id}"))?;
+    if !root.join(project_model::yml::CHAPPA_YML_NAME).exists() {
+        return Ok((IndexMap::new(), false));
+    }
+    let (yml, file_hash) = ProjectYml::load_result_with_hash(&root).map_err(|e| {
+        format!(
+            "cannot read {} of project {id}: {e}",
+            project_model::yml::CHAPPA_YML_NAME
+        )
+    })?;
+    let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
+    let scan = ScanConfigSource::of(&root, &yml);
+    let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
+    Ok((yml.processes, trusted_content(store, id, &hash)))
+}
+
+/// Copy commands into the target's project file. A copy of a command the
+/// person has not trusted where it came from is not trusted where it
+/// lands: the target's trust is carried across the write only when the
+/// source content is trusted too.
+fn duplicate_definitions_locked(
+    inner: &mut Inner,
+    source_id: u32,
+    names: Vec<String>,
+    target_id: u32,
+) -> Result<(), String> {
+    refuse_while_load_error(inner, target_id)?;
+    // Source = its project file as on disk, the same rows the person picked
+    // from. Definitions are written ONLY to the target.
+    let (source_processes, source_trusted) = source_definitions(inner, source_id)?;
     let names: Vec<String> = if names.is_empty() {
         source_processes.keys().cloned().collect()
     } else {
@@ -2395,24 +2493,26 @@ pub fn duplicate_project_processes(
     if defs.is_empty() {
         return Err("nothing to duplicate".to_owned());
     }
-    let was_trusted = trusted_snapshot(&inner, target_id);
+    let was_trusted = trusted_snapshot(inner, target_id).filter(|_| source_trusted);
+    let base = was_trusted.as_ref().map(|s| s.file_hash.clone());
     // The write always backwrites the target's chappa.yml.
-    project_model::native::mutate(inner.store.as_mut().unwrap(), target_id, |out| {
-        for (name, repro) in &defs {
-            project_model::native::duplicate_process(out, name, repro.clone())?;
-        }
-        Ok(())
-    })
-    .map_err(|e| refused_write(&mut inner, &registry, &app, projects.arc(), target_id, e))?;
-    after_own_write(
-        &mut inner,
-        &registry,
-        &app,
-        projects.arc(),
+    project_model::native::mutate(
+        inner.store.as_mut().unwrap(),
         target_id,
-        was_trusted,
+        base.as_deref(),
+        |out| {
+            for (name, repro) in &defs {
+                project_model::native::duplicate_process(out, name, repro.clone())?;
+            }
+            Ok(())
+        },
+    )?;
+    trust_own_write(
+        inner.store.as_mut().unwrap(),
+        target_id,
+        was_trusted.as_ref(),
     );
-    Ok(process_dtos(&inner, target_id))
+    Ok(())
 }
 
 /// `Add to favorites` / its removal — projects.json only, NEVER the yml.
@@ -2481,6 +2581,9 @@ fn refuse_while_load_error(inner: &Inner, id: u32) -> Result<(), String> {
 /// What the trusted content was made of, read before an own write so
 /// `after_own_write` can carry trust across exactly that edit.
 pub(crate) struct TrustSnapshot {
+    /// The content hash of the project file judged trusted: the write drafts
+    /// from exactly this content or not at all.
+    file_hash: String,
     /// The stack definitions as they were trusted.
     stacks: Vec<crate::stack_trust::StackSource>,
     /// The project's gitleaks config as it was trusted.
@@ -2496,7 +2599,11 @@ fn trusted_snapshot(inner: &Inner, id: u32) -> Option<TrustSnapshot> {
     let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
     let scan = ScanConfigSource::of(&root, &yml);
     let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
-    trusted_content(store, id, &hash).then_some(TrustSnapshot { stacks, scan })
+    trusted_content(store, id, &hash).then_some(TrustSnapshot {
+        file_hash,
+        stacks,
+        scan,
+    })
 }
 
 /// A refused write-back, before it propagates to the caller's modal: the
@@ -3059,6 +3166,12 @@ fn reload_locked(
     // re-arms instead.
     let trusted = trusted_content(inner.store.as_ref().unwrap(), id, &new_hash);
     let new_defs = yml.processes;
+    // The file is an import: the store's working copy follows the rows
+    // shown. Trust stays on the content hash above.
+    if let Err(e) = project_model::native::note_loaded(inner.store.as_mut().unwrap(), id, &new_defs)
+    {
+        log::warn!("reload project {id}: working copy not updated: {e}");
+    }
     let mut held_back: Vec<String> = Vec::new();
     let runtime = inner.runtimes.get_mut(&id).unwrap();
     runtime.load_error = None;
@@ -4807,11 +4920,12 @@ mod tests {
             .mark_trusted(pid, hash::file_content_hash(&yml).unwrap())
             .unwrap();
         let snapshot = TrustSnapshot {
+            file_hash: String::new(),
             stacks: Vec::new(),
             scan: None,
         };
         let write = |store: &mut ProjectStore, command: &str| {
-            project_model::native::mutate(store, pid, |defs| {
+            project_model::native::mutate(store, pid, None, |defs| {
                 defs.clear();
                 defs.insert(
                     "web".into(),
@@ -4844,6 +4958,7 @@ mod tests {
         // A write whose commands now name a stack the snapshot did not hold
         // carries nothing over.
         let with_stack = TrustSnapshot {
+            file_hash: String::new(),
             stacks: crate::stack_trust::stack_sources(&root, &store.process_defs(pid)),
             scan: None,
         };

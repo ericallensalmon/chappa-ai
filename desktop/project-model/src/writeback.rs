@@ -54,12 +54,31 @@ pub fn apply<F>(store: &mut ProjectStore, id: u32, edit: F) -> Result<ProjectYml
 where
     F: FnOnce(&Path, &mut ProjectYml) -> Result<(), String>,
 {
+    apply_on(store, id, None, edit)
+}
+
+/// [`apply`], refusing with [`CHANGED_ON_DISK`] (nothing written) when
+/// `base` is given and the file just loaded is not that content: the caller
+/// decided something (its trust) about exactly that content, and an edit
+/// must not be drafted from different bytes.
+pub fn apply_on<F>(
+    store: &mut ProjectStore,
+    id: u32,
+    base: Option<&str>,
+    edit: F,
+) -> Result<ProjectYml, String>
+where
+    F: FnOnce(&Path, &mut ProjectYml) -> Result<(), String>,
+{
     let root = store
         .get(id)
         .map(|p| p.path.clone())
         .ok_or_else(|| format!("no such project: {id}"))?;
     let (mut yml, loaded_hash) = ProjectYml::load_result_with_hash(&root)
         .map_err(|e| format!("refusing to write {CHAPPA_YML_NAME} while it fails to load: {e}"))?;
+    if base.is_some_and(|b| b != loaded_hash) {
+        return Err(CHANGED_ON_DISK.to_owned());
+    }
     edit(&root, &mut yml)?;
     ensure_backup(store, id, &root)?;
     // Concurrent-change guard (rule 5): another writer can touch this file,

@@ -22,6 +22,14 @@ a_trust_entry_shows_line_breaks_in_values_as_glyphs
 no_command_starts_while_the_loaded_content_is_not_trusted
 control_errors_map_to_statuses_by_variant
 
+# An in-app save of chappa.yml never trusts content the person has not
+# trusted: an external edit waiting for its prompt stays untrusted, a copied
+# untrusted command is not trusted where it lands, and a save drafts only
+# from the exact content its trust decision judged.
+an_in_app_save_does_not_make_an_untrusted_external_command_runnable
+a_copy_of_an_untrusted_command_is_not_trusted_where_it_lands
+a_mutation_pinned_to_other_content_refuses_and_writes_nothing
+
 # Git runs nothing a repository configures; worktrees and roots stay put.
 a_repository_fsmonitor_runs_under_plain_git_and_never_under_the_helper
 a_repository_hook_never_runs_under_the_helper
