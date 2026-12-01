@@ -436,15 +436,16 @@ fn an_announced_session_lands_on_the_run_and_a_later_one_replaces_it() {
     // The ledger row too. It is written after the head, so wait for it.
     let ledger = wait_until(|| w.ledger_session("a-announce"));
     assert_eq!(ledger.session_id, "ses-one");
-    // The broadcast names the record and the run.
-    let event = sink
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|e| e.event == TERM_SESSION)
-        .cloned()
-        .expect("term://session");
+    // The broadcast names the record and the run. It is emitted after the
+    // stores are written, so wait for it too.
+    let event = wait_until(|| {
+        sink.events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.event == TERM_SESSION)
+            .cloned()
+    });
     assert_eq!(event.term_id, id);
     assert_eq!(event.data["record_id"], json!("a-announce"));
     assert_eq!(event.data["run_uuid"], json!("run-a"));
