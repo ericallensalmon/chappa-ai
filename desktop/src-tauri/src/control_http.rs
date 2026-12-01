@@ -23,10 +23,16 @@
 //! Another local program can hold the port first. After a
 //! successful bind the app writes `<app-config>/control_endpoint` (owner-only,
 //! like the token) with the bound address and a per-run nonce, and answers
-//! the tokenless `GET /identity?challenge=…` with a proof keyed by the token.
+//! the tokenless `GET /identity?challenge=…&key_id=…` with a proof keyed by
+//! the digest of whichever token the key id names: the person's, or a live
+//! agent token's (an agent's MCP server holds only its own token). An
+//! unknown key id gets an answer of the same shape that proves nothing.
 //! `chappa-ai-mcp` checks that proof (and that it names the endpoint file's
 //! address and run) before it sends the token. The construction and the
-//! reasoning live in `chappa_ai_mcp::identity`.
+//! reasoning live in `chappa_ai_mcp::identity`. Every row given an agent
+//! token is also told this server's address (`CHAPPA_AI_CONTROL_URL`),
+//! since an agent that cannot read the person's files cannot read the
+//! endpoint file either.
 //!
 //! ## Single-source route table
 //! [`ROUTES`] is the ONE definition of the surface: the dispatcher walks it,
@@ -79,6 +85,7 @@ pub const PROFILE_BIND: &str = "127.0.0.1:0";
 /// stack source is told it, so its relay never forwards a container to it.
 pub static BOUND_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 pub const TOKEN_FILE: &str = "control_token";
+use chappa_ai_mcp::identity::{self, TokenDigest};
 /// `<app-config>/control_endpoint` (written on each successful bind) and the
 /// one tokenless route. Defined in the MCP crate, which owns the client side
 /// of the identity check; see `chappa_ai_mcp::identity` for the scheme.
@@ -140,21 +147,26 @@ pub struct ControlState {
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
-/// and the token the proof is keyed by. Deliberately not `Debug` (it holds
-/// the token).
+/// the person token's digest, and a random key for the answers to key ids
+/// it does not know. Deliberately not `Debug` (the digest proves the
+/// person's identity checks).
 pub struct ServerIdentity {
     pub addr: String,
     pub nonce: String,
-    token: Arc<str>,
+    person: TokenDigest,
+    decoy: TokenDigest,
 }
 
 impl ServerIdentity {
     /// A new identity for `addr` with a fresh nonce from the OS RNG.
     pub fn new(addr: impl Into<String>, token: &str) -> std::io::Result<Self> {
+        let mut decoy = [0u8; 32];
+        getrandom::fill(&mut decoy).map_err(std::io::Error::other)?;
         Ok(Self {
             addr: addr.into(),
             nonce: random_hex(16)?,
-            token: token.into(),
+            person: identity::token_digest(token),
+            decoy,
         })
     }
 
@@ -168,9 +180,33 @@ impl ServerIdentity {
         Self::new(addr.to_string(), token)
     }
 
-    /// The proof for a client's challenge.
-    pub fn prove(&self, challenge: &str) -> String {
-        chappa_ai_mcp::identity_proof(&self.token, challenge, &self.addr, &self.nonce)
+    /// The proof for a client's challenge under the token `key_id` names,
+    /// among the person's and the live agent tokens' digests (`agents`).
+    ///
+    /// A key id that names none of them gets a proof under this run's
+    /// random key instead, over the challenge AND the key id: the same
+    /// question gets the same answer, and two key ids get two answers,
+    /// exactly as for live tokens, so the reply does not tell whether a
+    /// token (say, one whose key id was seen on the wire) is live. Every
+    /// digest is tried, without stopping at a match.
+    pub fn prove(&self, challenge: &str, key_id: &str, agents: &[TokenDigest]) -> String {
+        let mut found: Option<&TokenDigest> = None;
+        for digest in std::iter::once(&self.person).chain(agents) {
+            let candidate = identity::key_id(digest, challenge);
+            if identity::constant_time_eq(candidate.as_bytes(), key_id.as_bytes()) {
+                found = Some(digest);
+            }
+        }
+        match found {
+            Some(digest) => identity::proof_for_digest(digest, challenge, &self.addr, &self.nonce),
+            // Both are fixed-length hex, so joining them is unambiguous.
+            None => identity::proof_for_digest(
+                &self.decoy,
+                &format!("{challenge}{key_id}"),
+                &self.addr,
+                &self.nonce,
+            ),
+        }
     }
 
     /// What the endpoint file records about this run.
@@ -252,8 +288,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         path: IDENTITY_PATH,
-        fields: &["challenge"],
-        description: "The ONE route that needs no token: it lets a client check that this server is the app BEFORE sending the token to it (anything else can bind this port first). `challenge` = 32 random bytes as lowercase hex. Answers {addr, nonce, proof}: addr = the address this server bound, nonce = a random value fresh for this run (both also in the owner-only `<app-config>/control_endpoint`, written after each successful bind), proof = hex BLAKE3 keyed hash of `challenge 0x00 addr 0x00 nonce` under the key BLAKE3-derive_key(\"chappa-ai control-surface identity proof v1\", token). A client recomputes the proof from its own token, checks addr/nonce against the endpoint file, and only then sends its authenticated request on the same keep-alive connection.",
+        fields: &["challenge", "key_id"],
+        description: "The ONE route that needs no token: it lets a client check that this server is the app BEFORE sending its token (anything else can bind this port first), for the person's token or any live agent token. `challenge` = 32 random bytes, `key_id` = 16 bytes derived from the challenge and the token's SHA-256 (both lowercase hex; construction above the table). Answers {addr, nonce, proof}: the address this server bound, a random value fresh for this run (both also in `<app-config>/control_endpoint`), and the proof under that token's key; a key id no live token has gets the same fields with a proof no token verifies.",
         handler: identity_route,
         access: Access::Any,
     },
@@ -277,7 +313,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes",
         fields: &["command?", "args?", "cwd?", "name?", "cols?", "rows?", "env?"],
-        description: "Spawn a terminal. `command` + `args` reach the OS verbatim (never re-split); no command = the default shell; `env` = {NAME: value} applied over the inherited environment. cols/rows 1..=4096. Returns {id, name}. Ephemeral: the row has no record and vanishes on close. The person's terminal starts as asked; a terminal an agent opens starts only inside the agent's own project roots (no cwd = the project root) and only where the data-safety and secret-scan checks allow (409 naming the check; 403 for a folder outside the roots), is in the agent's subtree, and gets its own agent token plus CHAPPA_AI_PROCESS_ID / CHAPPA_AI_PROJECT_ID in its env (a request's env cannot set those).",
+        description: "Spawn a terminal. `command` + `args` reach the OS verbatim (never re-split); no command = the default shell; `env` = {NAME: value} applied over the inherited environment. cols/rows 1..=4096. Returns {id, name}. Ephemeral: the row has no record and vanishes on close. The person's terminal starts as asked; a terminal an agent opens starts only inside the agent's own project roots (no cwd = the project root) and only where the data-safety and secret-scan checks allow (409 naming the check; 403 for a folder outside the roots), is in the agent's subtree, and gets its own agent token plus CHAPPA_AI_PROCESS_ID / CHAPPA_AI_PROJECT_ID in its env (a request's env cannot set those) and CHAPPA_AI_CONTROL_URL (unless the request sets it).",
         handler: spawn_terminal,
         access: Access::Any,
     },
@@ -1062,6 +1098,11 @@ pub fn serve(server: tiny_http::Server, mut state: ControlState, token: String) 
             Err(err) => log::error!("[control_http] cannot create the instance identity: {err}"),
         }
     }
+    if let Some(identity) = &state.identity {
+        state
+            .registry
+            .set_control_url(format!("http://{}", identity.addr));
+    }
     let server = Arc::new(server);
     let token: Arc<str> = token.into();
     let mut pool = Vec::with_capacity(WORKERS - 1);
@@ -1402,28 +1443,33 @@ fn route_table(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp {
 }
 
 fn identity_route(state: &ControlState, _: &Params, query: &str, _: &str) -> Resp {
-    let Some(identity) = state.identity.as_deref() else {
+    let Some(this_run) = state.identity.as_deref() else {
         return json(
             500,
             json!({"error": "this server has no instance identity"}),
         );
     };
-    let challenge = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("challenge="))
-        .unwrap_or("");
-    if !chappa_ai_mcp::identity::is_valid_challenge(challenge) {
+    let challenge = identity::query_value(query, "challenge").unwrap_or("");
+    if !identity::is_valid_challenge(challenge) {
         return json(
             400,
             json!({"error": "challenge must be 32 random bytes as lowercase hex"}),
         );
     }
+    let key_id = identity::query_value(query, "key_id").unwrap_or("");
+    if !identity::is_valid_key_id(key_id) {
+        return json(
+            400,
+            json!({"error": "key_id must be 16 bytes as lowercase hex (a client older than this app sends none: update chappa-ai-mcp)"}),
+        );
+    }
+    let agents = state.registry.tokens().digests();
     json(
         200,
         json!({
-            "addr": identity.addr,
-            "nonce": identity.nonce,
-            "proof": identity.prove(challenge),
+            "addr": this_run.addr,
+            "nonce": this_run.nonce,
+            "proof": this_run.prove(challenge, key_id, &agents),
         }),
     )
 }
@@ -1548,6 +1594,13 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                 env.push(("CHAPPA_AI_PROJECT_ID".into(), project.to_string()));
             }
             env.push((crate::caller::TOKEN_ENV.into(), token));
+            // Where to send it, unless the request names an address itself
+            // (a proxy in front of a container).
+            if let Some(url) = state.registry.control_url() {
+                if !env.iter().any(|(k, _)| k == crate::caller::URL_ENV) {
+                    env.push((crate::caller::URL_ENV.into(), url));
+                }
+            }
             let cwd = pass.cwd().map(Path::to_path_buf);
             (
                 Some(id),
@@ -2404,7 +2457,9 @@ never puts it in an agent's environment, MCP configuration or command line.\n\
 held only in the app's memory (only a digest of each), never written to disk, delivered to the child in \
 `CHAPPA_AI_CONTROL_TOKEN` (a docker-exec tool gets it by name with `-e`, never on the command line), and \
 revoked when the row exits or closes (a started-again or resumed row gets a new one). `chappa-ai-mcp` \
-prefers that variable over the token file. For an agent token the server sets the actor from the token \
+prefers that variable over the token file. Beside it the child gets this server's address in \
+`CHAPPA_AI_CONTROL_URL` (unless the tool or the request sets that itself, e.g. to a proxy), so it finds \
+and verifies the app without the person's endpoint file. For an agent token the server sets the actor from the token \
 (the row's process id) and ignores `X-Chappa-Actor`; records, the input journal (`agent:<id>`), \
 coordination writes and timers show that actor.\n\n\
 What an agent token reaches (the Who column): **own subtree** = the agent's own row and every row it \
@@ -2463,11 +2518,17 @@ pub fn render_api_doc() -> String {
          The one exception to the token rule is `GET /identity`: anything can bind this\n\
          port before the app does, so a client should verify the server before it sends\n\
          the token. After each successful bind the app writes the owner-only\n\
-         `<app-config>/control_endpoint` = `{{\"addr\", \"nonce\", \"pid\"}}`; a client reads it,\n\
-         connects to `addr`, sends `GET /identity?challenge=<fresh random hex>` with no\n\
-         credentials, checks the proof against its own token and the returned\n\
-         addr/nonce against the file, and only then sends its authenticated request on\n\
-         the same connection (`chappa-ai-mcp` does exactly this and refuses otherwise).\n\n\
+         `<app-config>/control_endpoint` = `{{\"addr\", \"nonce\", \"pid\"}}`; a client reads it\n\
+         (or is given the address, as every agent is in `CHAPPA_AI_CONTROL_URL`), connects,\n\
+         sends `GET /identity?challenge=<C>&key_id=<I>` with no credentials, checks the\n\
+         proof against its own token (and, with the file, the returned addr/nonce against\n\
+         it), and only then sends its authenticated request on the same connection\n\
+         (`chappa-ai-mcp` does exactly this and refuses otherwise). With D = SHA-256(token):\n\
+         C = 32 fresh random bytes; I = the first 16 bytes of the BLAKE3 keyed hash of C\n\
+         under BLAKE3-derive_key(\"chappa-ai control-surface identity key id v2\", D); the\n\
+         proof = the BLAKE3 keyed hash of `C 0x00 addr 0x00 nonce` under\n\
+         BLAKE3-derive_key(\"chappa-ai control-surface identity proof v2\", D). All hex is\n\
+         lowercase. The app keeps only D for an agent token, which is all the proof needs.\n\n\
          Path placeholders: `{{id}}` = terminal id, `{{project}}` = project id, `{{name}}` =\n\
          percent-encoded process name, `{{rid}}` = scratchpad / todo / comment id, `{{record_id}}` =\n\
          a durable row record's uuid.\n\

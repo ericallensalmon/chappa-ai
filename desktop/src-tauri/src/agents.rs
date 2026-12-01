@@ -2148,6 +2148,13 @@ pub fn spawn_agent_with(
     for (k, v) in &req.env {
         tool_env.insert(k.clone(), v.clone());
     }
+    // Where to send the token: below the tool's and the request's own env,
+    // which may name a proxy in front of a container.
+    if let Some(url) = ctx.registry.control_url() {
+        tool_env
+            .entry(crate::caller::URL_ENV.to_owned())
+            .or_insert(url);
+    }
     let env = merge_env(&[], &tool_env, &identity);
     // A json-transport tool is planned as its machine-mode
     // variant (flags prepended, docker `-i` only — a pipe, not a tty).

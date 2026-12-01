@@ -7,7 +7,10 @@
 //! the row it was minted for, and revoked when that row exits or closes. The
 //! child receives it in `CHAPPA_AI_CONTROL_TOKEN` (which `chappa-ai-mcp`
 //! prefers over the token file), so an agent's MCP server speaks with the
-//! agent's authority, never the person's.
+//! agent's authority, never the person's. The child is also told where the
+//! control surface answers (`CHAPPA_AI_CONTROL_URL`), and the surface's
+//! identity proof is keyed by a token's digest, so the agent's MCP server
+//! can find and verify the app with nothing of the person's.
 //!
 //! What a token identifies is decided here, from the token alone: for an
 //! agent token the `X-Chappa-Actor` header is ignored and the actor is the
@@ -21,13 +24,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use chappa_ai_mcp::identity::{token_digest as digest, TokenDigest};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::registry::TermId;
 
 /// The env var an agent's token is delivered in (read by `chappa-ai-mcp`).
 pub const TOKEN_ENV: &str = "CHAPPA_AI_CONTROL_TOKEN";
+/// The env var the control surface's address is delivered in beside the
+/// token (read by `chappa-ai-mcp`, which then needs no endpoint file).
+pub const URL_ENV: &str = "CHAPPA_AI_CONTROL_URL";
 
 /// What an agent token was minted for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -76,16 +82,14 @@ impl Caller {
     }
 }
 
-fn digest(token: &str) -> [u8; 32] {
-    Sha256::digest(token.as_bytes()).into()
-}
-
-/// The live agent tokens. Only a digest of each token is kept: the token
+/// The live agent tokens. Only a digest of each token is kept (the same
+/// digest the control surface's identity proof is keyed by, so an agent's
+/// MCP server can check the app with the agent's own token): the token
 /// itself exists in the child's environment and nowhere in the app after
 /// it is handed over, and nothing here is ever written to disk.
 #[derive(Clone, Default)]
 pub struct AgentTokens {
-    inner: Arc<Mutex<HashMap<[u8; 32], AgentGrant>>>,
+    inner: Arc<Mutex<HashMap<TokenDigest, AgentGrant>>>,
 }
 
 impl AgentTokens {
@@ -104,7 +108,14 @@ impl AgentTokens {
     /// agent token.
     pub fn lookup(&self, presented: &str) -> Option<AgentGrant> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.get(&digest(presented.trim())).cloned()
+        inner.get(&digest(presented)).cloned()
+    }
+
+    /// The digest of every live agent token (what the identity route proves
+    /// with for an agent).
+    pub fn digests(&self) -> Vec<TokenDigest> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.keys().copied().collect()
     }
 
     /// Revoke every token minted for `process_id`. Answers how many went.
@@ -155,7 +166,13 @@ mod tests {
         );
         assert_eq!(tokens.lookup(&b).map(|g| g.process_id), Some(4));
         let other = tokens.mint(grant(5)).unwrap();
+        let mut live = tokens.digests();
+        live.sort();
+        let mut want = vec![digest(&b), digest(&other)];
+        want.sort();
+        assert_eq!(live, want, "the old token's digest is gone with it");
         assert_eq!(tokens.revoke(4), 1);
+        assert_eq!(tokens.digests(), vec![digest(&other)]);
         assert_eq!(tokens.lookup(&b), None);
         assert!(tokens.lookup(&other).is_some());
         assert_eq!(tokens.len(), 1);
