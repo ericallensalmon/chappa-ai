@@ -117,7 +117,9 @@ impl FakeControlServer {
                 let mut pending = Vec::new();
                 while let Some(req) = read_request(&mut stream, &mut pending) {
                     if let Some(query) = req.path.strip_prefix("/identity?") {
-                        let challenge = query.strip_prefix("challenge=").unwrap_or("").to_owned();
+                        let challenge = chappa_ai_mcp::identity::query_value(query, "challenge")
+                            .unwrap_or("")
+                            .to_owned();
                         id_log.lock().unwrap().push(req);
                         let token = expect.lock().unwrap().clone();
                         let proof = identity_proof(&token, &challenge, &bound, NONCE);

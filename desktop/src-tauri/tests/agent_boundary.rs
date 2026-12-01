@@ -67,15 +67,15 @@ fn wait_for<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Option<
     }
 }
 
-/// A child that prints the token it was given, then stays interactive.
+/// A child that prints the token and the control address it was given,
+/// then stays interactive.
 #[cfg(windows)]
 fn token_printer() -> (String, Vec<String>) {
     (
         "cmd".into(),
         vec![
             "/K".into(),
-            "echo".into(),
-            "TOKEN=%CHAPPA_AI_CONTROL_TOKEN%".into(),
+            "echo TOKEN=%CHAPPA_AI_CONTROL_TOKEN%& echo URL=[%CHAPPA_AI_CONTROL_URL%]".into(),
         ],
     )
 }
@@ -86,7 +86,8 @@ fn token_printer() -> (String, Vec<String>) {
         "sh".into(),
         vec![
             "-c".into(),
-            "echo \"TOKEN=$CHAPPA_AI_CONTROL_TOKEN\"; exec sh".into(),
+            "echo \"TOKEN=$CHAPPA_AI_CONTROL_TOKEN\"; echo \"URL=[$CHAPPA_AI_CONTROL_URL]\"; exec sh"
+                .into(),
         ],
     )
 }
@@ -180,8 +181,17 @@ impl World {
             timers,
             ..ControlState::default()
         };
+        // Published as the app does after a bind, so an MCP client can find
+        // and verify this server through the endpoint file.
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_string();
+        let identity =
+            std::sync::Arc::new(control_http::ServerIdentity::for_server(&server, PERSON).unwrap());
+        control_http::publish_endpoint(&config, &identity).unwrap();
+        let addr = identity.addr.clone();
+        let state = ControlState {
+            identity: Some(identity),
+            ..state
+        };
         std::thread::spawn(move || control_http::serve(server, state, PERSON.to_owned()));
         Self {
             _dir: dir,
@@ -256,6 +266,67 @@ impl World {
     fn spawn_terminal(&self, token: &str, body: Value) -> (u16, Value) {
         self.call("POST", "/processes", token, body)
     }
+
+    /// What row `id`'s screen says its `CHAPPA_AI_CONTROL_URL` is (empty
+    /// when it was not set).
+    fn url_on_screen(&self, id: u64) -> String {
+        wait_for(
+            "the control address on screen",
+            Duration::from_secs(15),
+            || {
+                self.screen(id).iter().find_map(|row| {
+                    let at = row.find("URL=[")?;
+                    let rest = &row[at + 5..];
+                    Some(rest[..rest.find(']')?].to_owned())
+                })
+            },
+        )
+    }
+
+    /// An MCP client that finds this server through its endpoint file.
+    fn mcp_via_file(&self, token: &str) -> chappa_ai_mcp::Client {
+        chappa_ai_mcp::Client::from_endpoint_file(
+            control_http::endpoint_path(&self.config),
+            chappa_ai_mcp::TokenSource::Literal(token.into()),
+        )
+    }
+
+    /// An MCP client given the server's address, as an agent that cannot
+    /// read the person's endpoint file is.
+    fn mcp_via_url(&self, url: &str, token: &str) -> chappa_ai_mcp::Client {
+        chappa_ai_mcp::Client::new(url, chappa_ai_mcp::TokenSource::Literal(token.into()))
+    }
+}
+
+/// `GET /identity?<query>` with no credentials at all.
+fn ask_identity(addr: &str, query: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let req =
+        format!("GET /identity?{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw);
+    let status: u16 = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .expect("status line");
+    let payload = text.split("\r\n\r\n").nth(1).unwrap_or("");
+    (status, serde_json::from_str(payload).unwrap_or(Value::Null))
+}
+
+/// Run chappa-ai-mcp's identity check against the world's server with
+/// `token`, through the endpoint file's record (no request is sent after).
+fn identity_check(w: &World, token: &str) -> Result<(), chappa_ai_mcp::ToolError> {
+    let ep = chappa_ai_mcp::identity::read_endpoint_file(&control_http::endpoint_path(&w.config))
+        .unwrap();
+    let mut stream = TcpStream::connect(&w.addr).expect("connect");
+    chappa_ai_mcp::identity::verify_connection(&mut stream, &w.addr, "", token, Some(&ep))
+        .map(|_| ())
 }
 
 /// Settings with the secret scan before agents forced on or off.
@@ -687,5 +758,169 @@ fn an_agent_token_is_revoked_when_its_row_exits() {
     });
     assert_eq!(w.call("GET", "/processes", &token, Value::Null).0, 401);
     assert_eq!(w.call("GET", "/processes", PERSON, Value::Null).0, 200);
+    w.registry.close(id as u32);
+}
+
+/// An agent's MCP server checks the app's identity with the agent's own
+/// token before sending it, both through the endpoint file and through the
+/// address the app hands the agent, and then reaches the agent's own rows.
+/// The person's token passes the same checks.
+#[test]
+fn an_agents_mcp_server_verifies_the_app_with_the_agents_own_token() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let url = format!("http://{}", w.addr);
+    for client in [w.mcp_via_file(&token), w.mcp_via_url(&url, &token)] {
+        let rows = chappa_ai_mcp::call_tool(&client, "list_processes", &json!({}))
+            .unwrap_or_else(|e| panic!("the agent's own token: {e:?}"));
+        let ids: Vec<u64> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_u64())
+            .collect();
+        assert_eq!(ids, vec![id], "the agent sees its own row: {rows}");
+    }
+    for client in [w.mcp_via_file(PERSON), w.mcp_via_url(&url, PERSON)] {
+        chappa_ai_mcp::call_tool(&client, "list_processes", &json!({}))
+            .unwrap_or_else(|e| panic!("the person's token: {e:?}"));
+    }
+    w.registry.close(id as u32);
+}
+
+/// An agent, and a terminal it opens, are told where the app listens
+/// (`CHAPPA_AI_CONTROL_URL`) beside their token, so an agent that cannot
+/// read the person's endpoint file still finds and verifies the app. An
+/// address the spawn request sets itself (a proxy in front of a container)
+/// is kept.
+#[test]
+fn a_spawned_agent_and_its_terminals_are_told_where_the_app_listens() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let url = w.url_on_screen(id);
+    assert_eq!(url, format!("http://{}", w.addr));
+    chappa_ai_mcp::call_tool(&w.mcp_via_url(&url, &token), "list_processes", &json!({}))
+        .unwrap_or_else(|e| panic!("the address the agent was given: {e:?}"));
+
+    let (program, args) = token_printer();
+    let (status, body) = w.spawn_terminal(&token, json!({"command": program, "args": args}));
+    assert_eq!(status, 200, "{body}");
+    let child = body["id"].as_u64().unwrap();
+    assert_eq!(w.url_on_screen(child), url, "a terminal the agent opens");
+
+    let proxy = "http://127.0.0.1:9/behind-a-proxy";
+    let (status, body) = w.call(
+        "POST",
+        "/agents",
+        PERSON,
+        json!({
+            "agent_tool_id": w.tool_id,
+            "project_id": w.project_id,
+            "env": {"CHAPPA_AI_CONTROL_URL": proxy},
+        }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let configured = body["process_id"].as_u64().unwrap();
+    assert_eq!(w.url_on_screen(configured), proxy);
+    for row in [child, configured, id] {
+        w.registry.close(row as u32);
+    }
+}
+
+/// The identity check proves the token, whichever one it is: a token the
+/// app never minted fails it, and so does an agent token once it is
+/// revoked, through the endpoint file and through a configured address
+/// alike, before the token is ever sent. The person's token keeps passing.
+#[test]
+fn the_identity_check_refuses_a_wrong_or_revoked_token() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let url = format!("http://{}", w.addr);
+    identity_check(&w, &token).unwrap();
+    identity_check(&w, PERSON).unwrap();
+    let untrusted = |r: Result<(), chappa_ai_mcp::ToolError>| {
+        matches!(r, Err(chappa_ai_mcp::ToolError::Untrusted(_)))
+    };
+    let wrong = "0".repeat(64);
+    assert!(
+        untrusted(identity_check(&w, &wrong)),
+        "a token never minted"
+    );
+    assert_eq!(w.registry.tokens().revoke(id as u32), 1);
+    assert!(untrusted(identity_check(&w, &token)), "a revoked token");
+    for client in [w.mcp_via_file(&token), w.mcp_via_url(&url, &token)] {
+        let err = chappa_ai_mcp::call_tool(&client, "list_processes", &json!({})).unwrap_err();
+        assert!(
+            matches!(err, chappa_ai_mcp::ToolError::Untrusted(_)),
+            "{err:?}"
+        );
+    }
+    identity_check(&w, PERSON).unwrap();
+    w.registry.close(id as u32);
+}
+
+/// Asked about a key id no live token has, the identity route answers like
+/// it does for a live one: the same fields, the same addr and nonce, a proof
+/// of the same form, the same proof again for the same question and a
+/// different one for a different key id. Asking therefore cannot tell
+/// which tokens are live, not even for a key id seen on the wire before its
+/// token was revoked. A live key id gets the real proof.
+#[test]
+fn an_unknown_key_id_gets_an_answer_shaped_like_a_live_one() {
+    use chappa_ai_mcp::identity::{key_id, token_digest};
+    let w = World::new();
+    let (id, token) = w.agent();
+    let challenge = "5a".repeat(32);
+    let ask = |key: &str| {
+        let (status, body) = ask_identity(&w.addr, &format!("challenge={challenge}&key_id={key}"));
+        assert_eq!(status, 200, "{body}");
+        let fields: Vec<&String> = body.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["addr", "nonce", "proof"], "{body}");
+        let proof = body["proof"].as_str().unwrap().to_owned();
+        assert!(
+            proof.len() == 64
+                && proof
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{proof}"
+        );
+        (body["addr"].clone(), body["nonce"].clone(), proof)
+    };
+    let agent_key = key_id(&token_digest(&token), &challenge);
+    let (addr, nonce, live) = ask(&agent_key);
+    let real = |t: &str| {
+        chappa_ai_mcp::identity_proof(
+            t,
+            &challenge,
+            addr.as_str().unwrap(),
+            nonce.as_str().unwrap(),
+        )
+    };
+    assert_eq!(
+        live,
+        real(&token),
+        "a live agent key id gets the real proof"
+    );
+    let (_, _, person) = ask(&key_id(&token_digest(PERSON), &challenge));
+    assert_eq!(person, real(PERSON));
+
+    let unknown = "c3".repeat(16);
+    let (a2, n2, decoy) = ask(&unknown);
+    assert_eq!((&a2, &n2), (&addr, &nonce));
+    assert_ne!(decoy, live);
+    assert_ne!(decoy, person);
+    assert_eq!(ask(&unknown).2, decoy, "the same question, the same answer");
+    assert_ne!(
+        ask(&"d4".repeat(16)).2,
+        decoy,
+        "another key id, another answer"
+    );
+
+    // The agent's key id, asked again once its token is revoked: an answer
+    // of the same shape that no longer verifies, and stays put.
+    w.registry.tokens().revoke(id as u32);
+    let (_, _, after) = ask(&agent_key);
+    assert_ne!(after, real(&token));
+    assert_eq!(ask(&agent_key).2, after);
     w.registry.close(id as u32);
 }

@@ -617,6 +617,9 @@ pub struct Registry {
     /// The launch gate the spawn path runs when a spawn arrives without a
     /// pass (set once at app setup; see [`crate::spawn_gate`]).
     spawn_gate: Arc<Mutex<Option<Arc<dyn SpawnGate>>>>,
+    /// Where this run's control surface answers (`http://ip:port`), once it
+    /// is serving: handed to every row given an agent token, beside it.
+    control_url: Arc<Mutex<Option<String>>>,
 }
 
 /// Who a spawn is for and what the launch gate said about it.
@@ -664,6 +667,7 @@ impl Registry {
             tokens: AgentTokens::default(),
             launch_files: LaunchFiles::default(),
             spawn_gate: Arc::default(),
+            control_url: Arc::default(),
         }
     }
 
@@ -672,6 +676,23 @@ impl Registry {
     /// The live agent tokens.
     pub fn tokens(&self) -> &AgentTokens {
         &self.tokens
+    }
+
+    /// Record where the control surface answers (see [`Self::control_url`]).
+    pub fn set_control_url(&self, url: String) {
+        *self.control_url.lock().unwrap_or_else(|e| e.into_inner()) = Some(url);
+    }
+
+    /// Where the control surface answers, `None` while it is not serving.
+    /// An agent is told this in `CHAPPA_AI_CONTROL_URL` beside its token: an
+    /// agent running as another user, or in a sandbox, cannot read the
+    /// person's endpoint file, and the token alone does not say where to
+    /// send it.
+    pub fn control_url(&self) -> Option<String> {
+        self.control_url
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The launch files of live agent rows ([`crate::launch_deny`]).

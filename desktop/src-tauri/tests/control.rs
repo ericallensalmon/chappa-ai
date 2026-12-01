@@ -743,10 +743,12 @@ fn the_identity_route_needs_no_token_and_proves_the_token() {
     let token = "t0ken-for-identity";
     let (addr, identity) = start_published(dir.path(), token);
     let challenge = "ab".repeat(32);
+    let key_id =
+        chappa_ai_mcp::identity::key_id(&chappa_ai_mcp::identity::token_digest(token), &challenge);
     let (status, body) = http(
         &addr,
         "GET",
-        &format!("/identity?challenge={challenge}"),
+        &format!("/identity?challenge={challenge}&key_id={key_id}"),
         None,
         "",
     );
@@ -760,9 +762,18 @@ fn the_identity_route_needs_no_token_and_proves_the_token() {
     // Everything else still requires the token.
     let (status, _) = http(&addr, "GET", "/", None, "");
     assert_eq!(status, 401);
-    // A malformed challenge is refused rather than signed.
-    let (status, _) = http(&addr, "GET", "/identity?challenge=short", None, "");
-    assert_eq!(status, 400);
+    // A malformed challenge or key id is refused rather than signed, and so
+    // is a request without a key id (a client from before key ids).
+    for query in [
+        format!("challenge=short&key_id={key_id}"),
+        format!("challenge={challenge}&key_id=short"),
+        format!("challenge={challenge}&key_id={}", key_id.to_uppercase()),
+        format!("challenge={challenge}"),
+        format!("key_id={key_id}"),
+    ] {
+        let (status, _) = http(&addr, "GET", &format!("/identity?{query}"), None, "");
+        assert_eq!(status, 400, "{query}");
+    }
     let (status, _) = http(&addr, "GET", "/identity", None, "");
     assert_eq!(status, 400);
 }

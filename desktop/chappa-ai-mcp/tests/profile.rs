@@ -153,7 +153,9 @@ fn start_profile_app(token: &str, nonce: &str, marker: &str) -> String {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             while let Some(head) = read_head(&mut reader) {
                 let path = head[0].split_whitespace().nth(1).unwrap_or("").to_owned();
-                if let Some(challenge) = path.strip_prefix("/identity?challenge=") {
+                if let Some(query) = path.strip_prefix("/identity?") {
+                    let challenge =
+                        chappa_ai_mcp::identity::query_value(query, "challenge").unwrap_or("");
                     let proof = identity_proof(&token, challenge, &bound, &nonce);
                     let body = serde_json::json!({"addr": bound, "nonce": nonce, "proof": proof});
                     reply(&mut stream, 200, &body.to_string(), false);
