@@ -1567,6 +1567,7 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
             cols,
             rows,
             handoff: None,
+            run_as: None,
         },
         None,
         &settings,
@@ -1590,6 +1591,7 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                         kind: "terminal",
                         project_id: None,
                         agent_tool_id: None,
+                        run_as: None,
                         parent_process_id: caller.grant().map(|g| g.process_id),
                         record_id: None,
                         last_run: None,
@@ -2214,6 +2216,7 @@ fn spawn_agent(state: &ControlState, params: &Params, _: &str, body: &str) -> Re
                         kind: "agent",
                         project_id: resp.agent.project_id,
                         agent_tool_id: Some(resp.agent.tool_id),
+                        run_as: resp.agent.run_as.clone(),
                         parent_process_id: resp.agent.parent_process_id,
                         record_id: resp.record_id.clone(),
                         last_run: state.registry.run_head(resp.process_id),
@@ -2422,7 +2425,10 @@ first line `[from <row name> (process <id>) · agent]` that the body cannot forg
 shape are removed from it first), and raw `/bytes` into another agent's terminal are refused. \
 Settings, trust and acknowledgements are not on this surface at all.\n\n\
 **This boundary is complete only for agents that cannot read the person's files** — containerised \
-(docker-exec) tools that see only their own workspace. An agent running unsandboxed on the host, with a \
+(docker-exec) tools that see only their own workspace, and tools set to run as a separate local account \
+that passes the app's separate-user check at every launch (not the person, not an administrator or in a \
+container-engine group, unable to read the person's home, the app's folders or the token; Settings shows \
+such a tool as \"separate user — checked\"). An agent running unsandboxed on the host, with a \
 shell, as the same OS user, can still read `<app-config>/control_token` and act as the person, and can edit \
 the app's own files. Nothing here can tell such an agent from the person. A guard rail for host Claude \
 Code tools: each launch is given a settings file of its own (owner-only, in the app's data folder, removed \

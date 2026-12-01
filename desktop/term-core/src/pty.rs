@@ -35,6 +35,11 @@ pub struct PtySpec {
     /// Bytes the child reads from a pipe it inherits, instead of from its
     /// environment or a file (see [`Handoff`]).
     pub handoff: Option<Handoff>,
+    /// Run the child as another account (Windows: through a relay at low
+    /// integrity, see [`crate::run_as`]). Unix callers wrap the command with
+    /// [`crate::run_as::sudo_argv`] instead; a spec carrying this there is
+    /// refused rather than run as the current user.
+    pub run_as: Option<crate::run_as::RunAs>,
 }
 
 /// The variable a child handed a [`Handoff`] finds the pipe's number in (a
@@ -139,6 +144,9 @@ impl PtySession {
     /// the inherited environment. Fails loudly (Err carrying the OS
     /// message) rather than returning a half-open session.
     pub fn spawn(spec: &PtySpec) -> Result<Self> {
+        if let Some(run_as) = &spec.run_as {
+            return Self::spawn_as(spec, run_as);
+        }
         // Every pty child goes through here, so this is the one place a
         // batch-file program is checked for arguments cmd.exe would parse.
         #[cfg(windows)]
@@ -187,6 +195,39 @@ impl PtySession {
             writer: Arc::new(Mutex::new(writer)),
             reader: Some(reader),
         })
+    }
+
+    /// [`PtySession::spawn`] for a child that runs as another account.
+    #[cfg(windows)]
+    fn spawn_as(spec: &PtySpec, run_as: &crate::run_as::RunAs) -> Result<Self> {
+        if spec.handoff.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a handoff cannot reach a child that runs as another account",
+            ));
+        }
+        guard_batch_args(spec)?;
+        let (master, child) = crate::run_as::spawn_relayed(spec, run_as)?;
+        let reader = master.try_clone_reader().map_err(to_io_err)?;
+        let writer = master.take_writer().map_err(to_io_err)?;
+        Ok(Self {
+            master,
+            child,
+            writer: Arc::new(Mutex::new(writer)),
+            reader: Some(reader),
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn spawn_as(_spec: &PtySpec, run_as: &crate::run_as::RunAs) -> Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "refusing to start a child as {} here: on this platform the caller wraps \
+                 the command with sudo",
+                run_as.account()
+            ),
+        ))
     }
 
     /// Blocking reader for the actor thread. Returns an error on a second

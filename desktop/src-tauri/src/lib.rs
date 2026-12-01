@@ -24,6 +24,7 @@ pub mod quit_guard;
 pub mod records;
 pub mod registry;
 pub mod roots;
+pub mod run_as;
 pub mod scan_config;
 pub mod secret_scan;
 pub mod settings;
@@ -423,6 +424,9 @@ pub fn run() {
         agent_tools::delete_agent_tool,
         agent_tools::parse_agent_command,
         agent_tools::agent_tool_template,
+        run_as::check_run_as_account,
+        run_as::store_run_as_password,
+        run_as::forget_run_as_password,
         agents::spawn_agent,
         agents::send_agent_input,
         agents::get_agent_events,
@@ -521,6 +525,9 @@ pub fn run() {
         agent_tools::delete_agent_tool,
         agent_tools::parse_agent_command,
         agent_tools::agent_tool_template,
+        run_as::check_run_as_account,
+        run_as::store_run_as_password,
+        run_as::forget_run_as_password,
         agents::spawn_agent,
         agents::send_agent_input,
         agents::get_agent_events,

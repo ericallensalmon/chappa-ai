@@ -169,6 +169,7 @@ fn stage() -> Option<Stage> {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         })
         .unwrap();
     // The source's process row: a plain shell standing in for the launched
@@ -194,6 +195,7 @@ fn stage() -> Option<Stage> {
                     cols: 80,
                     rows: 24,
                     handoff: None,
+                    run_as: None,
                 },
                 scrollback_lines: 1000,
                 ..ActorConfig::default()
@@ -888,6 +890,7 @@ fn spawn_working_dir_is_checked_against_the_roots() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         })
         .unwrap();
     let registry = Registry::with_docker(FakeDocker::new());

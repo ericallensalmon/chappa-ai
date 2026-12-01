@@ -205,10 +205,31 @@ and another agent sees who sent it. Trust, acknowledgements and settings
 are not reachable over the control surface at all.
 
 This boundary is complete only for agents that cannot read your files:
-tools running in a container that sees only their workspace. An agent
-running unsandboxed on your computer, with a shell, as you, can read your
-token file and the app's own files, and then act as you; nothing in the app
-can tell it from you.
+tools running in a container that sees only their workspace, and tools set
+to run as a separate limited account on this computer. An agent running
+unsandboxed on your computer, with a shell, as you, can read your token
+file and the app's own files, and then act as you; nothing in the app can
+tell it from you.
+
+**Agents as separate users.** Settings ▸ Agents ▸ "Run as" starts a tool's
+CLI as another local account; the app keeps the terminal and the row, only
+the program changes hands, and the row says "as <account>". Before every
+launch the app checks the account and refuses one that is you, an
+administrator (or in a sudo, wheel or admin group), in a container-engine
+or hypervisor group (docker, docker-users, Hyper-V Administrators and the
+like), or able to read your home, the app's folders or your token; a
+passing account shows "separate user — checked". On Linux and macOS the
+app starts it with `sudo -n`, under a sudoers line Settings shows (it lets
+you start only that CLI as that account, without a password; never the
+reverse), keeping only the agent's own variables. On Windows you store the
+account's password once in the system credential prompt (kept in
+Credential Manager; whoever reads it can only become the weaker account),
+the app must be installed for all users so the account can run it, and
+the CLI runs at low integrity so it cannot type into or control your
+windows; label the account's profile and the project folder for low
+integrity (`icacls <folder> /setintegritylevel (OI)(CI)low`) so it can
+write there. Give the account its own CLI login and git identity and reach
+the project through a group you grant; pushing stays with you.
 
 One guard rail raises that bar for Claude Code tools: at each launch the
 app hands the CLI deny rules for the app's own folders and your other open

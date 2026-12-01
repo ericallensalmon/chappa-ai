@@ -61,6 +61,7 @@ fn spec() -> PtySpec {
         cols: 80,
         rows: 24,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -85,6 +86,7 @@ fn docker_meta(nspid: NsPid) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Default::default(),
         awaiting_input: false,
+        run_as: None,
     }
 }
 
@@ -298,6 +300,7 @@ fn host_tool(tools: &AgentToolsState, name: &str, max_busy: Option<u32>) -> Agen
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         })
         .unwrap()
 }
@@ -600,6 +603,7 @@ fn json_transport_spawns_over_pipes_and_flips_awaiting_input() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         })
         .unwrap();
     // A json transport on a type without a machine mode is refused at upsert.
@@ -800,6 +804,7 @@ fn json_transport_spawn_failure_and_per_turn_idle() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
             enabled: true,
             ..AgentTool::default()
         })
@@ -844,6 +849,7 @@ fn json_transport_spawn_failure_and_per_turn_idle() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
             enabled: true,
             ..AgentTool::default()
         })
@@ -962,6 +968,7 @@ fn json_persistent_no_prompt_spawn_is_awaiting_after_the_ready_signal() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
             enabled: true,
             ..AgentTool::default()
         })
@@ -1071,6 +1078,7 @@ fn json_persistent_child_exit_clears_awaiting_on_the_record() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
             enabled: true,
             ..AgentTool::default()
         })
@@ -1264,6 +1272,7 @@ fn docker_tools(dir: &std::path::Path, extra_container: Option<&str>) -> AgentTo
         hooks_opt_out: false,
         agent_args_allowed: Vec::new(),
         agent_args_any: false,
+        run_as: None,
     };
     tools.upsert(tool.clone()).unwrap();
     if let Some(container) = extra_container {
@@ -1792,6 +1801,7 @@ fn an_agent_settings_file_written_during_a_run_is_found_when_the_agent_exits() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         })
         .unwrap();
     let registry = Registry::with_docker(FakeDocker::new());

@@ -455,6 +455,9 @@ pub struct AgentMeta {
     /// never stored: the value in the entry is always false. Always false
     /// for tty agents.
     pub awaiting_input: bool,
+    /// The local account the CLI runs as (the row shows "as <account>");
+    /// `None` = the person.
+    pub run_as: Option<String>,
 }
 
 impl AgentMeta {
@@ -2070,6 +2073,28 @@ pub fn spawn_agent_with(
         },
     )?;
     let cwd: Option<PathBuf> = pass.cwd().map(Path::to_path_buf);
+    // A tool that runs as another account starts only while that account
+    // is a separate limited user: checked again at every launch, since its
+    // groups or the folders' permissions can change after Settings showed
+    // it. Refused before a token, a record or a row exists.
+    let run_as = match &tool.run_as {
+        // A hand-edited store can pair the two; the container decides its
+        // user, so nothing would run as the account.
+        Some(_) if tool.runtime.is_docker() => {
+            return Err(format!(
+                "{} a docker-exec tool cannot run as another account",
+                crate::run_as::REFUSAL_LEAD
+            ))
+        }
+        Some(account) => {
+            let probe = crate::run_as::Probe::for_folders(
+                crate::run_as::app_folders(ctx.registry),
+                &tool.program,
+            );
+            Some(crate::run_as::prepare(account, &probe)?)
+        }
+        None => None,
+    };
     let uuid = new_uuid()?;
     // The guard check and the entry that makes the NEXT check see this
     // spawn happen under one lock: two concurrent spawns can otherwise both
@@ -2136,6 +2161,12 @@ pub fn spawn_agent_with(
         })?),
         Transport::Tty => None,
     };
+    if json_mode.is_some() && matches!(run_as, Some(crate::run_as::Launch::Relay(_))) {
+        return Err(format!(
+            "{} a tool that runs as another account uses the terminal transport here",
+            crate::run_as::REFUSAL_LEAD
+        ));
+    }
     // A resume: the tool's own resume words with the saved id filled in.
     // They go BEFORE the tool's own args (a per-turn json CLI continues
     // through the adapter's `-s` instead, so nothing is added there).
@@ -2229,6 +2260,31 @@ pub fn spawn_agent_with(
                 crate::launch_deny::prepare_launch(&plan.args, &denied, cwd.as_deref(), &file)?;
         }
     }
+    // As another account: through sudo, keeping by name only the variables
+    // set here for the agent (its tool env, identity and scoped token; the
+    // person token is never among them), or through the relay.
+    let mut relay = None;
+    match run_as {
+        Some(crate::run_as::Launch::Sudo {
+            sudo,
+            account,
+            program,
+        }) => {
+            let mut keep: Vec<String> = plan.env.iter().map(|(k, _)| k.clone()).collect();
+            keep.extend(["TERM".to_owned(), "COLORTERM".to_owned()]);
+            let (command, args) = term_core::run_as::sudo_argv(
+                &sudo.display().to_string(),
+                &account,
+                &program.display().to_string(),
+                &plan.args,
+                &keep,
+            );
+            plan.command = command;
+            plan.args = args;
+        }
+        Some(crate::run_as::Launch::Relay(r)) => relay = Some(r),
+        None => {}
+    }
     let cols = req.cols.unwrap_or(80).clamp(1, 4096);
     let rows = req.rows.unwrap_or(24).clamp(1, 4096);
     let cfg = ActorConfig {
@@ -2244,6 +2300,7 @@ pub fn spawn_agent_with(
             cols,
             rows,
             handoff: None,
+            run_as: relay,
         },
         scrollback_lines: 10_000,
         synthetic_prompt_marks: settings.synthetic_prompt_marks,
@@ -2283,6 +2340,7 @@ pub fn spawn_agent_with(
         bridge: Bridge::Ok,
         transport: tool.transport,
         awaiting_input: false,
+        run_as: tool.run_as.clone(),
     };
     // The durable half, BEFORE the terminal: the record (new, or the one
     // being started again) and its fresh run, so the registry binding names
@@ -2539,6 +2597,7 @@ pub fn spawn_agent_with(
                 kind: "agent",
                 project_id: req.project_id,
                 agent_tool_id: Some(tool.id),
+                run_as: tool.run_as.clone(),
                 parent_process_id,
                 record_id: record_id.clone(),
                 last_run: ctx.registry.run_head(id),
@@ -3656,6 +3715,7 @@ mod tests {
             bridge: Bridge::Ok,
             transport: Transport::Tty,
             awaiting_input: false,
+            run_as: None,
         }
     }
 

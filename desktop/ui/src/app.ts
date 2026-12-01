@@ -122,6 +122,9 @@ export interface AgentEntry {
    *  for a root. IMMUTABLE: a parent's exit/close never changes this (the
    *  frontend promotes the orphan); closing a parent closes only that row. */
   parentId: number | null;
+  /** The local account the CLI runs as (the row says "as <account>");
+   *  null / absent = you. */
+  runAs?: string | null;
 }
 
 /** Whether a rail status counts as alive (a dead entry is never "waiting"). */
@@ -345,6 +348,11 @@ export function agentMenuEntries(
       ? { type: "item", action: "remove", label: "Remove agent", disabled: true, title: "Stop the agent first" }
       : item("remove", "Remove agent"),
   ];
+}
+
+/** The rail tag for an agent that runs as another account. */
+export function runAsLabel(account: string): string {
+  return `as ${account}`;
 }
 
 /** A bridge fault is `container-down` or `stale` — anything but `ok`. */
@@ -972,6 +980,7 @@ const APP_CSS = `
 .chappa-process-name{font:13px system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-process-badge{flex:none;font:10px ui-monospace,monospace;letter-spacing:.05em;color:#8b949e;border:1px solid #2a2c31;border-radius:4px;padding:0 4px;}
 .chappa-process-badge.auto{color:#d29922;border-color:#5a4a17;}
+.chappa-rail-runas{flex:none;font:10px ui-monospace,monospace;color:#8b949e;border:1px solid #2a2c31;border-radius:4px;padding:0 4px;}
 .chappa-process-cmd{font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
 .chappa-process-side{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:4px;}
 .chappa-status-pill{font:11px ui-monospace,monospace;color:#6b7280;}
@@ -2640,6 +2649,7 @@ export class App {
       project_id: p.project_id,
       agent_tool_id: p.agent_tool_id,
       // The broadcast carries the parent so the row nests immediately.
+      run_as: p.run_as ?? null,
       parent_id: p.parent_process_id ?? null,
       record_id: p.record_id ?? null,
       record_kind: p.record_kind,
@@ -2739,6 +2749,7 @@ export class App {
           project_id: t.project_id ?? null,
           agent_tool_id: t.agent_tool_id ?? null,
           parent_id: t.parent_process_id ?? null,
+          run_as: t.run_as ?? null,
           record_id: t.record_id ?? null,
           status: t.status as RailStatus,
           exit_code: t.exit_code ?? null,
@@ -2768,6 +2779,8 @@ export class App {
     kind: "terminal" | "agent" | "process";
     project_id: number | null;
     agent_tool_id: number | null;
+    /** An agent row's account, when it is not you. */
+    run_as?: string | null;
     /** The spawning process's id — the forest nests this row under
      *  it when that parent is on the same surface. */
     parent_id: number | null;
@@ -2823,6 +2836,7 @@ export class App {
           bridge: "ok",
           transport: "tty",
           parentId: f.parent_id,
+          runAs: f.run_as ?? null,
         },
       };
     } else if (f.kind === "process") {
@@ -4181,6 +4195,14 @@ export class App {
         model.title = `model ${entry.agent.model}`;
         row.append(model);
       }
+      // A CLI that runs as another account says which.
+      if (entry.agent.runAs) {
+        const account = document.createElement("span");
+        account.className = "chappa-rail-runas";
+        account.textContent = runAsLabel(entry.agent.runAs);
+        account.title = `runs as the local account ${entry.agent.runAs}`;
+        row.append(account);
+      }
       if (entry.agent.runtime.kind === "docker_exec") {
         const container = document.createElement("span");
         const status = entry.agent.container?.status ?? "unknown";
@@ -4529,6 +4551,7 @@ export class App {
           // passes no actor, so the spawn records `null`); a backend-spawned
           // child nests under its recorded parent.
           parentId: resp.agent.parent_process_id ?? null,
+          runAs: resp.agent.run_as ?? null,
         },
         ...(resp.record_id ? { recordId: resp.record_id } : {}),
       });

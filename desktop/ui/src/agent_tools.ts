@@ -119,6 +119,7 @@ export function templateFor(toolType: AgentToolType, os: HostOs = detectHostOs()
     session_capture: sessionCaptureFor(toolType),
     agent_args_allowed: [],
     agent_args_any: false,
+    run_as: null,
   };
 }
 
@@ -134,6 +135,7 @@ export function cloneTool(t: AgentTool): AgentTool {
     session_capture: { ...(t.session_capture ?? { kind: "none" }) },
     agent_args_allowed: [...(t.agent_args_allowed ?? [])],
     agent_args_any: t.agent_args_any ?? false,
+    run_as: t.run_as ?? null,
   };
 }
 

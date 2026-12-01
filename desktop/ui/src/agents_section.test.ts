@@ -12,6 +12,7 @@ import {
   type AgentToolsListing,
 } from "./agent_tools";
 import { stubSettings } from "./term/test-utils";
+import type { AccountReportDto } from "./ipc";
 
 const FLUSH = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -531,6 +532,99 @@ describe("the launch protection line", () => {
     await FLUSH();
     expect(line(1).dataset.protection).toBe("bypass");
     expect(line(1).textContent).toContain("not protected");
+    s.dispose();
+  });
+
+  it("run as: saved with the tool, Check shows a failing account's reasons and the sudoers rule, and the row shows the verdict", async () => {
+    const api = fakeApi([]);
+    const store = new AgentToolsStore(api);
+    const settings = stubSettings();
+    await settings.store.load();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const reports: Record<string, AccountReportDto> = {
+      me: {
+        account: "me",
+        passed: false,
+        summary: "this is your own account: the agent would run as you",
+        checks: [{ id: "not-person", ok: false, text: "this is your own account: the agent would run as you" }],
+        sudoers_rule: "me ALL=(me) NOPASSWD:SETENV: /usr/bin/claude",
+      },
+      agent1: {
+        account: "agent1",
+        passed: true,
+        summary: "separate user — checked",
+        checks: [],
+        sudoers_rule: "me ALL=(agent1) NOPASSWD:SETENV: /usr/bin/claude",
+      },
+    };
+    const accounts = {
+      check: vi.fn(async (account: string) => reports[account]),
+      storePassword: vi.fn(async () => {}),
+      forgetPassword: vi.fn(async () => {}),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, accounts, windows: false });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    const runAs = field<HTMLInputElement>(modal, "run_as");
+    expect(runAs.value).toBe("");
+    // No password buttons off Windows; the hint names the sudoers rule.
+    expect(modal.querySelector('[data-action="storeRunAsPassword"]')).toBeNull();
+    expect(modal.querySelector(".chappa-agent-runas-hint")?.textContent).toMatch(/sudoers line/);
+    runAs.value = "me";
+    action(modal, "checkRunAs").click();
+    await FLUSH();
+    const summary = modal.querySelector<HTMLElement>(".chappa-agent-runas-summary")!;
+    expect(summary.dataset.passed).toBe("false");
+    expect(summary.textContent).toBe("not a separate user: this is your own account: the agent would run as you");
+    expect(modal.querySelector(".chappa-agent-sudoers")?.textContent).toBe("me ALL=(me) NOPASSWD:SETENV: /usr/bin/claude");
+    runAs.value = " agent1 ";
+    action(modal, "saveAgent").click();
+    await FLUSH();
+    expect(api.tools()[0].run_as).toBe("agent1");
+    await FLUSH();
+    const row = host.querySelector<HTMLElement>(".chappa-agent-runas-check")!;
+    expect(row.dataset.passed).toBe("true");
+    expect(row.textContent).toBe("separate user — checked");
+    // Emptying the field runs the tool as you again.
+    action(host, "editAgent").click();
+    field<HTMLInputElement>(s.modalElement!, "run_as").value = "";
+    action(s.modalElement!, "saveAgent").click();
+    await FLUSH();
+    expect(api.tools()[0].run_as).toBeNull();
+    s.dispose();
+  });
+
+  it("run as on Windows: the password goes through the system prompt, never a field of the app's own", async () => {
+    const { host } = await section([]);
+    const accounts = {
+      check: vi.fn(async (account: string) => ({ account, passed: false, summary: "no password", checks: [], password_stored: false })),
+      storePassword: vi.fn(async () => {}),
+      forgetPassword: vi.fn(async () => {}),
+    };
+    const api = fakeApi([]);
+    const store = new AgentToolsStore(api);
+    const settings = stubSettings();
+    await settings.store.load();
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, accounts, windows: true });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    s.element.querySelector<HTMLSelectElement>('[data-field="newAgentType"]')!.value = "claude";
+    action(s.element, "addAgent").click();
+    const modal = s.modalElement!;
+    expect(modal.querySelector('input[type="password"]')).toBeNull();
+    field<HTMLInputElement>(modal, "run_as").value = "agent1";
+    action(modal, "storeRunAsPassword").click();
+    await FLUSH();
+    expect(accounts.storePassword).toHaveBeenCalledWith("agent1");
+    // A stored password is followed by a fresh check.
+    expect(accounts.check).toHaveBeenCalledWith("agent1", expect.any(String));
+    expect(modal.querySelector(".chappa-agent-runas-hint")?.textContent).toMatch(/low integrity/);
     s.dispose();
   });
 });

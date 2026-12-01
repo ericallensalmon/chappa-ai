@@ -265,6 +265,7 @@ pub(crate) fn to_pty_spec(dto: PtySpecDto, settings: &Settings) -> PtySpec {
         cols: dto.cols.unwrap_or(80),
         rows: dto.rows.unwrap_or(24),
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -395,6 +396,7 @@ fn spawn_plain_terminal(
             kind: "terminal",
             project_id: None,
             agent_tool_id: None,
+            run_as: None,
             parent_process_id: None,
             record_id: None,
             last_run: None,
@@ -489,6 +491,7 @@ fn spawn_terminal_record_with(
                 kind: "terminal",
                 project_id: scope.project_id(),
                 agent_tool_id: None,
+                run_as: None,
                 parent_process_id: None,
                 record_id: Some(record.record_id.clone()),
                 last_run: registry.run_head(id),

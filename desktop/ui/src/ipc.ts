@@ -299,6 +299,8 @@ export interface AgentToolDto {
   agent_args_allowed?: string[];
   /** Agents may pass any `extra_args` to this tool (off by default). */
   agent_args_any?: boolean;
+  /** The local account the CLI runs as; absent / null = you. */
+  run_as?: string | null;
 }
 
 export type AgentTransport = "tty" | "json";
@@ -363,6 +365,8 @@ export interface AgentMetaDto {
   transport: AgentTransport;
   /** The json transport's typed "waiting for input" fact. */
   awaiting_input: boolean;
+  /** The local account the CLI runs as; null / absent = you. */
+  run_as?: string | null;
 }
 
 /** One typed event from a json-transport agent (`agent://event`
@@ -495,7 +499,7 @@ export interface AgentToolsListingDto {
 
 /** One tool's launch protection, as Rust words it. */
 export interface ToolProtectionDto {
-  kind: "protected" | "bypass" | "auto" | "unsupported" | "container";
+  kind: "protected" | "bypass" | "auto" | "unsupported" | "container" | "separate_user";
   label: string;
   detail: string;
 }
@@ -506,6 +510,39 @@ export function listAgentTools(): Promise<AgentToolsListingDto> {
 
 export function upsertAgentTool(tool: AgentToolDto): Promise<AgentToolDto> {
   return gatedCall("upsert_agent_tool", { tool });
+}
+
+/** One line of the separate-user check. */
+export interface AccountCheckDto {
+  id: string;
+  ok: boolean;
+  text: string;
+}
+
+/** Whether an account is a separate limited user an agent may run as. */
+export interface AccountReportDto {
+  account: string;
+  passed: boolean;
+  /** "separate user — checked", or what failed. */
+  summary: string;
+  checks: AccountCheckDto[];
+  /** Linux / macOS: the sudoers line that lets you start the tool as it. */
+  sudoers_rule?: string | null;
+  /** Windows: whether its password is kept in Credential Manager. */
+  password_stored?: boolean | null;
+}
+
+export function checkRunAsAccount(account: string, program: string): Promise<AccountReportDto> {
+  return call("check_run_as_account", { account, program });
+}
+
+/** Windows: the system credential prompt for the account's password. */
+export function storeRunAsPassword(account: string): Promise<void> {
+  return call("store_run_as_password", { account });
+}
+
+export function forgetRunAsPassword(account: string): Promise<void> {
+  return call("forget_run_as_password", { account });
 }
 
 /** Rejects with a message NAMING the live processes when one references the
@@ -788,6 +825,8 @@ export interface TerminalInfoDto {
   kind?: "terminal" | "agent" | "process";
   project_id?: number | null;
   agent_tool_id?: number | null;
+  /** An agent row's account, when it is not you. */
+  run_as?: string | null;
   /** The spawning process's registry id — the rail nests this row
    *  under it; null for a root. */
   parent_process_id?: number | null;
@@ -817,6 +856,8 @@ export interface TerminalCreatedEvent {
   kind: "terminal" | "agent" | "process";
   project_id: number | null;
   agent_tool_id: number | null;
+  /** An agent row's account, when it is not you. */
+  run_as?: string | null;
   /** The spawning process's registry id — the rail nests this row
    *  under it; null for a root. */
   parent_process_id: number | null;

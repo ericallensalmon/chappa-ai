@@ -27,6 +27,7 @@ fn cfg(cols: u16, rows: u16) -> ActorConfig {
             cols,
             rows,
             handoff: None,
+            run_as: None,
         },
         scrollback_lines: 10_000,
         // Settings at their defaults: synthetic marks OFF,
@@ -1581,6 +1582,7 @@ fn kill_terminates_running_child_promptly() {
             cols: 20,
             rows: 5,
             handoff: None,
+            run_as: None,
         },
         scrollback_lines: 10_000,
         ..ActorConfig::default()
@@ -1624,6 +1626,7 @@ fn real_pty_smoke() {
             cols: 20,
             rows: 5,
             handoff: None,
+            run_as: None,
         },
         scrollback_lines: 10_000,
         ..ActorConfig::default()
@@ -1957,6 +1960,7 @@ fn poke_makes_an_idle_shell_talk() {
             cols: 80,
             rows: 24,
             handoff: None,
+            run_as: None,
         },
         scrollback_lines: 100,
         ..ActorConfig::default()

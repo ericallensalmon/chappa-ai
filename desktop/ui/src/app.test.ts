@@ -4857,7 +4857,7 @@ describe("App agents", () => {
         ...resp,
         name: tool.name,
         container: tool.runtime.kind === "docker_exec" ? resp.container : undefined,
-        agent: { ...resp.agent, model: tool.model, runtime: tool.runtime, transport: tool.transport, tool_type: tool.tool_type },
+        agent: { ...resp.agent, model: tool.model, runtime: tool.runtime, transport: tool.transport, tool_type: tool.tool_type, run_as: tool.run_as ?? null },
       };
     });
   }
@@ -4906,6 +4906,23 @@ describe("App agents", () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
     await FLUSH();
     expect(api.sendAgentInput).toHaveBeenCalledTimes(1);
+    panelDispose(app);
+  });
+
+  it("an agent that runs as another account says so on its rail row; one that runs as you says nothing", async () => {
+    const asAgent = dockerTool(8, { name: "separate", tool_type: "claude", program: "claude", args: [], runtime: { kind: "host" }, run_as: "agent1" });
+    const asMe = dockerTool(9, { name: "mine", tool_type: "claude", program: "claude", args: [], runtime: { kind: "host" } });
+    const { api, root, app } = await mountedWithAgents([asAgent, asMe]);
+    spawnFor(api, [asAgent, asMe]);
+    await app.spawnAgent(8);
+    await app.spawnAgent(9);
+    await FLUSH();
+    const rows = [...root.querySelectorAll<HTMLElement>(".chappa-rail-item.agent")];
+    const tags = rows.map((r) => r.querySelector(".chappa-rail-runas")?.textContent ?? null);
+    expect(tags.filter((t) => t !== null)).toEqual(["as agent1"]);
+    expect(rows.find((r) => r.querySelector(".chappa-rail-runas"))!.querySelector(".chappa-rail-runas")!.getAttribute("title")).toBe(
+      "runs as the local account agent1",
+    );
     panelDispose(app);
   });
 

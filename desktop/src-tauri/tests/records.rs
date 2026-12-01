@@ -64,6 +64,7 @@ fn echo_exit_spec() -> PtySpec {
         cols: 40,
         rows: 6,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -77,6 +78,7 @@ fn echo_exit_spec() -> PtySpec {
         cols: 40,
         rows: 6,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -95,6 +97,7 @@ fn lingering_spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -108,6 +111,7 @@ fn lingering_spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -245,6 +249,7 @@ fn host_tool(tools: &AgentToolsState, name: &str) -> AgentTool {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         })
         .unwrap()
 }

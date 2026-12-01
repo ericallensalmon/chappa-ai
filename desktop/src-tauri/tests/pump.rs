@@ -43,6 +43,7 @@ fn spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -56,6 +57,7 @@ fn spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 

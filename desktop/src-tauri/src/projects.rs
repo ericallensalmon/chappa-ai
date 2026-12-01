@@ -842,6 +842,7 @@ fn build_spec(def: &ProcessDef, root: &Path, settings: &Settings) -> Result<PtyS
         cols: 80,
         rows: 24,
         handoff: None,
+        run_as: None,
     })
 }
 
@@ -1076,6 +1077,7 @@ fn spawn_process(
             kind: "process",
             project_id: Some(project_id),
             agent_tool_id: None,
+            run_as: None,
             parent_process_id: None,
             record_id,
             last_run: registry.run_head(term_id),

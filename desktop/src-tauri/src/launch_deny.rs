@@ -476,9 +476,13 @@ pub fn prepare_launch(
 
 /// Whether the app adds deny rules when it launches `tool`: a Claude Code
 /// tool running on this machine (a container's CLI sees its own
-/// filesystem, where these paths mean nothing).
+/// filesystem, where these paths mean nothing). A tool that runs as
+/// another account gets none: that account cannot read the launch file in
+/// the app's folders, and the operating system keeps it out of them.
 pub fn applies(tool: &AgentTool) -> bool {
-    tool.tool_type == ToolType::Claude && matches!(tool.runtime, Runtime::Host)
+    tool.tool_type == ToolType::Claude
+        && matches!(tool.runtime, Runtime::Host)
+        && tool.run_as.is_none()
 }
 
 /// The flag among `args` (up to `--`) that starts Claude Code with its
@@ -545,6 +549,9 @@ pub enum ProtectionKind {
     Unsupported,
     /// The CLI runs in a container; host paths mean nothing there.
     Container,
+    /// The CLI runs as another local account; whether that account is a
+    /// separate limited user is the account check's verdict.
+    SeparateUser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -567,6 +574,18 @@ read these folders. A guard rail for an agent whose permissions are limited, not
 /// object its own `--settings` names, when it could be read: a
 /// `permissions.defaultMode` there decides the mode as a flag would.
 pub fn protection_of(tool: &AgentTool, own_settings: Option<&Value>) -> ToolProtection {
+    if let Some(account) = &tool.run_as {
+        return ToolProtection {
+            kind: ProtectionKind::SeparateUser,
+            label: format!("runs as {account}"),
+            detail: format!(
+                "The CLI runs as the local account \"{account}\". It is a boundary only while that \
+                 account passes the separate-user check (not you, not an administrator, not in a \
+                 container-engine group, unable to read your home, the app's folders or your token); \
+                 the app checks at every launch and refuses an account that fails."
+            ),
+        };
+    }
     let unsupported = |why: &str| {
         ToolProtection {
         kind: ProtectionKind::Unsupported,
@@ -1065,5 +1084,18 @@ mod tests {
         assert!(!applies(&docker));
         assert_eq!(protection_of(&docker, None).kind, ProtectionKind::Container);
         assert!(applies(&AgentTool::template(ToolType::Claude)));
+    }
+
+    #[test]
+    fn a_tool_that_runs_as_another_account_gets_no_launch_file_and_says_whose_it_is() {
+        let mut tool = AgentTool::template(ToolType::Claude);
+        tool.run_as = Some("agent1".into());
+        // That account cannot read a file in the app's folders; the
+        // operating system keeps it out of them instead.
+        assert!(!applies(&tool));
+        let p = protection_of(&tool, None);
+        assert_eq!(p.kind, ProtectionKind::SeparateUser);
+        assert_eq!(p.label, "runs as agent1");
+        assert!(p.detail.contains("separate-user check"), "{}", p.detail);
     }
 }

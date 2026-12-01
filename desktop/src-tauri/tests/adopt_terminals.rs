@@ -61,6 +61,7 @@ fn pausing_spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn pausing_spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -98,6 +100,7 @@ fn spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -111,6 +114,7 @@ fn spec() -> PtySpec {
         cols: 20,
         rows: 5,
         handoff: None,
+        run_as: None,
     }
 }
 
@@ -165,6 +169,7 @@ fn agent_meta(project_id: Option<u32>) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Tty,
         awaiting_input: false,
+        run_as: None,
     }
 }
 
@@ -340,6 +345,7 @@ fn created_broadcast_records_every_spawn_kind() {
                 parent_process_id: None,
                 project_id,
                 agent_tool_id: tool_id,
+                run_as: None,
                 record_id: None,
                 last_run: None,
                 record_kind: None,

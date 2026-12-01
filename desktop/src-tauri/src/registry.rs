@@ -325,6 +325,9 @@ pub struct CreatedEvent {
     pub kind: &'static str,
     pub project_id: Option<u32>,
     pub agent_tool_id: Option<u32>,
+    /// The local account an agent row's CLI runs as; absent for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_as: Option<String>,
     /// The creating process's registry id — what the rail nests this
     /// row under (the child of a spawned agent). `None` for a root.
     pub parent_process_id: Option<TermId>,
@@ -446,6 +449,9 @@ pub struct RailRow {
     pub kind: &'static str,
     pub project_id: Option<u32>,
     pub agent_tool_id: Option<u32>,
+    /// The local account an agent row's CLI runs as; absent for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_as: Option<String>,
     /// Mirror of the created-event/agent parent — the rail nests this
     /// row under whichever live row has this id (a spawned agent's child).
     pub parent_process_id: Option<TermId>,
@@ -2643,6 +2649,7 @@ fn rail_row(id: TermId, entry: &Entry) -> RailRow {
         },
         project_id: entry_project(entry),
         agent_tool_id: entry.agent.as_ref().map(|meta| meta.tool_id),
+        run_as: entry.agent.as_ref().and_then(|meta| meta.run_as.clone()),
         parent_process_id: entry.agent.as_ref().and_then(|meta| meta.parent_process_id),
         record_id: entry.record.clone(),
         last_run: entry.record.as_ref().map(|_| run_head(entry)),

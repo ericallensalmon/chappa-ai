@@ -714,6 +714,7 @@ fn spawn_terminal_row(
             cols: 80,
             rows: 24,
             handoff: None,
+            run_as: None,
         }
     };
     let cfg = actor_config(spec.clone(), None, &settings);
@@ -753,6 +754,7 @@ fn spawn_terminal_row(
                 kind: "terminal",
                 project_id: info.project_id,
                 agent_tool_id: None,
+                run_as: None,
                 parent_process_id: None,
                 record_id: binding.map(|b| b.record_id),
                 last_run: deps.registry.run_head(id),

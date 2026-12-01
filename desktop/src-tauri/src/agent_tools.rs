@@ -275,6 +275,10 @@ pub struct AgentTool {
     /// The person lets agents pass any `extra_args` to this tool (Settings,
     /// off by default).
     pub agent_args_any: bool,
+    /// The local account the CLI runs as; `None` = the person (default).
+    /// A named account must pass the separate-user check at every launch
+    /// (see [`crate::run_as`]); a host tool only.
+    pub run_as: Option<String>,
 }
 
 /// How a refused `extra_args` from an agent starts (a 400).
@@ -507,6 +511,7 @@ impl AgentTool {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            run_as: None,
         }
     }
 
@@ -522,6 +527,19 @@ impl AgentTool {
             && self.session_capture == SessionCapture::Json
             && !has_settings_flag(&self.args)
             && !self.hooks_opt_out
+            // Another account cannot read the app's hook file.
+            && self.run_as.is_none()
+    }
+
+    /// Take the app's own session-hook `--settings` back off a tool that
+    /// now runs as another account (that account cannot read the file).
+    fn remove_session_hook(&mut self, hooks_file: &str) {
+        if self.args.len() >= 2 && self.args[0] == SETTINGS_FLAG && self.args[1] == hooks_file {
+            self.args.drain(0..2);
+            if self.session_capture == SessionCapture::Announced {
+                self.session_capture = SessionCapture::template(self.tool_type);
+            }
+        }
     }
 
     /// `--settings <hooks_file>` at the front of the args; the hook announces
@@ -612,6 +630,11 @@ impl AgentTool {
         if let SessionCapture::Regex { pattern } = &mut self.session_capture {
             *pattern = pattern.trim().to_owned();
         }
+        self.run_as = self
+            .run_as
+            .take()
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty());
     }
 
     /// An entry that can neither be listed nor spawned.
@@ -1091,6 +1114,24 @@ impl AgentToolStore {
         }
         if tool.name.is_empty() {
             tool.name = tool.program.clone();
+        }
+        if let Some(account) = &tool.run_as {
+            crate::run_as::validate_account(account, cfg!(windows))?;
+            if tool.runtime.is_docker() {
+                return Err(
+                    "a docker-exec tool cannot run as another account: the container decides its user"
+                        .to_owned(),
+                );
+            }
+            if cfg!(windows) && tool.transport == Transport::Json {
+                return Err(
+                    "on Windows a tool that runs as another account uses the terminal transport"
+                        .to_owned(),
+                );
+            }
+            if let Some(hooks) = self.claude_hooks.as_deref() {
+                tool.remove_session_hook(hooks);
+            }
         }
         // Letting agents pass more than nothing needs the person's key, for
         // exactly this program and these words; an unchanged setting that

@@ -70,6 +70,7 @@ fn meta() -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Json,
         awaiting_input: false,
+        run_as: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn entry(registry: &Registry, sink: Arc<MockSink>) -> (u32, TermHandle) {
             cols: 40,
             rows: 6,
             handoff: None,
+            run_as: None,
         },
         scrollback_lines: 100,
         ..ActorConfig::default()

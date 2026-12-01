@@ -157,6 +157,7 @@ impl World {
                 hooks_opt_out: false,
                 agent_args_allowed: vec!["--verbose".into()],
                 agent_args_any: false,
+                run_as: None,
             })
             .unwrap()
             .id;

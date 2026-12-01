@@ -220,6 +220,26 @@ an_agent_request_for_a_gated_runner_action_never_yields_a_proof_without_the_pers
 the_call_hash_ignores_key_order_the_flag_and_the_proof
 the_launch_mac_binds_every_part
 
+# Agents run as another account only when it is a separate limited user:
+# never the person, an administrator or an engine-group member, never one
+# that can read the person's files; sudo keeps names, never values, and
+# never prompts; on Windows the program runs at low integrity and dies
+# with its relay.
+running_as_the_person_an_admin_or_an_engine_group_member_is_refused
+an_account_that_can_read_the_persons_files_or_was_not_checked_is_refused
+mode_bits_decide_reach_by_owner_then_group_then_other
+account_names_that_could_become_options_or_syntax_are_refused
+the_sudoers_rule_lets_the_person_start_only_the_cli_as_the_account
+sudo_keeps_only_named_variables_never_their_values_and_never_prompts
+a_start_message_never_prints_environment_values
+a_tool_that_runs_as_another_account_gets_no_launch_file_and_says_whose_it_is
+an_agent_tool_set_to_run_as_the_person_is_refused_and_nothing_starts
+an_agent_tool_set_to_run_as_root_is_refused_and_nothing_starts @unix
+a_run_as_name_that_could_become_an_option_or_a_container_tool_is_not_saved
+a_child_for_an_account_that_cannot_log_on_never_starts
+a_relayed_child_runs_at_low_integrity_and_hands_back_its_exit_code @windows
+ending_the_relay_ends_the_program_it_started @windows
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set
@@ -244,6 +264,9 @@ a request from outside the window waits for Approve before the dialog opens
 offers only a touch on every platform: never a passphrase or a PIN field
 with no authenticator, setup shows the admin command as text and offers no button that runs it
 with the administrator's policy, a banner stays up and Settings says the gate is off for the machine
+run as: saved with the tool, Check shows a failing account's reasons and the sudoers rule, and the row shows the verdict
+run as on Windows: the password goes through the system prompt, never a field of the app's own
+an agent that runs as another account says so on its rail row; one that runs as you says nothing
 
 [node]
 gh missing gives an empty list and one clear error

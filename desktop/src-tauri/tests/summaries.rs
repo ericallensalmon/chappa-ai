@@ -167,6 +167,7 @@ impl World {
                 hooks_opt_out: false,
                 agent_args_allowed: Vec::new(),
                 agent_args_any: false,
+                run_as: None,
             })
             .unwrap()
     }
@@ -187,6 +188,7 @@ fn host_meta(uuid: &str) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Json,
         awaiting_input: false,
+        run_as: None,
     }
 }
 
@@ -235,6 +237,7 @@ fn posting_entry(
             cols: 40,
             rows: 6,
             handoff: None,
+            run_as: None,
         },
         scrollback_lines: 100,
         ..ActorConfig::default()

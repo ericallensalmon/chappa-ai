@@ -20,6 +20,7 @@ import {
   SESSION_CAPTURE_KINDS,
   PROMPT_SLOT,
   SESSION_ID_SLOT,
+  detectHostOs,
   runtimeSummary,
   templateFor,
   type AgentTool,
@@ -39,6 +40,12 @@ import {
   type SettingsStore,
 } from "./settings";
 import { settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
+import {
+  checkRunAsAccount,
+  forgetRunAsPassword,
+  storeRunAsPassword,
+  type AccountReportDto,
+} from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
 const TAG_CSS =
@@ -97,11 +104,48 @@ const CAPTURE_HINTS: Record<SessionCaptureKind, string> = {
   none: "No automatic capture; the row never offers Resume. The announce paths still record an id if the process sends one.",
 };
 
+/** Under "Run as" on Linux and macOS. */
+export const RUN_AS_HINT_UNIX =
+  "Empty = the CLI runs as you. Name a local account to run it as that account instead: a separate, limited " +
+  "user (not you, not an administrator or in a sudo/wheel group, not in docker or another container-engine " +
+  "group, unable to read your home, the app's folders or your token) is a real boundary, like a container. " +
+  "The app starts it through sudo without a password prompt, so add the sudoers line Check shows (it lets you " +
+  "start only this CLI as that account). Give the account its own CLI login and git identity, and reach the " +
+  "project through a group you grant. The app checks the account at every launch and refuses one that fails.";
+
+/** Under "Run as" on Windows. */
+export const RUN_AS_HINT_WINDOWS =
+  "Empty = the CLI runs as you. Name a local standard account to run it as that account instead: a separate, " +
+  "limited user (not you, not in Administrators, docker-users or Hyper-V Administrators, unable to read your " +
+  "profile, the app's folders or your token) is a real boundary, like a container. Store its password once in " +
+  "the Windows prompt (kept in Credential Manager). The CLI runs at low integrity so it cannot type into or " +
+  "control your windows; low integrity can only write where the account allows it, so label the account's " +
+  "profile and the project folder for it (icacls <folder> /setintegritylevel (OI)(CI)low). The app must be " +
+  "installed for all users so the account can run it. The app checks the account at every launch and refuses " +
+  "one that fails.";
+
+/** The account checks and the stored password (Tauri by default). */
+export interface RunAsApi {
+  check(account: string, program: string): Promise<AccountReportDto>;
+  storePassword(account: string): Promise<void>;
+  forgetPassword(account: string): Promise<void>;
+}
+
+const tauriRunAs: RunAsApi = {
+  check: checkRunAsAccount,
+  storePassword: storeRunAsPassword,
+  forgetPassword: forgetRunAsPassword,
+};
+
 export interface AgentsSectionOptions {
   store: AgentToolsStore;
   settings: SettingsStore;
   /** Where the modal mounts. Defaults to document.body. */
   modalContainer?: HTMLElement;
+  /** The account checks; tests pass a fake. */
+  accounts?: RunAsApi;
+  /** Whether this is Windows (the password buttons, the hint). */
+  windows?: boolean;
 }
 
 /** What the modal edits: a tool draft plus what the paste box could not
@@ -132,11 +176,17 @@ export class AgentsSection {
   private unsubscribeSettings: (() => void) | null = null;
   private modal: HTMLDivElement | null = null;
   private modalPicker: Segmented<"host" | "docker_exec"> | null = null;
+  private readonly accounts: RunAsApi;
+  private readonly windows: boolean;
+  /** The last check per "account\0program", for the list rows. */
+  private readonly runAsChecks = new Map<string, AccountReportDto | string>();
 
   constructor(opts: AgentsSectionOptions) {
     this.store = opts.store;
     this.settings = opts.settings;
     this.modalContainer = opts.modalContainer ?? document.body;
+    this.accounts = opts.accounts ?? tauriRunAs;
+    this.windows = opts.windows ?? detectHostOs() === "windows";
 
     this.element = document.createElement("div");
     this.element.className = "chappa-agents-section";
@@ -409,7 +459,37 @@ export class AgentsSection {
     guard.title = protection?.detail ?? "";
     guard.style.display = protection ? "" : "none";
 
-    el.append(toggle, name, type, model, runtime, transport, guard, edit, del);
+    // A tool that runs as another account: whether that account passes the
+    // separate-user check (only then is it a boundary).
+    const account = tool.run_as ?? null;
+    const checked = document.createElement("span");
+    checked.className = "chappa-agent-runas-check";
+    checked.style.cssText = MUTED_CSS;
+    checked.style.display = account ? "" : "none";
+    if (account) {
+      const key = `${account}\u0000${tool.program}`;
+      const show = (r: AccountReportDto | string): void => {
+        const passed = typeof r !== "string" && r.passed;
+        checked.dataset.passed = String(passed);
+        checked.style.color = passed ? "#3fb950" : "#f0b429";
+        checked.textContent = typeof r === "string" ? `check failed: ${r}` : passed ? r.summary : "not a separate user";
+        checked.title = typeof r === "string" ? r : r.summary;
+      };
+      const known = this.runAsChecks.get(key);
+      if (known !== undefined) show(known);
+      else {
+        checked.textContent = "checking…";
+        this.accounts.check(account, tool.program).then(
+          (r) => {
+            this.runAsChecks.set(key, r);
+            show(r);
+          },
+          (err) => show(String(err instanceof Error ? err.message : err)),
+        );
+      }
+    }
+
+    el.append(toggle, name, type, model, runtime, transport, guard, checked, edit, del);
     return el;
   }
 
@@ -421,6 +501,8 @@ export class AgentsSection {
   private async commit(tool: AgentTool): Promise<boolean> {
     try {
       await this.store.upsert(tool);
+      // The account, its program or its groups may differ now: check again.
+      this.runAsChecks.clear();
       this.showError(null);
       return true;
     } catch (err) {
@@ -813,6 +895,94 @@ export class AgentsSection {
     argsWrap.append(allowedInput, anyArgsLabel, argsHint);
     field("Arguments from agents", argsWrap);
 
+    // Run as: the local account the CLI starts as (empty = you), checked
+    // on demand here and by the app at every launch.
+    const runAsInput = textInput("run_as", tool.run_as ?? "", "empty = you");
+    runAsInput.style.flex = "0 1 220px";
+    const runAsCheck = document.createElement("button");
+    runAsCheck.type = "button";
+    runAsCheck.textContent = "Check";
+    runAsCheck.style.cssText = SMALL_BTN_CSS;
+    runAsCheck.dataset.action = "checkRunAs";
+    const runAsLine = document.createElement("div");
+    runAsLine.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
+    runAsLine.append(runAsInput, runAsCheck);
+    const runAsReport = document.createElement("div");
+    runAsReport.className = "chappa-agent-runas-report";
+    runAsReport.style.cssText = HINT_CSS;
+    const showRunAs = (report: AccountReportDto | null, error?: string): void => {
+      runAsReport.replaceChildren();
+      if (error) {
+        runAsReport.textContent = error;
+        return;
+      }
+      if (!report) return;
+      const head = document.createElement("div");
+      head.className = "chappa-agent-runas-summary";
+      head.dataset.passed = String(report.passed);
+      head.style.color = report.passed ? "#3fb950" : "#f0b429";
+      head.textContent = report.passed ? report.summary : `not a separate user: ${report.summary}`;
+      runAsReport.append(head);
+      if (report.sudoers_rule) {
+        const rule = document.createElement("code");
+        rule.className = "chappa-agent-sudoers";
+        rule.style.cssText = "display:block;user-select:text;white-space:pre-wrap;color:#d6d8dc;padding-top:4px;";
+        rule.textContent = report.sudoers_rule;
+        runAsReport.append(rule);
+      }
+    };
+    const runCheck = async (): Promise<void> => {
+      const account = runAsInput.value.trim();
+      if (!account) {
+        showRunAs(null);
+        return;
+      }
+      try {
+        const program = programInput.value.trim();
+        const report = await this.accounts.check(account, program);
+        this.runAsChecks.set(`${account}\u0000${program}`, report);
+        showRunAs(report);
+      } catch (err) {
+        showRunAs(null, String(err instanceof Error ? err.message : err));
+      }
+    };
+    runAsCheck.addEventListener("click", () => void runCheck());
+    if (this.windows) {
+      const withAccount = (f: (account: string) => Promise<void>) => async (): Promise<void> => {
+        const account = runAsInput.value.trim();
+        if (!account) return;
+        try {
+          await f(account);
+          await runCheck();
+        } catch (err) {
+          const why = String(err instanceof Error ? err.message : err);
+          if (why !== "cancelled") showRunAs(null, why);
+        }
+      };
+      const store = document.createElement("button");
+      store.type = "button";
+      store.textContent = "Store password…";
+      store.title = "Opens the Windows credential prompt; the password is kept in Credential Manager";
+      store.style.cssText = SMALL_BTN_CSS;
+      store.dataset.action = "storeRunAsPassword";
+      store.addEventListener("click", () => void withAccount((a) => this.accounts.storePassword(a))());
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.textContent = "Forget password";
+      forget.style.cssText = SMALL_BTN_CSS;
+      forget.dataset.action = "forgetRunAsPassword";
+      forget.addEventListener("click", () => void withAccount((a) => this.accounts.forgetPassword(a))());
+      runAsLine.append(store, forget);
+    }
+    const runAsWrap = document.createElement("div");
+    runAsWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
+    const runAsHint = document.createElement("div");
+    runAsHint.className = "chappa-agent-runas-hint";
+    runAsHint.style.cssText = HINT_CSS;
+    runAsHint.textContent = this.windows ? RUN_AS_HINT_WINDOWS : RUN_AS_HINT_UNIX;
+    runAsWrap.append(runAsLine, runAsReport, runAsHint);
+    field("Run as", runAsWrap);
+
     // Env rows: key/value pairs, each deletable — the claude template's
     // CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 is one of these, visibly.
     const envWrap = document.createElement("div");
@@ -959,6 +1129,7 @@ export class AgentsSection {
           .map((a) => a.replace(/\r$/, ""))
           .filter((a) => a.trim() !== ""),
         agent_args_any: anyArgsToggle.checked,
+        run_as: runAsInput.value.trim() || null,
       };
       void this.commit(next).then((ok) => {
         if (ok) this.closeModal();

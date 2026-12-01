@@ -251,6 +251,7 @@ fn build_workspace_spec(def: &ProcessDef, settings: &Settings) -> Result<PtySpec
         cols: 80,
         rows: 24,
         handoff: None,
+        run_as: None,
     })
 }
 
