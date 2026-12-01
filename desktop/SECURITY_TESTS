@@ -249,6 +249,16 @@ a_child_for_an_account_that_cannot_log_on_never_starts
 a_relayed_child_runs_at_low_integrity_and_hands_back_its_exit_code @windows
 ending_the_relay_ends_the_program_it_started @windows
 
+# A reply from the app is read whole or not at all: malformed framing, a
+# body cut off mid-way and a reply past the size cap are errors, never a
+# partial body handed on as the answer.
+a_chunk_size_that_is_not_plain_hex_is_malformed
+a_truncated_chunked_body_is_an_error_never_a_partial_body
+content_lengths_must_be_plain_digits_and_agree
+an_endless_trailer_section_is_refused
+a_control_reply_over_the_cap_is_refused_as_too_large
+a_malformed_truncated_or_oversize_reply_is_an_error
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set

@@ -14,13 +14,29 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use app_lib::control_http::{
-    self, load_or_create_token, route_table_json, ControlState, ROUTES, TOKEN_FILE,
+    self, load_or_create_token, route_index, route_summary, route_table_json, ControlState, ROUTES,
+    ROUTE_INDEX_BUDGET, TOKEN_FILE,
 };
+use app_lib::coordination::{Coordination, DB_FILE};
 use app_lib::registry::Registry;
 use serde_json::{json, Value};
 
-/// Hand-rolled HTTP/1.1 client: one request per connection, no crate.
+/// Hand-rolled HTTP/1.1 client: one request per connection, the reply read
+/// by the same decoder `chappa-ai-mcp` uses.
 fn http(addr: &str, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, Value) {
+    let reply = http_raw(addr, method, path, token, body);
+    let value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    (reply.status, value)
+}
+
+/// [`http`] with the decoded reply as it came.
+fn http_raw(
+    addr: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> chappa_ai_mcp::http::Response {
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -33,17 +49,7 @@ fn http(addr: &str, method: &str, path: &str, token: Option<&str>, body: &str) -
         body.len()
     );
     stream.write_all(req.as_bytes()).unwrap();
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).unwrap();
-    let text = String::from_utf8_lossy(&raw);
-    let status: u16 = text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .expect("status line");
-    let payload = text.split("\r\n\r\n").nth(1).unwrap_or("");
-    let value = serde_json::from_str(payload).unwrap_or(Value::Null);
-    (status, value)
+    chappa_ai_mcp::http::read_control_reply(&mut stream).expect("control reply")
 }
 
 fn start_control(state: ControlState) -> (String, String) {
@@ -199,10 +205,14 @@ fn control_routes_reject_bad_or_missing_token() {
 #[test]
 fn route_list_matches_the_registered_handlers() {
     let (addr, token) = start_control(ControlState::default());
-    let (status, body) = http(&addr, "GET", "/", Some(&token), "");
+    let (status, body) = http(&addr, "GET", "/?detail=full", Some(&token), "");
     assert_eq!(status, 200);
     assert_eq!(body["routes"], json!(route_table_json()));
     assert_eq!(body["routes"].as_array().unwrap().len(), ROUTES.len());
+    let (status, index) = http(&addr, "GET", "/", Some(&token), "");
+    assert_eq!(status, 200);
+    assert_eq!(index["routes"], json!(route_index()));
+    assert_eq!(index["routes"].as_array().unwrap().len(), ROUTES.len());
 
     for route in ROUTES {
         let concrete = route
@@ -433,12 +443,141 @@ fn the_route_table_identifies_the_instance() {
         config_dir: std::path::PathBuf::from("C:/tmp/chappa-cfg"),
         ..ControlState::default()
     });
-    let (status, body) = http(&addr, "GET", "/", Some(&token), "");
-    assert_eq!(status, 200);
-    assert_eq!(body["instance"]["pid"], std::process::id());
-    assert_eq!(body["instance"]["config_dir"], "C:/tmp/chappa-cfg");
-    // Still the same table alongside it.
+    for path in ["/", "/?detail=full", "/?route=/processes"] {
+        let (status, body) = http(&addr, "GET", path, Some(&token), "");
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(body["instance"]["pid"], std::process::id(), "{path}");
+        assert_eq!(
+            body["instance"]["config_dir"], "C:/tmp/chappa-cfg",
+            "{path}"
+        );
+    }
+    // Still the whole table alongside it, when asked for.
+    let (_, body) = http(&addr, "GET", "/?detail=full", Some(&token), "");
     assert_eq!(body["routes"], json!(route_table_json()));
+}
+
+/// The default `GET /` is the first thing a client reads, so it stays
+/// small whatever the descriptions grow to: it fails past the budget,
+/// naming the longest lines so the fix is obvious.
+#[test]
+fn the_default_route_index_stays_within_its_budget() {
+    let (addr, token) = start_control(ControlState {
+        config_dir: std::path::PathBuf::from(
+            "/a/config/dir/of/an/ordinary/length/com.chappa-ai.desktop",
+        ),
+        ..ControlState::default()
+    });
+    let reply = http_raw(&addr, "GET", "/", Some(&token), "");
+    assert_eq!(reply.status, 200);
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    let mut lines: Vec<&str> = body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    lines.sort_by_key(|l| std::cmp::Reverse(l.len()));
+    assert!(
+        reply.body.len() <= ROUTE_INDEX_BUDGET,
+        "GET / is {} bytes, over its {ROUTE_INDEX_BUDGET}-byte budget; the longest lines:\n{}",
+        reply.body.len(),
+        lines[..5].join("\n")
+    );
+    assert!(
+        body["detail"].as_str().unwrap().contains("detail=full"),
+        "the index says where the full text is"
+    );
+}
+
+/// Every route has a one-line summary: non-empty, one line, short, and
+/// the start of its own description.
+#[test]
+fn every_route_has_a_one_line_summary() {
+    for route in ROUTES {
+        let summary = route_summary(route.description);
+        let what = format!("{} {}", route.method, route.path);
+        assert!(!summary.trim().is_empty(), "{what} has no summary");
+        assert!(!summary.contains('\n'), "{what}: {summary}");
+        assert!(summary.chars().count() <= 91, "{what}: {summary}");
+        let stem = summary.trim_end_matches('…');
+        assert!(
+            route.description.starts_with(stem),
+            "{what}: the summary `{summary}` is not the start of its description"
+        );
+    }
+    // A sentence ends at a period outside code and brackets.
+    assert_eq!(
+        route_summary("Read `a.b` (see x. y) first. Then more."),
+        "Read `a.b` (see x. y) first."
+    );
+    assert_eq!(route_summary("No period at all"), "No period at all");
+    assert_eq!(
+        route_summary("Use e.g. this one. Not this."),
+        "Use e.g. this one."
+    );
+    let long = route_summary(&"word ".repeat(40));
+    assert!(long.ends_with('…') && long.chars().count() <= 91, "{long}");
+}
+
+/// `?detail=full` is the table the API doc is generated from: every row it
+/// answers is a row of the checked-in doc, word for word.
+#[test]
+fn the_full_route_table_matches_the_generated_doc() {
+    let (addr, token) = start_control(ControlState::default());
+    let (status, body) = http(&addr, "GET", "/?detail=full", Some(&token), "");
+    assert_eq!(status, 200);
+    let doc = control_http::render_api_doc();
+    let rows = body["routes"].as_array().unwrap();
+    assert_eq!(rows.len(), ROUTES.len());
+    for row in rows {
+        let (method, path) = (
+            row["method"].as_str().unwrap(),
+            row["path"].as_str().unwrap(),
+        );
+        let description = row["description"].as_str().unwrap().replace('|', "\\|");
+        let line = doc
+            .lines()
+            .find(|l| l.starts_with(&format!("| `{method}` | `{path}` |")))
+            .unwrap_or_else(|| panic!("{method} {path} is not in the doc"));
+        assert!(
+            line.ends_with(&format!(" | {description} |")),
+            "{method} {path}: the doc row differs from the full table"
+        );
+    }
+}
+
+/// `?route=<path>` answers one path's routes in full (raw or
+/// percent-encoded); an unknown path or a bad `detail` is an error.
+#[test]
+fn one_routes_full_text_is_one_query_away() {
+    let (addr, token) = start_control(ControlState::default());
+    let full = route_table_json();
+    for query in ["/processes/{id}/output", "%2Fprocesses%2F%7Bid%7D%2Foutput"] {
+        let (status, body) = http(&addr, "GET", &format!("/?route={query}"), Some(&token), "");
+        assert_eq!(status, 200, "{query}");
+        let want: Vec<&Value> = full
+            .iter()
+            .filter(|r| r["path"] == "/processes/{id}/output")
+            .collect();
+        assert_eq!(body["routes"], json!(want), "{query}");
+    }
+    // A path with two methods answers both.
+    let (_, body) = http(&addr, "GET", "/?route=/scratchpads", Some(&token), "");
+    assert_eq!(body["routes"].as_array().unwrap().len(), 2);
+    let (status, body) = http(&addr, "GET", "/?route=/nope", Some(&token), "");
+    assert_eq!(status, 404);
+    assert!(body["error"].as_str().unwrap().contains("/nope"));
+    let (status, _) = http(&addr, "GET", "/?detail=some", Some(&token), "");
+    assert_eq!(status, 400);
+    let (status, _) = http(
+        &addr,
+        "GET",
+        "/?detail=full&route=/processes",
+        Some(&token),
+        "",
+    );
+    assert_eq!(status, 400);
 }
 
 /// The control row is now `TerminalSnapshot` + liveness (one shared `Entry`
@@ -682,6 +821,15 @@ fn start_published(
     dir: &Path,
     token: &str,
 ) -> (String, std::sync::Arc<control_http::ServerIdentity>) {
+    start_published_with(dir, token, ControlState::default())
+}
+
+/// [`start_published`] serving `state`.
+fn start_published_with(
+    dir: &Path,
+    token: &str,
+    state: ControlState,
+) -> (String, std::sync::Arc<control_http::ServerIdentity>) {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
     let identity =
         std::sync::Arc::new(control_http::ServerIdentity::for_server(&server, token).unwrap());
@@ -689,7 +837,7 @@ fn start_published(
     let addr = identity.addr.clone();
     let state = ControlState {
         identity: Some(identity.clone()),
-        ..ControlState::default()
+        ..state
     };
     let t = token.to_owned();
     std::thread::spawn(move || control_http::serve(server, state, t));
@@ -789,6 +937,74 @@ fn chappa_ai_mcp_verifies_the_real_app_through_its_endpoint_file() {
     );
     let out = chappa_ai_mcp::call_tool(&client, "list_processes", &json!({})).unwrap();
     assert_eq!(out, json!([]));
+}
+
+/// The app's server sends any reply over 32 KiB chunked. A ~200 KB
+/// scratchpad goes through `chappa-ai-mcp` to the real app and comes back
+/// intact; the same reply read the way the old hand-written reader did it
+/// (everything after the blank line, as is) is not even JSON.
+#[test]
+fn a_large_reply_reaches_chappa_ai_mcp_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = "t0ken-large-reply";
+    let coordination = Coordination::default();
+    coordination
+        .open(dir.path().join("db").join(DB_FILE))
+        .unwrap();
+    let (addr, _) = start_published_with(
+        dir.path(),
+        token,
+        ControlState {
+            coordination,
+            ..ControlState::default()
+        },
+    );
+    let client = chappa_ai_mcp::Client::from_endpoint_file(
+        control_http::endpoint_path(dir.path()),
+        chappa_ai_mcp::TokenSource::Literal(token.into()),
+    );
+    let content: String = (0..4000)
+        .map(|i| format!("line {i:05}: {}\n", "x".repeat(40)))
+        .collect();
+    assert!(content.len() > 200_000);
+    let created = chappa_ai_mcp::call_tool(
+        &client,
+        "scratchpad_write",
+        &json!({"name": "big", "content": content}),
+    )
+    .unwrap();
+    let id = created["scratchpad_id"].as_u64().unwrap();
+    let pad = chappa_ai_mcp::call_tool(&client, "scratchpad_read", &json!({"scratchpad_id": id}))
+        .unwrap();
+    let got = pad["content"].as_str().unwrap_or_default();
+    assert!(
+        got == content,
+        "{} of {} bytes came back ({} lines); the end: {:?}",
+        got.len(),
+        content.len(),
+        pad["returned_lines"],
+        &got[got.len().saturating_sub(120)..]
+    );
+
+    // The reply really was chunked, and the old reader got framing, not JSON.
+    let mut stream = TcpStream::connect(&addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let req = format!(
+        "GET /scratchpads/{id} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw);
+    let (head, rest) = text.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("transfer-encoding: chunked"),
+        "{head}"
+    );
+    assert!(serde_json::from_str::<Value>(rest).is_err());
 }
 
 #[test]

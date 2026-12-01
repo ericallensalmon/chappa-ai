@@ -21,8 +21,14 @@ use std::time::Duration;
 use serde_json::Value;
 
 /// Headers larger than this are not an answer from anything this client
-/// talks to.
+/// talks to. Trailers after a chunked body share the same budget.
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+/// The most a reply from the app's control surface may decode to (16 MiB).
+/// The largest real answers (a whole screen with scrollback, a long run
+/// history, a big scratchpad) are a few MiB at most; a reply past this is
+/// refused as too large rather than buffered without limit.
+pub const MAX_CONTROL_REPLY: usize = 16 * 1024 * 1024;
 
 /// One parsed reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +82,9 @@ impl std::fmt::Display for HttpError {
             HttpError::Io(e) => write!(f, "{e}"),
             HttpError::Closed => f.write_str("connection closed before the reply was complete"),
             HttpError::Malformed(why) => write!(f, "malformed HTTP reply: {why}"),
-            HttpError::TooLarge { limit } => write!(f, "reply larger than the {limit}-byte cap"),
+            HttpError::TooLarge { limit } => {
+                write!(f, "reply too large: over the {limit}-byte cap")
+            }
         }
     }
 }
@@ -259,13 +267,17 @@ pub fn read_response<R: Read>(
                 .any(|t| t.trim().eq_ignore_ascii_case("chunked"))
         })
         .unwrap_or(false);
-    let length = match header("content-length") {
-        Some(v) => Some(
-            v.parse::<usize>()
-                .map_err(|_| HttpError::Malformed(format!("content-length `{v}`")))?,
-        ),
-        None => None,
-    };
+    // Every Content-Length must be plain digits and agree: two lengths for
+    // one body is how a reply gets read as two different things.
+    let mut length = None;
+    for (_, v) in headers.iter().filter(|(n, _)| n == "content-length") {
+        let parsed = parse_decimal(v)
+            .ok_or_else(|| HttpError::Malformed(format!("content-length `{v}`")))?;
+        if length.is_some_and(|seen| seen != parsed) {
+            return Err(HttpError::Malformed("conflicting content-length".into()));
+        }
+        length = Some(parsed);
+    }
     buffered.drain(..head_end + 4);
 
     let no_body = (100..200).contains(&status) || status == 204 || status == 304;
@@ -300,6 +312,14 @@ pub fn read_response<R: Read>(
         body,
         keep_alive,
     })
+}
+
+/// Read one reply from the app's control surface off a connection that
+/// carries nothing else, decoded and capped at [`MAX_CONTROL_REPLY`]. The
+/// MCP client and the control tests both read through this, so the tests
+/// see exactly what an agent sees.
+pub fn read_control_reply<R: Read>(reader: &mut R) -> Result<Response, HttpError> {
+    read_response(reader, &mut Vec::new(), MAX_CONTROL_REPLY)
 }
 
 /// Make sure `buffered` holds at least `len` bytes, reading as needed.
@@ -350,8 +370,11 @@ fn read_chunked<R: Read>(
     loop {
         let line = read_line(reader, buffered)?;
         let size_text = line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_text, 16)
-            .map_err(|_| HttpError::Malformed(format!("chunk size `{line}`")))?;
+        // Hex digits only: `from_str_radix` alone would also take a sign.
+        let size = Some(size_text)
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|t| usize::from_str_radix(t, 16).ok())
+            .ok_or_else(|| HttpError::Malformed(format!("chunk size `{line}`")))?;
         if size == 0 {
             break;
         }
@@ -372,14 +395,32 @@ fn read_chunked<R: Read>(
             ));
         }
     }
-    // Trailers (none expected, but a server may send them) end at an empty line.
+    // Trailers (none expected, but a server may send them) end at an empty
+    // line; together they get the header budget, so an endless trailer
+    // section is refused instead of read forever.
+    let mut trailer_bytes = 0usize;
     loop {
         let line = read_line(reader, buffered)?;
         if line.is_empty() {
             break;
         }
+        trailer_bytes += line.len() + 2;
+        if trailer_bytes > MAX_HEADER_BYTES {
+            return Err(HttpError::TooLarge {
+                limit: MAX_HEADER_BYTES,
+            });
+        }
     }
     Ok(body)
+}
+
+/// A non-negative decimal number with nothing else around it (`parse`
+/// alone would also take a leading `+`).
+fn parse_decimal(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -610,6 +651,196 @@ mod tests {
         assert_eq!(
             seen[2],
             "GET /c HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n\r\n"
+        );
+    }
+
+    /// The same bytes framed both ways, chunked in uneven pieces and across
+    /// the size where the app's server switches to chunking.
+    #[test]
+    fn content_length_and_chunked_framing_give_the_same_body() {
+        let payload: Vec<u8> = (0..200 * 1024)
+            .map(|i| b"0123456789abcdef\r\n"[i % 18])
+            .collect();
+        let mut fixed = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        )
+        .into_bytes();
+        fixed.extend_from_slice(&payload);
+        let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let mut at = 0;
+        for (n, size) in [1usize, 4095, 8192, 32 * 1024, 7]
+            .iter()
+            .cycle()
+            .enumerate()
+        {
+            if at == payload.len() {
+                break;
+            }
+            let end = (at + size).min(payload.len());
+            let ext = if n % 2 == 0 { ";name=value" } else { "" };
+            chunked.extend_from_slice(format!("{:X}{ext}\r\n", end - at).as_bytes());
+            chunked.extend_from_slice(&payload[at..end]);
+            chunked.extend_from_slice(b"\r\n");
+            at = end;
+        }
+        chunked.extend_from_slice(b"0\r\n\r\n");
+        let a = read_control_reply(&mut Cursor::new(fixed)).unwrap();
+        let b = read_control_reply(&mut Cursor::new(chunked)).unwrap();
+        assert_eq!(a.body, payload);
+        assert_eq!(b.body, payload);
+    }
+
+    #[test]
+    fn a_chunk_size_that_is_not_plain_hex_is_malformed() {
+        for size in ["+a", "-1", "", " ", "0x10", "1 2", "g"] {
+            let raw = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\n0123456789\r\n0\r\n\r\n"
+            );
+            match read(raw.as_bytes(), 1024) {
+                Err(HttpError::Malformed(m)) => assert!(m.contains("chunk size"), "{size:?}: {m}"),
+                other => panic!("{size:?} was taken as a chunk size: {other:?}"),
+            }
+        }
+        // Whitespace before an extension is allowed, and hex is either case.
+        let ok = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA ;x=1\r\n0123456789\r\n0\r\n\r\n";
+        assert_eq!(read(ok, 1024).unwrap().0.body, b"0123456789");
+    }
+
+    /// A body cut off anywhere is an error: the bytes that did arrive are
+    /// never handed back as if they were the whole reply.
+    #[test]
+    fn a_truncated_chunked_body_is_an_error_never_a_partial_body() {
+        let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        for (cut, want) in [
+            ("a\r\n0123", HttpError::Closed),
+            ("a\r\n0123456789", HttpError::Closed),
+            ("a\r\n0123456789\r\n", HttpError::Closed),
+            ("a\r\n0123456789\r\n5", HttpError::Closed),
+            ("a\r\n0123456789\r\n0\r\n", HttpError::Closed),
+            (
+                "a\r\n0123456789\r\n0\r\nX-Trailer: 1\r\n",
+                HttpError::Closed,
+            ),
+            ("", HttpError::Closed),
+        ] {
+            let raw = format!("{head}{cut}");
+            assert_eq!(read(raw.as_bytes(), 1024).unwrap_err(), want, "{cut:?}");
+        }
+        // Data longer than its size line said is not quietly re-framed.
+        let long = format!("{head}4\r\n0123456789\r\n0\r\n\r\n");
+        assert!(matches!(
+            read(long.as_bytes(), 1024).unwrap_err(),
+            HttpError::Malformed(_)
+        ));
+    }
+
+    #[test]
+    fn content_lengths_must_be_plain_digits_and_agree() {
+        for value in ["+5", "-5", "5 5", "", "0x5", "five"] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {value}\r\n\r\nhello");
+            assert!(
+                matches!(read(raw.as_bytes(), 1024), Err(HttpError::Malformed(_))),
+                "{value:?}"
+            );
+        }
+        let conflicting = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 3\r\n\r\nhello";
+        assert_eq!(
+            read(conflicting, 1024).unwrap_err(),
+            HttpError::Malformed("conflicting content-length".into())
+        );
+        let repeated = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello";
+        assert_eq!(read(repeated, 1024).unwrap().0.body, b"hello");
+    }
+
+    /// Trailers share the header budget, so a reply cannot be kept open
+    /// indefinitely by a trailer section that never ends.
+    #[test]
+    fn an_endless_trailer_section_is_refused() {
+        let mut raw =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n".to_vec();
+        for i in 0..4096 {
+            raw.extend_from_slice(format!("X-Trailer-{i}: {}\r\n", "t".repeat(20)).as_bytes());
+        }
+        raw.extend_from_slice(b"\r\n");
+        assert_eq!(
+            read(&raw, 1024).unwrap_err(),
+            HttpError::TooLarge {
+                limit: MAX_HEADER_BYTES
+            }
+        );
+    }
+
+    /// Endless well-formed chunks, produced as they are read.
+    struct EndlessChunks {
+        pending: Vec<u8>,
+        produced: usize,
+    }
+
+    impl Read for EndlessChunks {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.pending.is_empty() {
+                let mut chunk = b"100000\r\n".to_vec();
+                chunk.resize(chunk.len() + 0x10_0000, b'a');
+                chunk.extend_from_slice(b"\r\n");
+                self.pending = chunk;
+            }
+            let n = out.len().min(self.pending.len());
+            out[..n].copy_from_slice(&self.pending[..n]);
+            self.pending.drain(..n);
+            self.produced += n;
+            Ok(n)
+        }
+    }
+
+    /// A control reply has a total size cap whatever its framing: one
+    /// oversized chunk is refused before it is read, many small ones once
+    /// their sum passes the cap, and the error says the reply is too large.
+    #[test]
+    fn a_control_reply_over_the_cap_is_refused_as_too_large() {
+        let too_large = HttpError::TooLarge {
+            limit: MAX_CONTROL_REPLY,
+        };
+        let one = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\nab\r\n0\r\n\r\n",
+            MAX_CONTROL_REPLY + 1
+        );
+        assert_eq!(
+            read_control_reply(&mut Cursor::new(one)).unwrap_err(),
+            too_large
+        );
+        let fixed = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\nab",
+            MAX_CONTROL_REPLY + 1
+        );
+        assert_eq!(
+            read_control_reply(&mut Cursor::new(fixed)).unwrap_err(),
+            too_large
+        );
+        let mut endless = Cursor::new(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+        )
+        .chain(EndlessChunks {
+            pending: Vec::new(),
+            produced: 0,
+        });
+        let err = read_control_reply(&mut endless).unwrap_err();
+        assert_eq!(err, too_large);
+        assert!(err.to_string().contains("reply too large"), "{err}");
+        assert!(
+            endless.get_ref().1.produced < MAX_CONTROL_REPLY + (2 << 20),
+            "reading stopped at the cap"
+        );
+        // Exactly at the cap is still a reply.
+        let mut at_cap =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {MAX_CONTROL_REPLY}\r\n\r\n").into_bytes();
+        at_cap.resize(at_cap.len() + MAX_CONTROL_REPLY, b'a');
+        assert_eq!(
+            read_control_reply(&mut Cursor::new(at_cap))
+                .unwrap()
+                .body
+                .len(),
+            MAX_CONTROL_REPLY
         );
     }
 }

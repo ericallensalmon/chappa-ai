@@ -63,6 +63,9 @@ pub enum ToolError {
     /// The program at the control address did not prove it is the app; the
     /// token was NOT sent to it.
     Untrusted(String),
+    /// The app's reply could not be read whole: malformed framing, cut off
+    /// mid-body, or larger than the reply cap. Never a partial body.
+    BadReply(String),
 }
 
 impl std::fmt::Display for ToolError {
@@ -84,6 +87,11 @@ impl std::fmt::Display for ToolError {
                 f,
                 "refusing to use the chappa-ai control surface: {detail}. The control token was not sent. \
                  Restart the chappa-ai desktop app; if this persists, check what is listening on its port."
+            ),
+            ToolError::BadReply(detail) => write!(
+                f,
+                "the chappa-ai reply could not be read ({detail}); nothing from it was used. \
+                 Ask for less at once (a line range, a limit, a narrower query) if the reply was too large."
             ),
         }
     }
@@ -334,13 +342,19 @@ impl Client {
         stream
             .write_all(req.as_bytes())
             .map_err(|e| ToolError::Unreachable(e.to_string()))?;
-        // The shared reader decodes both body framings, so a chunked reply
-        // (which the app never sends today, but a proxy in front of it may)
-        // arrives as its decoded bytes rather than as raw chunk framing. No
-        // body cap here: this connection is to the app, and a whole-screen
-        // `get_process_output` with scrollback is legitimately large.
-        let reply = http::read_response(&mut stream, &mut Vec::new(), usize::MAX)
-            .map_err(|e| ToolError::Unreachable(format!("reading reply: {e}")))?;
+        // The app's server sends any reply over 32 KiB chunked, so the shared
+        // reader decodes both framings and a big answer arrives as its JSON,
+        // not as raw chunk framing. The reply cap is generous (a whole screen
+        // with scrollback is legitimately large) but finite. A reply that is
+        // malformed, cut off or over the cap is an error, never a partial
+        // body passed on as the answer; only a failed read (a timeout, a
+        // reset) means the app is gone.
+        let reply = http::read_control_reply(&mut stream).map_err(|e| match e {
+            http::HttpError::Io(detail) => {
+                ToolError::Unreachable(format!("reading reply: {detail}"))
+            }
+            other => ToolError::BadReply(other.to_string()),
+        })?;
         // A non-JSON body is kept verbatim for the error message.
         let value = serde_json::from_slice(&reply.body)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&reply.body).into_owned()));

@@ -38,6 +38,9 @@ struct FakeControlServer {
     /// The token this server currently accepts — swappable, so the
     /// token-cache test can make the app "regenerate" it mid-session.
     accepted: Arc<Mutex<String>>,
+    /// When set, the raw bytes written (then the connection closed) in
+    /// place of the canned reply to an authenticated request.
+    raw: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
 const TOKEN: &str = "fake-token-123";
@@ -107,6 +110,8 @@ impl FakeControlServer {
         let (log, id_log) = (requests.clone(), identity_requests.clone());
         let accepted = Arc::new(Mutex::new(TOKEN.to_owned()));
         let expect = accepted.clone();
+        let raw: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+        let raw_reply = raw.clone();
         let bound = addr.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -133,6 +138,10 @@ impl FakeControlServer {
                     }
                     log.lock().unwrap().push(req.clone());
                     let want = format!("Bearer {}", expect.lock().unwrap());
+                    if let Some(bytes) = raw_reply.lock().unwrap().clone() {
+                        let _ = stream.write_all(&bytes);
+                        break;
+                    }
                     let (status, reply) = if req.auth.as_deref() != Some(&want) {
                         (401, json!({"error": "unauthorized"}))
                     } else {
@@ -148,7 +157,13 @@ impl FakeControlServer {
             requests,
             identity_requests,
             accepted,
+            raw,
         }
+    }
+
+    /// Answer every later authenticated request with exactly `bytes`.
+    fn answer_raw(&self, bytes: impl Into<Vec<u8>>) {
+        *self.raw.lock().unwrap() = Some(bytes.into());
     }
 
     fn client(&self) -> Client {
@@ -1316,6 +1331,65 @@ fn unreachable_app_is_a_clean_error_naming_the_fix() {
         .as_str()
         .unwrap()
         .contains("not running"));
+}
+
+/// What the app's server does past 32 KiB: the answer comes chunked, and
+/// the tool returns the decoded JSON, not the chunk framing.
+#[test]
+fn a_chunked_reply_reaches_the_tool_as_its_json() {
+    let server = FakeControlServer::start();
+    let rows: Vec<String> = (0..4000).map(|i| format!("row {i:05}")).collect();
+    let payload = json!({"rows": rows}).to_string();
+    let mut raw =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+    for piece in payload.as_bytes().chunks(8192) {
+        raw.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+        raw.extend_from_slice(piece);
+        raw.extend_from_slice(b"\r\n");
+    }
+    raw.extend_from_slice(b"0\r\n\r\n");
+    server.answer_raw(raw);
+    let out = call_tool(&server.client(), "get_process_output", &json!({"id": 1})).unwrap();
+    assert_eq!(out, json!({"rows": rows}));
+}
+
+/// A reply that is malformed, cut off or over the size cap is an error
+/// that says so, never a partial body handed to the model as the answer,
+/// and never mistaken for the app not running.
+#[test]
+fn a_malformed_truncated_or_oversize_reply_is_an_error() {
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let cases = [
+        (format!("{head}zz\r\n{{}}\r\n0\r\n\r\n"), "malformed"),
+        (format!("{head}+2\r\n{{}}\r\n0\r\n\r\n"), "malformed"),
+        (
+            format!("{head}14\r\n{{\"rows\":[\"partial"),
+            "closed before",
+        ),
+        (format!("{head}2\r\n{{}}\r\n"), "closed before"),
+        (
+            format!(
+                "{head}{:x}\r\n{{}}\r\n0\r\n\r\n",
+                chappa_ai_mcp::http::MAX_CONTROL_REPLY + 1
+            ),
+            "reply too large",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"rows\":[]}".to_owned(),
+            "closed before",
+        ),
+    ];
+    for (raw, why) in cases {
+        let server = FakeControlServer::start();
+        server.answer_raw(raw.clone());
+        let err = call_tool(&server.client(), "get_process_output", &json!({"id": 1})).unwrap_err();
+        assert!(matches!(err, ToolError::BadReply(_)), "{raw:?}: {err:?}");
+        let text = err.to_string();
+        assert!(text.contains(why), "{raw:?}: {text}");
+        assert!(!text.contains("not running"), "{text}");
+    }
 }
 
 /// Cleanup: the token file is read ONCE and cached (an MCP session

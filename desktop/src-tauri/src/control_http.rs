@@ -38,7 +38,10 @@
 //! [`ROUTES`] is the ONE definition of the surface: the dispatcher walks it,
 //! `GET /` serializes it, and [`render_api_doc`] emits `desktop/CONTROL_API.md`
 //! from it (a test keeps the checked-in doc in sync). Adding a route = adding
-//! a table row + handler; nothing else to update.
+//! a table row + handler; nothing else to update. `GET /` answers a short
+//! index by default (one line per route, its description's first sentence)
+//! so it stays small however much the descriptions grow; `?detail=full`
+//! answers the whole table and `?route=<path>` one path's rows.
 //!
 //! tiny_http with a small FIXED pool of request threads (see [`WORKERS`]) and
 //! a hard cap on request bodies ([`MAX_BODY_BYTES`]): the clients are local
@@ -280,8 +283,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         path: "/",
-        fields: &[],
-        description: "This route table as JSON (discoverability), plus `instance` {pid, config_dir} — which running chappa-ai answered, so two instances (or a stale one holding the port) are diagnosable.",
+        fields: &["detail?", "route?"],
+        description: "This route table (discoverability), plus `instance` {pid, config_dir} — which running chappa-ai answered, so two instances (or a stale one holding the port) are diagnosable. By default `routes` is a short index, one `METHOD path — summary` line per route (the summary is the first sentence of its description). detail=full answers every route as {method, path, fields, description}, the table below; route=<path> (a path pattern as listed, e.g. `/processes/{id}/output`) answers just that path's routes in the same full form, 404 when no route has it.",
         handler: route_table,
         access: Access::Any,
     },
@@ -1420,26 +1423,75 @@ fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
     json(200, out)
 }
 
-fn route_table(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp {
-    json(
-        200,
-        json!({
-            "service": "chappa-ai control surface",
-            // The address actually bound: the fixed one, or a profile's
-            // OS-chosen port.
-            "bind": state.identity.as_deref().map_or(BIND, |i| i.addr.as_str()),
-            "auth": "Authorization: Bearer <contents of <app-config>/control_token>",
-            // WHICH instance answered. 8324 is a single fixed port: when two
-            // chappa-ai builds are open, one loses the bind and the other
-            // silently serves every agent tool call. pid + config dir make
-            // that diagnosable from the client side.
-            "instance": {
-                "pid": std::process::id(),
-                "config_dir": state.config_dir.display().to_string(),
-            },
-            "routes": route_table_json(),
-        }),
-    )
+/// How large the default `GET /` reply may grow (8 KiB). It is the first
+/// thing a client reads, so it stays small; the full descriptions are one
+/// query away. A test fails, naming the longest lines, when it outgrows this.
+pub const ROUTE_INDEX_BUDGET: usize = 8 * 1024;
+
+/// The longest summary the default index shows, in characters.
+const SUMMARY_CHARS: usize = 90;
+
+/// Where the full text is, as the default index says it.
+const DETAIL_POINTER: &str = "GET /?detail=full answers every route with its fields and full description; GET /?route=<path> answers one path's routes (e.g. /?route=/processes/{id}/output)";
+
+/// `GET /`: the short index, `?detail=full` the whole table, `?route=<path>`
+/// one path's rows.
+fn route_table(state: &ControlState, _: &Params, query: &str, _: &str) -> Resp {
+    let detail = identity::query_value(query, "detail");
+    let route = identity::query_value(query, "route").map(percent_decode);
+    let mut out = route_table_head(state);
+    match (detail, route) {
+        (Some(_), Some(_)) => {
+            return json(
+                400,
+                json!({"error": "pass either detail=full or route=<path>, not both"}),
+            )
+        }
+        (Some("full"), None) => out["routes"] = json!(route_table_json()),
+        (Some(other), None) => {
+            return json(
+                400,
+                json!({"error": format!("detail must be `full` (got `{other}`); without it GET / answers the short index")}),
+            )
+        }
+        (None, Some(path)) => {
+            let rows: Vec<Value> = route_table_json()
+                .into_iter()
+                .filter(|r| r["path"] == path.as_str())
+                .collect();
+            if rows.is_empty() {
+                return json(
+                    404,
+                    json!({"error": format!("no route has the path `{path}` (GET / lists them)")}),
+                );
+            }
+            out["routes"] = json!(rows);
+        }
+        (None, None) => {
+            out["routes"] = json!(route_index());
+            out["detail"] = json!(DETAIL_POINTER);
+        }
+    }
+    json(200, out)
+}
+
+/// What every form of `GET /` says about the server itself.
+fn route_table_head(state: &ControlState) -> Value {
+    json!({
+        "service": "chappa-ai control surface",
+        // The address actually bound: the fixed one, or a profile's
+        // OS-chosen port.
+        "bind": state.identity.as_deref().map_or(BIND, |i| i.addr.as_str()),
+        "auth": "Authorization: Bearer <contents of <app-config>/control_token>",
+        // WHICH instance answered. 8324 is a single fixed port: when two
+        // chappa-ai builds are open, one loses the bind and the other
+        // silently serves every agent tool call. pid + config dir make
+        // that diagnosable from the client side.
+        "instance": {
+            "pid": std::process::id(),
+            "config_dir": state.config_dir.display().to_string(),
+        },
+    })
 }
 
 fn identity_route(state: &ControlState, _: &Params, query: &str, _: &str) -> Resp {
@@ -1474,7 +1526,52 @@ fn identity_route(state: &ControlState, _: &Params, query: &str, _: &str) -> Res
     )
 }
 
-/// The table rows as JSON (shared by `GET /` and its test).
+/// The default index: one `METHOD path — summary` line per route, in
+/// table order.
+pub fn route_index() -> Vec<String> {
+    ROUTES
+        .iter()
+        .map(|r| format!("{} {} — {}", r.method, r.path, route_summary(r.description)))
+        .collect()
+}
+
+/// A description's first sentence, cut at a word boundary to
+/// [`SUMMARY_CHARS`] with an ellipsis. A sentence ends at a period followed
+/// by a space or the end of the text, outside backticks and brackets (where
+/// periods belong to code and shapes) and not after an abbreviation.
+pub fn route_summary(description: &str) -> String {
+    let mut in_code = false;
+    let mut depth = 0usize;
+    let mut end = description.len();
+    for (i, c) in description.char_indices() {
+        match c {
+            '`' => in_code = !in_code,
+            _ if in_code => {}
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            '.' if depth == 0 => {
+                let next = description[i + 1..].chars().next();
+                let word = description[..i].rsplit(' ').next().unwrap_or("");
+                if matches!(next, None | Some(' ')) && !matches!(word, "e.g" | "i.e" | "etc" | "vs")
+                {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let sentence = description[..end].trim();
+    if sentence.chars().count() <= SUMMARY_CHARS {
+        return sentence.to_owned();
+    }
+    let cut: String = sentence.chars().take(SUMMARY_CHARS).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", cut.trim_end_matches([',', ';', ':', '(', ' ']))
+}
+
+/// The full table rows as JSON: `GET /?detail=full`, and what the API doc
+/// is rendered from.
 pub fn route_table_json() -> Vec<Value> {
     ROUTES
         .iter()
@@ -2514,7 +2611,9 @@ pub fn render_api_doc() -> String {
          `<app-config>` is Tauri's app config dir for `com.chappa-ai.desktop`, e.g.\n\
          `%APPDATA%\\com.chappa-ai.desktop` on Windows, or `<profile>/config` when the app runs\n\
          with `CHAPPA_PROFILE_DIR=<profile>`). Responses are JSON; errors are\n\
-         `{{\"error\": \"…\"}}` with a 4xx/5xx status. `GET /` returns this same table.\n\n\
+         `{{\"error\": \"…\"}}` with a 4xx/5xx status. `GET /` returns a short index of this\n\
+         table, one `METHOD path — summary` line per route; `GET /?detail=full` returns the\n\
+         whole table and `GET /?route=<path>` one path's rows.\n\n\
          The one exception to the token rule is `GET /identity`: anything can bind this\n\
          port before the app does, so a client should verify the server before it sends\n\
          the token. After each successful bind the app writes the owner-only\n\

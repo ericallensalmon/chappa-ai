@@ -5,7 +5,7 @@
 //! (extra_args verbatim, identity env, ready-gated prompt, busy guards, the
 //! control routes). Real ptys: `cmd` on Windows, `sh` elsewhere.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -499,12 +499,9 @@ fn http(addr: &str, method: &str, path: &str, body: &str) -> (u16, Value) {
         body.len()
     );
     stream.write_all(req.as_bytes()).unwrap();
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).unwrap();
-    let text = String::from_utf8_lossy(&raw);
-    let status: u16 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let payload = text.split("\r\n\r\n").nth(1).unwrap_or("");
-    (status, serde_json::from_str(payload).unwrap_or(Value::Null))
+    let reply = chappa_ai_mcp::http::read_control_reply(&mut stream).expect("control reply");
+    let value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    (reply.status, value)
 }
 
 // ---- the json transport end to end ------------------------------
