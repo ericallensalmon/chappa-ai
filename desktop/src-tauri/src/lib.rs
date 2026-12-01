@@ -5,6 +5,7 @@ pub mod agent_json;
 pub mod agent_settings;
 pub mod agent_tools;
 pub mod agents;
+pub mod app_log;
 pub mod app_menu;
 pub mod caller;
 mod commands;
@@ -14,6 +15,7 @@ pub mod coordination_http;
 pub mod crash;
 pub mod data_safety;
 pub mod delivery_hold;
+pub mod error_ref;
 pub mod event_ring;
 pub mod launch_deny;
 pub mod login_path;
@@ -339,24 +341,13 @@ pub fn run() {
                     );
                 });
             }
-            #[cfg(debug_assertions)]
-            {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        // The plugin's default file target is the platform
-                        // log folder; name the resolved one instead.
-                        .clear_targets()
-                        .targets([
-                            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder {
-                                path: log_dir,
-                                file_name: None,
-                            }),
-                        ])
-                        .build(),
-                )?;
-            }
+            // Every build keeps a log file: an internal error answers its
+            // caller with a reference only, and the detail is here.
+            app.handle().plugin(app_log::plugin(&app_log::plan(
+                log_dir.clone(),
+                cfg!(debug_assertions),
+            )))?;
+            app.manage(app_log::LogDir(log_dir));
             Ok(())
         });
 
@@ -381,6 +372,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        app_log::open_log_folder,
+        app_log::error_detail,
         commands::search,
         commands::search_nav,
         commands::close_terminal,
@@ -488,6 +481,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        app_log::open_log_folder,
+        app_log::error_detail,
         commands::search,
         commands::search_nav,
         commands::close_terminal,

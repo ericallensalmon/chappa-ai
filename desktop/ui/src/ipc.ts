@@ -209,6 +209,17 @@ export function writeClipboardText(text: string): Promise<void> {
   return call("write_clipboard_text", { text });
 }
 
+/** Open the app's log folder in the system file manager. */
+export function openLogFolder(): Promise<void> {
+  return call("open_log_folder");
+}
+
+/** The detail behind an internal error's reference, or null when the app
+ *  no longer remembers it (it is still in the log file). */
+export function errorDetail(reference: string): Promise<string | null> {
+  return call<string | null>("error_detail", { reference });
+}
+
 export function search(id: number, regex: string | null): Promise<void> {
   return call("search", { id, regex });
 }

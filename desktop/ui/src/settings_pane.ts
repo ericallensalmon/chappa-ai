@@ -10,7 +10,8 @@
 // scrolled, and reaching for it closed the window instead.
 //
 // Tabs: Terminal (behavior, opening files, appearance, shell profiles), Agents (the tool
-// registry and the agent knobs), Timers (the idle-timer knobs). Only tabs
+// registry and the agent knobs), Timers (the idle-timer knobs), About (the
+// log folder). Only tabs
 // with content exist; the last tab used is remembered.
 //
 // No Save button: every control change calls `store.update()` immediately and
@@ -36,6 +37,7 @@ import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
 import type { AtLaunchMode, ClipboardWritesMode } from "./ipc";
+import { openLogFolder } from "./ipc";
 import {
   AT_LAUNCH_MODES,
   BUILTIN_EXEC_PROFILES,
@@ -62,7 +64,7 @@ import {
   settingsSection,
 } from "./settings_widgets";
 
-export type SettingsTab = "terminal" | "projects" | "agents" | "sources" | "security" | "timers";
+export type SettingsTab = "terminal" | "projects" | "agents" | "sources" | "security" | "timers" | "about";
 
 /** Every tab in display order. Projects only renders when the app lends the
  *  pane its project adapter (a bare pane has no projects to show). */
@@ -73,6 +75,7 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "sources", label: "Sources" },
   { id: "security", label: "Security" },
   { id: "timers", label: "Timers" },
+  { id: "about", label: "About" },
 ];
 const DEFAULT_TAB: SettingsTab = "terminal";
 /** Where the last-used tab is remembered. localStorage: pure UI convenience,
@@ -156,6 +159,9 @@ export interface SettingsPaneOptions {
   /** The app's project list + mutations, behind the Projects tab. Absent =
    *  no Projects tab. */
   projects?: ProjectsSettingsApi;
+  /** Opens the app's log folder (About tab). Defaults to the app's command;
+   *  tests inject one. */
+  openLogFolder?: () => Promise<void>;
 }
 
 interface ProfileRowRefs {
@@ -563,6 +569,29 @@ export class SettingsPane {
     // --- Timers tab ------------------------------------------------------------
     this.timers = new TimersSection({ settings: this.store });
     this.panels.get("timers")!.appendChild(this.timers.element);
+
+    // --- About tab -------------------------------------------------------------
+    const diagnostics = settingsSection(
+      "Diagnostics",
+      "The app keeps a size-capped log in a private folder. An error that says \"ref\" and a code points at a line there.",
+    );
+    const openLogs = document.createElement("button");
+    openLogs.type = "button";
+    openLogs.textContent = "Open log folder";
+    openLogs.style.cssText = SMALL_BTN_CSS;
+    openLogs.dataset.action = "openLogFolder";
+    const openLogsNote = document.createElement("span");
+    openLogsNote.style.cssText = "margin-left:8px;color:#f0b429;font-size:12px;";
+    openLogs.addEventListener("click", () => {
+      openLogsNote.textContent = "";
+      void (opts.openLogFolder ?? openLogFolder)().catch((e: unknown) => {
+        openLogsNote.textContent = e instanceof Error ? e.message : String(e);
+      });
+    });
+    const openLogsRow = document.createElement("div");
+    openLogsRow.append(openLogs, openLogsNote);
+    diagnostics.card.appendChild(settingsRow("Log folder", openLogsRow));
+    this.panels.get("about")!.appendChild(diagnostics.element);
 
     const column = document.createElement("div");
     column.className = "chappa-settings-column";

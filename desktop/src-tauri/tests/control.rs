@@ -759,13 +759,32 @@ fn cmd_indirection_preserves_embedded_quotes() {
 }
 
 /// Idempotent project routes without an initialized store answer a clear
-/// 500, never a hang; an unknown project is a 404.
+/// 500, never a hang; an unknown project is a 404. The 500 names only a
+/// reference; the person reads the reason back under it.
 #[test]
 fn project_routes_degrade_cleanly_without_a_store() {
     let (addr, token) = start_control(ControlState::default());
     let (status, body) = http(&addr, "GET", "/projects", Some(&token), "");
     assert_eq!(status, 500);
-    assert!(body["error"].as_str().unwrap().contains("not initialized"));
+    assert_eq!(body["error"], "internal");
+    assert!(!body.to_string().contains("not initialized"), "{body}");
+    let message = body["message"].as_str().unwrap();
+    let reference = &message["internal error (ref ".len()..][..8];
+    let (status, detail) = http(
+        &addr,
+        "GET",
+        &format!("/errors/{reference}"),
+        Some(&token),
+        "",
+    );
+    assert_eq!(status, 200, "{detail}");
+    assert!(
+        detail["detail"]
+            .as_str()
+            .unwrap()
+            .contains("not initialized"),
+        "{detail}"
+    );
     let (status, _) = http(
         &addr,
         "POST",

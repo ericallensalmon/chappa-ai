@@ -284,19 +284,26 @@ impl Client {
                 Ok((addr, ep.addr.clone(), String::new(), Some(ep)))
             }
             Target::Url(url) => {
-                let (host, port, prefix) = parse_http_url(url)
-                    .ok_or_else(|| ToolError::Invalid(format!("bad control url: {url}")))?;
+                // The URL usually comes from the environment, and a
+                // mistyped one can hold anything (credentials in its
+                // authority, a token set in the wrong variable): no error
+                // below repeats it, only what is wrong with it.
+                let (host, port, prefix) = parse_http_url(url).ok_or_else(|| {
+                    ToolError::Invalid(
+                        "the control URL is not of the form http://<host>:<port>[/<prefix>]".into(),
+                    )
+                })?;
                 let addrs: Vec<SocketAddr> = (host.as_str(), port)
                     .to_socket_addrs()
-                    .map_err(|e| ToolError::Unreachable(e.to_string()))?
+                    .map_err(|e| ToolError::Unreachable(format!("the control URL's host: {e}")))?
                     .collect();
                 let addr = *addrs.first().ok_or_else(|| {
-                    ToolError::Unreachable(format!("{host}:{port} did not resolve"))
+                    ToolError::Unreachable("the control URL's host did not resolve".into())
                 })?;
                 // The token goes over plain HTTP: only to this machine.
                 if let Some(far) = addrs.iter().find(|a| !a.ip().is_loopback()) {
                     return Err(ToolError::Untrusted(format!(
-                        "CHAPPA_AI_CONTROL_URL must name a loopback address ({host} is {}): \
+                        "CHAPPA_AI_CONTROL_URL must name a loopback address (its host is {}): \
                          the token is sent over plain HTTP, so it never leaves this machine; \
                          reach a remote app through a tunnel that listens on loopback here",
                         far.ip()
@@ -2009,6 +2016,24 @@ use std::io::BufRead as _;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A malformed control URL is reported by what is wrong with it, never
+    /// by its text: it can hold credentials or a token set in the wrong
+    /// variable, and the error goes into the agent's conversation.
+    #[test]
+    fn a_bad_control_url_is_never_repeated_in_the_error() {
+        for url in [
+            "https://user:hunter2-secret@localhost:1/",
+            "hunter2-secret",
+            "http://localhost:hunter2-secret/",
+            "http://user:hunter2-secret@localhost:1/",
+        ] {
+            let client = Client::new(url, TokenSource::Literal("tok-never-shown".into()));
+            let err = client.request("GET", "/", None).unwrap_err().to_string();
+            assert!(!err.contains("hunter2-secret"), "{url}: {err}");
+            assert!(!err.contains("tok-never-shown"), "{url}: {err}");
+        }
+    }
 
     /// Review fix: a structured error body is rendered whole, but capped —
     /// a 40 KB `current_content` must not become a 40 KB tool error.

@@ -52,6 +52,7 @@ import {
   type Level,
 } from "./notifications";
 import * as ipc from "./ipc";
+import { copyDetailsButton, errorRefOf } from "./error_ref";
 import { registerDismiss } from "./dismiss";
 import { NotifyCenter, type CenterEntry } from "./notify_center";
 import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock } from "./secret_scan";
@@ -4904,15 +4905,25 @@ export class App {
   }
 
   /** A transient bottom-left toast (the close verification when it
-   *  is not `gone`). Auto-dismisses; click dismisses. */
+   *  is not `gone`). Auto-dismisses; click dismisses. A message naming an
+   *  internal error's reference gets "Copy details" and stays longer. */
   private showToast(text: string, kind = "info"): void {
     const el = document.createElement("div");
     el.className = "chappa-toast";
     el.dataset.kind = kind;
     el.textContent = text;
+    const reference = errorRefOf(text);
+    if (reference !== null) {
+      el.appendChild(
+        copyDetailsButton(reference, {
+          detail: (r) => ipc.errorDetail(r),
+          write: (t) => ipc.writeClipboardText(t),
+        }),
+      );
+    }
     el.addEventListener("click", () => el.remove());
     this.toasts.appendChild(el);
-    setTimeout(() => el.remove(), 8000);
+    setTimeout(() => el.remove(), reference === null ? 8000 : 30000);
   }
 
   // --- project view ----------------------------------------------

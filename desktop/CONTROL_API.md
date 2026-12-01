@@ -11,7 +11,10 @@ endpoint file (below). Every request must carry
 `<app-config>` is Tauri's app config dir for `com.chappa-ai.desktop`, e.g.
 `%APPDATA%\com.chappa-ai.desktop` on Windows, or `<profile>/config` when the app runs
 with `CHAPPA_PROFILE_DIR=<profile>`). Responses are JSON; errors are
-`{"error": "…"}` with a 4xx/5xx status. `GET /` returns a short index of this
+`{"error": "…"}` with a 4xx status, the message describing the request. A 5xx
+carries no detail: it is always `{"error": "internal", "message": "internal error
+(ref <ref>); details are in the app log"}`, the detail logged once under that
+reference (the person reads it back with `GET /errors/{ref}`). `GET /` returns a short index of this
 table, one `METHOD path — summary` line per route; `GET /?detail=full` returns the
 whole table and `GET /?route=<path>` one path's rows.
 
@@ -32,7 +35,7 @@ lowercase. The app keeps only D for an agent token, which is all the proof needs
 
 Path placeholders: `{id}` = terminal id, `{project}` = project id, `{name}` =
 percent-encoded process name, `{rid}` = scratchpad / todo / comment id, `{record_id}` =
-a durable row record's uuid.
+a durable row record's uuid, `{ref}` = an internal error's reference.
 Fields marked `?` are optional; POST fields are JSON body keys, GET fields are
 query parameters (comma-separated for list fields).
 
@@ -55,6 +58,7 @@ What an agent token reaches (the Who column): **own subtree** = the agent's own 
 | `GET` | `/` | person; agent | `detail?`, `route?` | This route table (discoverability), plus `instance` {pid, config_dir} — which running chappa-ai answered, so two instances (or a stale one holding the port) are diagnosable. By default `routes` is a short index, one `METHOD path — summary` line per route (the summary is the first sentence of its description). detail=full answers every route as {method, path, fields, description}, the table below; route=<path> (a path pattern as listed, e.g. `/processes/{id}/output`) answers just that path's routes in the same full form, 404 when no route has it. |
 | `GET` | `/identity` | person; agent | `challenge`, `key_id` | The ONE route that needs no token: it lets a client check that this server is the app BEFORE sending its token (anything else can bind this port first), for the person's token or any live agent token. `challenge` = 32 random bytes, `key_id` = 16 bytes derived from the challenge and the token's SHA-256 (both lowercase hex; construction above the table). Answers {addr, nonce, proof}: the address this server bound, a random value fresh for this run (both also in `<app-config>/control_endpoint`), and the proof under that token's key; a key id no live token has gets the same fields with a proof no token verifies. |
 | `GET` | `/whoami` | person; agent | — | Who the presented token is: {kind: person \| agent, process_id?, project_id?, parent?, tool?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it. |
+| `GET` | `/errors/{ref}` | person only | — | The detail behind an internal error's reference: {ref, status, detail, at_ms}. Every 5xx answers only {error: "internal", message: "internal error (ref <ref>); details are in the app log"} and logs the detail once under that reference; the app remembers the last 100 in memory (older ones are only in the log file), else 404. |
 | `GET` | `/processes` | person; agent | — | Every live terminal/process: id, name, status, exit_code, cols, rows, seq, plus byte-stream liveness (output_bytes, last_output_at, has_output, child_alive), `close_on_exit` (the spawn flag — the row reaps itself when its child exits) and, for agents, `agent.parent_process_id` (the process that spawned it, null for a root). `record_id` + `last_run` (see Records) name the durable record a row belongs to: a stopped row with a record_id can be started again (`POST /records/{record_id}/start`) or, when `last_run.session` holds the provider's session id, resumed (`POST /records/{record_id}/resume`); both are null for an ephemeral row. `program_status` is what the program last reported with `OSC 777;status;<working\|blocked\|done\|failed\|idle>` (null when it never did or the run ended); `blocked` is the same attention as an agent waiting for input and holds timer and queued-prompt deliveries. Stats fields will ride along here. |
 | `POST` | `/processes` | person; agent | `command?`, `args?`, `cwd?`, `name?`, `cols?`, `rows?`, `env?` | Spawn a terminal. `command` + `args` reach the OS verbatim (never re-split); no command = the default shell; `env` = {NAME: value} applied over the inherited environment. cols/rows 1..=4096. Returns {id, name}. Ephemeral: the row has no record and vanishes on close. The person's terminal starts as asked; a terminal an agent opens starts only inside the agent's own project roots (no cwd = the project root) and only where the data-safety and secret-scan checks allow (409 naming the check; 403 for a folder outside the roots), is in the agent's subtree, and gets its own agent token plus CHAPPA_AI_PROCESS_ID / CHAPPA_AI_PROJECT_ID in its env (a request's env cannot set those) and CHAPPA_AI_CONTROL_URL (unless the request sets it). |
 | `GET` | `/processes/{id}` | person; agent: own subtree | — | One process row (same shape as the listing). has_output=false means still booting; child_alive=false means the child has exited. |

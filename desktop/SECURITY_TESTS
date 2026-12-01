@@ -259,6 +259,18 @@ an_endless_trailer_section_is_refused
 a_control_reply_over_the_cap_is_refused_as_too_large
 a_malformed_truncated_or_oversize_reply_is_an_error
 
+# A 5xx carries no internals (panic text, store errors, the app's paths):
+# only a reference, the detail logged under it; only the person reads the
+# detail back. 4xx messages describe the caller's request and stay. The MCP
+# server relays the generic text and never repeats a control URL it was given.
+a_panic_message_goes_to_the_log_and_never_into_the_reply
+a_5xx_body_is_replaced_and_a_4xx_body_is_kept
+a_store_internal_error_answers_only_a_reference
+only_the_person_reads_an_internal_error_by_reference
+four_hundred_messages_are_unchanged
+chappa_ai_mcp_relays_only_the_generic_text
+a_bad_control_url_is_never_repeated_in_the_error
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set

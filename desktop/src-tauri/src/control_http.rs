@@ -231,7 +231,8 @@ pub struct Route {
     /// Path pattern; `{id}` = terminal id (u32), `{project}` = project id
     /// (u32), `{name}` = percent-encoded process name, `{rid}` = a
     /// coordination record id (scratchpad / todo / comment, i64),
-    /// `{record_id}` = a durable row record's uuid.
+    /// `{record_id}` = a durable row record's uuid, `{ref}` = an internal
+    /// error's reference.
     pub path: &'static str,
     /// Request fields: JSON body keys for POST, query keys for GET. `?` marks
     /// optional.
@@ -303,6 +304,14 @@ pub const ROUTES: &[Route] = &[
         description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
         handler: whoami,
         access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/errors/{ref}",
+        fields: &[],
+        description: "The detail behind an internal error's reference: {ref, status, detail, at_ms}. Every 5xx answers only {error: \"internal\", message: \"internal error (ref <ref>); details are in the app log\"} and logs the detail once under that reference; the app remembers the last 100 in memory (older ones are only in the log file), else 404.",
+        handler: error_detail,
+        access: Access::Person,
     },
     Route {
         method: "GET",
@@ -1182,7 +1191,8 @@ fn guarded(f: impl FnOnce() -> Resp) -> Resp {
                 .map(|s| (*s).to_owned())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "non-string panic".into());
-            log::error!("[control_http] handler panicked: {what}");
+            // The panic text goes to the log under a reference (see `json`);
+            // it can carry values, paths and indices, never the caller's.
             json(
                 500,
                 json!({"error": "internal", "message": format!("handler panicked: {what}")}),
@@ -1229,6 +1239,8 @@ pub struct Params {
     pub record: Option<i64>,
     /// `{record_id}`: a durable row record's uuid.
     pub record_id: Option<String>,
+    /// `{ref}`: an internal error's reference.
+    pub error_ref: Option<String>,
     /// The writing actor: `X-Chappa-Actor` or `"user"` for the person's
     /// token, the row's process id for an agent token.
     pub actor: String,
@@ -1244,6 +1256,7 @@ impl Default for Params {
             name: None,
             record: None,
             record_id: None,
+            error_ref: None,
             actor: crate::coordination::USER_ACTOR.to_owned(),
             caller: Caller::Person,
         }
@@ -1265,6 +1278,7 @@ fn match_route(pattern: &str, path: &str) -> Option<Params> {
             "{name}" => params.name = Some(percent_decode(g)),
             "{rid}" => params.record = Some(g.parse().ok()?),
             "{record_id}" => params.record_id = Some(percent_decode(g)),
+            "{ref}" => params.error_ref = Some(percent_decode(g)),
             literal if literal == *g => {}
             _ => return None,
         }
@@ -1400,6 +1414,22 @@ fn record_in_subtree(state: &ControlState, me: TermId, record_id: &str) -> bool 
 // ---- handlers ---------------------------------------------------------------
 
 /// `GET /whoami`.
+/// `GET /errors/{ref}`: what a 5xx did not say, for the person.
+fn error_detail(_: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+    let reference = params.error_ref.as_deref().unwrap_or_default();
+    match crate::error_ref::lookup(reference) {
+        Some(entry) => json(200, json!(entry)),
+        None => json(
+            404,
+            json!({"error": format!(
+                "no recent internal error with ref {reference}; the app keeps the last {} in \
+                 memory, older ones are only in the log file",
+                crate::error_ref::RING_CAP
+            )}),
+        ),
+    }
+}
+
 fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
     let routes: Vec<Value> = ROUTES
         .iter()
@@ -2529,8 +2559,21 @@ fn read_body(reader: &mut dyn std::io::Read) -> String {
 pub const MAX_BODY_BYTES: u64 = 1 << 20;
 
 /// A JSON response with an explicit status code and content-type header.
-/// Shared with the route modules that answer under this server.
+/// Shared with the route modules that answer under this server, so it is the
+/// one place every reply passes through.
+///
+/// A 5xx never carries its own body: whatever went wrong is the app's (a
+/// store, a panic, the OS about one of its files), and the text can name
+/// the app's private paths or stored data. The caller gets a reference
+/// instead and the detail is logged under it ([`crate::error_ref`]). A 4xx
+/// keeps its message: it describes the caller's own request.
 pub fn json(status: u16, value: Value) -> Resp {
+    let value = if status >= 500 {
+        let reference = crate::error_ref::record(status, &value.to_string());
+        crate::error_ref::public_body(&reference)
+    } else {
+        value
+    };
     let mut response =
         tiny_http::Response::from_data(serde_json::to_vec(&value).unwrap_or_default())
             .with_status_code(status);
@@ -2611,7 +2654,10 @@ pub fn render_api_doc() -> String {
          `<app-config>` is Tauri's app config dir for `com.chappa-ai.desktop`, e.g.\n\
          `%APPDATA%\\com.chappa-ai.desktop` on Windows, or `<profile>/config` when the app runs\n\
          with `CHAPPA_PROFILE_DIR=<profile>`). Responses are JSON; errors are\n\
-         `{{\"error\": \"…\"}}` with a 4xx/5xx status. `GET /` returns a short index of this\n\
+         `{{\"error\": \"…\"}}` with a 4xx status, the message describing the request. A 5xx\n\
+         carries no detail: it is always `{{\"error\": \"internal\", \"message\": \"internal error\n\
+         (ref <ref>); details are in the app log\"}}`, the detail logged once under that\n\
+         reference (the person reads it back with `GET /errors/{{ref}}`). `GET /` returns a short index of this\n\
          table, one `METHOD path — summary` line per route; `GET /?detail=full` returns the\n\
          whole table and `GET /?route=<path>` one path's rows.\n\n\
          The one exception to the token rule is `GET /identity`: anything can bind this\n\
@@ -2630,7 +2676,7 @@ pub fn render_api_doc() -> String {
          lowercase. The app keeps only D for an agent token, which is all the proof needs.\n\n\
          Path placeholders: `{{id}}` = terminal id, `{{project}}` = project id, `{{name}}` =\n\
          percent-encoded process name, `{{rid}}` = scratchpad / todo / comment id, `{{record_id}}` =\n\
-         a durable row record's uuid.\n\
+         a durable row record's uuid, `{{ref}}` = an internal error's reference.\n\
          Fields marked `?` are optional; POST fields are JSON body keys, GET fields are\n\
          query parameters (comma-separated for list fields).\n\n\
          This is the MCP server's transport (`chappa-ai-mcp`) and a curl interface —\n\
@@ -2750,8 +2796,8 @@ pub fn render_api_doc() -> String {
 mod tests {
     use super::*;
 
-    /// Review fix: a handler panic answers 500 instead of killing the
-    /// worker (the accept loop wraps every dispatch in `guarded`).
+    /// A handler panic answers 500 instead of killing the worker (the
+    /// accept loop wraps every dispatch in `guarded`).
     #[test]
     fn a_panicking_handler_answers_500_and_the_caller_survives() {
         let resp = guarded(|| panic!("boom in a route"));
@@ -2760,13 +2806,78 @@ mod tests {
         resp.into_reader().read_to_string(&mut body).unwrap();
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["error"], "internal");
-        assert!(
-            v["message"].as_str().unwrap().contains("boom in a route"),
-            "{body}"
-        );
         // And a non-panicking handler passes straight through.
         let ok = guarded(|| json(204, json!({"ok": true})));
         assert_eq!(ok.status_code().0, 204);
+    }
+
+    /// Body of `resp` as JSON.
+    fn body_of(resp: Resp) -> Value {
+        let mut body = String::new();
+        resp.into_reader().read_to_string(&mut body).unwrap();
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// The reference in a generic 5xx body, asserting the body is exactly
+    /// the generic one.
+    fn generic_ref(v: &Value) -> String {
+        let message = v["message"].as_str().unwrap_or_default();
+        let reference = message
+            .strip_prefix("internal error (ref ")
+            .and_then(|m| m.split_once(')'))
+            .map(|(r, _)| r.to_owned())
+            .unwrap_or_default();
+        assert_eq!(v, &crate::error_ref::public_body(&reference), "{v}");
+        reference
+    }
+
+    /// A panic message can carry values, paths and indices: the caller gets
+    /// only the generic body with a reference, the message goes to the log
+    /// under that reference.
+    #[test]
+    fn a_panic_message_goes_to_the_log_and_never_into_the_reply() {
+        crate::error_ref::test_log::install();
+        let resp = guarded(|| {
+            // An unwrap on a failed read of one of the app's files.
+            let parsed: Result<u32, String> =
+                std::hint::black_box(Err("/private/app-config/projects.json".into()));
+            let n = parsed.expect("stored projects");
+            json(200, json!({ "n": n }))
+        });
+        assert_eq!(resp.status_code().0, 500);
+        let v = body_of(resp);
+        assert!(!v.to_string().contains("projects.json"), "{v}");
+        assert!(!v.to_string().contains("stored projects"), "{v}");
+        let reference = generic_ref(&v);
+        let logged = crate::error_ref::test_log::containing(&reference);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(
+            logged[0].contains("/private/app-config/projects.json"),
+            "{logged:?}"
+        );
+        assert!(logged[0].contains("stored projects"), "{logged:?}");
+    }
+
+    /// Every 5xx built anywhere goes through `json`, which replaces the body;
+    /// a 4xx message is the caller's and stays as it was.
+    #[test]
+    fn a_5xx_body_is_replaced_and_a_4xx_body_is_kept() {
+        for status in [500, 502, 503] {
+            let v = body_of(json(
+                status,
+                json!({"error": "internal", "message": "sqlite: disk I/O error"}),
+            ));
+            assert!(!v.to_string().contains("sqlite"), "{v}");
+            let reference = generic_ref(&v);
+            assert_eq!(
+                crate::error_ref::lookup(&reference).map(|e| e.status),
+                Some(status)
+            );
+        }
+        for status in [400, 403, 404, 409] {
+            let original = json!({"error": "bad body: missing field `text`"});
+            assert_eq!(body_of(json(status, original.clone())), original);
+        }
     }
 
     #[test]

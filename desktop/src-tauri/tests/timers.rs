@@ -2004,8 +2004,12 @@ fn an_inert_service_refuses_loudly() {
         r#"{"delay_ms": 1, "body": "x"}"#,
     );
     assert_eq!(status, 500);
+    assert_eq!(reply["error"], "internal", "{reply}");
     assert!(
-        reply["message"].as_str().unwrap().contains("not running"),
+        reply["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("internal error (ref "),
         "{reply}"
     );
 }
