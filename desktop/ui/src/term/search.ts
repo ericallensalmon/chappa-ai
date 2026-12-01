@@ -44,18 +44,18 @@ export interface SearchBarOptions {
 
 const BAR_CSS =
   "position:absolute;top:6px;right:14px;z-index:30;display:none;align-items:center;gap:6px;" +
-  "background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px 8px;" +
-  "box-shadow:0 4px 16px rgba(0,0,0,.5);";
+  "background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px 8px;" +
+  "box-shadow:0 4px 16px var(--ui-shadow);";
 const INPUT_CSS =
-  "width:180px;background:#0d0e10;color:#d6d8dc;border:1px solid #2a2c31;border-radius:4px;" +
-  "padding:2px 6px;font:13px ui-monospace,monospace;outline:none;";
+  "width:180px;background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);" +
+  "padding:2px 6px;font:var(--ui-size-body) var(--ui-font-mono);outline:none;";
 const INPUT_INVALID_CSS =
-  "width:180px;background:#0d0e10;color:#d6d8dc;border:1px solid #f85149;border-radius:4px;" +
-  "padding:2px 6px;font:13px ui-monospace,monospace;outline:none;";
+  "width:180px;background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-danger);border-radius:var(--ui-radius-sm);" +
+  "padding:2px 6px;font:var(--ui-size-body) var(--ui-font-mono);outline:none;";
 const TOGGLE_CSS =
-  "border:1px solid #2a2c31;border-radius:4px;background:#16181d;color:#8b949e;" +
-  "font:11px ui-monospace,monospace;cursor:pointer;padding:1px 6px;";
-const COUNT_CSS = "font:11px ui-monospace,monospace;color:#8b949e;min-width:0;white-space:nowrap;";
+  "border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-caption) var(--ui-font-mono);cursor:pointer;padding:1px 6px;";
+const COUNT_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);min-width:0;white-space:nowrap;";
 
 export class SearchBar {
   private readonly opts: SearchBarOptions;
@@ -96,8 +96,8 @@ export class SearchBar {
     this.toggle.addEventListener("click", () => {
       this.rawRegex = !this.rawRegex;
       // The active-mode indicator is the border/color, not the label.
-      this.toggle.style.borderColor = this.rawRegex ? "#5ea6ff" : "#2a2c31";
-      this.toggle.style.color = this.rawRegex ? "#5ea6ff" : "#8b949e";
+      this.toggle.style.borderColor = this.rawRegex ? "var(--ui-accent)" : "var(--ui-border)";
+      this.toggle.style.color = this.rawRegex ? "var(--ui-accent)" : "var(--ui-text-muted)";
       // Toggle re-sends immediately (no debounce): the raw vs escaped form.
       this.flush();
       this.input.focus();

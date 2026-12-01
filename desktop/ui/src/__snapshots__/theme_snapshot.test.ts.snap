@@ -1,0 +1,1003 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`built-in Dark draws what the literal colours drew > dialogs 1`] = `
+{
+  "addProject": [
+    "div.chappa-dialog-backdrop => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);",
+    "div.chappa-dialog => min-width: 320px; max-width: 560px; width: 100%; max-height: 80vh; overflow-y: auto; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
+    "label => display: block; margin: 0px 0px 4px; font: 11px ui-monospace, monospace; color: rgb(107, 114, 128); letter-spacing: 0.06em;",
+    "div => display: flex; align-items: center; gap: 8px; margin: 0px 0px 14px;",
+    "input.chappa-dialog-path => width: 100%; box-sizing: border-box; margin: 0px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input.chappa-dialog-name => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div => display: flex; justify-content: flex-end; gap: 8px;",
+    "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; opacity: 0.45; border: 1px solid rgb(47, 92, 143);",
+  ],
+  "command": [
+    "div.chappa-dialog-backdrop => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);",
+    "div.chappa-dialog => min-width: 320px; max-width: 560px; width: 100%; max-height: 80vh; overflow-y: auto; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
+    "label => display: block; margin: 0px 0px 4px; font: 11px ui-monospace, monospace; color: rgb(107, 114, 128); letter-spacing: 0.06em;",
+    "input.chappa-cmd-name => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input.chappa-cmd-command => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input.chappa-cmd-workdir => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "label => display: flex; align-items: center; gap: 8px; margin: 0px 0px 10px; font: 13px system-ui, sans-serif; color: rgb(214, 216, 220);",
+    "textarea.chappa-cmd-globs => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; min-height: 52px; resize: vertical; border: 1px solid rgb(42, 44, 49);",
+    "button.chappa-cmd-env-add => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 12px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; margin: 0px 0px 14px; border: 1px solid rgb(38, 42, 49);",
+    "div => display: flex; justify-content: flex-end; gap: 8px;",
+    "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; opacity: 0.45; border: 1px solid rgb(47, 92, 143);",
+  ],
+  "confirm": [
+    "div.chappa-dialog-backdrop => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);",
+    "div.chappa-dialog => min-width: 320px; max-width: 560px; width: 100%; max-height: 80vh; overflow-y: auto; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
+    "div => display: flex; justify-content: flex-end; gap: 8px;",
+    "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(47, 92, 143);",
+  ],
+  "fields": [
+    "div.chappa-dialog-backdrop => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);",
+    "div.chappa-dialog => min-width: 320px; max-width: 560px; width: 100%; max-height: 80vh; overflow-y: auto; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
+    "label => display: block; margin: 0px 0px 4px; font: 11px ui-monospace, monospace; color: rgb(107, 114, 128); letter-spacing: 0.06em;",
+    "input.chappa-dialog-field => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-error => margin: -6px 0px 12px; font: 12px system-ui, sans-serif; color: rgb(248, 81, 73);",
+    "div => display: flex; justify-content: flex-end; gap: 8px;",
+    "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(47, 92, 143);",
+  ],
+  "prompt": [
+    "div.chappa-dialog-backdrop => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);",
+    "div.chappa-dialog => min-width: 320px; max-width: 560px; width: 100%; max-height: 80vh; overflow-y: auto; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
+    "input.chappa-dialog-input => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div => display: flex; justify-content: flex-end; gap: 8px;",
+    "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(47, 92, 143);",
+  ],
+  "trust": [
+    "div.chappa-dialog-backdrop => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);",
+    "div.chappa-dialog.chappa-trust-dialog => min-width: 320px; max-width: 640px; width: 100%; max-height: 80vh; display: flex; flex-direction: column; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
+    "div.chappa-trust-count => margin: 0px 0px 6px; font: 11px ui-monospace, monospace; color: rgb(139, 148, 158);",
+    "div.chappa-trust-list => flex: 1 1 auto; min-height: 0px; overflow-y: auto; margin: 0px 0px 10px; border-radius: 4px; background: rgb(13, 14, 16); outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-trust-entry => padding: 6px 8px; white-space: pre-wrap; word-break: break-all; font: 12px ui-monospace, monospace; color: rgb(214, 216, 220); border-bottom: 1px solid rgb(34, 37, 42);",
+    "div.chappa-trust-hint => margin: 0px 0px 10px; font: 11px system-ui, sans-serif; color: rgb(139, 148, 158);",
+    "div => display: flex; justify-content: flex-end; gap: 8px;",
+    "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(47, 92, 143);",
+  ],
+}
+`;
+
+exports[`built-in Dark draws what the literal colours drew > every injected stylesheet 1`] = `
+[
+  ".chappa-app{position:fixed;inset:0;display:flex;background:#0d0e10;color:#d6d8dc;font-family:system-ui,sans-serif;}
+/* The project tiles: every stored project as its badge, in a row atop the
+   Projects tab's sidebar, then the add button. The expanded project wears a
+   ring; a project that is not open is dimmed. */
+.chappa-badge-bar{flex:none;display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:8px;padding:10px 10px 6px;box-sizing:border-box;}
+.chappa-badge-bar-list{padding:3px 2px;}
+.chappa-badge-bar-item{border:0;background:none;padding:2px;border-radius:10px;cursor:pointer;opacity:.5;line-height:0;}
+.chappa-badge-bar-item.open{opacity:1;}
+/* Shown at start-up but not opened yet: its launch waits for a click. */
+.chappa-badge-bar-item.deferred{opacity:.75;}
+.chappa-badge-bar-item.expanded.deferred{box-shadow:0 0 0 2px #8b949e;}
+.chappa-badge-bar-item:hover{opacity:1;}
+.chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px #e6e8ec;}
+.chappa-badge-bar-add{width:32px;height:32px;border:1px solid #262a31;border-radius:8px;background:#16181d;color:#8b949e;font:16px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
+.chappa-badge-bar-add:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-rail{width:260px;min-width:260px;border-right:1px solid #22252a;display:flex;flex-direction:column;background:#101216;}
+.chappa-rail[hidden]{display:none;}
+.chappa-rail-header{padding:5px 10px 4px;border-top:1px solid #1c1f24;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
+.chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid #1c1f24;}
+.chappa-project-switcher{display:block;width:100%;padding:6px 8px;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-project-switcher:hover{background:#1d2127;}
+.chappa-project-menu{position:absolute;top:36px;left:8px;right:8px;z-index:30;max-height:240px;overflow-y:auto;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-project-option,.chappa-project-add{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:6px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
+.chappa-project-option:hover,.chappa-project-add:hover{background:#24272e;}
+/* The switcher row is [open project | ✎ rename]. */
+.chappa-project-row{display:flex;align-items:center;gap:2px;}
+.chappa-project-row .chappa-project-option{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-rename{flex:none;width:22px;height:22px;border:0;border-radius:4px;background:none;color:#6b7280;font:12px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
+.chappa-project-rename:hover{background:#24272e;color:#d6d8dc;}
+.chappa-project-remove{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:4px;background:none;color:#6b7280;font-size:12px;line-height:1;cursor:pointer;padding:0;}
+.chappa-project-remove:hover{background:#24272e;color:#f85149;}
+.chappa-project-add{color:#8b949e;border-top:1px solid #262a31;margin-top:2px;padding-top:7px;}
+/* The switcher row's × closes an OPEN project (stops everything). */
+.chappa-project-close{flex:none;width:22px;height:22px;border:0;border-radius:4px;background:none;color:#6b7280;font:12px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
+.chappa-project-close:hover{background:#24272e;color:#f85149;}
+/* Collapsed open projects: one-line summary rows above the
+   expanded project's section. The row is a DIV holding two sibling buttons
+   (expand | ×) — the renderProjectMenu rule: nesting the × inside the row
+   button would be invalid HTML. */
+.chappa-project-summaries{display:flex;flex-direction:column;}
+.chappa-project-summary{display:flex;align-items:center;gap:6px;width:100%;padding:6px 10px;box-sizing:border-box;border-bottom:1px solid #1c1f24;color:#d6d8dc;font:13px system-ui,sans-serif;cursor:pointer;}
+.chappa-project-summary:hover{background:#171a1f;}
+.chappa-project-summary-expand{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;}
+.chappa-project-summary-name{flex:1 1 auto;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-section{padding:8px 8px 2px;border-bottom:1px solid #1c1f24;}
+/* Two rows (2026-08-31: the 42b sync button crammed the header and
+   made the name unreadable): row 1 = the name alone, full width; row 2 =
+   status pill left, S/A/P actions right. */
+.chappa-project-header{display:flex;align-items:center;gap:6px;padding:2px 2px 6px;}
+.chappa-project-header-badge{flex:none;display:flex;}
+.chappa-project-option-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-name{flex:1 1 auto;min-width:0;font:13px system-ui,sans-serif;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-pill{flex:1 1 auto;font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-pill.running{color:#3fb950;}
+.chappa-project-actions{display:flex;gap:4px;}
+.chappa-project-action{flex:none;width:20px;height:20px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:11px ui-monospace,monospace;cursor:pointer;}
+.chappa-project-action:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-process-row{position:relative;display:flex;align-items:flex-start;gap:8px;padding:6px 6px;border-radius:6px;cursor:pointer;}
+.chappa-process-row:hover{background:#171a1f;}
+.chappa-process-row.active{background:#1d232b;}
+.chappa-process-row.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#5ea6ff;border-radius:0 2px 2px 0;}
+.chappa-process-info{flex:1 1 auto;min-width:0;}
+.chappa-process-title{display:flex;align-items:center;gap:4px;}
+.chappa-process-name{font:13px system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-process-badge{flex:none;font:10px ui-monospace,monospace;letter-spacing:.05em;color:#8b949e;border:1px solid #2a2c31;border-radius:4px;padding:0 4px;}
+.chappa-process-badge.auto{color:#d29922;border-color:#5a4a17;}
+.chappa-rail-runas{flex:none;font:10px ui-monospace,monospace;color:#8b949e;border:1px solid #2a2c31;border-radius:4px;padding:0 4px;}
+.chappa-process-cmd{font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
+.chappa-process-side{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:4px;}
+.chappa-status-pill{font:11px ui-monospace,monospace;color:#6b7280;}
+.chappa-status-pill.running{color:#3fb950;}
+.chappa-status-pill.starting{color:#d29922;}
+.chappa-status-pill.failed{color:#f85149;}
+.chappa-process-actions{display:flex;gap:4px;}
+.chappa-process-btn{flex:none;width:18px;height:18px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:10px ui-monospace,monospace;cursor:pointer;padding:0;}
+.chappa-process-btn:hover:not(:disabled){background:#1d2127;color:#d6d8dc;}
+.chappa-process-btn:disabled{opacity:.35;cursor:default;}
+.chappa-rail-header{position:relative;display:flex;align-items:center;gap:6px;}
+.chappa-rail-header-label{flex:1 1 auto;white-space:nowrap;}
+.chappa-new-term,.chappa-project-term-add,.chappa-project-term-more,.chappa-process-add,.chappa-workspace-cmd-add,.chappa-new-agent,.chappa-dashboard-open{flex:none;width:20px;height:20px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:12px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
+.chappa-new-term:hover,.chappa-project-term-add:hover,.chappa-project-term-more:hover,.chappa-process-add:hover:not(:disabled),.chappa-workspace-cmd-add:hover,.chappa-new-agent:hover,.chappa-dashboard-open:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-dashboard-open{display:inline-flex;align-items:center;justify-content:center;}
+.chappa-dashboard-open.open{background:#1d232b;color:#d6d8dc;}
+.chappa-process-add:disabled{opacity:.35;cursor:default;}
+.chappa-new-term-menu,.chappa-project-term-menu{position:absolute;top:22px;right:0;z-index:30;min-width:170px;max-height:240px;overflow-y:auto;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-new-term-option,.chappa-project-term-option{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:6px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
+.chappa-new-term-option:hover,.chappa-project-term-option:hover{background:#24272e;}
+.chappa-new-term-empty,.chappa-project-term-empty{padding:6px 8px;color:#6b7280;font:12px system-ui,sans-serif;}
+/* The project TERMINALS subsection. House pattern for a section
+   header: uppercase and muted, a hairline rule, a count at the right edge.
+   The add affordances sit ON that header line (2026-08-15). */
+.chappa-project-terms{padding:0 0 4px;}
+.chappa-subsection-header{position:relative;display:flex;align-items:center;gap:6px;padding:5px 2px 4px;border-top:1px solid #1c1f24;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
+.chappa-subsection-label{flex:1 1 auto;}
+.chappa-subsection-count{flex:none;color:#6b7280;}
+.chappa-subsection-count.running{color:#3fb950;}
+/* The project COMMANDS subsection: the same house header, its count reading
+   running/total, the add affordance ON the header line like TERMINALS. */
+.chappa-project-processes{padding:0 0 4px;}
+.chappa-project-term-list{display:flex;flex-direction:column;}
+/* The workspace block: a group title sets the workspace COMMANDS and
+   TERMINALS sections off from the expanded project's, so the two TERMINALS
+   lines read as different scopes. */
+.chappa-workspace-header{margin-top:8px;padding:6px 10px 2px;font:600 13px system-ui,sans-serif;color:#8b949e;}
+/* The workspace COMMANDS subsection: house header above the workspace
+   TERMINALS section, aligned with the project section's own headers. */
+.chappa-workspace-cmds{padding:0 8px 2px;}
+/* The workspace AGENTS subsection: the unbound agents (and those of a
+   non-expanded project), as a forest under the same house header. */
+.chappa-workspace-agents{padding:0 8px 4px;}
+/* The project AGENTS subsection (agents nest under their
+   project). The header is the
+   same house subsection header as TERMINALS (its N/M count reads
+   running/total); the row list and the New agent spawner reuse the
+   terminal-row / workspace-spawner classes, so no parallel widget CSS. */
+.chappa-project-agents{padding:0 0 4px;}
+.chappa-rail-list{flex:1 1 auto;overflow-y:auto;padding:0 6px 8px;}
+.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;}
+/* The workspace TERMINALS list takes only the room its rows need, so AGENTS
+   sits right under it instead of being pushed to the bottom edge. */
+.chappa-rail-scroll > .chappa-rail-list{flex:none;overflow-y:visible;}
+/* margin-top:auto pins the footer to the rail's bottom edge even when the
+   workspace TERMINALS list above it is folded away (hidden = no flex spacer). */
+.chappa-rail-footer{flex:none;margin-top:auto;display:flex;align-items:center;gap:4px;border-top:1px solid #1c1f24;padding:6px;}
+.chappa-rail-gear{flex:1 1 auto;display:flex;align-items:center;gap:8px;min-width:0;padding:7px 8px;border:0;border-radius:6px;background:none;color:#8b949e;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-rail-gear:hover{background:#171a1f;color:#d6d8dc;}
+.chappa-rail-gear.open{background:#1d232b;color:#d6d8dc;}
+.chappa-rail-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:6px;background:none;color:inherit;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-rail-item:hover{background:#171a1f;}
+.chappa-rail-item.active{background:#1d232b;}
+.chappa-rail-item.active::before{content:"";position:absolute;left:0;width:3px;align-self:stretch;background:#5ea6ff;border-radius:0 2px 2px 0;}
+.chappa-status-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#565b64;}
+.chappa-status-dot.running{background:#3fb950;}
+.chappa-status-dot.starting{background:#d29922;}
+.chappa-status-dot.failed{background:#f85149;}
+.chappa-status-dot.exited{background:#565b64;}
+.chappa-status-dot.stopped{background:#565b64;}
+.chappa-rail-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* The per-terminal cpu readout. Fixed width, always present (empty
+   when idle) so a row never reflows or re-truncates its label when stats start
+   or stop arriving. */
+.chappa-rail-cpu{flex:none;width:30px;text-align:right;color:#6b7280;font:11px ui-monospace,monospace;}
+.chappa-rail-activity{width:8px;height:8px;border-radius:50%;flex:none;background:#5ea6ff;}
+.chappa-rail-bell{flex:none;color:#f0b429;font-size:11px;line-height:1;}
+.chappa-exit-code{flex:none;font:11px ui-monospace,monospace;color:#8b949e;background:#1c1f24;border-radius:4px;padding:0 5px;}
+.chappa-rail-close{flex:none;border:0;background:none;color:#6b7280;font-size:14px;line-height:1;cursor:pointer;padding:0 2px;border-radius:4px;}
+/* Agents: the header-line ＋ spawner (both AGENTS headers) + its menu, the
+   model tag, the container dot (status-coloured), the bridge-fault attention
+   ring, and the close-verification toast. */
+.chappa-new-agent{display:inline-flex;align-items:center;justify-content:center;}
+.chappa-new-agent-menu{position:absolute;top:22px;right:0;z-index:31;min-width:200px;max-height:240px;overflow-y:auto;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-new-agent-option{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:4px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
+.chappa-new-agent-option:hover{background:#24272e;}
+.chappa-new-agent-empty{display:block;width:100%;text-align:left;border:0;background:none;cursor:pointer;border-radius:4px;padding:4px 8px;color:#6b7280;font:12px system-ui,sans-serif;}
+.chappa-new-agent-empty:hover{background:#24272e;color:#d6d8dc;}
+.chappa-rail-model{flex:none;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6b7280;font:11px ui-monospace,monospace;}
+.chappa-rail-container{width:7px;height:7px;border-radius:2px;flex:none;background:#565b64;}
+.chappa-rail-container.running{background:#3fb950;}
+.chappa-rail-container.exited,.chappa-rail-container.missing{background:#f85149;}
+.chappa-rail-item.attention{box-shadow:inset 0 0 0 1px #f0b429;}
+/* Json transport: the rail tag, the typed agent-waiting
+   ring (accent, distinct from the amber heuristic badge), the transcript
+   host (a column flex so the log scrolls and the box stays put). */
+.chappa-rail-transport{flex:none;color:#5ea6ff;font:10px ui-monospace,monospace;letter-spacing:.06em;border:1px solid #274a6b;border-radius:3px;padding:0 3px;line-height:14px;}
+.chappa-rail-held{flex:none;color:#f5b3ae;font:10px ui-monospace,monospace;border:1px solid #5c1f1c;border-radius:3px;padding:0 3px;line-height:14px;white-space:nowrap;}
+.chappa-rail-item.attention[data-attention="agent-waiting"]{box-shadow:inset 0 0 0 1px #5ea6ff;}
+/* Subagent nesting. A child row indents one dot-column per depth
+   (the VALUE is the visual cap --chappa-sub-depth, min(depth,3); the model
+   depth is unbounded) and draws the dashed tree connector: an elbow from the
+   PARENT's status-dot column into the child's own dot, plus a vertical guide
+   descending that column so a sibling chain reads as one tree. Dashed,
+   the idle colour, 1px. The LAST child's vertical stops at its dot. */
+.chappa-rail-child{padding-left:calc(8px + var(--chappa-sub-depth,0)*14px);}
+.chappa-rail-child::before{content:"";position:absolute;left:15px;top:0;width:1px;height:100%;border-left:1px dashed #565b64;opacity:.55;}
+.chappa-rail-child-last::before{height:50%;}
+.chappa-rail-child::after{content:"";position:absolute;left:15px;top:50%;width:calc(var(--chappa-sub-depth,0)*14px - 4px);border-top:1px dashed #565b64;opacity:.55;}
+/* The active bar and the connector both used ::before, and the
+   2-class .active rule won — a FOCUSED child row lost its dashed guide. For child rows the active bar is
+   painted with an inset box-shadow instead, and the guide is re-declared at higher specificity. */
+.chappa-rail-item.chappa-rail-child.active{box-shadow:inset 3px 0 0 #5ea6ff;}
+.chappa-rail-item.chappa-rail-child.active::before{left:15px;top:0;width:1px;height:100%;background:none;border-left:1px dashed #565b64;border-radius:0;opacity:.55;}
+.chappa-rail-item.chappa-rail-child-last.active::before{height:50%;}
+.chappa-panel-host.chappa-transcript-host.active{display:flex;flex-direction:column;}
+.chappa-transcript{flex:1 1 auto;min-height:0;}
+.chappa-toast-stack{position:fixed;left:12px;bottom:12px;z-index:56;display:flex;flex-direction:column;gap:6px;max-width:360px;}
+.chappa-toast{background:#1b1d21;border:1px solid #f0b429;border-radius:6px;padding:7px 10px;color:#d6d8dc;font:12px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.5);cursor:pointer;}
+.chappa-rail-close:hover{color:#f85149;}
+.chappa-stack{flex:1 1 auto;display:flex;flex-direction:column;min-width:0;position:relative;}
+/* The project context menu's Remove entry is the destructive one. */
+.chappa-project-ctx-remove{color:#f85149;}
+.chappa-project-ctx-remove:hover{background:#2a1717;color:#ff7b72;}
+.chappa-process-activity{width:8px;height:8px;border-radius:50%;flex:none;background:#5ea6ff;}
+.chappa-process-bell{flex:none;color:#f0b429;font-size:11px;line-height:1;}
+.chappa-row-menu{position:fixed;z-index:40;display:none;min-width:170px;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-row-menu-item{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:4px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
+.chappa-row-menu-item:hover{background:#24272e;}
+.chappa-row-submenu-parent{position:relative;}
+.chappa-row-submenu{position:absolute;left:100%;top:0;display:none;min-width:180px;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-row-submenu.open{display:block;}
+/* The full command menu: muted section label, disabled mutations,
+   the per-card favorite star, and the chappa.yml load-error line that
+   explains why editing is off. */
+.chappa-row-menu-label{padding:6px 8px 2px;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.04em;}
+.chappa-row-menu-item:disabled{color:#565b64;cursor:default;}
+.chappa-row-menu-item:disabled:hover{background:none;}
+.chappa-row-menu-sep{height:1px;margin:4px 6px;background:#2a2c31;}
+.chappa-process-star{flex:none;border:0;background:none;color:#565b64;font-size:12px;line-height:1;cursor:pointer;padding:0 2px;border-radius:3px;}
+.chappa-process-star:hover{color:#d6d8dc;}
+.chappa-process-star.on{color:#f0b429;}
+.chappa-project-yml-error{display:none;margin:0 2px 8px;padding:6px 8px;border:1px solid #5c2f2f;border-radius:6px;background:#2a1717;color:#f0a0a0;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;}
+.chappa-panel-host{display:none;flex:1 1 auto;min-width:0;min-height:0;}
+.chappa-panel-host.active{display:block;}
+/* A stopped record row: dimmed, with the start button on hover (the space is
+   reserved so the hover never reflows the name). */
+.chappa-record-row .chappa-rail-name{color:#8b949e;}
+.chappa-status-dot.dim{opacity:.6;}
+.chappa-record-start{flex:none;margin-left:auto;border:0;background:none;color:#8b949e;font-size:11px;line-height:1;cursor:pointer;padding:0 2px;border-radius:4px;visibility:hidden;}
+.chappa-record-row:hover .chappa-record-start{visibility:visible;}
+.chappa-rail-summary{flex:none;color:#6b7280;font-size:12px;line-height:1;}
+.chappa-record-start:hover{color:#3fb950;}
+/* ACTIVE section: running processes + badged live terminals across
+   ALL open projects, the first section of the workspace block. The header
+   stays when there are no rows (it carries the dashboard button).
+   Attention rows (undismissed bell/notify badge) sort first and carry the
+   accent ring. */
+.chappa-active-section{padding:0 8px 4px;}
+.chappa-active-label{flex:1 1 auto;}
+.chappa-active-count{flex:none;color:#6b7280;}
+.chappa-active-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-active-row:hover{background:#171a1f;}
+.chappa-active-row.attention{box-shadow:inset 0 0 0 1px #5ea6ff;}
+.chappa-active-attention{flex:none;color:#f0b429;font-size:11px;line-height:1;}
+.chappa-active-activity{width:8px;height:8px;border-radius:50%;flex:none;background:#5ea6ff;}
+/* The rail footer's notification bell + unread count, NEXT TO the
+   settings gear. The banner stack and center drawer style themselves
+   (notify_banners.ts / notify_drawer.ts). */
+.chappa-notify-bell{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:32px;height:30px;border:0;border-radius:6px;background:none;color:#8b949e;font-size:13px;line-height:1;cursor:pointer;padding:0;}
+.chappa-notify-bell:hover{background:#171a1f;color:#d6d8dc;}
+.chappa-notify-bell-count{position:absolute;top:0;right:0;min-width:14px;height:14px;border-radius:7px;background:#5ea6ff;color:#0d0e10;font:600 9px ui-monospace,monospace;line-height:14px;text-align:center;padding:0 3px;box-sizing:border-box;}
+
+.chappa-section-folded{display:none !important;}
+.chappa-sub-toggle{cursor:pointer;user-select:none;}
+.chappa-sub-toggle:hover{color:#9aa3ad;}
+.chappa-sub-chevron{flex:none;display:inline-flex;justify-content:center;width:10px;font-size:9px;line-height:1;color:#6b7280;}
+.chappa-sub-toggle:hover .chappa-sub-chevron{color:#9aa3ad;}
+.chappa-sub-icon{flex:none;width:13px;height:13px;display:block;}
+/* Nest the rows under their section: the list indents so a row's dot lines up
+   past the section icon rather than under the chevron. */
+.chappa-project-term-list,.chappa-workspace-cmd-list,.chappa-scratchpad-list{padding-left:10px;}
+
+.chappa-activity-bar{flex:none;width:68px;display:flex;flex-direction:column;align-items:stretch;box-sizing:border-box;padding:8px 4px 6px;border-right:1px solid #22252a;background:#0b0c0e;}
+.chappa-nav-tabs{display:flex;flex-direction:column;gap:4px;}
+.chappa-nav-tab{display:flex;flex-direction:column;align-items:center;gap:3px;width:100%;padding:7px 2px 6px;border:0;border-radius:8px;background:none;color:#8b949e;font:10px system-ui,sans-serif;line-height:1.15;text-align:center;cursor:pointer;}
+.chappa-nav-tab[hidden]{display:none;}
+.chappa-nav-tab:hover{background:#171a1f;color:#d6d8dc;}
+.chappa-nav-tab.selected{background:#1d232b;color:#e6e8ec;box-shadow:inset 2px 0 0 #5ea6ff;}
+.chappa-nav-tab.idle:not(.selected){color:#5c636c;}
+.chappa-nav-tab:focus-visible{outline:2px solid #5ea6ff;outline-offset:-2px;}
+.chappa-nav-glyph{position:relative;display:block;width:20px;height:20px;}
+.chappa-nav-icon{display:block;width:20px;height:20px;}
+.chappa-nav-label{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-nav-badge{position:absolute;top:-6px;left:12px;min-width:16px;height:16px;border-radius:8px;background:#f0b429;color:#0d0e10;font:600 10px ui-monospace,monospace;line-height:16px;text-align:center;padding:0 4px;box-sizing:border-box;}
+.chappa-nav-badge:empty{display:none;}
+.chappa-nav-dot{position:absolute;top:-3px;right:-4px;width:8px;height:8px;border-radius:50%;display:none;box-shadow:0 0 0 2px #0b0c0e;}
+.chappa-nav-dot[data-level]{display:block;}
+.chappa-nav-dot[data-level="bad"]{background:#f85149;}
+.chappa-nav-dot[data-level="warn"]{background:#f0b429;}
+.chappa-nav-footer{margin-top:auto;flex-direction:column;align-items:stretch;gap:2px;border-top:1px solid #1c1f24;padding:6px 0 0;}
+.chappa-nav-footer .chappa-rail-gear{flex:none;flex-direction:column;justify-content:center;gap:2px;padding:6px 2px;font-size:10px;text-align:center;}
+.chappa-nav-footer .chappa-rail-gear > span:first-child{font-size:16px;line-height:1;}
+.chappa-nav-footer .chappa-notify-bell{width:100%;height:34px;font-size:16px;}
+.chappa-nav-footer .chappa-notify-bell-count{right:12px;}
+.chappa-nav-footer .chappa-views-hint{width:100%;padding:4px 2px;border:1px solid #3a3320;border-radius:6px;background:#1f1b10;color:#f0b429;font:10px system-ui,sans-serif;cursor:pointer;white-space:normal;}
+.chappa-nav-footer .chappa-views-hint:hover{background:#2a2414;}
+
+.chappa-source-picker{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 10px;}
+.chappa-source-picker[hidden]{display:none;}
+.chappa-source-picker-label{margin-right:4px;color:#8b949e;font:11px system-ui,sans-serif;}
+.chappa-source-pick{padding:3px 10px;border:1px solid #262a31;border-radius:12px;background:#16181d;color:#aab1ba;font:12px system-ui,sans-serif;cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-source-pick:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-source-pick.selected{border-color:#5ea6ff;background:#1d2a3a;color:#e6e8ec;}
+.chappa-source-pick:focus-visible{outline:2px solid #5ea6ff;outline-offset:1px;}",
+  ".chappa-back-arrow{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0;padding:0;border:0;border-radius:6px;background:none;color:#8b949e;font:600 17px system-ui,sans-serif;line-height:1;cursor:pointer;}
+.chappa-back-arrow:hover{background:#1d232b;color:#e6e8ec;}
+.chappa-back-arrow:focus-visible{outline:1px solid #5ea6ff;outline-offset:1px;}
+.chappa-page-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e6e8ec;font:600 15px system-ui,sans-serif;}",
+  ".chappa-banner-stack{position:fixed;right:12px;bottom:12px;z-index:55;display:flex;flex-direction:column;gap:8px;width:300px;}
+.chappa-banner-more{border:1px solid #2a2c31;border-radius:6px;background:#16181d;color:#8b949e;font:12px system-ui,sans-serif;text-align:center;padding:5px 8px;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-banner-more:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-banner{background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:8px 10px;box-shadow:0 4px 16px rgba(0,0,0,.5);cursor:pointer;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;display:block;width:100%;box-sizing:border-box;}
+.chappa-banner:hover{background:#1d2127;}
+.chappa-banner-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-banner-body{color:#adb3bd;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-banner-attrib{margin-top:4px;font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".chappa-drawer{position:fixed;top:0;right:0;bottom:0;z-index:50;width:320px;display:none;flex-direction:column;background:#101216;border-left:1px solid #22252a;color:#d6d8dc;font:13px system-ui,sans-serif;box-shadow:-8px 0 24px rgba(0,0,0,.45);}
+.chappa-drawer.open{display:flex;}
+.chappa-drawer-header{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #1c1f24;}
+.chappa-drawer-title{flex:1 1 auto;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
+.chappa-drawer-clear{flex:none;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:11px system-ui,sans-serif;cursor:pointer;padding:3px 8px;}
+.chappa-drawer-clear:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-drawer-close{flex:none;border:0;background:none;color:#6b7280;font-size:15px;line-height:1;cursor:pointer;padding:2px 4px;border-radius:4px;}
+.chappa-drawer-close:hover{color:#d6d8dc;background:#1d2127;}
+.chappa-drawer-list{flex:1 1 auto;overflow-y:auto;padding:6px;}
+.chappa-drawer-row{position:relative;display:block;width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:7px 8px 7px 18px;color:#d6d8dc;font:13px system-ui,sans-serif;cursor:pointer;box-sizing:border-box;}
+.chappa-drawer-row:hover{background:#171a1f;}
+.chappa-drawer-unread{position:absolute;left:6px;top:12px;width:7px;height:7px;border-radius:50%;background:#5ea6ff;}
+.chappa-drawer-row-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-drawer-row-body{color:#adb3bd;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-drawer-row-meta{margin-top:3px;display:flex;gap:8px;font:11px ui-monospace,monospace;color:#6b7280;}
+.chappa-drawer-row-attrib{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-drawer-row-time{flex:none;}
+.chappa-drawer-empty{padding:16px 10px;color:#6b7280;font:12px system-ui,sans-serif;text-align:center;}",
+  ".chappa-hscroll{display:flex;align-items:center;gap:2px;flex:1 1 auto;min-width:0;}
+.chappa-hscroll-track{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-behavior:smooth;}
+.chappa-hscroll-track::-webkit-scrollbar{display:none;}
+.chappa-hscroll-arrow{flex:none;width:16px;height:32px;border:0;border-radius:6px;background:none;color:#8b949e;font:14px system-ui,sans-serif;line-height:1;cursor:pointer;padding:0;}
+.chappa-hscroll-arrow:hover{background:#1d2127;color:#e6e8ec;}
+.chappa-hscroll-arrow[hidden]{display:none;}",
+  ".chappa-ls{border:1px solid #262a31;border-radius:7px;background:#121417;padding:8px 10px;margin-bottom:10px;display:flex;flex-direction:column;gap:6px;font:12px system-ui,sans-serif;color:#d6d8dc;}
+.chappa-ls-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
+.chappa-ls-label{font:600 13px system-ui,sans-serif;color:#e6e8ec;}
+.chappa-ls-meta,.chappa-ls-gate{color:#8b949e;font-size:11px;}
+.chappa-ls-meta:empty,.chappa-ls-gate:empty{display:none;}
+.chappa-ls-pending{border:1px solid #5c4813;border-radius:6px;background:#1d1708;color:#f0d68a;padding:6px 8px;display:flex;flex-direction:column;gap:2px;}
+.chappa-ls-pending-title{font-weight:600;}
+.chappa-ls-pending-note{font-style:italic;overflow-wrap:anywhere;}
+.chappa-ls-moves{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.chappa-ls-moves:empty{display:none;}
+.chappa-ls-move{display:inline-flex;align-items:center;gap:4px;}
+.chappa-ls-history{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font:11px ui-monospace,monospace;color:#8b949e;}
+.chappa-ls-history:empty{display:none;}
+.chappa-ls-entry{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;}
+.chappa-ls-entry[data-override]{color:#f0b429;}",
+  ".chappa-md{font:13px system-ui,sans-serif;color:#d6d8dc;line-height:1.45;word-break:break-word;}
+.chappa-md > :first-child{margin-top:0;}
+.chappa-md > :last-child{margin-bottom:0;}
+.chappa-md p{margin:0 0 8px;}
+.chappa-md h1,.chappa-md h2,.chappa-md h3,.chappa-md h4,.chappa-md h5,.chappa-md h6{margin:10px 0 6px;font-weight:600;color:#e6e8eb;line-height:1.25;}
+.chappa-md h1{font-size:16px;}
+.chappa-md h2{font-size:15px;}
+.chappa-md h3{font-size:14px;}
+.chappa-md h4,.chappa-md h5,.chappa-md h6{font-size:13px;}
+.chappa-md ul,.chappa-md ol{margin:0 0 8px;padding-left:20px;}
+.chappa-md li > ul,.chappa-md li > ol{margin:2px 0 0;}
+.chappa-md code{font:12px ui-monospace,monospace;background:#1a1d22;border:1px solid #23272e;border-radius:3px;padding:0 3px;}
+.chappa-md pre{margin:0 0 8px;padding:6px 8px;background:#0f1114;border:1px solid #1c1f24;border-radius:5px;overflow:auto;}
+.chappa-md pre code{background:none;border:0;padding:0;white-space:pre;color:#c9d1d9;}
+.chappa-md strong{font-weight:600;color:#e6e8eb;}
+
+.chappa-panel-host.chappa-dashboard{display:none;}
+.chappa-panel-host.chappa-dashboard.active{display:flex;flex-direction:column;outline:none;background:#0d0e10;}
+.chappa-dash-header{flex:none;display:flex;align-items:center;gap:10px;padding:8px 20px 8px 14px;border-bottom:1px solid #1c1f24;}
+.chappa-dash-header > .chappa-page-title{margin-right:4px;}
+.chappa-dash-filter{flex:0 1 240px;min-width:80px;padding:4px 8px;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#d6d8dc;font:12px system-ui,sans-serif;}
+.chappa-dash-stopped{display:flex;align-items:center;gap:6px;font:12px system-ui,sans-serif;color:#8b949e;cursor:pointer;}
+.chappa-dash-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 20px 48px;}
+.chappa-dash-empty{padding:24px 0;color:#6b7280;font:13px system-ui,sans-serif;}
+.chappa-dash-group{margin-bottom:18px;}
+.chappa-dash-group-head{display:flex;align-items:center;gap:8px;margin:4px 0 8px;font:600 13px system-ui,sans-serif;color:#d6d8dc;}
+.chappa-dash-group-badge{display:flex;}
+.chappa-dash-group-badge:empty{display:none;}
+.chappa-dash-group-totals{font:400 11px ui-monospace,monospace;color:#6b7280;}
+.chappa-dash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;}
+.chappa-dash-card{position:relative;display:flex;flex-direction:column;gap:5px;min-width:0;padding:9px 11px;border:1px solid #22252a;border-radius:8px;background:#121417;cursor:pointer;outline:none;}
+.chappa-dash-card:hover,.chappa-dash-card:focus-visible{border-color:#353a43;}
+.chappa-dash-card.attention{box-shadow:inset 0 0 0 1px #f0b429;}
+.chappa-dash-card.attention[data-attention="agent-waiting"]{box-shadow:inset 0 0 0 1px #5ea6ff;}
+.chappa-dash-card.stopped .chappa-dash-name{color:#8b949e;}
+.chappa-dash-top{display:flex;align-items:center;gap:6px;min-width:0;}
+.chappa-dash-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px system-ui,sans-serif;}
+.chappa-dash-kind{flex:none;padding:0 5px;border:1px solid #2a2e35;border-radius:8px;font:10px ui-monospace,monospace;color:#8b949e;}
+.chappa-dash-stats{flex:none;font:11px ui-monospace,monospace;color:#6b7280;}
+.chappa-dash-stats:empty,.chappa-dash-mark:empty{display:none;}
+.chappa-dash-mark{flex:none;color:#f0b429;font:11px ui-monospace,monospace;}
+.chappa-dash-activity{flex:none;width:7px;height:7px;border-radius:50%;background:#5ea6ff;}
+.chappa-dash-run,.chappa-dash-session,.chappa-dash-line{font:11px ui-monospace,monospace;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-dash-session{color:#6b7280;}
+.chappa-dash-origin{font:11px ui-monospace,monospace;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-dash-note{font:11px system-ui,sans-serif;color:#6b7280;}
+.chappa-dash-run:empty,.chappa-dash-session:empty,.chappa-dash-line:empty,.chappa-dash-summary:empty,.chappa-dash-origin:empty,.chappa-dash-note:empty{display:none;}
+.chappa-dash-summary{max-height:8.5em;overflow:hidden;padding:5px 7px;border:1px solid #1c1f24;border-radius:5px;background:#0f1114;}
+.chappa-dash-summary .chappa-md{font-size:12px;}
+.chappa-dash-actions{position:absolute;top:6px;right:8px;display:none;gap:4px;padding-left:6px;background:#121417;}
+.chappa-dash-card:hover .chappa-dash-actions,.chappa-dash-card:focus-within .chappa-dash-actions{display:flex;}
+.chappa-dash-action{border:1px solid #262a31;border-radius:4px;background:#16181d;color:#d6d8dc;font:11px system-ui,sans-serif;cursor:pointer;padding:1px 7px;}
+.chappa-dash-action:hover{background:#1d232b;}
+.chappa-dash-history-toggle{align-self:flex-start;border:0;background:none;color:#6b7280;font:11px system-ui,sans-serif;cursor:pointer;padding:0;}
+.chappa-dash-history-toggle:hover{color:#d6d8dc;}
+.chappa-dash-history{display:flex;flex-direction:column;gap:2px;}
+.chappa-dash-history:empty{display:none;}
+.chappa-dash-history-note{font:11px system-ui,sans-serif;color:#6b7280;}
+.chappa-dash-run-row{display:block;width:100%;text-align:left;border:0;border-radius:4px;background:none;color:#adb3bd;font:11px ui-monospace,monospace;cursor:pointer;padding:2px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-dash-run-row:hover{background:#1a1d22;}
+.chappa-dash-run-detail{margin:2px 0 6px 6px;padding:6px 8px;border-left:2px solid #22252a;cursor:default;}
+.chappa-dash-run-tail{margin:6px 0 0;max-height:30vh;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#c9d1d9;font:11px ui-monospace,monospace;}",
+  ".chappa-md{font:13px system-ui,sans-serif;color:#d6d8dc;line-height:1.45;word-break:break-word;}
+.chappa-md > :first-child{margin-top:0;}
+.chappa-md > :last-child{margin-bottom:0;}
+.chappa-md p{margin:0 0 8px;}
+.chappa-md h1,.chappa-md h2,.chappa-md h3,.chappa-md h4,.chappa-md h5,.chappa-md h6{margin:10px 0 6px;font-weight:600;color:#e6e8eb;line-height:1.25;}
+.chappa-md h1{font-size:16px;}
+.chappa-md h2{font-size:15px;}
+.chappa-md h3{font-size:14px;}
+.chappa-md h4,.chappa-md h5,.chappa-md h6{font-size:13px;}
+.chappa-md ul,.chappa-md ol{margin:0 0 8px;padding-left:20px;}
+.chappa-md li > ul,.chappa-md li > ol{margin:2px 0 0;}
+.chappa-md code{font:12px ui-monospace,monospace;background:#1a1d22;border:1px solid #23272e;border-radius:3px;padding:0 3px;}
+.chappa-md pre{margin:0 0 8px;padding:6px 8px;background:#0f1114;border:1px solid #1c1f24;border-radius:5px;overflow:auto;}
+.chappa-md pre code{background:none;border:0;padding:0;white-space:pre;color:#c9d1d9;}
+.chappa-md strong{font-weight:600;color:#e6e8eb;}
+
+.chappa-panel-host.chappa-record-pane{display:none;}
+.chappa-panel-host.chappa-record-pane.active{display:flex;flex-direction:column;align-items:center;overflow:auto;outline:none;padding:0 16px;box-sizing:border-box;}
+.chappa-record-card{margin-top:18vh;display:flex;flex-direction:column;align-items:center;gap:8px;max-width:520px;}
+.chappa-record-title{font:600 15px system-ui,sans-serif;color:#d6d8dc;text-align:center;word-break:break-word;}
+.chappa-record-hint{font:13px system-ui,sans-serif;color:#8b949e;}
+.chappa-record-session{font:12px ui-monospace,monospace;color:#6b7280;}
+.chappa-record-session:empty{display:none;}
+.chappa-record-origin{font:12px ui-monospace,monospace;color:#8b949e;text-align:center;word-break:break-word;}
+.chappa-record-origin:empty{display:none;}
+.chappa-record-failure{font:13px system-ui,sans-serif;color:#f0883e;text-align:center;max-width:520px;word-break:break-word;}
+.chappa-record-failure:empty{display:none;}
+.chappa-record-actions{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-top:4px;}
+.chappa-record-action{padding:6px 14px;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#d6d8dc;font:13px system-ui,sans-serif;cursor:pointer;}
+.chappa-record-action:hover{background:#1d232b;}
+.chappa-record-keys{align-self:stretch;display:grid;grid-template-columns:auto auto;justify-content:end;gap:4px 10px;margin-top:6px;font:12px system-ui,sans-serif;color:#6b7280;}
+.chappa-record-keys > span:nth-child(odd){text-align:right;}
+.chappa-keycap{display:inline-block;min-width:14px;padding:0 5px;border:1px solid #2a2e35;border-bottom-width:2px;border-radius:4px;background:#14161a;color:#adb3bd;font:11px ui-monospace,monospace;line-height:16px;text-align:center;}
+.chappa-record-run{margin-top:22px;font:12px ui-monospace,monospace;color:#8b949e;}
+.chappa-record-summary{align-self:stretch;margin:10px 0 0;border:1px solid #1c1f24;border-radius:6px;background:#121417;padding:8px 10px;}
+.chappa-record-summary:empty{display:none;}
+.chappa-summary-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;font:12px system-ui,sans-serif;color:#8b949e;}
+.chappa-summary-label{font-weight:600;color:#adb3bd;}
+.chappa-summary-source{padding:0 5px;border:1px solid #2a2e35;border-radius:8px;font:11px ui-monospace,monospace;color:#8b949e;}
+.chappa-summary-source:empty{display:none;}
+.chappa-summary-ended:empty{display:none;}
+.chappa-record-tail{align-self:stretch;margin:10px 0 16px;max-height:45vh;overflow:auto;border:1px solid #1c1f24;border-radius:6px;background:#0f1114;padding:8px 10px;}
+.chappa-record-tail:empty{display:none;}
+.chappa-record-tail-text{margin:0;white-space:pre-wrap;word-break:break-word;color:#c9d1d9;font:12px ui-monospace,monospace;}
+.chappa-record-tail-events{display:flex;flex-direction:column;gap:6px;font:13px system-ui,sans-serif;color:#d6d8dc;}
+.chappa-frozen-strip{flex:none;display:none;position:relative;align-items:center;gap:10px;padding:4px 12px;border-bottom:1px solid #1c1f24;background:#121417;color:#8b949e;font:12px ui-monospace,monospace;}
+.chappa-frozen-strip.shown{display:flex;}
+.chappa-frozen-strip-text{flex:none;}
+.chappa-frozen-strip-summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border:0;background:none;color:#adb3bd;font:12px ui-monospace,monospace;cursor:pointer;padding:0;}
+.chappa-frozen-strip-summary:hover{color:#d6d8dc;}
+.chappa-frozen-strip-start{margin-left:auto;}
+.chappa-frozen-summary{display:none;position:absolute;top:100%;left:0;right:0;z-index:5;max-height:60vh;overflow:auto;padding:10px 14px;background:#121417;border-bottom:1px solid #262a31;box-shadow:0 6px 16px rgba(0,0,0,.45);}
+.chappa-frozen-strip.expanded .chappa-frozen-summary{display:block;}
+.chappa-frozen-strip-start{border:1px solid #262a31;border-radius:4px;background:#16181d;color:#d6d8dc;font:12px system-ui,sans-serif;cursor:pointer;padding:2px 8px;}
+.chappa-frozen-strip-start:hover{background:#1d232b;}",
+  ".chappa-panel-host.chappa-source-view{display:none;}
+.chappa-panel-host.chappa-source-view.active{display:flex;flex-direction:column;outline:none;background:#0d0e10;}
+.chappa-sv-header{flex:none;display:flex;align-items:center;gap:10px;padding:8px 20px 8px 14px;border-bottom:1px solid #1c1f24;min-width:0;}
+.chappa-sv-header > .chappa-sv-header-slot{margin-left:4px;}
+.chappa-source-view.covered > .chappa-sv-header,.chappa-source-view.covered > .chappa-sv-body{display:none;}
+.chappa-sv-subpage{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+.chappa-sv-subpage.under{display:none;}
+.chappa-sv-tabs{display:flex;gap:4px;}
+.chappa-sv-tab{border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;font:12px system-ui,sans-serif;cursor:pointer;padding:3px 10px;}
+.chappa-sv-tab.active{background:#1d232b;color:#e6e8ec;border-color:#353a43;}
+.chappa-sv-fresh{margin-left:auto;font:11px system-ui,sans-serif;color:#6b7280;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.chappa-sv-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 20px 48px;}
+.chappa-sv-notices,.chappa-sv-errors,.chappa-sv-banners{display:flex;flex-direction:column;gap:2px;margin-bottom:8px;}
+.chappa-sv-notices:empty,.chappa-sv-errors:empty,.chappa-sv-banners:empty{display:none;}
+.chappa-sv-notice{font:11px system-ui,sans-serif;color:#6b7280;}
+.chappa-sv-error{font:12px system-ui,sans-serif;color:#f0b429;}
+.chappa-sv-banner{padding:6px 10px;border:1px solid #5c4813;border-radius:6px;background:#1d1708;color:#f0d68a;font:12px system-ui,sans-serif;}
+.chappa-sv-empty{padding:24px 0;color:#6b7280;font:13px system-ui,sans-serif;}
+.chappa-sv-empty-link{padding:0;border:0;background:none;color:#5ea6ff;font:inherit;cursor:pointer;text-decoration:underline;}
+.chappa-sv-empty:empty{display:none;}
+.chappa-sv-group{margin-bottom:14px;}
+.chappa-sv-group-head{display:flex;align-items:center;gap:8px;width:100%;margin:4px 0 6px;padding:0;border:0;background:none;text-align:left;font:600 12px system-ui,sans-serif;color:#adb3bd;text-transform:none;cursor:default;}
+button.chappa-sv-group-head{cursor:pointer;}
+button.chappa-sv-group-head:hover{color:#e6e8ec;}
+.chappa-sv-count{font:400 11px ui-monospace,monospace;color:#6b7280;}
+.chappa-sv-rows{display:flex;flex-direction:column;gap:6px;}
+.chappa-sv-rows.folded{display:none;}
+.chappa-sv-row{display:flex;flex-direction:column;gap:3px;padding:7px 10px;border:1px solid #22252a;border-radius:7px;background:#121417;min-width:0;}
+.chappa-sv-row[data-tone="bad"]{border-left:3px solid #f85149;}
+.chappa-sv-row[data-tone="warn"]{border-left:3px solid #f0b429;}
+.chappa-sv-row[data-tone="info"]{border-left:3px solid #5ea6ff;}
+.chappa-sv-top{display:flex;align-items:center;gap:8px;min-width:0;}
+.chappa-sv-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;background:none;padding:0;color:#e6e8ec;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-sv-title:hover{text-decoration:underline;}
+.chappa-sv-title:disabled{cursor:default;text-decoration:none;}
+.chappa-sv-meta,.chappa-sv-detail{font:11px ui-monospace,monospace;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-sv-meta:empty,.chappa-sv-detail:empty,.chappa-sv-reasons:empty,.chappa-sv-chips:empty,.chappa-sv-actions:empty{display:none;}
+.chappa-sv-reasons{display:flex;flex-direction:column;font:12px system-ui,sans-serif;color:#c9d1d9;}
+.chappa-sv-reason{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-sv-chips{display:flex;flex-wrap:wrap;gap:4px;}
+.chappa-sv-chip{padding:0 6px;border:1px solid #2a2e35;border-radius:8px;font:10px ui-monospace,monospace;color:#adb3bd;}
+.chappa-sv-chip[data-tone="ok"]{color:#3fb950;border-color:#1f4d2a;}
+.chappa-sv-chip[data-tone="warn"]{color:#f0b429;border-color:#5c4813;}
+.chappa-sv-chip[data-tone="bad"]{color:#f85149;border-color:#5c1f1c;}
+.chappa-sv-chip[data-tone="info"]{color:#5ea6ff;border-color:#1f3a5c;}
+.chappa-sv-chip[data-tone="muted"]{color:#6b7280;}
+.chappa-sv-actions{display:flex;flex-wrap:wrap;gap:4px;}
+.chappa-sv-action{border:1px solid #262a31;border-radius:4px;background:#16181d;color:#d6d8dc;font:11px system-ui,sans-serif;cursor:pointer;padding:1px 7px;}
+.chappa-sv-action:hover:not(:disabled){background:#1d232b;}
+.chappa-sv-action:disabled{color:#6b7280;cursor:default;}
+.chappa-dt{min-width:0;}
+.chappa-dt-cols,.chappa-dt-row{display:grid;grid-template-columns:var(--dt-cols);column-gap:12px;}
+.chappa-dt-cols{position:sticky;top:-10px;z-index:2;background:#0d0e10;padding:6px 8px;border-bottom:1px solid #22252a;font:600 10px ui-monospace,monospace;letter-spacing:.06em;color:#8b949e;}
+.chappa-dt-group{margin-top:4px;}
+.chappa-dt-group-head{display:flex;align-items:baseline;gap:6px;width:100%;margin:0;padding:8px 8px 4px;border:0;border-bottom:1px solid #22252a;background:none;text-align:left;font:600 12px system-ui,sans-serif;color:#adb3bd;cursor:pointer;}
+.chappa-dt-group-head:hover{color:#e6e8ec;}
+div.chappa-dt-group-head{cursor:default;}
+.chappa-dt-group-count{font:400 11px ui-monospace,monospace;color:#6b7280;}
+.chappa-dt-rows.folded{display:none;}
+.chappa-dt-empty{padding:6px 8px;font:12px system-ui,sans-serif;color:#6b7280;}
+.chappa-dt-empty:empty{display:none;}
+.chappa-dt-row{position:relative;align-items:start;padding:7px 8px;border-bottom:1px solid #1a1d22;cursor:pointer;}
+.chappa-dt-row:hover{background:#14171c;}
+.chappa-dt-row.selected{background:#161a20;}
+.chappa-dt-row.focused{outline:1px solid #5ea6ff;outline-offset:-1px;}
+.chappa-dt-row[data-accent="active"]{box-shadow:inset 3px 0 0 #3fb950;}
+.chappa-dt-row[data-accent="bad"]{box-shadow:inset 3px 0 0 #f85149;}
+.chappa-dt-row[data-accent="warn"]{box-shadow:inset 3px 0 0 #f0b429;}
+.chappa-dt-row[data-accent="info"]{box-shadow:inset 3px 0 0 #5ea6ff;}
+.chappa-dt-cell{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;overflow-wrap:anywhere;font:12px system-ui,sans-serif;color:#d6d8dc;}
+.chappa-dt-chips{display:flex;flex-wrap:wrap;gap:3px;}
+.chappa-dt-chips:empty{display:none;}
+.chappa-dt-main{display:-webkit-box;max-width:100%;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;border:0;background:none;padding:0;color:#e6e8ec;font:600 13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-dt-main:hover{text-decoration:underline;}
+.chappa-dt-sub{font:11px system-ui,sans-serif;color:#8b949e;}
+.chappa-dt-sub:empty{display:none;}
+.chappa-dt-mono{font:11px ui-monospace,monospace;color:#adb3bd;}
+.chappa-dt-num{font:600 12px ui-monospace,monospace;color:#5ea6ff;}
+.chappa-dt-acts{flex-direction:row;align-items:center;justify-content:flex-end;gap:4px;}
+.chappa-dt-open{visibility:hidden;}
+.chappa-dt-row:hover .chappa-dt-open,.chappa-dt-row:focus-within .chappa-dt-open{visibility:visible;}
+.chappa-dt-more{border:1px solid transparent;border-radius:4px;background:none;color:#8b949e;font:14px system-ui,sans-serif;line-height:1;padding:1px 5px;cursor:pointer;}
+.chappa-dt-more:hover,.chappa-dt-more:focus-visible,.chappa-dt-more[aria-expanded="true"]{border-color:#2a2e35;color:#e6e8ec;}
+.chappa-dt-menu{position:fixed;z-index:50;min-width:170px;max-width:320px;padding:6px;background:#16181d;border:1px solid #2a2e35;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:4px;}
+.chappa-dt-menu .chappa-sv-actions{flex-direction:column;align-items:stretch;}
+.chappa-dt-menu .chappa-sv-action{text-align:left;}
+.chappa-dt-page-grid{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0 0 10px;font:12px system-ui,sans-serif;color:#d6d8dc;}
+.chappa-dt-page-grid dt{color:#8b949e;}
+.chappa-dt-page-grid dd{margin:0;min-width:0;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
+.chappa-dt-page-gone{font:12px system-ui,sans-serif;color:#f0b429;}",
+  ".chappa-pr-banners:empty{display:none;}
+.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px 74px;}
+.chappa-pr-item{cursor:pointer;background:none;}
+.chappa-pr-item:hover{border-color:#5ea6ff;}
+.chappa-pr-item:disabled{cursor:default;}
+.chappa-pr-why{font:11px system-ui,sans-serif;color:#c9a35a;}
+.chappa-pr-why:empty{display:none;}
+.chappa-pr-votes[data-tone="ok"]{color:#3fb950;}
+.chappa-pr-votes[data-tone="bad"]{color:#f85149;}
+.chappa-pr-votes[data-tone="info"]{color:#5ea6ff;}
+.chappa-pr-comments[data-for-me]{color:#f0b429;}",
+  ".chappa-scratchpads{padding:0 0 4px;}
+.chappa-scratchpad-refresh{flex:none;width:18px;height:18px;border:0;border-radius:4px;background:none;color:#6b7280;font:12px system-ui,sans-serif;cursor:pointer;padding:0;line-height:18px;}
+.chappa-scratchpad-refresh:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-scratchpad-list{display:flex;flex-direction:column;}
+.chappa-scratchpad-row{display:flex;flex-direction:column;gap:2px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;color:inherit;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-scratchpad-row:hover{background:#171a1f;}
+.chappa-scratchpad-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-scratchpad-meta{font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-scratchpad-global{flex:none;margin-left:6px;padding:0 5px;border:1px solid #2a2c31;border-radius:3px;color:#6b7280;font:10px ui-monospace,monospace;line-height:14px;vertical-align:middle;}
+.chappa-scratchpad-name{display:flex;align-items:center;min-width:0;}
+.chappa-scratchpad-name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".chappa-sec{border:1px solid #22252a;border-radius:7px;background:#121417;margin-bottom:8px;}
+.chappa-sec-head{display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border:0;background:none;color:#adb3bd;font:600 12px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-sec-head:hover{color:#e6e8ec;}
+.chappa-sec-body{padding:0 10px 8px;display:flex;flex-direction:column;gap:3px;}
+.chappa-sec.collapsed .chappa-sec-body{display:none;}
+.chappa-sec-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font:12px system-ui,sans-serif;min-width:0;}
+.chappa-sec-label{flex:0 0 140px;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-sec-value{color:#d6d8dc;min-width:0;overflow-wrap:anywhere;}
+.chappa-sec-links{display:flex;flex-wrap:wrap;gap:6px;}
+.chappa-sec-link{border:0;background:none;padding:0;color:#5ea6ff;font:12px system-ui,sans-serif;cursor:pointer;}
+.chappa-sec-link:hover{text-decoration:underline;}
+.chappa-sec-more{align-self:flex-start;border:0;background:none;padding:2px 0;color:#8b949e;font:11px system-ui,sans-serif;cursor:pointer;}
+.chappa-sec-more:hover{color:#d6d8dc;}
+.chappa-sec-more-rows{display:flex;flex-direction:column;gap:3px;}
+.chappa-sec-more-rows.folded{display:none;}
+.chappa-banner{padding:6px 10px;border:1px solid #1f3a5c;border-radius:6px;background:#0e1724;color:#b8d4f5;font:12px system-ui,sans-serif;margin-bottom:8px;display:flex;flex-direction:column;gap:3px;}
+.chappa-banner[data-tone="warn"]{border-color:#5c4813;background:#1d1708;color:#f0d68a;}
+.chappa-banner[data-tone="bad"]{border-color:#5c1f1c;background:#1f0d0c;color:#f5b3ae;}
+.chappa-banner-title{font-weight:600;}
+.chappa-banner-line{opacity:0.9;}",
+  ".chappa-settings-row + .chappa-settings-row,
+.chappa-settings-block + .chappa-settings-row,
+.chappa-settings-row + .chappa-settings-block,
+.chappa-settings-block + .chappa-settings-block{border-top:1px solid #1c1f24;}
+.chappa-settings-close:hover{color:#d6d8dc;}
+.chappa-settings-tab:hover{color:#d6d8dc;}
+.chappa-settings-tab[aria-selected="true"]{background:#24272e;color:#e6e8ec;}
+.chappa-settings-tab:focus-visible{outline:1px solid #5ea6ff;outline-offset:1px;}",
+  ".chappa-source-view[data-view="environment"]{
+  --env-fg:#e6e8ec;--env-muted:#8b949e;--env-faint:#6b7280;--env-line:#22252a;--env-head-bg:#151820;
+  --env-row-hover:#14171c;--env-bg:#0d0e10;--env-pop-bg:#16181d;--env-ok:#3fb950;--env-warn:#f0b429;--env-bad:#f85149;--env-link:#5ea6ff;
+}
+.chappa-env-block{margin-bottom:18px;}
+.chappa-env-head{display:flex;flex-direction:column;gap:3px;margin:2px 0 6px;}
+.chappa-env-titleline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
+.chappa-env-source{font:600 14px system-ui,sans-serif;color:var(--env-fg);}
+.chappa-env-chips{display:flex;flex-wrap:wrap;gap:4px;}
+.chappa-env-chips .chappa-sv-chip{font-size:11px;padding:1px 8px;}
+.chappa-env-stack-actions{margin-left:auto;}
+.chappa-env-meta{display:flex;align-items:baseline;gap:8px;min-width:0;font:11px system-ui,sans-serif;color:var(--env-faint);}
+.chappa-env-meta[hidden]{display:none;}
+.chappa-env-meta-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-env-meta.open .chappa-env-meta-text{white-space:normal;overflow-wrap:anywhere;}
+.chappa-env-meta-toggle{flex:none;border:0;background:none;padding:0;color:var(--env-link);font:11px system-ui,sans-serif;cursor:pointer;}
+.chappa-env-meta-toggle[hidden]{display:none;}
+.chappa-env-factsline{display:flex;flex-wrap:wrap;gap:3px 4px;align-items:center;font:11px system-ui,sans-serif;color:var(--env-muted);}
+.chappa-env-factsline:empty{display:none;}
+.chappa-env-fact{display:inline-block;max-width:100%;box-sizing:border-box;padding:0 6px;border:1px solid var(--env-line);border-radius:9px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-env-fact b{font-weight:600;color:var(--env-fg);margin-right:3px;}
+.chappa-env-fact[data-tone="ok"]{border-color:var(--env-ok);}
+.chappa-env-fact[data-tone="warn"]{border-color:var(--env-warn);color:var(--env-warn);}
+.chappa-env-fact[data-tone="bad"]{border-color:var(--env-bad);color:var(--env-bad);}
+.chappa-env-fact[data-tone="warn"] b,.chappa-env-fact[data-tone="bad"] b{color:inherit;}
+.chappa-env-status{border:1px solid var(--env-faint);border-radius:9px;background:none;padding:0 7px;line-height:16px;color:var(--env-muted);font:600 11px system-ui,sans-serif;cursor:pointer;}
+.chappa-env-status[data-tone="ok"]{border-color:var(--env-ok);color:var(--env-ok);}
+.chappa-env-status[data-tone="warn"]{border-color:var(--env-warn);color:var(--env-warn);}
+.chappa-env-status[data-tone="bad"]{border-color:var(--env-bad);color:var(--env-bad);}
+.chappa-env-status[aria-expanded="true"]{background:var(--env-head-bg);}
+.chappa-env-status-details:empty{display:none;}
+.chappa-env-status-details .chappa-sec{margin-bottom:4px;}
+.chappa-env-problems{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;padding:2px 8px;border:1px solid #5c1f1c;border-radius:5px;background:#1f0d0c;color:#ffb3ad;font:12px system-ui,sans-serif;}
+.chappa-env-problems[hidden]{display:none;}
+.chappa-env-problem,.chappa-env-problems-more{border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline dotted;}
+.chappa-env-problem:hover,.chappa-env-problems-more:hover{text-decoration:underline;}
+.chappa-env-problem-sep{opacity:.6;}
+.chappa-env-banners .chappa-banner{padding:3px 8px;margin-bottom:0;gap:1px;}
+.chappa-env-details-link{border:0;background:none;padding:0;color:var(--env-link);font:12px system-ui,sans-serif;cursor:pointer;}
+.chappa-env-alerts,.chappa-env-banners{display:flex;flex-direction:column;gap:4px;}
+.chappa-env-alerts:empty,.chappa-env-banners:empty,.chappa-env-wait:empty{display:none;}
+.chappa-env-alert{font:12px system-ui,sans-serif;padding:1px 8px;border-radius:5px;border:1px solid #5c4813;color:#f0d68a;background:#1d1708;}
+.chappa-env-alert[data-severity="bad"]{border-color:#5c1f1c;color:#ffb3ad;background:#1f0d0c;}
+.chappa-env-wait{font:12px system-ui,sans-serif;color:var(--env-faint);}
+.chappa-env-toggle{display:flex;align-items:center;gap:6px;border:0;background:none;padding:2px 0;color:var(--env-muted);font:12px system-ui,sans-serif;cursor:pointer;}
+.chappa-env-toggle::before{content:"";width:11px;height:11px;border:1px solid var(--env-muted);border-radius:2px;}
+.chappa-env-toggle[aria-pressed="true"]::before{background:var(--env-link);border-color:var(--env-link);}
+.chappa-env-toggle:hover{color:var(--env-fg);}
+.chappa-env-grid{display:grid;grid-template-columns:118px minmax(160px,2.4fr) minmax(110px,1.3fr) 72px 92px minmax(110px,1.6fr) 28px;align-items:center;column-gap:10px;}
+.chappa-env-cols{position:sticky;top:-10px;z-index:2;background:#0d0e10;padding:6px 8px;border-bottom:1px solid var(--env-line);font:600 10px ui-monospace,monospace;letter-spacing:.06em;color:#8b949e;}
+.chappa-env-group{margin-top:6px;}
+.chappa-env-group-head{display:flex;align-items:center;gap:8px;padding:4px 8px;background:var(--env-head-bg);border-left:3px solid var(--env-link);border-radius:3px;}
+.chappa-env-group-toggle{border:0;background:none;padding:0;color:var(--env-fg);font:600 13px system-ui,sans-serif;cursor:pointer;text-align:left;}
+.chappa-env-group-count{font-weight:400;color:var(--env-muted);}
+.chappa-env-group-actions{margin-left:auto;}
+.chappa-env-group.folded .chappa-env-rows{display:none;}
+.chappa-env-row{position:relative;padding:5px 8px;border-bottom:1px solid var(--env-line);cursor:pointer;min-height:34px;}
+.chappa-env-row:hover{background:var(--env-row-hover);}
+.chappa-env-row.dim{opacity:.55;}
+.chappa-env-row.focused{outline:1px solid var(--env-link);outline-offset:-1px;}
+.chappa-env-row[data-alert="bad"]{box-shadow:inset 3px 0 0 var(--env-bad);}
+.chappa-env-row[data-alert="warn"]{box-shadow:inset 3px 0 0 var(--env-warn);}
+.chappa-env-cell{min-width:0;overflow:hidden;}
+.chappa-env-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-env-pill{display:inline-block;max-width:100%;box-sizing:border-box;padding:1px 8px;border:1px solid var(--env-faint);border-radius:10px;font:600 10px ui-monospace,monospace;text-transform:uppercase;color:var(--env-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;}
+.chappa-env-pill[data-tone="ok"]{color:var(--env-ok);border-color:var(--env-ok);}
+.chappa-env-pill[data-tone="warn"]{color:var(--env-warn);border-color:var(--env-warn);}
+.chappa-env-pill[data-tone="bad"]{color:var(--env-bad);border-color:var(--env-bad);}
+.chappa-env-pill[data-tone="muted"]{border-style:dashed;}
+.chappa-env-namebar{display:flex;align-items:center;gap:6px;min-width:0;}
+.chappa-env-name{flex:0 1 auto;min-width:0;border:0;background:none;padding:0;color:var(--env-fg);font:600 13px ui-monospace,monospace;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-env-name:focus-visible{outline:1px solid var(--env-link);}
+.chappa-env-badges{display:flex;gap:4px;flex:none;}
+.chappa-env-badges:empty{display:none;}
+.chappa-env-sub{font:11px system-ui,sans-serif;color:var(--env-muted);}
+.chappa-env-mode{font:600 11px ui-monospace,monospace;color:var(--env-fg);}
+.chappa-env-ref{font:10px ui-monospace,monospace;color:var(--env-muted);}
+.chappa-env-uptime{font:11px ui-monospace,monospace;color:var(--env-fg);}
+.chappa-env-links{display:flex;flex-direction:column;gap:1px;}
+.chappa-env-link{display:block;max-width:100%;border:0;background:none;padding:0;color:var(--env-link);font:10px ui-monospace,monospace;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-env-link:hover{text-decoration:underline;}
+.chappa-env-more{border:1px solid transparent;border-radius:4px;background:none;color:var(--env-muted);font:14px system-ui,sans-serif;line-height:1;padding:1px 5px;cursor:pointer;}
+.chappa-env-more:hover,.chappa-env-more:focus-visible,.chappa-env-more[aria-expanded="true"]{border-color:var(--env-line);color:var(--env-fg);}
+.chappa-env-inline{position:absolute;right:40px;top:50%;transform:translateY(-50%);display:none;background:var(--env-pop-bg);padding:2px 4px;border:1px solid var(--env-line);border-radius:5px;}
+.chappa-env-row:hover .chappa-env-inline,.chappa-env-row:focus-within .chappa-env-inline{display:block;}
+.chappa-env-inline .chappa-sv-actions:empty{display:none;}
+.chappa-env-menu{position:fixed;z-index:50;min-width:150px;padding:6px;background:var(--env-pop-bg);border:1px solid var(--env-line);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.35);}
+.chappa-env-menu .chappa-sv-actions{flex-direction:column;align-items:stretch;}
+.chappa-env-menu-empty{font:12px system-ui,sans-serif;color:var(--env-faint);padding:2px 4px;}
+.chappa-env-page-body{display:flex;flex-direction:column;gap:10px;}
+.chappa-env-page-state{display:flex;align-items:center;gap:8px;font:12px system-ui,sans-serif;color:var(--env-muted);}
+.chappa-env-page-grid{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font:12px system-ui,sans-serif;color:var(--env-fg);}
+.chappa-env-page-grid dt{color:var(--env-muted);}
+.chappa-env-page-grid dd{margin:0;overflow-wrap:anywhere;}
+.chappa-env-page-links{display:flex;flex-wrap:wrap;gap:6px;}
+.chappa-env-page-links .chappa-env-link{font-size:12px;}
+.chappa-env-gone{font:12px system-ui,sans-serif;color:var(--env-warn);}",
+  ".chappa-term-viewport{position:relative;overflow:hidden;background:#181818;}
+.chappa-term-viewport .term{position:absolute;inset:0;margin:0;white-space:pre;overflow:hidden;}
+.chappa-term-viewport .term-row{position:absolute;left:0;right:0;white-space:pre;height:var(--chappa-cell-h,14px);line-height:var(--chappa-cell-h,14px);}
+.chappa-term-viewport .term-row span{display:inline;white-space:pre;}
+.chappa-term-viewport .cursor{position:absolute;top:0;left:0;background:#fff;mix-blend-mode:difference;pointer-events:none;will-change:transform;}
+.chappa-term-viewport .cursor.hollow{background:transparent;mix-blend-mode:normal;box-sizing:border-box;}
+.chappa-term-viewport .cursor.blink{animation:chappa-cursor-blink 1.06s steps(1) infinite;}
+@keyframes chappa-cursor-blink{50%{opacity:0;}}
+.chappa-term-overlay{position:absolute;top:0;left:0;pointer-events:none;}
+.chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,rgba(94,166,255,.3));}
+.chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,rgba(255,191,0,.28));}
+.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:#2a2c31;color:#9aa0aa;font:11px ui-monospace,monospace;pointer-events:none;}
+.chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
+.chappa-term-scrollbar:hover{background:rgba(255,255,255,.04);}
+.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:4px;background:rgba(255,255,255,.22);cursor:pointer;}
+.chappa-term-scrollbar .thumb:hover{background:rgba(255,255,255,.35);}",
+  ".chappa-work-filters{display:flex;align-items:center;gap:8px;}
+.chappa-work-assigned{border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;font:12px system-ui,sans-serif;cursor:pointer;padding:3px 10px;}
+.chappa-work-assigned[aria-pressed="true"]{background:#1d232b;color:#e6e8ec;border-color:#353a43;}
+.chappa-work-assigned:disabled{opacity:0.5;cursor:default;}
+.chappa-work-search{width:200px;border:1px solid #262a31;border-radius:6px;background:#0f1114;color:#d6d8dc;font:12px system-ui,sans-serif;padding:3px 8px;}
+.chappa-work-split{display:flex;gap:16px;min-height:0;}
+.chappa-work-list{flex:1 1 auto;min-width:0;}
+.chappa-work-detail{display:none;flex:0 0 42%;min-width:0;border-left:1px solid #1c1f24;padding-left:16px;}
+.chappa-work-split.has-detail .chappa-work-detail{display:block;}
+@media (max-width: 900px){
+  .chappa-work-split.has-detail .chappa-work-list{display:none;}
+  .chappa-work-split.has-detail .chappa-work-detail{flex:1 1 auto;border-left:0;padding-left:0;}
+  .chappa-source-view.detail-open > .chappa-sv-header{display:none;}
+  .chappa-source-view.detail-open .chappa-sv-banners,.chappa-source-view.detail-open .chappa-sv-errors,
+  .chappa-source-view.detail-open .chappa-sv-notices,.chappa-source-view.detail-open .chappa-work-banners{display:none;}
+}
+.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) 74px;}
+.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) 74px;}
+.chappa-work-split.has-detail .chappa-work-c-flow,.chappa-work-split.has-detail .chappa-work-c-branch,.chappa-work-split.has-detail .chappa-work-c-from{display:none;}
+.chappa-work-keyline{display:flex;align-items:center;gap:5px;}
+.chappa-work-key{font:600 11px ui-monospace,monospace;color:#adb3bd;}
+.chappa-work-active{text-transform:uppercase;}
+.chappa-work-active[hidden]{display:none;}
+.chappa-work-branches:empty{display:none;}
+.chappa-work-pr{cursor:pointer;background:none;}
+.chappa-work-pr:hover{border-color:#5ea6ff;}
+.chappa-work-detail-head{display:flex;align-items:center;gap:8px;margin:2px 0 10px 0;}
+.chappa-work-detail-title{font:600 14px system-ui,sans-serif;color:#e6e8ec;white-space:normal;overflow-wrap:anywhere;}
+.chappa-work-fields{display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;margin-bottom:10px;font:12px system-ui,sans-serif;}
+.chappa-work-field-name{color:#8b949e;}
+.chappa-work-field-value{color:#d6d8dc;min-width:0;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
+.chappa-work-detail .chappa-sv-actions{margin-bottom:10px;}
+.chappa-work-dot{flex:none;width:8px;height:8px;border-radius:50%;background:#5ea6ff;}
+.chappa-work-dot[data-tone="warn"]{background:#f0b429;}
+.chappa-work-dot[data-tone="bad"]{background:#f85149;}
+.chappa-work-dot[hidden]{display:none;}
+.chappa-work-detail-banners:empty{display:none;}
+.chappa-work-detail-safety:empty{display:none;}
+.chappa-work-safety-open{align-self:flex-start;margin-top:4px;border:1px solid #5c1f1c;border-radius:5px;background:#2a1110;color:#f5b3ae;font:12px system-ui,sans-serif;cursor:pointer;padding:2px 10px;}
+.chappa-work-detail-banners{margin-bottom:10px;}
+.chappa-work-from{margin:12px 0 6px;font:600 11px system-ui,sans-serif;color:#8b949e;text-transform:uppercase;letter-spacing:.04em;}
+.chappa-work-from[hidden]{display:none;}
+.chappa-work-pr[data-how="branch"],.chappa-work-pr[data-how="key in branch"],.chappa-work-pr[data-how="key in title"]{border-style:dashed;}",
+]
+`;
+
+exports[`built-in Dark draws what the literal colours drew > settings, every tab 1`] = `
+{
+  "about": [],
+  "agents": [],
+  "appearance": [],
+  "first": [
+    "div.chappa-settings-pane => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 60; display: flex; flex-direction: column; overflow: hidden; background: rgb(13, 14, 16); color: rgb(214, 216, 220); font: 13px system-ui, sans-serif;",
+    "div.chappa-settings-header => flex: 0 0 auto; padding: 12px 32px 0px; border-bottom: 1px solid rgb(28, 31, 36);",
+    "div.chappa-settings-title-row => display: flex; align-items: center; gap: 8px; margin-left: -6px; padding: 0px 0px 8px;",
+    "div.chappa-settings-tabs => display: flex; gap: 4px; padding: 0px 0px 10px; overflow-x: auto;",
+    "button.chappa-settings-tab => flex: 0 0 auto; color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; padding: 6px 12px; border-radius: 6px; cursor: pointer; border: 0px;",
+    "div.chappa-settings-column => flex: 1 1 auto; min-height: 0px; overflow-y: auto; width: 100%; padding: 6px 32px 64px; box-sizing: border-box;",
+    "div.chappa-settings-section => padding: 18px 0px 4px;",
+    "div.chappa-settings-section-label => font: 600 12px system-ui, sans-serif; color: rgb(173, 179, 189); letter-spacing: 0.06em; text-transform: uppercase; padding-bottom: 2px;",
+    "div.chappa-settings-card => border-radius: 8px; background: rgb(16, 18, 22); overflow: hidden; border: 1px solid rgb(34, 37, 42);",
+    "div.chappa-settings-row => display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 12px 16px;",
+    "div.chappa-settings-row-text => flex: 1 1 240px; min-width: 0px; display: flex; flex-direction: column; gap: 3px;",
+    "label => font: 13px system-ui, sans-serif; color: rgb(214, 216, 220);",
+    "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158);",
+    "div => flex: 0 1 auto; margin-left: auto; display: flex; align-items: center;",
+    "div.chappa-segmented[atLaunch] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "button.chappa-segmented-option.active => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(94, 166, 255); border-width: 0px 0px 2px; border-style: none none solid;",
+    "button.chappa-segmented-option => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(139, 148, 158); border-width: 0px 0px 2px; border-style: none none solid; border-color: currentcolor currentcolor transparent; border-image: none;",
+    "input[copyOnSelect] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "input[ctrlVPastes] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "input[ctrlCCopyOnly] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "input[optionAsMeta] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div.chappa-segmented[clipboardWrites] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[scrollWheelSpeed] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "input[syntheticPromptMarks] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "input[closeSuccessfulJobPanes] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding-bottom: 10px;",
+    "select[editorPreset] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input[editorCommand] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 280px; border: 1px solid rgb(42, 44, 49);",
+    "select[fontFamily] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div => display: flex; align-items: center; gap: 4px;",
+    "button[fontSizeDown] => width: 22px; height: 22px; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(214, 216, 220); font: 12px ui-monospace, monospace; cursor: pointer; padding: 0px; border: 1px solid rgb(38, 42, 49);",
+    "span[fontSize] => min-width: 46px; text-align: center; font: 12px ui-monospace, monospace; color: rgb(214, 216, 220);",
+    "button[fontSizeUp] => width: 22px; height: 22px; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(214, 216, 220); font: 12px ui-monospace, monospace; cursor: pointer; padding: 0px; border: 1px solid rgb(38, 42, 49);",
+    "div.chappa-segmented[lineHeight] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-settings-block => padding: 10px 16px 12px;",
+    "div => display: flex; align-items: center; gap: 6px; padding: 4px 0px;",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; flex: 0 1 160px; border: 1px solid rgb(42, 44, 49);",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; flex: 1 1 auto; border: 1px solid rgb(42, 44, 49);",
+    "button[addProfile] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "select[defaultExecProfile] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-segmented[theme] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[density] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-agent-empty => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
+    "div.chappa-agent-error => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); padding: 4px 0px; white-space: pre-wrap; display: none;",
+    "div => display: flex; align-items: center; gap: 8px; padding: 5px 0px;",
+    "select => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "button[addAgent] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; flex: 1 1 auto; border: 1px solid rgb(42, 44, 49);",
+    "button[addFromCommand] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
+    "div.chappa-agent-mcp => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px; display: none;",
+    "input[agentReadyQuietMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[agentReadyMaxWaitMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[agentStaleAfterS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[agentReapOrphans] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
+    "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px;",
+    "div[sourcesError] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); white-space: pre-wrap; display: none;",
+    "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",
+    "div => display: flex; align-items: center; gap: 6px; padding: 4px 0px; flex-wrap: wrap;",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; flex: 1 1 240px; border: 1px solid rgb(42, 44, 49);",
+    "button[attachSource] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div[attachError] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); white-space: pre-wrap; display: none;",
+    "input => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div[gateStatus] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",
+    "div => display: flex; gap: 8px; flex-wrap: wrap;",
+    "button[gateSetUp] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "button[gateAddKey] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "button[gateDisable] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62); padding: 2px 0px 6px;",
+    "select[gateWindow] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input[gateRequireKey] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "select[secretScanBeforeAgents] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-security-scan-hint[scanHint] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%;",
+    "select[secretScanPolicy] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input[secretScanProgram] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
+    "input[secretScanConfig] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
+    "div.chappa-security-config-hint[configHint] => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62); flex: 1 1 100%;",
+    "input[idleThresholdMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[timerConfirmMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[timerDeliveryTimeoutMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[timerDedupeMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[timerRetentionHours] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "button[openLogFolder] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "span => margin-left: 8px; color: rgb(240, 180, 41); font-size: 12px;",
+  ],
+  "security": [],
+  "sources": [],
+  "terminal": [],
+  "timers": [],
+}
+`;
+
+exports[`built-in Dark draws what the literal colours drew > source views: rows, chips, column headers and the active row 1`] = `
+{
+  "env": [],
+  "prs": [],
+  "work": [],
+}
+`;
+
+exports[`built-in Dark draws what the literal colours drew > the record pane, the dashboard and notifications 1`] = `
+{
+  "dashboard": [],
+  "notify": [
+    "div.chappa-banner-stack => display: none;",
+    "button.chappa-banner-more => display: none;",
+  ],
+  "record": [],
+}
+`;
+
+exports[`built-in Dark draws what the literal colours drew > the security-key indicators and waiting list 1`] = `
+[
+  "button[gateWaiting] => position: fixed; z-index: 250; border-radius: 14px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 12px system-ui, sans-serif; padding: 4px 12px; cursor: pointer; right: 16px; bottom: 16px; border: 1px solid rgb(47, 92, 143);",
+  "button[gateWindow] => position: fixed; z-index: 250; border-radius: 14px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 12px system-ui, sans-serif; padding: 4px 12px; cursor: pointer; left: 50%; top: 6px; transform: translateX(-50%); border: 1px solid rgb(47, 92, 143);",
+  "div[gateUnprotected] => position: fixed; z-index: 240; left: 0px; right: 0px; bottom: 0px; padding: 4px 12px; text-align: center; background: rgb(59, 35, 0); color: rgb(240, 179, 94); font: 12px system-ui, sans-serif;",
+  "div.chappa-touch-gate => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(0, 0, 0, 0.6);",
+  "div[gateList] => min-width: 320px; max-width: 520px; width: 100%; box-sizing: border-box; background: rgb(27, 29, 33); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,.6); padding: 18px 20px 14px; color: rgb(214, 216, 220); font: 13px system-ui, sans-serif; border: 1px solid rgb(42, 44, 49);",
+  "div => margin: 0px 0px 6px; font: 600 14px system-ui, sans-serif; color: rgb(230, 232, 236);",
+  "p => margin: 0px 0px 10px; color: rgb(139, 148, 158); font-size: 12px;",
+  "div[gatePending] => padding: 8px 0px; border-top: 1px solid rgb(42, 44, 49);",
+  "div => font-weight: 600;",
+  "div => margin: 0px 0px 10px; word-break: break-word;",
+  "div => margin: 0px 0px 10px; color: rgb(139, 148, 158); font-size: 12px;",
+  "div => display: flex; justify-content: flex-end; gap: 8px;",
+  "button[gateDismiss] => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+  "button[gateApprove] => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(47, 92, 143);",
+  "button => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
+]
+`;
+
+exports[`built-in Dark draws what the literal colours drew > the sidebar and the terminal pane chrome 1`] = `
+[
+  "svg => display: block;",
+  "span.chappa-notify-bell-count => display: none;",
+  "span.chappa-project-badge => display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 32px; height: 32px; padding: 0px 6px; box-sizing: border-box; border-radius: 8px; letter-spacing: 0.04em; line-height: 1; white-space: nowrap; font-size: 12px; background: rgb(31, 82, 82); color: rgb(205, 242, 239);",
+  "div.chappa-project-menu => display: none;",
+  "span.chappa-project-badge => display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 22px; height: 18px; padding: 0px 4px; box-sizing: border-box; border-radius: 4px; font: 600 10px system-ui, sans-serif; letter-spacing: 0.04em; white-space: nowrap; background: rgb(31, 82, 82); color: rgb(205, 242, 239);",
+  "section.chappa-project-section => display: block;",
+  "div.chappa-project-term-menu => display: none;",
+  "div.chappa-project-yml-error => display: none;",
+  "span.chappa-process-activity => display: none;",
+  "span.chappa-process-bell => display: none;",
+  "div.chappa-new-agent-menu => display: none;",
+  "div.chappa-scratchpads => display: block;",
+  "div.chappa-new-term-menu => display: none;",
+  "button.chappa-rail-item.active => position: relative;",
+  "button.chappa-frozen-strip-summary => display: none;",
+  "div.chappa-panel-host.chappa-term.active => position: relative; overflow: hidden; flex: 1 1 auto; min-width: 0px; min-height: 0px;",
+  "div.chappa-term-viewport => position: absolute; inset: 0px; background: rgb(24, 24, 24); --chappa-cell-h: 16.8px;",
+  "pre.term => font-family: "Geist Mono", "JetBrains Mono", monospace, monospace; font-size: 14px; letter-spacing: 0px;",
+  "div.cursor => display: none;",
+  "div.chappa-term-pill => display: none;",
+  "textarea.chappa-textarea => position: absolute; left: 0px; top: 0px; width: 1px; height: 1px; opacity: 0; padding: 0px; color: transparent; caret-color: transparent; resize: none; outline: none; overflow: hidden; white-space: pre; border: 0px;",
+  "div.chappa-compose => z-index: 10; font: inherit; white-space: pre; background: rgb(255, 255, 255); color: rgb(0, 0, 0); padding: 0px 4px; visibility: hidden; position: absolute;",
+  "div.chappa-hud => position: absolute; top: 4px; left: 4px; z-index: 20; pointer-events: none; background: rgba(20, 21, 24, 0.85); color: rgb(154, 160, 170); font: 10px ui-monospace, monospace; padding: 4px 6px; border-radius: 4px; white-space: pre; display: none;",
+  "div.chappa-link-underline => position: absolute; z-index: 20; pointer-events: none; display: none; border-bottom: 2px solid rgb(94, 166, 255);",
+  "div.chappa-link-bar => position: absolute; left: 6px; bottom: 6px; z-index: 20; pointer-events: none; max-width: 80%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgb(27, 29, 33); border-radius: 4px; padding: 2px 6px; color: rgb(158, 203, 255); font: 11px ui-monospace, monospace; display: none; border: 1px solid rgb(42, 44, 49);",
+  "div.chappa-link-flash => position: absolute; top: 34px; right: 14px; z-index: 30; pointer-events: none; background: rgb(45, 26, 26); border-radius: 4px; padding: 2px 8px; color: rgb(248, 81, 73); font: 11px ui-monospace, monospace; display: none; border: 1px solid rgb(248, 81, 73);",
+  "div.chappa-hint-bar => position: absolute; right: 6px; bottom: 6px; z-index: 20; pointer-events: none; background: rgb(22, 24, 29); border-radius: 4px; padding: 2px 6px; color: rgb(139, 148, 158); font: 11px ui-monospace, monospace; display: none; border: 1px solid rgb(35, 38, 44);",
+  "div => position: absolute; top: 6px; right: 14px; z-index: 30; display: none; align-items: center; gap: 6px; background: rgb(27, 29, 33); border-radius: 6px; padding: 4px 8px; box-shadow: 0 4px 16px rgba(0,0,0,.5); border: 1px solid rgb(42, 44, 49);",
+  "input => width: 180px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 2px 6px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
+  "button => border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px ui-monospace, monospace; cursor: pointer; padding: 1px 6px; border: 1px solid rgb(42, 44, 49);",
+  "span => font: 11px ui-monospace, monospace; color: rgb(139, 148, 158); min-width: 0px; white-space: nowrap;",
+  "div.chappa-row-menu => display: none;",
+  "div.chappa-row-menu.chappa-project-ctx => display: none;",
+  "div.chappa-row-menu.chappa-ws-cmd-menu => display: none;",
+  "div.chappa-row-menu.chappa-agent-menu => display: none;",
+  "div.chappa-banner-stack => display: none;",
+  "button.chappa-banner-more => display: none;",
+]
+`;

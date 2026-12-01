@@ -37,8 +37,8 @@ export interface HudData {
 // rule here loses `position:absolute` and the HUD paints UNDER the viewport.
 const HUD_CSS =
   "position:absolute;top:4px;left:4px;z-index:20;pointer-events:none;" +
-  "background:rgba(20,21,24,.85);color:#9aa0aa;font:10px ui-monospace,monospace;" +
-  "padding:4px 6px;border-radius:4px;white-space:pre;line-height:1.5";
+  "background:var(--ui-term-hud-bg);color:var(--ui-term-hud-fg);font:var(--ui-size-micro) var(--ui-font-mono);" +
+  "padding:4px 6px;border-radius:var(--ui-radius-sm);white-space:pre;line-height:1.5";
 
 /** Rolling-window length for the rAF frame-time percentile (~4s @ 60fps). */
 export const PAINT_WINDOW = 240;

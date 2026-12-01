@@ -9,7 +9,8 @@
 // scrolling page the close control disappeared as soon as a long tab was
 // scrolled, and reaching for it closed the window instead.
 //
-// Tabs: Terminal (behavior, opening files, appearance, shell profiles), Agents (the tool
+// Tabs: Terminal (behavior, opening files, appearance, shell profiles),
+// Appearance (the app's theme and density), Agents (the tool
 // registry and the agent knobs), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
 // with content exist; the last tab used is remembered.
@@ -37,7 +38,8 @@ import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
-import type { AtLaunchMode, ClipboardWritesMode } from "./ipc";
+import type { AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
+import { DENSITIES, THEME_CHOICES } from "./theme";
 import { openLogFolder } from "./ipc";
 import {
   AT_LAUNCH_MODES,
@@ -67,6 +69,7 @@ import {
 
 export type SettingsTab =
   | "terminal"
+  | "appearance"
   | "projects"
   | "workspace"
   | "agents"
@@ -79,6 +82,7 @@ export type SettingsTab =
  *  app lends the pane their adapters (a bare pane has nothing to show). */
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "terminal", label: "Terminal" },
+  { id: "appearance", label: "Appearance" },
   { id: "projects", label: "Projects" },
   { id: "workspace", label: "Workspace" },
   { id: "agents", label: "Agents" },
@@ -97,24 +101,24 @@ const TAB_KEY = "chappa.settings.tab";
 // pane itself never scrolls — the column below the header does.
 const PANE_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:60;display:none;" +
-  "flex-direction:column;overflow:hidden;background:#0d0e10;" +
-  "color:#d6d8dc;font:13px system-ui,sans-serif;";
-const HEADER_CSS = "flex:none;padding:12px 32px 0;border-bottom:1px solid #1c1f24;";
+  "flex-direction:column;overflow:hidden;background:var(--ui-bg);" +
+  "color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);";
+const HEADER_CSS = "flex:none;padding:12px 32px 0;border-bottom:1px solid var(--ui-border-subtle);";
 /** The header's first row: back arrow, then the title. */
 const TITLE_ROW_CSS = "display:flex;align-items:center;gap:8px;margin-left:-6px;padding:0 0 8px;";
 const TABS_CSS = "display:flex;gap:4px;padding:0 0 10px;overflow-x:auto;";
 const TAB_CSS =
-  "flex:none;border:0;background:none;color:#8b949e;font:13px system-ui,sans-serif;" +
-  "padding:6px 12px;border-radius:6px;cursor:pointer;";
+  "flex:none;border:0;background:none;color:var(--ui-text-muted);font:var(--ui-size-body) var(--ui-font-sans);" +
+  "padding:6px 12px;border-radius:var(--ui-radius-md);cursor:pointer;";
 /** Full-width content: no centred max-width column, so the header spans the
  *  window and the sections use the whole screen. */
 const COLUMN_CSS =
   "flex:1 1 auto;min-height:0;overflow-y:auto;width:100%;padding:6px 32px 64px;box-sizing:border-box;";
 const STEP_BTN_CSS =
-  "width:22px;height:22px;border:1px solid #262a31;border-radius:4px;background:#16181d;" +
-  "color:#d6d8dc;font:12px ui-monospace,monospace;cursor:pointer;padding:0;";
+  "width:22px;height:22px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);" +
+  "color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-mono);cursor:pointer;padding:0;";
 const STEP_VALUE_CSS =
-  "min-width:46px;text-align:center;font:12px ui-monospace,monospace;color:#d6d8dc;";
+  "min-width:46px;text-align:center;font:var(--ui-size-small) var(--ui-font-mono);color:var(--ui-text);";
 const PROFILE_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;";
 /** Editor picker option values: the empty template, `preset:<index>` into
  *  EDITOR_PRESETS, and Custom. */
@@ -204,6 +208,8 @@ export class SettingsPane {
   private readonly wheelPicker: Segmented<number>;
   /** OSC 52 clipboard writes from terminal output: Off | Ask | Allow. */
   private readonly clipboardWritesPicker: Segmented<ClipboardWritesMode>;
+  private readonly themePicker: Segmented<ThemeChoice>;
+  private readonly densityPicker: Segmented<Density>;
   private readonly atLaunchPicker: Segmented<AtLaunchMode>;
   private readonly lineHeightPicker: Segmented<number>;
   private readonly fontSizeValue: HTMLSpanElement;
@@ -519,6 +525,36 @@ export class SettingsPane {
     this.lineHeightPicker.element.dataset.setting = "lineHeight";
     appearance.card.appendChild(settingsRow("Line height", this.lineHeightPicker.element));
 
+    // --- Appearance tab ------------------------------------------------------
+    // The app's colours and spacing. Security prompts and banners keep their
+    // own fixed colours under every choice, so this never changes how a
+    // question about trust or deletion looks.
+    const look = settingsSection("Theme", "Colours and spacing of the app. The terminal keeps its own colours.");
+    this.themePicker = new Segmented<ThemeChoice>({
+      label: "Theme",
+      options: THEME_CHOICES.map((t) => ({
+        value: t,
+        label: t === "dark" ? "Dark" : t === "light" ? "Light" : "Follow system",
+      })),
+      value: "dark",
+      onChange: (t) => void this.store.update({ theme: t }),
+    });
+    this.themePicker.element.dataset.setting = "theme";
+    look.card.appendChild(
+      settingsRow("Theme", this.themePicker.element, "Follow system switches with the operating system's light or dark setting."),
+    );
+    this.densityPicker = new Segmented<Density>({
+      label: "Density",
+      options: DENSITIES.map((d) => ({ value: d, label: d === "comfortable" ? "Comfortable" : "Compact" })),
+      value: "comfortable",
+      onChange: (d) => void this.store.update({ density: d }),
+    });
+    this.densityPicker.element.dataset.setting = "density";
+    look.card.appendChild(
+      settingsRow("Density", this.densityPicker.element, "Compact fits more rows in the sidebar and the tables."),
+    );
+    this.panels.get("appearance")!.appendChild(look.element);
+
     const shells = settingsSection(
       "Shell profiles",
       "The shells the new-terminal menu offers. A disabled profile is hidden from the menu but stays available as the command runner.",
@@ -608,7 +644,7 @@ export class SettingsPane {
     openLogs.style.cssText = SMALL_BTN_CSS;
     openLogs.dataset.action = "openLogFolder";
     const openLogsNote = document.createElement("span");
-    openLogsNote.style.cssText = "margin-left:8px;color:#f0b429;font-size:12px;";
+    openLogsNote.style.cssText = "margin-left:8px;color:var(--ui-warn);font-size:var(--ui-size-small);";
     openLogs.addEventListener("click", () => {
       openLogsNote.textContent = "";
       void (opts.openLogFolder ?? openLogFolder)().catch((e: unknown) => {
@@ -733,6 +769,8 @@ export class SettingsPane {
     this.close();
     this.wheelPicker.dispose();
     this.clipboardWritesPicker.dispose();
+    this.themePicker.dispose();
+    this.densityPicker.dispose();
     this.atLaunchPicker.dispose();
     this.lineHeightPicker.dispose();
     this.agents.dispose();
@@ -756,6 +794,8 @@ export class SettingsPane {
     this.jobPanesToggle.checked = s.closeSuccessfulJobPanes;
     this.wheelPicker.setValue(s.scrollWheelSpeed);
     this.clipboardWritesPicker.setValue(s.clipboardWrites);
+    this.themePicker.setValue(s.theme);
+    this.densityPicker.setValue(s.density);
     this.atLaunchPicker.setValue(s.atLaunch);
     // An off-ladder stored value (hand-edited config; Rust round-trips those)
     // displays as its nearest step — the store keeps the exact number.

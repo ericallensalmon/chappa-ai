@@ -178,9 +178,9 @@ export const FOLDED_CLASS = "chappa-section-folded";
 export const SIDEBAR_SECTIONS_CSS = `
 .chappa-section-folded{display:none !important;}
 .chappa-sub-toggle{cursor:pointer;user-select:none;}
-.chappa-sub-toggle:hover{color:#9aa3ad;}
-.chappa-sub-chevron{flex:none;display:inline-flex;justify-content:center;width:10px;font-size:9px;line-height:1;color:#6b7280;}
-.chappa-sub-toggle:hover .chappa-sub-chevron{color:#9aa3ad;}
+.chappa-sub-toggle:hover{color:var(--ui-text-muted-hover);}
+.chappa-sub-chevron{flex:none;display:inline-flex;justify-content:center;width:10px;font-size:9px;line-height:1;color:var(--ui-text-faint);}
+.chappa-sub-toggle:hover .chappa-sub-chevron{color:var(--ui-text-muted-hover);}
 .chappa-sub-icon{flex:none;width:13px;height:13px;display:block;}
 /* Nest the rows under their section: the list indents so a row's dot lines up
    past the section icon rather than under the chevron. */

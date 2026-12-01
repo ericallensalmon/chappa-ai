@@ -337,6 +337,71 @@ impl<'de> Deserialize<'de> for SecretScanPolicy {
     }
 }
 
+/// `theme` — the app's colours. FRONTEND-ONLY consumer: the webview owns the
+/// token sets and applies them; Rust only keeps the choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// The built-in dark theme (the look the app has always had).
+    #[default]
+    Dark,
+    /// The built-in light theme.
+    Light,
+    /// Whichever of the two the operating system is set to, switching live.
+    System,
+}
+
+impl Theme {
+    /// Lenient parse: anything but the three known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "dark" => Self::Dark,
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`]: a bad value loads as the
+/// default instead of resetting every other setting.
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
+/// `density` — row heights, paddings and type sizes. FRONTEND-ONLY consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    /// The spacing the app has always had.
+    #[default]
+    Comfortable,
+    /// Tighter rows and slightly smaller type.
+    Compact,
+}
+
+impl Density {
+    /// Lenient parse: anything but the two known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "comfortable" => Self::Comfortable,
+            "compact" => Self::Compact,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for Density {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
 /// `secret_scan_before_agents` on the wire: `true`, `false`, or `null` for
 /// "automatic" (on when a scanner is installed). A non-boolean hand edit
 /// reads as automatic rather than failing the parse.
@@ -454,6 +519,10 @@ pub struct Settings {
     /// pointing it elsewhere only brings the trust prompt for that file.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub workspace_file: String,
+    /// The app's colours: dark, light or follow the system.
+    pub theme: Theme,
+    /// Comfortable or compact spacing.
+    pub density: Density,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -499,6 +568,8 @@ impl Default for Settings {
             secret_scan_program: String::new(),
             secret_scan_config: String::new(),
             workspace_file: String::new(),
+            theme: Theme::default(),
+            density: Density::default(),
         }
     }
 }
@@ -1165,6 +1236,56 @@ mod tests {
                 "a bad atLaunch must not reset other fields"
             );
         }
+    }
+
+    #[test]
+    fn theme_and_density_default_parse_and_survive_a_bad_value() {
+        let d = Settings::default();
+        assert_eq!(d.theme, Theme::Dark);
+        assert_eq!(d.density, Density::Comfortable);
+        for (word, want) in [
+            ("dark", Theme::Dark),
+            ("light", Theme::Light),
+            ("system", Theme::System),
+        ] {
+            let s: Settings = serde_json::from_value(serde_json::json!({ "theme": word })).unwrap();
+            assert_eq!(s.theme, want);
+        }
+        let s: Settings =
+            serde_json::from_value(serde_json::json!({ "density": "compact" })).unwrap();
+        assert_eq!(s.density, Density::Compact);
+        for raw in [
+            serde_json::json!({ "fontSize": 16, "theme": "neon", "density": "tiny" }),
+            serde_json::json!({ "fontSize": 16, "theme": 3, "density": null }),
+            serde_json::json!({ "fontSize": 16, "theme": "LIGHT", "density": "Compact" }),
+        ] {
+            let s: Settings = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(s.theme, Theme::Dark, "{raw}");
+            assert_eq!(s.density, Density::Comfortable, "{raw}");
+            assert_eq!(s.font_size, 16, "a bad theme must not reset other fields");
+        }
+        let wire = serde_json::to_value(Settings {
+            theme: Theme::System,
+            density: Density::Compact,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert_eq!(wire["theme"], "system");
+        assert_eq!(wire["density"], "compact");
+    }
+
+    #[test]
+    fn theme_survives_a_store_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut store = SettingsStore::new(path.clone());
+        let mut next = store.get().clone();
+        next.theme = Theme::Light;
+        next.density = Density::Compact;
+        store.set(next).unwrap();
+        let back = SettingsStore::new(path).get().clone();
+        assert_eq!(back.theme, Theme::Light);
+        assert_eq!(back.density, Density::Compact);
     }
 
     #[test]

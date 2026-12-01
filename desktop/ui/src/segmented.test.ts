@@ -15,15 +15,10 @@ function options(seg: Segmented<number>): HTMLButtonElement[] {
   return [...seg.element.querySelectorAll<HTMLButtonElement>("button")];
 }
 
-/** jsdom serializes inline colours as `rgb(r, g, b)`; the component writes
- *  hex. Compare in jsdom's form. */
-function rgb(hex: string): string {
-  const n = Number.parseInt(hex.slice(1), 16);
-  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
-}
-
-const ACCENT = rgb(SEGMENTED_ACCENT);
-const MUTED = rgb(SEGMENTED_MUTED);
+/** The component writes the theme's accent and muted tokens; jsdom keeps a
+ *  `var()` value as written. */
+const ACCENT = SEGMENTED_ACCENT;
+const MUTED = SEGMENTED_MUTED;
 
 describe("Segmented", () => {
   it("renders one text option per value in order", () => {

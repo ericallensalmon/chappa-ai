@@ -66,8 +66,8 @@ describe("project badge", () => {
     expect(el.textContent).toBe("LC");
     expect(el.title).toBe("lab cluster");
     expect(el.dataset.color).toBe("teal");
-    expect(el.style.backgroundColor).not.toBe("");
-    expect(el.style.color).not.toBe("");
-    expect(teal.bg).toMatch(/^#/);
+    expect(el.style.background).toBe(teal.bg);
+    expect(el.style.color).toBe(teal.fg);
+    expect(teal.bg).toBe("var(--ui-badge-teal-bg)");
   });
 });

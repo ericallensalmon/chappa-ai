@@ -21,6 +21,7 @@ import { TerminalPanel, tauriApi, type OpenPathTarget, type PanelHost, type Term
 import { TranscriptPanel } from "./transcript";
 import { isPanelShortcut, isProjectShortcut, quotePaths } from "./term/input";
 import { shortcutLabel } from "./platform";
+import { SECURE_HELD_CHIP_CSS } from "./security_palette";
 import { closeForCmdW } from "./close_shortcut";
 import { makeHScroller, type HScroller } from "./h_scroller";
 import { baseFor, type Mount, type PathBase } from "./term/paths";
@@ -920,7 +921,7 @@ const tauriSourceActions: Pick<SourceViewDeps, "actions" | "run" | "openLink" | 
 };
 
 const APP_CSS = `
-.chappa-app{position:fixed;inset:0;display:flex;background:#0d0e10;color:#d6d8dc;font-family:system-ui,sans-serif;}
+.chappa-app{position:fixed;inset:0;display:flex;background:var(--ui-bg);color:var(--ui-text);font-family:var(--ui-font-sans);}
 /* The project tiles: every stored project as its badge, in a row atop the
    Projects tab's sidebar, then the add button. The expanded project wears a
    ring; a project that is not open is dimmed. */
@@ -930,92 +931,92 @@ const APP_CSS = `
 .chappa-badge-bar-item.open{opacity:1;}
 /* Shown at start-up but not opened yet: its launch waits for a click. */
 .chappa-badge-bar-item.deferred{opacity:.75;}
-.chappa-badge-bar-item.expanded.deferred{box-shadow:0 0 0 2px #8b949e;}
+.chappa-badge-bar-item.expanded.deferred{box-shadow:0 0 0 2px var(--ui-text-muted);}
 .chappa-badge-bar-item:hover{opacity:1;}
-.chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px #e6e8ec;}
-.chappa-badge-bar-add{width:32px;height:32px;border:1px solid #262a31;border-radius:8px;background:#16181d;color:#8b949e;font:16px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
-.chappa-badge-bar-add:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-rail{width:260px;min-width:260px;border-right:1px solid #22252a;display:flex;flex-direction:column;background:#101216;}
+.chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px var(--ui-text-strong);}
+.chappa-badge-bar-add{width:32px;height:32px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-lg);background:var(--ui-bg-control);color:var(--ui-text-muted);font:16px var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
+.chappa-badge-bar-add:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
+.chappa-rail{width:260px;min-width:260px;border-right:1px solid var(--ui-divider);display:flex;flex-direction:column;background:var(--ui-bg-rail);}
 .chappa-rail[hidden]{display:none;}
-.chappa-rail-header{padding:5px 10px 4px;border-top:1px solid #1c1f24;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
-.chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid #1c1f24;}
-.chappa-project-switcher{display:block;width:100%;padding:6px 8px;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
-.chappa-project-switcher:hover{background:#1d2127;}
-.chappa-project-menu{position:absolute;top:36px;left:8px;right:8px;z-index:30;max-height:240px;overflow-y:auto;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
-.chappa-project-option,.chappa-project-add{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:6px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
-.chappa-project-option:hover,.chappa-project-add:hover{background:#24272e;}
+.chappa-rail-header{padding:5px 10px 4px;border-top:1px solid var(--ui-border-subtle);font:var(--ui-header-size) var(--ui-header-font);color:var(--ui-text-faint);letter-spacing:.06em;}
+.chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid var(--ui-border-subtle);}
+.chappa-project-switcher{display:block;width:100%;padding:6px 8px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-project-switcher:hover{background:var(--ui-bg-control-hover);}
+.chappa-project-menu{position:absolute;top:36px;left:8px;right:8px;z-index:30;max-height:240px;overflow-y:auto;background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px;box-shadow:0 4px 16px var(--ui-shadow);}
+.chappa-project-option,.chappa-project-add{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ui-text);padding:6px 8px;border-radius:var(--ui-radius-sm);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;}
+.chappa-project-option:hover,.chappa-project-add:hover{background:var(--ui-bg-menu-hover);}
 /* The switcher row is [open project | ✎ rename]. */
 .chappa-project-row{display:flex;align-items:center;gap:2px;}
 .chappa-project-row .chappa-project-option{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-project-rename{flex:none;width:22px;height:22px;border:0;border-radius:4px;background:none;color:#6b7280;font:12px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
-.chappa-project-rename:hover{background:#24272e;color:#d6d8dc;}
-.chappa-project-remove{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:4px;background:none;color:#6b7280;font-size:12px;line-height:1;cursor:pointer;padding:0;}
-.chappa-project-remove:hover{background:#24272e;color:#f85149;}
-.chappa-project-add{color:#8b949e;border-top:1px solid #262a31;margin-top:2px;padding-top:7px;}
+.chappa-project-rename{flex:none;width:22px;height:22px;border:0;border-radius:var(--ui-radius-sm);background:none;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
+.chappa-project-rename:hover{background:var(--ui-bg-menu-hover);color:var(--ui-text);}
+.chappa-project-remove{flex:none;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:var(--ui-radius-sm);background:none;color:var(--ui-text-faint);font-size:var(--ui-size-small);line-height:1;cursor:pointer;padding:0;}
+.chappa-project-remove:hover{background:var(--ui-bg-menu-hover);color:var(--ui-danger);}
+.chappa-project-add{color:var(--ui-text-muted);border-top:1px solid var(--ui-border-control);margin-top:2px;padding-top:7px;}
 /* The switcher row's × closes an OPEN project (stops everything). */
-.chappa-project-close{flex:none;width:22px;height:22px;border:0;border-radius:4px;background:none;color:#6b7280;font:12px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
-.chappa-project-close:hover{background:#24272e;color:#f85149;}
+.chappa-project-close{flex:none;width:22px;height:22px;border:0;border-radius:var(--ui-radius-sm);background:none;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
+.chappa-project-close:hover{background:var(--ui-bg-menu-hover);color:var(--ui-danger);}
 /* Collapsed open projects: one-line summary rows above the
    expanded project's section. The row is a DIV holding two sibling buttons
    (expand | ×) — the renderProjectMenu rule: nesting the × inside the row
    button would be invalid HTML. */
 .chappa-project-summaries{display:flex;flex-direction:column;}
-.chappa-project-summary{display:flex;align-items:center;gap:6px;width:100%;padding:6px 10px;box-sizing:border-box;border-bottom:1px solid #1c1f24;color:#d6d8dc;font:13px system-ui,sans-serif;cursor:pointer;}
-.chappa-project-summary:hover{background:#171a1f;}
+.chappa-project-summary{display:flex;align-items:center;gap:6px;width:100%;padding:6px 10px;box-sizing:border-box;border-bottom:1px solid var(--ui-border-subtle);color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;}
+.chappa-project-summary:hover{background:var(--ui-bg-hover);}
 .chappa-project-summary-expand{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;}
 .chappa-project-summary-name{flex:1 1 auto;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-project-section{padding:8px 8px 2px;border-bottom:1px solid #1c1f24;}
+.chappa-project-section{padding:8px 8px 2px;border-bottom:1px solid var(--ui-border-subtle);}
 /* Two rows (2026-08-31: the 42b sync button crammed the header and
    made the name unreadable): row 1 = the name alone, full width; row 2 =
    status pill left, S/A/P actions right. */
 .chappa-project-header{display:flex;align-items:center;gap:6px;padding:2px 2px 6px;}
 .chappa-project-header-badge{flex:none;display:flex;}
 .chappa-project-option-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-project-name{flex:1 1 auto;min-width:0;font:13px system-ui,sans-serif;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-project-pill{flex:1 1 auto;font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-project-pill.running{color:#3fb950;}
+.chappa-project-name{flex:1 1 auto;min-width:0;font:var(--ui-size-body) var(--ui-font-sans);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-pill{flex:1 1 auto;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-project-pill.running{color:var(--ui-ok);}
 .chappa-project-actions{display:flex;gap:4px;}
-.chappa-project-action{flex:none;width:20px;height:20px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:11px ui-monospace,monospace;cursor:pointer;}
-.chappa-project-action:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-process-row{position:relative;display:flex;align-items:flex-start;gap:8px;padding:6px 6px;border-radius:6px;cursor:pointer;}
-.chappa-process-row:hover{background:#171a1f;}
-.chappa-process-row.active{background:#1d232b;}
-.chappa-process-row.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#5ea6ff;border-radius:0 2px 2px 0;}
+.chappa-project-action{flex:none;width:20px;height:20px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-mono);cursor:pointer;}
+.chappa-project-action:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
+.chappa-process-row{position:relative;display:flex;align-items:flex-start;gap:var(--ui-row-gap);padding:var(--ui-row-pad-y) 6px;border-radius:var(--ui-radius-md);cursor:pointer;}
+.chappa-process-row:hover{background:var(--ui-bg-hover);}
+.chappa-process-row.active{background:var(--ui-bg-selected);}
+.chappa-process-row.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:var(--ui-active-bar-width);background:var(--ui-active-bar);border-radius:0 2px 2px 0;}
 .chappa-process-info{flex:1 1 auto;min-width:0;}
 .chappa-process-title{display:flex;align-items:center;gap:4px;}
-.chappa-process-name{font:13px system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-process-badge{flex:none;font:10px ui-monospace,monospace;letter-spacing:.05em;color:#8b949e;border:1px solid #2a2c31;border-radius:4px;padding:0 4px;}
-.chappa-process-badge.auto{color:#d29922;border-color:#5a4a17;}
-.chappa-rail-runas{flex:none;font:10px ui-monospace,monospace;color:#8b949e;border:1px solid #2a2c31;border-radius:4px;padding:0 4px;}
-.chappa-process-cmd{font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
+.chappa-process-name{font:var(--ui-size-body) var(--ui-font-sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-process-badge{flex:none;font:var(--ui-size-micro) var(--ui-font-mono);letter-spacing:.05em;color:var(--ui-text-muted);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:0 4px;}
+.chappa-process-badge.auto{color:var(--ui-starting);border-color:var(--ui-starting-border);}
+.chappa-rail-runas{flex:none;font:var(--ui-size-micro) var(--ui-font-mono);color:var(--ui-text-muted);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:0 4px;}
+.chappa-process-cmd{font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
 .chappa-process-side{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:4px;}
-.chappa-status-pill{font:11px ui-monospace,monospace;color:#6b7280;}
-.chappa-status-pill.running{color:#3fb950;}
-.chappa-status-pill.starting{color:#d29922;}
-.chappa-status-pill.failed{color:#f85149;}
+.chappa-status-pill{font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);}
+.chappa-status-pill.running{color:var(--ui-ok);}
+.chappa-status-pill.starting{color:var(--ui-starting);}
+.chappa-status-pill.failed{color:var(--ui-danger);}
 .chappa-process-actions{display:flex;gap:4px;}
-.chappa-process-btn{flex:none;width:18px;height:18px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:10px ui-monospace,monospace;cursor:pointer;padding:0;}
-.chappa-process-btn:hover:not(:disabled){background:#1d2127;color:#d6d8dc;}
+.chappa-process-btn{flex:none;width:18px;height:18px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-micro) var(--ui-font-mono);cursor:pointer;padding:0;}
+.chappa-process-btn:hover:not(:disabled){background:var(--ui-bg-control-hover);color:var(--ui-text);}
 .chappa-process-btn:disabled{opacity:.35;cursor:default;}
 .chappa-rail-header{position:relative;display:flex;align-items:center;gap:6px;}
 .chappa-rail-header-label{flex:1 1 auto;white-space:nowrap;}
-.chappa-new-term,.chappa-project-term-add,.chappa-project-term-more,.chappa-process-add,.chappa-workspace-cmd-add,.chappa-new-agent,.chappa-dashboard-open{flex:none;width:20px;height:20px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:12px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
-.chappa-new-term:hover,.chappa-project-term-add:hover,.chappa-project-term-more:hover,.chappa-process-add:hover:not(:disabled),.chappa-workspace-cmd-add:hover,.chappa-new-agent:hover,.chappa-dashboard-open:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-new-term,.chappa-project-term-add,.chappa-project-term-more,.chappa-process-add,.chappa-workspace-cmd-add,.chappa-new-agent,.chappa-dashboard-open{flex:none;width:20px;height:20px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
+.chappa-new-term:hover,.chappa-project-term-add:hover,.chappa-project-term-more:hover,.chappa-process-add:hover:not(:disabled),.chappa-workspace-cmd-add:hover,.chappa-new-agent:hover,.chappa-dashboard-open:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
 .chappa-dashboard-open{display:inline-flex;align-items:center;justify-content:center;}
-.chappa-dashboard-open.open{background:#1d232b;color:#d6d8dc;}
+.chappa-dashboard-open.open{background:var(--ui-bg-selected);color:var(--ui-text);}
 .chappa-process-add:disabled{opacity:.35;cursor:default;}
-.chappa-new-term-menu,.chappa-project-term-menu{position:absolute;top:22px;right:0;z-index:30;min-width:170px;max-height:240px;overflow-y:auto;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
-.chappa-new-term-option,.chappa-project-term-option{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:6px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
-.chappa-new-term-option:hover,.chappa-project-term-option:hover{background:#24272e;}
-.chappa-new-term-empty,.chappa-project-term-empty{padding:6px 8px;color:#6b7280;font:12px system-ui,sans-serif;}
+.chappa-new-term-menu,.chappa-project-term-menu{position:absolute;top:22px;right:0;z-index:30;min-width:170px;max-height:240px;overflow-y:auto;background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px;box-shadow:0 4px 16px var(--ui-shadow);}
+.chappa-new-term-option,.chappa-project-term-option{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ui-text);padding:6px 8px;border-radius:var(--ui-radius-sm);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;}
+.chappa-new-term-option:hover,.chappa-project-term-option:hover{background:var(--ui-bg-menu-hover);}
+.chappa-new-term-empty,.chappa-project-term-empty{padding:6px 8px;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-sans);}
 /* The project TERMINALS subsection. House pattern for a section
    header: uppercase and muted, a hairline rule, a count at the right edge.
    The add affordances sit ON that header line (2026-08-15). */
 .chappa-project-terms{padding:0 0 4px;}
-.chappa-subsection-header{position:relative;display:flex;align-items:center;gap:6px;padding:5px 2px 4px;border-top:1px solid #1c1f24;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
+.chappa-subsection-header{position:relative;display:flex;align-items:center;gap:6px;padding:5px 2px 4px;border-top:1px solid var(--ui-border-subtle);font:var(--ui-header-size) var(--ui-header-font);color:var(--ui-text-faint);letter-spacing:.06em;}
 .chappa-subsection-label{flex:1 1 auto;}
-.chappa-subsection-count{flex:none;color:#6b7280;}
-.chappa-subsection-count.running{color:#3fb950;}
+.chappa-subsection-count{flex:none;color:var(--ui-text-faint);}
+.chappa-subsection-count.running{color:var(--ui-ok);}
 /* The project COMMANDS subsection: the same house header, its count reading
    running/total, the add affordance ON the header line like TERMINALS. */
 .chappa-project-processes{padding:0 0 4px;}
@@ -1023,7 +1024,7 @@ const APP_CSS = `
 /* The workspace block: a group title sets the workspace COMMANDS and
    TERMINALS sections off from the expanded project's, so the two TERMINALS
    lines read as different scopes. */
-.chappa-workspace-header{margin-top:8px;padding:6px 10px 2px;font:600 13px system-ui,sans-serif;color:#8b949e;}
+.chappa-workspace-header{margin-top:8px;padding:6px 10px 2px;font:600 var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text-muted);}
 /* The workspace COMMANDS subsection: house header above the workspace
    TERMINALS section, aligned with the project section's own headers. */
 .chappa-workspace-cmds{padding:0 8px 2px;}
@@ -1043,103 +1044,103 @@ const APP_CSS = `
 .chappa-rail-scroll > .chappa-rail-list{flex:none;overflow-y:visible;}
 /* margin-top:auto pins the footer to the rail's bottom edge even when the
    workspace TERMINALS list above it is folded away (hidden = no flex spacer). */
-.chappa-rail-footer{flex:none;margin-top:auto;display:flex;align-items:center;gap:4px;border-top:1px solid #1c1f24;padding:6px;}
-.chappa-rail-gear{flex:1 1 auto;display:flex;align-items:center;gap:8px;min-width:0;padding:7px 8px;border:0;border-radius:6px;background:none;color:#8b949e;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
-.chappa-rail-gear:hover{background:#171a1f;color:#d6d8dc;}
-.chappa-rail-gear.open{background:#1d232b;color:#d6d8dc;}
-.chappa-rail-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:6px;background:none;color:inherit;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
-.chappa-rail-item:hover{background:#171a1f;}
-.chappa-rail-item.active{background:#1d232b;}
-.chappa-rail-item.active::before{content:"";position:absolute;left:0;width:3px;align-self:stretch;background:#5ea6ff;border-radius:0 2px 2px 0;}
-.chappa-status-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#565b64;}
-.chappa-status-dot.running{background:#3fb950;}
-.chappa-status-dot.starting{background:#d29922;}
-.chappa-status-dot.failed{background:#f85149;}
-.chappa-status-dot.exited{background:#565b64;}
-.chappa-status-dot.stopped{background:#565b64;}
+.chappa-rail-footer{flex:none;margin-top:auto;display:flex;align-items:center;gap:4px;border-top:1px solid var(--ui-border-subtle);padding:6px;}
+.chappa-rail-gear{flex:1 1 auto;display:flex;align-items:center;gap:8px;min-width:0;padding:7px 8px;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text-muted);font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-rail-gear:hover{background:var(--ui-bg-hover);color:var(--ui-text);}
+.chappa-rail-gear.open{background:var(--ui-bg-selected);color:var(--ui-text);}
+.chappa-rail-item{display:flex;align-items:center;gap:var(--ui-row-gap);width:100%;padding:var(--ui-rail-item-pad-y) 8px;border:0;border-radius:var(--ui-radius-md);background:none;color:inherit;font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-rail-item:hover{background:var(--ui-bg-hover);}
+.chappa-rail-item.active{background:var(--ui-bg-selected);}
+.chappa-rail-item.active::before{content:"";position:absolute;left:0;width:var(--ui-active-bar-width);align-self:stretch;background:var(--ui-active-bar);border-radius:0 2px 2px 0;}
+.chappa-status-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ui-idle);}
+.chappa-status-dot.running{background:var(--ui-ok);}
+.chappa-status-dot.starting{background:var(--ui-starting);}
+.chappa-status-dot.failed{background:var(--ui-danger);}
+.chappa-status-dot.exited{background:var(--ui-idle);}
+.chappa-status-dot.stopped{background:var(--ui-idle);}
 .chappa-rail-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 /* The per-terminal cpu readout. Fixed width, always present (empty
    when idle) so a row never reflows or re-truncates its label when stats start
    or stop arriving. */
-.chappa-rail-cpu{flex:none;width:30px;text-align:right;color:#6b7280;font:11px ui-monospace,monospace;}
-.chappa-rail-activity{width:8px;height:8px;border-radius:50%;flex:none;background:#5ea6ff;}
-.chappa-rail-bell{flex:none;color:#f0b429;font-size:11px;line-height:1;}
-.chappa-exit-code{flex:none;font:11px ui-monospace,monospace;color:#8b949e;background:#1c1f24;border-radius:4px;padding:0 5px;}
-.chappa-rail-close{flex:none;border:0;background:none;color:#6b7280;font-size:14px;line-height:1;cursor:pointer;padding:0 2px;border-radius:4px;}
+.chappa-rail-cpu{flex:none;width:30px;text-align:right;color:var(--ui-text-faint);font:var(--ui-size-caption) var(--ui-font-mono);}
+.chappa-rail-activity{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ui-accent);}
+.chappa-rail-bell{flex:none;color:var(--ui-warn);font-size:var(--ui-size-caption);line-height:1;}
+.chappa-exit-code{flex:none;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);background:var(--ui-bg-inset);border-radius:var(--ui-radius-sm);padding:0 5px;}
+.chappa-rail-close{flex:none;border:0;background:none;color:var(--ui-text-faint);font-size:var(--ui-size-title);line-height:1;cursor:pointer;padding:0 2px;border-radius:var(--ui-radius-sm);}
 /* Agents: the header-line ＋ spawner (both AGENTS headers) + its menu, the
    model tag, the container dot (status-coloured), the bridge-fault attention
    ring, and the close-verification toast. */
 .chappa-new-agent{display:inline-flex;align-items:center;justify-content:center;}
-.chappa-new-agent-menu{position:absolute;top:22px;right:0;z-index:31;min-width:200px;max-height:240px;overflow-y:auto;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
-.chappa-new-agent-option{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:4px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
-.chappa-new-agent-option:hover{background:#24272e;}
-.chappa-new-agent-empty{display:block;width:100%;text-align:left;border:0;background:none;cursor:pointer;border-radius:4px;padding:4px 8px;color:#6b7280;font:12px system-ui,sans-serif;}
-.chappa-new-agent-empty:hover{background:#24272e;color:#d6d8dc;}
-.chappa-rail-model{flex:none;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6b7280;font:11px ui-monospace,monospace;}
-.chappa-rail-container{width:7px;height:7px;border-radius:2px;flex:none;background:#565b64;}
-.chappa-rail-container.running{background:#3fb950;}
-.chappa-rail-container.exited,.chappa-rail-container.missing{background:#f85149;}
-.chappa-rail-item.attention{box-shadow:inset 0 0 0 1px #f0b429;}
+.chappa-new-agent-menu{position:absolute;top:22px;right:0;z-index:31;min-width:200px;max-height:240px;overflow-y:auto;background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px;box-shadow:0 4px 16px var(--ui-shadow);}
+.chappa-new-agent-option{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ui-text);padding:4px 8px;border-radius:var(--ui-radius-sm);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;}
+.chappa-new-agent-option:hover{background:var(--ui-bg-menu-hover);}
+.chappa-new-agent-empty{display:block;width:100%;text-align:left;border:0;background:none;cursor:pointer;border-radius:var(--ui-radius-sm);padding:4px 8px;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-sans);}
+.chappa-new-agent-empty:hover{background:var(--ui-bg-menu-hover);color:var(--ui-text);}
+.chappa-rail-model{flex:none;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-faint);font:var(--ui-size-caption) var(--ui-font-mono);}
+.chappa-rail-container{width:7px;height:7px;border-radius:2px;flex:none;background:var(--ui-idle);}
+.chappa-rail-container.running{background:var(--ui-ok);}
+.chappa-rail-container.exited,.chappa-rail-container.missing{background:var(--ui-danger);}
+.chappa-rail-item.attention{box-shadow:inset 0 0 0 1px var(--ui-attention);}
 /* Json transport: the rail tag, the typed agent-waiting
    ring (accent, distinct from the amber heuristic badge), the transcript
    host (a column flex so the log scrolls and the box stays put). */
-.chappa-rail-transport{flex:none;color:#5ea6ff;font:10px ui-monospace,monospace;letter-spacing:.06em;border:1px solid #274a6b;border-radius:3px;padding:0 3px;line-height:14px;}
-.chappa-rail-held{flex:none;color:#f5b3ae;font:10px ui-monospace,monospace;border:1px solid #5c1f1c;border-radius:3px;padding:0 3px;line-height:14px;white-space:nowrap;}
-.chappa-rail-item.attention[data-attention="agent-waiting"]{box-shadow:inset 0 0 0 1px #5ea6ff;}
+.chappa-rail-transport{flex:none;color:var(--ui-accent);font:var(--ui-size-micro) var(--ui-font-mono);letter-spacing:.06em;border:1px solid var(--ui-accent-soft-border);border-radius:3px;padding:0 3px;line-height:14px;}
+.chappa-rail-held{${SECURE_HELD_CHIP_CSS}}
+.chappa-rail-item.attention[data-attention="agent-waiting"]{box-shadow:inset 0 0 0 1px var(--ui-accent);}
 /* Subagent nesting. A child row indents one dot-column per depth
    (the VALUE is the visual cap --chappa-sub-depth, min(depth,3); the model
    depth is unbounded) and draws the dashed tree connector: an elbow from the
    PARENT's status-dot column into the child's own dot, plus a vertical guide
    descending that column so a sibling chain reads as one tree. Dashed,
-   muted #565b64-ish, 1px. The LAST child's vertical stops at its dot. */
+   the idle colour, 1px. The LAST child's vertical stops at its dot. */
 .chappa-rail-child{padding-left:calc(8px + var(--chappa-sub-depth,0)*14px);}
-.chappa-rail-child::before{content:"";position:absolute;left:15px;top:0;width:1px;height:100%;border-left:1px dashed #565b64;opacity:.55;}
+.chappa-rail-child::before{content:"";position:absolute;left:15px;top:0;width:1px;height:100%;border-left:1px dashed var(--ui-idle);opacity:.55;}
 .chappa-rail-child-last::before{height:50%;}
-.chappa-rail-child::after{content:"";position:absolute;left:15px;top:50%;width:calc(var(--chappa-sub-depth,0)*14px - 4px);border-top:1px dashed #565b64;opacity:.55;}
+.chappa-rail-child::after{content:"";position:absolute;left:15px;top:50%;width:calc(var(--chappa-sub-depth,0)*14px - 4px);border-top:1px dashed var(--ui-idle);opacity:.55;}
 /* The active bar and the connector both used ::before, and the
    2-class .active rule won — a FOCUSED child row lost its dashed guide. For child rows the active bar is
    painted with an inset box-shadow instead, and the guide is re-declared at higher specificity. */
-.chappa-rail-item.chappa-rail-child.active{box-shadow:inset 3px 0 0 #5ea6ff;}
-.chappa-rail-item.chappa-rail-child.active::before{left:15px;top:0;width:1px;height:100%;background:none;border-left:1px dashed #565b64;border-radius:0;opacity:.55;}
+.chappa-rail-item.chappa-rail-child.active{box-shadow:inset var(--ui-active-bar-width) 0 0 var(--ui-active-bar);}
+.chappa-rail-item.chappa-rail-child.active::before{left:15px;top:0;width:1px;height:100%;background:none;border-left:1px dashed var(--ui-idle);border-radius:0;opacity:.55;}
 .chappa-rail-item.chappa-rail-child-last.active::before{height:50%;}
 .chappa-panel-host.chappa-transcript-host.active{display:flex;flex-direction:column;}
 .chappa-transcript{flex:1 1 auto;min-height:0;}
 .chappa-toast-stack{position:fixed;left:12px;bottom:12px;z-index:56;display:flex;flex-direction:column;gap:6px;max-width:360px;}
-.chappa-toast{background:#1b1d21;border:1px solid #f0b429;border-radius:6px;padding:7px 10px;color:#d6d8dc;font:12px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.5);cursor:pointer;}
-.chappa-rail-close:hover{color:#f85149;}
+.chappa-toast{background:var(--ui-bg-menu);border:1px solid var(--ui-warn);border-radius:var(--ui-radius-md);padding:7px 10px;color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-sans);box-shadow:0 4px 16px var(--ui-shadow);cursor:pointer;}
+.chappa-rail-close:hover{color:var(--ui-danger);}
 .chappa-stack{flex:1 1 auto;display:flex;flex-direction:column;min-width:0;position:relative;}
 /* The project context menu's Remove entry is the destructive one. */
-.chappa-project-ctx-remove{color:#f85149;}
-.chappa-project-ctx-remove:hover{background:#2a1717;color:#ff7b72;}
-.chappa-process-activity{width:8px;height:8px;border-radius:50%;flex:none;background:#5ea6ff;}
-.chappa-process-bell{flex:none;color:#f0b429;font-size:11px;line-height:1;}
-.chappa-row-menu{position:fixed;z-index:40;display:none;min-width:170px;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
-.chappa-row-menu-item{display:block;width:100%;text-align:left;background:none;border:0;color:#d6d8dc;padding:4px 8px;border-radius:4px;font:13px system-ui,sans-serif;cursor:pointer;}
-.chappa-row-menu-item:hover{background:#24272e;}
+.chappa-project-ctx-remove{color:var(--ui-danger);}
+.chappa-project-ctx-remove:hover{background:var(--ui-danger-bg);color:var(--ui-danger-strong);}
+.chappa-process-activity{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ui-accent);}
+.chappa-process-bell{flex:none;color:var(--ui-warn);font-size:var(--ui-size-caption);line-height:1;}
+.chappa-row-menu{position:fixed;z-index:40;display:none;min-width:170px;background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px;box-shadow:0 4px 16px var(--ui-shadow);}
+.chappa-row-menu-item{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ui-text);padding:4px 8px;border-radius:var(--ui-radius-sm);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;}
+.chappa-row-menu-item:hover{background:var(--ui-bg-menu-hover);}
 .chappa-row-submenu-parent{position:relative;}
-.chappa-row-submenu{position:absolute;left:100%;top:0;display:none;min-width:180px;background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-row-submenu{position:absolute;left:100%;top:0;display:none;min-width:180px;background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px;box-shadow:0 4px 16px var(--ui-shadow);}
 .chappa-row-submenu.open{display:block;}
 /* The full command menu: muted section label, disabled mutations,
    the per-card favorite star, and the chappa.yml load-error line that
    explains why editing is off. */
-.chappa-row-menu-label{padding:6px 8px 2px;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.04em;}
-.chappa-row-menu-item:disabled{color:#565b64;cursor:default;}
+.chappa-row-menu-label{padding:6px 8px 2px;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);letter-spacing:.04em;}
+.chappa-row-menu-item:disabled{color:var(--ui-text-disabled);cursor:default;}
 .chappa-row-menu-item:disabled:hover{background:none;}
-.chappa-row-menu-sep{height:1px;margin:4px 6px;background:#2a2c31;}
-.chappa-process-star{flex:none;border:0;background:none;color:#565b64;font-size:12px;line-height:1;cursor:pointer;padding:0 2px;border-radius:3px;}
-.chappa-process-star:hover{color:#d6d8dc;}
-.chappa-process-star.on{color:#f0b429;}
-.chappa-project-yml-error{display:none;margin:0 2px 8px;padding:6px 8px;border:1px solid #5c2f2f;border-radius:6px;background:#2a1717;color:#f0a0a0;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;}
+.chappa-row-menu-sep{height:1px;margin:4px 6px;background:var(--ui-border);}
+.chappa-process-star{flex:none;border:0;background:none;color:var(--ui-text-disabled);font-size:var(--ui-size-small);line-height:1;cursor:pointer;padding:0 2px;border-radius:3px;}
+.chappa-process-star:hover{color:var(--ui-text);}
+.chappa-process-star.on{color:var(--ui-warn);}
+.chappa-project-yml-error{display:none;margin:0 2px 8px;padding:6px 8px;border:1px solid var(--ui-danger-border);border-radius:var(--ui-radius-md);background:var(--ui-danger-bg);color:var(--ui-danger-fg);font:var(--ui-size-small) var(--ui-font-mono);white-space:pre-wrap;word-break:break-word;}
 .chappa-panel-host{display:none;flex:1 1 auto;min-width:0;min-height:0;}
 .chappa-panel-host.active{display:block;}
 /* A stopped record row: dimmed, with the start button on hover (the space is
    reserved so the hover never reflows the name). */
-.chappa-record-row .chappa-rail-name{color:#8b949e;}
+.chappa-record-row .chappa-rail-name{color:var(--ui-text-muted);}
 .chappa-status-dot.dim{opacity:.6;}
-.chappa-record-start{flex:none;margin-left:auto;border:0;background:none;color:#8b949e;font-size:11px;line-height:1;cursor:pointer;padding:0 2px;border-radius:4px;visibility:hidden;}
+.chappa-record-start{flex:none;margin-left:auto;border:0;background:none;color:var(--ui-text-muted);font-size:var(--ui-size-caption);line-height:1;cursor:pointer;padding:0 2px;border-radius:var(--ui-radius-sm);visibility:hidden;}
 .chappa-record-row:hover .chappa-record-start{visibility:visible;}
-.chappa-rail-summary{flex:none;color:#6b7280;font-size:12px;line-height:1;}
-.chappa-record-start:hover{color:#3fb950;}
+.chappa-rail-summary{flex:none;color:var(--ui-text-faint);font-size:var(--ui-size-small);line-height:1;}
+.chappa-record-start:hover{color:var(--ui-ok);}
 /* ACTIVE section: running processes + badged live terminals across
    ALL open projects, the first section of the workspace block. The header
    stays when there are no rows (it carries the dashboard button).
@@ -1147,18 +1148,18 @@ const APP_CSS = `
    accent ring. */
 .chappa-active-section{padding:0 8px 4px;}
 .chappa-active-label{flex:1 1 auto;}
-.chappa-active-count{flex:none;color:#6b7280;}
-.chappa-active-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
-.chappa-active-row:hover{background:#171a1f;}
-.chappa-active-row.attention{box-shadow:inset 0 0 0 1px #5ea6ff;}
-.chappa-active-attention{flex:none;color:#f0b429;font-size:11px;line-height:1;}
-.chappa-active-activity{width:8px;height:8px;border-radius:50%;flex:none;background:#5ea6ff;}
+.chappa-active-count{flex:none;color:var(--ui-text-faint);}
+.chappa-active-row{position:relative;display:flex;align-items:center;gap:var(--ui-row-gap);width:100%;padding:var(--ui-row-pad-y) 8px;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-active-row:hover{background:var(--ui-bg-hover);}
+.chappa-active-row.attention{box-shadow:inset 0 0 0 1px var(--ui-accent);}
+.chappa-active-attention{flex:none;color:var(--ui-warn);font-size:var(--ui-size-caption);line-height:1;}
+.chappa-active-activity{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ui-accent);}
 /* The rail footer's notification bell + unread count, NEXT TO the
    settings gear. The banner stack and center drawer style themselves
    (notify_banners.ts / notify_drawer.ts). */
-.chappa-notify-bell{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:32px;height:30px;border:0;border-radius:6px;background:none;color:#8b949e;font-size:13px;line-height:1;cursor:pointer;padding:0;}
-.chappa-notify-bell:hover{background:#171a1f;color:#d6d8dc;}
-.chappa-notify-bell-count{position:absolute;top:0;right:0;min-width:14px;height:14px;border-radius:7px;background:#5ea6ff;color:#0d0e10;font:600 9px ui-monospace,monospace;line-height:14px;text-align:center;padding:0 3px;box-sizing:border-box;}
+.chappa-notify-bell{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:32px;height:30px;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text-muted);font-size:var(--ui-size-body);line-height:1;cursor:pointer;padding:0;}
+.chappa-notify-bell:hover{background:var(--ui-bg-hover);color:var(--ui-text);}
+.chappa-notify-bell-count{position:absolute;top:0;right:0;min-width:14px;height:14px;border-radius:7px;background:var(--ui-accent);color:var(--ui-text-on-fill);font:600 9px var(--ui-font-mono);line-height:14px;text-align:center;padding:0 3px;box-sizing:border-box;}
 `;
 
 // --- the bell glyph ----------------------------------------------------------

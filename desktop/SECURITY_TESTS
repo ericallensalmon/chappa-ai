@@ -333,6 +333,14 @@ starts at launch only the auto-start commands that may run: a workspace file wai
 trusts only after the prompt and starts what the answer names
 unlinks only after the confirm
 
+# A theme cannot reach the security surfaces: under a hostile token set they
+# keep their fixed colours, sizes and contrast.
+the hostile theme is in force, and an ordinary themed dialog does follow it
+the security-key prompt keeps its fixed palette
+the waiting list, the countdown pill and the Unprotected banner keep their fixed palette
+confirmation, trust and choice dialogs keep the fixed palette
+the gate status lines in Settings and the agent-boundary lines keep the fixed palette
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up

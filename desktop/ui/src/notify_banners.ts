@@ -27,13 +27,13 @@ import { attributionText, type CenterEntry } from "./notify_center";
 
 const BANNER_CSS = `
 .chappa-banner-stack{position:fixed;right:12px;bottom:12px;z-index:55;display:flex;flex-direction:column;gap:8px;width:300px;}
-.chappa-banner-more{border:1px solid #2a2c31;border-radius:6px;background:#16181d;color:#8b949e;font:12px system-ui,sans-serif;text-align:center;padding:5px 8px;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.5);}
-.chappa-banner-more:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-banner{background:#1b1d21;border:1px solid #2a2c31;border-radius:6px;padding:8px 10px;box-shadow:0 4px 16px rgba(0,0,0,.5);cursor:pointer;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;display:block;width:100%;box-sizing:border-box;}
-.chappa-banner:hover{background:#1d2127;}
+.chappa-banner-more{border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-sans);text-align:center;padding:5px 8px;cursor:pointer;box-shadow:0 4px 16px var(--ui-shadow);}
+.chappa-banner-more:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
+.chappa-banner{background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:8px 10px;box-shadow:0 4px 16px var(--ui-shadow);cursor:pointer;color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);text-align:left;display:block;width:100%;box-sizing:border-box;}
+.chappa-banner:hover{background:var(--ui-bg-control-hover);}
 .chappa-banner-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-banner-body{color:#adb3bd;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-banner-attrib{margin-top:4px;font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-banner-body{color:var(--ui-text-secondary);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-banner-attrib{margin-top:4px;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 `;
 
 let bannerStylesInjected = false;

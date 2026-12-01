@@ -10,30 +10,30 @@
 // `:first-child` and `:hover` cannot be expressed inline.
 
 export const INPUT_CSS =
-  "background:#0d0e10;color:#d6d8dc;border:1px solid #2a2c31;border-radius:4px;padding:4px 7px;" +
-  "font:12px ui-monospace,monospace;outline:none;min-width:0;";
+  "background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:4px 7px;" +
+  "font:var(--ui-size-small) var(--ui-font-mono);outline:none;min-width:0;";
 export const SELECT_CSS =
-  "background:#16181d;color:#d6d8dc;border:1px solid #2a2c31;border-radius:6px;padding:5px 8px;" +
-  "font:13px system-ui,sans-serif;outline:none;";
+  "background:var(--ui-bg-control);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:5px 8px;" +
+  "font:var(--ui-size-body) var(--ui-font-sans);outline:none;";
 export const SMALL_BTN_CSS =
-  "flex:none;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;" +
-  "font:11px system-ui,sans-serif;cursor:pointer;padding:3px 8px;";
-export const CHECKBOX_CSS = "flex:none;width:16px;height:16px;margin:0;accent-color:#5ea6ff;";
-export const HINT_CSS = "font:12px system-ui,sans-serif;color:#8b949e;line-height:1.45;padding:2px 0 6px;";
+  "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:3px 8px;";
+export const CHECKBOX_CSS = "flex:none;width:16px;height:16px;margin:0;accent-color:var(--ui-accent);";
+export const HINT_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.45;padding:2px 0 6px;";
 
 const SECTION_CSS = "padding:18px 0 4px;";
 const SECTION_LABEL_CSS =
-  "font:600 12px system-ui,sans-serif;color:#adb3bd;letter-spacing:.06em;text-transform:uppercase;padding-bottom:2px;";
-const SECTION_DESC_CSS = "font:12px system-ui,sans-serif;color:#8b949e;line-height:1.45;padding-bottom:10px;";
-const CARD_CSS = "border:1px solid #22252a;border-radius:8px;background:#101216;overflow:hidden;";
+  "font:600 var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-secondary);letter-spacing:.06em;text-transform:uppercase;padding-bottom:2px;";
+const SECTION_DESC_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.45;padding-bottom:10px;";
+const CARD_CSS = "border:1px solid var(--ui-divider);border-radius:var(--ui-radius-lg);background:var(--ui-bg-rail);overflow:hidden;";
 // `flex-wrap` + the text block's basis is the label-overlap guard: the text
 // owns a stable 240px basis, the control right-aligns via margin-left:auto,
 // and a control too wide for the remainder (the 9-option line-height picker)
 // wraps to its own line rather than sliding over the words.
 const ROW_CSS = "display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px 16px;";
 const ROW_TEXT_CSS = "flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:3px;";
-const ROW_TITLE_CSS = "font:13px system-ui,sans-serif;color:#d6d8dc;";
-const ROW_DESC_CSS = "font:12px system-ui,sans-serif;color:#8b949e;line-height:1.45;";
+const ROW_TITLE_CSS = "font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
+const ROW_DESC_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.45;";
 const ROW_CONTROL_CSS = "flex:0 1 auto;margin-left:auto;display:flex;align-items:center;";
 const BLOCK_CSS = "padding:10px 16px 12px;";
 
@@ -41,11 +41,11 @@ const SHEET = `
 .chappa-settings-row + .chappa-settings-row,
 .chappa-settings-block + .chappa-settings-row,
 .chappa-settings-row + .chappa-settings-block,
-.chappa-settings-block + .chappa-settings-block{border-top:1px solid #1c1f24;}
-.chappa-settings-close:hover{color:#d6d8dc;}
-.chappa-settings-tab:hover{color:#d6d8dc;}
-.chappa-settings-tab[aria-selected="true"]{background:#24272e;color:#e6e8ec;}
-.chappa-settings-tab:focus-visible{outline:1px solid #5ea6ff;outline-offset:1px;}
+.chappa-settings-block + .chappa-settings-block{border-top:1px solid var(--ui-border-subtle);}
+.chappa-settings-close:hover{color:var(--ui-text);}
+.chappa-settings-tab:hover{color:var(--ui-text);}
+.chappa-settings-tab[aria-selected="true"]{background:var(--ui-bg-menu-hover);color:var(--ui-text-strong);}
+.chappa-settings-tab:focus-visible{outline:1px solid var(--ui-accent);outline-offset:1px;}
 `;
 
 let injected = false;

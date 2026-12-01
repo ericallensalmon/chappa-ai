@@ -21,24 +21,24 @@ import {
 } from "./notify_center";
 
 const DRAWER_CSS = `
-.chappa-drawer{position:fixed;top:0;right:0;bottom:0;z-index:50;width:320px;display:none;flex-direction:column;background:#101216;border-left:1px solid #22252a;color:#d6d8dc;font:13px system-ui,sans-serif;box-shadow:-8px 0 24px rgba(0,0,0,.45);}
+.chappa-drawer{position:fixed;top:0;right:0;bottom:0;z-index:50;width:320px;display:none;flex-direction:column;background:var(--ui-bg-rail);border-left:1px solid var(--ui-divider);color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);box-shadow:-8px 0 24px var(--ui-shadow-soft);}
 .chappa-drawer.open{display:flex;}
-.chappa-drawer-header{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #1c1f24;}
-.chappa-drawer-title{flex:1 1 auto;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
-.chappa-drawer-clear{flex:none;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:11px system-ui,sans-serif;cursor:pointer;padding:3px 8px;}
-.chappa-drawer-clear:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-drawer-close{flex:none;border:0;background:none;color:#6b7280;font-size:15px;line-height:1;cursor:pointer;padding:2px 4px;border-radius:4px;}
-.chappa-drawer-close:hover{color:#d6d8dc;background:#1d2127;}
+.chappa-drawer-header{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ui-border-subtle);}
+.chappa-drawer-title{flex:1 1 auto;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);letter-spacing:.06em;}
+.chappa-drawer-clear{flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:3px 8px;}
+.chappa-drawer-clear:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
+.chappa-drawer-close{flex:none;border:0;background:none;color:var(--ui-text-faint);font-size:15px;line-height:1;cursor:pointer;padding:2px 4px;border-radius:var(--ui-radius-sm);}
+.chappa-drawer-close:hover{color:var(--ui-text);background:var(--ui-bg-control-hover);}
 .chappa-drawer-list{flex:1 1 auto;overflow-y:auto;padding:6px;}
-.chappa-drawer-row{position:relative;display:block;width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:7px 8px 7px 18px;color:#d6d8dc;font:13px system-ui,sans-serif;cursor:pointer;box-sizing:border-box;}
-.chappa-drawer-row:hover{background:#171a1f;}
-.chappa-drawer-unread{position:absolute;left:6px;top:12px;width:7px;height:7px;border-radius:50%;background:#5ea6ff;}
+.chappa-drawer-row{position:relative;display:block;width:100%;text-align:left;background:none;border:0;border-radius:var(--ui-radius-md);padding:7px 8px 7px 18px;color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;box-sizing:border-box;}
+.chappa-drawer-row:hover{background:var(--ui-bg-hover);}
+.chappa-drawer-unread{position:absolute;left:6px;top:12px;width:7px;height:7px;border-radius:50%;background:var(--ui-accent);}
 .chappa-drawer-row-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-drawer-row-body{color:#adb3bd;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-drawer-row-meta{margin-top:3px;display:flex;gap:8px;font:11px ui-monospace,monospace;color:#6b7280;}
+.chappa-drawer-row-body{color:var(--ui-text-secondary);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-drawer-row-meta{margin-top:3px;display:flex;gap:8px;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);}
 .chappa-drawer-row-attrib{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-drawer-row-time{flex:none;}
-.chappa-drawer-empty{padding:16px 10px;color:#6b7280;font:12px system-ui,sans-serif;text-align:center;}
+.chappa-drawer-empty{padding:16px 10px;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-sans);text-align:center;}
 `;
 
 let drawerStylesInjected = false;

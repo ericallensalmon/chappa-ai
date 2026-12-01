@@ -17,40 +17,41 @@
 // cancel. The confirm focuses its OK button, the prompt focuses (and selects)
 // its input, so the very first keystroke lands where it should.
 
+import { SECURE_DIALOG } from "./security_palette";
 import { visibleText } from "./visible";
 
 const BACKDROP_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;" +
-  "justify-content:center;padding:24px;box-sizing:border-box;background:rgba(0,0,0,.55);";
+  "justify-content:center;padding:24px;box-sizing:border-box;background:var(--ui-backdrop);";
 const BOX_CSS =
   "min-width:320px;max-width:560px;width:100%;max-height:80vh;overflow-y:auto;box-sizing:border-box;" +
-  "background:#1b1d21;border:1px solid #2a2c31;border-radius:8px;" +
-  "box-shadow:0 8px 32px rgba(0,0,0,.6);padding:18px 20px 14px;color:#d6d8dc;" +
-  "font:13px system-ui,sans-serif;";
+  "background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-lg);" +
+  "box-shadow:0 8px 32px var(--ui-shadow-strong);padding:18px 20px 14px;color:var(--ui-text);" +
+  "font:var(--ui-size-body) var(--ui-font-sans);";
 // `pre-wrap`: the trust gate passes a multi-line command list and every line
 // break in it is meaningful. Monospace, because those lines are command lines.
 const MESSAGE_CSS =
-  "margin:0 0 14px;white-space:pre-wrap;line-height:1.5;font:13px ui-monospace,monospace;" +
-  "color:#d6d8dc;word-break:break-word;";
+  "margin:0 0 14px;white-space:pre-wrap;line-height:1.5;font:var(--ui-size-body) var(--ui-font-mono);" +
+  "color:var(--ui-text);word-break:break-word;";
 const INPUT_CSS =
-  "width:100%;box-sizing:border-box;margin:0 0 14px;background:#0d0e10;color:#d6d8dc;" +
-  "border:1px solid #2a2c31;border-radius:4px;padding:5px 8px;font:13px ui-monospace,monospace;" +
+  "width:100%;box-sizing:border-box;margin:0 0 14px;background:var(--ui-bg);color:var(--ui-text);" +
+  "border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:5px 8px;font:var(--ui-size-body) var(--ui-font-mono);" +
   "outline:none;";
 const BUTTON_ROW_CSS = "display:flex;justify-content:flex-end;gap:8px;";
 // Form rows (the add-project dialog). Same palette/type as the prompt;
 // the label is the only new element type.
 const FIELD_LABEL_CSS =
-  "display:block;margin:0 0 4px;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;";
+  "display:block;margin:0 0 4px;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);letter-spacing:.06em;";
 const FIELD_ROW_CSS = "display:flex;align-items:center;gap:8px;margin:0 0 14px;";
 const BROWSE_BTN_CSS =
-  "flex:none;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;" +
-  "font:13px system-ui,sans-serif;cursor:pointer;padding:5px 12px;";
+  "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;padding:5px 12px;";
 const CANCEL_BTN_CSS =
-  "border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;" +
-  "font:13px system-ui,sans-serif;cursor:pointer;padding:5px 14px;";
+  "border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;padding:5px 14px;";
 const OK_BTN_CSS =
-  "border:1px solid #2f5c8f;border-radius:6px;background:#1d232b;color:#5ea6ff;" +
-  "font:13px system-ui,sans-serif;cursor:pointer;padding:5px 14px;";
+  "border:1px solid var(--ui-accent-border);border-radius:var(--ui-radius-md);background:var(--ui-bg-selected);color:var(--ui-accent);" +
+  "font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;padding:5px 14px;";
 
 export interface ConfirmDialogOptions {
   /** Label on the affirmative button. Defaults to "OK". */
@@ -86,20 +87,26 @@ interface Shell {
   cancel: HTMLButtonElement;
 }
 
-function buildShell(message: string, okLabel: string): Shell {
+/**
+ * `secure`: the dialog asks for trust or confirms something that cannot be
+ * taken back (every confirm, trust and choice dialog), so it draws with the
+ * fixed security palette that no theme reaches. Forms and prompts follow the
+ * theme.
+ */
+function buildShell(message: string, okLabel: string, secure = false): Shell {
   const wrap = document.createElement("div");
   wrap.className = "chappa-dialog-backdrop";
-  wrap.style.cssText = BACKDROP_CSS;
+  wrap.style.cssText = secure ? SECURE_DIALOG.backdrop : BACKDROP_CSS;
 
   const box = document.createElement("div");
   box.className = "chappa-dialog";
-  box.style.cssText = BOX_CSS;
+  box.style.cssText = secure ? SECURE_DIALOG.box : BOX_CSS;
   box.setAttribute("role", "dialog");
   box.setAttribute("aria-modal", "true");
 
   const text = document.createElement("div");
   text.className = "chappa-dialog-message";
-  text.style.cssText = MESSAGE_CSS;
+  text.style.cssText = secure ? SECURE_DIALOG.message : MESSAGE_CSS;
   text.textContent = message;
 
   const buttons = document.createElement("div");
@@ -108,12 +115,12 @@ function buildShell(message: string, okLabel: string): Shell {
   cancel.type = "button";
   cancel.className = "chappa-dialog-cancel";
   cancel.textContent = "Cancel";
-  cancel.style.cssText = CANCEL_BTN_CSS;
+  cancel.style.cssText = secure ? SECURE_DIALOG.cancel : CANCEL_BTN_CSS;
   const ok = document.createElement("button");
   ok.type = "button";
   ok.className = "chappa-dialog-ok";
   ok.textContent = okLabel;
-  ok.style.cssText = OK_BTN_CSS;
+  ok.style.cssText = secure ? SECURE_DIALOG.ok : OK_BTN_CSS;
   buttons.append(cancel, ok);
 
   box.append(text, buttons);
@@ -204,7 +211,7 @@ export function confirmDialog(
   opts: ConfirmDialogOptions = {},
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    const shell = buildShell(message, opts.okLabel ?? "OK");
+    const shell = buildShell(message, opts.okLabel ?? "OK", true);
     if (opts.cancelLabel) shell.cancel.textContent = opts.cancelLabel;
     const enterSubmits = opts.safeDefault
       ? () => document.activeElement === shell.ok
@@ -228,25 +235,6 @@ export function confirmDialog(
 /** How many characters one line of a trust entry shows before the rest
  *  folds behind a "…(N more characters)" toggle. */
 export const TRUST_LINE_CAP = 300;
-
-// The approval box: a column whose list is the only part that scrolls, so
-// the question and the buttons stay in view however long the list is.
-const APPROVAL_BOX_CSS =
-  "min-width:320px;max-width:640px;width:100%;max-height:80vh;display:flex;flex-direction:column;" +
-  "box-sizing:border-box;background:#1b1d21;border:1px solid #2a2c31;border-radius:8px;" +
-  "box-shadow:0 8px 32px rgba(0,0,0,.6);padding:18px 20px 14px;color:#d6d8dc;" +
-  "font:13px system-ui,sans-serif;";
-const APPROVAL_LIST_CSS =
-  "flex:1 1 auto;min-height:0;overflow-y:auto;margin:0 0 10px;border:1px solid #2a2c31;" +
-  "border-radius:4px;background:#0d0e10;outline:none;";
-const APPROVAL_ENTRY_CSS =
-  "padding:6px 8px;border-bottom:1px solid #22252a;white-space:pre-wrap;word-break:break-all;" +
-  "font:12px ui-monospace,monospace;line-height:1.5;color:#d6d8dc;";
-const APPROVAL_COUNT_CSS = "margin:0 0 6px;font:11px ui-monospace,monospace;color:#8b949e;";
-const APPROVAL_HINT_CSS = "margin:0 0 10px;font:11px system-ui,sans-serif;color:#8b949e;";
-const MORE_BTN_CSS =
-  "border:none;background:none;padding:0;margin:0 0 0 2px;color:#5ea6ff;cursor:pointer;" +
-  "font:12px ui-monospace,monospace;";
 
 export interface TrustDialogOptions {
   /** Label on the affirmative button. Defaults to "Run". */
@@ -274,7 +262,7 @@ function approvalLine(line: string, cap: number, onExpand: () => void): HTMLElem
   const more = document.createElement("button");
   more.type = "button";
   more.className = "chappa-trust-more";
-  more.style.cssText = MORE_BTN_CSS;
+  more.style.cssText = SECURE_DIALOG.more;
   more.textContent = `…(${chars.length - cap} more characters)`;
   // Enter unfolds, like Space or a click, instead of answering the dialog.
   more.dataset.enterClicks = "true";
@@ -309,24 +297,24 @@ export function trustDialog(
   opts: TrustDialogOptions = {},
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    const shell = buildShell(message, opts.okLabel ?? "Run");
-    shell.box.style.cssText = APPROVAL_BOX_CSS;
+    const shell = buildShell(message, opts.okLabel ?? "Run", true);
+    shell.box.style.cssText = SECURE_DIALOG.approvalBox;
     shell.box.classList.add("chappa-trust-dialog");
     if (opts.cancelLabel) shell.cancel.textContent = opts.cancelLabel;
     const cap = opts.lineCap ?? TRUST_LINE_CAP;
 
     const count = document.createElement("div");
     count.className = "chappa-trust-count";
-    count.style.cssText = APPROVAL_COUNT_CSS;
+    count.style.cssText = SECURE_DIALOG.approvalCount;
     count.textContent = `${entries.length} ${entries.length === 1 ? "item" : "items"} to review`;
     const list = document.createElement("div");
     list.className = "chappa-trust-list";
-    list.style.cssText = APPROVAL_LIST_CSS;
+    list.style.cssText = SECURE_DIALOG.approvalList;
     // Focusable, so the list scrolls from the keyboard too.
     list.tabIndex = 0;
     const hint = document.createElement("div");
     hint.className = "chappa-trust-hint";
-    hint.style.cssText = APPROVAL_HINT_CSS;
+    hint.style.cssText = SECURE_DIALOG.approvalHint;
     hint.textContent = "Scroll to the end of the list to enable Run.";
 
     let seenEnd = false;
@@ -338,7 +326,7 @@ export function trustDialog(
     for (const entry of entries) {
       const el = document.createElement("div");
       el.className = "chappa-trust-entry";
-      el.style.cssText = APPROVAL_ENTRY_CSS;
+      el.style.cssText = SECURE_DIALOG.approvalEntry;
       for (const line of entry.split("\n")) el.appendChild(approvalLine(line, cap, check));
       list.appendChild(el);
     }
@@ -383,14 +371,14 @@ export function choiceDialog<T>(
 ): Promise<T> {
   return new Promise<T>((resolve) => {
     const last = choices[choices.length - 1];
-    const shell = buildShell(message, last.label);
+    const shell = buildShell(message, last.label, true);
     shell.cancel.textContent = cancel.label;
     const extra = choices.slice(0, -1).map((c) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "chappa-dialog-choice";
       b.textContent = c.label;
-      b.style.cssText = OK_BTN_CSS;
+      b.style.cssText = SECURE_DIALOG.ok;
       shell.buttons.insertBefore(b, shell.ok);
       return { button: b, value: c.value };
     });
@@ -685,12 +673,12 @@ export interface CommandDialogOptions {
 }
 
 const CHECK_ROW_CSS =
-  "display:flex;align-items:center;gap:8px;margin:0 0 10px;font:13px system-ui,sans-serif;color:#d6d8dc;";
+  "display:flex;align-items:center;gap:8px;margin:0 0 10px;font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
 const TEXTAREA_CSS = INPUT_CSS + "min-height:52px;resize:vertical;";
 const ENV_ROW_CSS = "display:flex;align-items:center;gap:6px;margin:0 0 6px;";
 const SMALL_BTN_CSS =
-  "flex:none;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;" +
-  "font:12px system-ui,sans-serif;cursor:pointer;padding:3px 8px;";
+  "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:3px 8px;";
 
 /**
  * The command editor. Resolves the (trimmed) form on Save/Enter and null on
@@ -915,7 +903,7 @@ export interface FieldsAnswer {
   note: string | null;
 }
 
-const ERROR_CSS = "margin:-6px 0 12px;font:12px system-ui,sans-serif;color:#f85149;";
+const ERROR_CSS = "margin:-6px 0 12px;font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-danger);";
 
 /**
  * Modal form: `message`, then one control per field, then the note when

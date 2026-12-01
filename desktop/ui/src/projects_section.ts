@@ -55,13 +55,13 @@ export interface ProjectsSettingsApi {
 
 const ROW_CSS = "display:flex;align-items:center;gap:12px;flex-wrap:wrap;";
 const FIELD_CSS = "display:flex;flex-direction:column;gap:3px;";
-const FIELD_LABEL_CSS = "font:11px system-ui,sans-serif;color:#8b949e;";
+const FIELD_LABEL_CSS = "font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);";
 const PATH_CSS =
-  "flex:1 1 100%;font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+  "flex:1 1 100%;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 const SWATCH_CSS =
   "flex:none;width:20px;height:20px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;" +
-  "display:inline-flex;align-items:center;justify-content:center;font:11px system-ui,sans-serif;color:#8b949e;";
-const EMPTY_CSS = "font:12px system-ui,sans-serif;color:#8b949e;padding:2px 0;";
+  "display:inline-flex;align-items:center;justify-content:center;font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);";
+const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 
 /** Unique-id source for the `<label for>` associations. */
 let ids = 0;
@@ -197,11 +197,11 @@ export class ProjectsSection {
       b.setAttribute("aria-label", title);
       b.setAttribute("aria-checked", String(key === chosen));
       b.textContent = glyph;
-      b.style.cssText = `${SWATCH_CSS}background:${bg};border-color:${key === chosen ? "#e6e8ec" : "transparent"};`;
+      b.style.cssText = `${SWATCH_CSS}background:${bg};border-color:${key === chosen ? "var(--ui-text-strong)" : "transparent"};`;
       b.addEventListener("click", () => pick(key));
       swatches.appendChild(b);
     };
-    swatch("auto", "Colour from the name", "#16181d", "∅");
+    swatch("auto", "Colour from the name", "var(--ui-bg-control)", "∅");
     for (const c of PROJECT_COLORS) swatch(c.key, c.label, c.bg);
 
     const remove = document.createElement("button");

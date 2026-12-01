@@ -16,21 +16,21 @@ import type { LocalStatus } from "./types";
 import { chipEl, type SourceViewDeps } from "./view_common";
 
 export const LOCAL_STATUS_CSS = `
-.chappa-ls{border:1px solid #262a31;border-radius:7px;background:#121417;padding:8px 10px;margin-bottom:10px;display:flex;flex-direction:column;gap:6px;font:12px system-ui,sans-serif;color:#d6d8dc;}
+.chappa-ls{border:1px solid var(--ui-border-control);border-radius:7px;background:var(--ui-bg-raised);padding:8px 10px;margin-bottom:10px;display:flex;flex-direction:column;gap:6px;font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text);}
 .chappa-ls-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
-.chappa-ls-label{font:600 13px system-ui,sans-serif;color:#e6e8ec;}
-.chappa-ls-meta,.chappa-ls-gate{color:#8b949e;font-size:11px;}
+.chappa-ls-label{font:600 var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text-strong);}
+.chappa-ls-meta,.chappa-ls-gate{color:var(--ui-text-muted);font-size:var(--ui-size-caption);}
 .chappa-ls-meta:empty,.chappa-ls-gate:empty{display:none;}
-.chappa-ls-pending{border:1px solid #5c4813;border-radius:6px;background:#1d1708;color:#f0d68a;padding:6px 8px;display:flex;flex-direction:column;gap:2px;}
+.chappa-ls-pending{border:1px solid var(--ui-warn-border);border-radius:var(--ui-radius-md);background:var(--ui-warn-bg);color:var(--ui-warn-fg);padding:6px 8px;display:flex;flex-direction:column;gap:2px;}
 .chappa-ls-pending-title{font-weight:600;}
 .chappa-ls-pending-note{font-style:italic;overflow-wrap:anywhere;}
 .chappa-ls-moves{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
 .chappa-ls-moves:empty{display:none;}
 .chappa-ls-move{display:inline-flex;align-items:center;gap:4px;}
-.chappa-ls-history{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font:11px ui-monospace,monospace;color:#8b949e;}
+.chappa-ls-history{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);}
 .chappa-ls-history:empty{display:none;}
 .chappa-ls-entry{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;}
-.chappa-ls-entry[data-override]{color:#f0b429;}
+.chappa-ls-entry[data-override]{color:var(--ui-warn);}
 `;
 
 let stylesInjected = false;

@@ -125,13 +125,13 @@ describe("SearchBar state machine", () => {
     vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS);
     expect(calls.search).toEqual(["a", "a", null]); // …cleared, not kept
     expect(container.textContent).toContain("0 matches");
-    expect(input.style.cssText).toContain("rgb(248, 81, 73)"); // red border
+    expect(input.style.cssText).toContain("var(--ui-danger)"); // red border
     // Recovery clears the border and sends again.
     input.value = "ok";
     input.dispatchEvent(new Event("input"));
     vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS);
     expect(calls.search).toEqual(["a", "a", null, "ok"]);
-    expect(input.style.cssText).not.toContain("rgb(248, 81, 73)");
+    expect(input.style.cssText).not.toContain("var(--ui-danger)");
   });
 
   it("Enter navigates next, Shift+Enter previous, Esc closes", () => {
@@ -271,7 +271,7 @@ describe("panel search journey", () => {
     // A search that can't run is no search: cleared + count 0 + red border.
     expect(api.search).toHaveBeenLastCalledWith(42, null);
     expect(container.textContent).toContain("0 matches");
-    expect(input.style.cssText).toContain("rgb(248, 81, 73)");
+    expect(input.style.cssText).toContain("var(--ui-danger)");
 
     panel.dispose();
   });

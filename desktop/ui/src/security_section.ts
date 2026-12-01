@@ -119,7 +119,7 @@ export class SecuritySection {
     );
     this.switchHint = document.createElement("div");
     this.switchHint.className = "chappa-security-scan-hint";
-    this.switchHint.style.cssText = "font:12px system-ui,sans-serif;color:#8b949e;line-height:1.45;flex:1 1 100%;";
+    this.switchHint.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.45;flex:1 1 100%;";
     this.switchHint.dataset.role = "scanHint";
     switchRow.appendChild(this.switchHint);
     section.card.appendChild(switchRow);
@@ -181,7 +181,7 @@ export class SecuritySection {
     );
     this.configHint = document.createElement("div");
     this.configHint.className = "chappa-security-config-hint";
-    this.configHint.style.cssText = "font:12px system-ui,sans-serif;color:#f0883e;line-height:1.45;flex:1 1 100%;";
+    this.configHint.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-notice);line-height:1.45;flex:1 1 100%;";
     this.configHint.dataset.role = "configHint";
     configRow.appendChild(this.configHint);
     section.card.appendChild(configRow);

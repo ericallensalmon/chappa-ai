@@ -541,7 +541,7 @@ export class TerminalPanel {
     this.compose = document.createElement("div");
     this.compose.className = "chappa-compose";
     this.compose.style.cssText =
-      "z-index:10;font:inherit;white-space:pre;background:#fff;color:#000;padding:0 4px;";
+      "z-index:10;font:inherit;white-space:pre;background:var(--ui-term-compose-bg);color:var(--ui-term-compose-fg);padding:0 4px;";
     this.compose.style.visibility = "hidden";
 
     host.append(this.viewport, this.textarea, this.compose);
@@ -617,29 +617,29 @@ export class TerminalPanel {
     this.linkUnderline = document.createElement("div");
     this.linkUnderline.className = "chappa-link-underline";
     this.linkUnderline.style.cssText =
-      "position:absolute;z-index:20;pointer-events:none;border-bottom:2px solid #5ea6ff;" +
+      "position:absolute;z-index:20;pointer-events:none;border-bottom:2px solid var(--ui-accent);" +
       "display:none;";
     this.linkBar = document.createElement("div");
     this.linkBar.className = "chappa-link-bar";
     this.linkBar.style.cssText =
       "position:absolute;left:6px;bottom:6px;z-index:20;pointer-events:none;max-width:80%;" +
-      "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#1b1d21;" +
-      "border:1px solid #2a2c31;border-radius:4px;padding:2px 6px;color:#9ecbff;" +
-      "font:11px ui-monospace,monospace;display:none;";
+      "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--ui-bg-menu);" +
+      "border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:2px 6px;color:var(--ui-text-tooltip-link);" +
+      "font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
     this.flashEl = document.createElement("div");
     this.flashEl.className = "chappa-link-flash";
     this.flashEl.style.cssText =
       "position:absolute;top:34px;right:14px;z-index:30;pointer-events:none;" +
-      "background:#2d1a1a;border:1px solid #f85149;border-radius:4px;padding:2px 8px;" +
-      "color:#f85149;font:11px ui-monospace,monospace;display:none;";
+      "background:var(--ui-danger-bg-alt);border:1px solid var(--ui-danger);border-radius:var(--ui-radius-sm);padding:2px 8px;" +
+      "color:var(--ui-danger);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
     this.hintBar = document.createElement("div");
     this.hintBar.className = "chappa-hint-bar";
     // Bottom RIGHT: the link bar owns bottom-left, and a hovered link while a
     // build runs must not stack the two on top of each other.
     this.hintBar.style.cssText =
       "position:absolute;right:6px;bottom:6px;z-index:20;pointer-events:none;" +
-      "background:#16181d;border:1px solid #23262c;border-radius:4px;padding:2px 6px;" +
-      "color:#8b949e;font:11px ui-monospace,monospace;display:none;";
+      "background:var(--ui-bg-control);border:1px solid var(--ui-border-note);border-radius:var(--ui-radius-sm);padding:2px 6px;" +
+      "color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
     host.append(this.linkUnderline, this.linkBar, this.flashEl, this.hintBar);
 
     this.searchBar = new SearchBar({
@@ -992,8 +992,8 @@ export class TerminalPanel {
   /** Flash tones: "error" is the disallowed-scheme red, "ok" the house
    *  green used by the copy-on-select "Copied" confirmation. */
   private flash(message: string, tone: "error" | "ok" = "error"): void {
-    const color = tone === "ok" ? "#3fb950" : "#f85149";
-    const background = tone === "ok" ? "#12261a" : "#2d1a1a";
+    const color = tone === "ok" ? "var(--ui-ok)" : "var(--ui-danger)";
+    const background = tone === "ok" ? "var(--ui-ok-bg)" : "var(--ui-danger-bg-alt)";
     this.flashEl.style.color = color;
     this.flashEl.style.borderColor = color;
     this.flashEl.style.background = background;
@@ -1301,14 +1301,14 @@ export class TerminalPanel {
     this.menu = document.createElement("div");
     this.menu.className = "chappa-term-menu";
     this.menu.style.cssText =
-      "position:fixed;z-index:40;display:none;min-width:120px;background:#1b1d21;" +
-      "border:1px solid #2a2c31;border-radius:6px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.5);";
+      "position:fixed;z-index:40;display:none;min-width:120px;background:var(--ui-bg-menu);" +
+      "border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:4px;box-shadow:0 4px 16px var(--ui-shadow);";
     const item = (label: string): HTMLButtonElement => {
       const btn = document.createElement("button");
       btn.textContent = label;
       btn.style.cssText =
         "display:block;width:100%;text-align:left;background:none;border:0;" +
-        "color:#d6d8dc;padding:4px 8px;border-radius:4px;font:13px system-ui,sans-serif;";
+        "color:var(--ui-text);padding:4px 8px;border-radius:var(--ui-radius-sm);font:var(--ui-size-body) var(--ui-font-sans);";
       this.menu.appendChild(btn);
       return btn;
     };

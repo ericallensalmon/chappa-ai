@@ -38,23 +38,23 @@ import {
 
 const ROW_CSS = "display:flex;flex-direction:column;gap:4px;padding:8px 0;";
 const HEAD_CSS = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
-const NAME_CSS = "font:13px system-ui,sans-serif;color:#d6d8dc;";
-const ORIGIN_CSS = "font:11px ui-monospace,monospace;color:#8b949e;";
-const META_CSS = "font:11px ui-monospace,monospace;color:#6b7280;";
-const ERROR_CSS = "font:12px system-ui,sans-serif;color:#f0b429;white-space:pre-wrap;";
-const EMPTY_CSS = "font:12px system-ui,sans-serif;color:#8b949e;padding:2px 0;";
+const NAME_CSS = "font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
+const ORIGIN_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
+const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);";
+const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;";
+const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 const ATTACH_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap;";
 /** Status chip tones: a problem reads amber or red, up reads green, the
  *  rest stays neutral. */
 const CHIP_CSS: Record<Source["status"], string> = {
-  starting: "color:#8b949e;border-color:#262a31;",
-  needs_review: "color:#f0b429;border-color:#5a4a1a;",
-  needs_update: "color:#f0b429;border-color:#5a4a1a;",
-  up: "color:#5fd38d;border-color:#1f4a2f;",
-  down: "color:#ff6b6b;border-color:#5a1f1f;",
+  starting: "color:var(--ui-text-muted);border-color:var(--ui-border-control);",
+  needs_review: "color:var(--ui-warn);border-color:var(--ui-warn-border-alt);",
+  needs_update: "color:var(--ui-warn);border-color:var(--ui-warn-border-alt);",
+  up: "color:var(--ui-ok-strong);border-color:var(--ui-ok-border-alt);",
+  down: "color:var(--ui-danger-alt);border-color:var(--ui-danger-border-alt);",
 };
 const CHIP_BASE_CSS =
-  "flex:none;font:11px ui-monospace,monospace;padding:1px 6px;border:1px solid;border-radius:10px;";
+  "flex:none;font:var(--ui-size-caption) var(--ui-font-mono);padding:1px 6px;border:1px solid;border-radius:10px;";
 
 export interface SourcesSectionOptions {
   store: SourcesStore;
@@ -355,7 +355,7 @@ export class SourcesSection {
     line.style.cssText = ATTACH_ROW_CSS;
     line.dataset.role = "keyMatch";
     const label = document.createElement("label");
-    label.style.cssText = "display:flex;align-items:center;gap:6px;font:12px system-ui,sans-serif;color:#adb3bd;";
+    label.style.cssText = "display:flex;align-items:center;gap:6px;font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-secondary);";
     const toggle = document.createElement("input");
     toggle.type = "checkbox";
     toggle.style.cssText = CHECKBOX_CSS;
@@ -364,7 +364,7 @@ export class SourcesSection {
     label.append(toggle, document.createTextNode("Join PRs that name an item key in their branch or title"));
     const pattern = document.createElement("input");
     pattern.type = "text";
-    pattern.style.cssText = INPUT_CSS + "width:180px;font-family:ui-monospace,monospace;";
+    pattern.style.cssText = INPUT_CSS + "width:180px;font-family:var(--ui-font-mono);";
     pattern.placeholder = DEFAULT_KEY_PATTERN;
     pattern.value = rule.pattern ?? "";
     pattern.disabled = !rule.enabled;

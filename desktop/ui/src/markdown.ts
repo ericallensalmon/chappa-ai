@@ -19,21 +19,21 @@
 export const MARKDOWN_CLASS = "chappa-md";
 
 export const MARKDOWN_CSS = `
-.chappa-md{font:13px system-ui,sans-serif;color:#d6d8dc;line-height:1.45;word-break:break-word;}
+.chappa-md{font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);line-height:1.45;word-break:break-word;}
 .chappa-md > :first-child{margin-top:0;}
 .chappa-md > :last-child{margin-bottom:0;}
 .chappa-md p{margin:0 0 8px;}
-.chappa-md h1,.chappa-md h2,.chappa-md h3,.chappa-md h4,.chappa-md h5,.chappa-md h6{margin:10px 0 6px;font-weight:600;color:#e6e8eb;line-height:1.25;}
+.chappa-md h1,.chappa-md h2,.chappa-md h3,.chappa-md h4,.chappa-md h5,.chappa-md h6{margin:10px 0 6px;font-weight:600;color:var(--ui-text-heading);line-height:1.25;}
 .chappa-md h1{font-size:16px;}
 .chappa-md h2{font-size:15px;}
-.chappa-md h3{font-size:14px;}
-.chappa-md h4,.chappa-md h5,.chappa-md h6{font-size:13px;}
+.chappa-md h3{font-size:var(--ui-size-title);}
+.chappa-md h4,.chappa-md h5,.chappa-md h6{font-size:var(--ui-size-body);}
 .chappa-md ul,.chappa-md ol{margin:0 0 8px;padding-left:20px;}
 .chappa-md li > ul,.chappa-md li > ol{margin:2px 0 0;}
-.chappa-md code{font:12px ui-monospace,monospace;background:#1a1d22;border:1px solid #23272e;border-radius:3px;padding:0 3px;}
-.chappa-md pre{margin:0 0 8px;padding:6px 8px;background:#0f1114;border:1px solid #1c1f24;border-radius:5px;overflow:auto;}
-.chappa-md pre code{background:none;border:0;padding:0;white-space:pre;color:#c9d1d9;}
-.chappa-md strong{font-weight:600;color:#e6e8eb;}
+.chappa-md code{font:var(--ui-size-small) var(--ui-font-mono);background:var(--ui-bg-code);border:1px solid var(--ui-border-code);border-radius:3px;padding:0 3px;}
+.chappa-md pre{margin:0 0 8px;padding:6px 8px;background:var(--ui-bg-sunken);border:1px solid var(--ui-border-subtle);border-radius:5px;overflow:auto;}
+.chappa-md pre code{background:none;border:0;padding:0;white-space:pre;color:var(--ui-text-code);}
+.chappa-md strong{font-weight:600;color:var(--ui-text-heading);}
 `;
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/;

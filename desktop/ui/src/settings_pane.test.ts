@@ -366,7 +366,7 @@ describe("SettingsPane — full-window layout", () => {
     expect(pane.element.style.overflow).toBe("hidden");
     // One panel per tab, each with at least one section.
     const panels = [...column.querySelectorAll<HTMLElement>(".chappa-settings-panel")];
-    expect(panels.map((p) => p.dataset.tab)).toEqual(["terminal", "agents", "sources", "security", "timers", "about"]);
+    expect(panels.map((p) => p.dataset.tab)).toEqual(["terminal", "appearance", "agents", "sources", "security", "timers", "about"]);
     for (const p of panels) expect(p.querySelectorAll(".chappa-settings-section").length).toBeGreaterThan(0);
     pane.dispose();
   });
@@ -458,14 +458,14 @@ describe("SettingsPane — tabs", () => {
   it("shows Terminal first and exactly one tab's panel at a time", async () => {
     localStorage.removeItem(TAB_KEY);
     const { pane } = await makePane();
-    expect(tabs(pane).map((t) => t.textContent)).toEqual(["Terminal", "Agents", "Sources", "Security", "Timers", "About"]);
+    expect(tabs(pane).map((t) => t.textContent)).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Timers", "About"]);
     expect(pane.activeTab).toBe("terminal");
     expect(visiblePanels(pane)).toEqual(["terminal"]);
-    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false"]);
-    tabs(pane)[1].click();
+    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false", "false"]);
+    tabs(pane)[2].click();
     expect(pane.activeTab).toBe("agents");
     expect(visiblePanels(pane)).toEqual(["agents"]);
-    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true", "false", "false", "false", "false"]);
+    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "false", "true", "false", "false", "false", "false"]);
     // The timer knobs live on their own tab, not under Agents.
     expect(pane.element.querySelector('[data-tab="timers"] [data-setting="timerConfirmMs"]')).not.toBeNull();
     expect(pane.element.querySelector('[data-tab="agents"] [data-setting="timerConfirmMs"]')).toBeNull();
@@ -478,8 +478,10 @@ describe("SettingsPane — tabs", () => {
     const list = pane.element.querySelector<HTMLElement>('[role="tablist"]')!;
     const key = (k: string) => list.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
     key("ArrowRight");
-    expect(pane.activeTab).toBe("agents");
+    expect(pane.activeTab).toBe("appearance");
     expect(document.activeElement).toBe(tabs(pane)[1]);
+    key("ArrowRight");
+    expect(pane.activeTab).toBe("agents");
     key("ArrowRight");
     expect(pane.activeTab).toBe("sources");
     key("ArrowRight");
@@ -500,7 +502,7 @@ describe("SettingsPane — tabs", () => {
   it("remembers the last tab across panes, and a bogus stored value falls back to Terminal", async () => {
     localStorage.removeItem(TAB_KEY);
     const first = await makePane();
-    tabs(first.pane)[4].click();
+    tabs(first.pane)[5].click();
     expect(localStorage.getItem(TAB_KEY)).toBe("timers");
     first.pane.dispose();
     const second = await makePane();
@@ -551,11 +553,11 @@ describe("SettingsPane — Projects tab", () => {
     add: async () => {},
   });
 
-  it("renders only when the app lends its project adapter, between Terminal and Agents", async () => {
+  it("renders only when the app lends its project adapter, between Appearance and Agents", async () => {
     localStorage.removeItem(TAB_KEY);
     const bare = await makePane();
     expect([...bare.pane.element.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-      "Terminal", "Agents", "Sources", "Security", "Timers", "About",
+      "Terminal", "Appearance", "Agents", "Sources", "Security", "Timers", "About",
     ]);
     bare.pane.dispose();
 
@@ -564,7 +566,7 @@ describe("SettingsPane — Projects tab", () => {
     const pane = new SettingsPane({ store: harness.store, projects: adapter() });
     pane.open("projects");
     expect([...pane.element.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-      "Terminal", "Projects", "Agents", "Sources", "Security", "Timers", "About",
+      "Terminal", "Appearance", "Projects", "Agents", "Sources", "Security", "Timers", "About",
     ]);
     expect(pane.activeTab).toBe("projects");
     const rows = [...pane.element.querySelectorAll<HTMLElement>('[data-tab="projects"] .chappa-projects-row')];
@@ -578,5 +580,41 @@ describe("SettingsPane — Projects tab", () => {
     expect(again.pane.activeTab).toBe("terminal");
     again.pane.dispose();
     localStorage.removeItem(TAB_KEY);
+  });
+});
+
+describe("SettingsPane — Appearance tab", () => {
+  it("offers Dark, Light and Follow system, and Comfortable and Compact, and saves each choice", async () => {
+    const { pane, harness } = await makePane({ theme: "dark", density: "comfortable" });
+    pane.open("appearance");
+    const theme = control<HTMLElement>(pane, "theme");
+    const density = control<HTMLElement>(pane, "density");
+    expect(theme.closest('[data-tab="appearance"]')).not.toBeNull();
+    const options = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>("button")];
+    expect(options(theme).map((b) => b.textContent)).toEqual(["Dark", "Light", "Follow system"]);
+    expect(options(density).map((b) => b.textContent)).toEqual(["Comfortable", "Compact"]);
+    expect(options(theme)[0].getAttribute("aria-checked")).toBe("true");
+    options(theme)[2].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.saved()?.theme).toBe("system");
+    options(density)[1].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.saved()?.density).toBe("compact");
+    expect(options(density)[1].getAttribute("aria-checked")).toBe("true");
+    pane.dispose();
+  });
+
+  it("shows a stored choice and snaps an unknown one back to Dark", async () => {
+    const { pane } = await makePane({ theme: "light", density: "compact" });
+    pane.open("appearance");
+    const checked = (setting: string) =>
+      control<HTMLElement>(pane, setting).querySelector('[aria-checked="true"]')?.textContent;
+    expect(checked("theme")).toBe("Light");
+    expect(checked("density")).toBe("Compact");
+    pane.dispose();
+    const odd = await makePane({ theme: "neon" as never });
+    odd.pane.open("appearance");
+    expect(control<HTMLElement>(odd.pane, "theme").querySelector('[aria-checked="true"]')?.textContent).toBe("Dark");
+    odd.pane.dispose();
   });
 });

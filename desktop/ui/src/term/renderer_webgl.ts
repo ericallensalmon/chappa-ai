@@ -814,7 +814,7 @@ export class WebGLRenderer implements TermRenderer {
     // Default cells are transparent here so the container's terminal
     // background (set on the panel's viewport) shows through — same as the
     // DOM renderer's pre background.
-    opts.container.style.background = "#181818";
+    opts.container.style.background = "var(--ui-term-bg)";
 
     this.onLost = (e: Event): void => {
       // Default behaviour is to lose the context permanently; prevent it so

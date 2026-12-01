@@ -80,11 +80,11 @@ export const needsFoldKey = (sectionId: string): string => `needs-group:${sectio
 
 const CSS = `
 .chappa-source-view[data-view="attention"] .chappa-dt{--dt-cols:72px minmax(0,1fr) auto 28px;}
-.chappa-needs-section .chappa-dt-group-label{text-transform:uppercase;letter-spacing:.05em;font-size:11px;}
+.chappa-needs-section .chappa-dt-group-label{text-transform:uppercase;letter-spacing:.05em;font-size:var(--ui-size-caption);}
 .chappa-needs-row .chappa-dt-main{-webkit-line-clamp:2;}
 .chappa-needs-badge{flex-direction:row;justify-content:flex-end;}
 .chappa-needs-more[hidden]{display:inline-block;visibility:hidden;}
-.chappa-needs-row[data-tone="bad"] .chappa-dt-num{color:#f85149;}
+.chappa-needs-row[data-tone="bad"] .chappa-dt-num{color:var(--ui-danger);}
 `;
 
 let stylesInjected = false;
