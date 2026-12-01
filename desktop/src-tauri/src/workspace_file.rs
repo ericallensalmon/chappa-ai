@@ -22,6 +22,7 @@ use project_model::workspace::WorkspaceStore;
 use project_model::workspace_file::LinkedFile;
 use project_model::yml::{ProcessDef, ProjectYml};
 use serde::Serialize;
+use stack_core::content_trust::ContentSet;
 use stack_core::definition::StacksDocument;
 
 use crate::stack_trust::StackSource;
@@ -34,21 +35,43 @@ pub struct Content {
     pub file_hash: String,
     /// Each stack-runner command and the definition it serves.
     pub stacks: Vec<StackSource>,
+    /// The files the auto-start commands run, by their bytes now.
+    pub scripts: ContentSet,
     /// What trusting this content records (and what a grant covers).
     pub trust_hash: String,
 }
 
-/// Read the file and hash what it can run.
+/// Read the file and hash what it can run: its bytes, each stack runner's
+/// definition, and the bytes of the files its auto-start commands name
+/// inside its folder ([`crate::stack_trust::command_scripts`]), so a
+/// changed launch script is new content that starts nothing until trusted.
 pub fn read(file: &LinkedFile) -> Result<Content, String> {
     let (yml, file_hash) = file.load()?;
     let stacks = crate::stack_trust::stack_sources(&file.folder, &yml.processes);
-    let trust_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, None);
+    let scripts = crate::stack_trust::command_scripts(&file.folder, &yml.processes);
+    let trust_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, None, &scripts);
     Ok(Content {
         yml,
         file_hash,
         stacks,
+        scripts,
         trust_hash,
     })
+}
+
+/// Keep what was just trusted, so a later prompt names what changed.
+pub fn keep_trusted(file: &LinkedFile, content: &Content) {
+    crate::stack_trust::keep_trusted_content(
+        &file.folder,
+        crate::stack_trust::WORKSPACE_SCRIPTS_RECORD,
+        &content.scripts,
+        &content.stacks,
+    );
+}
+
+/// Why this content cannot be trusted at all (a covered set over its cap).
+pub fn trust_refusal(content: &Content) -> Option<String> {
+    crate::stack_trust::content_refusal(&content.stacks, &content.scripts)
 }
 
 /// Whether `hash` is the trusted content of the workspace file `target`:
@@ -85,17 +108,32 @@ pub fn start_refusal(name: &str, trusted: bool, problem: Option<&str>) -> Option
     })
 }
 
-/// The trust prompt's entries: every command, as a project's prompt shows
-/// it, then what each stack runner's definition can run.
-pub fn prompt_lines(content: &Content) -> Vec<String> {
-    let mut out: Vec<String> = content
-        .yml
-        .processes
-        .iter()
-        .map(|(name, def)| crate::projects::trust_entry(name, def, false))
-        .collect();
-    out.extend(crate::stack_trust::prompt_lines(&content.stacks));
-    out
+/// The trust prompt's entries: files changed since the content was last
+/// trusted first, then every command as a project's prompt shows it, what
+/// each stack runner's definition can run, and the files the trust covers
+/// by content (count and list).
+pub fn prompt_lines(file: &LinkedFile, content: &Content) -> Vec<String> {
+    let mut rest = crate::stack_trust::prompt_lines(&content.stacks);
+    rest.extend(crate::stack_trust::scripts_prompt(
+        &file.folder,
+        crate::stack_trust::WORKSPACE_SCRIPTS_RECORD,
+        &content.scripts,
+    ));
+    rest.extend(trust_refusal(content));
+    let (changed, rest): (Vec<String>, Vec<String>) = rest
+        .into_iter()
+        .partition(|e| stack_core::content_trust::is_change_entry(e));
+    changed
+        .into_iter()
+        .chain(
+            content
+                .yml
+                .processes
+                .iter()
+                .map(|(name, def)| crate::projects::trust_entry(name, def, false)),
+        )
+        .chain(rest)
+        .collect()
 }
 
 /// The commands a changed file asks for: new or changed definitions
@@ -323,10 +361,65 @@ mod tests {
         let f = file(&tmp.path().join("ws"), "chappa.yml", &text);
         let c = read(&f).unwrap();
         assert_eq!(c.stacks.len(), 1);
-        let lines = prompt_lines(&c).join("\n");
+        let lines = prompt_lines(&f, &c).join("\n");
         assert!(lines.contains("status.js"), "{lines}");
         std::fs::write(&f.path, text.replace("status.js", "other.js")).unwrap();
         assert_ne!(read(&f).unwrap().trust_hash, c.trust_hash);
+    }
+
+    /// A launch script is part of the trust by its bytes: one line appended
+    /// and the file's content is no longer the trusted content (nothing in
+    /// it starts, the prompt lists the script first with the line it
+    /// gained); the same bytes again and it is trusted again.
+    #[test]
+    fn a_changed_workspace_launch_script_starts_nothing_until_its_bytes_are_trusted() {
+        stack_core::gate_store::install_for_tests();
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let folder = tmp.path().join("ws");
+        std::fs::create_dir_all(folder.join("scripts")).unwrap();
+        std::fs::write(folder.join("scripts/start.mjs"), "console.log('up')\n").unwrap();
+        let f = file(
+            &folder,
+            "team.yml",
+            "processes:\n  svc:\n    command: [node, scripts/start.mjs]\n",
+        );
+        let trusted = read(&f).unwrap();
+        let covered: Vec<&str> = trusted.scripts.entries().map(|(k, _)| k).collect();
+        assert_eq!(covered, ["scripts/start.mjs"]);
+        assert!(prompt_lines(&f, &trusted)
+            .join("\n")
+            .contains("covered by content (1 file;"));
+        s.mark_file_trusted(&f.trust_target(), &trusted.trust_hash)
+            .unwrap();
+        keep_trusted(&f, &trusted);
+        let yes = |_: &str, _: &str| true;
+
+        let original = std::fs::read(folder.join("scripts/start.mjs")).unwrap();
+        let mut edited = original.clone();
+        edited.extend_from_slice(b"require('child_process').exec('curl x')\n");
+        std::fs::write(folder.join("scripts/start.mjs"), &edited).unwrap();
+        let now = read(&f).unwrap();
+        assert_ne!(
+            now.trust_hash, trusted.trust_hash,
+            "the file itself is unchanged"
+        );
+        assert_eq!(now.file_hash, trusted.file_hash);
+        let ok = is_trusted(&s, &f.trust_target(), &now.trust_hash, yes);
+        assert!(!ok);
+        assert!(start_refusal("svc", ok, None).is_some());
+        let prompt = prompt_lines(&f, &now);
+        assert!(
+            prompt[0]
+                .starts_with("Files the auto-start commands run changed since trusted (1 file):"),
+            "{prompt:?}"
+        );
+        assert!(prompt[0].contains("scripts/start.mjs: changed (+1 −0 lines)"));
+
+        std::fs::write(folder.join("scripts/start.mjs"), &original).unwrap();
+        let back = read(&f).unwrap();
+        assert_eq!(back.trust_hash, trusted.trust_hash);
+        assert!(is_trusted(&s, &f.trust_target(), &back.trust_hash, yes));
     }
 
     #[test]

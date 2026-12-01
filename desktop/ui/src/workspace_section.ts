@@ -141,8 +141,9 @@ export class WorkspaceSection {
     this.fileCard.appendChild(
       settingsBlock(
         hint(
-          "Trust covers the file and the stack definitions it serves, not the scripts its commands run: a script " +
-            "changed after you trusted the file runs at the next launch without asking.",
+          "Trust covers the file, the stack definitions it serves and the bytes of the scripts its auto-start " +
+            "commands run inside its folder: a script changed after you trusted the file starts nothing until you " +
+            "review it again.",
         ),
       ),
     );

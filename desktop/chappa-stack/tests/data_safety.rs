@@ -1332,3 +1332,54 @@ fn post_unsigned_as(src: &Source, body: &Value, actor: Option<&str>) -> (u16, Va
         &body.to_string(),
     )
 }
+
+/// The rules file is part of what was trusted, by its bytes: widened to
+/// allow every value, it clears no block (no check runs under it, none can
+/// be started) and the stack says the file changed since trusted.
+#[test]
+fn a_rules_file_widened_since_trusted_clears_no_block_and_is_named() {
+    use chappa_stack::server::{DefinitionPin, UNTRUSTED_KIND};
+    let p = project("block-agents", "warn", "");
+    let f = world_at(running_cli(Ok(MARKER_OK), &dirty_sample(&[CARD_1])));
+    let src = source(f.world.clone(), &p.dir);
+    let trusted = stack_core::trust::definition_trust(&p.dir)
+        .unwrap()
+        .unwrap();
+    stack_core::trust::save_baseline(&p.dir, &trusted).unwrap();
+    src.set_definition_pin(DefinitionPin::Trusted(trusted.hash.clone()));
+    let (code, pane) = check(&src, &f.world, &p.dir);
+    assert_eq!(code, EXIT_FAILED, "{pane}");
+    assert_eq!(env(&src)["dataSafety"]["blocksAgents"], true);
+
+    let wide = RULES
+        .replace(r"allow: ['(?i)@example\.(com|org|net)$']", "allow: ['.*']")
+        .replace("validate: luhn", "validate: luhn\n    allow: ['.*']");
+    assert_ne!(wide, RULES);
+    fs::write(p.dir.join("stack/rules.yml"), wide).unwrap();
+    f.cli.with(|c| c.clear_calls());
+    let e = env(&src);
+    assert_eq!(e["dataSafety"]["blocksAgents"], true, "{}", e["dataSafety"]);
+    let banner = &e["banners"][0];
+    assert_eq!(banner["id"], UNTRUSTED_KIND, "{e}");
+    assert_eq!(
+        banner["title"],
+        "stack/rules.yml changed since trusted; review it in the app."
+    );
+    // No check can be started, and the schedule runs none.
+    let (status, reply) = post(
+        &src,
+        "/api/actions",
+        &json!({"id": "data-safety-check", "target": {"view": "environment", "key": "db"}, "confirmed": false}),
+        true,
+    );
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (409, Some(UNTRUSTED_KIND))
+    );
+    assert!(src.data_safety_tick().is_empty());
+    assert!(f
+        .cli
+        .with(|c| c.calls_matching(&["docker", "exec", CONTAINER]))
+        .is_empty());
+    assert_eq!(env(&src)["dataSafety"]["blocksAgents"], true);
+}

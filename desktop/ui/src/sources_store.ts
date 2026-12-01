@@ -157,6 +157,12 @@ export function linkHostText(entry: string): string {
  */
 export function trustMessage(source: Source, trust: SourceTrust): string {
   const lines = [`Trust source "${trust.label}" (${trust.id})?`, "", `From: ${originLabel(source)}`, ""];
+  // What a launched source runs, by content: the app's entries, each a
+  // heading line and indented file lines. Files changed since it was last
+  // trusted come first, before everything else the dialog lists.
+  const content = trust.content ?? [];
+  const isChange = (entry: string) => (entry.split("\n")[0] ?? "").includes(" changed since trusted (");
+  for (const entry of content.filter(isChange)) lines.push(...entry.split("\n"), "");
   lines.push("Views it serves:");
   lines.push(...(trust.views.length ? trust.views.map((v) => `    ${isRailView(v) ? VIEW_LABELS[v] : v}`) : ["    (none)"]));
   lines.push("", "Hosts its links may open:");
@@ -175,6 +181,7 @@ export function trustMessage(source: Source, trust: SourceTrust): string {
   if (trust.ownerUpdates) {
     lines.push("", "It is sent the rows of other sources' items it adds to, each time one changes.");
   }
+  for (const entry of content.filter((e) => !isChange(e))) lines.push("", ...entry.split("\n"));
   lines.push("", `Trust covers exactly this: ${trust.hash.slice(0, 16)}…`, "A change to any of it asks again.");
   // Every value is the source's own text: a line break or control
   // character in one shows as a glyph, so it cannot fake a line of its own.

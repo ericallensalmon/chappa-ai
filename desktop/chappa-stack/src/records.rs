@@ -187,6 +187,12 @@ pub struct JobRecord {
     /// to start when the definition it reads no longer has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_definition: Option<String>,
+    /// The files the job's scripts run, as they were when it was accepted:
+    /// each project-relative path and its SHA-256 (`missing` or `outside`
+    /// when it was not covered). A confirm said which of them changed since
+    /// the definition was trusted.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub content: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<ExitReport>,
     /// Why it failed, in one line.

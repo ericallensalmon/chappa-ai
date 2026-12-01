@@ -1106,6 +1106,7 @@ fn job_records_a_saved_state_refers_to_are_never_pruned() {
             result: JobRecord::result_path(&work, id),
             work: JobWork::Gc,
             trusted_definition: None,
+            content: Default::default(),
             report: None,
             error: None,
             actor: None,

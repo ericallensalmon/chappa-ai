@@ -262,10 +262,27 @@ trust it nothing in it starts, its sources are not connected and its stacks
 do not run, and any change of the file (or the setting pointing at another
 file, which anything running as you can write) asks again. An agent reads
 the status of its commands and nothing more: starting, stopping and editing
-them is yours. Not covered yet: the scripts those commands run. A script a
-workspace command runs at launch is not part of the trust, so a changed
-script runs at the next launch without asking. Keep such scripts where only
-you can change them until the trust covers their content too.
+them is yours. The scripts its auto-start commands run are part of the
+trust too, by their bytes (see the next paragraph).
+
+**Trust covers what runs without a click, by content.** A project's or the
+workspace file's trust also covers the bytes of every file inside its
+folder that an auto-start command names (`node scripts/serve.mjs`), and a
+stack's trust the bytes of the files its runner runs on its own (`status`,
+`plan`, data-safety `marker` and `sample`, `catalog` and `resolve` hooks)
+and of its data-safety rules file. A launched source's trust covers its
+program and every file in its script's folder (not `node_modules` or
+`.git`; past 20,000 files or 64 MiB it cannot be trusted and says so). A
+changed file — a `git pull`, an agent's edit — is new content: nothing it
+covers starts or runs on its own until you trust it again, the stack's
+Environment names the file, and the trust prompt lists the changed files
+first with the lines added and removed, then every file it covers. Files a
+person clicks to run (a stack's `up`, `down` and the like) are not in the
+trust; their confirm says when one changed since it was trusted, and the
+job records the hashes it ran with. What is not covered: files outside the
+folder (a path or link leading out is named in the prompt as not covered),
+files a script loads from elsewhere (a source's shared helpers in another
+folder), and the commands you start yourself.
 
 **A security key for the highest-impact actions.** Trusting a project,
 stack or source, acknowledging a secret-scan or data-safety finding,

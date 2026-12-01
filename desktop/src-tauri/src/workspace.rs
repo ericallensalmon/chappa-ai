@@ -139,6 +139,10 @@ struct FileLink {
     clashes: Vec<String>,
     /// Watches the file; dropped with the link.
     _watcher: Option<RestartWatcher>,
+    /// Watches the files its trust covers by content (its auto-start
+    /// commands' scripts, what its stacks run on their own): a change
+    /// reloads the file like an edit of the file itself, so it asks again.
+    content_watchers: crate::projects::ContentWatchers,
 }
 
 struct WsInner {
@@ -765,6 +769,11 @@ fn spawn_proc(
             name,
             crate::sources::launch_folder_of(&cwd, &spec.args),
         );
+        f.sources.set_launch_content(
+            &f.file.path,
+            name,
+            crate::sources::LaunchContent::read(&cwd, &crate::stack_trust::words(&proc.def)),
+        );
     }
     let channel = proc
         .channel
@@ -1078,7 +1087,9 @@ fn link_locked(inner: &mut WsInner, ws: &Arc<Mutex<WsInner>>, file: LinkedFile) 
         file,
         clashes: Vec::new(),
         _watcher: watcher,
+        content_watchers: Default::default(),
     });
+    rewatch_content(inner, ws);
     sync_file_procs(inner, None);
     if inner.file_trusted() {
         pin_stack_runners(inner);
@@ -1089,6 +1100,36 @@ fn link_locked(inner: &mut WsInner, ws: &Arc<Mutex<WsInner>>, file: LinkedFile) 
         }
     }
     emit_file_changed(inner);
+}
+
+/// Point the linked file's content watchers at the files its loaded
+/// content covers by content; each change reloads the file.
+fn rewatch_content(inner: &mut WsInner, ws: &Arc<Mutex<WsInner>>) {
+    let generation = inner.link_generation;
+    let Some(link) = inner.file.as_mut() else {
+        return;
+    };
+    let paths = match &link.content {
+        Ok(c) => crate::projects::covered_paths(&link.file.folder, &c.scripts, &c.stacks),
+        Err(_) => Vec::new(),
+    };
+    let prev = std::mem::take(&mut link.content_watchers);
+    link.content_watchers = crate::projects::watch_covered(prev, &paths, |rx| {
+        let ws = ws.clone();
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                let Ok(mut inner) = ws.lock() else {
+                    return;
+                };
+                if inner.link_generation != generation || inner.shutting_down {
+                    return;
+                }
+                let registry = inner.registry.clone();
+                let app = inner.app.clone();
+                reload_file_locked(&mut inner, registry.as_ref(), app.as_ref(), &ws);
+            }
+        });
+    });
 }
 
 /// Watch the linked file's folder for changes of the file itself (not
@@ -1148,6 +1189,7 @@ fn reload_file_locked(
         emit_file_changed(inner);
         return;
     }
+    rewatch_content(inner, ws);
     sync_file_procs(inner, registry);
     if inner.file_trusted() {
         pin_stack_runners(inner);
@@ -1382,8 +1424,12 @@ fn trust_locked(
             "the workspace file changed after the prompt was shown; nothing was trusted".into(),
         );
     }
+    if let Some(why) = wsfile::trust_refusal(&on_disk) {
+        return Err(why);
+    }
     let target = link.target.clone();
     let path = link.file.path.clone();
+    let file = link.file.clone();
     crate::touch_gate::require(&crate::touch_gate::Action {
         kind: person_gate::grant::ActionKind::TrustProject,
         target: &target,
@@ -1398,6 +1444,7 @@ fn trust_locked(
         .as_ref()
         .ok_or_else(|| "workspace store not initialized".to_owned())?
         .mark_file_trusted(&target, shown)?;
+    wsfile::keep_trusted(&file, &on_disk);
     let declared: Vec<String> = on_disk
         .yml
         .processes
@@ -1497,8 +1544,14 @@ fn carry_trust(
             .iter()
             .zip(&before.stacks)
             .all(|(a, b)| a.name == b.name && a.hash() == b.hash());
-    if same_stacks {
-        let hash = crate::stack_trust::project_trust_hash(written, &before.stacks, None);
+    // A save that makes an auto-start command run a file the trust did not
+    // cover (or covered with other bytes) is not carried: nobody reviewed
+    // that file by typing its name.
+    let same_scripts =
+        crate::stack_trust::command_scripts(&file.folder, written_defs) == before.scripts;
+    if same_stacks && same_scripts {
+        let hash =
+            crate::stack_trust::project_trust_hash(written, &before.stacks, None, &before.scripts);
         store.mark_file_trusted(target, &hash)?;
     }
     Ok(())
@@ -1559,7 +1612,7 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
             if trusted {
                 Vec::new()
             } else {
-                wsfile::prompt_lines(c)
+                wsfile::prompt_lines(&link.file, c)
             },
         ),
         Err(e) => (None, Some(e.clone()), None, Vec::new()),
@@ -2099,5 +2152,41 @@ mod tests {
         assert!(build_file_spec(&file, &def(Some("../elsewhere")), &s).is_err());
         let abs = tmp.path().display().to_string();
         assert!(build_file_spec(&file, &def(Some(&abs)), &s).is_err());
+    }
+
+    /// An in-app save of trusted content stays trusted only while the
+    /// files its auto-start commands run are the ones trusted: a save that
+    /// makes a command run another file asks again.
+    #[test]
+    fn an_in_app_save_that_names_another_launch_script_is_not_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("ws");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.mjs"), "console.log('a')\n").unwrap();
+        std::fs::write(folder.join("b.mjs"), "console.log('b')\n").unwrap();
+        let text = "processes:\n  svc:\n    command: node a.mjs\n";
+        std::fs::write(folder.join("team.yml"), text).unwrap();
+        let file = LinkedFile::locate(&folder.join("team.yml")).unwrap();
+        let store = WorkspaceStore::new(tmp.path().join("workspace.json"));
+        let target = file.trust_target();
+        let before = wsfile::read(&file).unwrap();
+        let defs = |cmd: &str| {
+            let mut m = IndexMap::new();
+            m.insert(
+                "svc".to_owned(),
+                ProcessDef {
+                    command: cmd.into(),
+                    ..Default::default()
+                },
+            );
+            m
+        };
+        // The same script: carried.
+        carry_trust(&store, &target, &file, &before, &defs("node a.mjs"), "w1").unwrap();
+        assert!(store.file_trust(&target).is_some());
+        // Another script: nothing recorded.
+        let store = WorkspaceStore::new(tmp.path().join("other.json"));
+        carry_trust(&store, &target, &file, &before, &defs("node b.mjs"), "w2").unwrap();
+        assert_eq!(store.file_trust(&target), None);
     }
 }

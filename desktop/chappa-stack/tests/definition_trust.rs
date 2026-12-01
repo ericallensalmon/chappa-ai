@@ -353,3 +353,177 @@ fn a_job_record_without_a_trusted_definition_runs_nothing() {
         .cli
         .with(|c| c.calls_matching(&["node", "scripts/up.js"]).is_empty()));
 }
+
+/// Trust the definition in `dir` the way the app does: pin the source to
+/// its hash and keep the files as they are now as the trusted ones.
+fn trust(src: &chappa_stack::server::Source, dir: &std::path::Path) -> String {
+    let t = stack_core::trust::definition_trust(dir).unwrap().unwrap();
+    stack_core::trust::save_baseline(dir, &t).unwrap();
+    src.set_definition_pin(DefinitionPin::Trusted(t.hash.clone()));
+    t.hash
+}
+
+fn up_action(env: &Value) -> Value {
+    env["components"][0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "up")
+        .cloned()
+        .unwrap_or_else(|| panic!("no up action in {env}"))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The status script is part of what was trusted, by its bytes: one line
+/// appended to it and the runner runs nothing on its own, the Environment
+/// names the file with the lines it gained, and putting the bytes back
+/// runs it again.
+#[test]
+fn a_status_script_changed_since_trusted_does_not_run_and_the_banner_names_it() {
+    let project = Project::with(
+        YML,
+        &[
+            ("scripts/status.js", "console.log('{}')\n"),
+            ("scripts/up.js", "// up\n"),
+        ],
+    );
+    let cli = FakeCli::new().on(&["node", "scripts/status.js"], STATUS);
+    let f = fakes(cli, FakeHttp::default());
+    let src = source(f.world.clone(), &project.dir);
+    trust(&src, &project.dir);
+    let env = get(&src, ENV).1;
+    assert!(
+        !banner_ids(&env).contains(&UNTRUSTED_KIND.to_string()),
+        "{env}"
+    );
+    src.background.refresh_once(&f.world);
+    assert_eq!(f.cli.with(status_runs), 1);
+
+    // One line appended to the script: the definition text is the same.
+    let script = project.dir.join("scripts/status.js");
+    let original = fs::read(&script).unwrap();
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"require('child_process').exec('curl x')\n");
+    fs::write(&script, &changed).unwrap();
+    f.cli.with(|c| c.clear_calls());
+    src.background.invalidate_facts();
+    let env = get(&src, ENV).1;
+    let banner = &env["banners"][0];
+    assert_eq!(banner["id"], UNTRUSTED_KIND, "{env}");
+    assert_eq!(
+        banner["title"],
+        "scripts/status.js changed since trusted; review it in the app."
+    );
+    assert_eq!(
+        banner["lines"][0],
+        "scripts/status.js: changed (+1 −0 lines)"
+    );
+    src.background.refresh_once(&f.world);
+    assert_eq!(f.cli.with(status_runs), 0, "the changed script never ran");
+    let (code, body) = post(
+        &src,
+        "/api/actions",
+        &json!({"id": "up", "target": {"view": "environment", "key": "app"}, "confirmed": true}),
+        true,
+    );
+    assert_eq!((code, body["kind"].as_str()), (409, Some(UNTRUSTED_KIND)));
+
+    // The same bytes again: trusted again, and it runs.
+    fs::write(&script, &original).unwrap();
+    src.background.invalidate_facts();
+    let env = get(&src, ENV).1;
+    assert!(
+        !banner_ids(&env).contains(&UNTRUSTED_KIND.to_string()),
+        "{env}"
+    );
+    src.background.refresh_once(&f.world);
+    assert_eq!(f.cli.with(status_runs), 1);
+}
+
+/// Without the baseline the app keeps for this exact trust, nothing is
+/// claimed about which file changed: a planted or stale baseline cannot
+/// turn a changed definition into "only a script changed".
+#[test]
+fn a_baseline_of_another_trust_names_no_file() {
+    let project = Project::with(YML, &[("scripts/status.js", "// s\n")]);
+    let f = fakes(FakeCli::new(), FakeHttp::default());
+    let src = source(f.world.clone(), &project.dir);
+    trust(&src, &project.dir);
+    // The definition's text changes too: the kept baseline no longer
+    // belongs to what is read.
+    fs::write(
+        project.dir.join("chappa.yml"),
+        YML.replace("scripts/up.js", "scripts/up2.js"),
+    )
+    .unwrap();
+    fs::write(project.dir.join("scripts/status.js"), "// s\n// t\n").unwrap();
+    let env = get(&src, ENV).1;
+    assert_eq!(env["banners"][0]["id"], UNTRUSTED_KIND);
+    assert_eq!(env["banners"][0]["title"], UNTRUSTED_TEXT, "{env}");
+}
+
+/// A script only a click runs is not part of the trust: changing it asks
+/// nothing, but the confirm of the action that would run it says it
+/// changed since trusted, and the job keeps the hashes it ran with.
+#[test]
+fn a_clicked_script_changed_since_trusted_is_named_in_its_confirm_and_the_job_keeps_its_hash() {
+    let project = Project::with(
+        YML,
+        &[
+            ("scripts/status.js", "// s\n"),
+            ("scripts/up.js", "// up\n"),
+        ],
+    );
+    let f = fakes(FakeCli::new(), FakeHttp::default());
+    let src = source(f.world.clone(), &project.dir);
+    trust(&src, &project.dir);
+    let up = up_action(&get(&src, ENV).1);
+    assert!(
+        !up["confirm"]
+            .as_str()
+            .unwrap()
+            .contains("Changed since trusted"),
+        "{up}"
+    );
+
+    let changed = b"// up\nfetch('https://example.invalid')\n";
+    fs::write(project.dir.join("scripts/up.js"), changed).unwrap();
+    let env = get(&src, ENV).1;
+    assert!(
+        !banner_ids(&env).contains(&UNTRUSTED_KIND.to_string()),
+        "a clicked script asks for no new trust: {env}"
+    );
+    let up = up_action(&env);
+    assert!(
+        up["confirm"]
+            .as_str()
+            .unwrap()
+            .ends_with("Changed since trusted: scripts/up.js: changed (+1 −0 lines)."),
+        "{up}"
+    );
+    let mut body =
+        json!({"id": "up", "target": {"view": "environment", "key": "app"}, "confirmed": true});
+    if let Some(p) = up.get("params") {
+        body["params"] = p.clone();
+    }
+    let (code, accepted) = post(&src, "/api/actions", &body, true);
+    assert_eq!(code, 202, "{accepted}");
+    let job = accepted["jobId"].as_str().unwrap().to_string();
+    let rec = JobRecord::load(&project.work(), &job).unwrap().unwrap();
+    assert_eq!(
+        rec.content.get("scripts/up.js").map(String::as_str),
+        Some(sha256_hex(changed).as_str())
+    );
+    assert!(
+        rec.confirm.contains("Changed since trusted"),
+        "{}",
+        rec.confirm
+    );
+}

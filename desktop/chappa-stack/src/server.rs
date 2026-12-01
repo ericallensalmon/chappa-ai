@@ -59,6 +59,7 @@ use stack_core::driver::ResolvedInstance;
 use stack_core::hosts::{check_hosts_file, check_hosts_text, HostOs};
 use stack_core::intent::utc_now;
 use stack_core::runner::Observation;
+use stack_core::trust::{definition_trust, PinCheck};
 
 use crate::actions::{channel_for, Offered};
 use crate::background::{Background, Periodic};
@@ -212,7 +213,8 @@ pub enum DefinitionPin {
     /// `chappa-stack serve` never uses it.
     Unchecked,
     /// Runs only while the definition hashes to this
-    /// ([`stack_core::trust::definition_trust_hash`]).
+    /// ([`stack_core::trust::DefinitionTrust::hash`]: the definition and the
+    /// bytes of the files it runs on its own).
     Trusted(String),
     /// Nothing was trusted: read-only views only.
     Nothing,
@@ -472,6 +474,49 @@ impl Source {
             return Err(error(409, UNTRUSTED_KIND, UNTRUSTED_REFUSAL));
         }
         Ok(loaded)
+    }
+
+    /// The Environment's banner while the definition is not the trusted
+    /// one. When only files the stack runs on its own changed (the
+    /// definition's text is the trusted one, told by the baseline the app
+    /// kept with the trust), it names them, changed lines counted; otherwise
+    /// it says the definition changed.
+    fn untrusted_banner(&self, loaded: &Loaded) -> Value {
+        const LAST: &str = "Nothing in this stack runs (no status scripts, checks, scans or jobs) until the project is trusted again.";
+        let changed = match (self.definition_pin(), definition_trust(&loaded.dir)) {
+            (DefinitionPin::Trusted(pin), Ok(Some(now))) => {
+                let baseline = stack_core::trust::load_baseline(&loaded.dir);
+                match stack_core::trust::check_pin(&now, &pin, baseline.as_ref()) {
+                    PinCheck::FilesChanged(c) if !c.is_empty() => Some(c),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(changes) = changed else {
+            return json!({ "id": UNTRUSTED_KIND, "tone": "bad", "title": UNTRUSTED_TEXT, "lines": [LAST] });
+        };
+        let title = match changes.as_slice() {
+            [one] => format!("{} changed since trusted; review it in the app.", one.path),
+            many => format!(
+                "{} files the stack runs changed since trusted; review them in the app.",
+                many.len()
+            ),
+        };
+        let mut lines: Vec<Value> = changes
+            .iter()
+            .map(|c| Value::String(c.describe()))
+            .collect();
+        lines.push(Value::String(format!(
+            "{LAST} The app's trust prompt lists the changed files first."
+        )));
+        json!({
+            "id": UNTRUSTED_KIND,
+            "tone": "bad",
+            "title": title,
+            "lines": lines,
+            "changedSinceTrusted": changes,
+        })
     }
 
     /// The definition for the background work, only when trusted.
@@ -842,13 +887,9 @@ impl Source {
             // Read-only: every action that would change something (the
             // acknowledgements included) is still shown, disabled with why.
             disable_mutating(&mut v, UNTRUSTED_DISABLED);
+            let banner = self.untrusted_banner(loaded);
             if let Some(banners) = v.get_mut("banners").and_then(Value::as_array_mut) {
-                banners.insert(
-                    0,
-                    json!({ "id": UNTRUSTED_KIND, "tone": "bad", "title": UNTRUSTED_TEXT, "lines": [
-                        "Nothing in this stack runs (no status scripts, checks, scans or jobs) until the project is trusted again."
-                    ] }),
-                );
+                banners.insert(0, banner);
             }
         }
         Ok(v)
@@ -1338,6 +1379,7 @@ impl Source {
             // Always the hash it was accepted under: `run-job` refuses a
             // record without one, so a hand-written record runs nothing.
             trusted_definition: loaded.definition_hash.clone(),
+            content: states::ran_with(&states::clicked_content(loaded, &chosen.work)),
             report: None,
             error: None,
             actor: caller

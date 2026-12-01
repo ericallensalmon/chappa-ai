@@ -90,6 +90,101 @@ struct ProjectRuntime {
     /// project-file watcher sees), so an edit re-prompts like an edit of
     /// `chappa.yml` does. Rebuilt when the file named changes.
     scan_config_watcher: Option<(PathBuf, RestartWatcher)>,
+    /// Watchers on the folders of the files the trust covers by content
+    /// (the auto-start commands' scripts, the files a stack runs on its
+    /// own), so changing one re-prompts while the project is open, like an
+    /// edit of `chappa.yml` does. Rebuilt when the set of folders changes.
+    content_watchers: ContentWatchers,
+}
+
+/// The files watched for changes because a trust covers them by content
+/// (grouped by folder, names as literal globs), and their watchers.
+#[derive(Default)]
+pub(crate) struct ContentWatchers {
+    groups: Vec<(PathBuf, Vec<String>)>,
+    _watchers: Vec<RestartWatcher>,
+}
+
+/// The most folders one content watch covers; past it the rest are noticed
+/// at the next load of the definition.
+const CONTENT_WATCH_CAP: usize = 32;
+
+/// Watch `paths` (one non-recursive watcher per folder, at most
+/// [`CONTENT_WATCH_CAP`]), handing each watcher's change receiver to
+/// `consume`; `prev` is kept as it is when it watches the same files.
+pub(crate) fn watch_covered(
+    prev: ContentWatchers,
+    paths: &[PathBuf],
+    mut consume: impl FnMut(std::sync::mpsc::Receiver<()>),
+) -> ContentWatchers {
+    let mut by_folder: std::collections::BTreeMap<PathBuf, Vec<String>> = Default::default();
+    for p in paths {
+        if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
+            if dir.is_dir() {
+                let names = by_folder.entry(dir.to_path_buf()).or_default();
+                let glob = glob_literal(&name.to_string_lossy());
+                if !names.contains(&glob) {
+                    names.push(glob);
+                }
+            }
+        }
+    }
+    let groups: Vec<(PathBuf, Vec<String>)> =
+        by_folder.into_iter().take(CONTENT_WATCH_CAP).collect();
+    if groups == prev.groups {
+        return prev;
+    }
+    drop(prev);
+    let mut watchers = Vec::new();
+    for (dir, names) in &groups {
+        let matcher = ChangeMatcher::new(dir.clone(), names);
+        if let Ok((w, rx)) =
+            RestartWatcher::start_with_mode(dir.clone(), matcher, RecursiveMode::NonRecursive)
+        {
+            consume(rx);
+            watchers.push(w);
+        }
+    }
+    ContentWatchers {
+        groups,
+        _watchers: watchers,
+    }
+}
+
+/// The files the trust covers by content, as absolute paths: the
+/// auto-start commands' (`scripts`, keyed relative to `root`) and each
+/// stack runner's unattended ones (keyed relative to the folder it serves).
+pub(crate) fn covered_paths(
+    root: &Path,
+    scripts: &stack_core::content_trust::ContentSet,
+    stacks: &[crate::stack_trust::StackSource],
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = scripts.entries().map(|(k, _)| root.join(k)).collect();
+    for s in stacks {
+        if let Ok(Some(t)) = &s.definition {
+            out.extend(t.unattended.entries().map(|(k, _)| s.folder.join(k)));
+        }
+    }
+    out
+}
+
+/// The project's watchers for `paths` ([`watch_covered`]). Each change
+/// goes through the same reload as a `chappa.yml` edit, which re-hashes and
+/// asks when the trust no longer covers what is there.
+fn content_watchers_for(
+    app: Option<AppHandle>,
+    projects: Arc<Mutex<Inner>>,
+    registry: Registry,
+    id: u32,
+    prev: ContentWatchers,
+    paths: &[PathBuf],
+) -> ContentWatchers {
+    let Some(app) = app else {
+        return ContentWatchers::default();
+    };
+    watch_covered(prev, paths, |rx| {
+        start_yml_reload_consumer(projects.clone(), registry.clone(), app.clone(), id, rx)
+    })
 }
 
 /// One `git worktree list` result and when it was taken.
@@ -1000,6 +1095,11 @@ fn spawn_process(
             name,
             crate::sources::launch_folder_of(&cwd, &spec.args),
         );
+        sources.set_launch_content(
+            &root,
+            name,
+            crate::sources::LaunchContent::read(&cwd, &crate::stack_trust::words(&proc.def)),
+        );
     }
     let channel = proc
         .channel
@@ -1281,15 +1381,31 @@ fn start_watcher_consumer(
         while rx.recv().is_ok() {
             // Capture the generation at signal time: a stop that lands after
             // the debounce but before this thread locks still supersedes.
-            let generation = match projects.lock() {
-                Ok(inner) => inner
-                    .runtimes
-                    .get(&project_id)
-                    .and_then(|r| r.processes.get(&process_name))
-                    .map(|p| p.generation),
+            let (generation, held) = match projects.lock() {
+                Ok(inner) => {
+                    let rt = inner.runtimes.get(&project_id);
+                    let proc = rt.and_then(|r| r.processes.get(&process_name));
+                    // A source restarts on its watched files only while
+                    // what it runs is trusted by content: the restart reads
+                    // its files again, and a source that is waiting for
+                    // review (or never said what it runs) stays as it is.
+                    let held = match (rt, proc) {
+                        (Some(r), Some(p)) if p.def.is_source() => {
+                            !inner.sources.is_content_trusted(&r.root, &process_name)
+                        }
+                        _ => false,
+                    };
+                    (proc.map(|p| p.generation), held)
+                }
                 Err(_) => return,
             };
             let Some(generation) = generation else { return };
+            if held {
+                log::info!(
+                    "`{process_name}`: files changed, but the source is not trusted by content; not restarted"
+                );
+                continue;
+            }
             respawn_process(
                 &registry,
                 &app,
@@ -1675,6 +1791,7 @@ pub fn open_project(
     let project_file = root.join(project_model::yml::CHAPPA_YML_NAME);
     let mut stack_lines: Vec<String> = Vec::new();
     let mut scan_pin = ProjectScanConfig::None;
+    let mut content_paths: Vec<PathBuf> = Vec::new();
     let (processes, yml_hash, trust_pending, name, icon) = if !project_file.exists() {
         // A bare project: no file until the first command is added. Empty
         // defs, no trust gate, no load error — the first mutation
@@ -1700,7 +1817,10 @@ pub fn open_project(
         // the project's own gitleaks config.
         let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
         let scan = ScanConfigSource::of(&root, &yml);
-        let yml_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
+        let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
+        content_paths = covered_paths(&root, &scripts, &stacks);
+        let yml_hash =
+            crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
         // Trust is read here, while `store`'s borrow of `inner` is still live —
         // below we need `inner` mutably for the runtime swap.
         let trust_pending = !trusted_content(store, id, &yml_hash);
@@ -1715,6 +1835,14 @@ pub fn open_project(
         scan_pin = next_scan_pin(&ProjectScanConfig::None, scan.as_ref(), !trust_pending);
         pin_scan_config(&mut processes, &scan_pin);
         stack_lines = crate::stack_trust::prompt_lines(&stacks);
+        stack_lines.extend(crate::stack_trust::scripts_prompt(
+            &root,
+            crate::stack_trust::SCRIPTS_RECORD,
+            &scripts,
+        ));
+        if let Some(r) = crate::stack_trust::content_refusal(&stacks, &scripts) {
+            stack_lines.push(r);
+        }
         if let Some(s) = &scan {
             stack_lines.push(s.prompt_entry(stored.trusted_scan_config.as_deref()));
             if let Some(p) = s.problem() {
@@ -1810,6 +1938,15 @@ pub fn open_project(
         None,
         &scan_pin,
     );
+    // The previous runtime (a reopen) was dropped above with its watchers.
+    let content_watchers = content_watchers_for(
+        inner.app.clone(),
+        projects.arc(),
+        registry.inner().clone(),
+        id,
+        ContentWatchers::default(),
+        &content_paths,
+    );
 
     let trust_hash = yml_hash.clone();
     // Every command is a durable record from the moment it is opened, so
@@ -1834,6 +1971,7 @@ pub fn open_project(
             worktrees: None,
             scan_config: scan_pin,
             scan_config_watcher,
+            content_watchers,
         },
     );
     // Every process of this project just got a fresh (stopped, no term_id)
@@ -1912,15 +2050,26 @@ pub fn confirm_project_trust(
         })
         .ok_or_else(|| format!("no such project: {id}"))?;
     if run {
-        let hash = crate::stack_trust::trust_hash_on_disk(&root).ok_or_else(|| {
+        // One read of everything the hash covers: the file, the stack
+        // definitions, the gitleaks config and the bytes of the files the
+        // auto-start commands and the stacks run. What is trusted (and kept
+        // to explain a later change) is exactly this read.
+        let (yml, read) = ProjectYml::load_result_with_hash(&root).map_err(|e| {
             format!(
-                "cannot hash {} in {}",
+                "cannot hash {} in {}: {e}",
                 project_model::yml::CHAPPA_YML_NAME,
                 root.display()
             )
         })?;
+        let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
+        let scan = ScanConfigSource::of(&root, &yml);
+        let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
+        let hash = crate::stack_trust::project_trust_hash(&read, &stacks, scan.as_ref(), &scripts);
         let loaded = inner.runtimes.get(&id).map(|r| r.yml_hash.as_str());
         trust_answer_matches(shown.as_deref(), loaded, &hash)?;
+        if let Some(why) = crate::stack_trust::content_refusal(&stacks, &scripts) {
+            return Err(why);
+        }
         // The person's key approves exactly this content before it is
         // trusted; the signed grant is what later reads of the trust check.
         let name = inner
@@ -1939,47 +2088,47 @@ pub fn confirm_project_trust(
             ),
         })?;
         mark_trusted_with_config(inner.store.as_mut().unwrap(), id, &root, hash.clone())?;
+        crate::stack_trust::keep_trusted_content(
+            &root,
+            crate::stack_trust::SCRIPTS_RECORD,
+            &scripts,
+            &stacks,
+        );
         // The sources this content stopped declaring may let go of their
         // kept records now; read the declared ones from exactly what was
         // trusted.
-        if let Ok((yml, read)) = ProjectYml::load_result_with_hash(&root) {
-            let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
-            let scan = ScanConfigSource::of(&root, &yml);
-            if crate::stack_trust::project_trust_hash(&read, &stacks, scan.as_ref()) == hash {
-                let declared: Vec<String> = yml
-                    .processes
-                    .iter()
-                    .filter(|(_, d)| d.is_source())
-                    .map(|(n, _)| n.clone())
-                    .collect();
-                inner.sources.content_trusted(&root, &declared);
-                // The stack runners start again under what was just trusted
-                // (their definition, or the project's gitleaks config).
-                let app_handle = inner.app.clone();
-                let relaunch = match inner.runtimes.get_mut(&id) {
-                    Some(r) => {
-                        let mut names = trust_stack_definitions(&mut r.processes, &stacks);
-                        r.scan_config = next_scan_pin(&r.scan_config, scan.as_ref(), true);
-                        for n in pin_scan_config(&mut r.processes, &r.scan_config) {
-                            if !names.contains(&n) {
-                                names.push(n);
-                            }
-                        }
-                        r.scan_config_watcher = scan_config_watcher_for(
-                            app_handle,
-                            projects.arc(),
-                            registry.inner().clone(),
-                            id,
-                            r.scan_config_watcher.take(),
-                            &r.scan_config,
-                        );
-                        names
+        let declared: Vec<String> = yml
+            .processes
+            .iter()
+            .filter(|(_, d)| d.is_source())
+            .map(|(n, _)| n.clone())
+            .collect();
+        inner.sources.content_trusted(&root, &declared);
+        // The stack runners start again under what was just trusted
+        // (their definition, or the project's gitleaks config).
+        let app_handle = inner.app.clone();
+        let relaunch = match inner.runtimes.get_mut(&id) {
+            Some(r) => {
+                let mut names = trust_stack_definitions(&mut r.processes, &stacks);
+                r.scan_config = next_scan_pin(&r.scan_config, scan.as_ref(), true);
+                for n in pin_scan_config(&mut r.processes, &r.scan_config) {
+                    if !names.contains(&n) {
+                        names.push(n);
                     }
-                    None => Vec::new(),
-                };
-                relaunch_locked(&mut inner, &registry, &app, projects.arc(), id, &relaunch);
+                }
+                r.scan_config_watcher = scan_config_watcher_for(
+                    app_handle,
+                    projects.arc(),
+                    registry.inner().clone(),
+                    id,
+                    r.scan_config_watcher.take(),
+                    &r.scan_config,
+                );
+                names
             }
-        }
+            None => Vec::new(),
+        };
+        relaunch_locked(&mut inner, &registry, &app, projects.arc(), id, &relaunch);
         Ok(())
     } else {
         Ok(())
@@ -2036,9 +2185,15 @@ pub fn project_trust_prompt(
         .iter()
         .map(|(n, p)| (n.clone(), p.def.clone()))
         .collect();
-    commands.extend(crate::stack_trust::prompt_lines(
-        &crate::stack_trust::stack_sources(&runtime.root, &defs),
+    let stacks = crate::stack_trust::stack_sources(&runtime.root, &defs);
+    let scripts = crate::stack_trust::command_scripts(&runtime.root, &defs);
+    commands.extend(crate::stack_trust::prompt_lines(&stacks));
+    commands.extend(crate::stack_trust::scripts_prompt(
+        &runtime.root,
+        crate::stack_trust::SCRIPTS_RECORD,
+        &scripts,
     ));
+    commands.extend(crate::stack_trust::content_refusal(&stacks, &scripts));
     if let Ok(yml) = ProjectYml::load_result(&runtime.root) {
         if let Some(scan) = ScanConfigSource::of(&runtime.root, &yml) {
             let last = inner
@@ -2458,7 +2613,8 @@ fn source_definitions(
     })?;
     let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
     let scan = ScanConfigSource::of(&root, &yml);
-    let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
+    let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
+    let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
     Ok((yml.processes, trusted_content(store, id, &hash)))
 }
 
@@ -2588,6 +2744,8 @@ pub(crate) struct TrustSnapshot {
     stacks: Vec<crate::stack_trust::StackSource>,
     /// The project's gitleaks config as it was trusted.
     scan: Option<ScanConfigSource>,
+    /// The auto-start commands' files as they were trusted.
+    scripts: stack_core::content_trust::ContentSet,
 }
 
 /// The parts of the content ON DISK right now when it is the trusted
@@ -2598,11 +2756,13 @@ fn trusted_snapshot(inner: &Inner, id: u32) -> Option<TrustSnapshot> {
     let (yml, file_hash) = ProjectYml::load_result_with_hash(&root).ok()?;
     let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
     let scan = ScanConfigSource::of(&root, &yml);
-    let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
+    let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
+    let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
     trusted_content(store, id, &hash).then_some(TrustSnapshot {
         file_hash,
         stacks,
         scan,
+        scripts,
     })
 }
 
@@ -2653,7 +2813,10 @@ fn after_own_write(
 /// changing a stack definition at that moment) is not trusted by it. When
 /// the stack definitions the new commands name are not the ones the
 /// snapshot holds (a command now names another stack, or a definition
-/// changed meanwhile), nothing is carried over and the prompt asks.
+/// changed meanwhile), nothing is carried over and the prompt asks. The
+/// same for the files the auto-start commands run: an edit that makes a
+/// command run a file the trust did not cover (or covered with other
+/// bytes) asks, since nobody reviewed that file by typing its name.
 fn trust_own_write(store: &mut ProjectStore, id: u32, was_trusted: Option<&TrustSnapshot>) {
     let Some(snapshot) = was_trusted else {
         return;
@@ -2671,11 +2834,15 @@ fn trust_own_write(store: &mut ProjectStore, id: u32, was_trusted: Option<&Trust
             .iter()
             .zip(&snapshot.stacks)
             .all(|(a, b)| a.name == b.name && a.hash() == b.hash());
-    if !same_stacks {
+    if !same_stacks || crate::stack_trust::command_scripts(&root, &defs) != snapshot.scripts {
         return;
     }
-    let hash =
-        crate::stack_trust::project_trust_hash(&written, &snapshot.stacks, snapshot.scan.as_ref());
+    let hash = crate::stack_trust::project_trust_hash(
+        &written,
+        &snapshot.stacks,
+        snapshot.scan.as_ref(),
+        &snapshot.scripts,
+    );
     if store.mark_trusted(id, hash).is_ok() {
         let text = snapshot
             .scan
@@ -3033,6 +3200,7 @@ fn stack_refusal_of(
                 &file_hash,
                 &stacks,
                 ScanConfigSource::of(root, &yml).as_ref(),
+                &crate::stack_trust::command_scripts(root, &yml.processes),
             );
             (!is_trusted(&hash)).then(|| crate::stack_trust::UNTRUSTED_REFUSAL.to_owned())
         }
@@ -3158,7 +3326,10 @@ fn reload_locked(
     };
     let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
     let scan = ScanConfigSource::of(&root, &yml);
-    let new_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref());
+    let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
+    let content_paths = covered_paths(&root, &scripts, &stacks);
+    let new_hash =
+        crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
     let trust_hash = new_hash.clone();
     // Trust is per CONTENT HASH, not a one-time
     // gate at open. Content we have not confirmed — an external edit, an
@@ -3327,6 +3498,12 @@ fn reload_locked(
         // the file itself would start; so does a changed gitleaks config,
         // shown with what changed since it was last trusted.
         let mut others = crate::stack_trust::prompt_lines(&stacks);
+        others.extend(crate::stack_trust::scripts_prompt(
+            &root,
+            crate::stack_trust::SCRIPTS_RECORD,
+            &scripts,
+        ));
+        others.extend(crate::stack_trust::content_refusal(&stacks, &scripts));
         if let Some(s) = &scan {
             let last = inner
                 .store
@@ -3342,12 +3519,20 @@ fn reload_locked(
         let rt = inner.runtimes.get_mut(&id).unwrap();
         rt.scan_config = scan_pin;
         rt.scan_config_watcher = scan_config_watcher_for(
-            app_handle,
+            app_handle.clone(),
             projects.clone(),
             registry.clone(),
             id,
             rt.scan_config_watcher.take(),
             &rt.scan_config,
+        );
+        rt.content_watchers = content_watchers_for(
+            app_handle,
+            projects.clone(),
+            registry.clone(),
+            id,
+            std::mem::take(&mut rt.content_watchers),
+            &content_paths,
         );
     }
     // Commands the file added are records too (no write when nothing is new).
@@ -3379,6 +3564,9 @@ fn reload_locked(
 /// listing only the changes let content through unseen (a new command on a
 /// stopped process, an `auto_start` flip, or a gate skipped on an earlier
 /// reload all produced an empty list).
+///
+/// Files changed since the content was last trusted come first: when only
+/// a script changed, that is the thing to review.
 fn trust_prompt_entries(
     processes: &IndexMap<String, ProcessRuntime>,
     held_back: &[String],
@@ -3390,9 +3578,16 @@ fn trust_prompt_entries(
     if !asks && others.is_empty() {
         return Vec::new();
     }
-    processes
-        .iter()
-        .map(|(name, p)| trust_entry(name, &p.def, held_back.contains(name)))
+    let (changed, others): (Vec<String>, Vec<String>) = others
+        .into_iter()
+        .partition(|e| stack_core::content_trust::is_change_entry(e));
+    changed
+        .into_iter()
+        .chain(
+            processes
+                .iter()
+                .map(|(name, p)| trust_entry(name, &p.def, held_back.contains(name))),
+        )
         .chain(others)
         .collect()
 }
@@ -4569,6 +4764,7 @@ mod tests {
             worktrees: None,
             scan_config: ProjectScanConfig::None,
             scan_config_watcher: None,
+            content_watchers: ContentWatchers::default(),
         }
     }
 
@@ -4923,6 +5119,7 @@ mod tests {
             file_hash: String::new(),
             stacks: Vec::new(),
             scan: None,
+            scripts: Default::default(),
         };
         let write = |store: &mut ProjectStore, command: &str| {
             project_model::native::mutate(store, pid, None, |defs| {
@@ -4961,8 +5158,24 @@ mod tests {
             file_hash: String::new(),
             stacks: crate::stack_trust::stack_sources(&root, &store.process_defs(pid)),
             scan: None,
+            scripts: Default::default(),
         };
         assert!(with_stack.stacks.is_empty());
+        // A write that makes an auto-start command run a file the trusted
+        // content did not cover is not carried: nobody reviewed that file.
+        std::fs::write(root.join("added.mjs"), "console.log(1)\n").unwrap();
+        write(&mut store, "node added.mjs");
+        trust_own_write(&mut store, pid, Some(&snapshot));
+        let scripts = crate::stack_trust::command_scripts(&root, &store.process_defs(pid));
+        assert_eq!(scripts.len(), 1);
+        let would = crate::stack_trust::project_trust_hash(
+            &hash::file_content_hash(&yml).unwrap(),
+            &[],
+            None,
+            &scripts,
+        );
+        assert!(!store.is_trusted(pid, &would));
+        assert!(!store.is_trusted(pid, &hash::file_content_hash(&yml).unwrap()));
     }
 
     #[test]

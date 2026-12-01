@@ -38,6 +38,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use stack_core::cli::{engine_argv, CliError, Invocation};
+use stack_core::content_trust::{ContentSet, FileState};
 use stack_core::definition::{
     ComponentDef, DataDef, DataStrategy, DriverKind, Mode, ScanWhen, SnapshotHooks,
     SnapshotLocation,
@@ -2101,5 +2102,77 @@ pub fn offered(
             .unwrap_or(all.len());
         all.insert(at, dv);
     }
-    with_auto_save(loaded, all)
+    with_changed_since_trusted(loaded, with_auto_save(loaded, all))
+}
+
+/// The files the script steps of `work` run: every project file named in
+/// the argv of each step's verb, read against the component's `cwd`.
+pub fn clicked_content(loaded: &Loaded, work: &JobWork) -> ContentSet {
+    let mut set = ContentSet::new();
+    let JobWork::Plan { plan, .. } = work else {
+        return set;
+    };
+    for step in &plan.steps {
+        let stack_core::planner::Step::Script {
+            component, verb, ..
+        } = step
+        else {
+            continue;
+        };
+        let Some(c) = loaded.stack.components.get(component) else {
+            continue;
+        };
+        let Some(argv) = stack_core::script::argv(c, *verb) else {
+            continue;
+        };
+        let cwd = c
+            .cwd
+            .as_ref()
+            .map(|d| loaded.dir.join(d))
+            .unwrap_or_else(|| loaded.dir.clone());
+        set.add_argv(&loaded.dir, &cwd, argv);
+    }
+    set
+}
+
+/// `set` as a job record keeps it: each path and its SHA-256, or what it
+/// was instead (`missing`, `outside`).
+pub fn ran_with(set: &ContentSet) -> std::collections::BTreeMap<String, String> {
+    set.entries()
+        .map(|(k, state)| {
+            let v = match state {
+                FileState::File { sha256, .. } => sha256.clone(),
+                FileState::Missing => "missing".to_owned(),
+                FileState::Outside { .. } => "outside".to_owned(),
+            };
+            (k.to_owned(), v)
+        })
+        .collect()
+}
+
+/// `all` with "Changed since trusted: …" added to the confirm of every
+/// action whose scripts name a file that differs from how it was when the
+/// definition was trusted. Running it stays allowed: the person confirms
+/// with the list in front of them (for a plan that runs scripts the confirm
+/// is part of the fingerprint the call must bring back). Told only with a
+/// baseline kept for exactly the definition read now.
+fn with_changed_since_trusted(loaded: &Loaded, mut all: Vec<Offered>) -> Vec<Offered> {
+    let Some(baseline) = stack_core::trust::load_baseline(&loaded.dir)
+        .filter(|b| loaded.definition_hash.as_deref() == Some(b.pin().as_str()))
+    else {
+        return all;
+    };
+    for o in &mut all {
+        let changes = baseline.clicked_changes(&clicked_content(loaded, &o.work));
+        if changes.is_empty() {
+            continue;
+        }
+        let list: Vec<String> = changes.iter().map(|c| c.describe()).collect();
+        o.confirm = format!(
+            "{}\n\nChanged since trusted: {}.",
+            o.confirm,
+            list.join("; ")
+        );
+    }
+    all
 }

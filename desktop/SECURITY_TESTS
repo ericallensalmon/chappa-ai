@@ -302,6 +302,31 @@ unlinking_the_workspace_file_stops_its_commands_and_disconnects_its_sources
 an_in_app_save_of_a_workspace_file_command_never_trusts_an_external_edit
 an_agent_token_cannot_start_stop_or_remove_workspace_commands
 
+# What runs without a click is trusted by its bytes: the files an argv
+# names inside its folder (never followed out of it), a source's script
+# folder (capped, refused past the cap), the files a stack runs on its own
+# and its rules file. A changed file runs nothing until it is trusted again;
+# a clicked verb's changed file is named in its confirm.
+the_files_an_argv_names_are_hashed_by_their_bytes
+a_named_script_that_is_not_there_yet_is_recorded_as_missing
+paths_outside_the_folder_are_named_never_followed
+a_link_out_of_the_folder_is_not_followed @unix
+a_tree_skips_dependencies_and_git_and_is_refused_past_the_cap
+a_changed_unattended_script_or_rules_file_changes_the_pinned_hash
+a_pin_mismatch_names_the_changed_files_only_with_the_pins_own_baseline
+a_status_script_changed_since_trusted_does_not_run_and_the_banner_names_it
+a_baseline_of_another_trust_names_no_file
+a_clicked_script_changed_since_trusted_is_named_in_its_confirm_and_the_job_keeps_its_hash
+a_rules_file_widened_since_trusted_clears_no_block_and_is_named
+an_auto_start_commands_script_is_in_the_project_trust_by_its_bytes
+content_over_the_cap_is_refused_with_its_reason
+an_undeclared_source_lets_go_of_its_block_only_under_trusted_content
+a_changed_workspace_launch_script_starts_nothing_until_its_bytes_are_trusted
+a_changed_workspace_launch_script_starts_nothing_at_the_next_launch_and_asks
+an_in_app_save_that_names_another_launch_script_is_not_trusted
+a_source_whose_script_changed_since_trusted_relaunches_into_review
+a_source_whose_files_changed_after_launch_cannot_be_trusted_until_relaunched
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set
@@ -340,6 +365,9 @@ the security-key prompt keeps its fixed palette
 the waiting list, the countdown pill and the Unprotected banner keep their fixed palette
 confirmation, trust and choice dialogs keep the fixed palette
 the gate status lines in Settings and the agent-boundary lines keep the fixed palette
+
+# A source's trust dialog shows what it runs, changed files first.
+lists the files a source runs, the ones changed since trusted before everything else
 
 [node]
 gh missing gives an empty list and one clear error

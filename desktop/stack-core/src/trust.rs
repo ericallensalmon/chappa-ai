@@ -19,16 +19,30 @@
 //! as canonical JSON (object keys sorted, no whitespace), so reformatting,
 //! comments and key order change nothing, and any changed value changes it.
 //!
-//! **What it does not cover:** the contents of files the definition names
-//! (a script's source, a compose file, a Dockerfile, the data-safety rule
-//! file). Those are reviewed like any other file in the project.
+//! **The files that run without a click.** The bytes of every project file
+//! named in the argv of a verb the runner runs on its own — `status`,
+//! `plan`, data-safety `marker` and `sample`, a mode's `catalog` and
+//! `resolve` hooks — and of the stack's data-safety rules file
+//! ([`unattended_content`], see [`crate::content_trust`]). A `git pull`
+//! that changes a status script is a new definition to the runner: it runs
+//! nothing until the person trusts it again. [`DefinitionTrust::hash`]
+//! combines the two ([`combined_hash`]).
+//!
+//! **What it shows but does not cover:** the files the verbs a person
+//! clicks run (`up`, `down`, `start`, `stop`, `restart`, `rebuild`, data
+//! and snapshot hooks). Their hashes are kept beside the trust
+//! ([`StackBaseline`]); a confirm that would run one that changed since
+//! says so, and the job records the hashes it ran with. Compose files,
+//! Dockerfiles and terraform folders are reviewed like any other file.
 
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_yaml::Value as YamlValue;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+use crate::content_trust::{ContentManifest, ContentSet, FileChange};
 use crate::credentials;
 use crate::definition::{ComponentDef, LoadError, StacksDocument, PROJECT_FILE_NAME};
 
@@ -38,8 +52,15 @@ pub const UNTRUSTED: &str = "none";
 /// The trusted view of a project's stack definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionTrust {
-    /// [`definition_trust_hash`], lowercase hex.
+    /// What is trusted and what the runner is pinned to:
+    /// [`combined_hash`] of `structure` and `unattended`, lowercase hex.
     pub hash: String,
+    /// [`definition_trust_hash`]: the definition's text alone.
+    pub structure: String,
+    /// The files the runner runs on its own ([`unattended_content`]).
+    pub unattended: ContentSet,
+    /// The files the clicked verbs run (shown, not part of `hash`).
+    pub on_click: ContentSet,
     /// The file the `stacks:` document came from.
     pub file: PathBuf,
     /// One entry per stack and component: what it can run, for the trust
@@ -48,18 +69,190 @@ pub struct DefinitionTrust {
 }
 
 /// Read the project's stack definition and the project commands its process
-/// components name, and hash them. `Ok(None)` when the project defines no
-/// stack.
+/// components name, and hash them with the files its unattended verbs run.
+/// `Ok(None)` when the project defines no stack.
 pub fn definition_trust(dir: &Path) -> Result<Option<DefinitionTrust>, LoadError> {
     let Some((file, doc)) = StacksDocument::load_from_project(dir)? else {
         return Ok(None);
     };
     let processes = project_processes(dir)?;
+    let structure = definition_trust_hash(&doc, &processes);
+    let (unattended, on_click) = definition_content(dir, &doc);
     Ok(Some(DefinitionTrust {
-        hash: definition_trust_hash(&doc, &processes),
+        hash: combined_hash(&structure, &unattended),
+        structure,
+        unattended,
+        on_click,
         commands: definition_commands(&doc, &processes),
         file,
     }))
+}
+
+/// Whether the runner runs the hook at `path` (as [`ComponentDef::hooks`]
+/// names it) on its own, without a click.
+pub fn is_unattended(path: &str) -> bool {
+    matches!(
+        path,
+        "status" | "plan" | "dataSafety.marker" | "dataSafety.sample"
+    ) || (path.starts_with("modes.") && (path.ends_with(".catalog") || path.ends_with(".resolve")))
+}
+
+/// The project files the definition's hooks name, split into those the
+/// runner runs on its own (with every stack's data-safety rules file) and
+/// those a click runs. Each hook's words are read against the component's
+/// `cwd` (the project folder by default) and kept only inside `dir`.
+pub fn definition_content(dir: &Path, doc: &StacksDocument) -> (ContentSet, ContentSet) {
+    let mut unattended = ContentSet::new();
+    let mut on_click = ContentSet::new();
+    for stack in doc.stacks.values() {
+        if let Some(rules) = stack.data_safety.as_ref().and_then(|d| d.rules.as_ref()) {
+            unattended.add_named(dir, dir, rules);
+        }
+        for c in stack.components.values() {
+            let cwd = c
+                .cwd
+                .as_ref()
+                .map(|d| dir.join(d))
+                .unwrap_or_else(|| dir.to_path_buf());
+            for (path, argv) in c.hooks() {
+                if is_unattended(&path) {
+                    unattended.add_argv(dir, &cwd, argv);
+                } else {
+                    on_click.add_argv(dir, &cwd, argv);
+                }
+            }
+        }
+    }
+    (unattended, on_click)
+}
+
+/// The unattended files alone (see [`definition_content`]).
+pub fn unattended_content(dir: &Path, doc: &StacksDocument) -> ContentSet {
+    definition_content(dir, doc).0
+}
+
+/// The hash a runner is pinned to: the definition's text hash and the
+/// digest of the files it runs on its own.
+pub fn combined_hash(structure: &str, unattended: &ContentSet) -> String {
+    combined_from_digest(structure, &unattended.digest())
+}
+
+fn combined_from_digest(structure: &str, digest: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"chappa stack definition v2\0");
+    h.update(structure.as_bytes());
+    h.update(b"\0");
+    h.update(digest.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The record name of a folder's [`StackBaseline`] in the app-private gate
+/// store ([`crate::gate_store`]).
+pub const BASELINE_RECORD: &str = "stack-content-trust";
+
+/// The stack's files as they were when the definition was trusted, kept in
+/// the app-private store beside the folder's other records. It decides
+/// nothing: it explains a pin mismatch ([`check_pin`]) and a clicked
+/// verb's changed files ([`StackBaseline::clicked_changes`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StackBaseline {
+    pub structure: String,
+    pub unattended: ContentManifest,
+    pub on_click: ContentManifest,
+}
+
+impl StackBaseline {
+    pub fn of(t: &DefinitionTrust) -> StackBaseline {
+        StackBaseline {
+            structure: t.structure.clone(),
+            unattended: t.unattended.manifest(),
+            on_click: t.on_click.manifest(),
+        }
+    }
+
+    /// The pin this baseline belongs to.
+    pub fn pin(&self) -> String {
+        combined_from_digest(&self.structure, &self.unattended.digest())
+    }
+
+    /// The clicked files in `now` (a set over some hooks' argv) that differ
+    /// from how they were trusted.
+    pub fn clicked_changes(&self, now: &ContentSet) -> Vec<FileChange> {
+        let mut trusted = self.on_click.clone();
+        trusted.files.extend(self.unattended.files.clone());
+        let named: std::collections::BTreeSet<&str> = now.entries().map(|(k, _)| k).collect();
+        trusted.files.retain(|k, _| named.contains(k.as_str()));
+        now.changes_since(&trusted)
+    }
+}
+
+/// Keep `t`'s files as the trusted ones for the stack in `dir`.
+pub fn save_baseline(dir: &Path, t: &DefinitionTrust) -> Result<(), String> {
+    crate::gate_store::for_dir(dir)
+        .and_then(|g| {
+            g.write(
+                crate::gate_store::Scope::Project,
+                BASELINE_RECORD,
+                &StackBaseline::of(t),
+            )
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// The kept baseline for the stack in `dir`, when there is a readable one.
+pub fn load_baseline(dir: &Path) -> Option<StackBaseline> {
+    crate::gate_store::for_dir(dir)
+        .ok()?
+        .read(crate::gate_store::Scope::Project, BASELINE_RECORD)
+        .ok()
+        .flatten()
+}
+
+/// How the definition as it is now stands against the hash a runner was
+/// pinned to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinCheck {
+    Trusted,
+    /// The definition's text is the trusted one; these files the runner
+    /// runs on its own changed since. Told only when the kept baseline
+    /// belongs to the pin, so a baseline cannot claim a change that is not
+    /// one.
+    FilesChanged(Vec<FileChange>),
+    /// Anything else: the definition changed, or there is nothing to tell
+    /// the difference with.
+    Untrusted,
+}
+
+/// [`PinCheck`] for `now` against `pin`, explained with `baseline`.
+pub fn check_pin(now: &DefinitionTrust, pin: &str, baseline: Option<&StackBaseline>) -> PinCheck {
+    if now.hash == pin {
+        return PinCheck::Trusted;
+    }
+    match baseline {
+        Some(b) if b.pin() == pin && b.structure == now.structure => {
+            PinCheck::FilesChanged(now.unattended.changes_since(&b.unattended))
+        }
+        _ => PinCheck::Untrusted,
+    }
+}
+
+/// The trust prompt's entries for the files a definition runs: what the
+/// runner runs on its own (changed ones first, against the kept baseline),
+/// then what clicks run.
+pub fn content_prompt(t: &DefinitionTrust, baseline: Option<&StackBaseline>) -> Vec<String> {
+    let mut out = t.unattended.prompt_entries(
+        "Files the stack runs on its own",
+        baseline.map(|b| &b.unattended),
+    );
+    if !t.on_click.is_empty() {
+        let shown: Vec<String> = t.on_click.entries().map(|(k, _)| visible(k)).collect();
+        out.push(format!(
+            "Files the stack's clicked verbs run (not part of the trust; a confirm says when one changed since): {}",
+            shown.join(", ")
+        ));
+    }
+    out
 }
 
 /// The `processes:` entries of the project's `chappa.yml`, as written.
@@ -608,6 +801,99 @@ stacks:
         }
         // A word holding a comma or a bracket cannot pass for two words.
         assert!(all.contains(r#"up: [node, "a, b", "x]"]"#), "{all}");
+    }
+
+    const SCRIPTED: &str = r#"
+stacks:
+  app:
+    dataSafety: { rules: stack/data-safety.yml }
+    components:
+      app:
+        driver: script
+        up: [node, scripts/up.js]
+        status: [node, scripts/status.js]
+        plan: [node, scripts/plan.js]
+"#;
+
+    fn scripted() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        std::fs::create_dir_all(d.join("scripts")).unwrap();
+        std::fs::create_dir_all(d.join("stack")).unwrap();
+        std::fs::write(d.join("chappa.yml"), SCRIPTED).unwrap();
+        for f in ["up", "status", "plan"] {
+            std::fs::write(d.join(format!("scripts/{f}.js")), format!("// {f}\n")).unwrap();
+        }
+        std::fs::write(d.join("stack/data-safety.yml"), "rules: []\n").unwrap();
+        tmp
+    }
+
+    #[test]
+    fn a_changed_unattended_script_or_rules_file_changes_the_pinned_hash() {
+        let tmp = scripted();
+        let d = tmp.path();
+        let t = definition_trust(d).unwrap().unwrap();
+        let unattended: Vec<&str> = t.unattended.entries().map(|(k, _)| k).collect();
+        assert_eq!(
+            unattended,
+            [
+                "scripts/plan.js",
+                "scripts/status.js",
+                "stack/data-safety.yml"
+            ]
+        );
+        let clicked: Vec<&str> = t.on_click.entries().map(|(k, _)| k).collect();
+        assert_eq!(clicked, ["scripts/up.js"]);
+        for (file, extra) in [
+            ("scripts/status.js", "// one more line\n"),
+            ("scripts/plan.js", "x\n"),
+            ("stack/data-safety.yml", "# allow: ['.*']\n"),
+        ] {
+            let before = std::fs::read(d.join(file)).unwrap();
+            let mut after = before.clone();
+            after.extend_from_slice(extra.as_bytes());
+            std::fs::write(d.join(file), &after).unwrap();
+            let now = definition_trust(d).unwrap().unwrap();
+            assert_ne!(now.hash, t.hash, "{file}");
+            assert_eq!(now.structure, t.structure, "{file}: text unchanged");
+            std::fs::write(d.join(file), &before).unwrap();
+            assert_eq!(definition_trust(d).unwrap().unwrap().hash, t.hash, "{file}");
+        }
+        // A clicked verb's script is shown, not trusted by content.
+        std::fs::write(d.join("scripts/up.js"), "// changed\n").unwrap();
+        assert_eq!(definition_trust(d).unwrap().unwrap().hash, t.hash);
+    }
+
+    #[test]
+    fn a_pin_mismatch_names_the_changed_files_only_with_the_pins_own_baseline() {
+        let tmp = scripted();
+        let d = tmp.path();
+        let t = definition_trust(d).unwrap().unwrap();
+        let baseline = StackBaseline::of(&t);
+        assert_eq!(baseline.pin(), t.hash);
+        assert_eq!(check_pin(&t, &t.hash, Some(&baseline)), PinCheck::Trusted);
+        std::fs::write(d.join("scripts/status.js"), "// status\n// more\n").unwrap();
+        let now = definition_trust(d).unwrap().unwrap();
+        match check_pin(&now, &t.hash, Some(&baseline)) {
+            PinCheck::FilesChanged(c) => {
+                assert_eq!(c.len(), 1);
+                assert_eq!(c[0].describe(), "scripts/status.js: changed (+1 −0 lines)");
+            }
+            other => panic!("{other:?}"),
+        }
+        // No baseline, or one of another pin: nothing is claimed.
+        assert_eq!(check_pin(&now, &t.hash, None), PinCheck::Untrusted);
+        let other = StackBaseline {
+            structure: "0".repeat(64),
+            ..baseline.clone()
+        };
+        assert_eq!(check_pin(&now, &t.hash, Some(&other)), PinCheck::Untrusted);
+        let prompt = content_prompt(&now, Some(&baseline)).join("\n");
+        assert!(
+            prompt.starts_with("Files the stack runs on its own changed since trusted (1 file):"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("scripts/up.js"), "{prompt}");
     }
 
     #[test]

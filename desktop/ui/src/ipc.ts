@@ -1823,6 +1823,10 @@ export interface SourceTrustDto {
   /** It is sent the rows of other sources' items it adds to, when they
    *  change. Absent from listings of older builds. */
   ownerUpdates?: boolean;
+  /** For a launched source, what it runs by content: entries of a heading
+   *  line and indented file lines, files changed since it was last trusted
+   *  first. Absent for an attached source and from older builds. */
+  content?: string[];
   hash: string;
 }
 

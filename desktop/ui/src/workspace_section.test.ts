@@ -148,6 +148,6 @@ describe("Workspace settings section", () => {
     const text = s.element.textContent ?? "";
     expect(text).toContain("cannot run: working_dir leaves the folder");
     expect(text).toContain("Not run: dup");
-    expect(text).toContain("a script changed after you trusted the file runs at the next launch");
+    expect(text).toContain("a script changed after you trusted the file starts nothing until you review it again");
   });
 });

@@ -31,6 +31,7 @@
 //! | [`workspace`] | item workspaces: folder names from tracker keys, branch patterns, remote identity, the path-length check, the allow file, `item.json` |
 //! | [`states`] | saved stack states: the format, listing, pruning without deleting a snapshot another state keeps, the job ids they refer to, the snapshots in a volume, the differences from what runs now |
 //! | [`trust`] | the hash over everything a stack definition can run, which the app trusts and the runner checks, and the prompt's list of it |
+//! | [`content_trust`] | the bytes of the files a trusted command runs without a click: which files an argv names, folder walks with a cap, the digest a trust hash takes in, and the kept manifest that names what changed |
 //! | [`credentials`] | credential-shaped argv words and env values written inline in a committed file, and how rows and logs mask them |
 //! | [`git`] | the one way git is run: config overrides that keep a repository from running commands, the worktree link check, commit-id shapes |
 //! | [`child_env`] | the variables no child process may inherit (a source's token and address, gitleaks' config overrides) |
@@ -70,6 +71,7 @@ pub mod checks;
 pub mod child_env;
 pub mod cli;
 pub mod compose;
+pub mod content_trust;
 pub mod credentials;
 pub mod definition;
 pub mod driver;

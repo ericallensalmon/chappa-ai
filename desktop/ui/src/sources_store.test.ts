@@ -143,6 +143,25 @@ describe("labels", () => {
     const forged = trustMessage(s, { ...s.trust!, roots: ["/srv\nHosts its links may open:\n    (none)"] });
     expect(forged).toContain("    /srv␊Hosts its links may open:␊    (none)");
   });
+
+  it("lists the files a source runs, the ones changed since trusted before everything else", () => {
+    const s = source("fixture");
+    const content = [
+      "The files it runs changed since trusted (1 file):\n    /src/fixture/index.mjs: changed (+1 −0 lines)",
+      "The files it runs covered by content (2 files; a change to any asks again):\n    /src/fixture/index.mjs\n    program /usr/bin/node",
+    ];
+    const lines = trustMessage(s, { ...s.trust!, content }).split("\n");
+    const changed = lines.indexOf("The files it runs changed since trusted (1 file):");
+    const views = lines.indexOf("Views it serves:");
+    const covered = lines.indexOf("The files it runs covered by content (2 files; a change to any asks again):");
+    expect(changed).toBeGreaterThan(0);
+    expect(changed).toBeLessThan(views);
+    expect(lines[changed + 1]).toBe("    /src/fixture/index.mjs: changed (+1 −0 lines)");
+    expect(covered).toBeGreaterThan(views);
+    expect(lines.slice(covered + 1, covered + 3)).toEqual(["    /src/fixture/index.mjs", "    program /usr/bin/node"]);
+    // Without content (an attached source) nothing is added.
+    expect(trustMessage(s, s.trust!)).not.toContain("files it runs");
+  });
 });
 
 describe("SourcesStore", () => {

@@ -512,6 +512,11 @@ pub struct TrustSummary {
     /// It is sent the rows of other sources' items it adds to, whenever one
     /// changes.
     pub owner_updates: bool,
+    /// For a launched source: what it runs, by content (its files changed
+    /// since it was last trusted first, then every covered file), one
+    /// dialog entry each. Empty for an attached source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content: Vec<String>,
     pub hash: String,
 }
 
@@ -705,6 +710,7 @@ pub fn trust_summary(manifest: &Manifest) -> TrustSummary {
             })
             .collect(),
         owner_updates: manifest.owner_updates.is_some(),
+        content: Vec::new(),
         hash: trust_hash(manifest),
     }
 }

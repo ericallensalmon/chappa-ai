@@ -62,7 +62,8 @@ pub struct Loaded {
     pub slot: u32,
     /// The work item bound to this slot and its worktrees.
     pub binding: Binding,
-    /// [`stack_core::trust::definition_trust_hash`] of what was read: what
+    /// [`stack_core::trust::DefinitionTrust::hash`] of what was read (the
+    /// definition and the bytes of the files it runs on its own): what
     /// the source compares with the hash the person trusted before it runs
     /// anything. `None` when it could not be computed.
     pub definition_hash: Option<String>,

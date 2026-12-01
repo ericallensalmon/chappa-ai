@@ -658,6 +658,7 @@ fn record(id: &str, created: &str, status: JobStatus) -> JobRecord {
         result: JobRecord::result_path(&work, id),
         work: JobWork::Gc,
         trusted_definition: None,
+        content: Default::default(),
         report: None,
         error: None,
         actor: None,

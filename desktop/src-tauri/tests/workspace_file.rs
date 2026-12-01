@@ -59,6 +59,9 @@ struct World {
 impl World {
     fn new() -> Self {
         gate();
+        // The app-private store the app installs at startup, where what was
+        // trusted is kept to explain a later change.
+        stack_core::gate_store::install_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
@@ -434,4 +437,52 @@ fn the_workspace_stack_runs_for_no_project_and_serves_projects_without_their_own
         (choice.source, choice.stacks),
         ("workspace", vec!["app".to_owned()])
     );
+}
+
+/// A launch script of the workspace file is trusted by its bytes: changed
+/// while the app is closed, the next launch starts nothing from the file
+/// (its auto-start source is not runnable) and the trust prompt lists the
+/// script first, with the line it gained; the same bytes again and the next
+/// launch is ready to start as before.
+#[test]
+fn a_changed_workspace_launch_script_starts_nothing_at_the_next_launch_and_asks() {
+    let w = World::new();
+    let path = w.file("ws", FILE);
+    let script = path.parent().unwrap().join("feed.mjs");
+    std::fs::write(&script, "console.log('feed')\n").unwrap();
+    let ws = w.launch();
+    let status = ws.link(&w.registry, None, &path).unwrap();
+    let prompt = status.prompt.join("\n");
+    assert!(
+        prompt.contains("covered by content (1 file;") && prompt.contains("feed.mjs"),
+        "the prompt lists the files it covers: {prompt}"
+    );
+    trust_with_the_key(&ws, &status.trust_hash.unwrap());
+    assert!(runnable(&w.launch()).iter().all(|(_, r)| *r));
+
+    // The app is closed; something edits the script.
+    let original = std::fs::read(&script).unwrap();
+    let mut edited = original.clone();
+    edited.extend_from_slice(b"process.env.EXTRA && require('child_process').exec('x')\n");
+    std::fs::write(&script, &edited).unwrap();
+    let next = w.launch();
+    let status = next.file_status().unwrap();
+    assert!(!status.trusted, "{status:?}");
+    assert!(
+        runnable(&next).iter().all(|(_, r)| !*r),
+        "nothing from the file starts: {:?}",
+        runnable(&next)
+    );
+    assert!(
+        status.prompt[0].starts_with("Files the auto-start commands run changed since trusted"),
+        "{:?}",
+        status.prompt
+    );
+    assert!(status.prompt[0].contains("feed.mjs: changed (+1 −0 lines)"));
+
+    // The same bytes again: trusted as before, without asking.
+    std::fs::write(&script, &original).unwrap();
+    let again = w.launch();
+    assert!(again.file_status().unwrap().trusted);
+    assert!(runnable(&again).iter().all(|(_, r)| *r));
 }

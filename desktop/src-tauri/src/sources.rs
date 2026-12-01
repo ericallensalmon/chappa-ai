@@ -74,6 +74,7 @@ use manifest::{
     WORKFLOWS_POLL, WORKFLOWS_VIEW,
 };
 use owner_updates::{pushes_after_poll, sent_key, OverlaySide, OwnerPush, PushQueue};
+use stack_core::content_trust::{ContentSet, FileState};
 use store::{AttachedSource, SourceStore};
 pub use store::{KeyMatch, PromptPolicy};
 use verdicts::{RememberedStack, SavedVerdict, Undeclared, VerdictStore};
@@ -291,11 +292,25 @@ struct SourceState {
     /// update (see [`owner_updates`]); forgotten on relaunch and re-trust,
     /// so it hears every row once more.
     owner_sent: BTreeMap<String, String>,
+    /// What a launched source runs, by its bytes at launch (see
+    /// [`LaunchContent`]); part of its trust hash. `None` for an attached
+    /// source, or a launch that has not said what it runs.
+    launch_content: Option<LaunchContent>,
 }
 
 impl SourceState {
     fn cancelled(&self, generation: u64) -> bool {
         self.generation != generation
+    }
+
+    /// The trust hash of `manifest` as this source runs it: the manifest's
+    /// own hash, combined with the digest of what it runs when it was
+    /// launched (see [`source_trust_hash`]).
+    fn trust_hash_of(&self, manifest: &Manifest) -> String {
+        source_trust_hash(
+            &manifest::trust_hash(manifest),
+            self.launch_content.as_ref().map(|c| &c.set),
+        )
     }
 
     /// Whether a cached VIEW payload names `path` as a `panel` action's
@@ -309,6 +324,151 @@ impl SourceState {
                 .any(|f| matches!(&f.action, SourceAction::Panel { endpoint, .. } if endpoint == path))
         })
     }
+}
+
+/// A launched source's trust hash: the manifest's hash alone when nothing
+/// is known about what it runs, else a hash over it and the digest of the
+/// files it runs, so a changed script or program is a source that asks
+/// again.
+pub fn source_trust_hash(manifest_hash: &str, content: Option<&ContentSet>) -> String {
+    match content {
+        None => manifest_hash.to_owned(),
+        Some(c) => project_model::hash::content_hash(
+            format!("chappa source trust v2\0{manifest_hash}\0{}", c.digest()).as_bytes(),
+        ),
+    }
+}
+
+/// What a launched source runs, read at launch: the program its command
+/// names (resolved the way the launch resolves it, hashed by its bytes)
+/// and every file in the folder of its script argument (the first argument
+/// naming an existing file), without `node_modules` and `.git`, capped. The
+/// command words and folder are kept so the trust answer can read the same
+/// files again and refuse when they moved on since the launch.
+#[derive(Debug, Clone)]
+pub struct LaunchContent {
+    cwd: PathBuf,
+    words: Vec<String>,
+    pub set: ContentSet,
+}
+
+impl LaunchContent {
+    /// Read what `words` (the command as written: a list, or a shell line
+    /// split on spaces) run from `cwd`.
+    pub fn read(cwd: &Path, words: &[String]) -> LaunchContent {
+        LaunchContent {
+            cwd: cwd.to_path_buf(),
+            words: words.to_vec(),
+            set: launch_content_set(cwd, words),
+        }
+    }
+
+    /// The same files read again now.
+    fn reread(&self) -> ContentSet {
+        launch_content_set(&self.cwd, &self.words)
+    }
+}
+
+/// See [`LaunchContent`].
+fn launch_content_set(cwd: &Path, words: &[String]) -> ContentSet {
+    let mut set = ContentSet::new();
+    let Some(program) = words.first().map(|w| w.trim_matches(['"', '\''])) else {
+        return set;
+    };
+    let named = Path::new(program);
+    let resolved = if named.components().count() > 1 || named.is_absolute() {
+        let p = if named.is_absolute() {
+            named.to_path_buf()
+        } else {
+            cwd.join(named)
+        };
+        p.is_file().then_some(p)
+    } else {
+        crate::run_as::resolve_program(program)
+    };
+    match resolved {
+        Some(p) => set.insert_state(&format!("program {}", p.display()), program_state(&p)),
+        None => set.insert_state(&format!("program {program}"), FileState::Missing),
+    }
+    for word in &words[1..] {
+        let word = word.trim_matches(['"', '\'']);
+        if word.is_empty() || word.starts_with('-') {
+            continue;
+        }
+        let p = Path::new(word);
+        let p = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        if p.is_file() {
+            if let Some(dir) = p.parent() {
+                set.add_tree(
+                    &format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR),
+                    dir,
+                );
+            }
+            break;
+        }
+    }
+    set
+}
+
+/// A program's state by its bytes, hashed once per path, length and
+/// modification time for the life of the app: a source restarts often and
+/// its program (an interpreter) can be large.
+fn program_state(path: &Path) -> FileState {
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static SEEN: std::sync::OnceLock<Mutex<BTreeMap<Key, FileState>>> = std::sync::OnceLock::new();
+    let Ok(meta) = std::fs::metadata(path) else {
+        return FileState::Missing;
+    };
+    let key: Key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(s) = seen.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return s.clone();
+    }
+    let state = match stack_core::content_trust::hash_file(path) {
+        Ok((sha256, bytes)) => FileState::File { sha256, bytes },
+        Err(_) => FileState::Missing,
+    };
+    seen.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, state.clone());
+    state
+}
+
+/// The trust dialog's summary of `manifest` as `state` runs it: what the
+/// manifest declares, the files it runs (changed ones first, against what
+/// was kept when it was last trusted; count and list), and `hash`, the one
+/// [`SourceState::trust_hash_of`] gave.
+fn summary_of(state: &SourceState, manifest: &Manifest, hash: String) -> TrustSummary {
+    let mut summary = trust_summary(manifest);
+    summary.hash = hash;
+    if let Some(c) = &state.launch_content {
+        let kept = match &state.origin {
+            Origin::Launched { project_path, .. } => stack_core::gate_store::for_dir(project_path)
+                .ok()
+                .and_then(|g| {
+                    g.read(
+                        stack_core::gate_store::Scope::Project,
+                        &content_record(&state.key),
+                    )
+                    .ok()
+                    .flatten()
+                }),
+            Origin::Attached { .. } => None,
+        };
+        summary.content = c.set.prompt_entries("The files it runs", kept.as_ref());
+    }
+    summary
+}
+
+/// The gate-store record name of a source's files as trusted (kept to say
+/// what changed at the next prompt; it decides nothing).
+fn content_record(key: &str) -> String {
+    let digest = project_model::hash::content_hash(key.as_bytes());
+    format!("source-content-{}", &digest[..32])
 }
 
 /// The last payload per panel path, most recently fetched last, at most
@@ -587,6 +747,8 @@ impl Sources {
             state.last_error = None;
             state.trusted = false;
             state.owner_sent.clear();
+            // What this launch runs is read for it (`set_launch_content`).
+            state.launch_content = None;
             for view in state.views.values_mut() {
                 view.refreshing = false;
                 view.failures = 0;
@@ -634,6 +796,32 @@ impl Sources {
         if let Some(state) = self.lock().sources.get_mut(&key) {
             state.launch_folder = Some(folder);
         }
+    }
+
+    /// What this launch of a source runs, read just before it spawns (see
+    /// [`LaunchContent`]): its trust hash covers it, so a source whose
+    /// script or program changed since it was trusted comes up needing
+    /// review.
+    pub fn set_launch_content(&self, project_path: &Path, command: &str, content: LaunchContent) {
+        let key = SourceStore::launched_key(project_path, command);
+        if let Some(state) = self.lock().sources.get_mut(&key) {
+            state.launch_content = Some(content);
+        }
+    }
+
+    /// Whether the launched source `command` of `project_path` runs content
+    /// the person trusted: trusted now, with what it runs part of that
+    /// trust. Only such a source is restarted when its watched files
+    /// change (a restart re-reads what it runs; anything else waits for
+    /// review).
+    pub fn is_content_trusted(&self, project_path: &Path, command: &str) -> bool {
+        let key = SourceStore::launched_key(project_path, command);
+        self.lock().sources.get(&key).is_some_and(|s| {
+            s.trusted
+                && s.launch_content
+                    .as_ref()
+                    .is_some_and(|c| c.set.refusal().is_none())
+        })
     }
 
     /// The spawn failed after [`Sources::prepare_launch`]: nothing to wait for.
@@ -806,6 +994,8 @@ impl Sources {
             state.last_error = None;
             state.trusted = false;
             state.owner_sent.clear();
+            // What this launch runs is read for it (`set_launch_content`).
+            state.launch_content = None;
             state.generation
         };
         self.notify();
@@ -879,6 +1069,17 @@ impl Sources {
             if !trust {
                 return Ok(());
             }
+            // What it runs is trusted by its bytes as read at launch: a set
+            // over its cap is refused, and so are files that moved on
+            // since the launch (the trust would cover what is not running).
+            if let Some(content) = &inner.sources[&key].launch_content {
+                if let Some(why) = content.set.refusal() {
+                    return Err(format!("This source cannot be trusted: {why}."));
+                }
+                if content.reread() != content.set {
+                    return Err("the source's files changed after it was launched; nothing was trusted. Restart it to review what it runs now".into());
+                }
+            }
             // The person's key approves exactly this manifest first.
             crate::touch_gate::require(&crate::touch_gate::Action {
                 kind: person_gate::grant::ActionKind::TrustSource,
@@ -897,6 +1098,20 @@ impl Sources {
             }
             store.mark_trusted(&key, hash)?;
             let state = inner.sources.get_mut(&key).expect("looked up above");
+            if let (Some(content), Origin::Launched { project_path, .. }) =
+                (&state.launch_content, &state.origin)
+            {
+                let kept = stack_core::gate_store::for_dir(project_path).and_then(|g| {
+                    g.write(
+                        stack_core::gate_store::Scope::Project,
+                        &content_record(&key),
+                        &content.set.manifest(),
+                    )
+                });
+                if let Err(e) = kept {
+                    log::warn!("[sources] {key}: the trusted files' record was not kept: {e}");
+                }
+            }
             state.trusted = true;
             state.owner_sent.clear();
             if state.status == SourceStatus::NeedsReview {
@@ -1150,7 +1365,9 @@ impl Sources {
         };
         {
             let mut inner = self.lock();
-            let hash = manifest::trust_hash(&manifest);
+            let Some(hash) = inner.sources.get(key).map(|s| s.trust_hash_of(&manifest)) else {
+                return RunEnd::Cancelled;
+            };
             let trusted = inner
                 .store
                 .as_ref()
@@ -1192,7 +1409,7 @@ impl Sources {
                 );
             }
             state.views = views;
-            state.trust = Some(trust_summary(&manifest));
+            state.trust = Some(summary_of(state, &manifest, hash));
             state.manifest = Some(manifest);
             state.trusted = trusted;
             state.last_error = None;
@@ -2504,6 +2721,7 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         panels: PanelCache::default(),
         launch_folder: None,
         owner_sent: BTreeMap::new(),
+        launch_content: None,
     }
 }
 
