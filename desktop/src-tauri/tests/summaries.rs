@@ -91,6 +91,22 @@ fn exiting_tool() -> (String, Vec<String>) {
     )
 }
 
+/// The newest ledger row of `record_id` once `ready` holds for it. The ledger
+/// is written after the record head, so a test that saw the head must still
+/// wait for the row.
+const BUILT: &str = "## Build\n- ok";
+
+fn ledger_row(w: &World, record_id: &str, ready: impl Fn(&Run) -> bool) -> Run {
+    wait_until(|| {
+        w.records
+            .runs(record_id, 20)
+            .ok()?
+            .into_iter()
+            .next()
+            .filter(|r| ready(r))
+    })
+}
+
 fn wait_until<T>(mut pred: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -289,9 +305,10 @@ fn a_printed_summary_lands_on_the_current_run_and_a_later_one_replaces_it() {
         listed.last_run.unwrap().summary.as_deref(),
         Some("first draft")
     );
-    let runs = w.records.runs("s-osc", 20).unwrap();
+    // The ledger row is written after the record head; wait for it too.
+    let row = ledger_row(&w, "s-osc", |r| r.summary.is_some());
     assert_eq!(
-        (runs[0].summary.as_deref(), runs[0].summary_source),
+        (row.summary.as_deref(), row.summary_source),
         (Some("first draft"), Some(SummarySource::Osc))
     );
     let event = sink.summaries().into_iter().next().expect("term://summary");
@@ -308,10 +325,8 @@ fn a_printed_summary_lands_on_the_current_run_and_a_later_one_replaces_it() {
     handle.feed(b"\x1b]777;summary;## Build\n- ok\x07");
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(sink.summaries().len(), 2, "the repeat emitted nothing");
-    assert_eq!(
-        w.records.runs("s-osc", 20).unwrap()[0].summary.as_deref(),
-        Some("## Build\n- ok")
-    );
+    let built = ledger_row(&w, "s-osc", |r| r.summary.as_deref() == Some(BUILT));
+    assert_eq!(built.summary.as_deref(), Some(BUILT));
 
     // The run-uuid rule: a fact for another run never touches the head.
     w.records
@@ -344,7 +359,7 @@ fn a_summary_printed_on_the_way_out_still_lands() {
         "{:?}",
         run.tail
     );
-    let ledger = &w.records.runs("s-exit", 20).unwrap()[0];
+    let ledger = &ledger_row(&w, "s-exit", |r| r.status != ProcessStatus::Running);
     assert_eq!(
         (ledger.status, ledger.summary.as_deref()),
         (ProcessStatus::Exited, Some("build ok, 3 warnings"))
@@ -394,7 +409,7 @@ fn credentials_in_a_tail_or_a_summary_are_masked_before_they_are_stored() {
         run.summary,
         Some(format!("migrated postgresql://app:{MASK}@db/x"))
     );
-    let ledger = &w.records.runs("s-cred", 20).unwrap()[0];
+    let ledger = &ledger_row(&w, "s-cred", |r| r.status != ProcessStatus::Running);
     let served = serde_json::to_string(ledger).unwrap();
     assert!(!served.contains("s3cr3t"), "{served}");
     let masked_line = format!("login: API_TOKEN={MASK}");
