@@ -512,7 +512,7 @@ export class PrsView {
     r.forge.textContent = prForgeLine(row);
     r.number.textContent = row.number;
     r.title.textContent = row.title;
-    r.title.title = `Show ${row.repo}${row.number}`;
+    r.title.title = row.title;
     r.by.textContent = prByLine(row);
     r.why.textContent = row.why.join(" · ");
     r.status.textContent = "";

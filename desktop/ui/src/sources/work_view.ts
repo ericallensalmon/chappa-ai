@@ -639,7 +639,7 @@ export class WorkView {
     r.active.hidden = !row.active;
     r.key.textContent = row.key;
     r.title.textContent = row.hasTitle ? row.title : "(no title)";
-    r.title.title = `Show ${row.key}`;
+    r.title.title = row.title;
     r.meta.textContent = meta;
     r.meta.title = meta;
     r.chips.textContent = "";

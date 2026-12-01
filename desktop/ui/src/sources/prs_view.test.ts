@@ -87,6 +87,17 @@ describe("PrsView", () => {
     v.dispose();
   });
 
+  it("a long title stays inside its cell and shows in full on hover", () => {
+    const long = "A title long enough to need more room than the title column gives it on a narrow window ".repeat(3).trim();
+    const v = new PrsView(deps());
+    v.update(input([payload("a", prsBody([pr("#1", { title: long })]))]));
+    const title = row(v, "github/owner/repo/#1").querySelector<HTMLElement>(".chappa-sv-title")!;
+    expect(title.textContent).toBe(long);
+    expect(title.title).toBe(long);
+    expect(document.head.textContent).toMatch(/\.chappa-dt-main\{[^}]*max-width:100%/);
+    v.dispose();
+  });
+
   it("a reason that says something no chip says stays under the title; the age is short", () => {
     const v = new PrsView(deps());
     v.update(input([payload("a", prsBody([pr("#1", { reasons: ["still a draft", "the release branch is frozen"], state: "draft", lastTouchedUtc: "2026-01-14T10:00:00Z" })]))]));

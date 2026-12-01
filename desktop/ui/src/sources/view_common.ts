@@ -118,7 +118,7 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-dt-cell{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;overflow-wrap:anywhere;font:12px system-ui,sans-serif;color:#d6d8dc;}
 .chappa-dt-chips{display:flex;flex-wrap:wrap;gap:3px;}
 .chappa-dt-chips:empty{display:none;}
-.chappa-dt-main{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;border:0;background:none;padding:0;color:#e6e8ec;font:600 13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-dt-main{display:-webkit-box;max-width:100%;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;border:0;background:none;padding:0;color:#e6e8ec;font:600 13px system-ui,sans-serif;text-align:left;cursor:pointer;}
 .chappa-dt-main:hover{text-decoration:underline;}
 .chappa-dt-sub{font:11px system-ui,sans-serif;color:#8b949e;}
 .chappa-dt-sub:empty{display:none;}
