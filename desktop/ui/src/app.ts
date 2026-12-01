@@ -6228,8 +6228,10 @@ export class App {
   /** The workspace file's trust prompt, when its content is not trusted:
    *  exactly what the file runs; Trust records it (the person's key approves
    *  it) and answers the auto-start commands that may start now. */
-  private async askWorkspaceTrust(status: ipc.WorkspaceFileStatusDto): Promise<string[]> {
-    if (!status.path || status.trusted || status.error || !status.trustHash) return [];
+  private async askWorkspaceTrust(status: ipc.WorkspaceFileStatusDto | null | undefined): Promise<string[]> {
+    // Anything but a status naming an untrusted, loaded file asks nothing
+    // (no workspace state answers nothing at all).
+    if (!status?.path || status.trusted || status.error || !status.trustHash) return [];
     const hash = status.trustHash;
     const ok = await this.ask("trust:workspace", () => this.workspaceTrustDialog(status.prompt));
     if (!ok) return [];
