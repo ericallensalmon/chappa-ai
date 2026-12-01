@@ -50,34 +50,34 @@ import {
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
 const TAG_CSS =
-  "flex:none;font:11px ui-monospace,monospace;color:#8b949e;padding:1px 6px;border:1px solid #262a31;border-radius:10px;";
-const MUTED_CSS = "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8b949e;font:12px ui-monospace,monospace;";
+  "flex:none;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);padding:1px 6px;border:1px solid var(--ui-border-control);border-radius:10px;";
+const MUTED_CSS = "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-mono);";
 const NAME_CSS = "flex:0 1 200px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 const SMALL_BTN_CSS =
-  "flex:none;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;" +
-  "font:11px system-ui,sans-serif;cursor:pointer;padding:3px 8px;";
+  "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:3px 8px;";
 const INPUT_CSS =
-  "background:#0d0e10;color:#d6d8dc;border:1px solid #2a2c31;border-radius:4px;padding:3px 6px;" +
-  "font:12px ui-monospace,monospace;outline:none;min-width:0;";
+  "background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:3px 6px;" +
+  "font:var(--ui-size-small) var(--ui-font-mono);outline:none;min-width:0;";
 const SELECT_CSS =
-  "background:#16181d;color:#d6d8dc;border:1px solid #2a2c31;border-radius:4px;padding:3px 6px;" +
-  "font:12px system-ui,sans-serif;outline:none;";
-const HINT_CSS = "font:11px system-ui,sans-serif;color:#8b949e;padding:0 0 6px;line-height:1.45;";
-const ERROR_CSS = "font:12px system-ui,sans-serif;color:#f0b429;padding:4px 0;white-space:pre-wrap;";
+  "background:var(--ui-bg-control);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:3px 6px;" +
+  "font:var(--ui-size-small) var(--ui-font-sans);outline:none;";
+const HINT_CSS = "font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);padding:0 0 6px;line-height:1.45;";
+const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);padding:4px 0;white-space:pre-wrap;";
 
 // The modal: a backdrop over the pane, a 560px column of label/control rows.
 const BACKDROP_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:70;display:flex;align-items:center;" +
-  "justify-content:center;background:rgba(0,0,0,.55);";
+  "justify-content:center;background:var(--ui-backdrop);";
 const BOX_CSS =
   "width:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow-y:auto;" +
-  "background:#1b1d21;border:1px solid #2a2c31;border-radius:8px;padding:16px 18px;" +
-  "color:#d6d8dc;font:13px system-ui,sans-serif;box-shadow:0 8px 32px rgba(0,0,0,.6);";
+  "background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-lg);padding:16px 18px;" +
+  "color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);box-shadow:0 8px 32px var(--ui-shadow-strong);";
 const FIELD_CSS = "display:flex;align-items:center;gap:10px;padding:5px 0;";
-const FIELD_LABEL_CSS = "flex:0 0 120px;color:#adb3bd;";
+const FIELD_LABEL_CSS = "flex:0 0 120px;color:var(--ui-text-secondary);";
 const BUTTON_ROW_CSS = "display:flex;justify-content:flex-end;gap:8px;padding-top:12px;";
 const OK_BTN_CSS =
-  "border:1px solid #3b6fb0;border-radius:4px;background:#244a7a;color:#e6edf3;font:12px system-ui,sans-serif;cursor:pointer;padding:4px 12px;";
+  "border:1px solid var(--ui-primary-border);border-radius:var(--ui-radius-sm);background:var(--ui-primary-bg);color:var(--ui-text-on-accent);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:4px 12px;";
 
 /** Unique-id source for the modal's `<label for>` associations. */
 let ids = 0;
@@ -387,7 +387,7 @@ export class AgentsSection {
     toggle.type = "checkbox";
     toggle.checked = tool.enabled;
     toggle.title = "Offer this tool in the New agent menu";
-    toggle.style.cssText = "flex:none;accent-color:#5ea6ff;";
+    toggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
     toggle.dataset.field = "enabled";
     // Handlers resolve the tool BY ID at click time, never from the closure:
     // the store is the truth and a row can outlive an edit (see `sync`).
@@ -569,7 +569,7 @@ export class AgentsSection {
   private boolSetting(card: HTMLElement, label: string, setting: keyof Settings, why: string): HTMLInputElement {
     const input = document.createElement("input");
     input.type = "checkbox";
-    input.style.cssText = "flex:none;accent-color:#5ea6ff;";
+    input.style.cssText = "flex:none;accent-color:var(--ui-accent);";
     input.dataset.setting = setting;
     input.addEventListener("change", () => {
       void this.settings.update({ [setting]: input.checked } as Partial<Settings>);
@@ -614,7 +614,7 @@ export class AgentsSection {
     box.style.cssText = BOX_CSS;
     wrap.appendChild(box);
     const title = document.createElement("div");
-    title.style.cssText = "font:600 15px system-ui,sans-serif;padding-bottom:8px;";
+    title.style.cssText = "font:600 15px var(--ui-font-sans);padding-bottom:8px;";
     title.textContent = draft.originalId ? "Edit agent tool" : "New agent tool";
     box.appendChild(title);
 
@@ -691,7 +691,7 @@ export class AgentsSection {
     ttyToggle.type = "checkbox";
     ttyToggle.checked = docker ? docker.tty !== false : true;
     ttyToggle.dataset.field = "tty";
-    ttyToggle.style.cssText = "flex:none;accent-color:#5ea6ff;";
+    ttyToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
     const busyContainerInput = document.createElement("input");
     busyContainerInput.type = "number";
     busyContainerInput.min = "0";
@@ -765,7 +765,7 @@ export class AgentsSection {
     // (or a wrapper script) can still be resumed.
     const resumeHead = document.createElement("div");
     resumeHead.className = "chappa-agent-resume-head";
-    resumeHead.style.cssText = "font:600 12px system-ui,sans-serif;color:#adb3bd;padding:10px 0 2px;";
+    resumeHead.style.cssText = "font:600 var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-secondary);padding:10px 0 2px;";
     resumeHead.textContent = "Resume";
     box.appendChild(resumeHead);
     box.appendChild(
@@ -879,7 +879,7 @@ export class AgentsSection {
     anyArgsToggle.type = "checkbox";
     anyArgsToggle.checked = tool.agent_args_any ?? false;
     anyArgsToggle.dataset.field = "agent_args_any";
-    anyArgsToggle.style.cssText = "flex:none;accent-color:#5ea6ff;";
+    anyArgsToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
     const anyArgsLabel = document.createElement("label");
     anyArgsLabel.style.cssText = "display:flex;gap:6px;align-items:center;";
     anyArgsLabel.append(anyArgsToggle, document.createTextNode("Agents may pass any arguments"));
@@ -928,7 +928,7 @@ export class AgentsSection {
       if (report.sudoers_rule) {
         const rule = document.createElement("code");
         rule.className = "chappa-agent-sudoers";
-        rule.style.cssText = "display:block;user-select:text;white-space:pre-wrap;color:#d6d8dc;padding-top:4px;";
+        rule.style.cssText = "display:block;user-select:text;white-space:pre-wrap;color:var(--ui-text);padding-top:4px;";
         rule.textContent = report.sudoers_rule;
         runAsReport.append(rule);
       }
@@ -1036,7 +1036,7 @@ export class AgentsSection {
     enabledToggle.type = "checkbox";
     enabledToggle.checked = tool.enabled;
     enabledToggle.dataset.field = "enabled";
-    enabledToggle.style.cssText = "flex:none;accent-color:#5ea6ff;";
+    enabledToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
     field("Enabled", enabledToggle);
 
     const error = document.createElement("div");

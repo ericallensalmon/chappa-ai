@@ -48,26 +48,26 @@ export interface TranscriptPanelOptions {
 }
 
 const ROOT_CSS =
-  "display:flex;flex-direction:column;height:100%;min-height:0;background:#0f1114;color:#d6d8dc;font:13px system-ui,sans-serif;";
+  "display:flex;flex-direction:column;height:100%;min-height:0;background:var(--ui-bg-sunken);color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);";
 const LOG_CSS = "flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 14px;display:flex;flex-direction:column;gap:6px;";
-const FORM_CSS = "flex:none;display:flex;gap:8px;padding:8px 10px;border-top:1px solid #1c1f24;background:#121417;";
+const FORM_CSS = "flex:none;display:flex;gap:8px;padding:8px 10px;border-top:1px solid var(--ui-border-subtle);background:var(--ui-bg-raised);";
 const INPUT_CSS =
-  "flex:1 1 auto;min-height:38px;max-height:160px;resize:vertical;background:#0f1114;color:#d6d8dc;border:1px solid #262a31;" +
-  "border-radius:6px;padding:7px 9px;font:13px system-ui,sans-serif;outline:none;";
+  "flex:1 1 auto;min-height:38px;max-height:160px;resize:vertical;background:var(--ui-bg-sunken);color:var(--ui-text);border:1px solid var(--ui-border-control);" +
+  "border-radius:var(--ui-radius-md);padding:7px 9px;font:var(--ui-size-body) var(--ui-font-sans);outline:none;";
 const SEND_CSS =
-  "flex:none;align-self:flex-end;padding:7px 12px;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#d6d8dc;font:13px system-ui,sans-serif;cursor:pointer;";
-const SEP_CSS = "display:flex;align-items:center;gap:8px;margin:8px 0 2px;color:#6b7280;font:11px ui-monospace,monospace;letter-spacing:.04em;";
-const RULE_CSS = "flex:1 1 auto;height:1px;background:#1c1f24;";
+  "flex:none;align-self:flex-end;padding:7px 12px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);cursor:pointer;";
+const SEP_CSS = "display:flex;align-items:center;gap:8px;margin:8px 0 2px;color:var(--ui-text-faint);font:var(--ui-size-caption) var(--ui-font-mono);letter-spacing:.04em;";
+const RULE_CSS = "flex:1 1 auto;height:1px;background:var(--ui-bg-inset);";
 const TEXT_CSS = "white-space:pre-wrap;word-break:break-word;line-height:1.45;";
-const THINKING_CSS = "color:#6b7280;font-style:italic;";
-const YOU_CSS = "align-self:flex-end;max-width:85%;background:#1d232b;border-radius:8px;padding:6px 10px;white-space:pre-wrap;word-break:break-word;";
-const TOOL_CSS = "border:1px solid #262a31;border-radius:6px;background:#121417;padding:4px 8px;font:12px ui-monospace,monospace;";
-const TOOL_SUMMARY_CSS = "cursor:pointer;color:#8b949e;list-style:none;";
-const PRE_CSS = "margin:6px 0 2px;white-space:pre-wrap;word-break:break-word;color:#c9d1d9;font:12px ui-monospace,monospace;max-height:280px;overflow:auto;";
-const USAGE_CSS = "color:#6b7280;font:11px ui-monospace,monospace;";
-const ERROR_CSS = "border:1px solid #5c2f2f;border-radius:6px;background:#2a1717;color:#f0a0a0;padding:6px 10px;white-space:pre-wrap;word-break:break-word;";
-const RAW_CSS = "color:#565b64;font:11px ui-monospace,monospace;";
-const WAITING_STATUS_CSS = "flex:none;padding:0 10px 6px;color:#f0b429;font:11px ui-monospace,monospace;letter-spacing:.04em;";
+const THINKING_CSS = "color:var(--ui-text-faint);font-style:italic;";
+const YOU_CSS = "align-self:flex-end;max-width:85%;background:var(--ui-bg-selected);border-radius:var(--ui-radius-lg);padding:6px 10px;white-space:pre-wrap;word-break:break-word;";
+const TOOL_CSS = "border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-raised);padding:4px 8px;font:var(--ui-size-small) var(--ui-font-mono);";
+const TOOL_SUMMARY_CSS = "cursor:pointer;color:var(--ui-text-muted);list-style:none;";
+const PRE_CSS = "margin:6px 0 2px;white-space:pre-wrap;word-break:break-word;color:var(--ui-text-code);font:var(--ui-size-small) var(--ui-font-mono);max-height:280px;overflow:auto;";
+const USAGE_CSS = "color:var(--ui-text-faint);font:var(--ui-size-caption) var(--ui-font-mono);";
+const ERROR_CSS = "border:1px solid var(--ui-danger-border);border-radius:var(--ui-radius-md);background:var(--ui-danger-bg);color:var(--ui-danger-fg);padding:6px 10px;white-space:pre-wrap;word-break:break-word;";
+const RAW_CSS = "color:var(--ui-text-disabled);font:var(--ui-size-caption) var(--ui-font-mono);";
+const WAITING_STATUS_CSS = "flex:none;padding:0 10px 6px;color:var(--ui-warn);font:var(--ui-size-caption) var(--ui-font-mono);letter-spacing:.04em;";
 
 /** One event's content as a string (tool args / results / raw objects). */
 function pretty(value: unknown): string {
@@ -432,7 +432,7 @@ export class TranscriptPanel implements PanelHost {
   private setWaiting(on: boolean): void {
     this.waiting.style.display = on ? "" : "none";
     this.input.classList.toggle("waiting", on);
-    this.input.style.borderColor = on ? "#f0b429" : "#262a31";
+    this.input.style.borderColor = on ? "var(--ui-warn)" : "var(--ui-border-control)";
   }
 
   private isAtBottom(): boolean {

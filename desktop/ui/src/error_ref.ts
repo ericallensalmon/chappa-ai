@@ -27,8 +27,8 @@ export function copyDetailsButton(reference: string, deps: CopyDetailsDeps): HTM
   btn.dataset.ref = reference;
   btn.textContent = "Copy details";
   btn.style.cssText =
-    "margin-left:8px;border:1px solid #3a3f47;border-radius:4px;background:#16181d;color:#d6d8dc;" +
-    "font:11px system-ui,sans-serif;padding:1px 6px;cursor:pointer;";
+    "margin-left:8px;border:1px solid var(--ui-border-emphasis);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text);" +
+    "font:var(--ui-size-caption) var(--ui-font-sans);padding:1px 6px;cursor:pointer;";
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
     void (async () => {

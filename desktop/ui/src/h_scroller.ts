@@ -7,8 +7,8 @@ export const H_SCROLLER_CSS = `
 .chappa-hscroll{display:flex;align-items:center;gap:2px;flex:1 1 auto;min-width:0;}
 .chappa-hscroll-track{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-behavior:smooth;}
 .chappa-hscroll-track::-webkit-scrollbar{display:none;}
-.chappa-hscroll-arrow{flex:none;width:16px;height:32px;border:0;border-radius:6px;background:none;color:#8b949e;font:14px system-ui,sans-serif;line-height:1;cursor:pointer;padding:0;}
-.chappa-hscroll-arrow:hover{background:#1d2127;color:#e6e8ec;}
+.chappa-hscroll-arrow{flex:none;width:16px;height:32px;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text-muted);font:var(--ui-size-title) var(--ui-font-sans);line-height:1;cursor:pointer;padding:0;}
+.chappa-hscroll-arrow:hover{background:var(--ui-bg-control-hover);color:var(--ui-text-strong);}
 .chappa-hscroll-arrow[hidden]{display:none;}
 `;
 

@@ -205,7 +205,7 @@ function stage3(): void {
 function stage4(): void {
   const container = document.createElement("div");
   container.id = "term4";
-  container.style.cssText = "position:relative;width:360px;height:90px;background:#181818;margin-top:6px";
+  container.style.cssText = "position:relative;width:360px;height:90px;background:#181818;margin-top:6px"; // theme-exempt: the GL debug page, not the app
   document.getElementById("term")!.after(container);
   let renderer: WebGLRenderer;
   try {
@@ -274,7 +274,7 @@ async function stage5(): Promise<void> {
     out("r5", "font load failed (fallback in use)", true);
   }
   const container = document.createElement("div");
-  container.style.cssText = "position:relative;width:840px;height:90px;background:#181818;margin-top:6px";
+  container.style.cssText = "position:relative;width:840px;height:90px;background:#181818;margin-top:6px"; // theme-exempt: the GL debug page, not the app
   document.getElementById("s5host")!.appendChild(container);
 
   const store = makeStore();

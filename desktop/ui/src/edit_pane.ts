@@ -28,45 +28,45 @@ import { MAX_INITIALS, PROJECT_COLORS, deriveInitials, projectBadge, type Projec
 
 const PANE_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:60;display:none;" +
-  "flex-direction:column;overflow-y:auto;background:#0d0e10;" +
-  "color:#d6d8dc;font:13px system-ui,sans-serif;";
+  "flex-direction:column;overflow-y:auto;background:var(--ui-bg);" +
+  "color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);";
 const COLUMN_CSS = "width:100%;padding:24px 32px 64px;box-sizing:border-box;";
 const HEADER_CSS =
-  "display:flex;align-items:center;gap:8px;margin-left:-6px;padding:0 0 14px;border-bottom:1px solid #1c1f24;";
+  "display:flex;align-items:center;gap:8px;margin-left:-6px;padding:0 0 14px;border-bottom:1px solid var(--ui-border-subtle);";
 const SECTION_CSS = "padding:16px 0 8px;";
 const SECTION_LABEL_CSS =
-  "font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;padding-bottom:6px;";
+  "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);letter-spacing:.06em;padding-bottom:6px;";
 /** The OVERVIEW card: bordered box holding the path / chappa.yml / commands
  *  rows (read-only facts about the project). */
 const CARD_CSS =
-  "border:1px solid #1c1f24;border-radius:8px;background:#0f1114;padding:4px 12px;";
+  "border:1px solid var(--ui-border-subtle);border-radius:var(--ui-radius-lg);background:var(--ui-bg-sunken);padding:4px 12px;";
 const OVERVIEW_ROW_CSS = "display:flex;align-items:center;gap:10px;padding:7px 0;";
-const OVERVIEW_ROW_BORDER = "border-bottom:1px solid #1c1f24;";
+const OVERVIEW_ROW_BORDER = "border-bottom:1px solid var(--ui-border-subtle);";
 const OVERVIEW_LABEL_CSS =
-  "flex:0 0 90px;color:#8b949e;font:11px ui-monospace,monospace;letter-spacing:.04em;";
+  "flex:0 0 90px;color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-mono);letter-spacing:.04em;";
 const OVERVIEW_VALUE_CSS =
-  "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px ui-monospace,monospace;color:#d6d8dc;";
+  "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--ui-size-small) var(--ui-font-mono);color:var(--ui-text);";
 /** Settings row: bold title + dimmed description in a stable left stack, the
  *  control right-aligned (the flex-wrap lets a wide control drop to its own
  *  line rather than covering the words, the label-overlap fix). */
 const SETROW_CSS =
   "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;" +
-  "padding:9px 0;min-height:30px;border-top:1px solid #1c1f24;";
+  "padding:9px 0;min-height:30px;border-top:1px solid var(--ui-border-subtle);";
 const SETTEXT_CSS = "flex:0 0 260px;min-width:0;";
-const SETTITLE_CSS = "font:600 13px system-ui,sans-serif;color:#d6d8dc;";
-const SETDESC_CSS = "font:11px system-ui,sans-serif;color:#8b949e;line-height:1.4;";
+const SETTITLE_CSS = "font:600 var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
+const SETDESC_CSS = "font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.4;";
 const CONTROL_CSS = "flex:none;display:flex;align-items:center;gap:8px;";
 const INPUT_CSS =
-  "background:#0d0e10;color:#d6d8dc;border:1px solid #2a2c31;border-radius:4px;padding:3px 6px;" +
-  "font:12px ui-monospace,monospace;outline:none;min-width:0;";
+  "background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:3px 6px;" +
+  "font:var(--ui-size-small) var(--ui-font-mono);outline:none;min-width:0;";
 const SMALL_BTN_CSS =
-  "flex:none;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;" +
-  "font:11px system-ui,sans-serif;cursor:pointer;padding:3px 8px;";
+  "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
+  "font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:3px 8px;";
 /** The colour swatches: a ring of the palette plus an "auto" (∅) first. The
  *  chosen one carries a bright outline. */
 const SWATCH_CSS =
   "flex:none;width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;" +
-  "display:inline-flex;align-items:center;justify-content:center;font:12px system-ui,sans-serif;color:#8b949e;";
+  "display:inline-flex;align-items:center;justify-content:center;font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);";
 
 /** A live snapshot of the project being edited, as the pane should read it.
  *  The app derives these straight from its `projects`/`openProjects` state. */
@@ -176,7 +176,7 @@ export class EditPane {
     ymlValue.textContent = "chappa.yml";
     this.ymlChip = document.createElement("span");
     this.ymlChip.style.cssText =
-      "flex:none;font:10px ui-monospace,monospace;letter-spacing:.05em;border-radius:4px;padding:1px 6px;";
+      "flex:none;font:var(--ui-size-micro) var(--ui-font-mono);letter-spacing:.05em;border-radius:var(--ui-radius-sm);padding:1px 6px;";
     this.ymlRow.append(ymlLabel, ymlValue, this.ymlChip);
 
     // Commands row: live `N Running · M Total`.
@@ -226,7 +226,7 @@ export class EditPane {
     auto.dataset.color = "auto";
     auto.title = "Colour from the name";
     auto.textContent = "∅";
-    auto.style.cssText = `${SWATCH_CSS}background:#16181d;`;
+    auto.style.cssText = `${SWATCH_CSS}background:var(--ui-bg-control);`;
     auto.addEventListener("click", () => void this.commitIdentity("auto"));
     swatchRow.appendChild(auto);
     this.swatches.set("auto", auto);
@@ -333,8 +333,8 @@ export class EditPane {
     // or the reason the last chappa.yml reload failed.
     const broken = info.ymlError !== null;
     this.ymlChip.textContent = broken ? "Error" : "Valid";
-    this.ymlChip.style.color = broken ? "#f85149" : "#3fb950";
-    this.ymlChip.style.border = `1px solid ${broken ? "#5c2f2f" : "#1f5a36"}`;
+    this.ymlChip.style.color = broken ? "var(--ui-danger)" : "var(--ui-ok)";
+    this.ymlChip.style.border = `1px solid ${broken ? "var(--ui-danger-border)" : "var(--ui-ok-border-chip)"}`;
     this.ymlChip.title = info.ymlError ?? "";
     this.levelPicker.setValue(resolveLevel(null, info.notificationLevel));
     if (document.activeElement !== this.initialsInput) this.initialsInput.value = info.initials ?? "";
@@ -343,7 +343,7 @@ export class EditPane {
     for (const [key, swatch] of this.swatches) {
       const on = key === chosen;
       swatch.setAttribute("aria-checked", String(on));
-      swatch.style.borderColor = on ? "#e6e8ec" : "transparent";
+      swatch.style.borderColor = on ? "var(--ui-text-strong)" : "transparent";
     }
     this.badgePreview.textContent = "";
     this.badgePreview.appendChild(projectBadge(info));

@@ -103,9 +103,9 @@ export class SourcePicker {
 export const SOURCE_PICKER_CSS = `
 .chappa-source-picker{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 10px;}
 .chappa-source-picker[hidden]{display:none;}
-.chappa-source-picker-label{margin-right:4px;color:#8b949e;font:11px system-ui,sans-serif;}
-.chappa-source-pick{padding:3px 10px;border:1px solid #262a31;border-radius:12px;background:#16181d;color:#aab1ba;font:12px system-ui,sans-serif;cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-source-pick:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-source-pick.selected{border-color:#5ea6ff;background:#1d2a3a;color:#e6e8ec;}
-.chappa-source-pick:focus-visible{outline:2px solid #5ea6ff;outline-offset:1px;}
+.chappa-source-picker-label{margin-right:4px;color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-sans);}
+.chappa-source-pick{padding:3px 10px;border:1px solid var(--ui-border-control);border-radius:12px;background:var(--ui-bg-control);color:var(--ui-text-pick);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-source-pick:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
+.chappa-source-pick.selected{border-color:var(--ui-accent);background:var(--ui-bg-pick-selected);color:var(--ui-text-strong);}
+.chappa-source-pick:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px;}
 `;

@@ -245,7 +245,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
    depth is unbounded) and draws the dashed tree connector: an elbow from the
    PARENT's status-dot column into the child's own dot, plus a vertical guide
    descending that column so a sibling chain reads as one tree. Dashed,
-   muted #565b64-ish, 1px. The LAST child's vertical stops at its dot. */
+   the idle colour, 1px. The LAST child's vertical stops at its dot. */
 .chappa-rail-child{padding-left:calc(8px + var(--chappa-sub-depth,0)*14px);}
 .chappa-rail-child::before{content:"";position:absolute;left:15px;top:0;width:1px;height:100%;border-left:1px dashed #565b64;opacity:.55;}
 .chappa-rail-child-last::before{height:50%;}
@@ -668,10 +668,6 @@ div.chappa-dt-group-head{cursor:default;}
   --env-fg:#e6e8ec;--env-muted:#8b949e;--env-faint:#6b7280;--env-line:#22252a;--env-head-bg:#151820;
   --env-row-hover:#14171c;--env-bg:#0d0e10;--env-pop-bg:#16181d;--env-ok:#3fb950;--env-warn:#f0b429;--env-bad:#f85149;--env-link:#5ea6ff;
 }
-[data-theme="light"] .chappa-source-view[data-view="environment"]{
-  --env-fg:#1f2328;--env-muted:#59636e;--env-faint:#818b98;--env-line:#d1d9e0;--env-head-bg:#eef1f4;
-  --env-row-hover:#f3f5f7;--env-bg:#ffffff;--env-pop-bg:#ffffff;--env-ok:#1a7f37;--env-warn:#9a6700;--env-bad:#cf222e;--env-link:#0969da;
-}
 .chappa-env-block{margin-bottom:18px;}
 .chappa-env-head{display:flex;flex-direction:column;gap:3px;margin:2px 0 6px;}
 .chappa-env-titleline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
@@ -717,7 +713,7 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-env-toggle[aria-pressed="true"]::before{background:var(--env-link);border-color:var(--env-link);}
 .chappa-env-toggle:hover{color:var(--env-fg);}
 .chappa-env-grid{display:grid;grid-template-columns:118px minmax(160px,2.4fr) minmax(110px,1.3fr) 72px 92px minmax(110px,1.6fr) 28px;align-items:center;column-gap:10px;}
-.chappa-env-cols{position:sticky;top:-10px;z-index:2;background:var(--env-bg);padding:6px 8px;border-bottom:1px solid var(--env-line);font:600 10px ui-monospace,monospace;letter-spacing:.06em;color:var(--env-muted);}
+.chappa-env-cols{position:sticky;top:-10px;z-index:2;background:#0d0e10;padding:6px 8px;border-bottom:1px solid var(--env-line);font:600 10px ui-monospace,monospace;letter-spacing:.06em;color:#8b949e;}
 .chappa-env-group{margin-top:6px;}
 .chappa-env-group-head{display:flex;align-items:center;gap:8px;padding:4px 8px;background:var(--env-head-bg);border-left:3px solid var(--env-link);border-radius:3px;}
 .chappa-env-group-toggle{border:0;background:none;padding:0;color:var(--env-fg);font:600 13px system-ui,sans-serif;cursor:pointer;text-align:left;}
@@ -847,7 +843,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158);",
     "div => flex: 0 1 auto; margin-left: auto; display: flex; align-items: center;",
     "div.chappa-segmented[atLaunch] => display: inline-flex; align-items: stretch; gap: 2px;",
-    "button.chappa-segmented-option.active => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(94, 166, 255); border-width: 0px 0px 2px; border-style: none none solid; border-color: currentcolor currentcolor rgb(94, 166, 255); border-image: none;",
+    "button.chappa-segmented-option.active => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(94, 166, 255); border-width: 0px 0px 2px; border-style: none none solid;",
     "button.chappa-segmented-option => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(139, 148, 158); border-width: 0px 0px 2px; border-style: none none solid; border-color: currentcolor currentcolor transparent; border-image: none;",
     "input[copyOnSelect] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
     "input[ctrlVPastes] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
@@ -965,7 +961,7 @@ exports[`built-in Dark draws what the literal colours drew > the sidebar and the
 [
   "svg => display: block;",
   "span.chappa-notify-bell-count => display: none;",
-  "span.chappa-project-badge => display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 32px; height: 32px; padding: 0px 6px; box-sizing: border-box; border-radius: 8px; font: 600 10px system-ui, sans-serif; letter-spacing: 0.04em; white-space: nowrap; background: rgb(31, 82, 82); color: rgb(205, 242, 239);",
+  "span.chappa-project-badge => display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 32px; height: 32px; padding: 0px 6px; box-sizing: border-box; border-radius: 8px; letter-spacing: 0.04em; line-height: 1; white-space: nowrap; font-size: 12px; background: rgb(31, 82, 82); color: rgb(205, 242, 239);",
   "div.chappa-project-menu => display: none;",
   "span.chappa-project-badge => display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 22px; height: 18px; padding: 0px 4px; box-sizing: border-box; border-radius: 4px; font: 600 10px system-ui, sans-serif; letter-spacing: 0.04em; white-space: nowrap; background: rgb(31, 82, 82); color: rgb(205, 242, 239);",
   "section.chappa-project-section => display: block;",

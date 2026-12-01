@@ -50,27 +50,27 @@ export interface DomRendererOptions {
 
 export const TERM_DEFAULT_BG = 0x181818ff;
 
-const CURSOR_DEFAULT = "#ffffff";
+const CURSOR_DEFAULT = "var(--ui-term-cursor)";
 
 /** styles applied once to the whole document (idempotent) — the DOM
  *  renderer's own chrome, independent of any app stylesheet. */
 const TERM_CSS = `
-.chappa-term-viewport{position:relative;overflow:hidden;background:#181818;}
+.chappa-term-viewport{position:relative;overflow:hidden;background:var(--ui-term-bg);}
 .chappa-term-viewport .term{position:absolute;inset:0;margin:0;white-space:pre;overflow:hidden;}
 .chappa-term-viewport .term-row{position:absolute;left:0;right:0;white-space:pre;height:var(--chappa-cell-h,14px);line-height:var(--chappa-cell-h,14px);}
 .chappa-term-viewport .term-row span{display:inline;white-space:pre;}
-.chappa-term-viewport .cursor{position:absolute;top:0;left:0;background:#fff;mix-blend-mode:difference;pointer-events:none;will-change:transform;}
+.chappa-term-viewport .cursor{position:absolute;top:0;left:0;background:var(--ui-term-cursor);mix-blend-mode:difference;pointer-events:none;will-change:transform;}
 .chappa-term-viewport .cursor.hollow{background:transparent;mix-blend-mode:normal;box-sizing:border-box;}
 .chappa-term-viewport .cursor.blink{animation:chappa-cursor-blink 1.06s steps(1) infinite;}
 @keyframes chappa-cursor-blink{50%{opacity:0;}}
 .chappa-term-overlay{position:absolute;top:0;left:0;pointer-events:none;}
-.chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,rgba(94,166,255,.3));}
-.chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,rgba(255,191,0,.28));}
-.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:#2a2c31;color:#9aa0aa;font:11px ui-monospace,monospace;pointer-events:none;}
+.chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,var(--ui-term-selection));}
+.chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,var(--ui-term-match));}
+.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:var(--ui-term-pill-bg);color:var(--ui-term-hud-fg);font:var(--ui-size-caption) var(--ui-font-mono);pointer-events:none;}
 .chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
-.chappa-term-scrollbar:hover{background:rgba(255,255,255,.04);}
-.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:4px;background:rgba(255,255,255,.22);cursor:pointer;}
-.chappa-term-scrollbar .thumb:hover{background:rgba(255,255,255,.35);}
+.chappa-term-scrollbar:hover{background:var(--ui-term-scrollbar-hover);}
+.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:var(--ui-radius-sm);background:var(--ui-term-thumb);cursor:pointer;}
+.chappa-term-scrollbar .thumb:hover{background:var(--ui-term-thumb-hover);}
 `;
 
 let stylesInjected = false;

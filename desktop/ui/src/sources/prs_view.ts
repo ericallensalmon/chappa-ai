@@ -183,14 +183,14 @@ const CSS = `
 .chappa-pr-banners:empty{display:none;}
 .chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px 74px;}
 .chappa-pr-item{cursor:pointer;background:none;}
-.chappa-pr-item:hover{border-color:#5ea6ff;}
+.chappa-pr-item:hover{border-color:var(--ui-accent);}
 .chappa-pr-item:disabled{cursor:default;}
-.chappa-pr-why{font:11px system-ui,sans-serif;color:#c9a35a;}
+.chappa-pr-why{font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-warn-note);}
 .chappa-pr-why:empty{display:none;}
-.chappa-pr-votes[data-tone="ok"]{color:#3fb950;}
-.chappa-pr-votes[data-tone="bad"]{color:#f85149;}
-.chappa-pr-votes[data-tone="info"]{color:#5ea6ff;}
-.chappa-pr-comments[data-for-me]{color:#f0b429;}
+.chappa-pr-votes[data-tone="ok"]{color:var(--ui-ok);}
+.chappa-pr-votes[data-tone="bad"]{color:var(--ui-danger);}
+.chappa-pr-votes[data-tone="info"]{color:var(--ui-accent);}
+.chappa-pr-comments[data-for-me]{color:var(--ui-warn);}
 `;
 
 let stylesInjected = false;

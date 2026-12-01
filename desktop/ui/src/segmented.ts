@@ -9,8 +9,8 @@
 // engine — jsdom resolves inline styles only.
 
 /** Accent (active) and muted (inactive) — the house palette. */
-export const SEGMENTED_ACCENT = "#5ea6ff";
-export const SEGMENTED_MUTED = "#8b949e";
+export const SEGMENTED_ACCENT = "var(--ui-accent)";
+export const SEGMENTED_MUTED = "var(--ui-text-muted)";
 
 // FLAT — a row of text options with the active one underlined, and no card
 // chrome around it. An earlier
@@ -19,7 +19,7 @@ export const SEGMENTED_MUTED = "#8b949e";
 const WRAP_CSS = "display:inline-flex;align-items:stretch;gap:2px;";
 const OPTION_CSS =
   "background:none;border:0;border-bottom:2px solid transparent;border-radius:4px 4px 0 0;" +
-  "padding:3px 9px 2px;font:12px ui-monospace,monospace;cursor:pointer;color:" +
+  "padding:3px 9px 2px;font:var(--ui-size-small) var(--ui-font-mono);cursor:pointer;color:" +
   SEGMENTED_MUTED +
   ";";
 

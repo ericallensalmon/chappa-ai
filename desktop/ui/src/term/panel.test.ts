@@ -778,8 +778,8 @@ describe("TerminalPanel copy-on-select", () => {
     const flash = flashOf(container);
     expect(flash.style.display).toBe("block");
     expect(flash.textContent).toBe("Copied");
-    // The house green, not the error red (jsdom serializes to rgb()).
-    expect(flash.style.color).toBe("rgb(63, 185, 80)");
+    // The theme's ok green, not the error red.
+    expect(flash.style.color).toBe("var(--ui-ok)");
     panel.dispose();
   });
 

@@ -8,16 +8,17 @@
 
 /** The palette a project colour is chosen from. Keys are what the store
  *  persists (the Rust side validates against the same list); the fills are
- *  muted so a badge sits in the rail without shouting. */
+ *  muted so a badge sits in the rail without shouting. The values are theme
+ *  tokens, so a theme can retune a fill without changing what is stored. */
 export const PROJECT_COLORS = [
-  { key: "gray", label: "Gray", bg: "#3a3f47", fg: "#e2e5ea" },
-  { key: "blue", label: "Blue", bg: "#274a7a", fg: "#d6e7ff" },
-  { key: "green", label: "Green", bg: "#22553a", fg: "#d0f2dd" },
-  { key: "red", label: "Red", bg: "#6b2a2a", fg: "#ffd6d6" },
-  { key: "purple", label: "Purple", bg: "#4a3573", fg: "#e4d8ff" },
-  { key: "teal", label: "Teal", bg: "#1f5252", fg: "#cdf2ef" },
-  { key: "orange", label: "Orange", bg: "#6b4a1f", fg: "#ffe4bd" },
-  { key: "pink", label: "Pink", bg: "#6b2a52", fg: "#ffd6ee" },
+  { key: "gray", label: "Gray", bg: "var(--ui-badge-gray-bg)", fg: "var(--ui-badge-gray-fg)" },
+  { key: "blue", label: "Blue", bg: "var(--ui-badge-blue-bg)", fg: "var(--ui-badge-blue-fg)" },
+  { key: "green", label: "Green", bg: "var(--ui-badge-green-bg)", fg: "var(--ui-badge-green-fg)" },
+  { key: "red", label: "Red", bg: "var(--ui-badge-red-bg)", fg: "var(--ui-badge-red-fg)" },
+  { key: "purple", label: "Purple", bg: "var(--ui-badge-purple-bg)", fg: "var(--ui-badge-purple-fg)" },
+  { key: "teal", label: "Teal", bg: "var(--ui-badge-teal-bg)", fg: "var(--ui-badge-teal-fg)" },
+  { key: "orange", label: "Orange", bg: "var(--ui-badge-orange-bg)", fg: "var(--ui-badge-orange-fg)" },
+  { key: "pink", label: "Pink", bg: "var(--ui-badge-pink-bg)", fg: "var(--ui-badge-pink-fg)" },
 ] as const;
 
 export type ProjectColor = (typeof PROJECT_COLORS)[number]["key"];
@@ -95,11 +96,11 @@ export function resolveIdentity(src: ProjectIdentitySource): { initials: string;
 
 const BADGE_CSS =
   "display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:22px;height:18px;" +
-  "padding:0 4px;box-sizing:border-box;border-radius:4px;font:600 10px system-ui,sans-serif;" +
+  "padding:0 4px;box-sizing:border-box;border-radius:var(--ui-radius-sm);font:600 var(--ui-size-micro) var(--ui-font-sans);" +
   "letter-spacing:.04em;line-height:1;white-space:nowrap;";
 
 /** The badge bar's larger cut of the same badge. */
-const BAR_BADGE_CSS = "min-width:32px;height:32px;padding:0 6px;border-radius:8px;font-size:12px;";
+const BAR_BADGE_CSS = "min-width:32px;height:32px;padding:0 6px;border-radius:var(--ui-radius-lg);font-size:var(--ui-size-small);";
 
 /** Build a badge element. The colours are inline so the badge paints the
  *  same wherever it lands (and is observable without a layout engine).
@@ -110,7 +111,7 @@ export function projectBadge(src: ProjectIdentitySource, size: "row" | "bar" = "
   el.className = "chappa-project-badge";
   // Four or five characters set a little tighter, so the badge stays a
   // glance wide instead of growing into a label.
-  const long = [...initials].length > 3 ? (size === "bar" ? "font-size:10px;letter-spacing:0;" : "font-size:9px;letter-spacing:0;") : "";
+  const long = [...initials].length > 3 ? (size === "bar" ? "font-size:var(--ui-size-micro);letter-spacing:0;" : "font-size:9px;letter-spacing:0;") : "";
   el.style.cssText = `${BADGE_CSS}${size === "bar" ? BAR_BADGE_CSS : ""}${long}background:${color.bg};color:${color.fg};`;
   el.textContent = initials;
   el.title = src.name;

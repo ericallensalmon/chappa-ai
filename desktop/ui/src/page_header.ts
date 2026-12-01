@@ -15,10 +15,10 @@ export const BACK_ARROW_CLASS = "chappa-back-arrow";
 export const PAGE_TITLE_CLASS = "chappa-page-title";
 
 const CSS = `
-.${BACK_ARROW_CLASS}{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0;padding:0;border:0;border-radius:6px;background:none;color:#8b949e;font:600 17px system-ui,sans-serif;line-height:1;cursor:pointer;}
-.${BACK_ARROW_CLASS}:hover{background:#1d232b;color:#e6e8ec;}
-.${BACK_ARROW_CLASS}:focus-visible{outline:1px solid #5ea6ff;outline-offset:1px;}
-.${PAGE_TITLE_CLASS}{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e6e8ec;font:600 15px system-ui,sans-serif;}
+.${BACK_ARROW_CLASS}{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0;padding:0;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text-muted);font:600 17px var(--ui-font-sans);line-height:1;cursor:pointer;}
+.${BACK_ARROW_CLASS}:hover{background:var(--ui-bg-selected);color:var(--ui-text-strong);}
+.${BACK_ARROW_CLASS}:focus-visible{outline:1px solid var(--ui-accent);outline-offset:1px;}
+.${PAGE_TITLE_CLASS}{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-strong);font:600 15px var(--ui-font-sans);}
 `;
 
 let stylesInjected = false;

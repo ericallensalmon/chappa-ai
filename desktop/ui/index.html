@@ -59,11 +59,13 @@
       :root {
         color-scheme: dark;
       }
+      /* The theme module publishes the --ui-* tokens before the app mounts;
+         until then the page is the dark default (color-scheme above). */
       body {
         margin: 0;
-        background: #0d0e10;
-        color: #d6d8dc;
-        font-family: system-ui, sans-serif;
+        background: var(--ui-bg);
+        color: var(--ui-text);
+        font-family: var(--ui-font-sans);
         overflow: hidden;
       }
       #app {

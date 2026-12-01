@@ -479,7 +479,7 @@ export class GlyphRaster {
     // struck-through letter — host-run artifact).
     ctx.clearRect(slot.x, slot.y, w, h);
 
-    ctx.fillStyle = "#fff"; // text glyphs tinted by the shader; color glyphs ignore it
+    ctx.fillStyle = "#fff"; // theme-exempt: a glyph mask; text glyphs are tinted by the shader, color glyphs ignore it
     ctx.font = fontShorthand(this.family, this.fontSize, this.dpr, bold, italic);
     ctx.textBaseline = "alphabetic";
 
@@ -545,7 +545,7 @@ export class GlyphRaster {
     dirty: { x: number; y: number; w: number; h: number },
   ): RasterResult {
     ctx.clearRect(slot.x, slot.y, slot.w, slot.h);
-    ctx.strokeStyle = "#fff";
+    ctx.strokeStyle = "#fff"; // theme-exempt: a glyph mask the shader tints
     ctx.lineWidth = Math.max(1, Math.round(this.dpr));
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     ctx.beginPath();

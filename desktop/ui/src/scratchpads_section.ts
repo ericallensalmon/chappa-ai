@@ -46,14 +46,14 @@ export interface ScratchpadsSectionOptions {
 /** A full-window page, like Settings and Edit project. */
 const PAGE_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:70;display:flex;flex-direction:column;" +
-  "background:#0d0e10;color:#d6d8dc;font:13px system-ui,sans-serif;padding:16px 32px 24px;box-sizing:border-box;outline:none;";
+  "background:var(--ui-bg);color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);padding:16px 32px 24px;box-sizing:border-box;outline:none;";
 const HEADER_CSS = "flex:none;display:flex;align-items:center;gap:8px;margin-left:-6px;padding:0 0 4px;";
-const META_CSS = "font:11px ui-monospace,monospace;color:#8b949e;padding:2px 0 10px;";
+const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);padding:2px 0 10px;";
 const PRE_CSS =
-  "flex:1 1 auto;min-height:120px;overflow:auto;margin:0;padding:10px;background:#0f1114;border:1px solid #1c1f24;" +
-  "border-radius:4px;color:#d6d8dc;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;";
+  "flex:1 1 auto;min-height:120px;overflow:auto;margin:0;padding:10px;background:var(--ui-bg-sunken);border:1px solid var(--ui-border-subtle);" +
+  "border-radius:var(--ui-radius-sm);color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-mono);white-space:pre-wrap;word-break:break-word;";
 const OK_BTN_CSS =
-  "border:1px solid #3b6fb0;border-radius:4px;background:#244a7a;color:#e6edf3;font:12px system-ui,sans-serif;cursor:pointer;padding:4px 12px;";
+  "border:1px solid var(--ui-primary-border);border-radius:var(--ui-radius-sm);background:var(--ui-primary-bg);color:var(--ui-text-on-accent);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:4px 12px;";
 
 let styled = false;
 function injectStyles(): void {
@@ -62,14 +62,14 @@ function injectStyles(): void {
   const style = document.createElement("style");
   style.textContent = `
 .chappa-scratchpads{padding:0 0 4px;}
-.chappa-scratchpad-refresh{flex:none;width:18px;height:18px;border:0;border-radius:4px;background:none;color:#6b7280;font:12px system-ui,sans-serif;cursor:pointer;padding:0;line-height:18px;}
-.chappa-scratchpad-refresh:hover{background:#1d2127;color:#d6d8dc;}
+.chappa-scratchpad-refresh{flex:none;width:18px;height:18px;border:0;border-radius:var(--ui-radius-sm);background:none;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:0;line-height:18px;}
+.chappa-scratchpad-refresh:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
 .chappa-scratchpad-list{display:flex;flex-direction:column;}
-.chappa-scratchpad-row{display:flex;flex-direction:column;gap:2px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;color:inherit;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
-.chappa-scratchpad-row:hover{background:#171a1f;}
+.chappa-scratchpad-row{display:flex;flex-direction:column;gap:2px;width:100%;padding:6px 8px;border:0;border-radius:var(--ui-radius-md);background:none;color:inherit;font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-scratchpad-row:hover{background:var(--ui-bg-hover);}
 .chappa-scratchpad-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-scratchpad-meta{font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.chappa-scratchpad-global{flex:none;margin-left:6px;padding:0 5px;border:1px solid #2a2c31;border-radius:3px;color:#6b7280;font:10px ui-monospace,monospace;line-height:14px;vertical-align:middle;}
+.chappa-scratchpad-meta{font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-scratchpad-global{flex:none;margin-left:6px;padding:0 5px;border:1px solid var(--ui-border);border-radius:3px;color:var(--ui-text-faint);font:var(--ui-size-micro) var(--ui-font-mono);line-height:14px;vertical-align:middle;}
 .chappa-scratchpad-name{display:flex;align-items:center;min-width:0;}
 .chappa-scratchpad-name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 `;
