@@ -288,3 +288,61 @@ fn only_windows_hello_aaguids_count_as_a_platform_key_without_proof() {
         "fmt=packed x5c=false aaguid=08987058-cadc-4b81-b6e1-30de50dcbe96"
     );
 }
+
+#[test]
+fn a_hello_registration_with_no_attestation_counts_only_under_the_admin_policy() {
+    let auth = SoftAuthenticator::new(Mode::HelloNoAttestation);
+    let challenge = random_bytes().unwrap();
+    let reg = auth.make_credential(&client_data(Ceremony::Create, &challenge));
+    assert!(attest::is_self_attested_platform(&reg.attestation_object));
+    // Without the policy: the specific message, as for self attestation.
+    assert_eq!(
+        verify_registration(&reg, &challenge, &test_roots(), Some(now_secs())).unwrap_err(),
+        refused(UNATTESTED_PLATFORM_MESSAGE)
+    );
+    assert_eq!(
+        verify_registration_as(
+            &reg,
+            &challenge,
+            &test_roots(),
+            None,
+            Attestation::UnattestedByAdminPolicy
+        )
+        .unwrap_err(),
+        refused(UNATTESTED_PLATFORM_MESSAGE)
+    );
+    // With it: set up, marked, and its approvals verify.
+    let (log, state) = ops::setup(
+        &auth,
+        &allowed(),
+        "hello",
+        Attachment::Platform,
+        Settings::default(),
+    )
+    .expect("allowed by the policy");
+    assert_eq!(
+        log.entries[0].body.credentials[0].attestation,
+        Attestation::UnattestedByAdminPolicy
+    );
+    assert!(state.has_unattested_key());
+    assert!(verify_log(&log, &allowed(), None)
+        .unwrap()
+        .has_unattested_key());
+    // The policy gone: the key no longer counts.
+    assert_eq!(
+        verify_log(&log, &test_roots(), None).unwrap_err(),
+        refused(UNCOUNTED_ONLY)
+    );
+    // `none` naming another authenticator stays refused under the policy.
+    let other = SoftAuthenticator::new(Mode::NoAttestation);
+    let reg = other.make_credential(&client_data(Ceremony::Create, &challenge));
+    assert!(!attest::is_self_attested_platform(&reg.attestation_object));
+    assert!(verify_registration_as(
+        &reg,
+        &challenge,
+        &allowed(),
+        None,
+        Attestation::UnattestedByAdminPolicy
+    )
+    .is_err());
+}
