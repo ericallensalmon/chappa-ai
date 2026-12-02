@@ -346,6 +346,66 @@ adds to the first one's ABC-1 and ABC-2, keeps ABC-9 the tracker no
 longer lists, and offers Start work on the rest). Its actions answer with
 the call they received, so the target can be read back.
 
+## Charts in a section
+
+A section (on an item, in the Environment `facts`, on a drill-in page)
+can be a time-series chart: `kind: "timeseries"` and a `chart` object.
+Its `rows`, `more` and `actions` still work and sit under the chart
+("p99 now 182 ms", "Budget left 71%").
+
+```json
+{
+  "id": "latency", "title": "Latency", "kind": "timeseries",
+  "chart": {
+    "unit": "ms",
+    "range": { "from": 1768464000000, "to": 1768471200000 },
+    "y": { "min": 0, "scale": "linear" },
+    "series": [
+      { "id": "p99", "label": "p99", "points": [[1768464000000, 205], [1768464300000, null], [1768464600000, 211]] },
+      { "id": "p50", "label": "p50", "style": "step", "points": [[1768464000000, 100], [1768464600000, 99]] }
+    ],
+    "refs":   [{ "label": "Target", "value": 250, "tone": "bad", "style": "dashed" }],
+    "bands":  [{ "label": "Error budget", "from": 220, "to": 250, "tone": "warn" }],
+    "events": [{ "t": 1768468200000, "end": 1768468800000, "label": "Deploy #2",
+                 "detail": "Rolled out to staging", "link": { "label": "Deploy log", "url": "https://deploys.example/2" } }]
+  },
+  "rows": [{ "label": "p99 now", "value": "182 ms" }]
+}
+```
+
+- Times are epoch milliseconds (numbers). A point is `[t, value]`;
+  `value: null` is a gap and breaks the line. `range` defaults to the span
+  of every point and event; `y.min` / `y.max` default to the values (and
+  reference lines) drawn.
+- `unit` (at most 12 characters) is shown on the axis, in the tooltip and
+  in the data table. `y.scale: "log"` needs every value above zero;
+  otherwise the chart is drawn linear with a note saying so.
+- Series: `style` is `line` (default), `step` (holds each value until the
+  next point) or `area`. `refs` are horizontal lines labelled at the right
+  edge (`style` `dashed`, the default, or `solid`); `bands` are shaded
+  value ranges; `events` are markers along the top with a thin line, and
+  with `end` a shaded window. An event's `link` opens like any other link:
+  only to a host the user approved for the source.
+- Colours: `tone` is one of `ok`, `warn`, `bad`, `muted`, `accent`; a
+  series without one takes the next colour of the theme's chart palette.
+  A source never sends a colour.
+- Everything is read leniently: points that are not `[number, number |
+  null]` are dropped, the rest sorted by time (of two at the same time
+  the first stands); unknown fields are ignored; a chart with no usable
+  series says "No data" and still draws its refs, bands and events.
+- Caps, trimmed with a note under the chart: 8 series, 2000 points per
+  series and 4000 per section (a longer series is thinned keeping each
+  stretch's highest and lowest value, so spikes survive), 20 refs, 10
+  bands, 200 events (the latest kept). Labels are one line of plain text.
+- The Environment header leaves chart sections out (no chips, no status
+  badge); they are drawn on its Details page and in a component's page.
+
+The person can hover or step through the points with ←/→ (Home/End for
+the ends), Tab to the event markers (markers a few pixels apart merge
+into one, "3"), hide a series from the legend, and open "Show data" for
+the points as a table. A chart keeps the hovered point and the hidden
+series across polls while their ids stay the same.
+
 ## The Environment answer
 
 `{ freshness, summary?, groups, components, actions?, facts?, alerts?, banners? }`.
@@ -564,7 +624,9 @@ Use `--data <dir>` to serve a different set of JSON files (copy
 (default 3000). `CHAPPA_FIXTURE_DATA_SAFETY=1` adds the data-safety block
 in `data-safety.json` to the Environment answer, with its acknowledge
 action (a person only, a note required), so the app's enforcement can be
-tried by hand. Then, from another shell, with the same token in
+tried by hand. The PRs view's "Checks" action on #2 opens a page with a
+chart (two series, a target line, an error-budget band and a deploy
+window with a link). Then, from another shell, with the same token in
 `$TOKEN`:
 
 ```sh

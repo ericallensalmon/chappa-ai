@@ -161,6 +161,24 @@ describe("a theme file", () => {
     expect(loop.some((e) => e.includes("does not resolve"))).toBe(true);
   });
 
+  it("a theme file can set the chart palette, frame, band opacity and height; out-of-grammar values are refused", () => {
+    const tokens = {
+      "chart-1": "#ff8800",
+      "chart-8": "var(--ui-accent)",
+      "chart-grid": "rgba(255,255,255,0.08)",
+      "chart-band-opacity": "0.25",
+      "chart-height": "200px",
+    };
+    const parsed = validateTheme(good({ tokens }));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.theme!.tokens).toMatchObject(tokens);
+    expect(checkToken("chart-band-opacity", "1.5").error).toBe('chart-band-opacity: "1.5" must be a number from 0 to 1');
+    expect(checkToken("chart-band-opacity", "0.2;}body{x:1").error).toBeTruthy();
+    expect(checkToken("chart-band-opacity", "var(--ui-accent)").error).toBeTruthy();
+    expect(checkToken("chart-height", "40px").error).toBe('chart-height: "40px" must be a length from 80px to 320px');
+    expect(checkToken("chart-3", "url(x)").error).toBeTruthy();
+  });
+
   it("knows a kind for every token, and the built-ins pass their own checks", () => {
     for (const name of TOKEN_NAMES) {
       const value = name in COMFORTABLE ? COMFORTABLE[name] : DARK[name];

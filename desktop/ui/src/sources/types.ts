@@ -328,14 +328,76 @@ export type Action =
 
 export type SectionTone = "ok" | "warn" | "bad" | "muted";
 
+/** A chart's colour role: the section tones plus the accent. A source
+ *  never names a colour; the theme decides what each role looks like. */
+export type ChartTone = SectionTone | "accent";
+
+/** One line of a chart. `points` are `[t, v]` pairs: `t` in epoch
+ *  milliseconds, `v` a number or null (a gap: the line breaks there). */
+export interface ChartSeries {
+  id: string;
+  label: string;
+  points: [number, number | null][];
+  /** Without one the series takes the next colour of the theme's palette. */
+  tone?: ChartTone;
+  style?: "line" | "step" | "area";
+}
+
+/** A horizontal line across the chart: a target, a budget, a baseline. */
+export interface ChartRef {
+  label: string;
+  value: number;
+  tone?: ChartTone;
+  style?: "solid" | "dashed";
+}
+
+/** A shaded range of values. */
+export interface ChartBand {
+  label: string;
+  from: number;
+  to: number;
+  tone?: ChartTone;
+}
+
+/** A moment (or, with `end`, a window) marked across the chart. */
+export interface ChartEvent {
+  t: number;
+  end?: number;
+  label: string;
+  detail?: string;
+  tone?: ChartTone;
+  /** Opened through the same host check as every other link. */
+  link?: Link;
+}
+
+/** A time-series chart. All times are epoch milliseconds. */
+export interface Chart {
+  /** Shown on the axis and in tooltips; at most 12 characters. */
+  unit?: string;
+  /** Default: the span of every point and event. */
+  range?: { from: number; to: number };
+  y?: { min?: number; max?: number; scale?: "linear" | "log" };
+  series: ChartSeries[];
+  refs?: ChartRef[];
+  bands?: ChartBand[];
+  events?: ChartEvent[];
+  /** Written by the app's reader, never read from a source: what it trimmed
+   *  or changed ("drawn on a linear scale"), shown under the chart. */
+  notices?: string[];
+}
+
 /** A titled block of label/value rows. */
 export interface Section {
   id: string;
   title: string;
   collapsed?: boolean;
   /** Where the Environment header shows it: "meta" = about the runner
-   *  (instance, slot, bound item), not the stack's health. */
-  kind?: "meta";
+   *  (instance, slot, bound item), not the stack's health. "timeseries" =
+   *  a chart (`chart`) drawn above the rows; the Environment header leaves
+   *  it out, its details page shows it. */
+  kind?: "meta" | "timeseries";
+  /** Set with `kind: "timeseries"`. */
+  chart?: Chart;
   /** Set: the Environment header shows the section as one badge
    *  ("Data: clean ✓") opening its rows. */
   status?: { label: string; text: string; tone: SectionTone };

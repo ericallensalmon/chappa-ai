@@ -10,6 +10,8 @@
 // draws only its own ids. Where no target exists the buttons are drawn
 // disabled with the reason.
 
+import { readChart, type ReadChart } from "./chart";
+import { ChartView } from "./chart_view";
 import type { ActionTarget } from "./needs_you";
 import { oneLine, readBadges, type Chip, type Tone } from "./prs_model";
 import type { Action, Banner, Link, Section, SectionTone } from "./types";
@@ -67,7 +69,9 @@ function readActions(v: unknown): Action[] {
 }
 
 /** One section read leniently: an id and a title are required, rows
- *  without a label are dropped, `more` needs a label and at least one row. */
+ *  without a label are dropped, `more` needs a label and at least one row.
+ *  A `kind: "timeseries"` section carries its chart, read with its caps
+ *  (no `chart` at all reads as an empty one: "No data"). */
 export function readSection(v: unknown): Section | null {
   const s = obj(v);
   const id = str(s?.id);
@@ -84,6 +88,7 @@ export function readSection(v: unknown): Section | null {
     title,
     collapsed: s.collapsed === true,
     ...(s.kind === "meta" ? { kind: "meta" as const } : {}),
+    ...(s.kind === "timeseries" ? { kind: "timeseries" as const, chart: readChart(s.chart) } : {}),
     ...(statusLabel && statusText ? { status: { label: statusLabel, text: statusText, tone: sectionTone(status?.tone) ?? "muted" } } : {}),
     rows: readRows(s.rows),
     ...(more && text(more.label) && moreRows.length ? { more: { label: text(more.label)!, rows: moreRows } } : {}),
@@ -199,6 +204,8 @@ interface SectionRefs {
   body: HTMLElement;
   actions: ActionsCell;
   inert: HTMLElement | null;
+  /** The section's chart, kept across repaints so its state survives. */
+  chart: ChartView | null;
   sig: string;
 }
 
@@ -243,7 +250,11 @@ export class SectionsBlock {
       if (at !== refs.el) this.el.insertBefore(refs.el, at ?? null);
     });
     while (this.el.children.length > this.sections.length) this.el.lastElementChild!.remove();
-    for (const id of [...this.refs.keys()]) if (!this.sections.some((s) => s.id === id)) this.refs.delete(id);
+    for (const [id, refs] of [...this.refs]) {
+      if (this.sections.some((s) => s.id === id)) continue;
+      refs.chart?.dispose();
+      this.refs.delete(id);
+    }
   }
 
   private sectionRefs(id: string): SectionRefs {
@@ -264,7 +275,7 @@ export class SectionsBlock {
       this.collapsed.set(id, !this.isCollapsed(s));
       this.paint();
     });
-    refs = { el, head, body, actions: new ActionsCell(this.deps), inert: null, sig: "" };
+    refs = { el, head, body, actions: new ActionsCell(this.deps), inert: null, chart: null, sig: "" };
     this.refs.set(id, refs);
     return refs;
   }
@@ -284,7 +295,18 @@ export class SectionsBlock {
     refs.el.classList.toggle("collapsed", collapsed);
     refs.head.textContent = `${collapsed ? "▸" : "▾"} ${s.title}`;
     refs.head.setAttribute("aria-expanded", String(!collapsed));
-    refs.body.textContent = "";
+    // The chart stays in the page while the rest is rebuilt, so focus and
+    // the crosshair are not lost on a re-poll.
+    if (s.chart) {
+      refs.chart ??= new ChartView(this.deps);
+      for (const child of [...refs.body.children]) if (child !== refs.chart.el) child.remove();
+      if (refs.body.firstChild !== refs.chart.el) refs.body.prepend(refs.chart.el);
+      refs.chart.update(s.chart as ReadChart, ctx.sourceId);
+    } else {
+      refs.chart?.dispose();
+      refs.chart = null;
+      refs.body.textContent = "";
+    }
     for (const row of s.rows) refs.body.appendChild(this.rowEl(row, ctx.sourceId));
     if (s.more) {
       const toggle = document.createElement("button");

@@ -524,6 +524,13 @@ does not apply a theme that fails validation, a missing one, or an unreadable on
 refuses files that are not schemes, entity tricks and bad colours
 keeps the fixed palette under a hostile theme
 
+# A source's chart is data: its strings are drawn as text and its links
+# open only through the host check; a theme's chart tokens pass the same
+# value grammar as every other token.
+no HTML gets in through any field: every source string is drawn as text
+an event's link opens only through the checked opener, with the section's source
+a theme file can set the chart palette, frame, band opacity and height; out-of-grammar values are refused
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up

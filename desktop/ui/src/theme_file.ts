@@ -25,9 +25,10 @@
 // Every token value has a type and a grammar: colours (`#rgb`, `#rrggbb`,
 // `#rrggbbaa`, `rgb()`/`rgba()` with numbers in range, `transparent`, or
 // `var(--ui-<colour token>)`), lengths in px within the token's bounds, a
-// font weight, a letter case, a font from the bundled list. Nothing else is
-// accepted: no raw CSS, selectors, `url()`, `@import`, scripts or markup can
-// get through a grammar that only admits those shapes. Unknown keys and
+// font weight, a letter case, an opacity from 0 to 1, a font from the
+// bundled list. Nothing else is accepted: no raw CSS, selectors, `url()`,
+// `@import`, scripts or markup can get through a grammar that only admits
+// those shapes. Unknown keys and
 // unknown tokens are errors, not silently dropped, so a typo is reported.
 //
 // A theme whose core text/background pairs fall below the contrast floor is
@@ -85,7 +86,8 @@ type Kind =
   | { t: "pad"; min: number; max: number }
   | { t: "weight" }
   | { t: "case" }
-  | { t: "font" };
+  | { t: "font" }
+  | { t: "opacity" };
 
 /** The kind (and bounds) of each token, by its role. */
 export function tokenKind(name: string): Kind {
@@ -94,6 +96,7 @@ export function tokenKind(name: string): Kind {
     if (name === "card-pad") return { t: "pad", min: 0, max: 32 };
     if (name === "active-bar-width") return { t: "length", min: 0, max: 8 };
     if (name === "row-min-height") return { t: "length", min: 16, max: 64 };
+    if (name === "chart-height") return { t: "length", min: 80, max: 320 };
     if (name.startsWith("radius-")) return { t: "length", min: 0, max: 16 };
     return { t: "length", min: 0, max: 32 };
   }
@@ -101,6 +104,7 @@ export function tokenKind(name: string): Kind {
   if (name === "colhead-case") return { t: "case" };
   if (name === "colhead-size") return { t: "length", min: 10, max: 24 };
   if (name === "font-sans" || name === "font-mono" || name === "header-font") return { t: "font" };
+  if (name.endsWith("-opacity")) return { t: "opacity" };
   return { t: "colour" };
 }
 
@@ -111,6 +115,7 @@ const COLOUR_RE = new RegExp(
     `rgb\\(\\s*${BYTE}\\s*,\\s*${BYTE}\\s*,\\s*${BYTE}\\s*\\)|` +
     `rgba\\(\\s*${BYTE}\\s*,\\s*${BYTE}\\s*,\\s*${BYTE}\\s*,\\s*${ALPHA}\\s*\\))$`,
 );
+const OPACITY_RE = new RegExp(`^${ALPHA}$`);
 const REF_RE = /^var\(--ui-([a-z0-9-]+)\)$/;
 const PX_RE = /^(\d{1,3})(\.\d)?px$/;
 const HEX6_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/;
@@ -164,6 +169,8 @@ export function checkToken(name: string, raw: unknown): { value?: string; error?
       return ["none", "uppercase", "lowercase", "capitalize"].includes(value)
         ? { value }
         : { error: `${name}: "${raw}" must be none, uppercase, lowercase or capitalize` };
+    case "opacity":
+      return OPACITY_RE.test(value) ? { value } : { error: `${name}: "${raw}" must be a number from 0 to 1` };
     case "font": {
       const stack = fontStack(raw.trim());
       return stack
