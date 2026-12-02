@@ -48,15 +48,14 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 use term_core::actor::epoch_ms;
 use term_core::pty::PtySpec;
-use term_core::stop::Plan;
 
 use crate::agent_tools::AgentToolsState;
 use crate::agents::{spawn_agent_with, SpawnAgentRequest, SpawnContext};
 use crate::projects::Projects;
 use crate::records::{Records, Scope};
 use crate::registry::{
-    actor_config, emit_created, AppCreatedBroadcast, CreatedEvent, ExitHandler, NullSink,
-    RecordBinding, Registry, TermId,
+    actor_config, emit_created, AfterStop, AppCreatedBroadcast, CreatedEvent, ExitHandler,
+    NullSink, RecordBinding, Registry, TermId,
 };
 use crate::roots::{check_cwd, Root};
 use crate::settings::SettingsState;
@@ -799,6 +798,9 @@ pub struct RunBlock {
     pub cwd: String,
     pub env: BTreeMap<String, String>,
     pub title: Option<String>,
+    /// The grace period the source gives the job's pane, in seconds
+    /// (`run.stopGrace`); `None` = the app's setting.
+    pub stop_grace: Option<u32>,
 }
 
 pub fn parse_run_block(run: &Value) -> Result<RunBlock, String> {
@@ -837,10 +839,25 @@ pub fn parse_run_block(run: &Value) -> Result<RunBlock, String> {
         Some(_) => return Err("the job's `run.env` must be an object of strings".into()),
     }
     validate_env(&env)?;
+    let stop_grace = match run.get("stopGrace") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|g| u32::try_from(g).ok())
+                .filter(|g| *g <= project_model::settings::STOP_GRACE_S_RANGE.1)
+                .ok_or_else(|| {
+                    format!(
+                        "the job's `run.stopGrace` must be a whole number of seconds from 0 to {}",
+                        project_model::settings::STOP_GRACE_S_RANGE.1
+                    )
+                })?,
+        ),
+    };
     Ok(RunBlock {
         argv,
         cwd,
         env,
+        stop_grace,
         title: run["title"]
             .as_str()
             .map(str::trim)
@@ -921,7 +938,8 @@ fn spawn_job_run(
         Ok(id) => {
             // Closing the pane stops the job cleanly, and everything it
             // started goes with the pane however it closes.
-            deps.registry.set_stop_plan(id, job_stop_plan());
+            let plan = crate::stop_plans::job(&deps.settings.snapshot(), run.stop_grace);
+            deps.registry.set_stop_plan(id, plan);
             Ok(id)
         }
         Err(e) => {
@@ -935,21 +953,10 @@ fn spawn_job_run(
     }
 }
 
-/// How a job's pane is stopped (closing it, cancelling its job): Ctrl+C,
-/// which a job runner takes as its own cancel (it stops the running step
-/// with everything that step started), then the kill at the end of the
-/// grace. No terminate in between: it would end the runner half-way
-/// through that cancel.
-pub fn job_stop_plan() -> Plan {
-    Plan::interrupt_then_kill(JOB_STOP_GRACE)
-}
-
-/// The grace period of a job's pane: the same as a command's.
-pub const JOB_STOP_GRACE: Duration = Duration::from_secs(3);
-
 /// A cancel the source took: the job's pane, while it still runs, is
 /// stopped the way closing it stops it, so it ends even when the program in
-/// it does not end by itself.
+/// it does not end by itself. The pane stays, showing how the job ended
+/// (nobody asked for it to close); its record keeps the last screen.
 fn stop_cancelled_job_panes(
     deps: &ActionDeps,
     source_id: &str,
@@ -959,7 +966,7 @@ fn stop_cancelled_job_panes(
     for term_id in cancelled_job_panes(&deps.sources.jobs(source_id), job_id, key) {
         // Only a pane that takes a clean stop: never a hard close here.
         if deps.registry.has_stop_plan(term_id) {
-            deps.registry.stop_terminal(term_id, false);
+            deps.registry.stop_terminal(term_id, false, AfterStop::Keep);
         }
     }
 }
@@ -1464,6 +1471,36 @@ mod tests {
                 .unwrap_err()
                 .contains("env name")
         );
+    }
+
+    /// A job's own grace period comes through as whole seconds up to a
+    /// minute; anything else refuses the job rather than run it with a
+    /// period the source did not mean.
+    #[test]
+    fn a_run_block_grace_period_is_whole_seconds_up_to_a_minute() {
+        let with =
+            |g: Value| parse_run_block(&json!({"argv": ["node"], "cwd": "/x", "stopGrace": g}));
+        assert_eq!(
+            parse_run_block(&json!({"argv": ["node"], "cwd": "/x"}))
+                .unwrap()
+                .stop_grace,
+            None
+        );
+        assert_eq!(with(Value::Null).unwrap().stop_grace, None);
+        assert_eq!(with(json!(0)).unwrap().stop_grace, Some(0));
+        assert_eq!(with(json!(60)).unwrap().stop_grace, Some(60));
+        for bad in [
+            json!(61),
+            json!(-1),
+            json!(2.5),
+            json!("10"),
+            json!(u64::MAX),
+        ] {
+            assert!(
+                with(bad.clone()).unwrap_err().contains("stopGrace"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

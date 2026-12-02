@@ -70,6 +70,11 @@ export const TIMER_DEDUPE_MAX = 600000;
 export const TIMER_RETENTION_HOURS_MIN = 1;
 export const TIMER_RETENTION_HOURS_MAX = 720;
 
+/** The stop grace periods (whole seconds). Range mirrors
+ *  `project_model::settings::STOP_GRACE_S_RANGE`. */
+export const STOP_GRACE_MIN = 0;
+export const STOP_GRACE_MAX = 60;
+
 /** The frontend's mirror of the Rust defaults. Used before `load()` resolves
  *  and outside Tauri (dev in a plain browser, vitest). Shell profiles start
  *  EMPTY here: their platform defaults are resolved Rust-side (PowerShell /
@@ -121,6 +126,11 @@ export function defaultSettings(): Settings {
     density: "comfortable",
     // The build's default theme if it has one, else `theme`.
     themeName: "",
+    // A command 3 s, a job's pane 10 s, a restart 1 s (matches
+    // `project_model`).
+    commandStopGraceS: 3,
+    jobStopGraceS: 10,
+    restartStopGraceS: 1,
   };
 }
 
@@ -307,6 +317,9 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     theme: clampThemeChoice(s.theme),
     density: clampDensity(s.density),
     themeName: clampThemeName(s.themeName),
+    commandStopGraceS: clampInt(s.commandStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.commandStopGraceS),
+    jobStopGraceS: clampInt(s.jobStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.jobStopGraceS),
+    restartStopGraceS: clampInt(s.restartStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.restartStopGraceS),
   };
 }
 

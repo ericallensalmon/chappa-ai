@@ -170,6 +170,24 @@ fn default_agent_stale_after_s() -> u32 {
     900
 }
 
+/// The grace periods a program gets to stop on its own (Ctrl+C, then the
+/// kill at the end), in whole seconds, one per kind of stop: a command's
+/// Stop (default 3), a stack job's pane (default 10: a job runner's cancel
+/// undoes a half-made change before it exits), and the run a file change or
+/// an auto-restart replaces (default 1: the person is waiting for the new
+/// run). 0 stops at once, with no Ctrl+C; clamped to 0 ..= 60. Force stop
+/// always skips the rest of the period.
+pub const STOP_GRACE_S_RANGE: (u32, u32) = (0, 60);
+fn default_command_stop_grace_s() -> u32 {
+    3
+}
+fn default_job_stop_grace_s() -> u32 {
+    10
+}
+fn default_restart_stop_grace_s() -> u32 {
+    1
+}
+
 /// `idle_threshold_ms` — how long a process's pty
 /// byte stream must stay silent before an idle timer considers it idle. The
 /// "trust idle only > 120 s" rule every session note hand-rolled, made
@@ -539,6 +557,12 @@ pub struct Settings {
     /// pointing it elsewhere only brings the trust prompt for that file.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub workspace_file: String,
+    /// How long a command gets to stop on its own after Stop (seconds).
+    pub command_stop_grace_s: u32,
+    /// How long a stack job's pane gets to stop on its own (seconds).
+    pub job_stop_grace_s: u32,
+    /// How long the run a restart replaces gets to stop (seconds).
+    pub restart_stop_grace_s: u32,
     /// The app's colours: dark, light or follow the system.
     pub theme: Theme,
     /// Comfortable or compact spacing.
@@ -595,6 +619,9 @@ impl Default for Settings {
             secret_scan_program: String::new(),
             secret_scan_config: String::new(),
             workspace_file: String::new(),
+            command_stop_grace_s: default_command_stop_grace_s(),
+            job_stop_grace_s: default_job_stop_grace_s(),
+            restart_stop_grace_s: default_restart_stop_grace_s(),
             theme: Theme::default(),
             density: Density::default(),
             theme_name: String::new(),
@@ -662,6 +689,13 @@ impl Settings {
         self.timer_retention_hours = self
             .timer_retention_hours
             .clamp(TIMER_RETENTION_HOURS_RANGE.0, TIMER_RETENTION_HOURS_RANGE.1);
+        for grace in [
+            &mut self.command_stop_grace_s,
+            &mut self.job_stop_grace_s,
+            &mut self.restart_stop_grace_s,
+        ] {
+            *grace = (*grace).clamp(STOP_GRACE_S_RANGE.0, STOP_GRACE_S_RANGE.1);
+        }
         let trimmed = self.editor_command.trim();
         if trimmed.len() != self.editor_command.len() {
             self.editor_command = trimmed.to_owned();
@@ -1002,6 +1036,32 @@ mod tests {
         assert_eq!(s.get().agent_ready_quiet_ms, 5000);
         assert_eq!(s.get().agent_ready_max_wait_ms, 20_000);
         assert_eq!(s.get().agent_stale_after_s, 86_400);
+    }
+
+    /// The stop grace periods have their documented defaults (a command 3
+    /// s, a job's pane 10 s, a restart 1 s), take 0, and clamp to 60.
+    #[test]
+    fn stop_grace_settings_default_and_clamp() {
+        let d = Settings::default();
+        assert_eq!(
+            (
+                d.command_stop_grace_s,
+                d.job_stop_grace_s,
+                d.restart_stop_grace_s
+            ),
+            (3, 10, 1)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"commandStopGraceS": 0, "jobStopGraceS": 600, "restartStopGraceS": 7}"#,
+        )
+        .unwrap();
+        let s = SettingsStore::new(path);
+        assert_eq!(s.get().command_stop_grace_s, 0);
+        assert_eq!(s.get().job_stop_grace_s, 60);
+        assert_eq!(s.get().restart_stop_grace_s, 7);
     }
 
     /// The timer knobs have documented defaults and clamp like every other

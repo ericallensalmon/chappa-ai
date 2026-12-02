@@ -415,6 +415,7 @@ impl Workspace {
         force: bool,
     ) -> Result<bool, String> {
         let mut inner = self.lock()?;
+        let settings = inner.settings.snapshot();
         let proc = inner
             .procs
             .get_mut(name)
@@ -436,6 +437,7 @@ impl Workspace {
         proc.generation += 1;
         proc.stopping = true;
         let (status, exit_code) = (proc.lifecycle.status(), proc.exit_code);
+        let plan = crate::stop_plans::command_stop(&settings, proc.def.stop_grace);
         drop(inner);
         emit_ws_status(app, name, status, exit_code, Some(term_id), true);
 
@@ -450,10 +452,36 @@ impl Workspace {
             name.to_owned(),
         );
         std::thread::spawn(move || {
-            let end = registry.close_gracefully(term_id, &Plan::native(), control);
+            let end = registry.close_gracefully(term_id, &plan, control);
             workspace.finish_stop(app.as_ref(), &name, term_id, end);
         });
         Ok(true)
+    }
+
+    /// Stop the command whose run is terminal `term_id`, through its own
+    /// stop (the grace period, the row reading stopped after), when a
+    /// workspace command owns that terminal: `Some(true)` while it gets
+    /// its grace period, `Some(false)` when it was stopped at once, `None`
+    /// when no command owns the terminal.
+    pub fn stop_owner_of_terminal(
+        &self,
+        registry: &Registry,
+        app: Option<&AppHandle>,
+        term_id: TermId,
+        force: bool,
+    ) -> Result<Option<bool>, String> {
+        let owner = {
+            let inner = self.lock()?;
+            inner
+                .procs
+                .iter()
+                .find(|(_, p)| p.term_id == Some(term_id))
+                .map(|(name, _)| name.clone())
+        };
+        match owner {
+            Some(name) => self.stop(registry, app, &name, force).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// The stop of `term_id` is over: the row reads stopped, unless
@@ -802,9 +830,8 @@ fn emit_ws_status(
     }
 }
 
-/// Longest a start waits for a stop of the same command: the grace period,
-/// the kill and its settling, with room to spare.
-const STOP_WAIT: Duration = Duration::from_secs(15);
+/// Longest a start waits for a stop of the same command.
+const STOP_WAIT: Duration = crate::stop_plans::STOP_WAIT;
 
 /// Tell the window the workspace file changed state (loaded, changed on
 /// disk, trusted, unlinked): it re-reads the rows and the status, and asks
@@ -1046,7 +1073,7 @@ fn make_exit_handler(
 ///
 /// What the exited run left behind (a daemonized child keeps its port
 /// otherwise) is stopped first, the way a restart stops a run
-/// ([`crate::projects::RESTART_GRACE`]), with no lock held while that waits.
+/// ([`crate::stop_plans::restart`]), with no lock held while that waits.
 fn respawn_proc(
     registry: &Registry,
     app: &AppHandle,
@@ -1054,15 +1081,11 @@ fn respawn_proc(
     name: &str,
     generation: u32,
 ) {
-    let Some(term_id) = respawn_target(ws, name, generation) else {
+    let Some((term_id, plan)) = respawn_target(ws, name, generation) else {
         return;
     };
-    registry.close_gracefully(
-        term_id,
-        &Plan::interrupt_then_kill(crate::projects::RESTART_GRACE),
-        Arc::new(StopControl::new()),
-    );
-    if respawn_target(ws, name, generation) != Some(term_id) {
+    registry.close_gracefully(term_id, &plan, Arc::new(StopControl::new()));
+    if respawn_target(ws, name, generation).map(|(id, _)| id) != Some(term_id) {
         return; // something since took the command over
     }
     let mut inner = match ws.lock() {
@@ -1093,7 +1116,7 @@ fn respawn_proc(
 
 /// The terminal an auto-restart scheduled under `generation` would replace,
 /// while that restart still stands.
-fn respawn_target(ws: &Arc<Mutex<WsInner>>, name: &str, generation: u32) -> Option<TermId> {
+fn respawn_target(ws: &Arc<Mutex<WsInner>>, name: &str, generation: u32) -> Option<(TermId, Plan)> {
     let inner = ws.lock().ok()?;
     if inner.shutting_down {
         return None;
@@ -1113,7 +1136,8 @@ fn respawn_target(ws: &Arc<Mutex<WsInner>>, name: &str, generation: u32) -> Opti
         return None;
     }
     // Never started: nothing to respawn.
-    proc.term_id
+    let plan = crate::stop_plans::restart(&inner.settings.snapshot(), proc.def.stop_grace);
+    proc.term_id.map(|id| (id, plan))
 }
 
 /// One ticker: commands alive ≥500ms with no output graduate starting →

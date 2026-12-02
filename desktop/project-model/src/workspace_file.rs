@@ -247,6 +247,7 @@ pub fn validate_def(folder: &Path, def: &ProcessDef) -> Result<(), String> {
             def.env[key]
         ));
     }
+    crate::yml::check_stop_grace(None, def.stop_grace)?;
     if let Some(dir) = &def.working_dir {
         if is_absolute_anywhere(dir) {
             return Err(format!(

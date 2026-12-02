@@ -24,8 +24,8 @@ use project_model::records::{new_record_id, RecordKind, Run, TailKind, TerminalR
 
 use crate::records::{RecordError, Records, Scope};
 use crate::registry::{
-    actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CreatedEvent, EventSink,
-    NullSink, RailRow, RecordBinding, Registry, RunRecorder, TermId,
+    actor_config, emit_created, AfterStop, AppCreatedBroadcast, ChannelSink, CreatedEvent,
+    EventSink, NullSink, RailRow, RecordBinding, Registry, RunRecorder, TermId,
 };
 use crate::settings::SettingsState;
 
@@ -715,10 +715,10 @@ pub fn stop_terminal(
 ) -> crate::registry::StopTerminal {
     let registry = registry.inner().clone();
     if registry.has_stop_plan(id) {
-        return registry.stop_terminal(id, force.unwrap_or(false));
+        return registry.stop_terminal(id, force.unwrap_or(false), AfterStop::Close);
     }
     // A plain close can wait on a docker exec: never on the main thread.
-    std::thread::spawn(move || registry.stop_terminal(id, false));
+    std::thread::spawn(move || registry.stop_terminal(id, false, AfterStop::Close));
     crate::registry::StopTerminal::Closed
 }
 

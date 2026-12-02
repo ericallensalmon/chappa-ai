@@ -69,8 +69,8 @@ use crate::coordination_http as coord;
 use crate::projects::{ControlError, Projects};
 use crate::records::{self, Records};
 use crate::registry::{
-    actor_config, emit_created, AppCreatedBroadcast, CreatedEvent, NullSink, Origin, Registry,
-    TermId,
+    actor_config, emit_created, AfterStop, AppCreatedBroadcast, CreatedEvent, NullSink, Origin,
+    Registry, StopTerminal, TermId,
 };
 use crate::settings::SettingsState;
 use crate::spawn_gate::{refusal_status, AppSpawnGate, GateRequest, SpawnKind};
@@ -383,8 +383,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         path: "/processes/{id}/close",
-        fields: &["confirm"],
-        description: "Close a terminal (kills the child). Requires confirm=true. For a docker-exec agent the container-side process is killed and verified FIRST (TERM, poll, KILL), then the host client; the answer carries verification = gone | still-present | container-down | unresolved (null for plain terminals).",
+        fields: &["confirm", "force?"],
+        description: "Close a terminal (kills the child). Requires confirm=true. For a docker-exec agent the container-side process is killed and verified FIRST (TERM, poll, KILL), then the host client; the answer carries verification = gone | still-present | container-down | unresolved (null for plain terminals). A terminal that is stopped cleanly is stopped the way its Stop does it, never skipped by closing instead: a project or workspace command goes through its stop (answers stopped_process=true, stopping=true; the row reads stopped once it is over), a stack job's pane gets Ctrl+C and its grace period, then closes (answers stopping=true at once). force=true skips what is left of the grace period (Force stop).",
         handler: close_terminal,
         access: Access::Subtree,
     },
@@ -1949,10 +1949,14 @@ struct BytesBody {
     wait_ms: Option<u64>,
 }
 
+/// A close's body: `confirm` must be true; `force` skips what is left of
+/// the grace period of a terminal that is stopped cleanly.
 #[derive(Debug, Deserialize)]
-struct ConfirmBody {
+struct CloseBody {
     #[serde(default)]
     confirm: bool,
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -2477,7 +2481,7 @@ fn deliver_as(
 
 fn close_terminal(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
     let id = params.id.unwrap_or_default();
-    let body: ConfirmBody = match serde_json::from_str(body) {
+    let body: CloseBody = match serde_json::from_str(body) {
         Ok(body) => body,
         Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
     };
@@ -2487,9 +2491,45 @@ fn close_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
     // A terminal a project process owns is stopped through its lifecycle
     // (status → stopped, term_id cleared, auto_restart cancelled) — a bare
     // registry close would leave the runtime pointing at a dead id.
-    // A store that is not initialized (tests) owns nothing.
-    if let Ok(true) = state.projects.stop_owner_of_terminal(&state.registry, id) {
-        return json(200, json!({"ok": true, "id": id, "stopped_process": true}));
+    // A store that is not initialized (tests) owns nothing. Its stop is the
+    // command's clean one: closing is never a way around the grace period
+    // a program gets to clean up.
+    if let Ok(Some(stopping)) =
+        state
+            .projects
+            .stop_owner_of_terminal(&state.registry, id, body.force)
+    {
+        return json(
+            200,
+            json!({"ok": true, "id": id, "stopped_process": true, "stopping": stopping}),
+        );
+    }
+    // The same for a workspace command.
+    if let Ok(Some(stopping)) =
+        state
+            .workspace
+            .stop_owner_of_terminal(&state.registry, state.app.as_ref(), id, body.force)
+    {
+        return json(
+            200,
+            json!({"ok": true, "id": id, "stopped_process": true, "stopping": stopping}),
+        );
+    }
+    // Anything else stopped cleanly (a stack job's pane) gets that stop
+    // too, and closes once it is over: a close that skipped it would end
+    // the job half-way and leave what it started running.
+    if state.registry.has_stop_plan(id) {
+        return match state
+            .registry
+            .stop_terminal(id, body.force, AfterStop::Close)
+        {
+            StopTerminal::Stopping => json(200, json!({"ok": true, "id": id, "stopping": true})),
+            StopTerminal::Closed => json(
+                200,
+                json!({"ok": true, "id": id, "verification": Value::Null}),
+            ),
+            StopTerminal::Unknown => no_such_terminal(id),
+        };
     }
     match state.registry.close(id) {
         Some(outcome) => json(

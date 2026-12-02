@@ -9,7 +9,7 @@
 // scrolling page the close control disappeared as soon as a long tab was
 // scrolled, and reaching for it closed the window instead.
 //
-// Tabs: Terminal (behavior, opening files, appearance, shell profiles),
+// Tabs: Terminal (behavior, stopping programs, opening files, appearance, shell profiles),
 // Appearance (the app's theme, theme files and density), Agents (the tool
 // registry and the agent knobs), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
@@ -38,6 +38,7 @@ import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
+import { StopGraceSection } from "./stop_grace_section";
 import type { AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
@@ -210,6 +211,8 @@ export class SettingsPane {
   private readonly optionMetaToggle: HTMLInputElement;
   private readonly marksToggle: HTMLInputElement;
   private readonly jobPanesToggle: HTMLInputElement;
+  /** Terminal ▸ Stopping programs: the three grace periods. */
+  private readonly stopGrace: StopGraceSection;
   private readonly wheelPicker: Segmented<number>;
   /** OSC 52 clipboard writes from terminal output: Off | Ask | Allow. */
   private readonly clipboardWritesPicker: Segmented<ClipboardWritesMode>;
@@ -603,7 +606,15 @@ export class SettingsPane {
     shells.card.appendChild(
       settingsRow("Default execution profile", this.execSelect, "The shell that runs chappa.yml command lines."),
     );
-    terminal.append(startup.element, behavior.element, opening.element, appearance.element, shells.element);
+    this.stopGrace = new StopGraceSection(this.store);
+    terminal.append(
+      startup.element,
+      behavior.element,
+      this.stopGrace.element,
+      opening.element,
+      appearance.element,
+      shells.element,
+    );
 
     // --- Projects tab ----------------------------------------------------------
     if (opts.projects) {
@@ -808,6 +819,7 @@ export class SettingsPane {
     this.optionMetaToggle.checked = s.optionAsMeta;
     this.marksToggle.checked = s.syntheticPromptMarks;
     this.jobPanesToggle.checked = s.closeSuccessfulJobPanes;
+    this.stopGrace.sync(s);
     this.wheelPicker.setValue(s.scrollWheelSpeed);
     this.clipboardWritesPicker.setValue(s.clipboardWrites);
     this.themePicker.setValue(s.theme);

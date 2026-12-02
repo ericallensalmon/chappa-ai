@@ -1125,6 +1125,7 @@ fn job_records_a_saved_state_refers_to_are_never_pruned() {
     let keep = JobsDef {
         keep_days: 1,
         keep_count: 0,
+        stop_grace: None,
     };
     let removed = records::prune(&work, &keep, NOW);
     assert_eq!(removed, ["j20200101T000000Z-bbbbbb"]);
