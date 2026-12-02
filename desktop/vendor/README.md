@@ -77,6 +77,16 @@ are MACed with over such a pipe (see `term_core::pty::PtySpec::handoff`):
 an environment can be read by other processes of the same user, an
 inherited pipe that was read to its end cannot.
 
+### Exit code 259 on Windows
+
+`WinChild::is_complete` (`src/win/mod.rs`) decides that the child has
+exited from its process handle being signaled (`WaitForSingleObject` with
+a zero timeout), and only then reads the exit code. Upstream reads the
+exit code alone and treats `STILL_ACTIVE` (259) as "running", but 259 is
+also a code any program can exit with; such a child read as running
+forever. `winbase` is listed among the `winapi` features for
+`WAIT_OBJECT_0`. Covered by `term-core/tests/win_exit.rs`.
+
 ### Layout
 
 The crate's files as published, minus `.cargo_vcs_info.json`, `.cargo-ok`,

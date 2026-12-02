@@ -6,10 +6,9 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 use winapi::shared::minwindef::DWORD;
-use winapi::um::minwinbase::STILL_ACTIVE;
 use winapi::um::processthreadsapi::*;
 use winapi::um::synchapi::WaitForSingleObject;
-use winapi::um::winbase::INFINITE;
+use winapi::um::winbase::{INFINITE, WAIT_OBJECT_0};
 
 pub mod conpty;
 mod procthreadattr;
@@ -26,13 +25,16 @@ impl WinChild {
     fn is_complete(&mut self) -> IoResult<Option<ExitStatus>> {
         let mut status: DWORD = 0;
         let proc = self.proc.lock().unwrap().try_clone().unwrap();
+        // Chappa'Ai change: whether the process ended is read from its handle
+        // being signaled, not from the exit code. STILL_ACTIVE (259) is also
+        // an ordinary exit code a program can return, and reading it as
+        // "running" left such a child running forever.
+        if unsafe { WaitForSingleObject(proc.as_raw_handle() as _, 0) } != WAIT_OBJECT_0 {
+            return Ok(None);
+        }
         let res = unsafe { GetExitCodeProcess(proc.as_raw_handle() as _, &mut status) };
         if res != 0 {
-            if status == STILL_ACTIVE {
-                Ok(None)
-            } else {
-                Ok(Some(ExitStatus::with_exit_code(status)))
-            }
+            Ok(Some(ExitStatus::with_exit_code(status)))
         } else {
             Ok(None)
         }

@@ -114,6 +114,7 @@ features = [
     "fileapi",
     "namedpipeapi",
     "synchapi",
+    "winbase",
 ]
 
 [target."cfg(windows)".dependencies.winreg]
