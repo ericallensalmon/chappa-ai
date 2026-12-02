@@ -204,6 +204,17 @@ impl DeliveryHolds {
         text: String,
         run: Box<dyn FnOnce() + Send>,
     ) -> usize {
+        self.hold_entry(id, from, text, run).1
+    }
+
+    /// [`DeliveryHolds::hold`], answering the entry's id too.
+    pub fn hold_entry(
+        &self,
+        id: u32,
+        from: String,
+        text: String,
+        run: Box<dyn FnOnce() + Send>,
+    ) -> (u64, usize) {
         let behind = self
             .lock()
             .panes
@@ -216,7 +227,25 @@ impl DeliveryHolds {
             None => (HoldKind::DataSafety, String::new()),
         };
         self.hold_as(id, kind, reason, from, text, Box::new(move |_| run()))
-            .1
+    }
+
+    /// [`DeliveryHolds::reason_for`], ignoring held deliveries of `kind`:
+    /// what waits only for that reason does not hold this delivery back.
+    pub fn reason_for_except(&self, id: u32, cwd: Option<&Path>, kind: HoldKind) -> Option<String> {
+        if let (Some(gate), Some(dir)) = (self.gate(), cwd) {
+            if let Some(why) = gate.hold_reason(dir) {
+                return Some(why);
+            }
+        }
+        let inner = self.lock();
+        let n = inner
+            .panes
+            .get(&id)?
+            .items
+            .iter()
+            .filter(|h| h.kind != kind)
+            .count();
+        (n > 0).then(|| format!("held behind {n} earlier message(s) for this agent"))
     }
 
     /// Queue `run` for pane `id`, held by `kind` for `reason`. Answers the

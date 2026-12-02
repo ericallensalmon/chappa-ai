@@ -863,16 +863,25 @@ impl Registry {
         self.holds.reason_for(id, cwd.as_deref())
     }
 
+    /// [`Self::hold_reason`] for the person's own raw bytes: exact keys
+    /// they chose, so what waits only on their unsent line does not hold
+    /// them back.
+    pub fn hold_reason_for_person_bytes(&self, id: TermId) -> Option<String> {
+        let cwd = self.agent_cwd(id)?;
+        self.holds
+            .reason_for_except(id, cwd.as_deref(), crate::delivery_hold::HoldKind::Draft)
+    }
+
     /// Queue a delivery for `id`, made by `deliver` once the hold lifts.
-    /// Answers how many are held for it now.
+    /// Answers the entry's id and how many are held for it now.
     pub fn hold_delivery(
         &self,
         id: TermId,
         from: String,
         text: String,
         deliver: Box<dyn FnOnce() + Send>,
-    ) -> usize {
-        self.holds.hold(id, from, text, deliver)
+    ) -> (u64, usize) {
+        self.holds.hold_entry(id, from, text, deliver)
     }
 
     /// Make the held deliveries whose hold lifted, in order (the data-safety

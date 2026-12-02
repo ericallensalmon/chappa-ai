@@ -1998,13 +1998,11 @@ fn held(
     text: &str,
     deliver: Box<dyn FnOnce() + Send>,
 ) -> Resp {
-    let count = state
-        .registry
-        .hold_delivery(id, params.actor.clone(), text.to_owned(), deliver);
-    json(
-        200,
-        json!({"written": false, "held": true, "held_count": count, "reason": reason, "submitted": false}),
-    )
+    let (entry, count) =
+        state
+            .registry
+            .hold_delivery(id, params.actor.clone(), text.to_owned(), deliver);
+    held_reply(count, Some(entry), reason)
 }
 
 /// The answer for a delivery queued on the row: nothing written yet.
@@ -2112,13 +2110,13 @@ fn agent_send(
             shown.clone(),
             submit,
         );
-        let count = state.registry.hold_delivery(
+        let (entry, count) = state.registry.hold_delivery(
             id,
             agent_actor(me),
             shown,
             Box::new(move || deliver(crate::delivery_hold::Release::Lifted)),
         );
-        return held_reply(count, None, reason);
+        return held_reply(count, Some(entry), reason);
     }
     // The person has text on the target's line they have not sent: an
     // agent's keys would land after it, and its Enter would send both.
@@ -2374,7 +2372,9 @@ fn send_bytes(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
             body.wait_ms,
         );
     }
-    if let Some(reason) = state.registry.hold_reason(id) {
+    // The person's own raw bytes are exact keys they chose: never held for
+    // their own unsent line, nor behind what waits only on it.
+    if let Some(reason) = state.registry.hold_reason_for_person_bytes(id) {
         let registry = state.registry.clone();
         let (bytes, shown) = (body.bytes.clone(), text.clone());
         return held(

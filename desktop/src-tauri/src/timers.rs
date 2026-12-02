@@ -1632,6 +1632,7 @@ impl TimerHold for Registry {
         deliver: Box<dyn FnOnce() + Send>,
     ) -> usize {
         self.hold_delivery(process_id as TermId, from, text, deliver)
+            .1
     }
     fn screen_reason(&self, process_id: u32) -> Option<String> {
         self.confirmation_on_screen(process_id as TermId)
