@@ -911,27 +911,12 @@ pub fn deliver_prompt_when_ready(
     }
 }
 
-/// The bytes of a typed prompt: the text, then one CR to submit it.
-///
-/// Text with a line break or any other control character goes as a
-/// bracketed paste when the program turned that mode on: a raw newline
-/// (or CR) would submit the first line early and an ESC would start a
-/// terminal sequence, while inside the paste markers they are part of the
-/// text. Plain one-line text is written as typed, so programs that treat a
-/// paste differently from typing see no change for the common case.
-/// Embedded paste markers are stripped by the encoder, so the text cannot
-/// close the paste early.
+/// The bytes of a typed prompt: the text made safe to type, then one CR to
+/// submit it (see [`crate::typed_text`]). Controls are removed, and text
+/// with a line break goes as a bracketed paste when the program turned that
+/// mode on, so the break cannot submit the first line early.
 pub fn typed_prompt_payload(prompt: &str, bracketed: bool) -> Vec<u8> {
-    if !bracketed || !prompt.chars().any(char::is_control) {
-        return crate::control_http::submit_payload(prompt, true);
-    }
-    let mode = term_core::keys::ModeSnapshot {
-        bracketed_paste: true,
-        ..Default::default()
-    };
-    let mut bytes = term_core::keys::encode_paste(prompt, &mode);
-    bytes.push(b'\r');
-    bytes
+    crate::typed_text::typed(prompt, bracketed, true).0
 }
 
 // ---- busy guard (pure) --------------------------------------------------------------

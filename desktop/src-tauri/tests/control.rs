@@ -382,6 +382,86 @@ fn spawn_input_receipt_journal_close_round_trip() {
     assert_eq!(status, 404);
 }
 
+/// `/input` is text, not keys: escape sequences and control bytes in it are
+/// removed and counted in the reply, and a message of several lines goes as
+/// ONE bracketed paste with one Enter after it when the program turned that
+/// mode on, so its first line break cannot submit it early.
+#[cfg(unix)]
+#[test]
+fn send_input_removes_controls_and_keeps_a_multi_line_message_one_paste() {
+    let registry = Registry::default();
+    let (addr, token) = start_control(ControlState {
+        registry: registry.clone(),
+        ..ControlState::default()
+    });
+    // A program that turns bracketed paste on, then reads quietly.
+    let (status, body) = http(
+        &addr,
+        "POST",
+        "/processes",
+        Some(&token),
+        &json!({
+            "command": "sh",
+            "args": ["-c", "printf '\\033[?2004hready\\n'; exec cat >/dev/null"],
+            "cols": 80,
+            "rows": 10,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, 200, "{body}");
+    let id = body["id"].as_u64().unwrap();
+    wait_for_text(&addr, &token, id, "ready");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !registry
+        .handle(id as u32)
+        .and_then(|h| h.modes())
+        .is_some_and(|m| m.bracketed_paste)
+    {
+        assert!(Instant::now() < deadline, "bracketed paste never turned on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Copied colours, a title OSC, Ctrl-C and a paste terminator.
+    let text = "\x1b[31mline one\x1b[0m\x03\nline two\x1b]0;t\x07\x1b[201~";
+    let (status, receipt) = http(
+        &addr,
+        "POST",
+        &format!("/processes/{id}/input"),
+        Some(&token),
+        &json!({"text": text, "submit": true, "wait_ms": 0}).to_string(),
+    );
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["controls_removed"], 5, "{receipt}");
+    let typed = "\x1b[200~line one\rline two\x1b[201~\r";
+    assert_eq!(receipt["bytes_len"], typed.len(), "{receipt}");
+    let (_, journal) = http(
+        &addr,
+        "GET",
+        &format!("/processes/{id}/input_journal"),
+        Some(&token),
+        "",
+    );
+    assert_eq!(journal["records"][0]["text"], "line one\nline two");
+
+    // Plain text reports zero removals and is written as typed.
+    let (_, receipt) = http(
+        &addr,
+        "POST",
+        &format!("/processes/{id}/input"),
+        Some(&token),
+        &json!({"text": "plain", "submit": true, "wait_ms": 0}).to_string(),
+    );
+    assert_eq!(receipt["controls_removed"], 0, "{receipt}");
+    assert_eq!(receipt["bytes_len"], "plain\r".len(), "{receipt}");
+    let _ = http(
+        &addr,
+        "POST",
+        &format!("/processes/{id}/close"),
+        Some(&token),
+        r#"{"confirm": true}"#,
+    );
+}
+
 /// Review: caller-controlled sizes are bounded with a 400, never a
 /// panic (zero-row grid) or a wrapped-around window (lines + offset).
 #[test]

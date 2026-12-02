@@ -346,7 +346,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Type text into a process. submit=true appends Enter (\\r) in the SAME write as the text. Returns a receipt {written, seq_before, seq_after, had_output_within_ms, wait_ms} off the pty byte counter, so you can see whether the write produced activity without diffing screens. On a json-transport agent the text is ONE user message (submit implied) and the receipt is {written, transport: \"json\", delivered, reason?, waited_ms, seq_before, turn_started_seq?, wait_ms}: delivered=true when the CLI's next turn_started arrived within wait_ms (default 5000, max 20000); reason=timeout is written-but-unacknowledged, exited = no child (or it died before its turn started: `exited: <why>`), busy = the previous opencode turn is still running; wait_ms is the effective wait. A json agent takes whole messages: submit=false or empty text is refused (400), and a refused send is not journaled. Read the reply with get_agent_events(since = seq_before). While a stack's data-safety check says the database next to the agent's folder may hold real data, nothing is written: the reply is {written: false, held: true, held_count, reason} and the message is delivered, in order, once the block clears.",
+    "description": "Type text into a process. submit=true appends Enter (\\r) in the SAME write as the text. Text, not keys: escape sequences and control characters other than tab and newline are removed (the reply counts them in controls_removed; send keys with send_bytes), and a message with line breaks goes as ONE bracketed paste when the program enabled that mode, so it is submitted once, at the end. Returns a receipt {written, seq_before, seq_after, had_output_within_ms, wait_ms} off the pty byte counter, so you can see whether the write produced activity without diffing screens. On a json-transport agent the text is ONE user message (submit implied) and the receipt is {written, transport: \"json\", delivered, reason?, waited_ms, seq_before, turn_started_seq?, wait_ms}: delivered=true when the CLI's next turn_started arrived within wait_ms (default 5000, max 20000); reason=timeout is written-but-unacknowledged, exited = no child (or it died before its turn started: `exited: <why>`), busy = the previous opencode turn is still running; wait_ms is the effective wait. A json agent takes whole messages: submit=false or empty text is refused (400), and a refused send is not journaled. Read the reply with get_agent_events(since = seq_before). While a stack's data-safety check says the database next to the agent's folder may hold real data, nothing is written: the reply is {written: false, held: true, held_count, reason} and the message is delivered, in order, once the block clears.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -360,7 +360,7 @@
           "type": "boolean"
         },
         "text": {
-          "description": "Text to write (no key encoding).",
+          "description": "Text to write; control characters other than tab and newline are removed.",
           "type": "string"
         },
         "wait_ms": {

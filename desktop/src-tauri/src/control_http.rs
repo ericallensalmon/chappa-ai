@@ -360,7 +360,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes/{id}/input",
         fields: &["text", "submit?", "wait_ms?"],
-        description: "Write text to the pty in ONE atomic write (submit appends \\r to the same write). Returns a receipt {written, seq_before, seq_after, had_output_within_ms, wait_ms} off the byte counter. For a json-transport agent the text is delivered as ONE user message (claude: a stream-json user line on stdin; opencode: a `run -s <session>` continuation child) and the receipt is {written, transport: \"json\", delivered, reason?, waited_ms, seq_before, turn_started_seq?, wait_ms}: delivered=true means the CLI's next turn_started arrived within wait_ms (default 5000, max 20000); reason=timeout means written but not yet acknowledged, exited = no child to write to (or it died before its turn started: `exited: <why>`), busy = the previous opencode turn is still running. `wait_ms` is the effective wait. A json agent takes whole messages: `submit: false` or empty text is a 400, and a refused send (busy/exited/unsupported) is not journaled. Held: when the target is an agent working next to a database a stack source reports may hold real data (its data-safety block covers the agent's folder), nothing is written; the text is queued and the answer is {written: false, held: true, held_count, reason}. Queued messages are delivered in order once the block clears (clean check or acknowledgement); what the person types is never held. From an agent token (see Callers): held while the target's screen shows a confirmation-shaped state ({written: false, held: true, held_id, held_count, reason}; the person releases or drops it on the row), refused (403) when the text is only a choice key, and written with the sender line first when the target is another agent.",
+        description: "Write text to the pty in ONE atomic write (submit appends \\r to the same write). Text, not keys: escape sequences and control characters other than tab and line feed are removed, and the reply counts them in `controls_removed` (raw keys go through /bytes); text with a line break or tab goes as ONE bracketed paste when the program turned that mode on, so only the Enter `submit` appends submits it. Returns a receipt {written, seq_before, seq_after, had_output_within_ms, wait_ms} off the byte counter. For a json-transport agent the text is delivered as ONE user message (claude: a stream-json user line on stdin; opencode: a `run -s <session>` continuation child) and the receipt is {written, transport: \"json\", delivered, reason?, waited_ms, seq_before, turn_started_seq?, wait_ms}: delivered=true means the CLI's next turn_started arrived within wait_ms (default 5000, max 20000); reason=timeout means written but not yet acknowledged, exited = no child to write to (or it died before its turn started: `exited: <why>`), busy = the previous opencode turn is still running. `wait_ms` is the effective wait. A json agent takes whole messages: `submit: false` or empty text is a 400, and a refused send (busy/exited/unsupported) is not journaled. Held: when the target is an agent working next to a database a stack source reports may hold real data (its data-safety block covers the agent's folder), nothing is written; the text is queued and the answer is {written: false, held: true, held_count, reason}. Queued messages are delivered in order once the block clears (clean check or acknowledgement); what the person types is never held. From an agent token (see Callers): held while the target's screen shows a confirmation-shaped state ({written: false, held: true, held_id, held_count, reason}; the person releases or drops it on the row), refused (403) when the text is only a choice key, and written with the sender line first when the target is another agent.",
         handler: send_input,
         access: Access::Subtree,
     },
@@ -416,7 +416,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/agents",
         fields: &["agent_tool_id", "project_id?", "name?", "extra_args?", "prompt?", "working_dir?", "env?", "force?", "cols?", "rows?", "parent_process_id?", "close_on_exit?", "ephemeral?"],
-        description: "Spawn an agent from a registered tool. extra_args are appended to the tool's args VERBATIM (an element with spaces stays one argv entry). Env = inherited < tool.env < `env` < identity (CHAPPA_AI_PROCESS_ID/PROJECT_ID/AGENT_TOOL_ID; `env` names must be [A-Z_][A-Z0-9_]*); docker-exec runtimes pass every env entry as -e and run the program under a pid-recording sh wrapper. `working_dir` starts the agent in a folder other than the project root; it must resolve inside the project's directory or one of its git worktrees (every open project's when there is no project_id) or a folder a trusted source may use, else 400 with the reason. Before any spawn with a working directory the folder is scanned for secrets when Settings ▸ Security has it on (default: on when gitleaks is installed): under the block-agents policy a finding refuses the spawn with `secret-scan-blocked:` + JSON {projectRoot, cwd, findings: [{file, rule, line}], skipped} — never a value, files named from the project's folder — until it is fixed or acknowledged; under warn it launches and notifies. A scan that does not finish (no scanner while the setting forces the scan on, a timeout, a scanner error, the scan's total size limit) refuses under either policy with the same prefix and `incomplete: <why>` instead of findings; only the person can launch past it, from the app's dialog. A folder covered by a stack source's data-safety block (its database may hold real data) or secret-scan block (possible secrets in its worktrees, or their scan did not finish) refuses the spawn with the reason, naming the check, until it is clean or acknowledged in Environment. `prompt`: a tool with a prompt_argv (claude and codex by default, as `-- <prompt>`) gets it on the command line, last, and nothing is typed (prompt_receipt.reason=argv), so it can never answer a startup question; a prompt that starts with `-` is refused unless the word before `{prompt}` in the prompt_argv is `--`, since the program would read it as an option; otherwise it queues until the pty is ready (has_output and agent_ready_quiet_ms of silence, default 750 ms — or agent_ready_max_wait_ms after the first byte for a TUI that never goes quiet, reason=ready-by-timeout), is HELD while a known startup or permission question is on screen (folder trust, a new MCP server, an external CLAUDE.md, the bypass-permissions warning: delivered=false, reason=`held: waiting on <question>` when the cap passes), then ONE atomic write of text+\\r (text with a line break or other control character goes as a bracketed paste when the program enabled that mode, so it cannot submit early); prompt_receipt reports delivered=false with reason=exited when the child dies first. Busy guards: over max_busy / max_busy_in_container the spawn is refused naming the busy processes; force=true overrides. Returns {process_id, term_id, record_id, name, agent_instructions, prompt_receipt?, container? (status, started_at, uptime_s, mem_bytes, mem_limit_bytes), agent, forced?}. The row NESTS under its parent in the rail — `parent_process_id` if given, else the `X-Chappa-Actor` header parsed as a process id (chappa-ai-mcp sends its own CHAPPA_AI_PROCESS_ID, so an agent spawning an agent nests automatically); the candidate must name a live process or the spawn records null (a root). An agent token's spawn nests under the calling agent (or a row of its own subtree it names) whatever the header says, starts only in the agent's own project (another project_id is refused) and its roots, passes the launch checks with no way past them, may add only the tool's allowed extra_args (400 otherwise), and may not send a first prompt that is only a choice key; a typed first prompt from an agent starts with the sender line and is held while the new agent's screen shows a confirmation-shaped state. Every spawned agent gets its own agent token in CHAPPA_AI_CONTROL_TOKEN. The spawn creates a durable agent RECORD (see Records): the row survives exit and close as a stopped row that can be started again, with the parent recorded by record id. `ephemeral=true` opts out (no record, the row vanishes on close); `close_on_exit=true` implies it and closes the row through the ordinary close path once the child exits (after term://exited and the exit notification; non-zero exits close too), broadcasting `term://closed {term_id, reason: \"close_on_exit\"}`; every other close broadcasts `reason: \"closed\"`. A bash-hosted tool never exits by itself: end its command with `; exit`.",
+        description: "Spawn an agent from a registered tool. extra_args are appended to the tool's args VERBATIM (an element with spaces stays one argv entry). Env = inherited < tool.env < `env` < identity (CHAPPA_AI_PROCESS_ID/PROJECT_ID/AGENT_TOOL_ID; `env` names must be [A-Z_][A-Z0-9_]*); docker-exec runtimes pass every env entry as -e and run the program under a pid-recording sh wrapper. `working_dir` starts the agent in a folder other than the project root; it must resolve inside the project's directory or one of its git worktrees (every open project's when there is no project_id) or a folder a trusted source may use, else 400 with the reason. Before any spawn with a working directory the folder is scanned for secrets when Settings ▸ Security has it on (default: on when gitleaks is installed): under the block-agents policy a finding refuses the spawn with `secret-scan-blocked:` + JSON {projectRoot, cwd, findings: [{file, rule, line}], skipped} — never a value, files named from the project's folder — until it is fixed or acknowledged; under warn it launches and notifies. A scan that does not finish (no scanner while the setting forces the scan on, a timeout, a scanner error, the scan's total size limit) refuses under either policy with the same prefix and `incomplete: <why>` instead of findings; only the person can launch past it, from the app's dialog. A folder covered by a stack source's data-safety block (its database may hold real data) or secret-scan block (possible secrets in its worktrees, or their scan did not finish) refuses the spawn with the reason, naming the check, until it is clean or acknowledged in Environment. `prompt`: a tool with a prompt_argv (claude and codex by default, as `-- <prompt>`) gets it on the command line, last, and nothing is typed (prompt_receipt.reason=argv), so it can never answer a startup question; a prompt that starts with `-` is refused unless the word before `{prompt}` in the prompt_argv is `--`, since the program would read it as an option; otherwise it queues until the pty is ready (has_output and agent_ready_quiet_ms of silence, default 750 ms — or agent_ready_max_wait_ms after the first byte for a TUI that never goes quiet, reason=ready-by-timeout), is HELD while a known startup or permission question is on screen (folder trust, a new MCP server, an external CLAUDE.md, the bypass-permissions warning: delivered=false, reason=`held: waiting on <question>` when the cap passes), then ONE atomic write of text+\\r (control characters other than tab and line feed are removed, and text with a line break goes as a bracketed paste when the program enabled that mode, so it cannot submit early); prompt_receipt reports delivered=false with reason=exited when the child dies first. Busy guards: over max_busy / max_busy_in_container the spawn is refused naming the busy processes; force=true overrides. Returns {process_id, term_id, record_id, name, agent_instructions, prompt_receipt?, container? (status, started_at, uptime_s, mem_bytes, mem_limit_bytes), agent, forced?}. The row NESTS under its parent in the rail — `parent_process_id` if given, else the `X-Chappa-Actor` header parsed as a process id (chappa-ai-mcp sends its own CHAPPA_AI_PROCESS_ID, so an agent spawning an agent nests automatically); the candidate must name a live process or the spawn records null (a root). An agent token's spawn nests under the calling agent (or a row of its own subtree it names) whatever the header says, starts only in the agent's own project (another project_id is refused) and its roots, passes the launch checks with no way past them, may add only the tool's allowed extra_args (400 otherwise), and may not send a first prompt that is only a choice key; a typed first prompt from an agent starts with the sender line and is held while the new agent's screen shows a confirmation-shaped state. Every spawned agent gets its own agent token in CHAPPA_AI_CONTROL_TOKEN. The spawn creates a durable agent RECORD (see Records): the row survives exit and close as a stopped row that can be started again, with the parent recorded by record id. `ephemeral=true` opts out (no record, the row vanishes on close); `close_on_exit=true` implies it and closes the row through the ordinary close path once the child exits (after term://exited and the exit notification; non-zero exits close too), broadcasting `term://closed {term_id, reason: \"close_on_exit\"}`; every other close broadcasts `reason: \"closed\"`. A bash-hosted tool never exits by itself: end its command with `; exit`.",
         handler: spawn_agent,
         access: Access::Any,
     },
@@ -1915,14 +1915,31 @@ struct WaitBody {
     wait_ms: Option<u64>,
 }
 
-/// The ONE payload a submit produces: text + `\r`, written together
-/// (split sends are flaky).
-pub fn submit_payload(text: &str, submit: bool) -> Vec<u8> {
-    let mut bytes = text.as_bytes().to_vec();
-    if submit {
-        bytes.push(b'\r');
+/// Whether the program in pty `id` turned bracketed paste on.
+fn bracketed_paste_on(registry: &Registry, id: TermId) -> bool {
+    registry
+        .handle(id)
+        .and_then(|h| h.modes())
+        .is_some_and(|m| m.bracketed_paste)
+}
+
+/// A 2xx reply with `controls_removed` added: how many controls the text
+/// path took out of the caller's text (see [`crate::typed_text`]). Other
+/// replies are passed on as they are.
+fn with_controls_removed(resp: Resp, removed: usize) -> Resp {
+    let status = resp.status_code().0;
+    if !(200..300).contains(&status) {
+        return resp;
     }
-    bytes
+    let mut body = String::new();
+    if resp.into_reader().read_to_string(&mut body).is_err() {
+        return json(500, json!({"error": "reply body unreadable"}));
+    }
+    let mut value: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        map.insert("controls_removed".into(), json!(removed));
+    }
+    json(status, value)
 }
 
 /// A delivery to an agent that data safety holds: queued (in order behind
@@ -1954,23 +1971,7 @@ fn agent_actor(me: TermId) -> String {
 /// several lines, which go as one bracketed paste when the program turned
 /// that mode on (a raw line break would submit the sender line alone).
 fn agent_payload(registry: &Registry, id: TermId, text: &str, submit: bool) -> Vec<u8> {
-    let bracketed = registry
-        .handle(id)
-        .and_then(|h| h.modes())
-        .is_some_and(|m| m.bracketed_paste);
-    if bracketed && text.contains('\n') {
-        let mode = term_core::keys::ModeSnapshot {
-            bracketed_paste: true,
-            ..Default::default()
-        };
-        let mut bytes = term_core::keys::encode_paste(text, &mode);
-        if submit {
-            bytes.push(b'\r');
-        }
-        bytes
-    } else {
-        submit_payload(text, submit)
-    }
+    crate::typed_text::payload(text, bracketed_paste_on(registry, id), submit)
 }
 
 /// How an agent's pty delivery is made once nothing holds it, re-judged
@@ -2023,13 +2024,16 @@ fn screen_hold_reason(question: &str) -> String {
 /// `/input` and `/bytes` from an agent to a pty: held while a question is
 /// on screen (or data safety holds the target), else refused when it is
 /// only a choice key, else written with the sender line when the target is
-/// another agent. `raw` is the caller's bytes as sent.
+/// another agent. `raw` is what the caller's text or bytes come to as keys
+/// (the text, then Enter when submitted), which the choice-key rule judges;
+/// `typed` is what is written when no sender line is added.
 #[allow(clippy::too_many_arguments)]
 fn agent_send(
     state: &ControlState,
     me: TermId,
     id: TermId,
     raw: Vec<u8>,
+    typed: Vec<u8>,
     text: String,
     submit: bool,
     wrap: bool,
@@ -2043,7 +2047,7 @@ fn agent_send(
             wrapped,
         )
     } else {
-        (raw.clone(), text)
+        (typed, text)
     };
     let held_answer = |count: usize, entry: Option<u64>, reason: String| {
         json(
@@ -2117,6 +2121,9 @@ fn send_input(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
     };
     let me = params.caller.grant().map(|g| g.process_id);
     let hold = state.registry.hold_reason(id);
+    // Text, not keys: controls in it are removed (and counted in the
+    // reply) on every route below; raw keys go through /bytes.
+    let (text, removed) = crate::typed_text::clean(&body.text);
     // A json-transport agent takes a user MESSAGE, not keystrokes
     // — `submit` is implied (an explicit false, or nothing to say, is a
     // caller error), the receipt is the next turn_started.
@@ -2127,13 +2134,13 @@ fn send_input(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
                 json!({"error": format!("process {id} is a json-transport agent: it takes whole messages, submit:false is not a thing here")}),
             );
         }
-        if body.text.trim().is_empty() {
+        if text.trim().is_empty() {
             return json(
                 400,
                 json!({"error": "text is empty: a json-transport agent takes whole messages"}),
             );
         }
-        let mut text = body.text.clone();
+        let mut text = text;
         if let Some(me) = me {
             // A message has no screen to ask questions on; the bare-answer
             // and sender-line rules still hold.
@@ -2151,7 +2158,7 @@ fn send_input(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
         if let Some(reason) = hold {
             let registry = state.registry.clone();
             let queued = text.clone();
-            return held(
+            let resp = held(
                 state,
                 params,
                 id,
@@ -2163,8 +2170,9 @@ fn send_input(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
                     }
                 }),
             );
+            return with_controls_removed(resp, removed);
         }
-        return match json_send_input(&state.registry, id, &text, body.wait_ms) {
+        let resp = match json_send_input(&state.registry, id, &text, body.wait_ms) {
             Ok(receipt) => {
                 let mut value = serde_json::to_value(&receipt).unwrap_or_default();
                 value["written"] = json!(receipt.written());
@@ -2173,29 +2181,47 @@ fn send_input(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
             }
             Err(err) => json(409, json!({"error": err})),
         };
+        return with_controls_removed(resp, removed);
     }
     let submit = body.submit.unwrap_or(false);
+    let bracketed = bracketed_paste_on(&state.registry, id);
+    let payload = crate::typed_text::payload(&text, bracketed, submit);
     if let Some(me) = me {
         let wrap = needs_sender_line(state, me, id);
-        let typed = submit_payload(&body.text, submit);
-        return agent_send(state, me, id, typed, body.text, submit, wrap, body.wait_ms);
+        let mut keys = text.clone().into_bytes();
+        if submit {
+            keys.push(b'\r');
+        }
+        let resp = agent_send(
+            state,
+            me,
+            id,
+            keys,
+            payload,
+            text,
+            submit,
+            wrap,
+            body.wait_ms,
+        );
+        return with_controls_removed(resp, removed);
     }
-    let payload = submit_payload(&body.text, submit);
     if let Some(reason) = hold {
         let registry = state.registry.clone();
-        let text = body.text.clone();
-        return held(
+        let shown = text.clone();
+        let resp = held(
             state,
             params,
             id,
             reason,
-            &body.text,
+            &text,
             Box::new(move || {
-                registry.write_journaled(id, &payload, text, submit);
+                registry.write_journaled(id, &payload, shown, submit);
             }),
         );
+        return with_controls_removed(resp, removed);
     }
-    deliver(state, id, &payload, body.text, submit, body.wait_ms)
+    let resp = deliver(state, id, &payload, text, submit, body.wait_ms);
+    with_controls_removed(resp, removed)
 }
 
 /// `GET /processes/{id}/agent_events?since=N`.
@@ -2236,7 +2262,18 @@ fn send_bytes(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
                 json!({"error": format!("forbidden: raw bytes from an agent cannot go into another agent's terminal (process {id}); send text with /input, which names the sender")}),
             );
         }
-        return agent_send(state, me, id, body.bytes, text, false, false, body.wait_ms);
+        let typed = body.bytes.clone();
+        return agent_send(
+            state,
+            me,
+            id,
+            body.bytes,
+            typed,
+            text,
+            false,
+            false,
+            body.wait_ms,
+        );
     }
     if let Some(reason) = state.registry.hold_reason(id) {
         let registry = state.registry.clone();
@@ -2957,12 +2994,6 @@ mod tests {
             (req.record_id, req.journal_actor, req.resume.is_none()),
             (None, None, true)
         );
-    }
-
-    #[test]
-    fn submit_appends_cr_to_the_same_payload() {
-        assert_eq!(submit_payload("echo hi", true), b"echo hi\r".to_vec());
-        assert_eq!(submit_payload("echo hi", false), b"echo hi".to_vec());
     }
 
     /// The body read is CAPPED: a huge (or endless) body is truncated to
