@@ -296,6 +296,10 @@ pub fn write_files(
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
+    // By its real path, like the script: Node resolves the hook's URL
+    // through every folder above it, which must stay inside what it may
+    // read (an app folder reached through a link).
+    let dir = &std::fs::canonicalize(dir).map_err(|e| fail("folder", e))?;
     let digest = project_model::hash::content_hash(HOOK.as_bytes());
     let hook = dir.join(format!("hook-{}.mjs", &digest[..16]));
     if std::fs::read(&hook).ok().as_deref() != Some(HOOK.as_bytes()) {
