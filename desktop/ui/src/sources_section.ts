@@ -88,7 +88,7 @@ export class SourcesSection {
         "only after you have reviewed what it asks for; an untrusted source gets nothing. A source the app " +
         "launches can only read and load what you trusted, the installed packages it reaches included, so an " +
         "install that changes one asks again; a source the app cannot hold to that is trusted by " +
-        "its whole folder, so any change there asks again.",
+        "its whole folder, or by the smaller folder its source: root names, so any change there asks again.",
     );
     this.list = document.createElement("div");
     this.list.className = "chappa-sources-list";
@@ -236,6 +236,7 @@ export class SourcesSection {
           s.warning ?? "",
           s.promptPolicy,
           JSON.stringify(s.keyMatch ?? null),
+          s.trustFolder ?? "",
           s.views.map((v) => [v.name, v.asOf ?? "", v.lastError ?? "", v.refreshing ? 1 : 0, v.hasPayload ? 1 : 0].join(",")).join(";"),
         ].join("\u001f"),
       )
@@ -317,6 +318,15 @@ export class SourcesSection {
     origin.textContent = originLabel(source);
     origin.dataset.role = "origin";
     row.appendChild(origin);
+
+    if (source.trustFolder) {
+      // The folder its trust covers: an edit there asks again.
+      const folder = document.createElement("div");
+      folder.style.cssText = ORIGIN_CSS;
+      folder.textContent = source.trustFolder;
+      folder.dataset.role = "trustFolder";
+      row.appendChild(folder);
+    }
 
     if (source.trusted && source.views.some((v) => v.name === "work")) row.appendChild(this.keyMatchLine(source));
 

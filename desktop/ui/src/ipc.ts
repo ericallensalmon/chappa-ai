@@ -2010,6 +2010,10 @@ export interface SourceDto {
   /** Whether its work item keys join PRs that mention them (absent from
    *  listings of older builds: on, with the default pattern). */
   keyMatch?: SourceKeyMatchDto;
+  /** For a launched source, the folder its trust is tied to, as one line
+   *  ("Trusted by the folder tools/status"). Absent or null when that is
+   *  not a folder, and from listings of older builds. */
+  trustFolder?: string | null;
 }
 
 export type SourcePromptPolicy = "first_time" | "always";

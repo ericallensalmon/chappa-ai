@@ -420,6 +420,23 @@ a_linked_package_is_covered_only_when_its_real_folder_is_inside @unix
 installed_packages_past_the_cap_are_refused_naming_the_largest
 a_whole_folder_set_gains_only_the_packages_its_script_reaches
 skipped_paths_count_only_where_kept
+# A source's declared trust folder (`root:`) must stay inside the project
+# folder (no `..`, absolute or drive path, link or junction) and hold its
+# script, or the source is refused with the reason; when set, a whole-folder
+# trust covers that folder (and, for Node, what its script imports from
+# elsewhere) so an edit outside it keeps the trust and one inside asks
+# again, even while it runs; an enforced source reads only inside it; the
+# folder is part of the trust hash; the prompt and Settings name it.
+a_source_root_is_read_as_text_or_refused
+a_declared_trust_folder_asks_again_only_for_edits_inside_it
+changing_the_declared_trust_folder_asks_again
+a_trust_folder_outside_the_project_or_without_the_script_is_refused
+a_trust_folder_reached_through_a_link_is_refused @unix
+a_trust_folder_reached_through_a_junction_is_refused @windows
+over_the_cap_the_reason_names_the_folder_and_suggests_root
+the_prompt_names_the_trust_folder_and_what_it_does_not_cover
+an_enforced_source_with_a_trust_folder_reads_only_inside_it
+a_running_source_with_a_trust_folder_asks_again_only_for_what_it_covers
 
 # Automation never types into the person's unsent line: a timer, a message
 # or an agent's raw bytes wait on the row while the person has text typed
@@ -537,6 +554,7 @@ a theme file can set the chart palette, frame, band opacity and height; out-of-g
 # host check.
 no HTML gets in through a table's columns, cells, links or metrics
 a cell's link opens only through the checked opener, with the section's source
+names the folder a source's trust covers on its row
 
 [node]
 gh missing gives an empty list and one clear error

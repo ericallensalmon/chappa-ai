@@ -316,7 +316,13 @@ while it runs stops it until you restart and review it. The trust prompt
 says which of the two applies and why. A source declares what more it
 needs in its `source:` options (`needs: [worker]`, `fs_write:<folder>`,
 `child_process`, `addons`); what it declares is part of its trust and
-shown in the prompt. Trusts from earlier versions ask once more.
+shown in the prompt. Trusts from earlier versions ask once more. In a large
+repository a source can declare `root: <folder>` in the same options: a
+folder inside the project that holds its script, which its trust then covers
+instead of the whole project folder (an edit elsewhere no longer asks), and
+the only folder a Node-held source may read. It must stay inside the project
+(no `..`, no link) or the source is refused; it is part of the trust and
+named in the prompt and in Settings ▸ Sources (see `desktop/sources/README.md`).
 
 **A security key for the highest-impact actions.** Trusting a project,
 stack or source, acknowledging a secret-scan or data-safety finding,
