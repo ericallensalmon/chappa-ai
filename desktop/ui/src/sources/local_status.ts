@@ -22,6 +22,7 @@ export const LOCAL_STATUS_CSS = `
 .chappa-ls-meta,.chappa-ls-gate{color:var(--ui-text-muted);font-size:var(--ui-size-caption);}
 .chappa-ls-meta:empty,.chappa-ls-gate:empty{display:none;}
 .chappa-ls-pending{border:1px solid var(--ui-warn-border);border-radius:var(--ui-radius-md);background:var(--ui-warn-bg);color:var(--ui-warn-fg);padding:6px 8px;display:flex;flex-direction:column;gap:2px;}
+.chappa-ls[hidden],.chappa-ls-pending[hidden]{display:none;}
 .chappa-ls-pending-title{font-weight:600;}
 .chappa-ls-pending-note{font-style:italic;overflow-wrap:anywhere;}
 .chappa-ls-moves{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}

@@ -83,7 +83,7 @@ const CSS = `
 .chappa-needs-section .chappa-dt-group-label{text-transform:uppercase;letter-spacing:.05em;font-size:var(--ui-size-caption);}
 .chappa-needs-row .chappa-dt-main{-webkit-line-clamp:2;}
 .chappa-needs-badge{flex-direction:row;justify-content:flex-end;}
-.chappa-needs-more[hidden]{display:inline-block;visibility:hidden;}
+.chappa-needs-more[hidden]{display:inline-block !important;visibility:hidden;}
 .chappa-needs-row[data-tone="bad"] .chappa-dt-num{color:var(--ui-danger);}
 `;
 

@@ -75,6 +75,13 @@
       .mono {
         font-family: "Geist Mono", "JetBrains Mono", monospace;
       }
+      /* `hidden` always hides: a class that sets `display` would otherwise
+         keep drawing an emptied box (its border and background). The rare
+         element that keeps its space while hidden says so with its own
+         `[hidden]` rule and `!important`. */
+      [hidden] {
+        display: none !important;
+      }
     </style>
   </head>
   <body>
