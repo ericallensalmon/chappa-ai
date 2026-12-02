@@ -608,13 +608,15 @@ fn stub_gitleaks_failures_are_errors_not_clean_scans() {
 #[test]
 fn a_hung_scanner_times_out() {
     let dir = tempfile::tempdir().unwrap();
-    let slow = script(dir.path(), "slow", "ping -n 6 127.0.0.1 >nul", "sleep 5");
-    let mut hook = HookScanner::new(vec![slow.to_string_lossy().into_owned()], dir.path());
+    // A scanner that only a kill ends: the scan must give up at the
+    // deadline, not wait out the child (which holds for minutes).
+    let mut hook = HookScanner::new(crate::test_support::sleeper_argv(), dir.path());
     hook.timeout = Duration::from_millis(300);
     let started = std::time::Instant::now();
     let err = hook.scan_commits(dir.path(), "a..b").unwrap_err();
-    assert!(matches!(err, SafetyError::Timeout { .. }), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(matches!(err, SafetyError::Timeout { .. }), "{err:?}");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(30), "took {took:?}");
 }
 
 #[test]
