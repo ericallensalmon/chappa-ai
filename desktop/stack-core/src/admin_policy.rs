@@ -221,18 +221,6 @@ pub fn admin_command() -> &'static str {
     }
 }
 
-/// The administrator's command that allows Windows Hello keys without
-/// hardware proof on this machine (Windows only; elsewhere empty): shown
-/// to the person, never run by the app. It keeps a line the file already
-/// has (`unprotected = true`) and adds the new one.
-pub fn unattested_platform_admin_command() -> &'static str {
-    if cfg!(windows) {
-        "$d = Join-Path $env:ProgramData 'Chappa AI'; $f = Join-Path $d 'gate-policy'; New-Item -ItemType Directory -Force $d | Out-Null; icacls $d /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null; $l = @(if (Test-Path $f) { Get-Content $f | Where-Object { ($_ -replace ' ', '') -eq 'unprotected=true' } }) + 'allow_unattested_platform_key = true'; Set-Content -Path $f -Value $l -Encoding ascii"
-    } else {
-        ""
-    }
-}
-
 /// What the machine-wide policy says now. Read fresh on every call:
 /// nothing is cached, so a file removed a moment ago no longer counts.
 pub fn machine_policy() -> Policy {
