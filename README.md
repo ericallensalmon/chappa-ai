@@ -271,8 +271,13 @@ folder that an auto-start command names (`node scripts/serve.mjs`), and a
 stack's trust the bytes of the files its runner runs on its own (`status`,
 `plan`, data-safety `marker` and `sample`, `catalog` and `resolve` hooks)
 and of its data-safety rules file. A launched source's trust covers its
-program and every file in its script's folder (not `node_modules` or
-`.git`; past 20,000 files or 64 MiB it cannot be trusted and says so). A
+program, every file in its script's folder (not `node_modules` or
+`.git`; past 20,000 files or 64 MiB it cannot be trusted and says so),
+and, for a JavaScript or TypeScript script, the files it imports from
+elsewhere in the project or workspace folder (its `import`, `export …
+from` and `require` string literals, followed file to file with Node's
+rules for relative paths, extensions, `index` files and a local
+package's `main`/`exports`). A
 changed file — a `git pull`, an agent's edit — is new content: nothing it
 covers starts or runs on its own until you trust it again, the stack's
 Environment names the file, and the trust prompt lists the changed files
@@ -280,9 +285,12 @@ first with the lines added and removed, then every file it covers. Files a
 person clicks to run (a stack's `up`, `down` and the like) are not in the
 trust; their confirm says when one changed since it was trusted, and the
 job records the hashes it ran with. What is not covered: files outside the
-folder (a path or link leading out is named in the prompt as not covered),
-files a script loads from elsewhere (a source's shared helpers in another
-folder), and the commands you start yourself.
+folder (a path, import or link leading out is named in the prompt as not
+covered), what a source's script computes the name of when it runs
+(`import(name)`) and the packages it installs, both listed in its prompt
+as not covered, the files a source script in another language loads from
+outside its own folder (its prompt says so), and the commands you start
+yourself.
 
 **A security key for the highest-impact actions.** Trusting a project,
 stack or source, acknowledging a secret-scan or data-safety finding,

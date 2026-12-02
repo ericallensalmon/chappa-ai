@@ -29,6 +29,12 @@
 //!   cap the set carries a refusal and cannot be trusted.
 //! - [`ContentSet::add_file_as`]: one file by an explicit key (a resolved
 //!   program).
+//! - [`ContentSet::add_script_imports`]: the files a JavaScript or
+//!   TypeScript script loads, followed from its import and require string
+//!   literals with Node's rules for relative paths, kept when they resolve
+//!   inside `root` (or the script's own folder); what leads out, what is
+//!   computed when it runs and what is an installed package are listed as
+//!   not covered, never followed.
 //!
 //! [`ContentSet::digest`] is what goes into the trust hash. The bytes are
 //! read when the hash is taken, so trusting covers the bytes as they were
@@ -65,6 +71,62 @@ const SCRIPT_EXTENSIONS: &[&str] = &[
 /// Characters that make a word something other than a plain path
 /// (placeholders, variables, globs, redirections, pipes).
 const NOT_A_PATH: &[char] = &['{', '}', '$', '%', '*', '?', '<', '>', '|', '`', '&', ';'];
+/// Scripts whose imports are followed: JavaScript and TypeScript modules.
+const MODULE_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
+/// What a relative import without an extension may name, tried in this
+/// order after the exact path (Node's CommonJS list, then the TypeScript
+/// loaders' additions). Trying more than ESM does only covers more.
+const RESOLVE_EXTENSIONS: &[&str] = &[
+    "js", "mjs", "cjs", "json", "node", "ts", "mts", "cts", "tsx", "jsx",
+];
+/// Node's built-in modules (the first path segment), which come with the
+/// program and are covered by its bytes.
+const NODE_BUILTINS: &[&str] = &[
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "string_decoder",
+    "sys",
+    "timers",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib",
+];
+/// Largest `package.json` read for a local package's entry points.
+const PACKAGE_JSON_CAP: u64 = 1024 * 1024;
 
 /// What a covered path was when the hash was taken.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +140,10 @@ pub enum FileState {
     /// not followed, not covered. `target` is where it leads, as far as it
     /// could be told.
     Outside { target: String },
+    /// Named, but what it is cannot be read before it runs (a computed
+    /// import, an installed package, a script whose imports are not
+    /// followed): listed, not covered, with the reason.
+    NotCovered { reason: String },
 }
 
 impl FileState {
@@ -86,6 +152,7 @@ impl FileState {
             FileState::File { sha256, bytes } => format!("file\0{sha256}\0{bytes}"),
             FileState::Missing => "missing".to_owned(),
             FileState::Outside { target } => format!("outside\0{target}"),
+            FileState::NotCovered { reason } => format!("not-covered\0{reason}"),
         }
     }
 }
@@ -445,6 +512,193 @@ impl ContentSet {
         }
     }
 
+    /// A path that is named but not covered (outside, computed, a
+    /// package), counted against [`FILES_CAP`] so a script naming endless
+    /// imports is refused rather than listed forever.
+    fn note(&mut self, key: String, state: FileState) {
+        if self.refusal.is_some() || self.entries.contains_key(&key) {
+            return;
+        }
+        if self.entries.len() >= FILES_CAP {
+            self.refuse(format!(
+                "it covers more than {FILES_CAP} files, over the cap for trusting by content"
+            ));
+            return;
+        }
+        self.entries.insert(key, state);
+    }
+
+    /// The files `script` loads, followed from it and from every file it
+    /// loads in turn: each `import … from '…'`, `export … from '…'`,
+    /// `import '…'`, `import('…')` and `require('…')` with a string literal.
+    /// A relative or absolute specifier is resolved with Node's rules (the
+    /// exact path, then with an extension, then a folder's `package.json`
+    /// `main`/`exports` and `index` files) and covered by its bytes when it
+    /// resolves inside `root` or inside `tree` (the script's own folder,
+    /// already covered as a tree, whose files are keyed `<tree_prefix><path
+    /// under tree>` as [`ContentSet::add_tree`] keys them). Anything else is
+    /// listed, never followed: a path or link leading out as outside, a
+    /// computed import, an installed package or a URL as not covered.
+    /// Built-in modules come with the program and are skipped.
+    ///
+    /// The scan reads the text, not the syntax: an import inside a comment
+    /// or a string is covered too (more is covered, nothing is run), which
+    /// keeps a malformed or unusual file from hiding an import. A script in
+    /// another language is not scanned; the set says so.
+    pub fn add_script_imports(
+        &mut self,
+        root: &Path,
+        script: &Path,
+        tree_prefix: &str,
+        tree: &Path,
+    ) {
+        let tree_real = real(tree);
+        let root_real = real(root);
+        let Some(script_real) = real(script) else {
+            return;
+        };
+        let key_of = |p: &Path| -> String {
+            if let Some(rel) = tree_real.as_deref().and_then(|t| rel_key(t, p)) {
+                return format!("{tree_prefix}{rel}");
+            }
+            if let Some(rel) = root_real.as_deref().and_then(|r| rel_key(r, p)) {
+                return format!("{}{}{rel}", root.display(), std::path::MAIN_SEPARATOR);
+            }
+            p.display().to_string()
+        };
+        let inside = |p: &Path| {
+            tree_real.as_deref().is_some_and(|t| p.starts_with(t))
+                || root_real.as_deref().is_some_and(|r| p.starts_with(r))
+        };
+        if !is_module(&script_real) {
+            let what = match script_real.extension().and_then(|e| e.to_str()) {
+                Some(ext) => format!("a .{ext} script"),
+                None => "this script".to_owned(),
+            };
+            self.note(
+                format!("{}: what it loads", key_of(&script_real)),
+                FileState::NotCovered {
+                    reason: format!(
+                        "the files {what} loads from outside its folder are not followed"
+                    ),
+                },
+            );
+            return;
+        }
+        let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut todo = vec![script_real];
+        while let Some(file) = todo.pop() {
+            if self.refusal.is_some() {
+                return;
+            }
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            let key = key_of(&file);
+            let Some(dir) = file.parent() else {
+                continue;
+            };
+            let text = match std::fs::metadata(&file) {
+                Ok(m) if m.len() <= LINES_CAP => match std::fs::read(&file) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(e) => {
+                        self.refuse(format!("{key} cannot be read: {e}"));
+                        return;
+                    }
+                },
+                Ok(_) => {
+                    self.note(
+                        format!("{key}: what it loads"),
+                        FileState::NotCovered {
+                            reason: "too large to read for its imports".to_owned(),
+                        },
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    self.refuse(format!("{key} cannot be read: {e}"));
+                    return;
+                }
+            };
+            for reference in module_refs(&text) {
+                let spec = match reference {
+                    ModuleRef::Computed(expr) => {
+                        self.note(
+                            format!("{key}: {expr}"),
+                            FileState::NotCovered {
+                                reason: "computed when it runs, so what it loads is not known"
+                                    .to_owned(),
+                            },
+                        );
+                        continue;
+                    }
+                    ModuleRef::Literal(spec) => spec,
+                };
+                let base = match module_target(&spec, dir) {
+                    ModuleTarget::Builtin => continue,
+                    ModuleTarget::Package(name) => {
+                        self.note(
+                            format!("package {name}"),
+                            FileState::NotCovered {
+                                reason: "an installed dependency".to_owned(),
+                            },
+                        );
+                        continue;
+                    }
+                    ModuleTarget::NotFollowed(why) => {
+                        self.note(
+                            format!("{key} imports {spec}"),
+                            FileState::NotCovered {
+                                reason: why.to_owned(),
+                            },
+                        );
+                        continue;
+                    }
+                    ModuleTarget::Path(base) => base,
+                };
+                let mut modules = Vec::new();
+                let mut manifests = Vec::new();
+                resolve_module(&base, 2, &mut modules, &mut manifests);
+                if modules.is_empty() {
+                    let lexical_base = lexical(&base);
+                    if inside(&lexical_base) {
+                        let k = key_of(&lexical_base);
+                        self.note(k, FileState::Missing);
+                    } else {
+                        self.note(
+                            format!("{key} imports {spec}"),
+                            FileState::Outside {
+                                target: lexical_base.display().to_string(),
+                            },
+                        );
+                    }
+                }
+                for (path, follow) in manifests
+                    .iter()
+                    .map(|p| (p, false))
+                    .chain(modules.iter().map(|p| (p, true)))
+                {
+                    let Some(resolved) = real(path) else {
+                        continue;
+                    };
+                    if inside(&resolved) {
+                        self.insert_file(key_of(&resolved), &resolved);
+                        if follow && is_module(&resolved) {
+                            todo.push(resolved);
+                        }
+                    } else {
+                        self.note(
+                            format!("{key} imports {spec}"),
+                            FileState::Outside {
+                                target: resolved.display().to_string(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Everything `other` covers, added to this set.
     pub fn merge(&mut self, other: &ContentSet) {
         for (k, v) in &other.entries {
@@ -564,6 +818,11 @@ impl ContentSet {
                 FileState::Outside { .. } => {
                     entry.push_str(" (leads outside the folder: not covered)")
                 }
+                FileState::NotCovered { reason } => {
+                    entry.push_str(" (not covered: ");
+                    entry.push_str(&shown(reason));
+                    entry.push(')');
+                }
             }
         }
         out.push(entry);
@@ -572,6 +831,287 @@ impl ContentSet {
         }
         out
     }
+}
+
+/// Whether `path` is a JavaScript or TypeScript module, whose imports are
+/// followed.
+fn is_module(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MODULE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// One module a script's text loads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModuleRef {
+    /// A string literal specifier.
+    Literal(String),
+    /// An `import(…)` or `require(…)` whose argument is not one string
+    /// literal, shown as written (shortened).
+    Computed(String),
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+/// The first index at or after `i` that is not whitespace (spaces and tabs
+/// only, unless `newlines`).
+fn skip_space(b: &[u8], mut i: usize, newlines: bool) -> usize {
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || (newlines && b[i].is_ascii_whitespace()))
+    {
+        i += 1;
+    }
+    i
+}
+
+/// The string literal starting at `i`, if one does: `Some((Some(text),
+/// end))` for a plain literal, `Some((None, end))` for a template literal
+/// with a substitution. Quotes in `quotes` start one; `'` and `"` end at
+/// the line.
+fn string_at(text: &str, i: usize, quotes: &[u8]) -> Option<(Option<String>, usize)> {
+    let b = text.as_bytes();
+    let q = *b.get(i)?;
+    if !quotes.contains(&q) {
+        return None;
+    }
+    let mut j = i + 1;
+    let mut computed = false;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'\n' if q != b'`' => return None,
+            b'$' if q == b'`' && b.get(j + 1) == Some(&b'{') => {
+                computed = true;
+                j += 1;
+            }
+            c if c == q => {
+                let lit = (!computed).then(|| text[i + 1..j].to_owned());
+                return Some((lit, j + 1));
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// The text of a call's argument list opening at `open` (the `(`), up to
+/// its closing parenthesis or 60 characters, on one line.
+fn call_text(text: &str, open: usize) -> String {
+    let b = text.as_bytes();
+    let mut depth = 0usize;
+    let mut end = b.len();
+    for (j, c) in b.iter().enumerate().skip(open) {
+        match c {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = j + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let inner = text[open..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut shown: String = inner.chars().take(60).collect();
+    if shown.len() < inner.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// The modules `text` loads, read off its words: a string literal after
+/// `from` or right after `import`, and the argument of `import(` and
+/// `require(`. Comments and strings are not skipped (see
+/// [`ContentSet::add_script_imports`]).
+fn module_refs(text: &str) -> Vec<ModuleRef> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !is_ident_byte(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && is_ident_byte(b[i]) {
+            i += 1;
+        }
+        let call = match &text[start..i] {
+            "from" => {
+                if let Some((Some(lit), _)) = string_at(text, skip_space(b, i, true), b"'\"") {
+                    out.push(ModuleRef::Literal(lit));
+                }
+                None
+            }
+            "import" => {
+                let j = skip_space(b, i, true);
+                if let Some((Some(lit), _)) = string_at(text, j, b"'\"") {
+                    out.push(ModuleRef::Literal(lit));
+                }
+                (b.get(j) == Some(&b'(')).then_some(j)
+            }
+            "require" => {
+                let j = skip_space(b, i, false);
+                (b.get(j) == Some(&b'(')).then_some(j)
+            }
+            _ => None,
+        };
+        if let Some(open) = call {
+            let arg = skip_space(b, open + 1, true);
+            let literal = match string_at(text, arg, b"'\"`") {
+                Some((Some(lit), end)) => {
+                    let after = skip_space(b, end, true);
+                    matches!(b.get(after), Some(b')') | Some(b',')).then_some(lit)
+                }
+                _ => None,
+            };
+            out.push(match literal {
+                Some(lit) => ModuleRef::Literal(lit),
+                None => {
+                    ModuleRef::Computed(format!("{}{}", &text[start..i], call_text(text, open)))
+                }
+            });
+        }
+    }
+    out
+}
+
+/// What an import specifier names.
+enum ModuleTarget {
+    /// A module that comes with the program.
+    Builtin,
+    /// An installed package, by name.
+    Package(String),
+    /// A path to resolve.
+    Path(PathBuf),
+    /// Something that is never followed, and why.
+    NotFollowed(&'static str),
+}
+
+fn module_target(spec: &str, importer_dir: &Path) -> ModuleTarget {
+    if spec.starts_with("node:") {
+        return ModuleTarget::Builtin;
+    }
+    let relative = spec == "."
+        || spec == ".."
+        || spec.starts_with("./")
+        || spec.starts_with("../")
+        || spec.starts_with(".\\")
+        || spec.starts_with("..\\");
+    if relative || spec.starts_with('/') || Path::new(spec).is_absolute() {
+        return ModuleTarget::Path(importer_dir.join(spec));
+    }
+    if spec.contains(':') {
+        return ModuleTarget::NotFollowed("a URL, not a file in the folder");
+    }
+    if spec.starts_with('#') {
+        return ModuleTarget::NotFollowed("a package import alias, not followed");
+    }
+    if spec.is_empty() {
+        return ModuleTarget::NotFollowed("an empty specifier");
+    }
+    let mut parts = spec.split('/');
+    let first = parts.next().unwrap_or_default();
+    if NODE_BUILTINS.contains(&first) {
+        return ModuleTarget::Builtin;
+    }
+    let name = match (first.starts_with('@'), parts.next()) {
+        (true, Some(second)) => format!("{first}/{second}"),
+        _ => first.to_owned(),
+    };
+    ModuleTarget::Package(name)
+}
+
+/// `base` resolved as Node resolves a relative specifier: the file itself,
+/// else with each of [`RESOLVE_EXTENSIONS`], else a folder's
+/// `package.json` entry points (`main`, every target of `exports` for
+/// `.`) and its `index` file. The `package.json` read goes to
+/// `manifests`; every module found to `modules`.
+fn resolve_module(
+    base: &Path,
+    depth: u8,
+    modules: &mut Vec<PathBuf>,
+    manifests: &mut Vec<PathBuf>,
+) {
+    if base.is_file() {
+        modules.push(base.to_path_buf());
+        return;
+    }
+    for ext in RESOLVE_EXTENSIONS {
+        let mut name = base.as_os_str().to_owned();
+        name.push(".");
+        name.push(ext);
+        let p = PathBuf::from(name);
+        if p.is_file() {
+            modules.push(p);
+            return;
+        }
+    }
+    if !base.is_dir() || depth == 0 {
+        return;
+    }
+    let before = modules.len();
+    let pkg = base.join("package.json");
+    if pkg.is_file() {
+        manifests.push(pkg.clone());
+        for target in package_entries(&pkg) {
+            resolve_module(&base.join(target), depth - 1, modules, manifests);
+        }
+    }
+    if modules.len() == before {
+        for ext in RESOLVE_EXTENSIONS {
+            let p = base.join(format!("index.{ext}"));
+            if p.is_file() {
+                modules.push(p);
+                return;
+            }
+        }
+    }
+}
+
+/// The relative entry points a local package's `package.json` names:
+/// `main`, and every string under `exports` for the package itself (`.`,
+/// or the whole value when it is a string, a list or conditions only).
+/// Every condition counts, since which one Node picks depends on how it is
+/// loaded.
+fn package_entries(pkg: &Path) -> Vec<String> {
+    fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+    let readable = std::fs::metadata(pkg).is_ok_and(|m| m.len() <= PACKAGE_JSON_CAP);
+    let Some(json) = readable
+        .then(|| std::fs::read(pkg).ok())
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(main) = json.get("main").and_then(|m| m.as_str()) {
+        out.push(main.to_owned());
+    }
+    match json.get("exports") {
+        Some(serde_json::Value::Object(o)) if o.keys().any(|k| k.starts_with('.')) => {
+            if let Some(dot) = o.get(".") {
+                strings(dot, &mut out);
+            }
+        }
+        Some(v) => strings(v, &mut out),
+        None => {}
+    }
+    out.retain(|t| !t.is_empty() && !Path::new(t).is_absolute());
+    out
 }
 
 /// The words that mark the "changed since trusted" entry of
@@ -840,6 +1380,214 @@ mod tests {
             .last()
             .unwrap()
             .contains("cannot be trusted"));
+    }
+
+    /// A source's launch set: its script's folder as a tree, then what the
+    /// script loads.
+    fn launch_set(root: &Path, script: &Path) -> ContentSet {
+        let dir = script.parent().unwrap();
+        let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+        let mut s = ContentSet::new();
+        s.add_tree(&prefix, dir);
+        s.add_script_imports(root, script, &prefix, dir);
+        s
+    }
+
+    #[test]
+    fn a_helper_the_script_imports_from_outside_its_folder_is_covered_by_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in ["src/fixture", "src/lib", "src/pkg/dist"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let script = root.join("src/fixture/index.mjs");
+        fs::write(
+            &script,
+            "import { a } from \"../lib/x.mjs\";\nimport fs from 'node:fs';\n\
+             import path from \"path\";\nimport _ from 'lodash';\nimport \"../pkg\";\n\
+             const y = require('../lib/y');\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib/x.mjs"),
+            "export * from './deep.mjs';\nexport const a = 1;\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib/deep.mjs"), "export const d = 1;\n").unwrap();
+        fs::write(root.join("src/lib/y.cjs"), "module.exports = 1;\n").unwrap();
+        fs::write(root.join("src/lib/unused.mjs"), "x").unwrap();
+        fs::write(
+            root.join("src/pkg/package.json"),
+            r#"{"main": "dist/main.js"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("src/pkg/dist/main.js"), "module.exports = 2;\n").unwrap();
+
+        let s = launch_set(root, &script);
+        let e: BTreeMap<&str, &FileState> = s.entries().collect();
+        let covered = |tail: &str| {
+            e.iter()
+                .any(|(k, v)| k.ends_with(tail) && matches!(v, FileState::File { .. }))
+        };
+        for f in [
+            "fixture/index.mjs",
+            "lib/x.mjs",
+            "lib/deep.mjs",
+            "lib/y.cjs",
+            "pkg/package.json",
+            "pkg/dist/main.js",
+        ] {
+            assert!(covered(f), "{f}: {e:?}");
+        }
+        // What nothing loads is not covered; built-ins come with the
+        // program; an installed package is listed as not covered.
+        assert!(!e.keys().any(|k| k.ends_with("unused.mjs")), "{e:?}");
+        assert!(
+            matches!(e.get("package lodash"), Some(FileState::NotCovered { .. })),
+            "{e:?}"
+        );
+        assert_eq!(e.len(), 7, "{e:?}");
+        assert!(s.refusal().is_none());
+
+        // Unchanged: the same digest.
+        let before = s.digest();
+        let trusted = s.manifest();
+        assert_eq!(launch_set(root, &script).digest(), before);
+        // A helper two imports away gains a line: new content, named.
+        fs::write(
+            root.join("src/lib/deep.mjs"),
+            "export const d = 1;\n// more\n",
+        )
+        .unwrap();
+        let now = launch_set(root, &script);
+        assert_ne!(now.digest(), before);
+        let changes = now.changes_since(&trusted);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!(
+            changes[0]
+                .describe()
+                .ends_with("deep.mjs: changed (+1 −0 lines)"),
+            "{changes:?}"
+        );
+        fs::write(root.join("src/lib/deep.mjs"), "export const d = 1;\n").unwrap();
+        assert_eq!(launch_set(root, &script).digest(), before);
+    }
+
+    #[test]
+    fn an_import_that_leaves_the_folder_is_named_never_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let shared = tmp.path().join("shared");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("h.mjs"), "import './deeper.mjs';\n").unwrap();
+        fs::write(shared.join("deeper.mjs"), "export {}\n").unwrap();
+        let script = root.join("src/index.mjs");
+        fs::write(&script, "import { h } from \"../../shared/h.mjs\";\n").unwrap();
+
+        let s = launch_set(&root, &script);
+        let e: Vec<(&str, &FileState)> = s.entries().collect();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(
+            e.iter()
+                .any(|(k, v)| k.ends_with("imports ../../shared/h.mjs")
+                    && matches!(v, FileState::Outside { .. })),
+            "{e:?}"
+        );
+        assert!(!e.iter().any(|(k, _)| k.contains("deeper")), "{e:?}");
+        let lines = s.prompt_entries("x", None).join("\n");
+        assert!(
+            lines.contains("leads outside the folder: not covered"),
+            "{lines}"
+        );
+        // Editing the outside file changes nothing: it is not covered.
+        let before = s.digest();
+        fs::write(shared.join("h.mjs"), "import './deeper.mjs';\n// x\n").unwrap();
+        assert_eq!(launch_set(&root, &script).digest(), before);
+
+        // A link inside the folder that leads out is not followed either.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(shared.join("h.mjs"), root.join("lib.mjs")).unwrap();
+            fs::write(&script, "import \"../lib.mjs\";\n").unwrap();
+            let s = launch_set(&root, &script);
+            let e: Vec<(&str, &FileState)> = s.entries().collect();
+            assert!(
+                e.iter().any(|(k, v)| k.ends_with("imports ../lib.mjs")
+                    && matches!(v, FileState::Outside { .. })),
+                "{e:?}"
+            );
+            assert!(!e.iter().any(|(k, _)| k.contains("deeper")), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_computed_import_is_listed_as_not_covered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("helpers")).unwrap();
+        fs::write(root.join("helpers/c.mjs"), "export {}\n").unwrap();
+        let script = root.join("src/index.mjs");
+        fs::write(
+            &script,
+            "const name = './a.mjs';\nawait import(name);\n\
+             const m = require(`../helpers/${x}.js`);\nawait import(`../helpers/c.mjs`);\n",
+        )
+        .unwrap();
+        let s = launch_set(root, &script);
+        let e: BTreeMap<&str, &FileState> = s.entries().collect();
+        let not_covered = |tail: &str| {
+            e.iter()
+                .any(|(k, v)| k.ends_with(tail) && matches!(v, FileState::NotCovered { .. }))
+        };
+        assert!(not_covered(": import(name)"), "{e:?}");
+        assert!(not_covered(": require(`../helpers/${x}.js`)"), "{e:?}");
+        // A template without a substitution is a literal, and followed.
+        assert!(
+            e.iter()
+                .any(|(k, v)| k.ends_with("helpers/c.mjs") && matches!(v, FileState::File { .. })),
+            "{e:?}"
+        );
+        let lines = s.prompt_entries("x", None).join("\n");
+        assert!(
+            lines.contains("(not covered: computed when it runs"),
+            "{lines}"
+        );
+        // The listed imports change the digest: a new one asks again.
+        let before = s.digest();
+        let mut text = fs::read_to_string(&script).unwrap();
+        text.push_str("await import(other);\n");
+        fs::write(&script, &text).unwrap();
+        let now = launch_set(root, &script);
+        assert_ne!(now.digest(), before);
+        assert!(now.entries().any(|(k, _)| k.ends_with(": import(other)")));
+
+        // A script naming endless imports is refused, not listed forever.
+        let endless: String = (0..=FILES_CAP)
+            .map(|i| format!("import(v{i});\n"))
+            .collect();
+        fs::write(&script, endless).unwrap();
+        let why = launch_set(root, &script).refusal().unwrap().to_owned();
+        assert!(why.contains("cap"), "{why}");
+    }
+
+    #[test]
+    fn a_script_in_another_language_says_what_it_loads_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("tools")).unwrap();
+        let script = root.join("tools/run.py");
+        fs::write(&script, "import helpers\n").unwrap();
+        let s = launch_set(root, &script);
+        let e: Vec<(&str, &FileState)> = s.entries().collect();
+        assert!(
+            e.iter().any(|(k, v)| k.ends_with("run.py: what it loads")
+                && matches!(v, FileState::NotCovered { reason } if reason.contains(".py"))),
+            "{e:?}"
+        );
+        let lines = s.prompt_entries("x", None).join("\n");
+        assert!(lines.contains("not covered"), "{lines}");
     }
 
     #[test]

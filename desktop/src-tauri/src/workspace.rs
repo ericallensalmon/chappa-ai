@@ -772,7 +772,11 @@ fn spawn_proc(
         f.sources.set_launch_content(
             &f.file.path,
             name,
-            crate::sources::LaunchContent::read(&cwd, &crate::stack_trust::words(&proc.def)),
+            crate::sources::LaunchContent::read(
+                &f.file.folder,
+                &cwd,
+                &crate::stack_trust::words(&proc.def),
+            ),
         );
     }
     let channel = proc
