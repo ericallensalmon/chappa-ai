@@ -4257,6 +4257,64 @@ describe("App chappa.yml write-back — the full command menu", () => {
     root.remove();
   });
 
+  it("re-checks a missing project folder when the window regains focus and reloads it once it is back", async () => {
+    const why = "the project folder /p/chappa-ai is unavailable (moved, deleted, or on a drive that is not connected)";
+    const project = { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null };
+    const row = {
+      name: "dev",
+      command: "npm run dev",
+      status: "stopped",
+      autoStart: true,
+      autoRestart: false,
+      restartWhenChanged: [],
+      termId: null,
+      exitCode: null,
+      notificationLevel: null,
+      workingDir: null,
+      env: {},
+      favorite: false,
+      disableAutoRename: false,
+    };
+    const openResult = {
+      project,
+      trustPending: false,
+      trustCommands: [],
+      trustHash: "",
+      folderUnavailable: why,
+      processes: [row],
+    } as ipc.OpenProjectResult;
+    const { calls, root, app } = await openedProject({ openResult });
+    const errorEl = () => root.querySelector<HTMLElement>(".chappa-project-yml-error")!;
+    const addBtn = () => root.querySelector<HTMLButtonElement>(".chappa-process-add")!;
+    expect(errorEl().textContent).toContain("Folder unavailable");
+    const opensBefore = calls.openProject.length;
+
+    // Focus while the folder is still missing: asked again, nothing changes.
+    window.dispatchEvent(new Event("focus"));
+    await FLUSH();
+    expect(calls.openProject.length).toBe(opensBefore + 1);
+    expect(errorEl().textContent).toContain("Folder unavailable");
+    expect(addBtn().disabled).toBe(true);
+    expect(calls.startProcess).toEqual([]);
+
+    // The folder is back: the next focus reloads it normally.
+    delete openResult.folderUnavailable;
+    window.dispatchEvent(new Event("focus"));
+    await FLUSH();
+    expect(errorEl().style.display).toBe("none");
+    expect(addBtn().disabled).toBe(false);
+    expect(rowNames(root)).toEqual(["dev"]);
+    expect(calls.startProcess).toEqual([[1, "dev"]]); // its auto-start command, as on any open
+
+    // An available project is not asked again.
+    const opensAfter = calls.openProject.length;
+    window.dispatchEvent(new Event("focus"));
+    await FLUSH();
+    expect(calls.openProject.length).toBe(opensAfter);
+    panelDispose(app);
+    root.remove();
+  });
+
   it("a chappa.yml load error disables every mutation with a visible reason until a reload succeeds", async () => {
     const { api, calls, root, app } = await openedProject();
     const d = ymlDrive(app);

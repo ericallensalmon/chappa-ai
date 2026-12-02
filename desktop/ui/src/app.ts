@@ -3890,6 +3890,7 @@ export class App {
 
   private readonly onWindowFocus = (): void => {
     this.windowFocused = true;
+    this.recheckUnavailableFolders();
   };
 
   private readonly onWindowBlur = (): void => {
@@ -5197,6 +5198,42 @@ export class App {
       console.error(`[chappa-ai] failed to open project ${id}: ${err}`);
       return;
     }
+    await this.adoptOpenResult(id, result, deferLaunch);
+  }
+
+  /** Re-check every open project whose folder was missing when it opened. */
+  private recheckUnavailableFolders(): void {
+    for (const [id, state] of this.openProjects) {
+      if (state.folderUnavailable) void this.recheckFolder(id);
+    }
+  }
+
+  /** Ask Rust to open a project whose folder was unavailable again. Still
+   *  missing: nothing changes. Back: the stale read-only state is dropped and
+   *  the fresh answer is adopted like any open, so the trust gate judges the
+   *  file as usual (a changed chappa.yml still asks). A project that is not
+   *  the expanded one keeps its launch until the person opens it. */
+  private async recheckFolder(id: number): Promise<void> {
+    if (this.pendingProjectOpens.has(id)) return;
+    this.pendingProjectOpens.add(id);
+    try {
+      let result: ipc.OpenProjectResult;
+      try {
+        result = await this.api.openProject(id);
+      } catch {
+        return; // the next focus tries again
+      }
+      if (result.folderUnavailable != null || !this.openProjects.get(id)?.folderUnavailable) return;
+      const expanded = this.expandedProjectId;
+      this.closeProjectState(id);
+      await this.adoptOpenResult(id, result, expanded !== id);
+      if (expanded !== null && expanded !== id) this.expandProject(expanded);
+    } finally {
+      this.pendingProjectOpens.delete(id);
+    }
+  }
+
+  private async adoptOpenResult(id: number, result: ipc.OpenProjectResult, deferLaunch: boolean): Promise<void> {
     const unavailable = result.folderUnavailable ?? null;
     const state: ProjectState = {
       id,
@@ -6764,6 +6801,7 @@ export class App {
     const state = this.openProjects.get(id);
     if (!state || this.expandedProjectId === id) return;
     this.expandedProjectId = id;
+    if (state.folderUnavailable) void this.recheckFolder(id);
     writeNavProject(id);
     // Badge-clearing rule (decided): the AGGREGATED summary badge
     // clears on expand — it means "something happened while collapsed", and
