@@ -1430,9 +1430,11 @@ mod tests {
 
         let s = launch_set(root, &script);
         let e: BTreeMap<&str, &FileState> = s.entries().collect();
+        // Keys carry the platform's separator in their folder part.
         let covered = |tail: &str| {
-            e.iter()
-                .any(|(k, v)| k.ends_with(tail) && matches!(v, FileState::File { .. }))
+            e.iter().any(|(k, v)| {
+                k.replace('\\', "/").ends_with(tail) && matches!(v, FileState::File { .. })
+            })
         };
         for f in [
             "fixture/index.mjs",
