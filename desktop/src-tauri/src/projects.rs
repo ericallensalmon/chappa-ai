@@ -1101,7 +1101,7 @@ fn spawn_process(
         sources.set_launch_content(
             &root,
             name,
-            crate::sources::LaunchContent::read(&cwd, &crate::stack_trust::words(&proc.def)),
+            crate::sources::LaunchContent::read(&root, &cwd, &crate::stack_trust::words(&proc.def)),
         );
     }
     let channel = proc

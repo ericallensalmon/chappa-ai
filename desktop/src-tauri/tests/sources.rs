@@ -604,7 +604,7 @@ fn launch_script(sources: &Sources, project: &Path, script: &Path, term: u32) ->
     sources.set_launch_content(
         project,
         "fixture-source",
-        app_lib::sources::LaunchContent::read(project, &words),
+        app_lib::sources::LaunchContent::read(project, project, &words),
     );
     let child = Command::new("node")
         .arg(script)
@@ -670,6 +670,12 @@ fn a_source_whose_script_changed_since_trusted_relaunches_into_review() {
         "{listed}"
     );
     assert!(!listed.contains("node_modules"), "{listed}");
+    // The fixture lies outside the project, and so does the helper it
+    // imports: named as leading out, not covered.
+    assert!(
+        listed.contains("imports ../lib/identity.mjs (leads outside the folder: not covered)"),
+        "{listed}"
+    );
     assert!(!sources.is_content_trusted(&project, "fixture-source"));
     sources.trust_answer(&id, true, &trust.hash).unwrap();
     up(&sources);
@@ -702,6 +708,76 @@ fn a_source_whose_script_changed_since_trusted_relaunches_into_review() {
     let s = &sources.listing().sources[0];
     assert!(!s.trusted);
     assert!(s.views.iter().all(|v| v.has_payload), "old data kept");
+    sources.shutdown();
+}
+
+/// The helpers a source's script imports from outside its own folder, but
+/// inside the project, are part of what it runs: relaunched unchanged it
+/// stays trusted; relaunched after a line was appended to the shared helper
+/// (the fixture's `../lib/identity.mjs`) it waits for review, the dialog
+/// naming the helper first.
+#[test]
+fn a_source_whose_imported_helper_changed_since_trusted_relaunches_into_review() {
+    if !node_available() {
+        eprintln!("skipping: `node` is not on PATH, the fixture source cannot run");
+        return;
+    }
+    stack_core::gate_store::install_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let script = copied_fixture(&project.join("sources"));
+    let helper = project.join("sources").join("lib").join("identity.mjs");
+    let sources = Sources::default();
+    sources.init_with(
+        SourceStore::new(dir.path().join("sources.json")),
+        Arc::new(Collector(Mutex::new(Vec::new()))),
+    );
+    let review = |sources: &Sources| {
+        wait_for("needs review", Duration::from_secs(20), || {
+            let s = &sources.listing().sources[0];
+            (s.status == SourceStatus::NeedsReview)
+                .then(|| (s.id.clone(), s.trust.clone().unwrap()))
+        })
+    };
+    let up = |sources: &Sources| {
+        wait_for("up and trusted", Duration::from_secs(20), || {
+            let s = &sources.listing().sources[0];
+            (s.status == SourceStatus::Up && s.trusted).then_some(())
+        })
+    };
+
+    let child = launch_script(&sources, &project, &script, 1);
+    let (id, trust) = review(&sources);
+    let listed = trust.content.join("\n");
+    assert!(listed.contains("identity.mjs"), "{listed}");
+    assert!(!listed.contains("not covered"), "{listed}");
+    sources.trust_answer(&id, true, &trust.hash).unwrap();
+    up(&sources);
+
+    // Unchanged: the relaunch is the trusted source.
+    stop(&sources, &project, child);
+    let child = launch_script(&sources, &project, &script, 2);
+    up(&sources);
+
+    // One comment appended to the shared helper: the relaunch asks again.
+    stop(&sources, &project, child);
+    let mut text = std::fs::read_to_string(&helper).unwrap();
+    text.push_str("// one more line\n");
+    std::fs::write(&helper, &text).unwrap();
+    let _child = launch_script(&sources, &project, &script, 3);
+    let (_, again) = review(&sources);
+    assert_ne!(again.hash, trust.hash);
+    assert!(
+        again.content[0].starts_with("The files it runs changed since trusted (1 file):"),
+        "{:?}",
+        again.content
+    );
+    assert!(
+        again.content[0].contains("identity.mjs: changed (+1 −0 lines)"),
+        "{:?}",
+        again.content
+    );
+    assert!(!sources.is_content_trusted(&project, "fixture-source"));
     sources.shutdown();
 }
 

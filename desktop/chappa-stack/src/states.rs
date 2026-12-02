@@ -2136,7 +2136,7 @@ pub fn clicked_content(loaded: &Loaded, work: &JobWork) -> ContentSet {
 }
 
 /// `set` as a job record keeps it: each path and its SHA-256, or what it
-/// was instead (`missing`, `outside`).
+/// was instead (`missing`, `outside`, `not covered`).
 pub fn ran_with(set: &ContentSet) -> std::collections::BTreeMap<String, String> {
     set.entries()
         .map(|(k, state)| {
@@ -2144,6 +2144,7 @@ pub fn ran_with(set: &ContentSet) -> std::collections::BTreeMap<String, String> 
                 FileState::File { sha256, .. } => sha256.clone(),
                 FileState::Missing => "missing".to_owned(),
                 FileState::Outside { .. } => "outside".to_owned(),
+                FileState::NotCovered { .. } => "not covered".to_owned(),
             };
             (k.to_owned(), v)
         })

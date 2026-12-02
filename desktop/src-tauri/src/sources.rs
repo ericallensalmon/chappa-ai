@@ -340,13 +340,18 @@ pub fn source_trust_hash(manifest_hash: &str, content: Option<&ContentSet>) -> S
 }
 
 /// What a launched source runs, read at launch: the program its command
-/// names (resolved the way the launch resolves it, hashed by its bytes)
-/// and every file in the folder of its script argument (the first argument
-/// naming an existing file), without `node_modules` and `.git`, capped. The
-/// command words and folder are kept so the trust answer can read the same
-/// files again and refuse when they moved on since the launch.
+/// names (resolved the way the launch resolves it, hashed by its bytes),
+/// every file in the folder of its script argument (the first argument
+/// naming an existing file), without `node_modules` and `.git`, capped, and
+/// the files that script loads from elsewhere inside the project or
+/// workspace folder (see [`ContentSet::add_script_imports`]; what it loads
+/// from outside that folder, computes when it runs or installs as a package
+/// is listed as not covered). The folders and command words are kept so the
+/// trust answer can read the same files again and refuse when they moved on
+/// since the launch.
 #[derive(Debug, Clone)]
 pub struct LaunchContent {
+    root: PathBuf,
     cwd: PathBuf,
     words: Vec<String>,
     pub set: ContentSet,
@@ -354,23 +359,25 @@ pub struct LaunchContent {
 
 impl LaunchContent {
     /// Read what `words` (the command as written: a list, or a shell line
-    /// split on spaces) run from `cwd`.
-    pub fn read(cwd: &Path, words: &[String]) -> LaunchContent {
+    /// split on spaces) run from `cwd`, for a source of the project or
+    /// workspace folder `root`.
+    pub fn read(root: &Path, cwd: &Path, words: &[String]) -> LaunchContent {
         LaunchContent {
+            root: root.to_path_buf(),
             cwd: cwd.to_path_buf(),
             words: words.to_vec(),
-            set: launch_content_set(cwd, words),
+            set: launch_content_set(root, cwd, words),
         }
     }
 
     /// The same files read again now.
     fn reread(&self) -> ContentSet {
-        launch_content_set(&self.cwd, &self.words)
+        launch_content_set(&self.root, &self.cwd, &self.words)
     }
 }
 
 /// See [`LaunchContent`].
-fn launch_content_set(cwd: &Path, words: &[String]) -> ContentSet {
+fn launch_content_set(root: &Path, cwd: &Path, words: &[String]) -> ContentSet {
     let mut set = ContentSet::new();
     let Some(program) = words.first().map(|w| w.trim_matches(['"', '\''])) else {
         return set;
@@ -403,10 +410,9 @@ fn launch_content_set(cwd: &Path, words: &[String]) -> ContentSet {
         };
         if p.is_file() {
             if let Some(dir) = p.parent() {
-                set.add_tree(
-                    &format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR),
-                    dir,
-                );
+                let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+                set.add_tree(&prefix, dir);
+                set.add_script_imports(root, &p, &prefix, dir);
             }
             break;
         }
