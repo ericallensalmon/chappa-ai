@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Weekly, so an advisory published against a dependency shows up without
+  # waiting for a commit. A scheduled run does only the audit job.
+  schedule:
+    - cron: "23 5 * * 1"
 
 permissions:
   contents: read
@@ -25,10 +29,13 @@ env:
   GITLEAKS_SHA256_LINUX_X64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
   GITLEAKS_SHA256_WINDOWS_X64: d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e
   GITLEAKS_SHA256_DARWIN_ARM64: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
+  CARGO_AUDIT_VERSION: 0.23.0
+  CARGO_AUDIT_SHA256_LINUX_X64: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
 
 jobs:
   rust:
     name: rust (${{ matrix.os }})
+    if: ${{ github.event_name != 'schedule' }}
     strategy:
       fail-fast: false
       matrix:
@@ -154,7 +161,7 @@ jobs:
   # for main and manual runs: a release build is slow, and a pull request
   # gets its macOS coverage from the rust job.
   bundle-macos:
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'schedule' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -208,7 +215,7 @@ jobs:
   # The Windows and Linux bundles must carry chappa-ai-mcp too. Like
   # bundle-macos, only for main and manual runs; nothing is uploaded.
   bundle-check:
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'schedule' }}
     strategy:
       fail-fast: false
       matrix:
@@ -261,6 +268,7 @@ jobs:
           fi
 
   fmt:
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -274,6 +282,7 @@ jobs:
         working-directory: desktop
 
   ui:
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,7 +303,7 @@ jobs:
       - run: |
           set -o pipefail
           npm run test:sources 2>&1 | tee "$RUNNER_TEMP/node-test.log"
-          node --test --test-reporter=tap scripts/check-security-tests.test.mjs 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
+          node --test --test-reporter=tap scripts/check-security-tests.test.mjs scripts/audit.test.mjs 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
         working-directory: desktop
       # As in the rust job: the listed security tests must have run.
       - name: Check the required security tests ran
@@ -309,7 +318,51 @@ jobs:
   # inside the repository, so it reads no config or ignore file from the
   # checkout: the rules are gitleaks' defaults from a file written outside
   # it, and the ignore path is an empty directory.
+  # Known advisories in the Rust lockfile and in the webview's production npm
+  # dependencies. Any advisory fails the job unless desktop/AUDIT_IGNORE
+  # waives it with a reason (scripts/audit.mjs). cargo-audit is a pinned
+  # release checked by its SHA-256, like gitleaks; the advisory database and
+  # the npm registry are read fresh on every run.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install cargo-audit
+        run: |
+          dir="$RUNNER_TEMP/cargo-audit-bin"
+          mkdir -p "$dir"
+          cd "$RUNNER_TEMP"
+          name="cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VERSION}"
+          curl -fsSL --retry 3 -o "$name.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_VERSION}/$name.tgz"
+          echo "$CARGO_AUDIT_SHA256_LINUX_X64  $name.tgz" | sha256sum -c -
+          tar -xzf "$name.tgz"
+          mv "$name/cargo-audit" "$dir/"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Rust advisories (desktop/Cargo.lock)
+        if: ${{ !cancelled() }}
+        working-directory: desktop
+        run: |
+          # cargo-audit exits non-zero on a finding; the script decides.
+          cargo-audit audit --file Cargo.lock --json > "$RUNNER_TEMP/cargo-audit.json" || true
+          node scripts/audit.mjs rust "$RUNNER_TEMP/cargo-audit.json"
+
+      - name: npm advisories (desktop/ui production dependencies)
+        if: ${{ !cancelled() }}
+        working-directory: desktop/ui
+        run: |
+          npm audit --omit=dev --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node ../scripts/audit.mjs npm "$RUNNER_TEMP/npm-audit.json"
+
   gitleaks:
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

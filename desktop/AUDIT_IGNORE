@@ -1,0 +1,13 @@
+# Advisories the dependency audit lets pass, reviewed one by one.
+# `scripts/audit.mjs` reads this list against `cargo audit` (desktop/Cargo.lock)
+# and `npm audit --omit=dev` (desktop/ui) and fails the build on any
+# advisory that is not listed here. Adding an entry is a reviewed change.
+#
+# Format: [rust] and [npm] sections, one advisory per line: its id (RUSTSEC-…
+# or GHSA-…), then why it does not affect the app or cannot be fixed yet.
+# An entry without a reason is refused. Keep this empty unless a finding
+# really must be waived; prefer upgrading the dependency.
+
+[rust]
+
+[npm]
