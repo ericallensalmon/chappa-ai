@@ -349,7 +349,7 @@ impl PtySession {
 /// stop then falls back to a walk of the process tree.
 #[cfg(windows)]
 fn new_job() -> Option<Arc<crate::stop::job::Job>> {
-    match crate::stop::job::Job::kill_on_close() {
+    match crate::stop::job::Job::new() {
         Ok(job) => Some(Arc::new(job)),
         Err(e) => {
             log::warn!(

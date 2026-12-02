@@ -570,10 +570,12 @@ fn process_table_markers<'a>(
         .collect()
 }
 
-/// A Windows job object that kills what it holds when its last handle
-/// closes. A pty child is placed in one at spawn, so the stop can end it
-/// with everything it started, including processes that detached from the
-/// console.
+/// A Windows job object. A pty child is placed in one at spawn, so the stop
+/// can end it with everything it started, including processes that
+/// detached from the console. For a command the job also kills what it
+/// holds when its last handle closes ([`crate::actor::TermHandle::end_tree_on_close`]);
+/// a shell's or an agent's does not, so closing one leaves a program it
+/// launched (an editor) running, as a terminal window does.
 #[cfg(windows)]
 pub mod job {
     use std::io;
@@ -599,19 +601,33 @@ pub mod job {
     unsafe impl Sync for Job {}
 
     impl Job {
+        /// A new, empty job with no limits: closing it ends nothing.
+        pub fn new() -> io::Result<Job> {
+            // SAFETY: a plain create; the handle is owned from here on.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Job(handle))
+        }
+
         /// A new, empty job whose processes die when its last handle closes.
         pub fn kill_on_close() -> io::Result<Job> {
-            // SAFETY: plain job-object calls on a handle owned right here.
+            let job = Job::new()?;
+            job.set_kill_on_close()?;
+            Ok(job)
+        }
+
+        /// From now on, what the job holds dies when its last handle
+        /// closes, however the holder lets go of it.
+        pub fn set_kill_on_close(&self) -> io::Result<()> {
+            // SAFETY: a live job handle and a limit structure of the size
+            // given.
             unsafe {
-                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if handle.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let job = Job(handle);
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
                 info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
                 if SetInformationJobObject(
-                    job.0,
+                    self.0,
                     JobObjectExtendedLimitInformation,
                     (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                     std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -619,8 +635,8 @@ pub mod job {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(job)
             }
+            Ok(())
         }
 
         pub fn raw(&self) -> HANDLE {

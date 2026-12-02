@@ -1718,6 +1718,8 @@ export interface WorkspaceStatusEvent {
   status: string;
   exit_code: number | null;
   term_id: number | null;
+  /** A clean stop is under way (see `ProjectProcessStatusEvent.stopping`). */
+  stopping?: boolean;
 }
 
 /** The COMMANDS rows, in stored order. */
@@ -1749,8 +1751,9 @@ export function startWorkspaceCommand(
   return call("start_workspace_command", { name, frames });
 }
 
-export function stopWorkspaceCommand(name: string): Promise<void> {
-  return call("stop_workspace_command", { name });
+/** Stop one workspace command; `force` (Force stop) skips the grace period. */
+export function stopWorkspaceCommand(name: string, force?: boolean): Promise<StopAnswer | void> {
+  return call("stop_workspace_command", force ? { name, force } : { name });
 }
 
 export function restartWorkspaceCommand(

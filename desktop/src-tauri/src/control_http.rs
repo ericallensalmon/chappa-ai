@@ -480,8 +480,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         path: "/workspace/commands/{name}/stop",
-        fields: &[],
-        description: "Stop a workspace command (the workspace file's or an app-only one). Non-running = no-op success. Starting one is done from the app (its terminal needs the window).",
+        fields: &["force?"],
+        description: "Stop a workspace command (the workspace file's or an app-only one). Non-running = no-op success. A running one is stopped cleanly, as a project process is (see its stop): the reply comes when the stop is accepted, `{name, stopped: false, stopping: true}`; `force: true` kills at once. Starting one is done from the app (its terminal needs the window).",
         handler: workspace_stop,
         access: Access::Person,
     },
@@ -2546,6 +2546,14 @@ fn get_project(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp 
     project_response(state.projects.control_get(id))
 }
 
+fn parse_stop(body: &str) -> Result<StopBody, Resp> {
+    if body.trim().is_empty() {
+        return Ok(StopBody::default());
+    }
+    serde_json::from_str(body)
+        .map_err(|err| json(400, json!({"error": format!("bad body: {err}")})))
+}
+
 fn parse_wait(body: &str) -> Result<u64, Resp> {
     let wait: WaitBody = if body.trim().is_empty() {
         WaitBody::default()
@@ -2595,13 +2603,9 @@ fn start_process(state: &ControlState, params: &Params, _: &str, body: &str) -> 
 }
 
 fn stop_process(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
-    let stop: StopBody = if body.trim().is_empty() {
-        StopBody::default()
-    } else {
-        match serde_json::from_str(body) {
-            Ok(stop) => stop,
-            Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
-        }
+    let stop = match parse_stop(body) {
+        Ok(stop) => stop,
+        Err(resp) => return resp,
     };
     let (project, name) = (
         params.project.unwrap_or_default(),
@@ -2634,13 +2638,20 @@ fn workspace_status(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp 
     json(200, state.workspace.file_status_json())
 }
 
-fn workspace_stop(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+fn workspace_stop(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let stop = match parse_stop(body) {
+        Ok(stop) => stop,
+        Err(resp) => return resp,
+    };
     let name = params.name.clone().unwrap_or_default();
     match state
         .workspace
-        .stop(&state.registry, state.app.as_ref(), &name)
+        .stop(&state.registry, state.app.as_ref(), &name, stop.force)
     {
-        Ok(()) => json(200, json!({"name": name, "stopped": true})),
+        Ok(stopping) => json(
+            200,
+            json!({"name": name, "stopped": !stopping, "stopping": stopping}),
+        ),
         Err(e) if e.starts_with("no command named") => json(404, json!({"error": e})),
         Err(e) => json(500, json!({"error": e})),
     }

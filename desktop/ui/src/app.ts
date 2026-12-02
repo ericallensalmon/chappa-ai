@@ -560,6 +560,8 @@ export interface ProjectState {
 export interface WorkspaceCommandRow {
   /** Fields shown masked (`command`, `env.<KEY>`); see `ipc.UNCHANGED`. */
   masked?: string[];
+  /** A clean stop is under way (see `ProcessRow.stopping`). */
+  stopping?: boolean;
   name: string;
   command: string;
   status: RailStatus;
@@ -1630,6 +1632,7 @@ export class App {
   private readonly rowMenuForce: HTMLButtonElement;
   /** Who waits for a row's clean stop to be over (a restart). */
   private readonly stopWaiters = new Map<ProcessRow, Array<() => void>>();
+  private readonly wsStopWaiters = new Map<WorkspaceCommandRow, Array<() => void>>();
   private readonly rowMenuCopy: HTMLButtonElement;
   private readonly rowSubmenuParent: HTMLElement;
   private readonly rowSubmenu: HTMLElement;
@@ -6491,23 +6494,53 @@ export class App {
   }
 
   /** Stop one command (idempotent) and dispose its panel. */
-  async stopWorkspace(name: string): Promise<void> {
+  async stopWorkspace(name: string, force = false): Promise<void> {
     const row = this.wsCmds.get(name);
     if (!row) return;
+    let answer: ipc.StopAnswer | void = undefined;
     try {
-      await this.api.stopWorkspaceCommand(name);
+      answer = force
+        ? await this.api.stopWorkspaceCommand(name, true)
+        : await this.api.stopWorkspaceCommand(name);
     } catch {
       // Not in Tauri / transient — the row still reflects the event.
     }
+    if (answer && answer.stopping) {
+      // The grace period: "Stopping…" until the event that says it is over.
+      if (row.status === "starting" || row.status === "running") {
+        row.stopping = true;
+        this.updateWorkspaceRow(row);
+      }
+      return;
+    }
+    this.finishWorkspaceStop(row);
+  }
+
+  /** A workspace command's stop is over: stopped, and its pane goes. */
+  private finishWorkspaceStop(row: WorkspaceCommandRow): void {
+    row.stopping = false;
     row.status = "stopped";
     row.exitCode = null;
     this.disposeWorkspacePanel(row);
     this.updateWorkspaceRow(row);
+    const waiters = this.wsStopWaiters.get(row) ?? [];
+    this.wsStopWaiters.delete(row);
+    for (const done of waiters) done();
   }
 
-  /** Restart = stop if live, then start (a stopped command just starts). */
+  /** Restart = stop if live, then start (a stopped command just starts).
+   *  The start waits for the stop to finish. */
   async restartWorkspace(name: string): Promise<void> {
     await this.stopWorkspace(name);
+    const row = this.wsCmds.get(name);
+    if (row?.stopping) {
+      await new Promise<void>((resolve) => {
+        const waiters = this.wsStopWaiters.get(row) ?? [];
+        waiters.push(resolve);
+        this.wsStopWaiters.set(row, waiters);
+        setTimeout(resolve, 15_000);
+      });
+    }
     await this.startWorkspace(name);
   }
 
@@ -6586,6 +6619,12 @@ export class App {
   applyWorkspaceStatus(p: ipc.WorkspaceStatusEvent): void {
     const row = this.wsCmds.get(p.name);
     if (!row) return;
+    const wasStopping = row.stopping ?? false;
+    row.stopping = p.stopping ?? false;
+    if (wasStopping && !row.stopping && p.status === "stopped") {
+      this.finishWorkspaceStop(row);
+      return;
+    }
     row.status = (p.status as RailStatus) ?? row.status;
     row.exitCode = p.exit_code ?? null;
     if (p.term_id !== null) row.termId = p.term_id;
@@ -6660,7 +6699,8 @@ export class App {
     const actions = document.createElement("div");
     actions.className = "chappa-process-actions";
     const startBtn = this.processButton("▶", "Start", () => void this.startWorkspace(row.name));
-    const stopBtn = this.processButton("■", "Stop", () => void this.stopWorkspace(row.name));
+    // While a stop is under way the same button is Force stop.
+    const stopBtn = this.processButton("■", "Stop", () => void this.stopWorkspace(row.name, row.stopping === true));
     const restartBtn = this.processButton("⟳", "Restart", () => void this.restartWorkspace(row.name));
     actions.append(startBtn, stopBtn, restartBtn);
     side.append(pill, actions);
@@ -6688,11 +6728,15 @@ export class App {
     // Every workspace-command change lands here; its dashboard card too.
     this.renderDashboard();
     if (!row.el || !row.pill) return;
-    row.pill.textContent = row.status;
-    row.pill.className = `chappa-status-pill ${row.status}`;
+    const stopping = row.stopping === true;
+    row.pill.textContent = stopping ? "Stopping…" : row.status;
+    row.pill.className = `chappa-status-pill ${stopping ? "stopping" : row.status}`;
     const live = row.status === "starting" || row.status === "running";
     if (row.startBtn) row.startBtn.disabled = live;
-    if (row.stopBtn) row.stopBtn.disabled = !live;
+    if (row.stopBtn) {
+      row.stopBtn.disabled = !live;
+      row.stopBtn.title = stopping ? "Force stop" : "Stop";
+    }
     if (row.restartBtn) row.restartBtn.disabled = false;
     row.el.classList.toggle("active", row.termId !== null && row.termId === this.activeId);
   }

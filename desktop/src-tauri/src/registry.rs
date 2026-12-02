@@ -1715,6 +1715,7 @@ impl Registry {
         if let Ok(mut inner) = self.inner.lock() {
             if let Some(entry) = inner.entries.get_mut(&id) {
                 entry.graceful_stop = true;
+                entry.handle.end_tree_on_close();
             }
         }
     }
@@ -1969,12 +1970,13 @@ impl Registry {
         for agent in json_agents {
             agent.kill();
         }
-        // What the runs started goes with them, processes that left the
+        // What the commands started goes with them, processes that left the
         // tree included: one read of the process table, then each run's own
-        // are killed (identity checked), before the actors' own kills.
+        // are killed (identity checked), before the actors' own kills. A
+        // program launched from a shell or by an agent is left running.
         let owners: Vec<_> = entries
             .iter()
-            .filter(|(_, entry)| entry.pid.is_some())
+            .filter(|(_, entry)| entry.graceful_stop && entry.pid.is_some())
             .map(|(_, entry)| entry.handle.ownership())
             .collect();
         term_core::stop::kill_owned(&owners);

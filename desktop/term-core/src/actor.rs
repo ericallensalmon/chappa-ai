@@ -772,6 +772,20 @@ impl TermHandle {
         (self.stop.root, self.stop.marker.clone())
     }
 
+    /// Make closing this terminal, however it closes, end everything its
+    /// child started (Windows: the child's job kills what it holds once the
+    /// terminal lets go of it). For commands; a shell or an agent keeps the
+    /// default, under which a program it launched outlives it. Nothing to
+    /// do on Unix, where a run's processes are found by their marker.
+    pub fn end_tree_on_close(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.stop.job {
+            if let Err(e) = job.set_kill_on_close() {
+                log::warn!("a command's job will not end its processes on close: {e}");
+            }
+        }
+    }
+
     /// Shut the child down, join the actor thread. Re-raises an actor panic (a
     /// panicking engine is a bug the embedder should see).
     pub fn shutdown(self) {

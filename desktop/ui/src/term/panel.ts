@@ -133,7 +133,7 @@ export interface TerminalApi {
     name: string,
     frames: ipc.Channel<ArrayBuffer | number[]>,
   ): Promise<number>;
-  stopWorkspaceCommand(name: string): Promise<void>;
+  stopWorkspaceCommand(name: string, force?: boolean): Promise<ipc.StopAnswer | void>;
   restartWorkspaceCommand(
     name: string,
     frames: ipc.Channel<ArrayBuffer | number[]>,
@@ -229,7 +229,7 @@ export const tauriApi: TerminalApi = {
   saveWorkspaceCommand: (originalName, def) => ipc.saveWorkspaceCommand(originalName, def),
   deleteWorkspaceCommand: (name) => ipc.deleteWorkspaceCommand(name),
   startWorkspaceCommand: (name, frames) => ipc.startWorkspaceCommand(name, frames),
-  stopWorkspaceCommand: (name) => ipc.stopWorkspaceCommand(name),
+  stopWorkspaceCommand: (name, force) => ipc.stopWorkspaceCommand(name, force),
   restartWorkspaceCommand: (name, frames) => ipc.restartWorkspaceCommand(name, frames),
   listAgentTools: () => ipc.listAgentTools(),
   upsertAgentTool: (tool) => ipc.upsertAgentTool(tool),
