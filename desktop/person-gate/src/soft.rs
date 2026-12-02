@@ -100,6 +100,171 @@ pub fn test_roots() -> Roots {
         .with_test_root(Family::Tpm, &ca(Family::Tpm).cert)
 }
 
+/// The test TPM's key attestation for a P-256 key, in the shape Windows'
+/// key API returns it: the key attestation structure (`KADS`: the
+/// TPMS_ATTEST of TPM2_Certify, the AIK's signature, a platform key blob
+/// with the key's TPM2B_PUBLIC) and the certificate chain buffer (the AIK
+/// certificate, chained to the test TPM root). Each field can be bent for
+/// a negative control.
+#[derive(Debug, Clone)]
+pub struct SoftKeyAttestation {
+    /// The key the attestation is about (`04 ‖ x ‖ y`).
+    pub point: Vec<u8>,
+    /// TPMA_OBJECT of the key's public area.
+    pub attributes: u32,
+    /// Certify a different public area than the key blob's.
+    pub certify_other_name: bool,
+    /// The AIK certificate is issued by a root nobody bundled.
+    pub unknown_root: bool,
+    /// Flip a bit of the AIK's signature.
+    pub corrupt_signature: bool,
+    /// Also put the issuing root into the chain buffer.
+    pub with_root: bool,
+}
+
+/// sign, noDA, userWithAuth, sensitiveDataOrigin, fixedParent, fixedTPM: a
+/// key the TPM made and never lets out.
+pub const KEY_ATTRIBUTES: u32 = 0x0004_0472;
+
+impl SoftKeyAttestation {
+    pub fn new(point: &[u8]) -> SoftKeyAttestation {
+        SoftKeyAttestation {
+            point: point.to_vec(),
+            attributes: KEY_ATTRIBUTES,
+            certify_other_name: false,
+            unknown_root: false,
+            corrupt_signature: false,
+            with_root: false,
+        }
+    }
+
+    /// A TPMT_PUBLIC for a P-256 signing key at `point`.
+    pub fn pub_area(&self, point: &[u8]) -> Vec<u8> {
+        let mut a = Vec::new();
+        a.extend_from_slice(&0x0023u16.to_be_bytes());
+        a.extend_from_slice(&0x000bu16.to_be_bytes());
+        a.extend_from_slice(&self.attributes.to_be_bytes());
+        a.extend_from_slice(&0u16.to_be_bytes());
+        a.extend_from_slice(&0x0010u16.to_be_bytes());
+        // An ECDSA scheme with its hash, as a signing key carries it.
+        a.extend_from_slice(&0x0018u16.to_be_bytes());
+        a.extend_from_slice(&0x000bu16.to_be_bytes());
+        a.extend_from_slice(&0x0003u16.to_be_bytes());
+        a.extend_from_slice(&0x0010u16.to_be_bytes());
+        a.extend_from_slice(&32u16.to_be_bytes());
+        a.extend_from_slice(&point[1..33]);
+        a.extend_from_slice(&32u16.to_be_bytes());
+        a.extend_from_slice(&point[33..]);
+        a
+    }
+
+    /// (attestation buffer, certificate chain buffer).
+    pub fn build(&self) -> (Vec<u8>, Vec<u8>) {
+        let issuer = if self.unknown_root {
+            unknown_ca()
+        } else {
+            ca(Family::Tpm)
+        };
+        let pub_area = self.pub_area(&self.point);
+        let certified = if self.certify_other_name {
+            self.pub_area(&public_point(&new_key()))
+        } else {
+            pub_area.clone()
+        };
+        let mut name = 0x000bu16.to_be_bytes().to_vec();
+        name.extend_from_slice(&sha256(&certified));
+        let mut info = Vec::new();
+        info.extend_from_slice(&0xff54_4347u32.to_be_bytes());
+        info.extend_from_slice(&0x8017u16.to_be_bytes());
+        info.extend_from_slice(&0u16.to_be_bytes());
+        info.extend_from_slice(&0u16.to_be_bytes());
+        info.extend_from_slice(&[0u8; 17]);
+        info.extend_from_slice(&[0u8; 8]);
+        info.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        info.extend_from_slice(&name);
+        info.extend_from_slice(&0u16.to_be_bytes());
+        let aik = new_key();
+        let mut sig = sign(&aik, &info);
+        if self.corrupt_signature {
+            let last = sig.len() - 1;
+            sig[last] ^= 1;
+        }
+        // The platform key blob: thirteen little-endian 32-bit fields, then
+        // the public part (a TPM2B_PUBLIC) and a stand-in private part.
+        let private = [0x5au8; 16];
+        let mut blob = Vec::new();
+        for v in [
+            0x4d50_4350u32,
+            13 * 4,
+            2,
+            0,
+            pub_area.len() as u32 + 2,
+            private.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            blob.extend_from_slice(&v.to_le_bytes());
+        }
+        blob.extend_from_slice(&(pub_area.len() as u16).to_be_bytes());
+        blob.extend_from_slice(&pub_area);
+        blob.extend_from_slice(&private);
+        let mut att = Vec::new();
+        for v in [
+            0x5344_414bu32,
+            2,
+            6 * 4,
+            info.len() as u32,
+            sig.len() as u32,
+            blob.len() as u32,
+        ] {
+            att.extend_from_slice(&v.to_le_bytes());
+        }
+        att.extend_from_slice(&info);
+        att.extend_from_slice(&sig);
+        att.extend_from_slice(&blob);
+        let manufacturer = der::seq(&[der::set(&[der::seq(&[
+            der::oid("2.23.133.2.1"),
+            der::utf8("id:54455354"),
+        ])])]);
+        let san = der::seq(&[der::explicit(4, &manufacturer)]);
+        let eku = der::seq(&[der::oid("2.23.133.8.3")]);
+        let tbs = der::tbs(
+            4,
+            &issuer.subject,
+            &der::seq(&[]),
+            &der::spki_p256(&public_point(&aik)),
+            &[
+                der::ext("2.5.29.19", true, &der::seq(&[])),
+                der::ext("2.5.29.17", true, &san),
+                der::ext("2.5.29.37", false, &eku),
+            ],
+        );
+        let mut chain = der::cert(&tbs, &sign(&issuer.pkcs8, &tbs));
+        if self.with_root {
+            chain.extend_from_slice(&issuer.cert);
+        }
+        (att, chain)
+    }
+}
+
+/// A new P-256 test key: (PKCS #8, public point). For tests that build a
+/// key-API registration by hand.
+pub fn test_key() -> (Vec<u8>, Vec<u8>) {
+    let pkcs8 = new_key();
+    let point = public_point(&pkcs8);
+    (pkcs8, point)
+}
+
+/// A signature by a [`test_key`].
+pub fn test_sign(pkcs8: &[u8], msg: &[u8]) -> Vec<u8> {
+    sign(pkcs8, msg)
+}
+
 /// How a registration answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -122,6 +287,9 @@ pub enum Mode {
     /// The same shape, but a key that signs without a person (what an
     /// agent could make for itself): the enclave check refuses it.
     EnclaveWithoutPresence,
+    /// Windows Hello through the key API: a key the test TPM attests
+    /// ([`SoftKeyAttestation`]), chained to the test TPM root.
+    KeyCredential,
 }
 
 struct Cred {
@@ -130,6 +298,9 @@ struct Cred {
     count: u32,
     /// A Secure Enclave key: whether it needs a person to sign.
     enclave: Option<bool>,
+    /// Made through the key API: its assertions carry the app's own
+    /// authenticator data.
+    key_api: bool,
 }
 
 /// The test stand-in for the macOS live check: a credential counts only
@@ -249,6 +420,31 @@ impl SoftAuthenticator {
                 pkcs8,
                 count: 0,
                 enclave: Some(mode == Mode::SecureEnclave),
+                key_api: false,
+            });
+            return reg;
+        }
+        if mode == Mode::KeyCredential {
+            let pkcs8 = new_key();
+            let point = public_point(&pkcs8);
+            let name = crate::keycred::new_credential_name().expect("random");
+            let (attestation, chain) = SoftKeyAttestation::new(&point).build();
+            let cose = crate::local::es256_cose(&point).expect("a P-256 point");
+            let reg = crate::keycred::registration(
+                name.as_bytes(),
+                &cose,
+                &attestation,
+                &chain,
+                client_data_json,
+                |m| Ok(sign(&pkcs8, m)),
+            )
+            .expect("a key-API registration");
+            self.creds.lock().unwrap().push(Cred {
+                id: name.into_bytes(),
+                pkcs8,
+                count: 0,
+                enclave: None,
+                key_api: true,
             });
             return reg;
         }
@@ -290,9 +486,10 @@ impl SoftAuthenticator {
 
         let text = |s: &str| Value::Text(s.into());
         let (fmt, stmt) = match mode {
-            Mode::NoAttestation | Mode::SecureEnclave | Mode::EnclaveWithoutPresence => {
-                ("none", vec![])
-            }
+            Mode::NoAttestation
+            | Mode::SecureEnclave
+            | Mode::EnclaveWithoutPresence
+            | Mode::KeyCredential => ("none", vec![]),
             Mode::SelfAttestation | Mode::HelloSelfAttestation => (
                 "packed",
                 vec![
@@ -408,20 +605,26 @@ impl SoftAuthenticator {
             pkcs8,
             count: 0,
             enclave: None,
+            key_api: false,
         });
         attestation_object
     }
 
     /// Sign an assertion with the `n`th credential, whatever is allowed.
     pub fn sign_with(&self, n: usize, client_data_json: &[u8]) -> Assertion {
-        let (id, pkcs8, enclave) = {
+        let (id, pkcs8, enclave, key_api) = {
             let creds = self.creds.lock().unwrap();
             (
                 creds[n].id.clone(),
                 creds[n].pkcs8.clone(),
                 creds[n].enclave,
+                creds[n].key_api,
             )
         };
+        if key_api {
+            return crate::keycred::assertion(&id, client_data_json, |m| Ok(sign(&pkcs8, m)))
+                .expect("a key-API assertion");
+        }
         if enclave.is_some() {
             return crate::local::enclave_assertion(&id, client_data_json, |m| Ok(sign(&pkcs8, m)))
                 .expect("an enclave assertion");
@@ -495,6 +698,7 @@ impl SoftAuthenticator {
             pkcs8,
             count: 0,
             enclave: None,
+            key_api: false,
         });
         out
     }

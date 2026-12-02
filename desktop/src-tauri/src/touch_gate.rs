@@ -283,8 +283,19 @@ pub struct TouchGate {
 
 /// The platform's authenticator, with each registration's attestation
 /// format written to the log: what Windows answered is the one thing a
-/// person whose key does not register cannot see.
+/// person whose key does not register cannot see. The backend's own notes
+/// (which interface it used, why it fell back to another) go there too.
 struct Logged(Arc<dyn Authenticator>);
+
+impl Logged {
+    /// The backend's notes (which interface it used, why it fell back):
+    /// each a public fact, written at info.
+    fn log_notes(&self) {
+        for note in self.0.take_notes() {
+            log::info!("gate authenticator: {note}");
+        }
+    }
+}
 
 impl Authenticator for Logged {
     fn name(&self) -> &str {
@@ -296,7 +307,9 @@ impl Authenticator for Logged {
         req: &person_gate::authenticator::RegisterRequest,
     ) -> Result<person_gate::authenticator::Registration, person_gate::authenticator::AuthError>
     {
-        let reg = self.0.register(req)?;
+        let reg = self.0.register(req);
+        self.log_notes();
+        let reg = reg?;
         match person_gate::attest::summary(&reg.attestation_object) {
             Some(s) => log::info!("gate registration attestation: {s}"),
             None => log::info!("gate registration attestation does not parse"),
@@ -308,11 +321,17 @@ impl Authenticator for Logged {
         &self,
         req: &person_gate::authenticator::AssertRequest,
     ) -> Result<person_gate::authenticator::Assertion, person_gate::authenticator::AuthError> {
-        self.0.assert(req)
+        let a = self.0.assert(req);
+        self.log_notes();
+        a
     }
 
     fn cancel(&self) {
         self.0.cancel()
+    }
+
+    fn take_notes(&self) -> Vec<String> {
+        self.0.take_notes()
     }
 }
 
@@ -1088,8 +1107,10 @@ fn window_only(window: &tauri::Window) -> Result<(), String> {
     }
 }
 
-/// The platform's authenticator, behind the app's main window: Windows'
-/// own WebAuthn API; a Secure Enclave key behind Touch ID on macOS;
+/// The platform's authenticator, behind the app's main window: on Windows,
+/// Windows Hello through the system's key API with TPM attestation where
+/// the machine can prove the key, and Windows' own WebAuthn API otherwise
+/// and for security keys; a Secure Enclave key behind Touch ID on macOS;
 /// security keys over HID on Linux, touch only. `None` where none exists
 /// (and on a Windows without the WebAuthn API): the gate then stays
 /// locked unless an administrator turned it off for the machine.
@@ -1105,9 +1126,9 @@ pub fn platform_authenticator(app: &tauri::AppHandle) -> Option<Arc<dyn Authenti
             .and_then(|w| w.hwnd().ok())
             .map(|h| h.0 as isize)
             .unwrap_or(0);
-        Some(Arc::new(person_gate::windows::WindowsAuthenticator::new(
-            hwnd,
-        )))
+        Some(Arc::new(
+            person_gate::windows_hello::HelloAuthenticator::new(hwnd),
+        ))
     }
     #[cfg(target_os = "macos")]
     {

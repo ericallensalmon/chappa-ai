@@ -10,7 +10,7 @@ use crate::grant::{verify_grant, Grant, SignedGrant};
 use crate::roots::Roots;
 use crate::state::{
     change_challenge, entry_hash, registration_challenge, verify_entry, verify_log, Credential,
-    Entry, GateLog, Settings, StateBody, VerifiedState, VERSION,
+    CredentialApi, Entry, GateLog, Settings, StateBody, VerifiedState, VERSION,
 };
 use crate::verify::Asserted;
 use crate::{now_secs, GateError};
@@ -60,6 +60,7 @@ fn register_new(
                 timeout_ms: DIALOG_TIMEOUT_MS,
             };
             c.registration = auth.register(&req)?;
+            c.api = CredentialApi::of_registration(&c.registration);
             if roots.local().unattested_platform
                 && crate::attest::is_self_attested_platform(&c.registration.attestation_object)
             {
@@ -89,6 +90,7 @@ pub fn setup(
             added: now,
             registration: empty_registration(),
             attestation: Attestation::Hardware,
+            api: CredentialApi::Standard,
         }],
     };
     register_new(auth, roots, "", &mut body, None, attachment, Vec::new())?;
@@ -158,6 +160,7 @@ pub fn with_new_key(state: &VerifiedState, label: &str) -> StateBody {
         added: now_secs(),
         registration: empty_registration(),
         attestation: Attestation::Hardware,
+        api: CredentialApi::Standard,
     });
     body
 }

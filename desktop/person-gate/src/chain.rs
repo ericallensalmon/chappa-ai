@@ -150,7 +150,7 @@ pub fn basic_constraints(cert: &Certificate) -> Result<Option<BasicConstraints>,
     Ok(None)
 }
 
-fn is_ca(cert: &Certificate) -> bool {
+pub(crate) fn is_ca(cert: &Certificate) -> bool {
     matches!(basic_constraints(cert), Ok(Some(bc)) if bc.ca)
 }
 

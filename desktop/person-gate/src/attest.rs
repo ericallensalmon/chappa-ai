@@ -12,6 +12,10 @@
 //! (Linux, security keys the app registers over U2F so it never needs the
 //! key's PIN; chained to the same bundled roots).
 //!
+//! Windows Hello through Windows' own key API (see [`crate::keycred`])
+//! comes with the TPM's attestation of the key and is checked against the
+//! same bundled TPM root as `tpm`.
+//!
 //! Current Windows answers a Windows Hello registration with self
 //! attestation, even on a machine whose TPM could attest. That is refused
 //! with its own message ([`UNATTESTED_PLATFORM_MESSAGE`]), and accepted
@@ -269,6 +273,10 @@ pub fn verify_statement(
         "fido-u2f" => {
             verify_fido_u2f(obj, auth, attested, client_data_hash, roots, now)?;
             Ok(KeyKind::SecurityKey)
+        }
+        crate::keycred::FMT_KEY_CREDENTIAL => {
+            crate::keycred::verify_statement(&obj.att_stmt, &signed, attested, roots, now)?;
+            Ok(KeyKind::Platform)
         }
         crate::local::FMT_SECURE_ENCLAVE => {
             crate::local::verify_enclave_statement(&obj.att_stmt, &signed, attested, roots)?;

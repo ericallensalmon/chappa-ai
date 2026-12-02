@@ -42,7 +42,11 @@ security-framework-sys = "2.17"
 [target.'cfg(windows)'.dependencies]
 # The system's WebAuthn API (webauthn.dll): its dialog runs on the secure
 # desktop path, where a touch or a Hello gesture cannot be synthesised.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_UI_WindowsAndMessaging"] }
+# Windows Hello through the system's key API (KeyCredentialManager): a TPM
+# key behind a Hello prompt, with the TPM's attestation of it.
+windows = { version = "0.62", default-features = false, features = ["std", "Foundation", "Security_Credentials", "Security_Cryptography", "Security_Cryptography_Core", "Storage_Streams"] }
+windows-future = { version = "0.3", default-features = false, features = ["std"] }
 
 [features]
 # A software authenticator and its test attestation root, for tests only.

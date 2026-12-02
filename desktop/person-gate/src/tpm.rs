@@ -47,7 +47,7 @@ impl<'a> Reader<'a> {
         Reader { buf, what }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], GateError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], GateError> {
         if self.buf.len() < n {
             return Err(bad(self.what, "cut short"));
         }
@@ -56,23 +56,23 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn u16(&mut self) -> Result<u16, GateError> {
+    pub(crate) fn u16(&mut self) -> Result<u16, GateError> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self) -> Result<u32, GateError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, GateError> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     /// A TPM2B: a 16-bit size, then that many bytes.
-    fn sized(&mut self) -> Result<&'a [u8], GateError> {
+    pub(crate) fn sized(&mut self) -> Result<&'a [u8], GateError> {
         let n = self.u16()? as usize;
         self.take(n)
     }
 
-    fn end(&self) -> Result<(), GateError> {
+    pub(crate) fn end(&self) -> Result<(), GateError> {
         if self.buf.is_empty() {
             Ok(())
         } else {
@@ -83,21 +83,65 @@ impl<'a> Reader<'a> {
 
 /// The key in a TPMT_PUBLIC (`pubArea`).
 #[derive(Debug, PartialEq, Eq)]
-enum TpmKey {
+pub(crate) enum TpmKey {
     Rsa { n: Vec<u8>, e: Vec<u8> },
     EccP256 { x: Vec<u8>, y: Vec<u8> },
 }
 
-fn parse_pub_area(raw: &[u8]) -> Result<TpmKey, GateError> {
+impl std::fmt::Display for TpmKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TpmKey::Rsa { n, .. } => write!(f, "RSA-{}", n.len() * 8),
+            TpmKey::EccP256 { .. } => write!(f, "ECC P-256"),
+        }
+    }
+}
+
+/// TPMA_OBJECT bits: the key stays in this TPM, cannot be moved under
+/// another parent, and the TPM made its private part itself.
+pub(crate) const ATTR_FIXED_TPM: u32 = 1 << 1;
+pub(crate) const ATTR_FIXED_PARENT: u32 = 1 << 4;
+pub(crate) const ATTR_SENSITIVE_DATA_ORIGIN: u32 = 1 << 5;
+
+/// A parsed TPMT_PUBLIC.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PubArea {
+    pub name_alg: u16,
+    pub attributes: u32,
+    pub key: TpmKey,
+}
+
+const TPM_ALG_NULL: u16 = 0x0010;
+
+/// A TPMT_SYM_DEF_OBJECT: the algorithm, then (unless NULL) key bits and
+/// mode.
+fn skip_symmetric(r: &mut Reader<'_>) -> Result<(), GateError> {
+    if r.u16()? != TPM_ALG_NULL {
+        let _bits = r.u16()?;
+        let _mode = r.u16()?;
+    }
+    Ok(())
+}
+
+/// A signing, encryption or KDF scheme: the algorithm, then (unless NULL)
+/// its hash algorithm.
+fn skip_scheme(r: &mut Reader<'_>) -> Result<(), GateError> {
+    if r.u16()? != TPM_ALG_NULL {
+        let _hash = r.u16()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_pub_area(raw: &[u8]) -> Result<PubArea, GateError> {
     let mut r = Reader::new(raw, "TPM pubArea");
     let ty = r.u16()?;
-    let _name_alg = r.u16()?;
-    let _attributes = r.u32()?;
+    let name_alg = r.u16()?;
+    let attributes = r.u32()?;
     let _auth_policy = r.sized()?;
     let key = match ty {
         TPM_ALG_RSA => {
-            let _symmetric = r.u16()?;
-            let _scheme = r.u16()?;
+            skip_symmetric(&mut r)?;
+            skip_scheme(&mut r)?;
             let _bits = r.u16()?;
             let exponent = r.u32()?;
             let n = r.sized()?.to_vec();
@@ -108,10 +152,10 @@ fn parse_pub_area(raw: &[u8]) -> Result<TpmKey, GateError> {
             }
         }
         TPM_ALG_ECC => {
-            let _symmetric = r.u16()?;
-            let _scheme = r.u16()?;
+            skip_symmetric(&mut r)?;
+            skip_scheme(&mut r)?;
             let curve = r.u16()?;
-            let _kdf = r.u16()?;
+            skip_scheme(&mut r)?;
             if curve != TPM_ECC_NIST_P256 {
                 return Err(bad("TPM pubArea", "an unsupported curve"));
             }
@@ -122,10 +166,14 @@ fn parse_pub_area(raw: &[u8]) -> Result<TpmKey, GateError> {
         _ => return Err(bad("TPM pubArea", "an unsupported key type")),
     };
     r.end()?;
-    Ok(key)
+    Ok(PubArea {
+        name_alg,
+        attributes,
+        key,
+    })
 }
 
-fn matches_credential(key: &TpmKey, cred: &PublicKey) -> bool {
+pub(crate) fn matches_credential(key: &TpmKey, cred: &PublicKey) -> bool {
     match (key, cred) {
         (TpmKey::Rsa { n, e }, PublicKey::Rs256 { n: cn, e: ce }) => {
             *n == strip_zeros(cn) && *e == strip_zeros(ce)
@@ -145,6 +193,41 @@ fn tpm_hash(alg: u16, data: &[u8]) -> Result<Vec<u8>, GateError> {
         _ => return Err(bad("TPM name", "an unsupported name algorithm")),
     };
     Ok(digest::digest(d, data).as_ref().to_vec())
+}
+
+/// What a TPM2_Certify structure (TPMS_ATTEST) says.
+pub(crate) struct Certify<'a> {
+    pub extra_data: &'a [u8],
+    pub name: &'a [u8],
+}
+
+/// Parse a TPMS_ATTEST of the certify kind, generated by a TPM, with
+/// nothing after it.
+pub(crate) fn parse_certify(cert_info: &[u8]) -> Result<Certify<'_>, GateError> {
+    let mut r = Reader::new(cert_info, "TPM certInfo");
+    if r.u32()? != TPM_GENERATED_VALUE {
+        return Err(bad("TPM certInfo", "not generated by a TPM"));
+    }
+    if r.u16()? != TPM_ST_ATTEST_CERTIFY {
+        return Err(bad("TPM certInfo", "not a certify structure"));
+    }
+    let _qualified_signer = r.sized()?;
+    let extra_data = r.sized()?;
+    let _clock_info = r.take(17)?;
+    let _firmware = r.take(8)?;
+    let name = r.sized()?;
+    let _qualified_name = r.sized()?;
+    r.end()?;
+    Ok(Certify { extra_data, name })
+}
+
+/// Whether `name` (name algorithm ‖ digest) is the TPM name of `pub_area`.
+pub(crate) fn names_pub_area(name: &[u8], pub_area: &[u8]) -> Result<bool, GateError> {
+    if name.len() < 2 {
+        return Err(bad("TPM certInfo", "a short name"));
+    }
+    let name_alg = u16::from_be_bytes([name[0], name[1]]);
+    Ok(name[2..] == tpm_hash(name_alg, pub_area)?[..])
 }
 
 /// Check the TPM statement: the pubArea is the credential's key, certInfo
@@ -167,7 +250,7 @@ pub fn verify(
     let pub_area = stmt_bytes(att_stmt, "pubArea")?;
     let x5c = stmt_x5c(att_stmt)?;
 
-    let key = parse_pub_area(pub_area)?;
+    let key = parse_pub_area(pub_area)?.key;
     if !matches_credential(&key, &cred.public_key) {
         return Err(GateError::refused(
             "the TPM certified a different key than the credential's",
@@ -183,30 +266,13 @@ pub fn verify(
             ))
         }
     };
-    let mut r = Reader::new(cert_info, "TPM certInfo");
-    if r.u32()? != TPM_GENERATED_VALUE {
-        return Err(bad("TPM certInfo", "not generated by a TPM"));
-    }
-    if r.u16()? != TPM_ST_ATTEST_CERTIFY {
-        return Err(bad("TPM certInfo", "not a certify structure"));
-    }
-    let _qualified_signer = r.sized()?;
-    let extra_data = r.sized()?;
-    let _clock_info = r.take(17)?;
-    let _firmware = r.take(8)?;
-    let name = r.sized()?;
-    let _qualified_name = r.sized()?;
-    r.end()?;
-    if extra_data != digest::digest(extra_alg, signed).as_ref() {
+    let certify = parse_certify(cert_info)?;
+    if certify.extra_data != digest::digest(extra_alg, signed).as_ref() {
         return Err(GateError::refused(
             "the TPM attestation is for other registration data",
         ));
     }
-    if name.len() < 2 {
-        return Err(bad("TPM certInfo", "a short name"));
-    }
-    let name_alg = u16::from_be_bytes([name[0], name[1]]);
-    if name[2..] != tpm_hash(name_alg, pub_area)?[..] {
+    if !names_pub_area(certify.name, pub_area)? {
         return Err(GateError::refused(
             "the TPM attestation certifies another key",
         ));
@@ -221,7 +287,7 @@ pub fn verify(
 /// The AIK certificate's requirements (WebAuthn §8.3.1): version 3, an
 /// empty subject, a SAN naming the TPM manufacturer, the AIK key purpose,
 /// not a CA.
-fn check_aik(aik: &Certificate) -> Result<(), GateError> {
+pub(crate) fn check_aik(aik: &Certificate) -> Result<(), GateError> {
     use x509_cert::der::{Decode, Encode};
     let tbs = &aik.tbs_certificate;
     if tbs.version != x509_cert::certificate::Version::V3 {

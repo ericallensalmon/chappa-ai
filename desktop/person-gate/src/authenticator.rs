@@ -6,7 +6,8 @@
 //! through [`crate::verify`] before the app acts on it, so a backend that
 //! cannot run in a test (it needs a real key) stays thin.
 //!
-//! Backends: Windows (`webauthn.dll`), macOS (a Secure Enclave key the app
+//! Backends: Windows (`webauthn.dll`, and Windows Hello through the
+//! system's key API), macOS (a Secure Enclave key the app
 //! creates, every use behind Touch ID or the login password), Linux
 //! (security keys over HID, touch only). The app never takes a secret
 //! typed into its own window: a machine without an authenticator stays
@@ -94,6 +95,12 @@ pub trait Authenticator: Send + Sync {
     fn assert(&self, req: &AssertRequest) -> Result<Assertion, AuthError>;
     /// Cancel the dialog that is open, if any.
     fn cancel(&self);
+    /// What the backend noted about its last calls (which interface it
+    /// used, why it fell back to another), for the app's log; taken once.
+    /// Public facts only: no key material, no names beyond the app's own.
+    fn take_notes(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// `webauthn.create` (a registration) or `webauthn.get` (an assertion).
