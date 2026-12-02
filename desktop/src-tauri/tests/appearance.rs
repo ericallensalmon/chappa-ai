@@ -104,14 +104,16 @@ fn a_theme_switch_repaints_open_terminals_and_seeds_new_ones() {
         "the same look again changes nothing"
     );
 
-    // The open terminal repaints on white.
+    // The open terminal repaints on white. Every frame is acked as it
+    // comes, the way the webview does: a console host that prints more
+    // after the first frame must not hold the repaint behind an unacked one.
     wait_until(|| {
-        sink.binary
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|f| has_white_blank(f))
-            .then_some(())
+        let frames = sink.binary.lock().unwrap();
+        if let Some(last) = frames.last() {
+            let seq = u32::from_le_bytes(last[2..6].try_into().unwrap());
+            registry.handle(id).unwrap().ack(seq);
+        }
+        frames.iter().any(|f| has_white_blank(f)).then_some(())
     });
     // A terminal spawned now starts with it.
     let cfg = actor_config(spec(), None, &Settings::default());
