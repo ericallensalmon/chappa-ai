@@ -1193,6 +1193,31 @@ fn pick(args: &Value, keys: &[&str]) -> Value {
     Value::Object(body)
 }
 
+/// Why `args` do not fit coordination tool `name` (a scratchpad or todo
+/// tool): the first argument its schema does not list, and the ones it
+/// does. The request is built from the listed arguments only, so a
+/// misnamed one (`description` for `body`) would otherwise vanish without
+/// a word and the caller would get a todo without the text it sent.
+pub fn unknown_argument(name: &str, args: &Value) -> Option<String> {
+    if !(name.starts_with("todo_") || name.starts_with("scratchpad_")) {
+        return None;
+    }
+    let map = args.as_object()?;
+    let tools = tools();
+    let props = tools
+        .iter()
+        .find(|t| t["name"] == name)?
+        .get("inputSchema")?
+        .get("properties")?
+        .as_object()?;
+    let unknown = map.keys().find(|k| !props.contains_key(*k))?;
+    let takes: Vec<&str> = props.keys().map(String::as_str).collect();
+    Some(format!(
+        "unknown argument `{unknown}` for {name}; it takes: {}",
+        takes.join(", ")
+    ))
+}
+
 /// Translate one tool call into exactly ONE control request.
 pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, ToolError> {
     let args = if args.is_null() {
@@ -1200,6 +1225,9 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
     } else {
         args
     };
+    if let Some(refusal) = unknown_argument(name, args) {
+        return Err(ToolError::Invalid(refusal));
+    }
     match name {
         "whoami" => client.request("GET", "/whoami", None),
         "list_processes" => client.request("GET", "/processes", None),
@@ -2016,6 +2044,37 @@ use std::io::BufRead as _;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scratchpad or todo tool refuses an argument its schema does not
+    /// list, naming it, before any request is made: the request is built
+    /// from the listed arguments only, so it would otherwise be dropped.
+    #[test]
+    fn coordination_tools_refuse_an_argument_they_do_not_take() {
+        let why = unknown_argument("todo_create", &json!({"title": "t", "description": "x"}))
+            .expect("refused");
+        assert!(why.contains("`description`"), "{why}");
+        assert!(why.contains("body"), "names what it takes: {why}");
+        assert!(unknown_argument("todo_update", &json!({"todo_id": 1, "titel": "x"})).is_some());
+        assert!(unknown_argument("scratchpad_write", &json!({"name": "n", "text": "x"})).is_some());
+        // Every listed argument passes.
+        assert_eq!(
+            unknown_argument(
+                "todo_create",
+                &json!({"title": "t", "body": "b", "priority": "high", "tags": ["a"], "project_id": 1, "response_mode": "rich"})
+            ),
+            None
+        );
+        // The failure is the tool's answer: no request reaches the app.
+        let client = Client::new("http://127.0.0.1:9/", TokenSource::Literal("tok".into()));
+        match call_tool(
+            &client,
+            "todo_create",
+            &json!({"title": "t", "description": "x"}),
+        ) {
+            Err(ToolError::Invalid(why)) => assert!(why.contains("`description`")),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
 
     /// A malformed control URL is reported by what is wrong with it, never
     /// by its text: it can hold credentials or a token set in the wrong

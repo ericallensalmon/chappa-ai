@@ -1348,6 +1348,9 @@ pub fn dispatch_caller(
                         return json(403, json!({"error": why}));
                     }
                 }
+                if let Some(refusal) = unknown_field(route, body) {
+                    return json(400, json!({"error": "invalid", "message": refusal}));
+                }
                 return (route.handler)(state, &params, query, body);
             }
         }
@@ -1360,6 +1363,40 @@ pub fn dispatch_caller(
             json!({"error": "unknown route (GET / lists the surface)"}),
         )
     }
+}
+
+/// The routes whose JSON body must hold only the fields they list: the
+/// scratchpad, todo and comment writes. Each reads its fields by name, so a
+/// misnamed one (`description` for `body`) was silently dropped and the
+/// caller got a todo without the text it sent.
+const STRICT_BODY_PREFIXES: [&str; 3] = ["/scratchpads", "/todos", "/todo_comments"];
+
+/// Why `body` does not fit `route` (the first key it does not take, and
+/// the keys it does), or `None`. Only for the routes above; a body that
+/// is not a JSON object is left to the handler's own answer.
+fn unknown_field(route: &Route, body: &str) -> Option<String> {
+    if route.method != "POST"
+        || !STRICT_BODY_PREFIXES
+            .iter()
+            .any(|p| route.path.starts_with(p))
+    {
+        return None;
+    }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) else {
+        return None;
+    };
+    let takes: Vec<&str> = route
+        .fields
+        .iter()
+        .map(|f| f.trim_end_matches('?'))
+        .collect();
+    let unknown = map.keys().find(|k| !takes.contains(&k.as_str()))?;
+    Some(format!(
+        "unknown field `{unknown}`; {} {} takes: {}",
+        route.method,
+        route.path,
+        takes.join(", ")
+    ))
 }
 
 /// Whether an agent token reaches this route for these parameters.
@@ -2852,7 +2889,8 @@ pub fn render_api_doc() -> String {
          append/append_section. Archive does not bump the revision. The leading-H1 title override\n\
          applies on create and full overwrite only — edit never renames.\n\
          Write routes answer slim receipts (`{id, project_id, revision}` + the changed fields);\n\
-         `response_mode: \"rich\"` answers the full row. Timestamps are unix ms.\n\n\
+         `response_mode: \"rich\"` answers the full row. Timestamps are unix ms. A write route's\n\
+         body holds only the fields the route lists: any other key is `invalid` (400), naming it.\n\n\
          Trust model: with the person's token `X-Chappa-Actor` is UNAUTHENTICATED attribution — any\n\
          of the person's tools can claim any actor id. With an agent token the actor is the agent's\n\
          own row, set from the token. Todo locks are advisory coordination either way (a courtesy\n\

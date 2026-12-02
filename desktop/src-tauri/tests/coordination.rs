@@ -1466,3 +1466,59 @@ fn an_uninitialized_store_answers_500() {
     assert_eq!(status, 500);
     assert_eq!(r["error"], "internal");
 }
+
+/// A write route refuses a field it does not take, naming it, instead of
+/// dropping it: `description` for a todo's `body` used to create a todo
+/// without the text the caller sent.
+#[test]
+fn write_routes_refuse_a_field_they_do_not_take_and_name_it() {
+    let (_dir, store) = store();
+    let addr = start_control(store);
+    let (status, body) = http(
+        &addr,
+        "POST",
+        "/todos",
+        None,
+        &json!({"project_id": 1, "title": "t", "description": "the text"}).to_string(),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("`description`"), "{message}");
+    assert!(message.contains("body"), "names what it takes: {message}");
+    let (_, list) = http(&addr, "GET", "/todos?project_id=1", None, "");
+    assert_eq!(list["total"], 0, "nothing was created: {list}");
+
+    // The listed fields still pass, and an update refuses the same way.
+    let (status, created) = http(
+        &addr,
+        "POST",
+        "/todos",
+        None,
+        &json!({"project_id": 1, "title": "t", "body": "the text", "response_mode": "rich"})
+            .to_string(),
+    );
+    assert_eq!(status, 200, "{created}");
+    let id = created["todo_id"]
+        .as_i64()
+        .or(created["id"].as_i64())
+        .unwrap();
+    let (status, body) = http(
+        &addr,
+        "POST",
+        &format!("/todos/{id}"),
+        None,
+        &json!({"titel": "typo"}).to_string(),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("`titel`"));
+    let (status, body) = http(
+        &addr,
+        "POST",
+        "/scratchpads",
+        None,
+        &json!({"name": "n", "content": "c", "text": "x"}).to_string(),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("`text`"));
+}

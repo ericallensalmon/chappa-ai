@@ -209,7 +209,8 @@ Typed errors (JSON `error` word, HTTP status): `revision_conflict` (409, carries
 append/append_section. Archive does not bump the revision. The leading-H1 title override
 applies on create and full overwrite only — edit never renames.
 Write routes answer slim receipts (`{id, project_id, revision}` + the changed fields);
-`response_mode: "rich"` answers the full row. Timestamps are unix ms.
+`response_mode: "rich"` answers the full row. Timestamps are unix ms. A write route's
+body holds only the fields the route lists: any other key is `invalid` (400), naming it.
 
 Trust model: with the person's token `X-Chappa-Actor` is UNAUTHENTICATED attribution — any
 of the person's tools can claim any actor id. With an agent token the actor is the agent's
