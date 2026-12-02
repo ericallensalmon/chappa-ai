@@ -15,8 +15,14 @@ import {
   clampThemeChoice,
   contrastFailures,
   contrastRatio,
+  colorBase,
+  compositeOver,
   parseColor,
   resolveTokens,
+  termChromeFailures,
+  termChromeFor,
+  TERM_CHROME_PAIRS,
+  TERM_CHROME_TOKENS,
   tokenCss,
 } from "./theme";
 
@@ -103,6 +109,52 @@ describe("contrast", () => {
     const failures = contrastFailures({ ...DARK, text: "#111214", "text-muted": "transparent" });
     expect(failures.find((f) => f.startsWith("text on bg:"))).toMatch(/^text on bg: contrast 1\.\d\d is below 4\.5$/);
     expect(failures).toContain("text-muted on bg: not a plain colour");
+  });
+});
+
+describe("terminal overlay chrome", () => {
+  it("Dark keeps the overlays exactly as they were drawn", () => {
+    const dark = termChromeFor("dark");
+    expect(dark).toEqual({
+      "term-hud-bg": "rgba(20,21,24,.85)",
+      "term-hud-fg": "#9aa0aa",
+      "term-pill-bg": "#2a2c31",
+      "term-pill-fg": "#9aa0aa",
+      "term-tip-bg": "#1b1d21",
+      "term-tip-border": "#2a2c31",
+      "term-tip-fg": "#9ecbff",
+      "term-hint-bg": "#16181d",
+      "term-hint-border": "#23262c",
+      "term-hint-fg": "#8b949e",
+      "term-flash-bg": "#2d1a1a",
+      "term-flash-border": "#f85149",
+      "term-flash-fg": "#f85149",
+      "term-link-underline": "#5ea6ff",
+    });
+    expect(Object.keys(dark)).toEqual([...TERM_CHROME_TOKENS]);
+  });
+
+  it("reads over the terminal on both built-ins, and Light's overlays are light", () => {
+    expect(termChromeFailures({ ...DARK, ...COMFORTABLE })).toEqual([]);
+    expect(termChromeFailures({ ...LIGHT, ...COMFORTABLE })).toEqual([]);
+    expect(TERM_CHROME_PAIRS.length).toBe(5);
+    const light = termChromeFor("light");
+    for (const bg of ["term-hud-bg", "term-pill-bg", "term-tip-bg", "term-hint-bg", "term-flash-bg"]) {
+      expect(colorBase(compositeOver(light[bg], LIGHT["term-bg"])!), bg).toBe("light");
+    }
+  });
+
+  it("lays a translucent overlay over the terminal before measuring, and names an unreadable pair", () => {
+    expect(compositeOver("rgba(0,0,0,.5)", "#ffffff")).toBe("#808080");
+    expect(compositeOver("#00000080", "#ffffff")).toBe("#7f7f7f");
+    expect(compositeOver("#123456", "#ffffff")).toBe("#123456");
+    expect(compositeOver("transparent", "#ffffff")).toBeNull();
+    // Dark's translucent HUD over a white terminal lets enough white through
+    // to lose its text: why a light terminal gets the light overlay set.
+    const failures = termChromeFailures({ ...DARK, ...COMFORTABLE, "term-bg": "#ffffff" });
+    expect(failures).toHaveLength(1);
+    expect(termChromeFailures({ ...DARK, ...COMFORTABLE, "term-bg": "#ffffff", ...termChromeFor("light") })).toEqual([]);
+    expect(failures[0]).toMatch(/^term-hud-fg on term-hud-bg: contrast \d\.\d\d is below 4\.5$/);
   });
 });
 

@@ -8,10 +8,16 @@ import {
   Appearance,
   EMPTY_CATALOG,
   ThemeCatalogStore,
+  activeTheme,
   buildCatalog,
+  changedSincePick,
+  describeChanges,
+  freeThemeName,
+  pickLoses,
   pickedId,
   resolveLook,
   settingsForPick,
+  themeWithChanges,
   termLookFor,
   type AppearanceApi,
   type ThemeCatalog,
@@ -123,6 +129,35 @@ describe("resolving the look", () => {
       const look = resolveLook({ theme: "light", density: "comfortable", themeName: name }, catalog, false);
       expect(look).toMatchObject({ base: "dark", source: "builtin", terminal: null, tokens: {} });
       expect(look.error).toContain(why);
+    }
+  });
+
+  it("lays the brand accent over a person's theme file too, unless the file sets the accent or it would not read there", () => {
+    const catalog = buildCatalog(
+      dto({
+        branding: { name: null, accent: "#2a6fd0", logo: null },
+        userThemes: [
+          user("Plain", themeText({ tokens: { "chip-bg": "#202020" } })),
+          user("Own", themeText()),
+          // A grey surface the brand blue falls below 3:1 on (it reads on Dark's).
+          user("Grey", themeText({ tokens: { bg: "#303030", "text-muted": "#b0b0b0", "text-faint": "#a0a0a0" } })),
+        ],
+      }),
+    );
+    const look = (name: string) => resolveLook({ theme: "dark", density: "comfortable", themeName: name }, catalog, false);
+    expect(look("builtin").tokens).toEqual({ accent: "#2a6fd0" });
+    expect(look("user:Plain").tokens).toEqual({ accent: "#2a6fd0", "chip-bg": "#202020" });
+    expect(look("user:Own").tokens).toEqual({ accent: "#4fa3ff" });
+    expect(look("user:Grey").tokens).toEqual({ bg: "#303030", "text-muted": "#b0b0b0", "text-faint": "#a0a0a0" });
+  });
+
+  it("Follow system flips only the built-ins: a theme file keeps its one base", () => {
+    const catalog = buildCatalog(dto({ userThemes: [user("Harbour", themeText())] }));
+    for (const systemLight of [false, true]) {
+      expect(resolveLook({ theme: "system", density: "comfortable", themeName: "user:Harbour" }, catalog, systemLight).base).toBe("dark");
+      expect(resolveLook({ theme: "system", density: "comfortable", themeName: "builtin" }, catalog, systemLight).base).toBe(
+        systemLight ? "light" : "dark",
+      );
     }
   });
 
@@ -252,5 +287,65 @@ describe("the theme catalogue", () => {
     expect(result).toEqual({ saved: ["user:One"], errors: [] });
     expect(saved[0][0]).toBe("One");
     expect(JSON.parse(saved[0][1]).terminal.ansi).toEqual(ANSI);
+  });
+});
+
+describe("changes made since a theme was picked", () => {
+  const defaults = { density: "comfortable", fontFamily: "Geist Mono", fontSize: 14 } as const;
+  const catalog = buildCatalog(
+    dto({
+      userThemes: [
+        user("Harbour", themeText({ density: "compact", fonts: { terminal: "JetBrains Mono", terminalSize: 13 } })),
+        user("Plain", themeText({ name: "Plain" })),
+        user("Wide", themeText({ name: "Wide", density: "comfortable" })),
+      ],
+    }),
+  );
+  const harbour = catalog.user[0];
+
+  it("compares with what the active theme set, and with the default for what it did not", () => {
+    expect(activeTheme("user:Harbour", catalog)).toEqual({ label: "Harbour", entry: harbour });
+    expect(activeTheme("builtin", catalog)).toEqual({ label: "Built-in", entry: null });
+    expect(activeTheme("user:Gone", catalog)).toEqual({ label: "Built-in", entry: null });
+    const asPicked = { density: "compact", fontFamily: "JetBrains Mono", fontSize: 13 } as const;
+    expect(changedSincePick(asPicked, harbour.theme, defaults)).toEqual({});
+    expect(changedSincePick({ ...asPicked, density: "comfortable", fontSize: 15 }, harbour.theme, defaults)).toEqual({
+      density: "comfortable",
+      fontSize: 15,
+    });
+    expect(changedSincePick({ ...defaults, fontSize: 16 }, null, defaults)).toEqual({ fontSize: 16 });
+  });
+
+  it("asks only when the new pick would overwrite a changed value", () => {
+    const changed = { density: "comfortable" as const, fontSize: 15 };
+    expect(pickLoses(changed, settingsForPick(catalog.user[1].theme))).toBe(false);
+    expect(pickLoses(changed, settingsForPick(catalog.user[2].theme))).toBe(false);
+    expect(pickLoses(changed, settingsForPick(harbour.theme))).toBe(true);
+    expect(pickLoses({}, settingsForPick(harbour.theme))).toBe(false);
+    expect(describeChanges(changed)).toBe("density and terminal font size");
+    expect(describeChanges({ density: "compact", fontFamily: "Geist Mono", fontSize: 12 })).toBe(
+      "density, terminal font and terminal font size",
+    );
+  });
+
+  it("saves the active theme with the changes under a free name", () => {
+    expect(freeThemeName("Harbour", catalog)).toBe("Harbour 2");
+    expect(freeThemeName("harbour", catalog)).toBe("harbour 2");
+    expect(freeThemeName("Mine", catalog)).toBe("Mine");
+    const text = themeWithChanges(harbour, "dark", "Harbour 2", { density: "comfortable", fontSize: 15 });
+    expect(JSON.parse(text)).toEqual({
+      version: 1,
+      name: "Harbour 2",
+      base: "dark",
+      tokens: { accent: "#4fa3ff" },
+      density: "comfortable",
+      fonts: { terminal: "JetBrains Mono", terminalSize: 15 },
+    });
+    expect(JSON.parse(themeWithChanges(null, "light", "Mine", { fontFamily: "JetBrains Mono" }))).toEqual({
+      version: 1,
+      name: "Mine",
+      base: "light",
+      fonts: { terminal: "JetBrains Mono" },
+    });
   });
 });

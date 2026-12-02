@@ -40,7 +40,11 @@ import {
   ICON_SETS,
   TOKEN_NAMES,
   TERMINAL_ANSI_FLOOR,
+  TERM_CHROME_PAIRS,
   builtinTheme,
+  colorBase,
+  termChromeFailures,
+  termChromeFor,
   contrastFailures,
   contrastRatio,
   resolveTokens,
@@ -306,6 +310,14 @@ export function validateTheme(raw: unknown): ThemeParse {
     if (resolveTokens(`var(--ui-${k})`, merged).includes("var(")) errors.push(`${k}: its reference does not resolve`);
   }
   errors.push(...contrastFailures(merged));
+  // Overlay chrome the theme colours itself must stay readable over its
+  // terminal; pairs it leaves alone come from a built-in set that does.
+  const withTerminal = { ...builtinTheme(themeBase), ...COMFORTABLE, ...terminalTokens({ base: themeBase, terminal }), ...tokens };
+  const own = new Set(Object.keys(tokens));
+  const chromeFails = new Set(
+    TERM_CHROME_PAIRS.filter(([fg, bg]) => own.has(fg) || own.has(bg)).map(([fg, bg]) => `${fg} on ${bg}:`),
+  );
+  errors.push(...termChromeFailures(withTerminal).filter((line) => [...chromeFails].some((p) => line.startsWith(p))));
   if (errors.length) return fail();
   return {
     theme: { name, base: themeBase, tokens, terminal, density, fonts, icons },
@@ -314,10 +326,15 @@ export function validateTheme(raw: unknown): ThemeParse {
 }
 
 /** The tokens that follow from a theme's terminal colours, unless the theme
- *  sets them itself: the viewport background and the selection. */
-export function terminalTokens(theme: ThemeDef): Record<string, string> {
+ *  sets them itself: the viewport background, the selection, and, when the
+ *  terminal is light on a dark theme or dark on a light one, the other
+ *  base's overlay chrome, so the HUD and the pills still suit the terminal
+ *  they are drawn over. */
+export function terminalTokens(theme: Pick<ThemeDef, "base" | "terminal">): Record<string, string> {
   if (!theme.terminal) return {};
-  const out: Record<string, string> = { "term-bg": theme.terminal.background };
+  const termBase = colorBase(theme.terminal.background);
+  const out: Record<string, string> = termBase === theme.base ? {} : termChromeFor(termBase);
+  out["term-bg"] = theme.terminal.background;
   if (theme.terminal.selection) out["term-selection"] = theme.terminal.selection;
   return out;
 }

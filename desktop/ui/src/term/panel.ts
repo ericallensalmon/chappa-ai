@@ -625,29 +625,29 @@ export class TerminalPanel {
     this.linkUnderline = document.createElement("div");
     this.linkUnderline.className = "chappa-link-underline";
     this.linkUnderline.style.cssText =
-      "position:absolute;z-index:20;pointer-events:none;border-bottom:2px solid var(--ui-accent);" +
+      "position:absolute;z-index:20;pointer-events:none;border-bottom:2px solid var(--ui-term-link-underline);" +
       "display:none;";
     this.linkBar = document.createElement("div");
     this.linkBar.className = "chappa-link-bar";
     this.linkBar.style.cssText =
       "position:absolute;left:6px;bottom:6px;z-index:20;pointer-events:none;max-width:80%;" +
-      "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--ui-bg-menu);" +
-      "border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:2px 6px;color:var(--ui-text-tooltip-link);" +
+      "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--ui-term-tip-bg);" +
+      "border:1px solid var(--ui-term-tip-border);border-radius:var(--ui-radius-sm);padding:2px 6px;color:var(--ui-term-tip-fg);" +
       "font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
     this.flashEl = document.createElement("div");
     this.flashEl.className = "chappa-link-flash";
     this.flashEl.style.cssText =
       "position:absolute;top:34px;right:14px;z-index:30;pointer-events:none;" +
-      "background:var(--ui-danger-bg-alt);border:1px solid var(--ui-danger);border-radius:var(--ui-radius-sm);padding:2px 8px;" +
-      "color:var(--ui-danger);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
+      "background:var(--ui-term-flash-bg);border:1px solid var(--ui-term-flash-border);border-radius:var(--ui-radius-sm);padding:2px 8px;" +
+      "color:var(--ui-term-flash-fg);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
     this.hintBar = document.createElement("div");
     this.hintBar.className = "chappa-hint-bar";
     // Bottom RIGHT: the link bar owns bottom-left, and a hovered link while a
     // build runs must not stack the two on top of each other.
     this.hintBar.style.cssText =
       "position:absolute;right:6px;bottom:6px;z-index:20;pointer-events:none;" +
-      "background:var(--ui-bg-control);border:1px solid var(--ui-border-note);border-radius:var(--ui-radius-sm);padding:2px 6px;" +
-      "color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
+      "background:var(--ui-term-hint-bg);border:1px solid var(--ui-term-hint-border);border-radius:var(--ui-radius-sm);padding:2px 6px;" +
+      "color:var(--ui-term-hint-fg);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
     host.append(this.linkUnderline, this.linkBar, this.flashEl, this.hintBar);
 
     this.searchBar = new SearchBar({

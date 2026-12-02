@@ -67,7 +67,7 @@ const TERM_CSS = `
 .chappa-term-overlay{position:absolute;top:0;left:0;pointer-events:none;}
 .chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,var(--ui-term-selection));}
 .chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,var(--ui-term-match));}
-.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:var(--ui-term-pill-bg);color:var(--ui-term-hud-fg);font:var(--ui-size-caption) var(--ui-font-mono);pointer-events:none;}
+.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:var(--ui-term-pill-bg);color:var(--ui-term-pill-fg);font:var(--ui-size-caption) var(--ui-font-mono);pointer-events:none;}
 .chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
 .chappa-term-scrollbar:hover{background:var(--ui-term-scrollbar-hover);}
 .chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:var(--ui-radius-sm);background:var(--ui-term-thumb);cursor:pointer;}

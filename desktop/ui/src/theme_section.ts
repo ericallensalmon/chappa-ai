@@ -7,15 +7,23 @@
 // Also the build's branding card for the About tab.
 
 import {
+  activeTheme,
+  changedSincePick,
+  describeChanges,
+  freeThemeName,
+  pickLoses,
   pickedId,
   resolveLook,
   settingsForPick,
   themeCatalog as defaultCatalog,
+  themeWithChanges,
   type Branding,
   type ThemeCatalogStore,
 } from "./appearance";
-import type { Settings, SettingsStore } from "./settings";
+import { choiceDialog, promptDialog } from "./dialog";
+import { defaultSettings, type Settings, type SettingsStore } from "./settings";
 import { COMFORTABLE, TERMINAL_DARK, builtinTheme, resolveTokens, systemBase } from "./theme";
+import { parseThemeFile } from "./theme_file";
 import { HINT_CSS, SELECT_CSS, SMALL_BTN_CSS, settingsRow, settingsSection } from "./settings_widgets";
 
 export interface ThemeSectionOptions {
@@ -59,7 +67,7 @@ export class ThemeSection {
     this.select = document.createElement("select");
     this.select.style.cssText = SELECT_CSS;
     this.select.dataset.setting = "themeName";
-    this.select.addEventListener("change", () => this.pick(this.select.value));
+    this.select.addEventListener("change", () => void this.pick(this.select.value));
     section.card.appendChild(
       settingsRow("Theme", this.select, "Built-in uses Dark, Light or Follow system as chosen above."),
     );
@@ -127,14 +135,67 @@ export class ThemeSection {
     this.deactivate();
   }
 
-  private pick(id: string): void {
+  /**
+   * Switch to theme `id`. A pick copies the theme's density and terminal
+   * font into the settings; when that would overwrite values the person
+   * changed since picking the active theme, they choose first: save them as
+   * a new theme file, discard them, or cancel (nothing changes). Nothing is
+   * lost without a choice.
+   */
+  private async pick(id: string): Promise<void> {
     const catalog = this.catalog.get();
-    if (id === "builtin") {
-      void this.settings.update({ themeName: "builtin" });
-      return;
+    const entry = id === "builtin" ? null : id === "app" ? catalog.app : catalog.user.find((e) => e.id === id);
+    const patch = { themeName: id, ...settingsForPick(entry?.theme ?? null) };
+    const s = this.settings.get();
+    const active = activeTheme(s.themeName, catalog);
+    const changed = changedSincePick(s, active.entry?.theme ?? null, defaultSettings());
+    if (pickLoses(changed, patch)) {
+      const answer = await choiceDialog(
+        `You've changed ${describeChanges(changed)} since picking ${active.label}.`,
+        { label: "Cancel", value: "cancel" as const },
+        [
+          { label: "Discard", value: "discard" as const },
+          { label: "Save as theme file…", value: "save" as const },
+        ],
+      );
+      if (answer === "cancel" || (answer === "save" && !(await this.saveChanges(active, changed)))) {
+        this.render();
+        return;
+      }
     }
-    const entry = id === "app" ? catalog.app : catalog.user.find((e) => e.id === id);
-    void this.settings.update({ themeName: id, ...settingsForPick(entry?.theme ?? null) });
+    await this.settings.update(patch);
+  }
+
+  /** Save the active theme plus `changed` as a new theme file under a name
+   *  the person gives; false (and why, in the note) when nothing was saved. */
+  private async saveChanges(
+    active: ReturnType<typeof activeTheme>,
+    changed: ReturnType<typeof changedSincePick>,
+  ): Promise<boolean> {
+    this.note.textContent = "";
+    const typed = await promptDialog("Name the new theme file", {
+      value: `${active.label} (mine)`,
+      okLabel: "Save",
+    });
+    const wanted = typed?.trim() ?? "";
+    if (!wanted) return false;
+    const catalog = this.catalog.get();
+    const name = freeThemeName(wanted, catalog);
+    const base = resolveLook(this.settings.get(), catalog, this.systemLight()).base;
+    const text = themeWithChanges(active.entry, base, name, changed);
+    const parsed = parseThemeFile(text);
+    if (!parsed.theme) {
+      this.note.textContent = `Not saved: ${parsed.errors.join("; ")}`;
+      return false;
+    }
+    try {
+      const saved = await this.catalog.saveTheme(name, text);
+      this.note.textContent = `Saved as ${saved.replace(/^user:/, "")}.`;
+      return true;
+    } catch (e) {
+      this.note.textContent = `Not saved: ${e instanceof Error ? e.message : String(e)}`;
+      return false;
+    }
   }
 
   private async importScheme(): Promise<void> {
@@ -143,7 +204,7 @@ export class ThemeSection {
       const { saved, errors } = await this.catalog.importScheme();
       if (errors.length) this.note.textContent = errors.join("; ");
       else if (saved.length) this.note.textContent = `Imported ${saved.length === 1 ? "1 theme" : `${saved.length} themes`}.`;
-      if (saved.length) this.pick(saved[0]);
+      if (saved.length) await this.pick(saved[0]);
     } catch (e) {
       this.note.textContent = e instanceof Error ? e.message : String(e);
     }

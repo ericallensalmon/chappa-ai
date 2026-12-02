@@ -498,6 +498,7 @@ rejects raw CSS, url(), imports, scripts and markup in any value
 rejects values out of range for their token
 rejects fonts the app does not ship
 rejects a theme whose core text falls below the contrast floor
+rejects overlay colours the theme sets that would not read over its terminal
 does not apply a theme that fails validation, a missing one, or an unreadable one: Dark, with the reason
 refuses files that are not schemes, entity tricks and bad colours
 keeps the fixed palette under a hostile theme

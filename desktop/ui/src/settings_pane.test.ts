@@ -721,6 +721,118 @@ describe("SettingsPane — theme files", () => {
     pane.dispose();
   });
 
+  describe("picking a theme over changed settings", () => {
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+    const pickHarbour = (pane: SettingsPane): void => {
+      const select = control<HTMLSelectElement>(pane, "themeName");
+      select.value = "user:Harbour";
+      select.dispatchEvent(new Event("change"));
+    };
+    const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>(".chappa-dialog");
+
+    it("asks first, and Cancel changes nothing", async () => {
+      const { pane, harness } = await paneWith({ themeName: "builtin", fontSize: 16 });
+      pickHarbour(pane);
+      expect(dialog()!.querySelector(".chappa-dialog-message")!.textContent).toBe(
+        "You've changed terminal font size since picking Built-in.",
+      );
+      expect([...dialog()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+        "Cancel",
+        "Discard",
+        "Save as theme file…",
+      ]);
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+      await flush();
+      expect(harness.saved()).toBeNull();
+      expect(control<HTMLSelectElement>(pane, "themeName").value).toBe("builtin");
+      pane.dispose();
+    });
+
+    it("Discard switches and takes the theme's values", async () => {
+      const { pane, harness } = await paneWith({ themeName: "builtin", fontSize: 16 });
+      pickHarbour(pane);
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-choice")!.click();
+      await flush();
+      expect(dialog()).toBeNull();
+      expect(harness.saved()).toMatchObject({ themeName: "user:Harbour", fontSize: 13, density: "compact" });
+      pane.dispose();
+    });
+
+    it("Save writes the active theme with the changes as a new file under a free name, then switches", async () => {
+      const saves: Array<[string, string]> = [];
+      const { pane, harness } = await paneWith(
+        { themeName: "builtin", fontSize: 16 },
+        catalogApi({
+          saveTheme: async (name, text) => {
+            saves.push([name, text]);
+            return `user:${name}`;
+          },
+        }),
+      );
+      pickHarbour(pane);
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+      await flush();
+      const input = dialog()!.querySelector<HTMLInputElement>(".chappa-dialog-input")!;
+      expect(input.value).toBe("Built-in (mine)");
+      input.value = "Harbour";
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+      await flush();
+      expect(saves.map(([n]) => n)).toEqual(["Harbour 2"]);
+      expect(JSON.parse(saves[0][1])).toEqual({ version: 1, name: "Harbour 2", base: "dark", fonts: { terminalSize: 16 } });
+      expect(harness.saved()).toMatchObject({ themeName: "user:Harbour", fontSize: 13 });
+      expect(pane.element.querySelector('[data-role="themeNote"]')!.textContent).toBe("Saved as Harbour 2.");
+      pane.dispose();
+    });
+
+    it("a save that fails, or a name prompt that is cancelled, keeps everything as it was", async () => {
+      const { pane, harness } = await paneWith(
+        { themeName: "builtin", fontSize: 16 },
+        catalogApi({
+          saveTheme: async () => {
+            throw new Error("disk full");
+          },
+        }),
+      );
+      pickHarbour(pane);
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+      await flush();
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+      await flush();
+      expect(harness.saved()).toBeNull();
+      expect(pane.element.querySelector('[data-role="themeNote"]')!.textContent).toBe("Not saved: disk full");
+      pickHarbour(pane);
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+      await flush();
+      dialog()!.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+      await flush();
+      expect(harness.saved()).toBeNull();
+      expect(control<HTMLSelectElement>(pane, "themeName").value).toBe("builtin");
+      pane.dispose();
+    });
+
+    it("does not ask when nothing changed or nothing would be overwritten", async () => {
+      const { pane, harness } = await paneWith({ themeName: "user:Harbour", density: "compact", fontFamily: "JetBrains Mono", fontSize: 13 });
+      const select = control<HTMLSelectElement>(pane, "themeName");
+      select.value = "app";
+      select.dispatchEvent(new Event("change"));
+      await flush();
+      expect(dialog()).toBeNull();
+      expect(harness.saved()).toMatchObject({ themeName: "app", fontSize: 13 });
+      pane.dispose();
+      // Changed since Harbour, but the build's theme sets none of it.
+      const second = await paneWith({ themeName: "user:Harbour", density: "comfortable", fontSize: 15 });
+      const sel = control<HTMLSelectElement>(second.pane, "themeName");
+      sel.value = "app";
+      sel.dispatchEvent(new Event("change"));
+      await flush();
+      expect(dialog()).toBeNull();
+      expect(second.harness.saved()).toMatchObject({ themeName: "app", density: "comfortable", fontSize: 15 });
+      second.pane.dispose();
+    });
+  });
+
   it("a stored theme that does not validate shows Dark and says so", async () => {
     const { pane } = await paneWith({ themeName: "user:Broken" });
     const errors = pane.element.querySelector<HTMLElement>('[data-role="themeErrors"]')!;
