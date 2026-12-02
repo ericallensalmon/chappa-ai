@@ -617,6 +617,88 @@ sleep 300;
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
 
+    /// Everything a restart's sweep left behind, read the moment it ended,
+    /// so a failure names its cause at once: a child the sweep never found
+    /// (`found`), one it found but that outlived the stop (`gone`), or a
+    /// port that outlived a child counted as gone (`freed`, and how much
+    /// later it did free).
+    struct Restart {
+        end: GracefulStop,
+        took: Duration,
+        found: bool,
+        freed: bool,
+        gone: bool,
+        exiting: bool,
+        freed_after: Option<Duration>,
+    }
+
+    impl Restart {
+        fn run(w: &World, id: u32, escaped: u32, port: u16) -> Restart {
+            // Whether the stop's own sweep sees the escaped child before it
+            // starts: the same table read and ownership rule it uses.
+            let (root, marker) = w.registry.handle(id).unwrap().ownership();
+            let found = term_core::stop::owned(
+                &term_core::stop::process_table(marker.as_deref()),
+                root,
+                std::process::id(),
+            )
+            .iter()
+            .any(|p| p.pid == escaped);
+            let started = Instant::now();
+            let end = w.registry.close_gracefully(
+                id,
+                &Plan::interrupt_then_kill(RESTART_GRACE),
+                Arc::new(StopControl::new()),
+            );
+            let took = started.elapsed();
+            let freed = port_free(port);
+            let gone = !alive(escaped);
+            let exiting = term_core::stop::exiting(escaped);
+            let freed_after = if freed {
+                Some(Duration::ZERO)
+            } else {
+                let since = Instant::now();
+                loop {
+                    if port_free(port) {
+                        break Some(since.elapsed());
+                    }
+                    if since.elapsed() > Duration::from_secs(5) {
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            reap(escaped);
+            Restart {
+                end,
+                took,
+                found,
+                freed,
+                gone,
+                exiting,
+                freed_after,
+            }
+        }
+    }
+
+    impl std::fmt::Display for Restart {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                f,
+                "end {:?}, took {:?}, escaped child found by the sweep before the stop: {}, \
+                 port free when the stop ended: {}, escaped child gone: {} (still exiting: {}), \
+                 port freed after: {:?}",
+                self.end,
+                self.took,
+                self.found,
+                self.freed,
+                self.gone,
+                self.exiting,
+                self.freed_after
+            )
+        }
+    }
+
     #[test]
     fn a_restart_frees_the_port_a_child_that_left_the_session_held_while_the_run_was_live() {
         let w = world();
@@ -625,25 +707,19 @@ sleep 300;
         let (id, escaped) = holding_a_port(&w, "r-live", dir.path(), port, true);
         wait_for_text(&w, id, "ready");
 
-        let started = Instant::now();
-        let end = w.registry.close_gracefully(
-            id,
-            &Plan::interrupt_then_kill(RESTART_GRACE),
-            Arc::new(StopControl::new()),
-        );
-        let took = started.elapsed();
-        let freed = port_free(port);
-        let gone = !alive(escaped);
-        reap(escaped);
-        assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
+        let r = Restart::run(&w, id, escaped, port);
         assert!(
-            freed,
-            "the port was still held when the restart could start"
+            r.end == GracefulStop::Ended(StopEnd::Forced)
+                && r.found
+                && r.gone
+                && !r.exiting
+                && r.freed,
+            "the restart could start before the child that left the session and its port \
+             were gone: {r}"
         );
-        assert!(gone, "the child that left the session outlived the restart");
         assert!(
-            took < Duration::from_millis(2900),
-            "a restart waited out a command's whole grace period: {took:?}"
+            r.took < Duration::from_millis(2900),
+            "a restart waited out a command's whole grace period: {r}"
         );
         assert!(w.registry.handle(id).is_none());
         assert_eq!(closed_run(&w, "r-live").stopped_by, Some(StopEnd::Forced));
@@ -660,22 +736,15 @@ sleep 300;
         assert_eq!(run.status, ProcessStatus::Exited);
         assert!(!port_free(port));
 
-        let end = w.registry.close_gracefully(
-            id,
-            &Plan::interrupt_then_kill(RESTART_GRACE),
-            Arc::new(StopControl::new()),
-        );
-        let freed = port_free(port);
-        let gone = !alive(escaped);
-        reap(escaped);
-        assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
+        let r = Restart::run(&w, id, escaped, port);
         assert!(
-            freed,
-            "the port was still held when the restart could start"
-        );
-        assert!(
-            gone,
-            "the child the exited run left behind outlived the restart"
+            r.end == GracefulStop::Ended(StopEnd::Forced)
+                && r.found
+                && r.gone
+                && !r.exiting
+                && r.freed,
+            "the restart could start before the child the exited run left behind and its \
+             port were gone: {r}"
         );
         assert!(w.registry.handle(id).is_none());
         // The run keeps the exit it recorded: the sweep is not its stop.
