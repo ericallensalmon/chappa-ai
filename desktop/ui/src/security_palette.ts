@@ -113,7 +113,7 @@ export const SECURE_GATE = Object.freeze({
     "position:fixed;z-index:240;left:0;right:0;bottom:0;padding:4px 12px;text-align:center;" +
     `background:${S.unprotectedBg};color:${S.unprotectedFg};font:12px ${SANS};display:none;`,
   bannerDismiss:
-    "margin-left:10px;padding:0 4px;border:none;background:transparent;color:inherit;font:inherit;cursor:pointer;",
+    `margin-left:10px;padding:0 4px;border:none;background:transparent;color:${S.unprotectedFg};font:12px ${SANS};cursor:pointer;`,
   item: `border-top:1px solid ${S.border};padding:8px 0;`,
   error: `margin:0 0 10px;color:${S.notice};`,
 });
