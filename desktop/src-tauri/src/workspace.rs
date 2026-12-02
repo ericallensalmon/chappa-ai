@@ -769,15 +769,16 @@ fn spawn_proc(
             name,
             crate::sources::launch_folder_of(&cwd, &spec.args),
         );
-        f.sources.set_launch_content(
-            &f.file.path,
-            name,
-            crate::sources::LaunchContent::read(
-                &f.file.folder,
-                &cwd,
-                &crate::stack_trust::words(&proc.def),
-            ),
-        );
+        // As for a project's source: read what it runs and launch it held
+        // to that; a malformed declaration starts nothing.
+        let guarded = crate::sources::SourceCommand::of(&proc.def).and_then(|command| {
+            f.sources
+                .guard_launch(&f.file.path, name, &f.file.folder, &command, &mut spec)
+        });
+        if let Err(e) = guarded {
+            f.sources.launch_failed(&f.file.path, name, &e);
+            return Err(e);
+        }
     }
     let channel = proc
         .channel

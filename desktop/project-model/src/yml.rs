@@ -120,6 +120,26 @@ pub struct SourceOptions {
     pub options: IndexMap<String, YamlValue>,
 }
 
+impl SourceOptions {
+    /// The `needs:` list as written: what the source declares it does
+    /// beyond reading and loading its own files (the app reads each word).
+    /// A `needs` that is not a list of text is an error, never ignored.
+    pub fn needs(&self) -> Result<Vec<String>, String> {
+        match self.options.get("needs") {
+            None | Some(YamlValue::Null) => Ok(Vec::new()),
+            Some(YamlValue::Sequence(items)) => items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| "every entry of `needs` must be text".to_owned())
+                })
+                .collect(),
+            Some(_) => Err("`needs` must be a list".to_owned()),
+        }
+    }
+}
+
 fn default_auto_start() -> bool {
     true
 }

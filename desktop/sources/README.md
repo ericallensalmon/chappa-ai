@@ -20,6 +20,27 @@ processes:
     source: {}
 ```
 
+A source can only read and load what the person trusted. A Node source
+(its command is `node <script>` with nothing between, as a list or a plain
+line) runs under Node's permission model: it reads only inside the project
+or workspace folder, starts no program, worker thread or native add-on,
+and every module it loads is checked against the trusted files as they
+were. Declare anything more under `needs`; it is part of the trust and
+shown in the prompt:
+
+```yaml
+    source:
+      needs: [worker, "fs_write:.cache/my-source"]
+```
+
+- `worker`: start worker threads (each loads through the same check).
+- `fs_write:<path>`: write under this path inside the folder (made when
+  missing).
+- `child_process`, `addons`: start programs, load native add-ons. Node
+  cannot hold what those do, so such a source is trusted by its whole
+  folder, like a source in another language: any change in the folder asks
+  again.
+
 The app starts it like any other command (and the usual trust prompt for
 the project applies). Before it spawns, it picks a free loopback port and
 a random 32-byte token and passes both in the environment:
@@ -562,7 +583,8 @@ one clear error instead of failing. `gh` is looked up in the absolute
 processes:
   github-source:
     command: [node, sources/github/index.mjs]
-    source: {}
+    source:
+      needs: [child_process]   # it runs `gh`
 ```
 
 What it serves:

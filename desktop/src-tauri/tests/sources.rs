@@ -601,10 +601,19 @@ fn launch_script(sources: &Sources, project: &Path, script: &Path, term: u32) ->
         .prepare_launch(7, project, "fixture-source", false)
         .unwrap();
     let words = vec!["node".to_owned(), script.display().to_string()];
+    // What it runs is read as the app reads it; the process itself is
+    // started plainly (these tests are about what the trust covers, and the
+    // fixture here imports a helper from outside the project, which the
+    // guarded launch would refuse; see the source_guard tests for that).
     sources.set_launch_content(
         project,
         "fixture-source",
-        app_lib::sources::LaunchContent::read(project, project, &words),
+        app_lib::sources::LaunchContent::read(
+            project,
+            project,
+            &app_lib::sources::SourceCommand::argv(&words, &[]),
+        )
+        .unwrap(),
     );
     let child = Command::new("node")
         .arg(script)

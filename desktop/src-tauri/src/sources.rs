@@ -47,6 +47,7 @@
 
 pub mod actions;
 pub mod client;
+pub mod guard;
 pub mod identity;
 pub mod links;
 pub mod manifest;
@@ -296,6 +297,12 @@ struct SourceState {
     /// [`LaunchContent`]); part of its trust hash. `None` for an attached
     /// source, or a launch that has not said what it runs.
     launch_content: Option<LaunchContent>,
+    /// For a source trusted by its whole folder: a file in that folder
+    /// changed while it ran, so it is no longer the content trusted, until
+    /// it is relaunched and reviewed.
+    folder_changed: bool,
+    /// Watches that folder while it runs (dropped on relaunch).
+    folder_watch: Option<project_model::watcher::RestartWatcher>,
 }
 
 impl SourceState {
@@ -309,7 +316,7 @@ impl SourceState {
     fn trust_hash_of(&self, manifest: &Manifest) -> String {
         source_trust_hash(
             &manifest::trust_hash(manifest),
-            self.launch_content.as_ref().map(|c| &c.set),
+            self.launch_content.as_ref(),
         )
     }
 
@@ -330,60 +337,204 @@ impl SourceState {
 /// is known about what it runs, else a hash over it and the digest of the
 /// files it runs, so a changed script or program is a source that asks
 /// again.
-pub fn source_trust_hash(manifest_hash: &str, content: Option<&ContentSet>) -> String {
+pub fn source_trust_hash(manifest_hash: &str, content: Option<&LaunchContent>) -> String {
     match content {
         None => manifest_hash.to_owned(),
-        Some(c) => project_model::hash::content_hash(
-            format!("chappa source trust v2\0{manifest_hash}\0{}", c.digest()).as_bytes(),
-        ),
+        Some(c) => {
+            let needs: Vec<String> = c.needs.iter().map(guard::Need::text).collect();
+            project_model::hash::content_hash(
+                format!(
+                    "chappa source trust v3\0{manifest_hash}\0{}\0{}\0{}",
+                    c.set.digest(),
+                    c.hold.tag(),
+                    needs.join("\0")
+                )
+                .as_bytes(),
+            )
+        }
     }
 }
 
-/// What a launched source runs, read at launch: the program its command
-/// names (resolved the way the launch resolves it, hashed by its bytes),
-/// every file in the folder of its script argument (the first argument
-/// naming an existing file), without `node_modules` and `.git`, capped, and
-/// the files that script loads from elsewhere inside the project or
-/// workspace folder (see [`ContentSet::add_script_imports`]; what it loads
-/// from outside that folder, computes when it runs or installs as a package
-/// is listed as not covered). The folders and command words are kept so the
-/// trust answer can read the same files again and refuse when they moved on
-/// since the launch.
+/// What a launched source runs, read at launch, and how it is held to it
+/// (see [`guard`]). Always: the program its command names (resolved the
+/// way the launch resolves it, hashed by its bytes). Enforced by Node: every
+/// file in the folder of its script argument (the first argument naming an
+/// existing file), without `node_modules` and `.git`, capped, and the files
+/// that script loads from elsewhere inside the project or workspace folder
+/// (see [`ContentSet::add_script_imports`]); at run time it reads nothing
+/// outside those folders and loads nothing else. Trusted by its whole
+/// folder: every file of the project or workspace folder (and of the
+/// script's folder when that lies outside), capped. The folders, command
+/// words and declared needs are kept so the trust answer can read the same
+/// files again and refuse when they moved on since the launch.
 #[derive(Debug, Clone)]
 pub struct LaunchContent {
     root: PathBuf,
     cwd: PathBuf,
     words: Vec<String>,
+    needs: Vec<guard::Need>,
+    pub hold: guard::Hold,
     pub set: ContentSet,
 }
 
+/// The launch of a source as the person wrote it: its words, whether they
+/// run without a shell in between (a list, or a shell line holding nothing
+/// for a shell), its declared needs, and whether it is the app's stack
+/// runner.
+#[derive(Debug, Clone)]
+pub struct SourceCommand {
+    pub words: Vec<String>,
+    pub direct: bool,
+    pub needs: Vec<String>,
+    pub runner: bool,
+}
+
+impl SourceCommand {
+    /// A `source:` command of `chappa.yml` or the workspace file.
+    pub fn of(def: &project_model::yml::ProcessDef) -> Result<SourceCommand, String> {
+        let direct = match &def.command {
+            project_model::yml::CommandLine::Argv(_) => true,
+            project_model::yml::CommandLine::Shell(line) => guard::plain_shell_line(line),
+        };
+        Ok(SourceCommand {
+            words: crate::stack_trust::words(def),
+            direct,
+            needs: def
+                .source
+                .as_ref()
+                .map(|s| s.needs())
+                .transpose()?
+                .unwrap_or_default(),
+            runner: crate::stack_trust::is_stack_runner(def),
+        })
+    }
+
+    /// A list command, as the tests launch a script.
+    pub fn argv(words: &[String], needs: &[&str]) -> SourceCommand {
+        SourceCommand {
+            words: words.to_vec(),
+            direct: true,
+            needs: needs.iter().map(|s| s.to_string()).collect(),
+            runner: false,
+        }
+    }
+}
+
 impl LaunchContent {
-    /// Read what `words` (the command as written: a list, or a shell line
-    /// split on spaces) run from `cwd`, for a source of the project or
-    /// workspace folder `root`.
-    pub fn read(root: &Path, cwd: &Path, words: &[String]) -> LaunchContent {
-        LaunchContent {
+    /// Read what `command` runs from `cwd`, for a source of the project or
+    /// workspace folder `root`, and decide how it is held. An unknown or
+    /// malformed declared need is an error: nothing is started.
+    pub fn read(root: &Path, cwd: &Path, command: &SourceCommand) -> Result<LaunchContent, String> {
+        let needs = guard::parse_needs(&command.needs).map_err(|e| format!("source needs: {e}"))?;
+        let words = command.words.clone();
+        let hold = decide_hold(root, cwd, &words, command, &needs);
+        let set = launch_content_set(root, cwd, &words, &hold);
+        Ok(LaunchContent {
             root: root.to_path_buf(),
             cwd: cwd.to_path_buf(),
-            words: words.to_vec(),
-            set: launch_content_set(root, cwd, words),
-        }
+            words,
+            needs,
+            hold,
+            set,
+        })
     }
 
     /// The same files read again now.
     fn reread(&self) -> ContentSet {
-        launch_content_set(&self.root, &self.cwd, &self.words)
+        launch_content_set(&self.root, &self.cwd, &self.words, &self.hold)
+    }
+
+    /// The command line and extra environment this source is launched
+    /// with, from the one it was written with (`program`, `args`). Enforced:
+    /// Node with the permission flags and the guard hook (its files written
+    /// into `guard_dir` for source `key`). Otherwise as written, with Python
+    /// asked not to write its byte-code beside the sources, which would
+    /// change the folder it is trusted by.
+    pub fn guarded_command(
+        &self,
+        guard_dir: &Path,
+        key: &str,
+        program: String,
+        args: Vec<String>,
+    ) -> Result<guard::GuardedCommand, String> {
+        match &self.hold {
+            guard::Hold::Enforced(plan) => {
+                if let Some(why) = self.set.refusal() {
+                    return Err(format!("This source cannot be trusted: {why}."));
+                }
+                let files: Vec<(String, String)> = self
+                    .set
+                    .covered_files()
+                    .map(|(p, h)| (guard::plain_path(p), h.to_owned()))
+                    .collect();
+                let (url, hook, list) = guard::write_files(guard_dir, key, &files)?;
+                guard::node_command(plan, &self.root, &self.needs, &url, &hook, &list)
+            }
+            guard::Hold::WholeFolder { .. } => Ok((
+                program,
+                args,
+                vec![("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())],
+            )),
+            guard::Hold::Runner => Ok((program, args, Vec::new())),
+        }
+    }
+
+    /// The trust prompt's entry saying how this source is held and why.
+    pub fn hold_entry(&self) -> String {
+        let needs: Vec<String> = self.needs.iter().map(guard::Need::text).collect();
+        let declared = if needs.is_empty() {
+            "It declares no needs.".to_owned()
+        } else {
+            format!("It declares it needs: {}.", needs.join(", "))
+        };
+        match &self.hold {
+            guard::Hold::Enforced(plan) => {
+                let reads: Vec<String> = plan.reads.iter().map(|p| guard::plain_path(p)).collect();
+                let mut may = Vec::new();
+                if self.needs.contains(&guard::Need::Worker) {
+                    may.push("start worker threads".to_owned());
+                }
+                for need in &self.needs {
+                    if let guard::Need::FsWrite(rel) = need {
+                        may.push(format!("write in {rel}"));
+                    }
+                }
+                let may = if may.is_empty() {
+                    "It cannot start programs or worker threads, load native add-ons or write files.".to_owned()
+                } else {
+                    format!(
+                        "It cannot start programs or load native add-ons; it may {}.",
+                        may.join(" and ")
+                    )
+                };
+                format!(
+                    "How it is held: enforced by Node {}.\n    It can read only inside {}.\n    \
+                     It loads only the files listed below as they are now: a module that is not \
+                     listed, or changed since, is refused when it loads.\n    {may}\n    {declared}",
+                    plan.version,
+                    reads.join(" and ")
+                )
+            }
+            guard::Hold::WholeFolder { why } => format!(
+                "How it is held: trusted by its whole folder, {}.\n    The app cannot hold it to \
+                 the files it was trusted with: {why}.\n    So every file in that folder is part \
+                 of the trust (not node_modules, .git or .work), and any change there asks \
+                 again.\n    {declared}",
+                guard::plain_path(&self.root)
+            ),
+            guard::Hold::Runner => format!(
+                "How it is held: it is the app's stack runner; what it runs on its own is held \
+                 by its stack definition's trust.\n    {declared}"
+            ),
+        }
     }
 }
 
-/// See [`LaunchContent`].
-fn launch_content_set(root: &Path, cwd: &Path, words: &[String]) -> ContentSet {
-    let mut set = ContentSet::new();
-    let Some(program) = words.first().map(|w| w.trim_matches(['"', '\''])) else {
-        return set;
-    };
+/// The program a launch runs: a path as written (against `cwd`), else the
+/// first match on `PATH`.
+fn resolve_launch_program(cwd: &Path, program: &str) -> Option<PathBuf> {
     let named = Path::new(program);
-    let resolved = if named.components().count() > 1 || named.is_absolute() {
+    if named.components().count() > 1 || named.is_absolute() {
         let p = if named.is_absolute() {
             named.to_path_buf()
         } else {
@@ -392,15 +543,16 @@ fn launch_content_set(root: &Path, cwd: &Path, words: &[String]) -> ContentSet {
         p.is_file().then_some(p)
     } else {
         crate::run_as::resolve_program(program)
-    };
-    match resolved {
-        Some(p) => set.insert_state(&format!("program {}", p.display()), program_state(&p)),
-        None => set.insert_state(&format!("program {program}"), FileState::Missing),
     }
-    for word in &words[1..] {
+}
+
+/// The script argument: the first word after the program naming an
+/// existing file, its index, and the file.
+fn script_of(cwd: &Path, words: &[String]) -> Option<(usize, PathBuf)> {
+    words.iter().enumerate().skip(1).find_map(|(i, word)| {
         let word = word.trim_matches(['"', '\'']);
         if word.is_empty() || word.starts_with('-') {
-            continue;
+            return None;
         }
         let p = Path::new(word);
         let p = if p.is_absolute() {
@@ -408,16 +560,130 @@ fn launch_content_set(root: &Path, cwd: &Path, words: &[String]) -> ContentSet {
         } else {
             cwd.join(p)
         };
-        if p.is_file() {
-            if let Some(dir) = p.parent() {
-                let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
-                set.add_tree(&prefix, dir);
-                set.add_script_imports(root, &p, &prefix, dir);
+        p.is_file().then_some((i, p))
+    })
+}
+
+/// How a source launched as `words` from `cwd` is held (see [`guard`]).
+fn decide_hold(
+    root: &Path,
+    cwd: &Path,
+    words: &[String],
+    command: &SourceCommand,
+    needs: &[guard::Need],
+) -> guard::Hold {
+    let whole = |why: &str| guard::Hold::WholeFolder {
+        why: why.to_owned(),
+    };
+    let Some(program) = words.first().map(|w| w.trim_matches(['"', '\''])) else {
+        return whole("it names no program");
+    };
+    let resolved = resolve_launch_program(cwd, program);
+    let runner_program = Path::new(program.rsplit(['/', '\\']).next().unwrap_or(program))
+        .file_stem()
+        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("chappa-stack"));
+    if command.runner && runner_program {
+        return guard::Hold::Runner;
+    }
+    let Some(resolved) = resolved.filter(|p| guard::is_node(p)) else {
+        return whole("its program is not Node");
+    };
+    if needs.contains(&guard::Need::ChildProcess) {
+        return whole("it declares child_process, and Node cannot hold the programs it starts");
+    }
+    if needs.contains(&guard::Need::Addons) {
+        return whole("it declares addons, and Node cannot hold what a native add-on does");
+    }
+    if !command.direct {
+        return whole("its command line goes through the shell");
+    }
+    let Some((index, script)) = script_of(cwd, words) else {
+        return whole("it names no script file");
+    };
+    if index != 1 {
+        return whole("its command passes options to Node before the script");
+    }
+    let is_module = script
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["js", "mjs", "cjs"].contains(&e.to_ascii_lowercase().as_str()));
+    if !is_module {
+        return whole("its script is not a JavaScript file");
+    }
+    let Some(version) = guard::node_guard_version(&resolved) else {
+        return whole(&format!(
+            "the Node at {} has no permission model with load hooks (Node 22.15 or later has)",
+            resolved.display()
+        ));
+    };
+    // Each folder by its real path and as it was named: Node checks a read
+    // against the path it is given, and a folder reached through a link
+    // (a temporary folder on macOS) is named both ways.
+    let mut reads = Vec::new();
+    let root_real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    reads.push(root_real.clone());
+    if root.is_absolute() && root != root_real {
+        reads.push(root.to_path_buf());
+    }
+    if let Some(dir) = script.parent() {
+        if let Ok(real) = std::fs::canonicalize(dir) {
+            if !real.starts_with(&root_real) {
+                reads.push(real.clone());
+                if dir.is_absolute() && dir != real {
+                    reads.push(dir.to_path_buf());
+                }
             }
-            break;
+        }
+    }
+    guard::Hold::Enforced(guard::NodePlan {
+        program: resolved,
+        version,
+        script_word: words[1].clone(),
+        rest: words[2..].to_vec(),
+        reads,
+    })
+}
+
+/// See [`LaunchContent`].
+fn launch_content_set(root: &Path, cwd: &Path, words: &[String], hold: &guard::Hold) -> ContentSet {
+    let mut set = ContentSet::new();
+    let Some(program) = words.first().map(|w| w.trim_matches(['"', '\''])) else {
+        return set;
+    };
+    match resolve_launch_program(cwd, program) {
+        Some(p) => set.insert_state(&format!("program {}", p.display()), program_state(&p)),
+        None => set.insert_state(&format!("program {program}"), FileState::Missing),
+    }
+    let script = script_of(cwd, words).map(|(_, p)| p);
+    if hold.is_whole_folder() {
+        let prefix = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+        set.add_folder(&prefix, root);
+        let root_real = std::fs::canonicalize(root).ok();
+        let outside = script
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(|d| std::fs::canonicalize(d).ok())
+            .filter(|d| root_real.as_deref().is_none_or(|r| !d.starts_with(r)));
+        if let Some(dir) = outside {
+            let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+            set.add_folder(&prefix, &dir);
+        }
+        return set;
+    }
+    if let Some(p) = script {
+        if let Some(dir) = p.parent() {
+            let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+            set.add_tree(&prefix, dir);
+            set.add_script_imports(root, &p, &prefix, dir);
         }
     }
     set
+}
+
+/// Why a whole-folder source stopped being trusted while it ran.
+fn folder_changed_text() -> String {
+    "a file in the folder it is trusted by changed while it ran; restart it to review what it runs now"
+        .to_owned()
 }
 
 /// A program's state by its bytes, hashed once per path, length and
@@ -465,7 +731,14 @@ fn summary_of(state: &SourceState, manifest: &Manifest, hash: String) -> TrustSu
                 }),
             Origin::Attached { .. } => None,
         };
-        summary.content = c.set.prompt_entries("The files it runs", kept.as_ref());
+        let mut entries = c.set.prompt_entries("The files it runs", kept.as_ref());
+        // Changed files stay first; how it is held comes right after them.
+        let at = entries
+            .iter()
+            .position(|e| !stack_core::content_trust::is_change_entry(e))
+            .unwrap_or(entries.len());
+        entries.insert(at, c.hold_entry());
+        summary.content = entries;
     }
     summary
 }
@@ -755,6 +1028,8 @@ impl Sources {
             state.owner_sent.clear();
             // What this launch runs is read for it (`set_launch_content`).
             state.launch_content = None;
+            state.folder_changed = false;
+            state.folder_watch = None;
             for view in state.views.values_mut() {
                 view.refreshing = false;
                 view.failures = 0;
@@ -810,9 +1085,128 @@ impl Sources {
     /// review.
     pub fn set_launch_content(&self, project_path: &Path, command: &str, content: LaunchContent) {
         let key = SourceStore::launched_key(project_path, command);
-        if let Some(state) = self.lock().sources.get_mut(&key) {
+        let whole = content.hold.is_whole_folder().then(|| content.root.clone());
+        let generation = {
+            let mut inner = self.lock();
+            let Some(state) = inner.sources.get_mut(&key) else {
+                return;
+            };
             state.launch_content = Some(content);
+            state.folder_changed = false;
+            state.folder_watch = None;
+            state.generation
+        };
+        if let Some(root) = whole {
+            self.watch_folder(key, generation, root);
         }
+    }
+
+    /// The source guard's files (the load hook and each source's list of
+    /// trusted files): in the app's own folder beside the sources store,
+    /// never inside a project, so nothing a source can write reaches them.
+    pub fn guard_dir(&self) -> Option<PathBuf> {
+        let inner = self.lock();
+        let store = inner.store.as_ref()?;
+        Some(store.path().parent()?.join("source-guard"))
+    }
+
+    /// Just before a `source:` command spawns: read what it runs, decide how
+    /// it is held (see [`guard`]), turn `spec` into the guarded launch, and
+    /// keep what it runs for its trust. An error (a malformed `needs`, the
+    /// guard's files not writable, content over the caps for an enforced
+    /// source) starts nothing.
+    pub fn guard_launch(
+        &self,
+        project_path: &Path,
+        command: &str,
+        root: &Path,
+        source: &SourceCommand,
+        spec: &mut term_core::pty::PtySpec,
+    ) -> Result<(), String> {
+        let cwd = spec.cwd.clone().unwrap_or_else(|| root.to_path_buf());
+        let content = LaunchContent::read(root, &cwd, source)?;
+        let key = SourceStore::launched_key(project_path, command);
+        let dir = self
+            .guard_dir()
+            .ok_or_else(|| "sources store not initialized".to_owned())?;
+        let (program, args, env) =
+            content.guarded_command(&dir, &key, spec.command.clone(), spec.args.clone())?;
+        spec.command = program;
+        spec.args = args;
+        spec.env.extend(env);
+        self.set_launch_content(project_path, command, content);
+        Ok(())
+    }
+
+    /// A source trusted by its whole folder: any change there, while it
+    /// runs, makes it untrusted (nothing more is polled) until it is
+    /// relaunched and its new content reviewed. Only a change of what the
+    /// trust covers counts (a file under `node_modules` or `.git` does not).
+    fn watch_folder(&self, key: String, generation: u64, root: PathBuf) {
+        use project_model::watcher::{ChangeMatcher, RestartWatcher};
+        let matcher = ChangeMatcher::new(root.clone(), &["**".to_owned()]);
+        let (watcher, rx) = match RestartWatcher::start(root, matcher) {
+            Ok(w) => w,
+            Err(e) => {
+                log::warn!("[sources] {key}: its folder is not watched: {e}");
+                return;
+            }
+        };
+        {
+            let mut inner = self.lock();
+            match inner.sources.get_mut(&key) {
+                Some(state) if !state.cancelled(generation) => state.folder_watch = Some(watcher),
+                _ => return,
+            }
+        }
+        let sources = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("source folder {key}"))
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    if sources.folder_moved_on(&key, generation) {
+                        return;
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("[sources] cannot watch a source's folder: {e}");
+        }
+    }
+
+    /// One change burst in a whole-folder source's folder: read it again
+    /// and, when it is no longer what was launched, stop trusting the
+    /// source. True when the watch is over (relaunched, gone, or done).
+    fn folder_moved_on(&self, key: &str, generation: u64) -> bool {
+        let content = match self.lock().sources.get(key) {
+            Some(s) if !s.cancelled(generation) && !s.folder_changed => s.launch_content.clone(),
+            _ => return true,
+        };
+        let Some(content) = content else {
+            return true;
+        };
+        if content.reread() == content.set {
+            return false;
+        }
+        {
+            let mut inner = self.lock();
+            let Some(state) = inner.sources.get_mut(key) else {
+                return true;
+            };
+            if state.cancelled(generation) {
+                return true;
+            }
+            state.folder_changed = true;
+            state.trusted = false;
+            state.last_error = Some(folder_changed_text());
+            if state.trust.is_some() {
+                state.status = SourceStatus::NeedsReview;
+            }
+        }
+        log::warn!("[sources] {key}: {}", folder_changed_text());
+        self.notify();
+        self.emit_sources();
+        true
     }
 
     /// Whether the launched source `command` of `project_path` runs content
@@ -1374,10 +1768,12 @@ impl Sources {
             let Some(hash) = inner.sources.get(key).map(|s| s.trust_hash_of(&manifest)) else {
                 return RunEnd::Cancelled;
             };
-            let trusted = inner
-                .store
-                .as_ref()
-                .is_some_and(|s| s.is_trusted(key, &hash));
+            let folder_changed = inner.sources.get(key).is_some_and(|s| s.folder_changed);
+            let trusted = !folder_changed
+                && inner
+                    .store
+                    .as_ref()
+                    .is_some_and(|s| s.is_trusted(key, &hash));
             let Some(state) = inner.sources.get_mut(key) else {
                 return RunEnd::Cancelled;
             };
@@ -1418,7 +1814,7 @@ impl Sources {
             state.trust = Some(summary_of(state, &manifest, hash));
             state.manifest = Some(manifest);
             state.trusted = trusted;
-            state.last_error = None;
+            state.last_error = folder_changed.then(folder_changed_text);
             state.status = if trusted {
                 SourceStatus::Starting
             } else {
@@ -2728,6 +3124,8 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         launch_folder: None,
         owner_sent: BTreeMap::new(),
         launch_content: None,
+        folder_changed: false,
+        folder_watch: None,
     }
 }
 

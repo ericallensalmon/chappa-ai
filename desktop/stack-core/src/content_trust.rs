@@ -60,6 +60,9 @@ pub const FILES_CAP: usize = 20_000;
 /// Folders a tree walk never enters: installed dependencies and git's own
 /// store, neither of which is the source's code.
 pub const SKIPPED_DIRS: [&str; 2] = ["node_modules", ".git"];
+/// Folders the app's stack runner writes inside a project (its job records
+/// and baselines), skipped when a whole folder is covered.
+pub const APP_STATE_DIRS: [&str; 1] = [".work"];
 /// Files larger than this get no per-line summary (their hash still counts).
 const LINES_CAP: u64 = 4 * 1024 * 1024;
 /// Extensions that make a word a path even without a separator, so a
@@ -449,6 +452,35 @@ impl ContentSet {
     /// as outside and not followed; past [`FILES_CAP`] or [`BYTES_CAP`] the
     /// set is refused.
     pub fn add_tree(&mut self, prefix: &str, dir: &Path) {
+        self.walk(prefix, dir, &SKIPPED_DIRS);
+    }
+
+    /// Every file of a whole project or workspace folder, as
+    /// [`ContentSet::add_tree`] reads a tree, also skipping the folders the
+    /// app and its runner write there themselves ([`APP_STATE_DIRS`]): what
+    /// they write is the app's record of a run, not what a source runs, and
+    /// counting it would make every run ask again.
+    pub fn add_folder(&mut self, prefix: &str, dir: &Path) {
+        let skipped: Vec<&str> = SKIPPED_DIRS
+            .iter()
+            .chain(&APP_STATE_DIRS)
+            .copied()
+            .collect();
+        self.walk(prefix, dir, &skipped);
+    }
+
+    /// Each covered file's path as read (links resolved) and the SHA-256 of
+    /// its bytes, for a check of the same files at the moment they load.
+    pub fn covered_files(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.entries.iter().filter_map(|(k, state)| match state {
+            FileState::File { sha256, .. } => {
+                self.paths.get(k).map(|p| (p.as_path(), sha256.as_str()))
+            }
+            _ => None,
+        })
+    }
+
+    fn walk(&mut self, prefix: &str, dir: &Path, skipped: &[&str]) {
         let Some(top) = real(dir) else {
             self.refuse(format!("{} cannot be read", dir.display()));
             return;
@@ -504,7 +536,7 @@ impl ContentSet {
                     path.clone()
                 };
                 if target.is_dir() {
-                    if SKIPPED_DIRS.contains(&name.as_str()) {
+                    if skipped.contains(&name.as_str()) {
                         continue;
                     }
                     todo.push((target, key_rel));
@@ -1385,6 +1417,46 @@ mod tests {
             .last()
             .unwrap()
             .contains("cannot be trusted"));
+    }
+
+    /// A whole folder covers every file in it but dependencies, git's store
+    /// and the app's own records, and lists each covered file's hash for
+    /// the check at load time; past the cap it is refused like a tree.
+    #[test]
+    fn a_whole_folder_covers_every_file_but_dependencies_git_and_the_apps_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in ["node_modules/dep", ".git", ".work/jobs", "docs", "src"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("src/feed.py"), "print(1)\n").unwrap();
+        fs::write(root.join("docs/notes.md"), "n\n").unwrap();
+        fs::write(root.join("node_modules/dep/x.js"), "x").unwrap();
+        fs::write(root.join(".git/HEAD"), "x").unwrap();
+        fs::write(root.join(".work/jobs/1.json"), "{}").unwrap();
+        let mut set = ContentSet::new();
+        set.add_folder("p:", root);
+        let keys: Vec<&str> = set.entries().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["p:docs/notes.md", "p:src/feed.py"]);
+        let files: Vec<(&Path, &str)> = set.covered_files().collect();
+        assert_eq!(files.len(), 2);
+        let (sha, _) = hash_file(&root.join("docs/notes.md")).unwrap();
+        assert!(files
+            .iter()
+            .any(|(p, h)| p.ends_with("notes.md") && *h == sha));
+        let before = set.digest();
+        fs::write(root.join(".work/jobs/2.json"), "{}").unwrap();
+        let mut again = ContentSet::new();
+        again.add_folder("p:", root);
+        assert_eq!(
+            again.digest(),
+            before,
+            "the app's records are not part of it"
+        );
+        fs::write(root.join("docs/notes.md"), "n\nm\n").unwrap();
+        let mut changed = ContentSet::new();
+        changed.add_folder("p:", root);
+        assert_ne!(changed.digest(), before);
     }
 
     /// A source's launch set: its script's folder as a tree, then what the

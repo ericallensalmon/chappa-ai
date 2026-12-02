@@ -1098,11 +1098,15 @@ fn spawn_process(
             name,
             crate::sources::launch_folder_of(&cwd, &spec.args),
         );
-        sources.set_launch_content(
-            &root,
-            name,
-            crate::sources::LaunchContent::read(&root, &cwd, &crate::stack_trust::words(&proc.def)),
-        );
+        // What it runs is read now and the launch is turned into the
+        // guarded one (Node's permission model, or the whole folder in the
+        // trust); a malformed declaration starts nothing.
+        let guarded = crate::sources::SourceCommand::of(&proc.def)
+            .and_then(|command| sources.guard_launch(&root, name, &root, &command, &mut spec));
+        if let Err(e) = guarded {
+            sources.launch_failed(&root, name, &e);
+            return Err(e);
+        }
     }
     let channel = proc
         .channel

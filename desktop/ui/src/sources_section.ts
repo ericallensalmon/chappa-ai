@@ -85,7 +85,9 @@ export class SourcesSection {
       "Sources",
       "Local processes that feed the Work, PRs, Needs you and Environment views. A source is a chappa.yml " +
         "command with a source: key, or a server started elsewhere attached below. The app polls a source " +
-        "only after you have reviewed what it asks for; an untrusted source gets nothing.",
+        "only after you have reviewed what it asks for; an untrusted source gets nothing. A source the app " +
+        "launches can only read and load what you trusted; a source the app cannot hold to that is trusted by " +
+        "its whole folder, so any change there asks again.",
     );
     this.list = document.createElement("div");
     this.list.className = "chappa-sources-list";

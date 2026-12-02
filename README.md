@@ -272,28 +272,32 @@ workspace file's trust also covers the bytes of every file inside its
 folder that an auto-start command names (`node scripts/serve.mjs`), and a
 stack's trust the bytes of the files its runner runs on its own (`status`,
 `plan`, data-safety `marker` and `sample`, `catalog` and `resolve` hooks)
-and of its data-safety rules file. A launched source's trust covers its
-program, every file in its script's folder (not `node_modules` or
-`.git`; past 20,000 files or 64 MiB it cannot be trusted and says so),
-and, for a JavaScript or TypeScript script, the files it imports from
-elsewhere in the project or workspace folder (its `import`, `export …
-from` and `require` string literals, followed file to file with Node's
-rules for relative paths, extensions, `index` files and a local
-package's `main`/`exports`; a module over 4 MiB cannot be trusted and
-says so — split it into smaller modules). A
+and of its data-safety rules file. A
 changed file — a `git pull`, an agent's edit — is new content: nothing it
 covers starts or runs on its own until you trust it again, the stack's
 Environment names the file, and the trust prompt lists the changed files
 first with the lines added and removed, then every file it covers. Files a
 person clicks to run (a stack's `up`, `down` and the like) are not in the
 trust; their confirm says when one changed since it was trusted, and the
-job records the hashes it ran with. What is not covered: files outside the
-folder (a path, import or link leading out is named in the prompt as not
-covered), what a source's script computes the name of when it runs
-(`import(name)`) and the packages it installs, both listed in its prompt
-as not covered, the files a source script in another language loads from
-outside its own folder (its prompt says so), and the commands you start
-yourself.
+job records the hashes it ran with. The commands you start yourself are
+yours.
+
+**A source can only read and load what you trusted.** A launched source
+is trusted with its program and the files it runs, by their bytes (past
+20,000 files or 64 MiB it cannot be trusted and says so). A Node source
+runs under Node's permission model (Node 22.15 or later): it can read only
+inside its project or workspace folder, it cannot start programs, worker
+threads or native add-ons, and every module it loads, however it names
+it, is checked against the files you trusted as they were then; one that
+is not among them or has changed is refused. A source the app cannot hold
+to that (another language, an older Node, a command line that goes
+through the shell, or a source that declares it starts programs) is
+trusted by its whole folder, so any change there asks again, and a change
+while it runs stops it until you restart and review it. The trust prompt
+says which of the two applies and why. A source declares what more it
+needs in its `source:` options (`needs: [worker]`, `fs_write:<folder>`,
+`child_process`, `addons`); what it declares is part of its trust and
+shown in the prompt. Trusts from earlier versions ask once more.
 
 **A security key for the highest-impact actions.** Trusting a project,
 stack or source, acknowledging a secret-scan or data-safety finding,

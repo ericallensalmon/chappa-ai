@@ -124,6 +124,14 @@ describe("SourcesSection", () => {
     section.dispose();
   });
 
+  it("states the rule a launched source is held to", async () => {
+    const { section } = await mount({ sources: [], hiddenViews: [] });
+    const text = section.element.textContent ?? "";
+    expect(text).toContain("can only read and load what you trusted");
+    expect(text).toContain("trusted by its whole folder, so any change there asks again");
+    section.dispose();
+  });
+
   it("offers Trust only for a source awaiting review, and the dialog shows what the hash covers", async () => {
     const { api, section } = await mount({
       sources: [source("a", { trusted: false, status: "needs_review" }), source("b")],

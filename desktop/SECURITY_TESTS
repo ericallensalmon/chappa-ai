@@ -345,6 +345,24 @@ a_computed_import_is_listed_as_not_covered
 a_module_too_large_to_read_for_its_imports_refuses_trust
 a_script_in_another_language_says_what_it_loads_is_not_followed
 a_source_whose_imported_helper_changed_since_trusted_relaunches_into_review
+# A launched source can only read and load what was trusted: a Node source
+# runs under Node's permission model with the app's load check (no read
+# outside its folder, no program or worker it did not declare, no module that
+# is not a trusted file as it was); anything the app cannot hold that way is
+# trusted by its whole folder, and a change there asks again, even while it
+# runs. Declared needs are part of the trust and shown in the prompt.
+a_node_source_reads_nothing_outside_its_folder_at_run_time
+a_node_source_starts_no_program_unless_it_declares_child_process
+a_node_source_starts_no_worker_unless_it_declares_worker
+a_module_changed_since_trust_is_refused_when_it_loads
+an_unchanged_enforced_source_runs_and_stays_trusted
+a_whole_folder_source_stops_being_trusted_when_its_folder_changes
+a_source_in_another_language_asks_again_when_any_file_in_its_folder_changes
+a_command_the_app_cannot_run_as_node_alone_is_held_by_its_whole_folder
+declared_needs_appear_in_the_prompt_and_change_the_hash
+declared_needs_are_read_strictly
+only_a_line_with_nothing_for_a_shell_runs_without_one
+a_whole_folder_covers_every_file_but_dependencies_git_and_the_apps_records
 
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
@@ -387,6 +405,7 @@ the gate status lines in Settings and the agent-boundary lines keep the fixed pa
 
 # A source's trust dialog shows what it runs, changed files first.
 lists the files a source runs, the ones changed since trusted before everything else
+states the rule a launched source is held to
 
 [node]
 gh missing gives an empty list and one clear error
