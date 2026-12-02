@@ -110,6 +110,28 @@ test("every manifest path is served and every list has freshness", async () => {
   assert.equal((await src.call("/api/panel/nowhere")).status, 404);
 });
 
+test("the checks page serves a chart: two series with a gap, a ref, a band, a deploy window with a link on an approved host", async () => {
+  const m = (await src.call("/chappa/v1/manifest")).body;
+  const page = (await src.call("/api/panel/checks")).body;
+  const chart = page.sections.find((s) => s.kind === "timeseries");
+  assert.ok(chart, "a timeseries section");
+  assert.ok(chart.rows.length > 0, "rows under the chart");
+  const { series, refs, bands, events } = chart.chart;
+  assert.equal(series.length, 2);
+  for (const s of series) {
+    assert.ok(s.points.every(([t, v]) => Number.isFinite(t) && (v === null || Number.isFinite(v))), s.id);
+    assert.ok(s.points.some(([, v]) => v === null), `${s.id} has a gap`);
+    const ts = s.points.map(([t]) => t);
+    assert.deepEqual(ts, [...ts].sort((a, b) => a - b), `${s.id} in time order`);
+  }
+  assert.equal(refs.length, 1);
+  assert.equal(bands.length, 1);
+  assert.equal(events.length, 1);
+  const [deploy] = events;
+  assert.ok(deploy.end > deploy.t, "a window");
+  assert.ok(m.linkHosts.includes(new URL(deploy.link.url).host), "its link is on a declared host");
+});
+
 test("data covers every PR bucket, all nine states and a pending approval", async () => {
   const buckets = (await src.call("/api/prs")).body.items.map((p) => `${p.role}/${p.bucket}`).sort();
   assert.deepEqual(buckets, [

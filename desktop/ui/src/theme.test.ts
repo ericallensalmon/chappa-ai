@@ -42,6 +42,32 @@ afterEach(() => {
   delete document.documentElement.dataset.density;
 });
 
+describe("the chart tokens", () => {
+  const PALETTE = Array.from({ length: 8 }, (_, i) => `chart-${i + 1}`);
+
+  it("every built-in theme, dark and light, names the palette, the frame tokens and the chart height in both densities", () => {
+    for (const base of [DARK, LIGHT]) {
+      for (const name of [...PALETTE, "chart-grid", "chart-axis", "chart-crosshair", "chart-band-opacity"]) expect(base[name], name).toBeTruthy();
+      expect(Number(base["chart-band-opacity"])).toBeGreaterThan(0);
+      expect(Number(base["chart-band-opacity"])).toBeLessThan(1);
+    }
+    for (const density of [COMFORTABLE, COMPACT]) expect(density["chart-height"]).toMatch(/^\d+px$/);
+  });
+
+  it("each palette colour reads at least 3:1 on the surfaces a chart sits on, and no two neighbours repeat", () => {
+    for (const base of [DARK, LIGHT]) {
+      const all = { ...base, ...COMFORTABLE };
+      for (const name of PALETTE) {
+        const fg = resolveTokens(`var(--ui-${name})`, all);
+        for (const bg of ["bg", "bg-raised"]) {
+          expect(contrastRatio(fg, resolveTokens(`var(--ui-${bg})`, all)), `${name} on ${bg}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+      expect(new Set(PALETTE.map((n) => base[n])).size).toBe(8);
+    }
+  });
+});
+
 describe("the token tables", () => {
   it("Dark and Light name the same tokens, and so do both densities", () => {
     expect(Object.keys(LIGHT)).toEqual(Object.keys(DARK));

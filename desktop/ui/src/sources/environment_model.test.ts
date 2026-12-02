@@ -350,6 +350,24 @@ describe("environment model: the header's parts", () => {
     expect(b.facts.map((s) => s.id)).toEqual(["stack", "engines", "data-safety", "secret-scan", "odd", "half"]);
   });
 
+  it("a chart section stays out of the header (no chips, no badge, not meta) and is on the details page", () => {
+    const chart = {
+      id: "latency",
+      title: "Latency",
+      kind: "timeseries",
+      status: { label: "p99", text: "high", tone: "bad" },
+      chart: { unit: "ms", series: [{ id: "p99", points: [[1, 2]] }] },
+      rows: [{ label: "p99 now", value: "182 ms", tone: "bad" }],
+    };
+    const b = buildEnvironmentModel([env([{ id: "a", group: "g", state: "up" }], { facts: [...facts, chart] })]).blocks[0];
+    expect(b.factsLine.map((f) => f.label)).not.toContain("p99 now");
+    expect(b.statuses.map((s) => s.id)).not.toContain("latency");
+    expect(b.meta.map((m) => m.label)).not.toContain("p99 now");
+    const onPage = b.facts.find((s) => s.id === "latency")!;
+    expect(onPage.kind).toBe("timeseries");
+    expect(onPage.chart?.series.map((s) => s.id)).toEqual(["p99"]);
+  });
+
   it("a source without the marks reads as before: every fact a chip, no meta, no statuses", () => {
     const plain = facts.map(({ id, title, rows }) => ({ id, title, rows }));
     const b = buildEnvironmentModel([env([], { facts: plain })]).blocks[0];

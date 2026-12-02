@@ -181,6 +181,22 @@ const COLOR_TOKENS: ReadonlyArray<readonly [string, string, string]> = [
   ["badge-orange-fg", "#ffe4bd", "#ffe4bd"],
   ["badge-pink-bg", "#6b2a52", "#6b2a52"],
   ["badge-pink-fg", "#ffd6ee", "#ffd6ee"],
+  // Charts. The series palette, in order, for series without a tone: each
+  // tells apart from its neighbours and reads at least 3:1 against raised
+  // surfaces. Then the frame: grid lines, axis text, the crosshair, and how
+  // strongly bands, windows and areas are shaded.
+  ["chart-1", "#5ea6ff", "#0969da"],
+  ["chart-2", "#f0883e", "#bc4c00"],
+  ["chart-3", "#2fbfa8", "#0f7b6c"],
+  ["chart-4", "#e86fb4", "#bf3989"],
+  ["chart-5", "#a78bfa", "#8250df"],
+  ["chart-6", "#d6b54a", "#7d6300"],
+  ["chart-7", "#7cc4e8", "#1b6f99"],
+  ["chart-8", "#d98a6c", "#9a4f2b"],
+  ["chart-grid", "#22262c", "#e5e9ee"],
+  ["chart-axis", "var(--ui-text-muted)", "var(--ui-text-muted)"],
+  ["chart-crosshair", "var(--ui-text-faint)", "var(--ui-text-faint)"],
+  ["chart-band-opacity", "0.16", "0.12"],
   // Chrome drawn over the terminal grid. `term-bg` is the terminal palette's
   // background (the viewport shows it where no cell paints). The overlays
   // (debug HUD, scroll pill, link bar, hint bar, refused-link flash) have
@@ -246,6 +262,7 @@ const DENSITY_TOKENS: ReadonlyArray<readonly [string, string, string]> = [
   ["row-min-height", "34px", "26px"],
   ["card-pad", "9px 11px", "6px 8px"],
   ["active-bar-width", "3px", "3px"],
+  ["chart-height", "160px", "128px"],
 ];
 
 export type ThemeTokens = Readonly<Record<string, string>>;

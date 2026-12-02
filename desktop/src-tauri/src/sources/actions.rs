@@ -1506,6 +1506,30 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_sections_actions_belong_to_what_holds_it_and_its_data_is_not_read_as_actions() {
+        let chart = json!({
+            "unit": "ms",
+            "series": [{"id": "p99", "label": "p99", "points": [[1, 2.0], [2, null]]}],
+            "refs": [{"label": "Target", "value": 3}],
+            "events": [{"t": 1, "label": "Deploy", "link": {"label": "Log", "url": "https://x/1"}}]
+        });
+        let payload = json!({
+            "sections": [{"id": "latency", "title": "L", "kind": "timeseries", "chart": chart, "rows": [],
+                          "actions": [{"kind": "endpoint", "id": "rerun", "label": "R", "mutates": false}]}],
+            "items": [{"key": "ABC-1", "sections": [{"id": "latency", "title": "L", "kind": "timeseries", "chart": chart,
+                       "actions": [{"kind": "endpoint", "id": "probe", "label": "P", "mutates": false}]}]}]
+        });
+        let (found, broken) = actions_in(&payload);
+        let mut keys: Vec<(Option<&str>, &str)> = found
+            .iter()
+            .map(|f| (f.key.as_deref(), f.action.id()))
+            .collect();
+        keys.sort();
+        assert_eq!(keys, vec![(None, "rerun"), (Some("ABC-1"), "probe")]);
+        assert!(broken.is_empty(), "{broken:?}");
+    }
+
+    #[test]
     fn pull_requests_are_keyed_by_forge_repo_and_number_so_equal_numbers_do_not_collide() {
         let payload = json!({
             "freshness": {"asOf": null},
