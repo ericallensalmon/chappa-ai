@@ -320,6 +320,46 @@ struct ProcessDefRaw {
     unknown: IndexMap<String, YamlValue>,
 }
 
+/// Whether `new` is `old` with only the project's display name changed: the
+/// two files are the same bytes line for line except one line, which is a
+/// top-level `name:` line in both, and both parse to the same project apart
+/// from `name`. A name is not something that runs, so a trusted file renamed
+/// this way (in another editor, or by a pull) can stay trusted.
+///
+/// Both checks are needed. The line check alone would accept a `name:`
+/// value that changes how the lines after it parse (a block or flow
+/// collection opened on that line); the parse check alone would accept
+/// any other reformatting, which the person never saw. Anything else,
+/// including a `name:` line added or removed, is not a rename.
+pub fn differs_only_in_name(old: &[u8], new: &[u8]) -> bool {
+    let (Ok(old_text), Ok(new_text)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else {
+        return false;
+    };
+    let old_lines: Vec<&str> = old_text.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new_text.split_inclusive('\n').collect();
+    if old_lines.len() != new_lines.len() {
+        return false;
+    }
+    let mut changed = old_lines.iter().zip(&new_lines).filter(|(a, b)| a != b);
+    let Some((a, b)) = changed.next() else {
+        return false;
+    };
+    if changed.next().is_some() || !a.starts_with("name:") || !b.starts_with("name:") {
+        return false;
+    }
+    match (ProjectYml::parse(old_text), ProjectYml::parse(new_text)) {
+        (Ok(mut o), Ok(mut n)) => {
+            if n.name.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return false;
+            }
+            o.name = None;
+            n.name = None;
+            o == n
+        }
+        _ => false,
+    }
+}
+
 impl ProjectYml {
     /// Read and parse `<dir>/chappa.yml`. `None` when the file is missing,
     /// larger than 1 MiB, or structurally invalid (e.g. a process without
@@ -341,6 +381,13 @@ impl ProjectYml {
     /// serves both parse and hash, so the two can never disagree about which
     /// file version they describe.
     pub fn load_result_with_hash(dir: &Path) -> Result<(ProjectYml, String), String> {
+        Self::load_with_bytes(dir).map(|(yml, hash, _)| (yml, hash))
+    }
+
+    /// [`load_result_with_hash`](Self::load_result_with_hash) plus the bytes
+    /// themselves, for a caller that compares this version of the file with
+    /// a later one (see [`differs_only_in_name`]).
+    pub fn load_with_bytes(dir: &Path) -> Result<(ProjectYml, String, Vec<u8>), String> {
         let path = dir.join(CHAPPA_YML_NAME);
         let meta = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if meta.len() as usize > MAX_YML_BYTES {
@@ -350,7 +397,8 @@ impl ProjectYml {
         let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let yml = Self::parse(text)?;
-        Ok((yml, crate::hash::content_hash(&bytes)))
+        let hash = crate::hash::content_hash(&bytes);
+        Ok((yml, hash, bytes))
     }
 
     /// Parse `text`. Blank/comment-only → empty config (0.6.4).
@@ -678,6 +726,52 @@ fn normalize_lexically(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NAMED: &str =
+        "# team file\nname: web\nprocesses:\n  dev:\n    command: npm run dev\n    auto_start: true\n";
+
+    #[test]
+    fn a_name_line_edit_alone_is_a_rename() {
+        let renamed = NAMED.replace("name: web", "name: \"web app\"");
+        assert!(differs_only_in_name(NAMED.as_bytes(), renamed.as_bytes()));
+    }
+
+    /// Anything that could change what runs, or that the person did not see
+    /// as a rename, is not one.
+    #[test]
+    fn a_rename_that_touches_anything_else_is_not_a_name_only_change() {
+        let not_renames = [
+            // Same name line, another line changed too.
+            NAMED
+                .replace("name: web", "name: app")
+                .replace("npm run dev", "npm run evil"),
+            // A comment changed alongside.
+            NAMED
+                .replace("name: web", "name: app")
+                .replace("# team file", "# x"),
+            // The value opens a flow collection that swallows what follows.
+            NAMED.replace("name: web", "name: [web,"),
+            // A name line added or removed.
+            NAMED.replace("name: web\n", ""),
+            format!("name: app\n{}", NAMED.replace("name: web\n", "# moved\n")),
+            // Blank name.
+            NAMED.replace("name: web", "name: \"\""),
+            // Nothing changed.
+            NAMED.to_owned(),
+        ];
+        for new in not_renames {
+            assert!(
+                !differs_only_in_name(NAMED.as_bytes(), new.as_bytes()),
+                "{new:?}"
+            );
+        }
+        // An indented `name:` (a command's own key) is not the project's.
+        let nested = "processes:\n  dev:\n    command: x\n    name: a\n";
+        assert!(!differs_only_in_name(
+            nested.as_bytes(),
+            nested.replace("name: a", "name: b").as_bytes()
+        ));
+    }
 
     /// The fixture is the example descriptor VERBATIM (fixture-copied here so
     /// tests never depend on the repo file). Key order and explicit `null`s

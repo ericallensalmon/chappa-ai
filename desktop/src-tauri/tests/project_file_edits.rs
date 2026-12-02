@@ -200,3 +200,64 @@ fn a_copy_of_an_untrusted_command_is_not_trusted_where_it_lands() {
     assert!(on_disk(&b_root).processes.contains_key("web copy"));
     assert!(disk_trusted(&projects2, b, &b_root));
 }
+
+/// A rename in the app writes `name:` into the project file (the name the
+/// file gives wins at every load, so a rename kept only in the stored row
+/// was undone at the next open), keeps the trust of a trusted project, and
+/// leaves the commands as they were.
+#[test]
+fn renaming_a_project_writes_its_name_into_the_project_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::new(dir.path().join("projects.json"));
+    let (id, root) = project(dir.path(), "app", &mut store, true);
+    let projects = Projects::with_store(store);
+
+    projects.rename_project(id, "  Web app ").unwrap();
+    let yml = on_disk(&root);
+    assert_eq!(yml.name.as_deref(), Some("Web app"));
+    assert_eq!(yml.processes["web"].command, "npm run dev");
+    let stored = projects
+        .store_access(|s| s.get(id).map(|p| p.name.clone()))
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("Web app"));
+    assert!(
+        disk_trusted(&projects, id, &root),
+        "a rename made in the app must not ask for trust again"
+    );
+
+    // A blank name changes nothing, on disk or in the row.
+    assert!(projects.rename_project(id, "   ").is_err());
+    assert_eq!(on_disk(&root).name.as_deref(), Some("Web app"));
+}
+
+/// The rename drafts from the file on disk: a command added there outside
+/// the app survives it, and that edit, untrusted, is not trusted by being
+/// renamed. A project without a project file only renames its row: a name
+/// alone does not create the file.
+#[test]
+fn a_rename_keeps_an_outside_edit_untrusted_and_never_creates_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::new(dir.path().join("projects.json"));
+    let (id, root) = project(dir.path(), "app", &mut store, true);
+    let bare = dir.path().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let bare_id = store.add(bare.clone(), "bare".into(), None).unwrap().id;
+    let projects = Projects::with_store(store);
+
+    std::fs::write(root.join(CHAPPA_YML_NAME), EXTERNAL).unwrap();
+    projects.rename_project(id, "Renamed").unwrap();
+    let yml = on_disk(&root);
+    assert_eq!(yml.name.as_deref(), Some("Renamed"));
+    assert_eq!(yml.processes["worker"].command, "node worker.js");
+    assert!(
+        !disk_trusted(&projects, id, &root),
+        "an untrusted edit must not become runnable by a rename"
+    );
+
+    projects.rename_project(bare_id, "Bare one").unwrap();
+    assert!(!bare.join(CHAPPA_YML_NAME).exists());
+    let stored = projects
+        .store_access(|s| s.get(bare_id).map(|p| p.name.clone()))
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("Bare one"));
+}

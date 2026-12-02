@@ -70,6 +70,9 @@ use crate::sources::Sources;
 struct ProjectRuntime {
     root: PathBuf,
     yml_hash: String,
+    /// The project file's bytes as last loaded (`None`: no file), so a
+    /// reload can tell an edit of the `name:` line alone from any other.
+    loaded_bytes: Option<Vec<u8>>,
     processes: IndexMap<String, ProcessRuntime>,
     /// The reason the LAST reload of chappa.yml failed, or `None` while
     /// the file parses. While set, every mutation command refuses (the
@@ -1681,14 +1684,130 @@ fn resolve_add_name(
         .ok_or_else(|| "cannot derive a project name".to_owned())
 }
 
-/// Rename a stored project — the switcher's per-row ✎ affordance.
-/// Store-only, exactly like `set_notification_level`: nothing here touches the
-/// project's project file or its live processes. A blank-after-trim name or an
-/// unknown id is an `Err` with nothing persisted (validated in project-model).
+/// Rename a project — the switcher's per-row ✎ affordance. The name is
+/// written into the project's `chappa.yml` as `name:` (the name the file
+/// gives wins at every load, so a rename kept only in projects.json would
+/// be undone at the next open), then into the stored row. Live processes
+/// are not touched. A blank-after-trim name, an unknown id or a refused
+/// write is an `Err` with nothing changed.
 #[tauri::command]
-pub fn rename_project(projects: State<'_, Projects>, id: u32, name: String) -> Result<(), String> {
+pub fn rename_project(
+    app: AppHandle,
+    registry: State<'_, Registry>,
+    projects: State<'_, Projects>,
+    id: u32,
+    name: String,
+) -> Result<(), String> {
     let mut inner = projects.store()?;
-    inner.store.as_mut().unwrap().rename(id, name)
+    let wrote = rename_locked(&mut inner, id, &name)
+        .map_err(|e| refused_write(&mut inner, &registry, &app, projects.arc(), id, e))?;
+    if wrote {
+        reload_locked(&mut inner, &registry, &app, projects.arc(), id);
+    }
+    Ok(())
+}
+
+impl Projects {
+    /// [`rename_project`] without the reload of an open project's rows
+    /// (which needs the window; the file watcher brings it).
+    pub fn rename_project(&self, id: u32, name: &str) -> Result<(), String> {
+        let mut inner = self.store()?;
+        rename_locked(&mut inner, id, name).map(|_| ())
+    }
+}
+
+/// The rename itself. When the project has a `chappa.yml`, `name:` is set
+/// through the guarded write-back, which drafts from the file on disk: a
+/// file that does not load, or that changed since its trust was judged,
+/// refuses the rename. Trust carries across the write as it does for any
+/// edit made in the app. A project without the file only renames its row;
+/// a name alone does not create the file. Returns whether the file was
+/// written.
+fn rename_locked(inner: &mut Inner, id: u32, name: &str) -> Result<bool, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("project name must not be blank".to_owned());
+    }
+    let root = inner
+        .store
+        .as_ref()
+        .unwrap()
+        .get(id)
+        .map(|p| p.path.clone())
+        .ok_or_else(|| format!("no such project: {id}"))?;
+    let mut wrote = false;
+    if root.join(project_model::yml::CHAPPA_YML_NAME).is_file() {
+        refuse_while_load_error(inner, id)?;
+        let was_trusted = trusted_snapshot(inner, id);
+        let base = was_trusted.as_ref().map(|s| s.file_hash.clone());
+        let store = inner.store.as_mut().unwrap();
+        let on_disk = ProjectYml::load_result(&root).map_err(|e| {
+            format!(
+                "refusing to write {}: {e}",
+                project_model::yml::CHAPPA_YML_NAME
+            )
+        })?;
+        if on_disk.name.as_deref() != Some(name) {
+            writeback::apply_on(store, id, base.as_deref(), |_, yml| {
+                yml.name = Some(name.to_owned());
+                Ok(())
+            })?;
+            trust_own_write(store, id, was_trusted.as_ref());
+            wrote = true;
+        }
+    }
+    inner.store.as_mut().unwrap().rename(id, name.to_owned())?;
+    Ok(wrote)
+}
+
+/// The stored row follows the name the project file gives (`name:`), so
+/// the rail and the switcher show what the file says after an edit made
+/// outside the app. A file without a name, or with a blank one, leaves the
+/// stored name as it is.
+fn follow_file_name(store: &mut ProjectStore, id: u32, name: Option<&str>) {
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return;
+    };
+    if store.get(id).is_some_and(|p| p.name != name) {
+        if let Err(e) = store.rename(id, name.to_owned()) {
+            log::warn!("project {id}: the name from its project file was not stored: {e}");
+        }
+    }
+}
+
+/// Trust across an edit of the project file that only renamed the project
+/// (see [`project_model::yml::differs_only_in_name`]): when the previous
+/// version was trusted with these same stacks, gitleaks config and scripts,
+/// the renamed one is trusted too. A name runs nothing, and asking again for
+/// a file whose every other byte the person already trusted would teach
+/// them to click through the prompt. Any other change re-arms the gate.
+#[allow(clippy::too_many_arguments)]
+fn carry_trust_across_rename(
+    store: &mut ProjectStore,
+    id: u32,
+    previous: Option<&[u8]>,
+    now: &[u8],
+    new_hash: &str,
+    stacks: &[crate::stack_trust::StackSource],
+    scan: Option<&ScanConfigSource>,
+    scripts: &stack_core::content_trust::ContentSet,
+) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !project_model::yml::differs_only_in_name(previous, now) {
+        return false;
+    }
+    let previous_hash = crate::stack_trust::project_trust_hash(
+        &project_model::hash::content_hash(previous),
+        stacks,
+        scan,
+        scripts,
+    );
+    if !trusted_content(store, id, &previous_hash) {
+        return false;
+    }
+    store.mark_trusted(id, new_hash.to_owned()).is_ok() && trusted_content(store, id, new_hash)
 }
 
 /// Set a project's badge identity (initials + palette colour). A blank or
@@ -1792,6 +1911,7 @@ pub fn open_project(
     let mut stack_lines: Vec<String> = Vec::new();
     let mut scan_pin = ProjectScanConfig::None;
     let mut content_paths: Vec<PathBuf> = Vec::new();
+    let mut loaded_bytes = None;
     let (processes, yml_hash, trust_pending, name, icon) = if !project_file.exists() {
         // A bare project: no file until the first command is added. Empty
         // defs, no trust gate, no load error — the first mutation
@@ -1806,7 +1926,7 @@ pub fn open_project(
     } else {
         // Parse and hash ONE read of the file: the hash the trust prompt
         // carries must describe exactly the definitions it lists.
-        let (yml, file_hash) = ProjectYml::load_result_with_hash(&root).map_err(|e| {
+        let (yml, file_hash, bytes) = ProjectYml::load_with_bytes(&root).map_err(|e| {
             format!(
                 "cannot load {} in {}: {e}",
                 project_model::yml::CHAPPA_YML_NAME,
@@ -1861,10 +1981,12 @@ pub fn open_project(
         {
             log::warn!("{warning}");
         }
+        loaded_bytes = Some(bytes);
         let name = yml.name.clone().unwrap_or(stored.name.clone());
         let icon = yml.icon.clone().or(stored.icon.clone());
         (processes, yml_hash, trust_pending, name, icon)
     };
+    follow_file_name(inner.store.as_mut().unwrap(), id, Some(&name));
 
     // Closing any existing runtime makes open_project idempotent: the yml is
     // re-read fresh and previous statuses/watchers are discarded. Live
@@ -1965,6 +2087,7 @@ pub fn open_project(
         ProjectRuntime {
             root: root.clone(),
             yml_hash,
+            loaded_bytes,
             processes,
             load_error: None,
             _yml_watcher: yml_watcher,
@@ -3314,7 +3437,7 @@ fn reload_locked(
     let settings = inner.launch_settings();
     // The process source is chappa.yml, always — load it, hash it,
     // and gate on trust.
-    let (yml, file_hash) = match ProjectYml::load_result_with_hash(&root) {
+    let (yml, file_hash, bytes) = match ProjectYml::load_with_bytes(&root) {
         Ok(loaded) => loaded,
         Err(e) => {
             if let Some(runtime) = inner.runtimes.get_mut(&id) {
@@ -3335,7 +3458,23 @@ fn reload_locked(
     // gate at open. Content we have not confirmed — an external edit, an
     // editor, a git pull — must never be EXECUTED by a reload; the gate
     // re-arms instead.
-    let trusted = trusted_content(inner.store.as_ref().unwrap(), id, &new_hash);
+    let previous = inner
+        .runtimes
+        .get_mut(&id)
+        .and_then(|r| r.loaded_bytes.replace(bytes.clone()));
+    let store = inner.store.as_mut().unwrap();
+    let trusted = trusted_content(store, id, &new_hash)
+        || carry_trust_across_rename(
+            store,
+            id,
+            previous.as_deref(),
+            &bytes,
+            &new_hash,
+            &stacks,
+            scan.as_ref(),
+            &scripts,
+        );
+    follow_file_name(store, id, yml.name.as_deref());
     let new_defs = yml.processes;
     // The file is an import: the store's working copy follows the rows
     // shown. Trust stays on the content hash above.
@@ -4754,6 +4893,7 @@ mod tests {
         ProjectRuntime {
             root: root.to_path_buf(),
             yml_hash: String::new(),
+            loaded_bytes: None,
             processes: yml
                 .processes
                 .into_iter()
@@ -5518,5 +5658,87 @@ mod tests {
         });
         assert!(unwound.is_err());
         assert!(gate.claim().is_some());
+    }
+
+    /// An edit of chappa.yml outside the app that only renames the project:
+    /// the stored row takes the file's name, and a trusted file stays
+    /// trusted. Any other change in the same edit re-arms the trust gate.
+    #[test]
+    fn an_outside_rename_is_followed_and_keeps_trust_but_nothing_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let before = "name: app\nprocesses:\n  web:\n    command: npm run dev\n";
+        let file = root.join(project_model::yml::CHAPPA_YML_NAME);
+        std::fs::write(&file, before).unwrap();
+        let mut store = ProjectStore::new(dir.path().join("projects.json"));
+        let pid = store.add(root.clone(), "app".into(), None).unwrap().id;
+        let trust_of = |root: &Path| {
+            let (yml, hash) = ProjectYml::load_result_with_hash(root).unwrap();
+            let stacks = crate::stack_trust::stack_sources(root, &yml.processes);
+            let scan = ScanConfigSource::of(root, &yml);
+            let scripts = crate::stack_trust::command_scripts(root, &yml.processes);
+            let full =
+                crate::stack_trust::project_trust_hash(&hash, &stacks, scan.as_ref(), &scripts);
+            (yml, full, stacks, scan, scripts)
+        };
+        store.mark_trusted(pid, trust_of(&root).1).unwrap();
+
+        let renamed = before.replace("name: app", "name: Web app");
+        std::fs::write(&file, &renamed).unwrap();
+        let (yml, hash, stacks, scan, scripts) = trust_of(&root);
+        assert!(!trusted_content(&store, pid, &hash));
+        assert!(carry_trust_across_rename(
+            &mut store,
+            pid,
+            Some(before.as_bytes()),
+            renamed.as_bytes(),
+            &hash,
+            &stacks,
+            scan.as_ref(),
+            &scripts,
+        ));
+        assert!(trusted_content(&store, pid, &hash));
+        follow_file_name(&mut store, pid, yml.name.as_deref());
+        assert_eq!(store.get(pid).unwrap().name, "Web app");
+
+        // The name and a command at once: not a rename, so the gate asks.
+        let both = renamed
+            .replace("name: Web app", "name: Other")
+            .replace("npm run dev", "npm run evil");
+        std::fs::write(&file, &both).unwrap();
+        let (_, hash, stacks, scan, scripts) = trust_of(&root);
+        assert!(!carry_trust_across_rename(
+            &mut store,
+            pid,
+            Some(renamed.as_bytes()),
+            both.as_bytes(),
+            &hash,
+            &stacks,
+            scan.as_ref(),
+            &scripts,
+        ));
+        assert!(!trusted_content(&store, pid, &hash));
+
+        // A rename of content that was never trusted is not trusted either.
+        let mut fresh = ProjectStore::new(dir.path().join("fresh.json"));
+        let fid = fresh.add(root.clone(), "app".into(), None).unwrap().id;
+        std::fs::write(&file, &renamed).unwrap();
+        let (_, hash, stacks, scan, scripts) = trust_of(&root);
+        assert!(!carry_trust_across_rename(
+            &mut fresh,
+            fid,
+            Some(before.as_bytes()),
+            renamed.as_bytes(),
+            &hash,
+            &stacks,
+            scan.as_ref(),
+            &scripts,
+        ));
+
+        // A file without a name, or a blank one, leaves the row's name.
+        follow_file_name(&mut store, pid, None);
+        follow_file_name(&mut store, pid, Some("  "));
+        assert_eq!(store.get(pid).unwrap().name, "Web app");
     }
 }
