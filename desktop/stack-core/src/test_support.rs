@@ -48,6 +48,47 @@ pub fn write_executable(path: &Path, body: &str) {
     std::fs::write(path, body).expect("write the executable");
 }
 
+/// A child that stays alive until it is killed: the argv of this crate's own
+/// unit-test binary, asked to run one ignored test that sleeps.
+///
+/// Tests of a deadline need a child that cannot finish first. A shell
+/// sleeping or pinging is a chain of processes (killing the shell can leave
+/// the sleeper holding the pipes), and how soon it starts and whether it
+/// exits early depends on the machine. This child is one process, already on
+/// disk, with no shell or network in it; it holds far longer than any
+/// deadline a test sets, so only a kill ends it early.
+#[cfg(test)]
+pub fn sleeper_argv() -> Vec<String> {
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    vec![
+        exe.to_string_lossy().into_owned(),
+        sleeper::NAME.to_string(),
+        "--exact".to_string(),
+        "--ignored".to_string(),
+        "--test-threads=1".to_string(),
+        // A second filter that names no test: the sleeper only sleeps when
+        // it sees it, so running the ignored tests by hand does not hang.
+        sleeper::MARKER.to_string(),
+    ]
+}
+
+#[cfg(test)]
+mod sleeper {
+    pub const NAME: &str = "test_support::sleeper::hold_until_killed";
+    pub const MARKER: &str = "hold-until-killed-marker";
+    /// Far beyond any deadline under test; a bound so a sleeper whose
+    /// parent failed to kill it does not outlive the run for long.
+    const HOLD: std::time::Duration = std::time::Duration::from_secs(120);
+
+    #[test]
+    #[ignore = "a child process for the deadline tests, started by them"]
+    fn hold_until_killed() {
+        if std::env::args().any(|a| a == MARKER) {
+            std::thread::sleep(HOLD);
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::write_executable;

@@ -576,7 +576,16 @@ sleep 300;
                 "sh",
                 &[
                     "-c",
-                    &format!("perl \"$0\" \"$1\" \"$2\"; {tail}"),
+                    // The command stays until the child has left the
+                    // session and written its pid: a command that exits
+                    // sooner hangs up its terminal, and the hangup kills a
+                    // child still on its way out (a busy machine makes that
+                    // window wide).
+                    &format!(
+                        "perl \"$0\" \"$1\" \"$2\"; \
+                         i=0; while [ ! -e \"$1\" ] && [ $i -lt 600 ]; \
+                         do sleep 0.05; i=$((i+1)); done; {tail}"
+                    ),
                     &script.display().to_string(),
                     &pidfile.display().to_string(),
                     &port.to_string(),
@@ -593,23 +602,14 @@ sleep 300;
         (id, pid)
     }
 
+    /// Whether `pid` still runs. A killed process stays in the table as a
+    /// zombie until its new parent (init, or launchd) gets round to reaping
+    /// it, which on a busy machine can take a while; `kill(pid, 0)` still
+    /// finds it there, but it runs nothing and holds nothing. A zombie
+    /// counts as gone here, the same way the stop itself counts it, so the
+    /// answer does not depend on how soon someone else reaps.
     fn alive(pid: u32) -> bool {
-        // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
-    }
-
-    /// Gone within a short wait. A killed process can stay in the table
-    /// for a moment until its new parent reaps it, and `kill(pid, 0)` still
-    /// finds it there; it holds nothing by then (its port is already free).
-    fn gone_soon(pid: u32) -> bool {
-        let until = Instant::now() + Duration::from_secs(2);
-        while alive(pid) {
-            if Instant::now() > until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        true
+        term_core::stop::identity_of(pid).is_some()
     }
 
     fn reap(pid: u32) {
@@ -633,7 +633,7 @@ sleep 300;
         );
         let took = started.elapsed();
         let freed = port_free(port);
-        let gone = gone_soon(escaped);
+        let gone = !alive(escaped);
         reap(escaped);
         assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
         assert!(
@@ -666,7 +666,7 @@ sleep 300;
             Arc::new(StopControl::new()),
         );
         let freed = port_free(port);
-        let gone = gone_soon(escaped);
+        let gone = !alive(escaped);
         reap(escaped);
         assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
         assert!(

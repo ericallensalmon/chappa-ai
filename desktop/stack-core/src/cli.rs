@@ -628,15 +628,17 @@ mod tests {
         assert_eq!(out.stdout.trim(), "hello");
         let missing = CliRunner.run(&Invocation::new("definitely-not-a-program-xyz", &[]));
         assert!(matches!(missing, Err(CliError::Spawn { .. })));
-        let (program, args): (&str, &[&str]) = if cfg!(windows) {
-            ("cmd", &["/C", "ping -n 10 127.0.0.1 > nul"])
-        } else {
-            ("sh", &["-c", "sleep 10"])
-        };
+        // A child that only a kill ends: the run must give up at the
+        // deadline, not wait out the child (which holds for minutes).
+        let sleeper = crate::test_support::sleeper_argv();
         let started = Instant::now();
-        let slow = CliRunner.run(&Invocation::new(program, args).timeout(Duration::from_secs(1)));
-        assert!(matches!(slow, Err(CliError::Timeout { seconds: 1, .. })));
-        assert!(started.elapsed() < Duration::from_secs(8));
+        let slow = CliRunner.run(&Invocation::from_argv(&sleeper).timeout(Duration::from_secs(1)));
+        match slow {
+            Err(CliError::Timeout { seconds: 1, .. }) => {}
+            other => panic!("expected a 1 s timeout, got {other:?}"),
+        }
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(30), "took {took:?}");
     }
 
     #[test]

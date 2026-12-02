@@ -691,6 +691,11 @@ pub struct JsonAgent {
     turn_signal: Condvar,
     hooks: JsonHooks,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Told each time a send has taken its clock reading and cursor and is
+    /// about to park on the turn signal, so a test can move the clock or
+    /// feed lines at that point instead of after a guessed sleep.
+    #[cfg(test)]
+    waiting: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl JsonAgent {
@@ -734,6 +739,8 @@ impl JsonAgent {
             turn_signal: Condvar::new(),
             hooks,
             clock,
+            #[cfg(test)]
+            waiting: Mutex::new(None),
         })
     }
 
@@ -797,6 +804,15 @@ impl JsonAgent {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, JsonInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A receiver that gets one message per send that reaches its wait for
+    /// the turn (the clock reading and cursor already taken).
+    #[cfg(test)]
+    fn notify_when_waiting(&self) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.waiting.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        rx
     }
 
     /// Whether the current child is still running (per-turn `busy`).
@@ -1135,6 +1151,15 @@ impl JsonAgent {
     ) -> TurnReceipt {
         let wait_ms = wait.as_millis() as u64;
         let deadline = started + wait_ms;
+        #[cfg(test)]
+        if let Some(tx) = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(());
+        }
         let mut inner = self.lock();
         loop {
             if inner.turns_started > turns_before {
@@ -2004,15 +2029,30 @@ mod tests {
         h.agent
             .on_line(r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#);
         let seq_at_send = h.agent.last_seq();
+        // Each step below happens once the send is known to be waiting for
+        // its turn. Should it never get there, the clock is pushed far past
+        // any deadline so the send returns and the test fails instead of
+        // hanging.
+        let when_waiting =
+            |agent: Arc<JsonAgent>, clock: Arc<AtomicU64>, step: fn(&JsonAgent, &AtomicU64)| {
+                let parked = agent.notify_when_waiting();
+                std::thread::spawn(move || {
+                    let waited = parked.recv_timeout(Duration::from_secs(60)).is_ok();
+                    if waited {
+                        step(&agent, &clock);
+                    } else {
+                        clock.fetch_add(1_000_000_000, Ordering::Relaxed);
+                    }
+                    waited
+                })
+            };
         // Frozen clock: the send blocks until the turn_started line lands.
-        let agent = h.agent.clone();
-        let feeder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+        let feeder = when_waiting(h.agent.clone(), h.clock.clone(), |agent, _| {
             agent.on_line(r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":1}"#);
             agent.on_line(r#"{"type":"system","subtype":"init","session_id":"s","model":"m"}"#);
         });
         let receipt = h.agent.send_input("second", Duration::from_millis(5_000));
-        feeder.join().unwrap();
+        assert!(feeder.join().unwrap(), "the send never waited: {receipt:?}");
         assert!(receipt.delivered, "{receipt:?}");
         assert_eq!(receipt.seq_before, seq_at_send);
         assert_eq!(
@@ -2026,17 +2066,13 @@ mod tests {
         // write still happened: reason names the ack, not the delivery).
         h.clock.fetch_add(10_000, Ordering::Relaxed);
         let before = h.agent.last_seq();
-        let agent = h.agent.clone();
-        let c = h.clock.clone();
-        let mover = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            c.fetch_add(60_000, Ordering::Relaxed);
-            let _ = agent;
+        let mover = when_waiting(h.agent.clone(), h.clock.clone(), |_, clock| {
+            clock.fetch_add(60_000, Ordering::Relaxed);
         });
         let receipt = h.agent.send_input("third", Duration::from_millis(5_000));
-        mover.join().unwrap();
-        assert!(!receipt.delivered);
-        assert_eq!(receipt.reason.as_deref(), Some("timeout"));
+        assert!(mover.join().unwrap(), "the send never waited: {receipt:?}");
+        assert!(!receipt.delivered, "{receipt:?}");
+        assert_eq!(receipt.reason.as_deref(), Some("timeout"), "{receipt:?}");
         assert_eq!(receipt.seq_before, before);
         assert!(receipt.waited_ms >= 5_000, "{receipt:?}");
         h.agent.kill();

@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use chappa_stack::records::{JobRecord, JobWork};
 use chappa_stack::runjob::{run_job, EXIT_DONE, EXIT_REFUSED};
@@ -835,14 +835,62 @@ fn drift_shows_once_the_branch_moves_and_keep_as_built_dismisses_it() {
     assert_eq!(ws.row("ABC-1")["banners"][0]["id"], "drift-ABC-1");
 }
 
-/// git that takes seconds per call, like one on a slow disk or network.
-struct SlowGit(Duration);
+/// git that does not answer until the test lets it, like one stuck on a
+/// slow disk or network. Every call blocks at the gate; the test sees when
+/// the first call is in.
+#[derive(Default)]
+struct GatedGit {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
 
-impl EngineCli for SlowGit {
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    calls_in: usize,
+}
+
+/// However the test goes, a call never blocks longer than this.
+const GATE_SAFETY: Duration = Duration::from_secs(30);
+
+impl GatedGit {
+    fn wait_for_a_call(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, GATE_SAFETY, |s| s.calls_in == 0)
+            .unwrap();
+        state.calls_in > 0
+    }
+
+    fn open(&self) {
+        self.state.lock().unwrap().open = true;
+        self.changed.notify_all();
+    }
+}
+
+impl EngineCli for GatedGit {
     fn run(&self, _: &Invocation) -> Result<CliOutput, CliError> {
-        std::thread::sleep(self.0);
+        let mut state = self.state.lock().unwrap();
+        state.calls_in += 1;
+        self.changed.notify_all();
+        let _ = self
+            .changed
+            .wait_timeout_while(state, GATE_SAFETY, |s| !s.open)
+            .unwrap();
         Ok(CliOutput::success(""))
     }
+}
+
+/// Ask `path` on another thread; `None` when no reply came within the
+/// safety bound.
+fn get_in_time(src: &Arc<Source>, path: &'static str) -> Option<(u16, Value)> {
+    let (tx, rx) = mpsc::channel();
+    let src = src.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(get(&src, path));
+    });
+    rx.recv_timeout(GATE_SAFETY).ok()
 }
 
 #[test]
@@ -852,7 +900,8 @@ fn the_work_list_never_waits_on_git() {
         with_docker_project(docker_facts(FakeCli::new()), "app-0-core", &[]),
         FakeHttp::default(),
     );
-    f.world.git_cli = Arc::new(SlowGit(Duration::from_secs(3)));
+    let gate = Arc::new(GatedGit::default());
+    f.world.git_cli = gate.clone();
     let src = source(f.world.clone(), &p.dir);
     let dir = p.work().join("ABC-1");
     ItemRecord::new(
@@ -869,22 +918,16 @@ fn the_work_list_never_waits_on_git() {
         let src = src.clone();
         std::thread::spawn(move || src.refresh_work())
     };
-    let t = Instant::now();
-    let (status, work) = get(&src, "/api/work");
-    assert!(
-        t.elapsed() < Duration::from_secs(2),
-        "the list took {:?}",
-        t.elapsed()
-    );
+    // The refresher is now inside a git call that does not return until
+    // the gate opens, and the gate opens only after both replies are in.
+    assert!(gate.wait_for_a_call(), "the refresh never asked git");
+    let work = get_in_time(&src, "/api/work");
+    let environment = get_in_time(&src, "/api/environment");
+    gate.open();
+    let (status, work) = work.expect("the Work list waited on git");
+    assert!(environment.is_some(), "the status waited on git");
     assert_eq!(status, 200);
     assert_eq!(work["items"][0]["badges"][0]["text"], "checking git…");
-    let t = Instant::now();
-    let _ = get(&src, "/api/environment");
-    assert!(
-        t.elapsed() < Duration::from_secs(2),
-        "status took {:?}",
-        t.elapsed()
-    );
     refresher.join().unwrap();
 }
 
