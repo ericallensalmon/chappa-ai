@@ -279,6 +279,9 @@ pub enum Mode {
     /// The same, naming a Windows Hello AAGUID: what current Windows
     /// answers for a Hello registration.
     HelloSelfAttestation,
+    /// `none`, naming the Windows Hello AAGUID: what Windows answers for a
+    /// Hello key kept by virtualization-based security.
+    HelloNoAttestation,
     /// `packed`, chained to a root nobody bundled.
     UnknownRoot,
     /// A Secure Enclave key as the macOS backend makes it: self-signed,
@@ -473,11 +476,13 @@ impl SoftAuthenticator {
         let mut auth = sha256(RP_ID.as_bytes()).to_vec();
         auth.push(self.flags() | extra_flags | FLAG_AT);
         auth.extend_from_slice(&0u32.to_be_bytes());
-        auth.extend_from_slice(if mode == Mode::HelloSelfAttestation {
-            &crate::attest::WINDOWS_HELLO_AAGUIDS[0]
-        } else {
-            &TEST_AAGUID
-        });
+        auth.extend_from_slice(
+            if matches!(mode, Mode::HelloSelfAttestation | Mode::HelloNoAttestation) {
+                &crate::attest::WINDOWS_HELLO_AAGUIDS[0]
+            } else {
+                &TEST_AAGUID
+            },
+        );
         auth.extend_from_slice(&(id.len() as u16).to_be_bytes());
         auth.extend_from_slice(&id);
         auth.extend_from_slice(&cose_bytes);
@@ -487,6 +492,7 @@ impl SoftAuthenticator {
         let text = |s: &str| Value::Text(s.into());
         let (fmt, stmt) = match mode {
             Mode::NoAttestation
+            | Mode::HelloNoAttestation
             | Mode::SecureEnclave
             | Mode::EnclaveWithoutPresence
             | Mode::KeyCredential => ("none", vec![]),

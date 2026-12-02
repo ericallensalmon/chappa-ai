@@ -145,13 +145,23 @@ pub fn summary(attestation_object: &[u8]) -> Option<Summary> {
     })
 }
 
-/// Whether a registration is a Windows Hello key with self attestation
-/// (`packed` without a chain, naming a Windows Hello AAGUID): the only
-/// kind an administrator's policy can let in. Decides only the shape; the
-/// signature is checked by [`verify_self_attested_platform`].
+/// Whether a registration is a Windows Hello key without hardware proof:
+/// self attestation (`packed` without a chain) or no attestation (`none`,
+/// what Windows answers for a Hello key kept by virtualization-based
+/// security), naming a Windows Hello AAGUID. The only kind an
+/// administrator's policy can let in. Decides only the shape; the rest is
+/// checked by [`verify_self_attested_platform`].
 pub fn is_self_attested_platform(attestation_object: &[u8]) -> bool {
+    let Ok(obj) = parse_object(attestation_object) else {
+        return false;
+    };
     summary(attestation_object).is_some_and(|s| {
-        s.fmt == "packed" && !s.x5c && s.aaguid.is_some_and(|a| is_windows_hello(&a))
+        let shape = match s.fmt.as_str() {
+            "packed" => !s.x5c,
+            "none" => obj.att_stmt.is_empty(),
+            _ => false,
+        };
+        shape && s.aaguid.is_some_and(|a| is_windows_hello(&a))
     })
 }
 
@@ -289,13 +299,18 @@ pub fn verify_statement(
     }
 }
 
-/// A Windows Hello registration with self attestation (WebAuthn §8.2,
-/// `packed` without `x5c`), accepted only while an administrator's machine
-/// policy allows it ([`crate::roots::LocalPolicy::unattested_platform`]).
-/// Even then: only `alg` and `sig` in the statement, a Windows Hello
-/// AAGUID (a security key keeps needing its vendor's chain), `alg` the
-/// credential's own algorithm, and the signature by the credential's own
-/// key over `authData ‖ clientDataHash`.
+/// A Windows Hello registration without hardware proof, accepted only
+/// while an administrator's machine policy allows it
+/// ([`crate::roots::LocalPolicy::unattested_platform`]). Either self
+/// attestation (WebAuthn §8.2, `packed` without `x5c`): only `alg` and
+/// `sig` in the statement, `alg` the credential's own algorithm, and the
+/// signature by the credential's own key over `authData ‖ clientDataHash`;
+/// or no attestation (`none` with an empty statement), which Windows
+/// answers for a Hello key kept by virtualization-based security. Both
+/// prove the same about the hardware, which is nothing: a program can make
+/// either for a key of its own, and that is what the policy waives. Either
+/// way the AAGUID must be a Windows Hello one (a security key keeps needing
+/// its vendor's chain).
 pub fn verify_self_attested_platform(
     obj: &AttestationObject,
     auth: &AuthData,
@@ -309,9 +324,23 @@ pub fn verify_self_attested_platform(
         .attested
         .as_ref()
         .ok_or_else(|| GateError::malformed("authenticator data", "no attested credential"))?;
+    if obj.fmt == "none" {
+        if !obj.att_stmt.is_empty() {
+            return Err(GateError::malformed(
+                "attestation statement",
+                "`none` carries an empty statement",
+            ));
+        }
+        if !is_windows_hello(&attested.aaguid) {
+            return Err(GateError::refused(
+                "a security key needs its vendor's attestation; only Windows Hello keys can be allowed without it",
+            ));
+        }
+        return Ok(KeyKind::Platform);
+    }
     if obj.fmt != "packed" {
         return Err(GateError::refused(
-            "only a self-attested (packed) Windows Hello key can be allowed without hardware proof",
+            "only a Windows Hello key without a chain (packed or none) can be allowed without hardware proof",
         ));
     }
     if obj
