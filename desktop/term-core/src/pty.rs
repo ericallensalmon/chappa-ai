@@ -188,6 +188,8 @@ impl PtySession {
             None => None,
         };
         #[cfg(windows)]
+        let_children_take_ctrl_c();
+        #[cfg(windows)]
         let job = new_job();
         #[cfg(windows)]
         if let Some(job) = &job {
@@ -343,6 +345,21 @@ impl PtySession {
     pub fn runs_as_another_account(&self) -> bool {
         self.run_as
     }
+}
+
+/// A child inherits from this process whether Ctrl+C is ignored, and a host
+/// that ignores it (some launchers start their children that way) would
+/// leave every program in a terminal deaf to the stop's interrupt. Turned
+/// back on once, before the first child (the app itself runs without a
+/// console, so nothing it does is stopped by it).
+#[cfg(windows)]
+fn let_children_take_ctrl_c() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: a null handler with FALSE only clears this process's
+        // ignore-Ctrl+C flag.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0) };
+    });
 }
 
 /// A job for the next child, or `None` (logged) when none can be made: the

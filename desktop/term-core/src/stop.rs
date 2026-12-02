@@ -644,7 +644,7 @@ pub mod job {
         }
 
         /// Whether the process behind `process` (a live handle) is in it.
-        pub fn holds(&self, process: HANDLE) -> bool {
+        pub(crate) fn holds(&self, process: HANDLE) -> bool {
             let mut result = 0;
             // SAFETY: both handles are live; `result` is a local.
             unsafe { IsProcessInJob(process, self.0, &mut result) != 0 && result != 0 }

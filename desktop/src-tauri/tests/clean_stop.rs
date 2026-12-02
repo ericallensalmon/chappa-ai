@@ -353,16 +353,24 @@ fn a_stop_racing_an_exit_never_deadlocks_and_both_orders_leave_a_closed_record()
         let w = world();
         let record = format!("race-exit-{round}");
         let id = spawn(&w, &record, exits_at_once());
-        let handle = w.registry.handle(id).expect("live terminal");
         let (registry, projects) = (w.registry.clone(), w.projects.clone());
         within(Duration::from_secs(20), move || {
             projects
                 .store_access(|_| {
+                    // The pump has seen the exit (the row reads it) ...
                     let deadline = Instant::now() + Duration::from_secs(10);
-                    while handle.io().child_alive() && Instant::now() < deadline {
+                    while Instant::now() < deadline
+                        && registry.list().iter().any(|row| {
+                            row.id == id
+                                && matches!(
+                                    row.status,
+                                    ProcessStatus::Starting | ProcessStatus::Running
+                                )
+                        })
+                    {
                         std::thread::sleep(Duration::from_millis(10));
                     }
-                    // Let the pump reach the exit report.
+                    // ... and has gone on to report it.
                     std::thread::sleep(Duration::from_millis(300));
                     registry.close(id);
                 })
