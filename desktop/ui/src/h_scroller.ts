@@ -45,9 +45,14 @@ export interface HScroller {
   update(): void;
   /** Scroll `item` into view (the selected tile). */
   reveal(item: HTMLElement): void;
+  /** Stop watching the strip's size (when it is thrown away). */
+  dispose(): void;
 }
 
-export function makeHScroller(label: string): HScroller {
+/** `wheel: false` leaves the vertical wheel to the page: for a strip inside
+ *  a scrolling page (a wide table), where turning the wheel over it should
+ *  still scroll the page. */
+export function makeHScroller(label: string, opts: { wheel?: boolean } = {}): HScroller {
   injectStyles();
   const el = document.createElement("div");
   el.className = "chappa-hscroll";
@@ -83,7 +88,7 @@ export function makeHScroller(label: string): HScroller {
   track.addEventListener("scroll", update, { passive: true });
   // A vertical wheel over the strip scrolls it sideways (most mice have no
   // horizontal wheel).
-  track.addEventListener(
+  if (opts.wheel !== false) track.addEventListener(
     "wheel",
     (e) => {
       if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
@@ -93,11 +98,12 @@ export function makeHScroller(label: string): HScroller {
     },
     { passive: false },
   );
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(update).observe(track);
+  const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+  observer?.observe(track);
 
   const reveal = (item: HTMLElement): void => {
     if (typeof item.scrollIntoView === "function") item.scrollIntoView({ block: "nearest", inline: "nearest" });
     update();
   };
-  return { el, track, left, right, update, reveal };
+  return { el, track, left, right, update, reveal, dispose: () => observer?.disconnect() };
 }

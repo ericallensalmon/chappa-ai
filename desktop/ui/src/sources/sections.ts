@@ -12,12 +12,15 @@
 
 import { readChart, type ReadChart } from "./chart";
 import { ChartView } from "./chart_view";
+import { readMetric } from "./metric";
 import type { ActionTarget } from "./needs_you";
 import { oneLine, readBadges, type Chip, type Tone } from "./prs_model";
-import type { Action, Banner, Link, Section, SectionTone } from "./types";
+import { nextSort, readCells, readColumns, readSort, ROWS_MAX, type SortState } from "./table";
+import { metricEl, tableEl } from "./table_view";
+import type { Action, Banner, Link, Section, SectionRow, SectionTone } from "./types";
 import { ActionsCell, chipEl, openChecked, type SourceViewDeps } from "./view_common";
 
-type Row = Section["rows"][number];
+type Row = SectionRow;
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const text = (v: unknown): string | null => {
@@ -43,7 +46,9 @@ function readLinks(v: unknown): Link[] {
     .map((l) => ({ label: text(l.label) ?? (l.url as string), url: l.url as string }));
 }
 
-function readRows(v: unknown): Row[] {
+/** Rows read leniently; with a table's column keys, each row's cells
+ *  for those columns too. */
+function readRows(v: unknown, keys: readonly string[] | null = null): Row[] {
   return list(v)
     .map(obj)
     .filter((r): r is Record<string, unknown> => r !== null && !!text(r.label))
@@ -52,12 +57,16 @@ function readRows(v: unknown): Row[] {
       const badges = readBadges(r.badges);
       const value = text(r.value);
       const tone = sectionTone(r.tone);
+      const metric = readMetric(r.metric);
+      const cells = keys ? readCells(r.cells, keys) : {};
       return {
         label: text(r.label)!,
         ...(value !== null ? { value } : {}),
         ...(links.length ? { links } : {}),
         ...(badges.length ? { badges } : {}),
         ...(tone ? { tone } : {}),
+        ...(metric ? { metric } : {}),
+        ...(Object.keys(cells).length ? { cells } : {}),
       };
     });
 }
@@ -71,14 +80,26 @@ function readActions(v: unknown): Action[] {
 /** One section read leniently: an id and a title are required, rows
  *  without a label are dropped, `more` needs a label and at least one row.
  *  A `kind: "timeseries"` section carries its chart, read with its caps
- *  (no `chart` at all reads as an empty one: "No data"). */
+ *  (no `chart` at all reads as an empty one: "No data"). A section with at
+ *  least one usable column is a table: at most 12 columns and 200 rows in
+ *  all (`more` rows count too), trimmed with a notice. */
 export function readSection(v: unknown): Section | null {
   const s = obj(v);
   const id = str(s?.id);
   const title = text(s?.title);
   if (!s || !id || !title) return null;
+  const { columns, notice: columnsNotice } = readColumns(s.columns);
+  const keys = columns.length ? columns.map((c) => c.key) : null;
+  const notices = columnsNotice ? [columnsNotice] : [];
+  let rows = readRows(s.rows, keys);
   const more = obj(s.more);
-  const moreRows = readRows(more?.rows);
+  let moreRows = readRows(more?.rows, keys);
+  if (keys && rows.length + moreRows.length > ROWS_MAX) {
+    notices.push(`Showing ${ROWS_MAX} of ${rows.length + moreRows.length} rows.`);
+    rows = rows.slice(0, ROWS_MAX);
+    moreRows = moreRows.slice(0, ROWS_MAX - rows.length);
+  }
+  const sort = keys ? readSort(s.sort, columns) : null;
   const actions = readActions(s.actions);
   const status = obj(s.status);
   const statusLabel = text(status?.label);
@@ -90,9 +111,12 @@ export function readSection(v: unknown): Section | null {
     ...(s.kind === "meta" ? { kind: "meta" as const } : {}),
     ...(s.kind === "timeseries" ? { kind: "timeseries" as const, chart: readChart(s.chart) } : {}),
     ...(statusLabel && statusText ? { status: { label: statusLabel, text: statusText, tone: sectionTone(status?.tone) ?? "muted" } } : {}),
-    rows: readRows(s.rows),
+    ...(keys ? { columns } : {}),
+    ...(sort ? { sort } : {}),
+    rows,
     ...(more && text(more.label) && moreRows.length ? { more: { label: text(more.label)!, rows: moreRows } } : {}),
     ...(actions.length ? { actions } : {}),
+    ...(notices.length ? { notices } : {}),
   };
 }
 
@@ -206,6 +230,8 @@ interface SectionRefs {
   inert: HTMLElement | null;
   /** The section's chart, kept across repaints so its state survives. */
   chart: ChartView | null;
+  /** Releases the drawn table's scroller when it is redrawn or goes. */
+  disposeTable: (() => void) | null;
   sig: string;
 }
 
@@ -219,6 +245,9 @@ export class SectionsBlock {
   /** Fold choices per section id, for as long as the block lives. */
   private readonly collapsed = new Map<string, boolean>();
   private readonly moreOpen = new Set<string>();
+  /** A table's order as the person chose it, per section id, for as long
+   *  as the block lives (null: as sent). */
+  private readonly sorts = new Map<string, SortState | null>();
   private readonly refs = new Map<string, SectionRefs>();
   private sections: Section[] = [];
   private ctx: SectionsContext | null = null;
@@ -253,6 +282,7 @@ export class SectionsBlock {
     for (const [id, refs] of [...this.refs]) {
       if (this.sections.some((s) => s.id === id)) continue;
       refs.chart?.dispose();
+      refs.disposeTable?.();
       this.refs.delete(id);
     }
   }
@@ -275,9 +305,26 @@ export class SectionsBlock {
       this.collapsed.set(id, !this.isCollapsed(s));
       this.paint();
     });
-    refs = { el, head, body, actions: new ActionsCell(this.deps), inert: null, chart: null, sig: "" };
+    refs = { el, head, body, actions: new ActionsCell(this.deps), inert: null, chart: null, disposeTable: null, sig: "" };
     this.refs.set(id, refs);
     return refs;
+  }
+
+  private sortOf(s: Section): SortState | null {
+    return this.sorts.has(s.id) ? this.sorts.get(s.id)! : (s.sort ?? null);
+  }
+
+  /** A header was pressed: the next order, then focus back on that header
+   *  (the table is redrawn), so Enter / Space can go on cycling it. */
+  private sortBy(id: string, key: string): void {
+    const s = this.sections.find((x) => x.id === id);
+    if (!s) return;
+    this.sorts.set(id, nextSort(this.sortOf(s), key));
+    this.paint();
+    const refs = this.refs.get(id);
+    for (const th of refs?.body.querySelectorAll<HTMLElement>("thead th") ?? []) {
+      if (th.dataset.col === key) th.querySelector<HTMLButtonElement>("button")?.focus();
+    }
   }
 
   private isCollapsed(s: Section): boolean {
@@ -289,7 +336,8 @@ export class SectionsBlock {
     const open = this.moreOpen.has(s.id);
     const own = actionIds(s.actions);
     if (ctx.target && own.length) refs.actions.load([ctx.target], ctx.version, own);
-    const sig = JSON.stringify([s, collapsed, open, ctx.sourceId, ctx.target === null, ctx.reason]);
+    const sort = s.columns ? this.sortOf(s) : null;
+    const sig = JSON.stringify([s, collapsed, open, sort, ctx.sourceId, ctx.target === null, ctx.reason]);
     if (sig === refs.sig) return;
     refs.sig = sig;
     refs.el.classList.toggle("collapsed", collapsed);
@@ -307,7 +355,22 @@ export class SectionsBlock {
       refs.chart = null;
       refs.body.textContent = "";
     }
-    for (const row of s.rows) refs.body.appendChild(this.rowEl(row, ctx.sourceId));
+    refs.disposeTable?.();
+    refs.disposeTable = null;
+    if (s.columns) {
+      // `more` rows join the same table (and its order) while open.
+      const table = tableEl({
+        section: s,
+        rows: open && s.more ? [...s.rows, ...s.more.rows] : s.rows,
+        sort,
+        onSort: (key) => this.sortBy(s.id, key),
+        link: (l) => linkButton(this.deps, ctx.sourceId, l),
+      });
+      refs.disposeTable = table.dispose;
+      refs.body.appendChild(table.el);
+    } else {
+      for (const row of s.rows) refs.body.appendChild(this.rowEl(row, ctx.sourceId));
+    }
     if (s.more) {
       const toggle = document.createElement("button");
       toggle.type = "button";
@@ -319,11 +382,14 @@ export class SectionsBlock {
         else this.moreOpen.add(s.id);
         this.paint();
       });
-      const more = document.createElement("div");
-      more.className = "chappa-sec-more-rows";
-      more.classList.toggle("folded", !open);
-      for (const row of s.more.rows) more.appendChild(this.rowEl(row, ctx.sourceId));
-      refs.body.append(toggle, more);
+      refs.body.appendChild(toggle);
+      if (!s.columns) {
+        const more = document.createElement("div");
+        more.className = "chappa-sec-more-rows";
+        more.classList.toggle("folded", !open);
+        for (const row of s.more.rows) more.appendChild(this.rowEl(row, ctx.sourceId));
+        refs.body.appendChild(more);
+      }
     }
     if (own.length) {
       if (ctx.target) {
@@ -342,7 +408,15 @@ export class SectionsBlock {
     label.textContent = row.label;
     label.title = row.label;
     el.appendChild(label);
-    if (row.value !== undefined) {
+    if (row.metric) {
+      // Drawn in place of the summary `value`, which is for app versions
+      // that do not draw metrics; the row's own tone wins over the one the
+      // numbers give.
+      const value = document.createElement("span");
+      value.className = "chappa-sec-value";
+      value.appendChild(metricEl(row.metric, row.label, row.tone));
+      el.appendChild(value);
+    } else if (row.value !== undefined) {
       const value = document.createElement("span");
       value.className = "chappa-sec-value";
       value.textContent = row.value;

@@ -132,6 +132,34 @@ test("the checks page serves a chart: two series with a gap, a ref, a band, a de
   assert.ok(m.linkHosts.includes(new URL(deploy.link.url).host), "its link is on a declared host");
 });
 
+test("the checks page serves a table of metrics beside the chart: worse, better, within noise and target-only, each with a summary value", async () => {
+  const m = (await src.call("/chappa/v1/manifest")).body;
+  const page = (await src.call("/api/panel/checks")).body;
+  const table = page.sections.find((s) => Array.isArray(s.columns));
+  assert.ok(table, "a table section");
+  assert.ok(page.sections.some((s) => s.kind === "timeseries"), "on the same page as the chart");
+  const keys = table.columns.map((c) => c.key);
+  assert.ok(table.columns.some((c) => c.kind === "metric" && c.sortable));
+  const metrics = table.rows.map((r) => r.cells.p99.metric);
+  const verdict = ({ value, baseline, noise }) => {
+    const d = value - baseline;
+    return Math.abs(d) <= (noise.pct / 100) * Math.abs(baseline) ? "noise" : d > 0 ? "worse" : "better";
+  };
+  assert.deepEqual(
+    metrics.filter((x) => x.baseline !== undefined).map(verdict).sort(),
+    ["better", "noise", "worse"],
+  );
+  assert.ok(metrics.some((x) => x.baseline === undefined && x.target !== undefined), "a target-only metric");
+  for (const r of [...table.rows, ...table.more.rows]) {
+    assert.ok(typeof r.value === "string" && r.value !== "", `${r.label} has a summary value`);
+    for (const k of Object.keys(r.cells)) assert.ok(keys.includes(k), `${r.label}.${k} is a column`);
+  }
+  for (const r of table.rows) {
+    const link = r.cells.trace?.link;
+    if (link) assert.ok(m.linkHosts.includes(new URL(link.url).host), "its link is on a declared host");
+  }
+});
+
 test("data covers every PR bucket, all nine states and a pending approval", async () => {
   const buckets = (await src.call("/api/prs")).body.items.map((p) => `${p.role}/${p.bucket}`).sort();
   assert.deepEqual(buckets, [

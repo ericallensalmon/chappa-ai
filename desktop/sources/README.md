@@ -406,6 +406,99 @@ into one, "3"), hide a series from the legend, and open "Show data" for
 the points as a table. A chart keeps the hovered point and the hidden
 series across polls while their ids stay the same.
 
+## Tables and metrics in a section
+
+A section with `columns` draws its rows as a compact table. Each row
+keeps its `label` (the first column, unless a column is keyed `label`),
+its `links` and `badges` (drawn next to the label), and carries `cells`
+keyed by column key. A metric is a number judged against a baseline or a
+target; it can be a cell, or a plain row's value (`row.metric`).
+
+```json
+{
+  "id": "endpoints", "title": "Latency by endpoint",
+  "columns": [
+    { "key": "p99", "label": "p99", "kind": "metric", "sortable": true },
+    { "key": "calls", "label": "Calls", "kind": "number", "sortable": true },
+    { "key": "owner", "label": "Owner", "width": "narrow" },
+    { "key": "trace", "label": "Trace", "kind": "link" }
+  ],
+  "sort": { "key": "p99", "dir": "desc" },
+  "rows": [
+    { "label": "/api/search", "value": "p99 214 ms, up 32 ms",
+      "cells": {
+        "p99": { "metric": { "value": 214, "baseline": 182, "better": "lower",
+                             "noise": { "pct": 5 }, "format": "duration-ms",
+                             "trend": [180, 184, 188, 196, 205, 214] } },
+        "calls": 18400,
+        "owner": "search",
+        "trace": { "text": "Slowest", "link": { "label": "Slowest", "url": "https://traces.example/search" } }
+      } },
+    { "label": "/api/export", "value": "p99 1.4 s, target 2 s",
+      "cells": { "p99": { "metric": { "value": 1420, "target": 2000, "better": "lower", "format": "duration-ms" } },
+                 "calls": 41 } }
+  ]
+}
+```
+
+- **Columns**: `{ key, label, align?, kind?, width?, sortable? }`.
+  `align` is `left` / `right` / `center` (default: right for numbers and
+  metrics, else left); `kind` is `text`, `number`, `metric`, `date`
+  (epoch ms or an ISO time, drawn in local time), `link` or `chip` (the
+  cell's text as a chip in its `tone`); `width` is `auto`, `narrow` or
+  `wide`. At most 12 columns.
+- **Cells**: a string, a number, or `{ text?, value?, unit?, tone?, link?:
+  {label, url}, metric?, sort? }`. A number is drawn compactly ("18.4k"),
+  with the cell's `unit` when it gives one; a number in a `metric`
+  column is that metric's value. `tone` is one of `ok`, `warn`, `bad`,
+  `muted`. A missing cell is blank. Cell text is one line; the tooltip
+  has all of it.
+- **Sorting**: a `sortable` column's header is a button: ascending,
+  descending, then the order as sent. A row sorts by its cell's `sort`,
+  else its metric's value, else its number (a date column's time), else
+  its text (numeric aware: "item 2" before "item 10"); rows without the
+  cell go last; equal rows keep their order. `sort` sets the starting
+  order. The person's choice holds while the page is open.
+- `more` rows join the same table behind the toggle. Section `actions`
+  work as on any section. At most 200 rows (with `more`); a note under
+  the table says what was left out. On a narrow page the table scrolls
+  sideways with the label column held in place.
+- **Send a summary `value` on every row.** App versions that do not draw
+  tables show each row as `label` + `value`.
+- The Environment header leaves table sections out (no chips, no status
+  badge); they are drawn on its Details page and in a component's page.
+
+**Metric**: `{ value, unit?, baseline?, target?, better?: "lower" |
+"higher", noise?: number | { pct }, trend?: number[] | "up" | "down" |
+"flat", format?: "number" | "percent" | "duration-ms" | "bytes" }`.
+
+- `format`: `duration-ms` draws "182 ms", "1.4 s"; `bytes` "12.3 MB"
+  (powers of 1000); `percent` takes a percentage ("99.95" draws
+  "99.95%", a change of one is in points: "−0.05 pt"); `number` (the
+  default) is compact with `unit`.
+- With a `baseline` the change follows the value, absolute and in
+  percent: "↑ +12 ms (+7%)". Within `noise` of the baseline (an absolute
+  amount, or `{ "pct": 5 }` = 5% of the baseline) it reads "≈" and is
+  muted. Otherwise, with `better`, a change the wrong way is `bad`, the
+  right way `ok`; without `better` it is neither.
+- With a `target` and no baseline: "target 2 s", `ok` when the value
+  meets it (at or under it for `better: "lower"`, at or over it for
+  `"higher"`), `bad` when it misses; no colour without `better`.
+- `trend`: a list of recent values draws a small line (the last point
+  marked, the latest 60 values); `up` / `down` / `flat` draw ↗ ↘ →.
+- The app picks the colour from the numbers; a cell's `tone` (or, for
+  `row.metric`, the row's `tone`) overrides it.
+- Screen readers hear one sentence: "p99 182 ms, up 12 ms (7%) from
+  baseline 170 ms, worse".
+- In a plain section a row's `metric` is drawn in place of its `value`;
+  still send `value` for older app versions.
+
+Everything is read leniently: a column needs a key; cells for unknown
+columns, cells with nothing to show, non-finite numbers, unknown words
+and unknown fields are dropped. All text is plain text; links open only
+to a host the user approved for the source; a source never sends a
+colour.
+
 ## The Environment answer
 
 `{ freshness, summary?, groups, components, actions?, facts?, alerts?, banners? }`.
@@ -626,7 +719,9 @@ in `data-safety.json` to the Environment answer, with its acknowledge
 action (a person only, a note required), so the app's enforcement can be
 tried by hand. The PRs view's "Checks" action on #2 opens a page with a
 chart (two series, a target line, an error-budget band and a deploy
-window with a link). Then, from another shell, with the same token in
+window with a link) and a table of per-endpoint latency metrics (one
+worse than its baseline, one better, one within noise, one against a
+target only). Then, from another shell, with the same token in
 `$TOKEN`:
 
 ```sh

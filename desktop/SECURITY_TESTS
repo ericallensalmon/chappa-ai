@@ -531,6 +531,12 @@ no HTML gets in through any field: every source string is drawn as text
 an event's link opens only through the checked opener, with the section's source
 a theme file can set the chart palette, frame, band opacity and height; out-of-grammar values are refused
 
+# A source's table and metrics are data: every column, cell, link and
+# metric string is drawn as text; a cell's link opens only through the
+# host check.
+no HTML gets in through a table's columns, cells, links or metrics
+a cell's link opens only through the checked opener, with the section's source
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up

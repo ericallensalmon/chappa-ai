@@ -504,25 +504,26 @@ const pairs = (s: Section): FactPair[] =>
   s.rows.map((r) => ({ label: oneLine(r.label), value: oneLine(r.value ?? ""), section: s.title, tone: factTone(r) }));
 
 /** The facts as label/value pairs, section by section (a section the
- *  source sent folded, `more` rows, the meta and status sections and the
- *  charts stay out: they are drawn apart, and everything is in the
- *  details). */
+ *  source sent folded, `more` rows, the meta and status sections, the
+ *  charts and the tables stay out: they are drawn apart, and everything is
+ *  in the details). */
 export function factsLine(facts: Section[]): FactPair[] {
-  return facts.filter((s) => !s.collapsed && s.kind === undefined && !s.status).flatMap(pairs);
+  return facts.filter((s) => !s.collapsed && s.kind === undefined && !s.status && !s.columns).flatMap(pairs);
 }
 
-/** The runner's metadata, every `kind: "meta"` section's rows. */
+/** The runner's metadata, every `kind: "meta"` section's rows (a table
+ *  is only on the details page). */
 export function metaLine(facts: Section[]): FactPair[] {
-  return facts.filter((s) => s.kind === "meta").flatMap(pairs);
+  return facts.filter((s) => s.kind === "meta" && !s.columns).flatMap(pairs);
 }
 
 const STATUS_MARK: Record<Tone, string> = { ok: "✓", info: "", muted: "", warn: "!", bad: "✗" };
 
-/** The `status` sections as header badges ("Data: clean ✓"); a chart
- *  section is never one (it is drawn on the details page). */
+/** The `status` sections as header badges ("Data: clean ✓"); a chart or
+ *  table section is never one (it is drawn on the details page). */
 export function statusBadges(facts: Section[]): EnvStatus[] {
   return facts
-    .filter((s) => s.status && s.kind === undefined)
+    .filter((s) => s.status && s.kind === undefined && !s.columns)
     .map((s) => {
       const st = s.status!;
       const mark = STATUS_MARK[st.tone];

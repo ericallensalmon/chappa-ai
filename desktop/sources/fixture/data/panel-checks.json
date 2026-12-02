@@ -49,6 +49,60 @@
         { "label": "p99 now", "value": "177 ms", "tone": "ok" },
         { "label": "Budget left", "value": "71%" }
       ]
+    },
+    {
+      "id": "endpoints",
+      "title": "Latency by endpoint",
+      "columns": [
+        { "key": "p99", "label": "p99", "kind": "metric", "sortable": true },
+        { "key": "calls", "label": "Calls", "kind": "number", "sortable": true },
+        { "key": "owner", "label": "Owner", "width": "narrow" },
+        { "key": "checked", "label": "Checked", "kind": "date", "sortable": true },
+        { "key": "trace", "label": "Trace", "kind": "link" }
+      ],
+      "sort": { "key": "p99", "dir": "desc" },
+      "rows": [
+        {
+          "label": "/api/search", "value": "p99 214 ms, up 32 ms",
+          "badges": [{ "text": "hot path", "tone": "warn" }],
+          "cells": {
+            "p99": { "metric": { "value": 214, "baseline": 182, "better": "lower", "noise": { "pct": 5 }, "format": "duration-ms", "trend": [180, 184, 181, 188, 196, 205, 214] } },
+            "calls": 18400, "owner": "search",
+            "checked": "2026-01-15T09:58:00Z",
+            "trace": { "text": "Slowest", "link": { "label": "Slowest", "url": "https://registry.example/traces/search" } }
+          }
+        },
+        {
+          "label": "/api/login", "value": "p99 96 ms, down 28 ms",
+          "cells": {
+            "p99": { "metric": { "value": 96, "baseline": 124, "better": "lower", "noise": { "pct": 5 }, "format": "duration-ms", "trend": "down" } },
+            "calls": 3200, "owner": "identity",
+            "checked": "2026-01-15T09:58:00Z"
+          }
+        },
+        {
+          "label": "/api/items", "value": "p99 141 ms, about the same",
+          "cells": {
+            "p99": { "metric": { "value": 141, "baseline": 138, "better": "lower", "noise": { "pct": 5 }, "format": "duration-ms", "trend": "flat" } },
+            "calls": 9100, "owner": "catalog",
+            "checked": "2026-01-15T09:57:00Z"
+          }
+        },
+        {
+          "label": "/api/export", "value": "p99 1.4 s, target 2 s",
+          "cells": {
+            "p99": { "metric": { "value": 1420, "target": 2000, "better": "lower", "format": "duration-ms" } },
+            "calls": 41, "owner": "reports",
+            "checked": "2026-01-15T09:50:00Z"
+          }
+        }
+      ],
+      "more": {
+        "label": "Show quiet endpoints",
+        "rows": [
+          { "label": "/api/health", "value": "p99 4 ms", "cells": { "p99": 4, "calls": 720, "owner": "platform" } }
+        ]
+      }
     }
   ],
   "actions": [

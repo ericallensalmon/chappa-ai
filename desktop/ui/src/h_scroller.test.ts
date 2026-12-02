@@ -52,4 +52,36 @@ describe("horizontal scroller", () => {
     expect(wheel.defaultPrevented).toBe(true);
     s.el.remove();
   });
+
+  it("leaves the vertical wheel to the page when asked, and stops watching its size on dispose", () => {
+    const observed: { disconnect: () => void }[] = [];
+    const disconnected: number[] = [];
+    const Saved = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor() {
+        observed.push(this);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {
+        disconnected.push(observed.indexOf(this));
+      }
+    } as unknown as typeof ResizeObserver;
+    try {
+      const s = makeHScroller("Table", { wheel: false });
+      document.body.appendChild(s.el);
+      sized(s.track, 200, 600);
+      const moves: number[] = [];
+      s.track.scrollBy = ((opts: ScrollToOptions) => moves.push(opts.left ?? 0)) as typeof s.track.scrollBy;
+      const wheel = new WheelEvent("wheel", { deltaY: 50, cancelable: true });
+      s.track.dispatchEvent(wheel);
+      expect(moves).toEqual([]);
+      expect(wheel.defaultPrevented).toBe(false);
+      s.dispose();
+      expect(disconnected).toEqual([0]);
+      s.el.remove();
+    } finally {
+      globalThis.ResizeObserver = Saved;
+    }
+  });
 });

@@ -368,6 +368,27 @@ describe("environment model: the header's parts", () => {
     expect(onPage.chart?.series.map((s) => s.id)).toEqual(["p99"]);
   });
 
+  it("a table section stays out of the header (no chips, no badge, not meta) and is on the details page", () => {
+    const table = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      title: "Endpoints",
+      columns: [{ key: "p99", label: "p99", kind: "metric" }],
+      rows: [{ label: `${id} row`, value: "182 ms", tone: "bad", cells: { p99: { metric: { value: 182, baseline: 170 } } } }],
+      ...extra,
+    });
+    const b = buildEnvironmentModel([
+      env([{ id: "a", group: "g", state: "up" }], {
+        facts: [...facts, table("plain"), table("badge", { status: { label: "p99", text: "high", tone: "bad" } }), table("about", { kind: "meta" })],
+      }),
+    ]).blocks[0];
+    const labels = [...b.factsLine, ...b.meta].map((f) => f.label);
+    for (const id of ["plain", "badge", "about"]) expect(labels).not.toContain(`${id} row`);
+    expect(b.statuses.map((s) => s.id)).not.toContain("badge");
+    const onPage = b.facts.find((s) => s.id === "plain")!;
+    expect(onPage.columns?.map((c) => c.key)).toEqual(["p99"]);
+    expect(onPage.rows[0].cells?.p99).toEqual({ metric: { value: 182, baseline: 170 } });
+  });
+
   it("a source without the marks reads as before: every fact a chip, no meta, no statuses", () => {
     const plain = facts.map(({ id, title, rows }) => ({ id, title, rows }));
     const b = buildEnvironmentModel([env([], { facts: plain })]).blocks[0];

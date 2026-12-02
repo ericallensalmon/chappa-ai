@@ -386,6 +386,60 @@ export interface Chart {
   notices?: string[];
 }
 
+/** A measured number, drawn with its change against a baseline (or how it
+ *  stands against a target) and, optionally, a small trend. The app picks
+ *  the colour from the numbers; a cell's own `tone` overrides it. */
+export interface Metric {
+  value: number;
+  /** For `format: "number"` (the default); at most 12 characters. */
+  unit?: string;
+  baseline?: number;
+  target?: number;
+  /** Which way is an improvement. Without it a change is neither good nor bad. */
+  better?: "lower" | "higher";
+  /** A change this small (absolute, or `pct` percent of the baseline) is noise. */
+  noise?: number | { pct: number };
+  /** Recent values (drawn as a sparkline), or a direction word. */
+  trend?: number[] | "up" | "down" | "flat";
+  /** `duration-ms`: the value is milliseconds; `bytes`; `percent`: the
+   *  value is a percentage already (99.95, not 0.9995). */
+  format?: "number" | "percent" | "duration-ms" | "bytes";
+}
+
+/** One column of a table section. */
+export interface TableColumn {
+  /** The key of the rows' `cells`; the key `label` places the row label. */
+  key: string;
+  label: string;
+  /** Default: right for numbers and metrics, else left. */
+  align?: "left" | "right" | "center";
+  kind?: "text" | "number" | "metric" | "date" | "link" | "chip";
+  width?: "auto" | "narrow" | "wide";
+  sortable?: boolean;
+}
+
+/** One table cell: text, a number, or a fuller object. `sort` overrides
+ *  what the column sorts the row by; `tone` overrides a metric's own. */
+export type Cell =
+  | string
+  | number
+  | { text?: string; value?: number; unit?: string; tone?: SectionTone; link?: Link; metric?: Metric; sort?: string | number };
+
+/** One row of a section. */
+export interface SectionRow {
+  label: string;
+  value?: string;
+  links?: Link[];
+  badges?: Badge[];
+  /** `tone` colours the row's chip in the Environment facts line. */
+  tone?: SectionTone;
+  /** A table section's cells by column key. */
+  cells?: Record<string, Cell>;
+  /** Drawn in place of `value` (send `value` too, as a summary for app
+   *  versions that do not draw metrics). */
+  metric?: Metric;
+}
+
 /** A titled block of label/value rows. */
 export interface Section {
   id: string;
@@ -401,11 +455,19 @@ export interface Section {
   /** Set: the Environment header shows the section as one badge
    *  ("Data: clean ✓") opening its rows. */
   status?: { label: string; text: string; tone: SectionTone };
-  /** `tone` colours the row's chip in the Environment facts line. */
-  rows: { label: string; value?: string; links?: Link[]; badges?: Badge[]; tone?: SectionTone }[];
+  /** Set: the rows are drawn as a table with these columns (cells by key);
+   *  the Environment header leaves the section out, its details page
+   *  shows it. */
+  columns?: TableColumn[];
+  /** A table's starting order. */
+  sort?: { key: string; dir: "asc" | "desc" };
+  rows: SectionRow[];
   /** Rows folded behind a toggle labelled `label`. */
-  more?: { label: string; rows: Section["rows"] };
+  more?: { label: string; rows: SectionRow[] };
   actions?: Action[];
+  /** Written by the app's reader, never read from a source: what it left
+   *  out of a table ("Showing 200 of 340 rows"), shown under it. */
+  notices?: string[];
 }
 
 export interface Banner {
