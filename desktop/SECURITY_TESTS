@@ -447,6 +447,7 @@ theme_name_keeps_only_names_the_app_can_mean
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
+the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
 the line about a Hello key without hardware proof keeps the fixed palette in the window and Settings
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set

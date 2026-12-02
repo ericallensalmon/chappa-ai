@@ -53,6 +53,26 @@ export function bannerText(status: ipc.GateStatusDto): string | null {
   return null;
 }
 
+/** Where the window remembers that the person dismissed the line about
+ *  keys without hardware proof. Per machine and browser profile, like the
+ *  other window conveniences; Settings ▸ Security keeps showing it. */
+export const UNATTESTED_DISMISSED_KEY = "chappa.gate.unattestedDismissed";
+
+/** Which keys a dismissal covers: the ids of the keys without hardware
+ *  proof, so a newly allowed key brings the line back. Pure. */
+export function unattestedFingerprint(status: ipc.GateStatusDto): string {
+  const ids = status.keys.filter((k) => k.unattested).map((k) => k.id).sort();
+  return ids.length ? ids.join(",") : "notice";
+}
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** What setup says when this machine has no authenticator. */
 export const NO_AUTHENTICATOR_TEXT =
   "No security key or built-in authenticator? Gated actions stay locked. An administrator can turn the gate " +
@@ -241,6 +261,8 @@ export class GateIndicators {
   private status: ipc.GateStatusDto | null = null;
   private tick: ReturnType<typeof setInterval> | null = null;
   private windowLeft = 0;
+  /** The dismissed fingerprint where storage is unavailable. */
+  private dismissed: string | null = null;
 
   constructor(private readonly deps: TouchGateDeps = realDeps) {
     this.pill = el("button", `${PILL_CSS}right:16px;bottom:16px;display:none;`);
@@ -259,6 +281,23 @@ export class GateIndicators {
     document.body.append(this.pill, this.windowPill, this.banner);
   }
 
+  private readDismissed(): string | null {
+    try {
+      return storage()?.getItem(UNATTESTED_DISMISSED_KEY) ?? this.dismissed;
+    } catch {
+      return this.dismissed;
+    }
+  }
+
+  private writeDismissed(fingerprint: string): void {
+    this.dismissed = fingerprint;
+    try {
+      storage()?.setItem(UNATTESTED_DISMISSED_KEY, fingerprint);
+    } catch {
+      // Kept for this window only.
+    }
+  }
+
   async refresh(): Promise<void> {
     try {
       this.render(await ipc.gateStatus());
@@ -271,8 +310,24 @@ export class GateIndicators {
     this.status = status;
     setPromptText(status.prompt);
     const banner = bannerText(status);
-    this.banner.style.display = banner ? "" : "none";
+    // Only the line about keys without hardware proof can be dismissed:
+    // Settings ▸ Security keeps it. The gate turned off for the machine
+    // stays on screen.
+    const fingerprint = banner === UNATTESTED_TEXT ? unattestedFingerprint(status) : null;
+    const hidden = fingerprint !== null && this.readDismissed() === fingerprint;
+    this.banner.style.display = banner && !hidden ? "" : "none";
     this.banner.textContent = banner ?? UNPROTECTED_TEXT;
+    if (fingerprint !== null && !hidden) {
+      const close = el("button", SECURE_GATE.bannerDismiss, "×");
+      close.dataset.role = "gateBannerDismiss";
+      close.setAttribute("aria-label", "Dismiss");
+      close.title = "Dismiss (Settings ▸ Security still shows it)";
+      close.addEventListener("click", () => {
+        this.writeDismissed(fingerprint);
+        this.banner.style.display = "none";
+      });
+      this.banner.appendChild(close);
+    }
     const waiting = status.pending.filter((p) => p.waitsForApprove);
     this.pill.style.display = waiting.length ? "" : "none";
     this.pill.textContent = waitingLabel(waiting.length);
