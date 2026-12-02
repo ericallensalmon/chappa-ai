@@ -48,7 +48,9 @@ what has and has not been tried by hand.
   per-panel throttling, scrollback search, hyperlinks, prompt marks, a
   minimal kitty keyboard protocol, and mouse modes. Ctrl+click (Cmd+click
   on macOS) a file path in any output to open it in your editor at the line
-  it names.
+  it names. Ctrl+arrow keys reach the program (word movement in a shell or
+  editor); the app keeps Ctrl+Alt+↑/↓ (Cmd+Option+↑/↓ on macOS) for
+  jumping between prompts.
 - **Projects and processes.** A project is a directory. Its commands live in
   a `chappa.yml` beside the code, so they can be committed, reviewed and
   shared like anything else in the repository. A command is either a shell

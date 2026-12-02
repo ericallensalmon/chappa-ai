@@ -18,6 +18,7 @@ import {
   isCommitEcho,
   isAppShortcut,
   isCopyShortcut,
+  isFocusNavShortcut,
   isCtrlCCopyOnlyShortcut,
   isCtrlVPasteShortcut,
   isHudShortcut,
@@ -123,18 +124,47 @@ describe("app shortcut allowlist", () => {
     expect(isAppShortcut(new KeyboardEvent("keydown", { key: "F12" }), true)).toBe(true);
   });
 
-  it("reserves Ctrl+←/↑/↓ for focus nav", () => {
-    for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
-      expect(isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }), false)).toBe(true);
+  it("gives Ctrl+arrows to the terminal and keeps Ctrl+Alt+Shift+←/↑/↓ for focus nav", () => {
+    setPlatform("other");
+    try {
+      for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight"]) {
+        // Word movement in shells and editors: every Ctrl+arrow reaches the program.
+        expect(isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }), false)).toBe(false);
+        expect(isFocusNavShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }))).toBe(false);
+      }
+      for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
+        const ring = { key, ctrlKey: true, altKey: true, shiftKey: true };
+        expect(isFocusNavShortcut(new KeyboardEvent("keydown", ring))).toBe(true);
+        expect(isAppShortcut(new KeyboardEvent("keydown", ring), false)).toBe(true);
+      }
+      // Not the ring: right arrow, word-select and the mark-nav chord.
+      expect(
+        isFocusNavShortcut(
+          new KeyboardEvent("keydown", { key: "ArrowRight", ctrlKey: true, altKey: true, shiftKey: true }),
+        ),
+      ).toBe(false);
+      expect(
+        isAppShortcut(new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, shiftKey: true }), false),
+      ).toBe(false);
+      expect(isFocusNavShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, altKey: true }))).toBe(
+        false,
+      );
+    } finally {
+      setPlatform(null);
     }
-    // Not reserved: right arrow, and any shift/meta variants go to the terminal.
-    expect(isAppShortcut(new KeyboardEvent("keydown", { key: "ArrowRight", ctrlKey: true }), false)).toBe(false);
-    expect(
-      isAppShortcut(new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, shiftKey: true }), false),
-    ).toBe(false);
-    expect(
-      isAppShortcut(new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, metaKey: true }), false),
-    ).toBe(false);
+  });
+
+  it("keeps Cmd+←/↑/↓ as the focus nav ring on macOS", () => {
+    setPlatform("mac");
+    try {
+      for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
+        expect(isFocusNavShortcut(new KeyboardEvent("keydown", { key, metaKey: true }))).toBe(true);
+        // Ctrl+arrow on macOS is the terminal's, as every Ctrl chord there.
+        expect(isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }), false)).toBe(false);
+      }
+    } finally {
+      setPlatform(null);
+    }
   });
 
   it("maps Ctrl/Cmd+C with a selection to copy (in both modes)", () => {
@@ -230,7 +260,7 @@ describe("app shortcut allowlist", () => {
       expect(isMarkNavShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true, altKey: true }))).toBe(true);
       expect(isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true, altKey: true }), false)).toBe(true);
     }
-    // Ctrl+↑ alone stays the focus-nav ring, not mark nav.
+    // Ctrl+↑ alone is not mark nav: it goes to the terminal.
     expect(isMarkNavShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true }))).toBe(false);
     expect(isMarkNavShortcut(new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, altKey: true }))).toBe(false);
     expect(isMarkNavShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(false);
@@ -502,12 +532,37 @@ describe("InputController key handling", () => {
     expect(ev.defaultPrevented).toBe(false);
   });
 
-  it("keeps Ctrl+← local (app focus nav), nothing to the terminal", () => {
-    const h = makeHarness();
-    const ev = new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, bubbles: true, cancelable: true });
-    h.textarea.dispatchEvent(ev);
-    expect(h.onKey.length).toBe(0);
-    expect(ev.defaultPrevented).toBe(true);
+  it("sends Ctrl+← to the terminal (word-left in a shell)", () => {
+    setPlatform("other");
+    try {
+      const h = makeHarness();
+      const ev = new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, bubbles: true, cancelable: true });
+      h.textarea.dispatchEvent(ev);
+      expect(h.onKey).toEqual([{ key: { kind: "left" }, mods: MOD_CTRL }]);
+      expect(ev.defaultPrevented).toBe(true);
+    } finally {
+      setPlatform(null);
+    }
+  });
+
+  it("keeps Ctrl+Alt+Shift+← local (app focus nav), nothing to the terminal", () => {
+    setPlatform("other");
+    try {
+      const h = makeHarness();
+      const ev = new KeyboardEvent("keydown", {
+        key: "ArrowLeft",
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      h.textarea.dispatchEvent(ev);
+      expect(h.onKey.length).toBe(0);
+      expect(ev.defaultPrevented).toBe(true);
+    } finally {
+      setPlatform(null);
+    }
   });
 
   it("copies when Ctrl+C is pressed over a selection (both modes)", () => {

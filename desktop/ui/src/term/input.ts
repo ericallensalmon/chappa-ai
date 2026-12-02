@@ -8,7 +8,8 @@
 // scrollback `scroll(delta)` calls.
 //
 // Shortcut policy: a small allowlist is kept local — F11/F12 stay with the
-// browser, the focus nav (Mod+←/↑/↓) and copy-with-a-selection are
+// browser, the focus nav (Cmd+←/↑/↓ on macOS, Ctrl+Alt+Shift+←/↑/↓
+// elsewhere) and copy-with-a-selection are
 // app-level — everything else goes to the terminal. Mod is the platform's
 // app modifier (../platform.ts): Cmd on macOS, where every Cmd chord stays
 // with the app or the system and every Ctrl chord reaches the terminal;
@@ -239,8 +240,8 @@ function baseChar(code: string | undefined): string {
  * whether to preventDefault). "Mod" is the app modifier (`hasAppMod`): Cmd
  * on macOS, Ctrl elsewhere. The split:
  * - F11/F12 stay with the browser (fullscreen/devtools) — no preventDefault.
- * - Mod+←/↑/↓ are the focus/nav ring (`Unfocus · Prev · Next`) — not
- *   terminal keys.
+ * - The focus/nav ring (`Unfocus · Prev · Next`, {@link isFocusNavShortcut}):
+ *   Cmd+←/↑/↓ on macOS, Ctrl+Alt+Shift+←/↑/↓ elsewhere — not terminal keys.
  * - Copy while a selection exists → copy_selection: Ctrl/Cmd+C elsewhere,
  *   Cmd+C on macOS (where Ctrl+C is always the interrupt).
  * - Mod+Shift+D → debug HUD toggle (hud.ts).
@@ -248,8 +249,8 @@ function baseChar(code: string | undefined): string {
  *   (and Cmd+W on macOS) → close panel — the terminal never sees them.
  * - Mod+F → per-terminal search overlay, Mod+Alt+↑/↓ → prompt-mark nav
  * — the panel performs them.
- * Ctrl+Shift+arrows deliberately fall through to the terminal (word-select
- * sequences in TUIs).
+ * Ctrl+arrows and Ctrl+Shift+arrows deliberately fall through to the
+ * terminal (word movement in shells and editors, word-select in TUIs).
  *
  * macOS only ({@link macKeyAction}): Cmd+A selects everything, Cmd+V
  * pastes through the Edit menu, Cmd+C without a selection does nothing, and
@@ -336,16 +337,20 @@ export function navTabShortcut(
   return m ? Number(m[1]) : null;
 }
 
-/** Mod+←/↑/↓ (no shift/alt) — the focus/nav ring. */
+/**
+ * The focus/nav ring on ←/↑/↓: Cmd+arrow on macOS, where no Cmd chord
+ * reaches the terminal anyway, and Ctrl+Alt+Shift+arrow elsewhere. Plain
+ * Ctrl+arrow is word movement in shells and editors (Ctrl+← must reach them
+ * as Ctrl+→ does), Ctrl+Shift+arrow is word-select and Ctrl+Alt+↑/↓ is
+ * prompt-mark navigation, so the ring takes the one combination left that
+ * programs do not bind.
+ */
 export function isFocusNavShortcut(
   e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
 ): boolean {
-  return (
-    hasAppMod(e) &&
-    !e.altKey &&
-    !e.shiftKey &&
-    (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "ArrowDown")
-  );
+  if (!(e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "ArrowDown")) return false;
+  if (isMac()) return hasAppMod(e) && !e.altKey && !e.shiftKey;
+  return e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
 }
 
 /**
