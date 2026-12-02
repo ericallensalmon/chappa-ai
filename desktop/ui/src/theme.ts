@@ -182,11 +182,25 @@ const COLOR_TOKENS: ReadonlyArray<readonly [string, string, string]> = [
   ["badge-pink-bg", "#6b2a52", "#6b2a52"],
   ["badge-pink-fg", "#ffd6ee", "#ffd6ee"],
   // Chrome drawn over the terminal grid. `term-bg` is the terminal palette's
-  // background (the viewport shows it where no cell paints); the HUD and
-  // the pills keep a dark pill look on either base.
+  // background (the viewport shows it where no cell paints). The overlays
+  // (debug HUD, scroll pill, link bar, hint bar, refused-link flash) have
+  // their own tokens so they can match the terminal they sit on rather than
+  // the UI around it: a theme whose terminal is light on a dark UI (or the
+  // other way round) gets the other base's overlay set (`terminalTokens`).
   ["term-bg", "#181818", "#ffffff"],
-  ["term-hud-bg", "rgba(20,21,24,.85)", "rgba(20,21,24,.85)"],
-  ["term-hud-fg", "#9aa0aa", "#9aa0aa"],
+  ["term-hud-bg", "rgba(20,21,24,.85)", "rgba(246,248,250,.92)"],
+  ["term-hud-fg", "#9aa0aa", "#57606a"],
+  ["term-pill-fg", "var(--ui-term-hud-fg)", "var(--ui-term-hud-fg)"],
+  ["term-tip-bg", "var(--ui-bg-menu)", "var(--ui-bg-menu)"],
+  ["term-tip-border", "var(--ui-border)", "var(--ui-border)"],
+  ["term-tip-fg", "var(--ui-text-tooltip-link)", "var(--ui-text-tooltip-link)"],
+  ["term-hint-bg", "var(--ui-bg-control)", "var(--ui-bg-control)"],
+  ["term-hint-border", "var(--ui-border-note)", "var(--ui-border-note)"],
+  ["term-hint-fg", "var(--ui-text-muted)", "var(--ui-text-muted)"],
+  ["term-flash-bg", "var(--ui-danger-bg-alt)", "var(--ui-danger-bg-alt)"],
+  ["term-flash-border", "var(--ui-danger)", "var(--ui-danger)"],
+  ["term-flash-fg", "var(--ui-danger)", "var(--ui-danger)"],
+  ["term-link-underline", "var(--ui-accent)", "var(--ui-accent)"],
   ["term-selection", "rgba(94,166,255,.3)", "rgba(9,105,218,.22)"],
   ["term-match", "rgba(255,191,0,.28)", "rgba(191,135,0,.3)"],
   ["term-scrollbar-hover", "rgba(255,255,255,.04)", "rgba(0,0,0,.04)"],
@@ -194,7 +208,7 @@ const COLOR_TOKENS: ReadonlyArray<readonly [string, string, string]> = [
   ["term-thumb-hover", "rgba(255,255,255,.35)", "rgba(0,0,0,.35)"],
   ["term-compose-bg", "#fff", "#fff"],
   ["term-cursor", "#fff", "#fff"],
-  ["term-pill-bg", "#2a2c31", "#2a2c31"],
+  ["term-pill-bg", "#2a2c31", "#eaeef2"],
   ["term-compose-fg", "#000", "#000"],
   // Type families. Only faces the app ships or the platform's own UI and
   // monospace stacks; no font is ever enumerated from the system.
@@ -392,6 +406,92 @@ export function contrastFailures(tokens: ThemeTokens): string[] {
     else if (ratio < min) out.push(`${fg} on ${bg}: contrast ${ratio.toFixed(2)} is below ${min}`);
   }
   return out;
+}
+
+// --- terminal overlay chrome ------------------------------------------------
+
+/** The tokens of the chrome drawn over the terminal grid. */
+export const TERM_CHROME_TOKENS: readonly string[] = Object.freeze([
+  "term-hud-bg",
+  "term-hud-fg",
+  "term-pill-bg",
+  "term-pill-fg",
+  "term-tip-bg",
+  "term-tip-border",
+  "term-tip-fg",
+  "term-hint-bg",
+  "term-hint-border",
+  "term-hint-fg",
+  "term-flash-bg",
+  "term-flash-border",
+  "term-flash-fg",
+  "term-link-underline",
+]);
+
+/** The overlay text/background pairs that must stay readable over the
+ *  terminal they sit on. Their text is small, so every pair needs 4.5. */
+export const TERM_CHROME_PAIRS: ReadonlyArray<readonly [fg: string, bg: string, min: number]> = [
+  ["term-hud-fg", "term-hud-bg", 4.5],
+  ["term-pill-fg", "term-pill-bg", 4.5],
+  ["term-tip-fg", "term-tip-bg", 4.5],
+  ["term-hint-fg", "term-hint-bg", 4.5],
+  ["term-flash-fg", "term-flash-bg", 4.5],
+];
+
+/** [r, g, b, a] for the colour forms a token may hold, else null. */
+function parseRgba(value: string): [number, number, number, number] | null {
+  const v = value.trim().toLowerCase();
+  const m = /^#([0-9a-f]{6})([0-9a-f]{2})$/.exec(v);
+  if (m) {
+    const n = (s: string): number => parseInt(s, 16);
+    return [n(m[1].slice(0, 2)), n(m[1].slice(2, 4)), n(m[1].slice(4, 6)), n(m[2]) / 255];
+  }
+  const a = /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)$/.exec(v);
+  if (a) return [Number(a[1]), Number(a[2]), Number(a[3]), Number(a[4])];
+  const opaque = parseColor(v);
+  return opaque ? [...opaque, 1] : null;
+}
+
+/** `top` painted over the opaque `under`, as `#rrggbb`; null when either is
+ *  not a colour. A translucent overlay is read against what shows through. */
+export function compositeOver(top: string, under: string): string | null {
+  const t = parseRgba(top);
+  const u = parseColor(under);
+  if (!t || !u) return null;
+  const hex = (i: number): string =>
+    Math.round(t[i] * t[3] + u[i] * (1 - t[3]))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${hex(0)}${hex(1)}${hex(2)}`;
+}
+
+/** The overlay pairs of `tokens` below their floor, each background laid
+ *  over the terminal background first; empty means every overlay reads. */
+export function termChromeFailures(tokens: ThemeTokens): string[] {
+  const value = (name: string): string => resolveTokens(`var(--ui-${name})`, tokens);
+  const out: string[] = [];
+  const under = value("term-bg");
+  for (const [fg, bg, min] of TERM_CHROME_PAIRS) {
+    const back = compositeOver(value(bg), under);
+    const ratio = back === null ? null : contrastRatio(value(fg), back);
+    if (ratio === null) out.push(`${fg} on ${bg}: not a plain colour`);
+    else if (ratio < min) out.push(`${fg} on ${bg}: contrast ${ratio.toFixed(2)} is below ${min}`);
+  }
+  return out;
+}
+
+/** Whether a `#rrggbb` background reads as dark or light. */
+export function colorBase(background: string): ThemeBase {
+  const c = parseColor(background);
+  if (!c) return "dark";
+  return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 128 ? "dark" : "light";
+}
+
+/** The overlay chrome of a built-in base as plain values (references
+ *  resolved), for laying over a theme whose terminal is the other base. */
+export function termChromeFor(base: ThemeBase): Record<string, string> {
+  const all = { ...builtinTheme(base), ...COMFORTABLE };
+  return Object.fromEntries(TERM_CHROME_TOKENS.map((k) => [k, resolveTokens(`var(--ui-${k})`, all)]));
 }
 
 // --- applying -------------------------------------------------------------

@@ -1,7 +1,7 @@
 // Theme files are data: every value is checked against its token's type and
 // bounds, and a file with anything else in it is not applied at all.
 import { describe, expect, it } from "vitest";
-import { COMFORTABLE, DARK, TOKEN_NAMES, contrastFailures } from "./theme";
+import { COMFORTABLE, DARK, TOKEN_NAMES, contrastFailures, termChromeFor } from "./theme";
 import { checkToken, fontStack, parseThemeFile, terminalTokens, tokenKind, validateTheme } from "./theme_file";
 
 const ANSI = [
@@ -24,6 +24,26 @@ function good(over: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 const errorsOf = (raw: unknown): string[] => validateTheme(raw).errors;
+
+describe("a theme file's terminal overlays", () => {
+  it("a light terminal on a dark theme gets the light overlay set, a matching one keeps the theme's", () => {
+    const lightTerm = { foreground: "#202020", background: "#fafafa", ansi: ANSI };
+    const flipped = parseThemeFile(JSON.stringify(good({ terminal: lightTerm }))).theme!;
+    expect(terminalTokens(flipped)).toEqual({ ...termChromeFor("light"), "term-bg": "#fafafa" });
+    const same = parseThemeFile(JSON.stringify(good())).theme!;
+    expect(terminalTokens(same)).toEqual({ "term-bg": "#101418", "term-selection": "rgba(79,163,255,.3)" });
+    const darkOnLight = parseThemeFile(JSON.stringify(good({ base: "light", tokens: {} }))).theme!;
+    expect(terminalTokens(darkOnLight)).toMatchObject({ ...termChromeFor("dark"), "term-bg": "#101418" });
+  });
+
+  it("rejects overlay colours the theme sets that would not read over its terminal", () => {
+    expect(errorsOf(good({ tokens: { "term-hud-fg": "#2a2a2a" } }))).toEqual([
+      expect.stringMatching(/^term-hud-fg on term-hud-bg: contrast \d\.\d\d is below 4\.5$/),
+    ]);
+    expect(errorsOf(good({ tokens: { "term-pill-bg": "#9aa0aa" } }))[0]).toMatch(/^term-pill-fg on term-pill-bg:/);
+    expect(errorsOf(good({ tokens: { "term-hud-fg": "#ffffff", "term-pill-bg": "#000000" } }))).toEqual([]);
+  });
+});
 
 describe("a theme file", () => {
   it("validates into CSS-ready tokens, a terminal palette and its extras", () => {
