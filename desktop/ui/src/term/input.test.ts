@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MOD_ALT,
   MOD_CTRL,
@@ -10,10 +10,12 @@ import {
   type SelectionOpDto,
 } from "../ipc";
 import {
+  COMMIT_ECHO_MS,
   InputController,
   DEFAULT_CLIPBOARD_SHORTCUTS,
   dtoFromKeyboardEvent,
   isAppChord,
+  isCommitEcho,
   isAppShortcut,
   isCopyShortcut,
   isCtrlCCopyOnlyShortcut,
@@ -95,6 +97,9 @@ describe("dtoFromKeyboardEvent", () => {
     [{ key: "ContextMenu" }, null],
     // IME in progress is left to composition.
     [{ key: "a", isComposing: true }, null],
+    // A key the input method consumed, whatever isComposing says.
+    [{ key: "a", keyCode: 229 }, null],
+    [{ key: "Process" }, null],
   ];
 
   it.each(cases)("maps %o", (init, expected) => {
@@ -617,6 +622,78 @@ describe("InputController paste + composition", () => {
     h.textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "héllo" }));
     expect(h.compose.style.visibility).toBe("hidden");
     expect(h.onPaste).toEqual(["héllo"]);
+  });
+
+  it("types a dead-key letter once when the finishing keydown follows compositionend", () => {
+    // WebKit order: the composition commits first, then the key that
+    // finished it arrives with isComposing already false.
+    for (const echoKey of ["a", "á"]) {
+      const h = makeHarness();
+      h.textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+      h.textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "á" }));
+      const ev = new KeyboardEvent("keydown", { key: echoKey, isComposing: false, bubbles: true, cancelable: true });
+      h.textarea.dispatchEvent(ev);
+      expect(h.onPaste).toEqual(["á"]);
+      expect(h.onKey).toEqual([]);
+      expect(ev.defaultPrevented).toBe(true);
+      // Only that one keydown: the next "a" is the person typing.
+      h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      expect(h.onKey).toEqual([{ key: { kind: "char", ch: "a" }, mods: 0 }]);
+      h.controller.destroy();
+    }
+  });
+
+  it("drops the WebKit commit keydown that carries keyCode 229", () => {
+    const h = makeHarness();
+    h.textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+    h.textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "é" }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "x", keyCode: 229, bubbles: true }));
+    expect(h.onPaste).toEqual(["é"]);
+    expect(h.onKey).toEqual([]);
+  });
+
+  it("sends a key that differs from the committed text, and a late one", () => {
+    const h = makeHarness();
+    h.textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "á" }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
+    expect(h.onKey).toEqual([{ key: { kind: "char", ch: "b" }, mods: 0 }]);
+    h.controller.destroy();
+
+    vi.useFakeTimers();
+    try {
+      const late = makeHarness();
+      late.textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "á" }));
+      vi.advanceTimersByTime(COMMIT_ECHO_MS + 1);
+      late.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      expect(late.onKey).toEqual([{ key: { kind: "char", ch: "a" }, mods: 0 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the Windows dead-key order: Dead, then the composed letter as a key", () => {
+    // WebView2 does not compose dead keys: the dead keydown is ignored and
+    // the next keydown already carries the accented letter.
+    const h = makeHarness();
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Dead", bubbles: true }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "á", bubbles: true }));
+    expect(h.onKey).toEqual([{ key: { kind: "char", ch: "á" }, mods: 0 }]);
+    expect(h.onPaste).toEqual([]);
+  });
+});
+
+describe("isCommitEcho", () => {
+  const k = (key: string, mods: Partial<KeyboardEvent> = {}) =>
+    ({ key, ctrlKey: false, altKey: false, metaKey: false, ...mods }) as KeyboardEvent;
+  it("matches the committed text or its base letter, only right after", () => {
+    expect(isCommitEcho(k("á"), "á", 0)).toBe(true);
+    expect(isCommitEcho(k("a"), "á", 0)).toBe(true);
+    expect(isCommitEcho(k("A"), "Á", 0)).toBe(true);
+    expect(isCommitEcho(k("a"), "á", COMMIT_ECHO_MS + 1)).toBe(false);
+    expect(isCommitEcho(k("e"), "á", 0)).toBe(false);
+    expect(isCommitEcho(k("a", { ctrlKey: true }), "á", 0)).toBe(false);
+    // A composition without marks has no separate base letter.
+    expect(isCommitEcho(k("k"), "か", 0)).toBe(false);
   });
 });
 

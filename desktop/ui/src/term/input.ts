@@ -127,7 +127,9 @@ export interface KeyReadOptions {
  * (F13+, PrintScreen…), IME-in-progress, and dead keys (left to composition).
  */
 export function dtoFromKeyboardEvent(e: KeyboardEvent, opts: KeyReadOptions = {}): KeyEventDto | null {
-  if (e.isComposing) return null;
+  // keyCode 229 / "Process" mark a key the input method consumed, even when
+  // the engine (WebKit) has already cleared `isComposing` for it.
+  if (e.isComposing || e.keyCode === 229 || e.key === "Process") return null;
   const mods = modsFromEvent(e);
   const { key } = e;
 
@@ -542,6 +544,29 @@ export function quotePaths(paths: string[]): string {
   return paths.map(quotePath).join(" ");
 }
 
+/** How long after a composition commits its echo keydown may still arrive. */
+export const COMMIT_ECHO_MS = 50;
+
+/**
+ * Whether a keydown is the engine repeating a composition that just
+ * committed. WebKit ends a dead-key composition (´ then a) with
+ * `compositionend("á")` and only then fires the key that finished it, with
+ * `isComposing` already false and `key` "a" or "á". The composition text is
+ * sent at `compositionend`, so that keydown must not type the letter again.
+ * Only an unmodified key naming the committed text or its base letter, right
+ * after the commit, counts; a later key is the person typing.
+ */
+export function isCommitEcho(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey">,
+  committed: string,
+  elapsedMs: number,
+): boolean {
+  if (elapsedMs > COMMIT_ECHO_MS || e.ctrlKey || e.metaKey) return false;
+  if (e.key === committed) return true;
+  const base = committed.normalize("NFD").replace(/\p{M}+/gu, "");
+  return base !== committed && e.key === base;
+}
+
 export class InputController {
   private readonly opts: InputControllerOptions;
   private readonly keydown: (e: KeyboardEvent) => void;
@@ -559,6 +584,9 @@ export class InputController {
 
   private selecting = false;
   private selKind: SelectionKindDto = "simple";
+  /** The text the last composition committed and when (ms), until the next
+   *  keydown reads it: see {@link isCommitEcho}. */
+  private committed: { text: string; at: number } | null = null;
   private readonly wheelState: WheelState = { remainder: 0 };
 
   constructor(opts: InputControllerOptions) {
@@ -620,6 +648,13 @@ export class InputController {
   }
 
   private onKeydown(e: KeyboardEvent): void {
+    const committed = this.committed;
+    this.committed = null;
+    if (committed && isCommitEcho(e, committed.text, Date.now() - committed.at)) {
+      // Already sent by onCompositionEnd; typing it again would double it.
+      e.preventDefault();
+      return;
+    }
     const hasSelection = this.opts.hasSelection();
     // The clipboard-key settings are read LIVE here (the pane's
     // toggle must change an open panel without a rebuild). Omitted options
@@ -675,6 +710,7 @@ export class InputController {
   }
 
   private onCompositionStart(): void {
+    this.committed = null;
     const { compose } = this.opts;
     compose.textContent = "";
     const cursor = this.opts.cursorCell();
@@ -695,6 +731,7 @@ export class InputController {
   private onCompositionEnd(e: CompositionEvent): void {
     this.opts.compose.style.visibility = "hidden";
     const text = e.data ?? "";
+    this.committed = text ? { text, at: Date.now() } : null;
     if (text) this.opts.onPaste(text); // commit as paste: simpler + mode-correct
   }
 
