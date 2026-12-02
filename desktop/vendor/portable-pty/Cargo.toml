@@ -111,6 +111,7 @@ features = [
     "winuser",
     "consoleapi",
     "handleapi",
+    "jobapi2",
     "fileapi",
     "namedpipeapi",
     "synchapi",

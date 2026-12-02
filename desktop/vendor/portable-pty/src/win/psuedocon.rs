@@ -15,9 +15,11 @@ use std::{mem, ptr};
 use winapi::shared::minwindef::DWORD;
 use winapi::shared::winerror::{HRESULT, S_OK};
 use winapi::um::handleapi::*;
+use winapi::um::jobapi2::AssignProcessToJobObject;
 use winapi::um::processthreadsapi::*;
 use winapi::um::winbase::{
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use winapi::um::wincon::COORD;
 use winapi::um::winnt::HANDLE;
@@ -153,6 +155,11 @@ impl PsuedoCon {
 
         let cwd = cmd.current_directory();
 
+        // Chappa'Ai change: a child bound for a job starts suspended, so it
+        // is in the job before it can start anything of its own.
+        let job = cmd.job().map(|raw| raw as usize as HANDLE);
+        let suspended = if job.is_some() { CREATE_SUSPENDED } else { 0 };
+
         let res = unsafe {
             CreateProcessW(
                 exe.as_mut_slice().as_mut_ptr(),
@@ -160,7 +167,7 @@ impl PsuedoCon {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 if inherit.is_empty() { 0 } else { 1 },
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | suspended,
                 cmd.environment_block().as_mut_slice().as_mut_ptr() as *mut _,
                 cwd.as_ref()
                     .map(|c| c.as_slice().as_ptr())
@@ -179,6 +186,19 @@ impl PsuedoCon {
             );
             log::error!("{}", msg);
             bail!("{}", msg);
+        }
+
+        // Chappa'Ai change: into the job, then running. A refused assignment
+        // (a job this process is in that allows no nesting) leaves the child
+        // outside it; the caller sees that and falls back.
+        if let Some(job) = job {
+            if unsafe { AssignProcessToJobObject(job, pi.hProcess) } == 0 {
+                log::warn!(
+                    "the child could not be placed in its job: {}",
+                    IoError::last_os_error()
+                );
+            }
+            unsafe { ResumeThread(pi.hThread) };
         }
 
         // Make sure we close out the thread handle so we don't leak it;

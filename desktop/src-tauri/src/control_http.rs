@@ -455,8 +455,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         path: "/projects/{project}/processes/{name}/stop",
-        fields: &[],
-        description: "Stop a project process. Non-running = no-op success (never an error).",
+        fields: &["force?"],
+        description: "Stop a project process. Non-running = no-op success (never an error). A running command is stopped cleanly: Ctrl+C to its foreground program, then (Unix) terminate at 1 s and hangup at 2 s to everything it started, including processes that left its tree but carry its CHAPPA_AI_SPAWN_UUID, and a kill at 3 s (Windows: the job object it runs in). The reply comes when the stop is accepted, not after the grace period: `{status: \"stopping\", stopping: true, term_id}`; `get_project` reads `stopping` until it is over, then `stopped`. Stopping again does not shorten the grace; `force: true` (Force stop) kills at once. The run's record notes the step that ended it (`stopped_by`).",
         handler: stop_process,
         access: Access::Person,
     },
@@ -464,7 +464,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/projects/{project}/processes/{name}/restart",
         fields: &["wait_ms?"],
-        description: "Restart = stop (no-op if not running) then start.",
+        description: "Restart = stop (no-op if not running) then start. The start waits for the stop to finish, so the new run finds the old one's ports free.",
         handler: restart_process,
         access: Access::Person,
     },
@@ -1952,6 +1952,14 @@ struct WaitBody {
     wait_ms: Option<u64>,
 }
 
+/// A stop's body: `force` skips the grace period (Force stop), the same
+/// permission as a plain stop.
+#[derive(Debug, Deserialize, Default)]
+struct StopBody {
+    #[serde(default)]
+    force: bool,
+}
+
 /// Whether the program in pty `id` turned bracketed paste on.
 fn bracketed_paste_on(registry: &Registry, id: TermId) -> bool {
     registry
@@ -2586,12 +2594,24 @@ fn start_process(state: &ControlState, params: &Params, _: &str, body: &str) -> 
     lifecycle_response(state.projects.control_start(project, &name, wait_ms))
 }
 
-fn stop_process(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+fn stop_process(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let stop: StopBody = if body.trim().is_empty() {
+        StopBody::default()
+    } else {
+        match serde_json::from_str(body) {
+            Ok(stop) => stop,
+            Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+        }
+    };
     let (project, name) = (
         params.project.unwrap_or_default(),
         params.name.clone().unwrap_or_default(),
     );
-    lifecycle_response(state.projects.control_stop(&state.registry, project, &name))
+    lifecycle_response(
+        state
+            .projects
+            .control_stop(&state.registry, project, &name, stop.force),
+    )
 }
 
 fn restart_process(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {

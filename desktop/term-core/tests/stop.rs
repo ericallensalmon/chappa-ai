@@ -1,0 +1,304 @@
+//! A clean stop against real processes: the interrupt reaches the program in
+//! the foreground, each later step reaches what the previous one left, a
+//! process that left the session is found by its run's marker, and on
+//! Windows the job object takes a detached grandchild along.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use term_core::actor::{spawn_actor, ActorConfig, TermEvent, TermHandle};
+use term_core::pty::PtySpec;
+use term_core::stop::{identity_of, Plan, StopControl, StopEnd, SPAWN_MARKER_ENV};
+
+fn spawn(
+    command: &str,
+    args: &[&str],
+    env: Vec<(String, String)>,
+) -> (TermHandle, Receiver<TermEvent>) {
+    let (tx, rx) = channel();
+    let cfg = ActorConfig {
+        spec: PtySpec {
+            command: command.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: None,
+            env,
+            cols: 100,
+            rows: 30,
+            handoff: None,
+            run_as: None,
+        },
+        ..ActorConfig::default()
+    };
+    (spawn_actor(cfg, tx).expect("spawn"), rx)
+}
+
+/// A fresh folder for one test's files.
+fn scratch(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "term-core-stop-{name}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Wait until the screen shows `needle`; the whole screen as text.
+fn wait_for_text(term: &TermHandle, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = term.dump_text(200).join("\n");
+        if text.contains(needle) {
+            return text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never printed {needle:?}: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Wait (bounded) until `pid` is gone.
+fn gone_soon(pid: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if identity_of(pid).is_none() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn marker(name: &str) -> Vec<(String, String)> {
+    vec![(
+        SPAWN_MARKER_ENV.to_owned(),
+        format!("stop-test-{name}-{}", std::process::id()),
+    )]
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+
+    #[test]
+    fn a_program_that_handles_the_interrupt_cleans_up_and_the_stop_ends_there() {
+        let dir = scratch("interrupt");
+        let flag = dir.join("cleaned");
+        let script = format!(
+            "trap 'echo cleaned > \"{}\"; exit 0' INT; echo ready; while :; do sleep 0.1; done",
+            flag.display()
+        );
+        let (term, _rx) = spawn("sh", &["-c", &script], marker("interrupt"));
+        wait_for_text(&term, "ready");
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        assert_eq!(end, StopEnd::Interrupt);
+        assert_eq!(std::fs::read_to_string(&flag).unwrap().trim(), "cleaned");
+        assert!(!term.io().child_alive());
+        term.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_that_ignores_the_interrupt_ends_on_terminate() {
+        let script = "trap '' INT; trap 'exit 0' TERM; echo ready; while :; do sleep 0.1; done";
+        let (term, _rx) = spawn("sh", &["-c", script], marker("terminate"));
+        wait_for_text(&term, "ready");
+        let started = Instant::now();
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        assert_eq!(end, StopEnd::Terminate);
+        assert!(started.elapsed() >= Duration::from_millis(900));
+        assert!(!term.io().child_alive());
+        term.shutdown();
+    }
+
+    #[test]
+    fn a_program_that_ignores_every_signal_is_killed_at_the_end_of_the_grace() {
+        let script = "trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done";
+        let (term, _rx) = spawn("sh", &["-c", script], marker("forced"));
+        wait_for_text(&term, "ready");
+        let root = term.child_pid().unwrap();
+        let started = Instant::now();
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        assert_eq!(end, StopEnd::Forced);
+        assert!(started.elapsed() >= Duration::from_millis(2900));
+        assert!(gone_soon(root), "the root outlived the kill");
+        term.shutdown();
+    }
+
+    /// A child that double-forks into a session of its own (re-parented away
+    /// from the root, out of its process group) and ignores the interrupt
+    /// and the hangup. Returns the escaped process's pid.
+    fn escape(name: &str, env: Vec<(String, String)>) -> (TermHandle, Receiver<TermEvent>, u32) {
+        let dir = scratch(name);
+        let script = dir.join("escape.pl");
+        let pidfile = dir.join("escaped.pid");
+        std::fs::write(
+            &script,
+            r#"use POSIX ();
+my $pidfile = shift;
+defined(my $p = fork) or die "fork: $!"; exit 0 if $p;
+POSIX::setsid();
+defined($p = fork) or die "fork: $!"; exit 0 if $p;
+$SIG{INT} = 'IGNORE';
+$SIG{HUP} = 'IGNORE';
+open(my $f, '>', "$pidfile.tmp") or die "open: $!";
+print $f $$;
+close $f;
+rename("$pidfile.tmp", $pidfile) or die "rename: $!";
+sleep 300;
+"#,
+        )
+        .unwrap();
+        let (term, rx) = spawn(
+            "sh",
+            &[
+                "-c",
+                "perl \"$0\" \"$1\"; echo ready; exec sleep 300",
+                &script.display().to_string(),
+                &pidfile.display().to_string(),
+            ],
+            env,
+        );
+        wait_for_text(&term, "ready");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pidfile) {
+                break text.trim().parse::<u32>().unwrap();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the escaped child never wrote its pid"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(identity_of(pid).is_some(), "the escaped child is running");
+        (term, rx, pid)
+    }
+
+    #[test]
+    fn a_child_that_left_the_session_is_found_by_its_marker_and_stopped() {
+        let (term, _rx, escaped) = escape("marker", marker("escaped"));
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        // The root ends on the interrupt; the escaped child only on the
+        // terminate signal it was found for.
+        assert_eq!(end, StopEnd::Terminate);
+        assert!(gone_soon(escaped), "the escaped child outlived the stop");
+        term.shutdown();
+    }
+
+    /// The other half of the marker test: without the marker nothing ties
+    /// the escaped child to the run, and the stop ends with it still alive.
+    #[test]
+    fn without_the_marker_an_escaped_child_is_out_of_reach() {
+        let (term, _rx, escaped) = escape("no-marker", Vec::new());
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        assert_eq!(end, StopEnd::Interrupt);
+        let still_running = identity_of(escaped).is_some();
+        // Clean up after the test whatever it found.
+        unsafe { libc::kill(escaped as i32, libc::SIGKILL) };
+        assert!(
+            still_running,
+            "without the marker the escaped child was reached anyway"
+        );
+        term.shutdown();
+    }
+
+    #[test]
+    fn force_cuts_the_grace_short() {
+        let script = "trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done";
+        let (term, _rx) = spawn("sh", &["-c", script], marker("force"));
+        wait_for_text(&term, "ready");
+        let control = std::sync::Arc::new(StopControl::new());
+        let forcer = control.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            forcer.force();
+        });
+        let started = Instant::now();
+        assert_eq!(term.stop(&Plan::native(), &control), StopEnd::Forced);
+        assert!(started.elapsed() < Duration::from_millis(2500));
+        t.join().unwrap();
+        term.shutdown();
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    fn has_node() -> bool {
+        std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn ctrl_c_reaches_a_node_child_and_the_stop_ends_there() {
+        if !has_node() {
+            eprintln!("node is not installed; skipped");
+            return;
+        }
+        let dir = scratch("ctrl-c");
+        let flag = dir.join("cleaned");
+        let script = "process.on('SIGINT', () => { require('fs').writeFileSync(process.argv[1], 'cleaned'); process.exit(0); }); console.log('ready'); setInterval(() => {}, 1000);";
+        let flag_arg = flag.display().to_string();
+        let (term, _rx) = spawn("node", &["-e", script, &flag_arg], marker("ctrl-c"));
+        wait_for_text(&term, "ready");
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        assert_eq!(end, StopEnd::Interrupt);
+        assert_eq!(std::fs::read_to_string(&flag).unwrap().trim(), "cleaned");
+        term.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_detached_grandchild_dies_with_the_job() {
+        if !has_node() {
+            eprintln!("node is not installed; skipped");
+            return;
+        }
+        let script = "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); c.unref(); process.on('SIGINT', () => {}); console.log('child ' + c.pid + ' up'); setInterval(() => {}, 1000);";
+        let (term, _rx) = spawn("node", &["-e", script], marker("job"));
+        let text = wait_for_text(&term, " up");
+        let grandchild: u32 = text
+            .split_whitespace()
+            .skip_while(|w| *w != "child")
+            .nth(1)
+            .and_then(|pid| pid.parse().ok())
+            .expect("the grandchild's pid");
+        assert!(
+            identity_of(grandchild).is_some(),
+            "the grandchild is running"
+        );
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        assert_eq!(end, StopEnd::Forced);
+        assert!(
+            gone_soon(grandchild),
+            "the detached grandchild outlived the job"
+        );
+        term.shutdown();
+    }
+
+    #[test]
+    fn an_ordinary_exit_still_reports_its_code() {
+        let (term, rx) = spawn("cmd.exe", &["/c", "exit 3"], marker("exit"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let code = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(TermEvent::Exited(status)) => break status.code,
+                Ok(_) => continue,
+                Err(e) => panic!("no exit: {e}"),
+            }
+        };
+        assert_eq!(code, Some(3));
+        term.shutdown();
+    }
+}

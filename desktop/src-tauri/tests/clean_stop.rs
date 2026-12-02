@@ -1,7 +1,11 @@
-//! A close racing the child's own exit never deadlocks against a lock the
-//! exit report needs, and either order leaves the run's record closed.
+//! Clean stops through the registry, end to end with real terminals:
+//!  - a command's run ends recorded as stopped, with the step that ended it;
+//!  - a second stop does not shorten the grace period, Force stop does;
+//!  - agents and plain terminals stop at once, with no grace period;
+//!  - a close racing the child's own exit never deadlocks against a lock the
+//!    exit report needs, and either order leaves the run's record closed.
 //!
-//! `sh` on Unix; `cmd` and `powershell` on Windows.
+//! `sh` on Unix; `node` (skipped when missing) and `cmd` on Windows.
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,7 +13,7 @@ use std::time::{Duration, Instant};
 use app_lib::coordination::Coordination;
 use app_lib::projects::Projects;
 use app_lib::records::{Records, Scope};
-use app_lib::registry::{EventSink, JsonEvent, RecordBinding, Registry};
+use app_lib::registry::{EventSink, GracefulStop, JsonEvent, RecordBinding, Registry};
 use app_lib::workspace::Workspace;
 use project_model::projects::ProjectStore;
 use project_model::records::{RecordKind, Run, TailKind, TerminalRecord};
@@ -17,6 +21,7 @@ use project_model::workspace::WorkspaceStore;
 use term_core::actor::ActorConfig;
 use term_core::pty::PtySpec;
 use term_core::status::ProcessStatus;
+use term_core::stop::{Plan, StopControl, StopEnd};
 
 #[derive(Default)]
 struct MockSink {
@@ -41,6 +46,64 @@ fn spec(command: &str, args: &[&str]) -> PtySpec {
         handoff: None,
         run_as: None,
     }
+}
+
+/// A program that prints `ready`, then stops cleanly on the interrupt.
+#[cfg(not(windows))]
+fn handles_the_interrupt() -> Option<PtySpec> {
+    Some(spec(
+        "sh",
+        &[
+            "-c",
+            "trap 'echo bye; exit 0' INT; echo ready; while :; do sleep 0.1; done",
+        ],
+    ))
+}
+
+#[cfg(windows)]
+fn handles_the_interrupt() -> Option<PtySpec> {
+    has_node().then(|| {
+        spec(
+            "node",
+            &[
+                "-e",
+                "process.on('SIGINT', () => { console.log('bye'); process.exit(0); }); console.log('ready'); setInterval(() => {}, 1000);",
+            ],
+        )
+    })
+}
+
+/// A program that prints `ready` and ignores every request to stop.
+#[cfg(not(windows))]
+fn ignores_everything() -> Option<PtySpec> {
+    Some(spec(
+        "sh",
+        &[
+            "-c",
+            "trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done",
+        ],
+    ))
+}
+
+#[cfg(windows)]
+fn ignores_everything() -> Option<PtySpec> {
+    has_node().then(|| {
+        spec(
+            "node",
+            &[
+                "-e",
+                "process.on('SIGINT', () => {}); console.log('ready'); setInterval(() => {}, 1000);",
+            ],
+        )
+    })
+}
+
+#[cfg(windows)]
+fn has_node() -> bool {
+    std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// A child that exits by itself at once.
@@ -150,6 +213,17 @@ fn spawn(w: &World, record_id: &str, spec: PtySpec) -> u32 {
         .expect("spawn")
 }
 
+fn wait_for_text(w: &World, id: u32, needle: &str) {
+    let handle = w.registry.handle(id).expect("live terminal");
+    wait_until(|| {
+        handle
+            .dump_text(100)
+            .join("\n")
+            .contains(needle)
+            .then_some(())
+    });
+}
+
 fn closed_run(w: &World, record_id: &str) -> Run {
     wait_until(|| {
         w.records
@@ -157,6 +231,102 @@ fn closed_run(w: &World, record_id: &str) -> Run {
             .and_then(|(_, r)| r.last_run)
             .filter(|run| !run.is_open())
     })
+}
+
+#[test]
+fn a_clean_stop_records_the_run_stopped_with_the_step_that_ended_it() {
+    let Some(spec) = handles_the_interrupt() else {
+        eprintln!("no program to stop on this host; skipped");
+        return;
+    };
+    let w = world();
+    let id = spawn(&w, "c-clean", spec);
+    w.registry.set_graceful_stop(id);
+    wait_for_text(&w, id, "ready");
+
+    let end = w
+        .registry
+        .close_gracefully(id, &Plan::native(), Arc::new(StopControl::new()));
+    assert_eq!(end, GracefulStop::Ended(StopEnd::Interrupt));
+    assert!(w.registry.handle(id).is_none(), "closed once it was over");
+
+    let run = closed_run(&w, "c-clean");
+    assert_eq!(run.status, ProcessStatus::Stopped);
+    assert_eq!(run.stopped_by, Some(StopEnd::Interrupt));
+    assert!(
+        run.tail
+            .iter()
+            .any(|line| line.as_str().is_some_and(|s| s.contains("ready"))),
+        "the tail holds the screen the stop left: {:?}",
+        run.tail
+    );
+}
+
+#[test]
+fn a_second_stop_does_not_shorten_the_grace_and_force_stop_does() {
+    let Some(spec) = ignores_everything() else {
+        eprintln!("no program to stop on this host; skipped");
+        return;
+    };
+    let w = world();
+    let id = spawn(&w, "c-force", spec);
+    w.registry.set_graceful_stop(id);
+    wait_for_text(&w, id, "ready");
+
+    let registry = w.registry.clone();
+    let started = Instant::now();
+    let first = std::thread::spawn(move || {
+        registry.close_gracefully(id, &Plan::native(), Arc::new(StopControl::new()))
+    });
+    wait_until(|| w.registry.is_stopping(id).then_some(()));
+
+    // The second stop is told one is under way, and changes nothing.
+    let second = w
+        .registry
+        .close_gracefully(id, &Plan::native(), Arc::new(StopControl::new()));
+    assert_eq!(second, GracefulStop::AlreadyStopping);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        w.registry.is_stopping(id) && !first.is_finished(),
+        "a second stop cut the grace period short"
+    );
+
+    // Force stop does.
+    assert!(w.registry.force_stop(id));
+    let end = first.join().unwrap();
+    assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
+    assert!(
+        started.elapsed() < Duration::from_millis(2900),
+        "Force stop waited out the grace period: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(closed_run(&w, "c-force").stopped_by, Some(StopEnd::Forced));
+}
+
+/// The grace period is for commands only: an agent or a plain terminal
+/// (an entry not marked as a command) is closed at once, even when its
+/// program would ignore every request to stop.
+#[test]
+fn agents_and_plain_terminals_stop_at_once() {
+    let Some(spec) = ignores_everything() else {
+        eprintln!("no program to stop on this host; skipped");
+        return;
+    };
+    let w = world();
+    let id = spawn(&w, "t-plain", spec);
+    wait_for_text(&w, id, "ready");
+    let started = Instant::now();
+    let end = w
+        .registry
+        .close_gracefully(id, &Plan::native(), Arc::new(StopControl::new()));
+    assert_eq!(end, GracefulStop::Ended(StopEnd::NoGrace));
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "a plain terminal was given the grace period: {:?}",
+        started.elapsed()
+    );
+    assert!(w.registry.handle(id).is_none());
+    assert_eq!(closed_run(&w, "t-plain").status, ProcessStatus::Stopped);
 }
 
 /// Run `f` on its own thread; a deadlock fails the test instead of hanging

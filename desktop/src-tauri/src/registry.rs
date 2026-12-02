@@ -34,6 +34,7 @@ use term_core::actor::{
     TermHandle,
 };
 use term_core::status::ProgramStatus;
+use term_core::stop::{Plan, StopControl, StopEnd};
 
 use crate::agent_json::JsonAgent;
 use crate::caller::{AgentTokens, Caller};
@@ -263,11 +264,37 @@ pub struct RunExit {
     pub tail: Vec<Value>,
 }
 
+/// The end of a run that was stopped cleanly ([`Registry::close_gracefully`]):
+/// which step ended it, the exit the root reported if it was seen, and the
+/// screen as the stop left it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunStop {
+    pub ended_at_ms: u64,
+    pub end: StopEnd,
+    pub exit_code: Option<i32>,
+    pub success: Option<bool>,
+    pub tail: Vec<Value>,
+}
+
+/// How [`Registry::close_gracefully`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GracefulStop {
+    /// Stopped and closed; the step that ended it.
+    Ended(StopEnd),
+    /// A stop of this entry is already under way; nothing changed.
+    AlreadyStopping,
+    /// No such entry.
+    Unknown,
+}
+
 /// Where a record-bound entry reports its run's end. Set once at app setup
 /// to the records service; tests record into a fake. Both calls carry the
 /// run uuid so the receiver can drop a fact for a run the record has since
 /// left behind.
 pub trait RunRecorder: Send + Sync + 'static {
+    /// A clean stop ended the run (its exit, if any, was held back for
+    /// this): it is recorded as stopped, with the step that ended it.
+    fn run_stop_ended(&self, record_id: &str, run_uuid: &str, stop: RunStop);
     /// The child exited (tail captured). Called BEFORE the exit handler,
     /// which may respawn into the same terminal id, on a thread of its own
     /// (never the pump's: it may wait on a lock a closer holds).
@@ -562,6 +589,16 @@ struct Entry {
     /// The row that spawned this one with its own agent token (its
     /// authority reaches this row), `None` for anything the person started.
     spawned_by: Option<TermId>,
+    /// A command: a stop gives it the grace period to clean up
+    /// ([`Registry::close_gracefully`]). Agents and plain terminals stop at
+    /// once, so they never get it.
+    graceful_stop: bool,
+    /// The clean stop under way, if any: what Force stop cuts short.
+    stop: Option<Arc<StopControl>>,
+    /// Shared with the pump. While a stop is under way an exit is the stop's
+    /// to report: the pump fires no exit hook and records no exit, and the
+    /// stop records the run as stopped, with the step that ended it.
+    stopping: Arc<AtomicBool>,
 }
 
 struct Inner {
@@ -1432,6 +1469,20 @@ impl Registry {
             (None, None) => crate::control_http::random_hex(16)
                 .map_err(|e| format!("cannot generate a process uuid: {e}"))?,
         };
+        // Every child carries its run's id, so a process that leaves its
+        // tree (daemonized, re-parented) is still found by the stop and the
+        // stats. An agent already has it, under the same uuid.
+        if !nopty
+            && !cfg
+                .spec
+                .env
+                .iter()
+                .any(|(k, _)| k == term_core::stop::SPAWN_MARKER_ENV)
+        {
+            cfg.spec
+                .env
+                .push((term_core::stop::SPAWN_MARKER_ENV.to_owned(), uuid.clone()));
+        }
         let record = record.map(|binding| binding.record_id);
         let project_id = agent.as_ref().and_then(|meta| meta.project_id);
         let (events_tx, events_rx) = std::sync::mpsc::channel();
@@ -1456,6 +1507,7 @@ impl Registry {
         // the swap `Entry.sink` now holds.
         let sink: Arc<Mutex<Arc<dyn EventSink>>> = Arc::new(Mutex::new(sink));
         let sink_awaiting_full = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::new(AtomicBool::new(false));
         let entry = Entry {
             handle,
             event_pump: None,
@@ -1486,6 +1538,9 @@ impl Registry {
             program_status: None,
             cwd: cfg.spec.cwd.clone(),
             spawned_by,
+            graceful_stop: false,
+            stop: None,
+            stopping: stopping.clone(),
         };
         inner.entries.insert(id, entry);
         // Entry in place before the pump starts, so the pump can never race a
@@ -1502,6 +1557,7 @@ impl Registry {
                 record_id,
                 run_uuid: uuid,
             }),
+            stopping,
         ));
         drop(inner);
         // There is something to sample now: release a parked stats poller.
@@ -1604,7 +1660,9 @@ impl Registry {
                 inner
                     .entries
                     .values()
-                    .filter(|e| e.ended_at_ms.is_none())
+                    // A run whose child exited during a clean stop is still
+                    // open: the stop has not recorded it yet.
+                    .filter(|e| e.ended_at_ms.is_none() || e.stop.is_some())
                     .filter_map(|e| e.record.clone().map(|r| (r, e.uuid.clone())))
                     .collect()
             })
@@ -1649,6 +1707,130 @@ impl Registry {
     /// from a manual close.
     pub fn close_on_exit(&self, id: TermId) -> Option<CloseOutcome> {
         self.close_inner(id, CloseReason::CloseOnExit)
+    }
+
+    /// Mark entry `id` as a command: [`Registry::close_gracefully`] gives it
+    /// the grace period. Unknown id: no-op.
+    pub fn set_graceful_stop(&self, id: TermId) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(entry) = inner.entries.get_mut(&id) {
+                entry.graceful_stop = true;
+            }
+        }
+    }
+
+    /// Stop entry `id` cleanly, then close it: the program gets an
+    /// interrupt and the grace period of `plan` to clean up, everything the
+    /// run started is stopped with it ([`term_core::stop`]), and the entry
+    /// closes only once nothing is left. The run is recorded as stopped,
+    /// with the step that ended it.
+    ///
+    /// Blocks for up to the grace period: call it on a thread of its own,
+    /// never one holding a lock the pump or an exit hook takes. A second
+    /// call while a stop is under way changes nothing (a second Stop does
+    /// not shorten the grace) — [`Registry::force_stop`] does. An entry that
+    /// is not a command (an agent, a plain terminal) or whose child already
+    /// exited is closed at once. `control` is the stop's: forcing it (now or
+    /// later) skips what is left of the grace.
+    pub fn close_gracefully(
+        &self,
+        id: TermId,
+        plan: &Plan,
+        control: Arc<StopControl>,
+    ) -> GracefulStop {
+        let begun = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return GracefulStop::Unknown;
+            };
+            let Some(entry) = inner.entries.get_mut(&id) else {
+                return GracefulStop::Unknown;
+            };
+            if entry.stop.is_some() {
+                return GracefulStop::AlreadyStopping;
+            }
+            if entry.graceful_stop && entry.ended_at_ms.is_none() {
+                entry.stop = Some(control.clone());
+                entry.stopping.store(true, Ordering::SeqCst);
+                let binding = entry.record.clone().map(|record_id| RecordBinding {
+                    record_id,
+                    run_uuid: entry.uuid.clone(),
+                });
+                Some((entry.handle.clone(), binding))
+            } else {
+                None
+            }
+        };
+        let Some((handle, binding)) = begun else {
+            return match self.close(id) {
+                Some(_) => GracefulStop::Ended(StopEnd::NoGrace),
+                None => GracefulStop::Unknown,
+            };
+        };
+        let end = handle.stop(plan, &control);
+        let ended_at_ms = epoch_ms();
+        // The exit the root reported, if it was seen, and the screen as the
+        // stop left it.
+        let (exit_code, success) = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.entries.get(&id).map(|e| (e.exit_code, e.success)))
+            .unwrap_or((None, None));
+        let tail = binding
+            .as_ref()
+            .map(|_| text_tail(handle.dump_text(TAIL_LINES)))
+            .unwrap_or_default();
+        // Only the entry this stop began on: one that replaced it meanwhile
+        // (a restart into the same id) is not this stop's to close.
+        let ours = self.inner.lock().ok().is_some_and(|inner| {
+            inner
+                .entries
+                .get(&id)
+                .and_then(|e| e.stop.as_ref())
+                .is_some_and(|c| Arc::ptr_eq(c, &control))
+        });
+        if ours {
+            self.close(id);
+        }
+        if let (Some(binding), Some(recorder)) = (binding, self.run_recorder()) {
+            recorder.run_stop_ended(
+                &binding.record_id,
+                &binding.run_uuid,
+                RunStop {
+                    ended_at_ms,
+                    end,
+                    exit_code,
+                    success,
+                    tail,
+                },
+            );
+        }
+        GracefulStop::Ended(end)
+    }
+
+    /// Force stop: cut the clean stop of entry `id` short (kill now).
+    /// False when no stop is under way there.
+    pub fn force_stop(&self, id: TermId) -> bool {
+        let control = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.entries.get(&id).and_then(|e| e.stop.clone()));
+        match control {
+            Some(control) => {
+                control.force();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a clean stop of entry `id` is under way.
+    pub fn is_stopping(&self, id: TermId) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .is_some_and(|inner| inner.entries.get(&id).is_some_and(|e| e.stop.is_some()))
     }
 
     fn close_inner(&self, id: TermId, reason: CloseReason) -> Option<CloseOutcome> {
@@ -1787,6 +1969,15 @@ impl Registry {
         for agent in json_agents {
             agent.kill();
         }
+        // What the runs started goes with them, processes that left the
+        // tree included: one read of the process table, then each run's own
+        // are killed (identity checked), before the actors' own kills.
+        let owners: Vec<_> = entries
+            .iter()
+            .filter(|(_, entry)| entry.pid.is_some())
+            .map(|(_, entry)| entry.handle.ownership())
+            .collect();
+        term_core::stop::kill_owned(&owners);
         for (id, entry) in entries {
             entry.handle.kill();
             if let Some(pump) = entry.event_pump {
@@ -2088,6 +2279,7 @@ impl Registry {
                             entry.status,
                             ProcessStatus::Starting | ProcessStatus::Running
                         ),
+                        marker: entry.pid.and(entry.handle.ownership().1),
                     })
                     .collect()
             })
@@ -2144,6 +2336,8 @@ fn spawn_pump(
     // because the entry is already gone from the registry by the time the
     // pump sees its channel close.
     record: Option<RecordBinding>,
+    // Set while a clean stop is under way (see `Entry::stopping`).
+    stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut seq = 0u64;
@@ -2358,17 +2552,19 @@ fn spawn_pump(
                     // restarted row is given a new one.
                     registry_owned.tokens.revoke(term_id);
                     registry_owned.launch_files.forget(term_id);
-                    apply_status(
-                        term_id,
-                        seq,
+                    // An exit during a clean stop is the stop's to report:
+                    // the row reads stopped, no exit hook runs (nothing is
+                    // restarted), and the stop records the run.
+                    let stopping_now = stopping.load(Ordering::SeqCst);
+                    let event = if stopping_now {
+                        StatusEvent::UserClosed
+                    } else {
                         StatusEvent::Exited {
                             code: status.code,
                             success: status.success,
-                        },
-                        status.code,
-                        &sink,
-                        &registry,
-                    );
+                        }
+                    };
+                    apply_status(term_id, seq, event, status.code, &sink, &registry);
                     // Fire the auto_restart hook OUTSIDE the registry
                     // lock: the project runner re-locks its own state and may
                     // spawn a respawn thread, but must never contend on the
@@ -2440,20 +2636,23 @@ fn spawn_pump(
                                 }
                                 None => (TailKind::Text, text_tail(handle.dump_text(TAIL_LINES))),
                             };
-                            late_exit = Some((
-                                recorder,
-                                binding.clone(),
-                                RunExit {
-                                    ended_at_ms,
-                                    exit_code: status.code,
-                                    success: status.success,
-                                    tail_kind,
-                                    tail,
-                                },
-                            ));
+                            if !stopping_now {
+                                late_exit = Some((
+                                    recorder,
+                                    binding.clone(),
+                                    RunExit {
+                                        ended_at_ms,
+                                        exit_code: status.code,
+                                        success: status.success,
+                                        tail_kind,
+                                        tail,
+                                    },
+                                ));
+                            }
                         }
                         exit_recorded = true;
                     }
+                    let on_exit = on_exit.filter(|_| !stopping_now);
                     // The run's exit fact and the exit hook both take other
                     // components' locks (the record store, the project
                     // runner). They run on a thread of their own, in that
@@ -2501,7 +2700,9 @@ fn spawn_pump(
         // its own store lock while it joins this pump, and the recorder
         // needs that lock. The run-uuid rule makes the delay harmless — a
         // restart that lands first simply makes this stop stale.
-        if let (Some(binding), false) = (record, exit_recorded) {
+        // A clean stop reports its run itself, with the step that ended it.
+        let stopped_cleanly = stopping.load(Ordering::SeqCst);
+        if let (Some(binding), false) = (record, exit_recorded || stopped_cleanly) {
             if let Some(recorder) = registry_owned.run_recorder() {
                 std::thread::spawn(move || {
                     recorder.run_stopped(&binding.record_id, &binding.run_uuid, epoch_ms());
@@ -2734,6 +2935,7 @@ fn run_head(entry: &Entry) -> RunHead {
         summary: entry.summary.as_ref().map(|(text, _)| text.clone()),
         summary_source: entry.summary.as_ref().map(|(_, source)| *source),
         session: entry.session.clone(),
+        stopped_by: None,
     }
 }
 

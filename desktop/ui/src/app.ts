@@ -500,6 +500,10 @@ export interface ProcessRow {
   startBtn: HTMLButtonElement | null;
   stopBtn: HTMLButtonElement | null;
   restartBtn: HTMLButtonElement | null;
+  /** A clean stop is under way: the row reads "Stopping…", its pane stays
+   *  until the stop is over, and its stop button is Force stop. Optional so
+   *  rows built elsewhere still type. */
+  stopping?: boolean;
 }
 
 /**
@@ -996,6 +1000,7 @@ const APP_CSS = `
 .chappa-status-pill{font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);}
 .chappa-status-pill.running{color:var(--ui-ok);}
 .chappa-status-pill.starting{color:var(--ui-starting);}
+.chappa-status-pill.stopping{color:var(--ui-starting);}
 .chappa-status-pill.failed{color:var(--ui-danger);}
 .chappa-process-actions{display:flex;gap:4px;}
 .chappa-process-btn{flex:none;width:18px;height:18px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-micro) var(--ui-font-mono);cursor:pointer;padding:0;}
@@ -1621,6 +1626,10 @@ export class App {
    *  ONE menu element reused by every row — the panel.ts pattern. */
   private readonly rowMenu: HTMLElement;
   private readonly rowMenuPrimary: HTMLButtonElement;
+  /** Force stop: offered on a live command, it skips the grace period. */
+  private readonly rowMenuForce: HTMLButtonElement;
+  /** Who waits for a row's clean stop to be over (a restart). */
+  private readonly stopWaiters = new Map<ProcessRow, Array<() => void>>();
   private readonly rowMenuCopy: HTMLButtonElement;
   private readonly rowSubmenuParent: HTMLElement;
   private readonly rowSubmenu: HTMLElement;
@@ -2151,6 +2160,11 @@ export class App {
     // command… · Add ▸ · Duplicate to ▸ · Duplicate all commands to ▸ ·
     // Delete command "<name>".
     this.rowMenuPrimary = this.rowMenuItem("Start");
+    // Built here, placed after the primary item only while the command is
+    // live (see showRowMenu).
+    this.rowMenuForce = this.rowMenuItem("Force stop");
+    this.rowMenuForce.classList.add("chappa-row-menu-force");
+    this.rowMenuForce.remove();
     this.rowMenuFavorite = this.rowMenuItem("Add to favorites");
     this.rowMenuFavorite.classList.add("chappa-row-menu-favorite");
     this.rowMenuCopy = this.rowMenuItem("Copy command");
@@ -2183,6 +2197,7 @@ export class App {
     this.rowMenuDelete = this.rowMenuItem("Delete command");
     this.rowMenuDelete.classList.add("chappa-row-menu-delete");
     this.rowMenuPrimary.addEventListener("click", () => this.onRowMenuPrimary());
+    this.rowMenuForce.addEventListener("click", () => this.onRowMenuForce());
     this.rowMenuFavorite.addEventListener("click", () => this.onRowMenuFavorite());
     this.rowMenuCopy.addEventListener("click", () => void this.onRowMenuCopy());
     this.rowMenuRename.addEventListener("click", () => this.onRowMenuRename());
@@ -3565,6 +3580,7 @@ export class App {
       notificationLevel: p.notificationLevel,
       recordId: p.recordId ?? null,
       lastRun: p.lastRun ?? null,
+      stopping: p.stopping ?? false,
       bell: false,
       activity: false,
       el: null,
@@ -3593,9 +3609,17 @@ export class App {
     // land on ITS project's row only.
     const row = this.rowFor(p.project_id, p.name);
     if (!row) return;
+    const wasStopping = row.stopping ?? false;
+    row.stopping = p.stopping ?? false;
     row.status = (p.status ?? row.status) as RailStatus;
     row.exitCode = p.exit_code ?? null;
     if (p.term_id !== null && p.term_id !== undefined) row.termId = p.term_id;
+    // The end of a clean stop: the row is stopped now that nothing it
+    // started is left, and only now does its pane go.
+    if (wasStopping && !row.stopping && row.status === "stopped") {
+      this.finishProcessStop(row);
+      return;
+    }
     this.processRowChanged(row);
   }
 
@@ -6180,27 +6204,65 @@ export class App {
 
   /** Stop one process (idempotent: a non-running process stays put — the
    *  stopped command keeps no pane) and dispose its panel. */
-  private async stopProcess(projectId: number, name: string): Promise<void> {
+  private async stopProcess(projectId: number, name: string, force = false): Promise<void> {
     const row = this.rowFor(projectId, name);
     if (!row) return;
+    let answer: ipc.StopAnswer | void = undefined;
     try {
-      await this.api.stopProjectProcess(projectId, name);
+      answer = force
+        ? await this.api.stopProjectProcess(projectId, name, true)
+        : await this.api.stopProjectProcess(projectId, name);
     } catch {
       // Not in Tauri / transient — the process row still reflects the event.
     }
-    row.status = "stopped";
-    row.exitCode = null;
-    // Stopping the command the stack is showing lands on ITS stopped pane,
-    // not on whatever panel the dispose fallback would activate.
-    const wasFocused = row.termId !== null && this.activeId === row.termId;
-    this.disposeProcessPanel(row);
-    if (wasFocused) this.showRecordPane({ kind: "command", projectId, name });
-    this.processRowChanged(row);
+    if (answer && answer.stopping) {
+      // A running command has its grace period to clean up: the row reads
+      // "Stopping…" and the pane stays until the event that says the stop
+      // is over (which may already have landed).
+      if (row.status === "starting" || row.status === "running") {
+        row.stopping = true;
+        this.processRowChanged(row);
+      }
+      return;
+    }
+    this.finishProcessStop(row);
   }
 
-  /** Restart = stop if live, then start (a stopped process just starts). */
+  /** A stop is over: the row reads stopped and its pane goes. Stopping the
+   *  command the stack is showing lands on ITS stopped pane, not on whatever
+   *  panel the dispose fallback would activate. */
+  private finishProcessStop(row: ProcessRow): void {
+    row.stopping = false;
+    row.status = "stopped";
+    row.exitCode = null;
+    const wasFocused = row.termId !== null && this.activeId === row.termId;
+    this.disposeProcessPanel(row);
+    if (wasFocused) this.showRecordPane({ kind: "command", projectId: row.projectId, name: row.name });
+    this.processRowChanged(row);
+    const waiters = this.stopWaiters.get(row) ?? [];
+    this.stopWaiters.delete(row);
+    for (const done of waiters) done();
+  }
+
+  /** Resolves once `row`'s clean stop is over (or after a bound, so a lost
+   *  event cannot hang a restart). */
+  private untilStopped(row: ProcessRow): Promise<void> {
+    if (!row.stopping) return Promise.resolve();
+    return new Promise((resolve) => {
+      const waiters = this.stopWaiters.get(row) ?? [];
+      waiters.push(resolve);
+      this.stopWaiters.set(row, waiters);
+      setTimeout(resolve, 15_000);
+    });
+  }
+
+  /** Restart = stop if live, then start (a stopped process just starts).
+   *  The start waits for the stop to finish, so the new run finds the old
+   *  one's ports free. */
   private async restartProcess(projectId: number, name: string): Promise<void> {
     await this.stopProcess(projectId, name);
+    const row = this.rowFor(projectId, name);
+    if (row) await this.untilStopped(row);
     await this.startProcess(projectId, name);
   }
 
@@ -7952,7 +8014,8 @@ export class App {
     const actions = document.createElement("div");
     actions.className = "chappa-process-actions";
     const startBtn = this.processButton("▶", "Start", () => void this.startProcess(projectId, name));
-    const stopBtn = this.processButton("■", "Stop", () => void this.stopProcess(projectId, name));
+    // While a stop is under way the same button is Force stop.
+    const stopBtn = this.processButton("■", "Stop", () => void this.stopProcess(projectId, name, row.stopping === true));
     const restartBtn = this.processButton("⟳", "Restart", () => void this.restartProcess(projectId, name));
     actions.append(startBtn, stopBtn, restartBtn);
     side.append(pill, actions);
@@ -8027,11 +8090,15 @@ export class App {
    *  would drop focus mid-interaction). */
   private updateProcessRow(row: ProcessRow): void {
     if (!row.el || !row.pill) return;
-    row.pill.textContent = row.status;
-    row.pill.className = `chappa-status-pill ${row.status}`;
+    const stopping = row.stopping === true;
+    row.pill.textContent = stopping ? "Stopping…" : row.status;
+    row.pill.className = `chappa-status-pill ${stopping ? "stopping" : row.status}`;
     const live = row.status === "starting" || row.status === "running";
     if (row.startBtn) row.startBtn.disabled = live;
-    if (row.stopBtn) row.stopBtn.disabled = !live;
+    if (row.stopBtn) {
+      row.stopBtn.disabled = !live;
+      row.stopBtn.title = stopping ? "Force stop" : "Stop";
+    }
     if (row.restartBtn) row.restartBtn.disabled = false;
   }
 
@@ -8281,6 +8348,8 @@ export class App {
     const live = row.status === "starting" || row.status === "running";
     this.rowMenuPrimary.textContent = live ? "Stop" : "Start";
     this.rowMenuPrimary.dataset.action = live ? "stop" : "start";
+    if (live) this.rowMenuPrimary.after(this.rowMenuForce);
+    else this.rowMenuForce.remove();
     // The toggles read their current state off the row…
     this.rowMenuFavorite.textContent = row.favorite ? "Remove from favorites" : "Add to favorites";
     this.rowMenuRename.textContent = row.disableAutoRename
@@ -8382,6 +8451,14 @@ export class App {
     } else {
       void this.startProcess(target.projectId, target.name);
     }
+  }
+
+  /** "Force stop": kill now, the grace period skipped (or cut short). */
+  private onRowMenuForce(): void {
+    const target = this.rowMenuFor;
+    this.hideRowMenu();
+    if (target === null) return;
+    void this.stopProcess(target.projectId, target.name, true);
   }
 
   /** "Copy command" → the OS clipboard. A menu click is a user gesture, so

@@ -89,7 +89,7 @@ export interface TerminalApi {
     name: string,
     frames: ipc.Channel<ArrayBuffer | number[]>,
   ): Promise<number>;
-  stopProjectProcess(id: number, name: string): Promise<void>;
+  stopProjectProcess(id: number, name: string, force?: boolean): Promise<ipc.StopAnswer | void>;
   restartProjectProcess(
     id: number,
     name: string,
@@ -212,7 +212,7 @@ export const tauriApi: TerminalApi = {
   projectTrustPrompt: (id) => ipc.projectTrustPrompt(id),
   listProjectProcesses: (id) => ipc.listProjectProcesses(id),
   startProjectProcess: (id, name, frames) => ipc.startProjectProcess(id, name, frames),
-  stopProjectProcess: (id, name) => ipc.stopProjectProcess(id, name),
+  stopProjectProcess: (id, name, force) => ipc.stopProjectProcess(id, name, force),
   restartProjectProcess: (id, name, frames) => ipc.restartProjectProcess(id, name, frames),
   setNotificationLevel: (projectId, processName, level) =>
     ipc.setNotificationLevel(projectId, processName, level),

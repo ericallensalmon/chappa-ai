@@ -81,7 +81,7 @@ use crate::coordination_http::Args;
 use crate::projects::{ControlError, Projects};
 use crate::registry::{
     emit_created, emit_session, emit_summary, AppCreatedBroadcast, ChannelSink, CreatedEvent,
-    EventSink, NullSink, Registry, RunExit, RunRecorder, SummaryOutcome, TermId,
+    EventSink, NullSink, Registry, RunExit, RunRecorder, RunStop, SummaryOutcome, TermId,
 };
 use crate::settings::SettingsState;
 use crate::workspace::Workspace;
@@ -319,6 +319,7 @@ impl RunLedger {
                     summary,
                     summary_source: summary_source.as_deref().and_then(SummarySource::parse),
                     session: session.and_then(|s| serde_json::from_str(&s).ok()),
+                    stopped_by: None,
                 })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
@@ -817,6 +818,17 @@ impl Records {
                 parts.ledger.finish(run_uuid, &row)
             }
             LateFact::Stopped(ended_at_ms) => parts.ledger.stop(run_uuid, *ended_at_ms),
+            LateFact::StopEnded(stop) => {
+                let mut row = Run::begin(run_uuid, 0, TailKind::Text);
+                row.stop_cleanly(
+                    stop.ended_at_ms,
+                    stop.end,
+                    stop.exit_code,
+                    stop.success,
+                    stop.tail.clone(),
+                );
+                parts.ledger.finish(run_uuid, &row)
+            }
             LateFact::Session(session) => parts.ledger.set_session(run_uuid, session),
             LateFact::Summary(text, source) => parts.ledger.set_summary(run_uuid, text, *source),
         };
@@ -1167,6 +1179,7 @@ impl Records {
 enum LateFact {
     Exited(RunExit),
     Stopped(u64),
+    StopEnded(RunStop),
     Session(Session),
     Summary(String, SummarySource),
 }
@@ -1184,6 +1197,13 @@ impl LateFact {
                 );
             }
             LateFact::Stopped(ended_at_ms) => run.stop(*ended_at_ms),
+            LateFact::StopEnded(stop) => run.stop_cleanly(
+                stop.ended_at_ms,
+                stop.end,
+                stop.exit_code,
+                stop.success,
+                stop.tail.clone(),
+            ),
             LateFact::Session(session) => run.set_session(session.clone()),
             LateFact::Summary(text, source) => run.set_summary(text.clone(), *source),
         }
@@ -1222,6 +1242,11 @@ fn masked_run(mut run: Run) -> Run {
 }
 
 impl RunRecorder for Records {
+    fn run_stop_ended(&self, record_id: &str, run_uuid: &str, mut stop: RunStop) {
+        stop.tail.iter_mut().for_each(mask_run_value);
+        self.apply_late_fact(record_id, run_uuid, &LateFact::StopEnded(stop));
+    }
+
     fn run_exited(&self, record_id: &str, run_uuid: &str, mut exit: RunExit) {
         exit.tail.iter_mut().for_each(mask_run_value);
         self.apply_late_fact(record_id, run_uuid, &LateFact::Exited(exit));
@@ -1813,7 +1838,9 @@ sources' jobs in `workspace.json`; every row surface (`/processes`, `term://crea
 the rail rows, project and workspace command rows) carries `record_id` and `last_run`.\n\n\
 `last_run` is the head of the record's run ledger minus the tail: `{run_uuid, status: running | \
 exited | failed | stopped, started_at_ms, ended_at_ms, exit_code, success, tail_kind: text | events, \
-tail_len, summary?, summary_source?, session?}`. When a run's child exits the app captures an automatic tail — the \
+tail_len, summary?, summary_source?, session?, stopped_by?}`; `stopped_by` (`interrupt` | `terminate` | \
+`hangup` | `forced`) is set on a command run a clean stop ended, `forced` being the only one worth \
+an error mark. When a run's child exits the app captures an automatic tail — the \
 last 200 screen lines (`text`), or for a json-transport agent the last 200 typed events (`events`) — \
 and the row stays as `exited` / `failed`. Closing the row (×, `close_terminal`, project stop, app \
 quit) leaves the record `stopped`; a run still `running` at launch was cut off by a crash and \

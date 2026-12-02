@@ -10,16 +10,26 @@ portable-pty = "0.9.0"
 serde = { version = "1.0", features = ["derive"] }
 # The start message a pty relay receives (see `run_as`).
 serde_json = "1.0"
+# The process table a stop sweeps: parent links, start times (the pid
+# identity check) and, to find children that left the tree, environments.
+sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
+# Where a stop had to fall back from the job object, it says so.
+log = "0.4"
 
 [dev-dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
+[target.'cfg(unix)'.dependencies]
+# Signals for the stop sequence.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # A handoff pipe's read end is made inheritable for the one child that is
 # handed it (portable-pty lists it alone for that child); a child run as
 # another account is started through the secondary logon service, at low
-# integrity, inside a job (see `run_as`).
+# integrity, inside a job (see `run_as`); every other pty child is placed in
+# a job of its own at spawn, which the stop ends (see `stop`).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
 # The error type portable-pty's pty traits return, for the relay that
 # stands in for a pseudoconsole when a child runs as another account.

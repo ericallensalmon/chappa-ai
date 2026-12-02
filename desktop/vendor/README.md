@@ -77,6 +77,17 @@ are MACed with over such a pipe (see `term_core::pty::PtySpec::handoff`):
 an environment can be read by other processes of the same user, an
 inherited pipe that was read to its end cannot.
 
+### A job object for the child (Windows)
+
+`CommandBuilder::assign_to_job(raw)` and `job()`, a new `job` field. When
+a job is named, `src/win/psuedocon.rs` creates the child suspended
+(`CREATE_SUSPENDED`), places it in the job (`AssignProcessToJobObject`)
+and only then resumes it, so nothing it starts can run outside the job; a
+refused assignment is logged and the child runs outside it (the caller
+checks membership). `jobapi2` is listed among the `winapi` features for
+that call. Ignored on Unix. A clean stop ends the job, and with it every
+process the child started, detached or not (see `term_core::stop`).
+
 ### Exit code 259 on Windows
 
 `WinChild::is_complete` (`src/win/mod.rs`) decides that the child has

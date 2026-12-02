@@ -136,6 +136,13 @@ pub struct PtySession {
     child: Box<dyn Child + Send + Sync>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     reader: Option<Box<dyn Read + Send>>,
+    /// The job the child was placed in before it ran (see
+    /// [`crate::stop`]); `None` when that was refused or the child runs
+    /// as another account (its relay keeps a job of its own).
+    #[cfg(windows)]
+    job: Option<Arc<crate::stop::job::Job>>,
+    /// The child runs as another account.
+    run_as: bool,
 }
 
 impl PtySession {
@@ -180,11 +187,19 @@ impl PtySession {
             }
             None => None,
         };
+        #[cfg(windows)]
+        let job = new_job();
+        #[cfg(windows)]
+        if let Some(job) = &job {
+            cmd.assign_to_job(job.raw() as usize as u64);
+        }
 
         let child = pair.slave.spawn_command(cmd).map_err(to_io_err)?;
         drop(pair.slave);
         // The child has its own copy now; this process keeps none.
         drop(handoff.map(|p| p.reader));
+        #[cfg(windows)]
+        let job = job.filter(|job| in_job(job, child.as_ref()));
 
         let reader = pair.master.try_clone_reader().map_err(to_io_err)?;
         let writer = pair.master.take_writer().map_err(to_io_err)?;
@@ -194,6 +209,9 @@ impl PtySession {
             child,
             writer: Arc::new(Mutex::new(writer)),
             reader: Some(reader),
+            #[cfg(windows)]
+            job,
+            run_as: false,
         })
     }
 
@@ -215,6 +233,8 @@ impl PtySession {
             child,
             writer: Arc::new(Mutex::new(writer)),
             reader: Some(reader),
+            job: None,
+            run_as: true,
         })
     }
 
@@ -284,6 +304,75 @@ impl PtySession {
     pub fn kill(&mut self) -> Result<()> {
         self.child.kill()
     }
+
+    /// Ctrl+C for whatever runs in the foreground, the way a person at the
+    /// terminal would stop it. Unix: SIGINT to the pty's foreground process
+    /// group, or to the child's own group (it leads its session) when the
+    /// terminal names none. Windows: a Ctrl+C typed into the console, which
+    /// the console turns into CTRL_C_EVENT for every program attached.
+    pub fn interrupt(&mut self) {
+        #[cfg(unix)]
+        {
+            let group =
+                self.master
+                    .process_group_leader()
+                    .or_else(|| match self.child.try_wait() {
+                        Ok(None) => self.child.process_id().and_then(|p| i32::try_from(p).ok()),
+                        _ => None,
+                    });
+            if let Some(group) = group.filter(|g| *g > 1) {
+                // SAFETY: kill(2) on a negative pid addresses exactly that
+                // group, which the kernel just named as this pty's.
+                unsafe { libc::kill(-group, libc::SIGINT) };
+            }
+        }
+        #[cfg(windows)]
+        if let Ok(mut writer) = self.writer.lock() {
+            let _ = writer.write_all(b"\x03");
+            let _ = writer.flush();
+        }
+    }
+
+    /// The job object holding the child and everything it starts.
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<Arc<crate::stop::job::Job>> {
+        self.job.clone()
+    }
+
+    /// The child runs as another account (it cannot be signalled from here).
+    pub fn runs_as_another_account(&self) -> bool {
+        self.run_as
+    }
+}
+
+/// A job for the next child, or `None` (logged) when none can be made: the
+/// stop then falls back to a walk of the process tree.
+#[cfg(windows)]
+fn new_job() -> Option<Arc<crate::stop::job::Job>> {
+    match crate::stop::job::Job::kill_on_close() {
+        Ok(job) => Some(Arc::new(job)),
+        Err(e) => {
+            log::warn!(
+                "no job object for a new terminal ({e}); a stop will walk its process tree instead"
+            );
+            None
+        }
+    }
+}
+
+/// Whether the child really is in `job`: a job this app runs in may refuse
+/// nested ones, and then the child runs outside it.
+#[cfg(windows)]
+fn in_job(job: &crate::stop::job::Job, child: &(dyn Child + Send + Sync)) -> bool {
+    let held = child
+        .as_raw_handle()
+        .is_some_and(|handle| job.holds(handle as _));
+    if !held {
+        log::warn!(
+            "a new terminal's child is not in its job; a stop will walk its process tree instead"
+        );
+    }
+    held
 }
 
 impl Drop for PtySession {

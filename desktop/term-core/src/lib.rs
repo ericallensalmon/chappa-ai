@@ -10,3 +10,4 @@ pub mod scan;
 pub mod scanner;
 pub mod session;
 pub mod status;
+pub mod stop;
