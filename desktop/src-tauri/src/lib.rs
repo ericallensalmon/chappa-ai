@@ -7,6 +7,9 @@ pub mod agent_tools;
 pub mod agents;
 pub mod app_log;
 pub mod app_menu;
+pub mod appearance;
+#[cfg(test)]
+mod branding_build;
 pub mod caller;
 mod commands;
 pub mod control_http;
@@ -107,6 +110,7 @@ pub fn run() {
         .manage(Registry::default())
         .manage(Projects::default())
         .manage(SettingsState::default())
+        .manage(appearance::AppearanceState::default())
         .manage(AgentToolsState::default())
         .manage(Coordination::default())
         .manage(Workspace::default())
@@ -212,6 +216,15 @@ pub fn run() {
             // store: project spawns read the execution profile out of it.
             let settings = app.state::<SettingsState>();
             settings.init(config_dir.clone());
+            // `<app-config>/themes/`, watched for edits.
+            app.state::<appearance::AppearanceState>()
+                .init(app.handle(), &config_dir);
+            // A branded build shows its own name in the title bar.
+            if let Some(name) = appearance::branding::NAME {
+                for window in app.webview_windows().values() {
+                    let _ = window.set_title(name);
+                }
+            }
             // Point the `term://closed` broadcast at the real app
             // handle, so EVERY close (frontend ×, MCP/control close_terminal,
             // project stop, close_on_exit) reaches the open webview.
@@ -396,6 +409,11 @@ pub fn run() {
         commands::os_notify,
         settings::get_settings,
         settings::set_settings,
+        appearance::get_appearance,
+        appearance::set_terminal_theme,
+        appearance::save_theme,
+        appearance::open_themes_folder,
+        appearance::pick_color_scheme,
         open_path::home_dir,
         open_path::resolve_path,
         open_path::open_in_editor,
@@ -511,6 +529,11 @@ pub fn run() {
         commands::os_notify,
         settings::get_settings,
         settings::set_settings,
+        appearance::get_appearance,
+        appearance::set_terminal_theme,
+        appearance::save_theme,
+        appearance::open_themes_folder,
+        appearance::pick_color_scheme,
         open_path::home_dir,
         open_path::resolve_path,
         open_path::open_in_editor,

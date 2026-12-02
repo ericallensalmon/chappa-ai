@@ -2392,6 +2392,7 @@ pub fn spawn_agent_with(
         } else {
             None
         },
+        theme: crate::appearance::terminal_theme(),
     };
     // The run a resume begins already names the session it continues, so
     // the row can say so before the provider confirms anything.
