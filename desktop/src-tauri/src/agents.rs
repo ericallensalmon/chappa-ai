@@ -658,7 +658,7 @@ pub fn readiness(view: IoView, now_ms: u64, gate: ReadyGate) -> Readiness {
 }
 
 /// `prompt_receipt` on the spawn response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PromptReceipt {
     pub delivered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -671,6 +671,20 @@ pub struct PromptReceipt {
     pub seq_after: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub had_output_within_ms: Option<bool>,
+    /// Whether the Enter was taken: `true`, `false` (not written) or
+    /// `"unconfirmed"` (see [`crate::submission`]). Absent when nothing
+    /// was typed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<crate::submission::Submitted>,
+    /// What confirmed it: `hook` (the program's own report) or `output`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submit_confirmed_by: Option<crate::submission::ConfirmedBy>,
+    /// The one bare Enter was sent after no sign the first was taken.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub submit_retried: bool,
+    /// Not typed: it waits on the row (the person's unsent line held it).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// How a body may be written into a pty: the quiet window,
@@ -691,12 +705,23 @@ pub struct DeliveryPolicy {
     /// The body comes from an agent: any confirmation-shaped state on
     /// screen holds it, not only the known startup questions.
     pub from_agent: bool,
+    /// Text the person typed into the pane and has not sent stops the
+    /// delivery (it is held on the row instead). Off only for a delivery
+    /// the person released themselves.
+    pub respect_draft: bool,
 }
 
 impl DeliveryPolicy {
     /// The same policy for a body an agent sent.
     pub fn for_agent(mut self) -> Self {
         self.from_agent = true;
+        self
+    }
+
+    /// The same policy for a delivery the person released from the row: it
+    /// goes after whatever is on their line.
+    pub fn released_by_person(mut self) -> Self {
+        self.respect_draft = false;
         self
     }
 
@@ -707,6 +732,7 @@ impl DeliveryPolicy {
             max_wait_ms: Some(max_wait_ms),
             cap: PROMPT_WAIT_CAP,
             from_agent: false,
+            respect_draft: true,
         }
     }
 
@@ -717,6 +743,7 @@ impl DeliveryPolicy {
             max_wait_ms: None,
             cap,
             from_agent: false,
+            respect_draft: true,
         }
     }
 }
@@ -810,8 +837,33 @@ pub fn gate_step_held(
     }
 }
 
+/// The receipt of a typed delivery the person's unsent line stopped: not
+/// written, and waiting on the row once the caller holds it there.
+fn draft_receipt(started: Instant) -> PromptReceipt {
+    PromptReceipt {
+        delivered: false,
+        reason: Some(crate::person_draft::HELD_REASON.to_owned()),
+        waited_ms: Some(started.elapsed().as_millis() as u64),
+        submitted: Some(crate::submission::Submitted::No),
+        held: true,
+        ..PromptReceipt::default()
+    }
+}
+
+/// Whether a receipt is one the person's unsent line stopped.
+pub fn held_by_draft(receipt: &PromptReceipt) -> bool {
+    !receipt.delivered && receipt.reason.as_deref() == Some(crate::person_draft::HELD_REASON)
+}
+
 /// Block until the gate opens (or the child exits / the cap passes), then
-/// ONE atomic write of text + `\r` through the journaled send path.
+/// ONE atomic write of text + `\r` through the journaled send path, then
+/// watch that the Enter was taken (one retry at most, see
+/// [`crate::submission`]).
+///
+/// While the person has unsent text on the pane's line nothing is typed:
+/// the receipt comes back at once, not delivered, with
+/// [`crate::person_draft::HELD_REASON`] (unless the policy is for a
+/// delivery the person released); the caller holds it on the row.
 ///
 /// `pub`: a TIMER body is delivered exactly this way (ready
 /// gate → one atomic write → receipt), so the two paths cannot drift; the
@@ -828,10 +880,7 @@ pub fn deliver_prompt_when_ready(
             return PromptReceipt {
                 delivered: false,
                 reason: Some("exited".into()),
-                waited_ms: None,
-                seq_before: None,
-                seq_after: None,
-                had_output_within_ms: None,
+                ..PromptReceipt::default()
             }
         }
     };
@@ -845,6 +894,9 @@ pub fn deliver_prompt_when_ready(
     let mut screen_checked_at: Option<Instant> = None;
     let mut question: Option<&'static StartupQuestion> = None;
     let by_timeout = loop {
+        if policy.respect_draft && registry.draft_dirty(id) {
+            return draft_receipt(started);
+        }
         let view = IoView::of(&handle);
         if first_output_ms.is_none() && view.has_output {
             first_output_ms = Some(epoch_ms());
@@ -877,17 +929,21 @@ pub fn deliver_prompt_when_ready(
                     delivered: false,
                     reason: step.reason(),
                     waited_ms: Some(started.elapsed().as_millis() as u64),
-                    seq_before: None,
-                    seq_after: None,
-                    had_output_within_ms: None,
+                    ..PromptReceipt::default()
                 }
             }
             None => std::thread::sleep(Duration::from_millis(25)),
         }
     };
+    // The last look before the write: the person may have started typing
+    // during the quiet wait.
+    if policy.respect_draft && registry.draft_dirty(id) {
+        return draft_receipt(started);
+    }
     let bracketed = handle.modes().is_some_and(|m| m.bracketed_paste);
     let payload = typed_prompt_payload(prompt, bracketed);
     let seq_before = handle.io().output_bytes();
+    let before = crate::submission::Before::now(registry, id, seq_before);
     let written = registry.write_journaled(id, &payload, prompt.to_owned(), true);
     let watch = Instant::now() + Duration::from_millis(250);
     let mut seq_after = handle.io().output_bytes();
@@ -895,6 +951,14 @@ pub fn deliver_prompt_when_ready(
         std::thread::sleep(Duration::from_millis(5));
         seq_after = handle.io().output_bytes();
     }
+    let outcome = if written {
+        crate::submission::confirm(registry, id, before, None)
+    } else {
+        crate::submission::Outcome {
+            submitted: crate::submission::Submitted::No,
+            retried: false,
+        }
+    };
     PromptReceipt {
         delivered: written,
         reason: if !written {
@@ -908,7 +972,31 @@ pub fn deliver_prompt_when_ready(
         seq_before: Some(seq_before),
         seq_after: Some(seq_after),
         had_output_within_ms: Some(seq_after != seq_before),
+        submitted: Some(outcome.submitted),
+        submit_confirmed_by: outcome.submitted.confirmed_by(),
+        submit_retried: outcome.retried,
+        held: false,
     }
+}
+
+/// A typed first prompt the person's unsent line stopped waits on the row:
+/// it goes once the line is clean, or as it is when the person releases it.
+fn hold_first_prompt_for_draft(registry: &Registry, id: TermId, from: String, prompt: &str) {
+    let again = registry.clone();
+    let text = prompt.to_owned();
+    registry.hold_for_draft(
+        id,
+        from,
+        prompt.to_owned(),
+        Box::new(move |_| {
+            let bracketed = again
+                .handle(id)
+                .and_then(|h| h.modes())
+                .is_some_and(|m| m.bracketed_paste);
+            let payload = typed_prompt_payload(&text, bracketed);
+            again.write_journaled(id, &payload, text, true);
+        }),
+    );
 }
 
 /// The bytes of a typed prompt: the text made safe to type, then one CR to
@@ -2516,6 +2604,15 @@ pub fn spawn_agent_with(
         }
         crate::secret_scan::emit_notice(created_app.as_ref(), id, notice);
     }
+    // A claude terminal session started with the app's hooks file reports
+    // each prompt it accepts, which is what confirms a typed delivery's
+    // Enter there.
+    if json_agent.is_none()
+        && tool.tool_type == ToolType::Claude
+        && crate::agent_tools::carries_session_hook(&tool.args)
+    {
+        ctx.registry.mark_submit_hooked(id);
+    }
     let prompt_receipt = match &json_agent {
         Some(agent) => match json_boot(ctx.registry, agent, prompt) {
             Ok(receipt) => receipt,
@@ -2539,9 +2636,7 @@ pub fn spawn_agent_with(
                 delivered: true,
                 reason: Some(PROMPT_VIA_ARGV.to_owned()),
                 waited_ms: Some(0),
-                seq_before: None,
-                seq_after: None,
-                had_output_within_ms: None,
+                ..PromptReceipt::default()
             }
         }),
         None => prompt.map(|p| {
@@ -2550,9 +2645,22 @@ pub fn spawn_agent_with(
                 u64::from(settings.agent_ready_max_wait_ms),
             );
             let Some(grant) = caller.grant() else {
-                return deliver_prompt_when_ready(ctx.registry, id, p, policy);
+                let receipt = deliver_prompt_when_ready(ctx.registry, id, p, policy);
+                if held_by_draft(&receipt) {
+                    hold_first_prompt_for_draft(ctx.registry, id, "user".to_owned(), p);
+                }
+                return receipt;
             };
             let receipt = deliver_prompt_when_ready(ctx.registry, id, p, policy.for_agent());
+            if held_by_draft(&receipt) {
+                hold_first_prompt_for_draft(
+                    ctx.registry,
+                    id,
+                    format!("process {}", grant.process_id),
+                    p,
+                );
+                return receipt;
+            }
             // Still asked when the wait ran out: the prompt waits on the
             // row, where the person can release or drop it.
             if let Some(reason) = receipt.reason.as_deref().filter(|r| r.starts_with("held")) {
@@ -2808,6 +2916,7 @@ pub fn prompt_receipt_of(receipt: &TurnReceipt) -> PromptReceipt {
         seq_before: Some(receipt.seq_before),
         seq_after: receipt.turn_started_seq,
         had_output_within_ms: Some(receipt.delivered),
+        ..PromptReceipt::default()
     }
 }
 

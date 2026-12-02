@@ -2150,7 +2150,8 @@ export interface DataSafetyStateDto {
   heldItems?: HeldEntryDto[];
 }
 
-/** One delivery held for a pane: by data safety, or (for what an agent
+/** One delivery held for a pane: by data safety, by text the person typed
+ *  into the pane and has not sent, or (for what an agent
  *  sent) by a question on the pane's screen. */
 export interface HeldEntryDto {
   id: number;
@@ -2159,7 +2160,7 @@ export interface HeldEntryDto {
   from: string;
   queuedMs: number;
   firstLine: string;
-  kind: "data-safety" | "screen";
+  kind: "data-safety" | "screen" | "draft";
   reason: string;
 }
 

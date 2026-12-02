@@ -96,6 +96,8 @@ import {
   heldQuestion,
   heldText,
   heldTitle,
+  DRAFT_WAIT_TEXT,
+  waitsOnDraft,
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
@@ -2517,6 +2519,27 @@ export class App {
     this.dataSafety = state;
     this.renderRail();
     this.renderSourceViews();
+    this.markDraftWaits();
+  }
+
+  /** Each pane where something automated waits for the person's unsent
+   *  line says so on the pane itself, where they are typing: the message
+   *  goes once they send or clear the line (or release it on the row). */
+  private markDraftWaits(): void {
+    for (const [id, entry] of this.entries) {
+      const waiting = waitsOnDraft(this.dataSafety, id);
+      const marker = entry.host.querySelector<HTMLElement>(":scope > .chappa-draft-wait");
+      if (waiting && !marker) {
+        const el = document.createElement("div");
+        el.className = "chappa-draft-wait";
+        el.textContent = DRAFT_WAIT_TEXT;
+        el.title = "Automation never types into a line you have not sent.";
+        el.style.cssText = `position:absolute;top:6px;right:12px;z-index:5;pointer-events:none;background:var(--ui-bg);${SECURE_HELD_CHIP_CSS}`;
+        entry.host.append(el);
+      } else if (!waiting && marker) {
+        marker.remove();
+      }
+    }
   }
 
   /** The person goes through what is held for pane `id`, oldest first:

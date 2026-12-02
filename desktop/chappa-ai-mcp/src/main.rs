@@ -12,8 +12,9 @@
 //! logic lives in the library; this is the loop.
 //!
 //! `chappa-ai-mcp session-hook` is the other entry point: a Claude Code
-//! `SessionStart` hook that reports the session id of the app-spawned agent
-//! it runs under (see `session_hook`). It always exits 0.
+//! `SessionStart` and `UserPromptSubmit` hook that reports the session id of
+//! the app-spawned agent it runs under, and each prompt that agent accepts
+//! (see `session_hook`). It always exits 0.
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,7 +30,7 @@ fn main() {
         eprintln!(
             "chappa-ai-mcp {} — stdio MCP server proxying to the chappa-ai control surface.\n\
              Usage: claude mcp add chappa-ai -- \"{me}\"\n\
-             \x20      chappa-ai-mcp session-hook  (Claude Code SessionStart hook; JSON on stdin)\n\
+             \x20      chappa-ai-mcp session-hook  (Claude Code SessionStart and UserPromptSubmit hook; JSON on stdin)\n\
              Env: CHAPPA_AI_CONTROL_URL, CHAPPA_AI_CONTROL_ENDPOINT_FILE,\n\
              CHAPPA_AI_CONTROL_TOKEN, CHAPPA_AI_CONTROL_TOKEN_FILE, CHAPPA_PROFILE_DIR\n\
              Default token file: {}\n\

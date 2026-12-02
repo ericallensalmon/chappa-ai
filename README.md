@@ -200,6 +200,17 @@ scraping the screen. Agents working on the same project share
 process at a time, or when one or all of a set of processes go idle). The
 HTTP API under it is listed in [`desktop/CONTROL_API.md`](desktop/CONTROL_API.md).
 
+**Automation never sends what you are typing.** While you have typed or
+pasted text into a pane and not yet sent it (Enter) or cleared it (Ctrl+C,
+Ctrl+U, Escape), nothing automated types into that line: messages from
+agents and the control surface, timers and queued first prompts wait on the
+row ("unsent text you typed"), and the pane says "message waiting — finish
+or clear your line". They go once your line is clean, or when you release
+one from the row; you can also drop them. A message the app types reports
+whether its Enter was taken: a Claude Code session confirms each prompt it
+accepts through a hook the app installs, and an agent that shows no sign
+gets one more Enter, never while a question is on screen or after you typed.
+
 ## Safety model
 
 A cloned repository can name any command. The rule: nothing a repository

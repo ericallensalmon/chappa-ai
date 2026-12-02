@@ -658,6 +658,21 @@ impl TermHandle {
         rx.recv_timeout(Duration::from_secs(2)).ok()
     }
 
+    /// The line the cursor is on, split at the cursor, and whether the
+    /// program shows its cursor. Same round-trip shape as
+    /// [`TermHandle::dump_text`]; `None` when the actor is gone or slow.
+    pub fn cursor_line(&self) -> Option<CursorLine> {
+        let (tx, rx) = channel();
+        if self
+            .tx
+            .send(Control::CursorLine(CursorLineReply(tx)))
+            .is_err()
+        {
+            return None;
+        }
+        rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
+
     /// Set (Some) or clear (None) the regex search. Takes effect on the next
     /// frame, which is forced to Full so matches repaint everywhere.
     pub fn search(&self, regex: Option<String>) {
@@ -770,6 +785,7 @@ enum Control {
     SetSyntheticMarks(bool),
     SetWheelSpeed(u8),
     GetModes(ModesReply),
+    CursorLine(CursorLineReply),
     Ack(u32),
     GetStats(StatsReply),
     RequestFull,
@@ -798,6 +814,20 @@ pub struct ModeDump {
 
 /// One-shot reply channel for `modes`.
 struct ModesReply(Sender<ModeDump>);
+
+/// The cursor's line as text: what lies before the cursor and what lies
+/// from it on (trailing blanks trimmed), and whether the program shows its
+/// cursor. A line editor that has nothing typed shows only its prompt
+/// before the cursor and nothing after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CursorLine {
+    pub before: String,
+    pub after: String,
+    pub visible: bool,
+}
+
+/// One-shot reply channel for `cursor_line`.
+struct CursorLineReply(Sender<CursorLine>);
 
 /// One-shot reply channel for `stats`.
 struct StatsReply(Sender<FrameStats>);
@@ -1453,6 +1483,9 @@ impl Actor {
                     bracketed_paste: self.mode_snapshot().bracketed_paste,
                 });
             }
+            Control::CursorLine(reply) => {
+                let _ = reply.0.send(self.cursor_line());
+            }
             Control::Ack(seq) => apply_ack(
                 seq,
                 &mut self.last_acked_seq,
@@ -1681,6 +1714,31 @@ impl Actor {
             out.push(row_to_text(&grid[Line(line as i32)]));
         }
         out
+    }
+
+    /// The cursor's row of the live grid, split at the cursor's column.
+    fn cursor_line(&self) -> CursorLine {
+        let grid = self.term.grid();
+        let point = grid.cursor.point;
+        let row = &grid[point.line];
+        let at = point.column.0.min(row.len());
+        let mut before = String::with_capacity(at);
+        let mut after = String::new();
+        for col in 0..row.len() {
+            let c = row[Column(col)].c;
+            if col < at {
+                before.push(c);
+            } else {
+                after.push(c);
+            }
+        }
+        let kept = after.trim_end().len();
+        after.truncate(kept);
+        CursorLine {
+            before,
+            after,
+            visible: self.term.mode().contains(TermMode::SHOW_CURSOR),
+        }
     }
 
     fn poll_child_exit(&mut self) {

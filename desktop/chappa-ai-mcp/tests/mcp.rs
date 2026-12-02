@@ -266,6 +266,7 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
             200,
             json!({"id": 12, "record_id": "abc123", "run_uuid": "r3", "durable": true}),
         ),
+        ("POST", "/processes/12/prompt_submitted") => (200, json!({"id": 12, "submits": 1})),
         ("POST", "/processes/7/session") => (
             200,
             json!({"id": 7, "record_id": null, "run_uuid": null, "durable": false}),
@@ -1963,6 +1964,32 @@ fn the_session_hook_reports_the_id_after_the_identity_check() {
         matches!(&outcome, HookOutcome::Failed(why) if why.contains("404")),
         "{outcome:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Claude Code's `UserPromptSubmit` hook runs the same command: it reports
+/// the accepted prompt for its own process, after the same identity check,
+/// and sends nothing of the prompt's text.
+#[test]
+fn the_prompt_submit_hook_reports_an_accepted_prompt_for_its_own_process() {
+    use chappa_ai_mcp::session_hook::{run, HookOutcome};
+    let server = FakeControlServer::start();
+    let dir = endpoint_dir("prompt-hook");
+    let client = hook_client(write_endpoint(&dir, &server.addr, NONCE));
+    let payload = r#"{"session_id":"9e93b89b-6d27-456e-8591-58f578689d2e","transcript_path":"t.jsonl","cwd":"/w","hook_event_name":"UserPromptSubmit","prompt":"a private prompt"}"#;
+    let outcome = run(Some(12), &client, &mut payload.as_bytes());
+    assert_eq!(outcome, HookOutcome::PromptReported);
+    assert_eq!(server.identity_requests().len(), 1, "verified first");
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].path, "/processes/12/prompt_submitted");
+    assert_eq!(reqs[0].auth.as_deref(), Some(&*format!("Bearer {TOKEN}")));
+    assert_eq!(
+        reqs[0].body,
+        json!({"session_id": "9e93b89b-6d27-456e-8591-58f578689d2e"})
+    );
+    assert!(!reqs[0].body.to_string().contains("private prompt"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

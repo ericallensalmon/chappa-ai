@@ -504,17 +504,20 @@ fn spawn_terminal_record_with(
 
 #[tauri::command]
 pub fn write_key(registry: State<'_, Registry>, id: TermId, ev: KeyEventDto) -> Result<(), String> {
-    handle_for(&registry, id)?.write_key(KeyEvent {
-        key: ev.key.to_key(),
-        mods: mods_from_bits(ev.mods),
-    });
-    Ok(())
+    // The person's own keystroke: it also says whether their line holds
+    // unsent text (see `person_draft`).
+    registry.person_key(
+        id,
+        KeyEvent {
+            key: ev.key.to_key(),
+            mods: mods_from_bits(ev.mods),
+        },
+    )
 }
 
 #[tauri::command]
 pub fn paste(registry: State<'_, Registry>, id: TermId, text: String) -> Result<(), String> {
-    handle_for(&registry, id)?.paste(&text);
-    Ok(())
+    registry.person_paste(id, &text)
 }
 
 #[tauri::command]

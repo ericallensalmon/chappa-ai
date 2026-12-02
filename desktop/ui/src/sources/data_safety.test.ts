@@ -10,6 +10,8 @@ import {
   heldQuestion,
   heldText,
   heldTitle,
+  DRAFT_WAIT_TEXT,
+  waitsOnDraft,
   markDataSafety,
   normFolder,
   SECRETS_BADGE_TEXT,
@@ -141,6 +143,26 @@ describe("held deliveries", () => {
     expect(screen).not.toMatch(/data next to its folder/);
     expect(heldTitle([])).toMatch(/data next to its folder may be real/);
     expect(heldTitle([entry({ kind: "data-safety" })])).toMatch(/release or drop/);
+  });
+
+  it("says a message waits on the person's unsent line, on the row and on the pane", () => {
+    const draft = entry({ kind: "draft", from: "timer 3", reason: "unsent text you typed" });
+    const state: ipc.DataSafetyStateDto = {
+      blocks: [],
+      agents: [],
+      held: [{ termId: 4, count: 1 }],
+      heldItems: [draft, entry({ id: 2, pane: 5 })],
+    };
+    const title = heldTitle(heldEntries(state, 4));
+    expect(title).toMatch(/typed text into this pane and not sent it/);
+    expect(title).toMatch(/never types into your line/);
+    expect(title).not.toMatch(/data next to its folder/);
+    expect(title).toMatch(/release or drop/);
+    expect(waitsOnDraft(state, 4)).toBe(true);
+    expect(waitsOnDraft(state, 5)).toBe(false);
+    expect(waitsOnDraft({ blocks: [], agents: [], held: [] }, 4)).toBe(false);
+    expect(DRAFT_WAIT_TEXT).toBe("message waiting — finish or clear your line");
+    expect(heldQuestion(draft)).toContain("unsent text you typed");
   });
 
   it("shows the sender, the text and the reason before a release", () => {

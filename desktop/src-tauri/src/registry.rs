@@ -33,12 +33,14 @@ use term_core::actor::{
     self, epoch_ms, spawn_actor, spawn_actor_nopty, ActorConfig, FrameKind, MarkKind, TermEvent,
     TermHandle,
 };
+use term_core::keys::KeyEvent;
 use term_core::status::ProgramStatus;
 
 use crate::agent_json::JsonAgent;
 use crate::caller::{AgentTokens, Caller};
 use crate::delivery_hold::{DeliveryHolds, HoldGate};
 use crate::launch_deny::LaunchFiles;
+use crate::person_draft::{Drafts, Effect, Submits};
 use crate::spawn_gate::{GatePass, GateRequest, SpawnGate, SpawnKind};
 use term_core::frame::encode_frame;
 use term_core::pty::PtySpec;
@@ -614,6 +616,12 @@ pub struct Registry {
     /// Deliveries from the control surface and timers held back from an
     /// agent until it is safe to make them ([`crate::delivery_hold`]).
     holds: DeliveryHolds,
+    /// Whether each pane's line holds text the person typed and has not
+    /// sent ([`crate::person_draft`]). Kept off `inner`: it changes on the
+    /// keystroke path, which must not wait on the registry lock.
+    drafts: Drafts,
+    /// The prompts each pane's program reported accepting.
+    submits: Submits,
     /// The live agent tokens, one per row an agent token was minted for;
     /// revoked when that row exits or closes.
     tokens: AgentTokens,
@@ -670,6 +678,8 @@ impl Registry {
             )),
             run_recorder: Arc::default(),
             holds: DeliveryHolds::default(),
+            drafts: Drafts::default(),
+            submits: Submits::default(),
             tokens: AgentTokens::default(),
             launch_files: LaunchFiles::default(),
             spawn_gate: Arc::default(),
@@ -844,11 +854,13 @@ impl Registry {
     }
 
     /// Why a delivery from the control surface or a timer to `id` must wait
-    /// now, or `None` to deliver it. Only agents are ever held, and never
-    /// for what the person types (that does not come through here).
+    /// now, or `None` to deliver it: the data-safety gate (only agents are
+    /// ever held by it), or earlier held deliveries for the pane, which it
+    /// queues behind so the order never changes. Never for what the person
+    /// types (that does not come through here).
     pub fn hold_reason(&self, id: TermId) -> Option<String> {
-        let cwd = self.agent_cwd(id)??;
-        self.holds.reason_for(id, Some(&cwd))
+        let cwd = self.agent_cwd(id)?;
+        self.holds.reason_for(id, cwd.as_deref())
     }
 
     /// Queue a delivery for `id`, made by `deliver` once the hold lifts.
@@ -866,9 +878,155 @@ impl Registry {
     /// Make the held deliveries whose hold lifted, in order (the data-safety
     /// watcher calls this every second). Answers how many were made.
     pub fn release_held(&self) -> usize {
-        self.holds.release_with(&|id| self.agent_cwd(id), &|id| {
-            self.confirmation_on_screen(id)
-        })
+        self.holds.release_with(
+            &|id| self.agent_cwd(id),
+            &|id| self.confirmation_on_screen(id),
+            &|id| self.draft_dirty(id),
+        )
+    }
+
+    // ---- the person's line ----------------------------------------------------
+
+    /// A key the person pressed in pane `id`: noted on its draft, then
+    /// written. A key that dirties the line is noted first, so a delivery
+    /// racing it already sees the line taken; one that sends or clears it is
+    /// noted after the write, so nothing held can go out ahead of the
+    /// person's own Enter.
+    pub fn person_key(&self, id: TermId, ev: KeyEvent) -> Result<(), String> {
+        let handle = self
+            .handle(id)
+            .ok_or_else(|| format!("no such terminal: {id}"))?;
+        self.person_input(id, crate::person_draft::key_effect(&ev), || {
+            handle.write_key(ev)
+        });
+        Ok(())
+    }
+
+    /// A paste the person made into pane `id` (see [`Self::person_key`]).
+    pub fn person_paste(&self, id: TermId, text: &str) -> Result<(), String> {
+        let handle = self
+            .handle(id)
+            .ok_or_else(|| format!("no such terminal: {id}"))?;
+        self.person_input(id, crate::person_draft::paste_effect(text), || {
+            handle.paste(text)
+        });
+        Ok(())
+    }
+
+    fn person_input(&self, id: TermId, effect: Effect, write: impl FnOnce()) {
+        let now = epoch_ms();
+        if effect == Effect::Dirty {
+            self.drafts.note(id, effect, now);
+            write();
+            return;
+        }
+        write();
+        if self.drafts.note(id, effect, now) {
+            self.release_soon(id);
+        }
+    }
+
+    /// The line of pane `id` became clean: what waited on it goes out, off
+    /// the caller's thread (a delivery may wait for the program to be ready).
+    fn release_soon(&self, id: TermId) {
+        if !self.holds.counts().iter().any(|(pane, _)| *pane == id) {
+            return;
+        }
+        let registry = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("release held".into())
+            .spawn(move || {
+                registry.release_held();
+            });
+        if let Err(e) = spawned {
+            log::warn!("[holds] cannot release what waited on pane {id}: {e}");
+        }
+    }
+
+    /// Whether pane `id`'s line holds text the person typed and has not
+    /// sent. A pane whose program exited, a json-transport agent (its input
+    /// is whole messages, not a shared line) and an unknown id answer no. A
+    /// dirty line the program has visibly cleared (only a prompt left on the
+    /// cursor's line, read once the person paused) turns clean here.
+    pub fn draft_dirty(&self, id: TermId) -> bool {
+        let Some((true, last)) = self.drafts.state(id) else {
+            return false;
+        };
+        let Some(handle) = self.handle(id) else {
+            self.drafts.forget(id);
+            return false;
+        };
+        if !handle.io().child_alive() {
+            self.drafts.forget(id);
+            return false;
+        }
+        if self.json_agent(id).is_some() {
+            return false;
+        }
+        if epoch_ms().saturating_sub(last) >= crate::person_draft::SCREEN_SETTLE_MS {
+            let cleared = handle
+                .cursor_line()
+                .is_some_and(|line| crate::person_draft::is_bare_prompt(&line));
+            if cleared && self.drafts.clear_if_unchanged(id, last) {
+                log::info!("[draft] pane {id}: the program cleared the line");
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Why an automated delivery to `id` must wait for the person's line,
+    /// `None` when the line is clean.
+    pub fn draft_hold_reason(&self, id: TermId) -> Option<String> {
+        self.draft_dirty(id)
+            .then(|| crate::person_draft::DRAFT_REASON.to_owned())
+    }
+
+    /// Queue a delivery for `id` until the person's line is clean. Answers
+    /// the entry's id and how many are held for the pane.
+    pub fn hold_for_draft(
+        &self,
+        id: TermId,
+        from: String,
+        text: String,
+        deliver: crate::delivery_hold::Deliver,
+    ) -> (u64, usize) {
+        self.holds.hold_as(
+            id,
+            crate::delivery_hold::HoldKind::Draft,
+            crate::person_draft::DRAFT_REASON.to_owned(),
+            from,
+            text,
+            deliver,
+        )
+    }
+
+    /// Whether the person typed or pasted into `id` after `since_ms`.
+    pub fn typed_since(&self, id: TermId, since_ms: u64) -> bool {
+        self.drafts
+            .state(id)
+            .is_some_and(|(_, last)| last > since_ms)
+    }
+
+    /// Pane `id`'s program reported accepting a prompt. Answers how many it
+    /// has reported.
+    pub fn note_prompt_submitted(&self, id: TermId) -> u64 {
+        self.submits.note(id)
+    }
+
+    /// How many prompts pane `id`'s program has reported accepting.
+    pub fn submit_count(&self, id: TermId) -> u64 {
+        self.submits.count(id)
+    }
+
+    /// Whether pane `id`'s program reports the prompts it accepts.
+    pub fn submit_hooked(&self, id: TermId) -> bool {
+        self.submits.hooked(id)
+    }
+
+    /// Pane `id` runs a program that reports the prompts it accepts.
+    pub fn mark_submit_hooked(&self, id: TermId) {
+        self.submits.mark_hooked(id);
     }
 
     /// How many deliveries are held per pane.
@@ -1654,6 +1812,8 @@ impl Registry {
         let entry = self.inner.lock().unwrap().entries.remove(&id)?;
         self.tokens.revoke(id);
         self.launch_files.forget(id);
+        self.drafts.forget(id);
+        self.submits.forget(id);
         // The json agent is marked closing (no more events) but its
         // piped child — for docker, the host `docker exec -i` client — stays
         // alive through the container-side kill, exactly like a pty agent's

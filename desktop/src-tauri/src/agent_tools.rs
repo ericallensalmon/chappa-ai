@@ -52,8 +52,11 @@
 //! only when its content would change):
 //!
 //! ```json
-//! {"hooks": {"SessionStart": [{"hooks": [
-//!   {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 5}]}]}}
+//! {"hooks": {
+//!   "SessionStart": [{"hooks": [
+//!     {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 5}]}],
+//!   "UserPromptSubmit": [{"hooks": [
+//!     {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 5}]}]}}
 //! ```
 //!
 //! and such a tool runs with `--settings <that file>` at the front of its
@@ -61,7 +64,10 @@
 //! with the user's own settings (hooks from every source run) and fires
 //! `SessionStart` on launch, `--resume`, `/clear` and compaction; the hook
 //! posts the id to `POST /processes/{id}/session` for the process named by
-//! `CHAPPA_AI_PROCESS_ID`, and each report replaces the last. The flag is
+//! `CHAPPA_AI_PROCESS_ID`, and each report replaces the last. The same
+//! command, run as the `UserPromptSubmit` hook, reports each prompt Claude
+//! accepts (`POST /processes/{id}/prompt_submitted`), which is how a message
+//! the app typed into the session is known to have been sent. The flag is
 //! ordinary visible argv: the store adds it once to a host-runtime claude
 //! tty tool still on the `json` capture (which captures nothing on a tty),
 //! on load and when such a tool is first saved, and a tool whose
@@ -868,6 +874,17 @@ pub const SETTINGS_FLAG: &str = "--settings";
 /// itself gives up well before.
 pub const SESSION_HOOK_TIMEOUT_S: u64 = 5;
 
+/// Whether `args` point Claude at the app's own hooks file (`--settings`
+/// followed by a path named [`CLAUDE_HOOKS_FILE`]).
+pub fn carries_session_hook(args: &[String]) -> bool {
+    args.windows(2).any(|w| {
+        w[0] == SETTINGS_FLAG
+            && std::path::Path::new(&w[1])
+                .file_name()
+                .is_some_and(|name| name == CLAUDE_HOOKS_FILE)
+    })
+}
+
 /// Whether `args` already carry a `--settings` (either spelling).
 pub fn has_settings_flag(args: &[String]) -> bool {
     args.iter().any(|a| {
@@ -922,14 +939,18 @@ pub fn session_hook_command(binary: &std::path::Path, windows: bool) -> Option<S
     Some(format!("{quoted} session-hook"))
 }
 
-/// The hooks file's content: the `SessionStart` hook running `command`, or
-/// no hooks at all without one (the file still exists, so a tool carrying
-/// `--settings` keeps starting cleanly).
+/// The hooks file's content: `command` as the `SessionStart` hook (which
+/// conversation the session is) and the `UserPromptSubmit` hook (each prompt
+/// it accepts), or no hooks at all without one (the file still exists, so a
+/// tool carrying `--settings` keeps starting cleanly).
 pub fn claude_hooks_json(command: Option<&str>) -> String {
     let value = match command {
-        Some(command) => serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
-            {"type": "command", "command": command, "timeout": SESSION_HOOK_TIMEOUT_S}
-        ]}]}}),
+        Some(command) => {
+            let hook = serde_json::json!([{"hooks": [
+                {"type": "command", "command": command, "timeout": SESSION_HOOK_TIMEOUT_S}
+            ]}]);
+            serde_json::json!({"hooks": {"SessionStart": hook, "UserPromptSubmit": hook}})
+        }
         None => serde_json::json!({"hooks": {}}),
     };
     serde_json::to_string_pretty(&value).unwrap_or_default()
@@ -2012,6 +2033,18 @@ mod tests {
                 .unwrap()
                 .as_str()
         );
+        // The same command reports each prompt Claude accepts.
+        assert_eq!(value["hooks"]["UserPromptSubmit"][0]["hooks"][0], *hook);
+        assert!(carries_session_hook(&[
+            "-p".into(),
+            SETTINGS_FLAG.into(),
+            arg.clone()
+        ]));
+        assert!(!carries_session_hook(&[
+            SETTINGS_FLAG.into(),
+            "settings/my-settings.json".into()
+        ]));
+        assert!(!carries_session_hook(&[arg.clone()]));
 
         // Same content: the file is left untouched (a marker survives).
         let text = std::fs::read_to_string(&file).unwrap();

@@ -1416,6 +1416,14 @@ pub struct Delivery {
     pub receipt: Option<Value>,
 }
 
+impl Delivery {
+    /// Not typed because the person has unsent text on the target's line:
+    /// the firing waits on the row instead of ending.
+    pub fn held_by_draft(&self) -> bool {
+        !self.delivered && self.detail.as_deref() == Some(crate::person_draft::HELD_REASON)
+    }
+}
+
 /// How a timer body reaches its process. The real one is the prompt
 /// path (ready gate → one atomic write of text + `\r` → receipt); tests
 /// substitute a recorder.
@@ -1424,6 +1432,11 @@ pub trait Deliverer: Send + Sync {
     /// A body an agent set: the gate also waits out any
     /// confirmation-shaped state on screen, not only the known questions.
     fn deliver_from_agent(&self, process_id: u32, body: &str, timeout_ms: u64) -> Delivery {
+        self.deliver(process_id, body, timeout_ms)
+    }
+    /// A body the person released from the row: it goes as it is, after
+    /// whatever is on their line.
+    fn deliver_released(&self, process_id: u32, body: &str, timeout_ms: u64) -> Delivery {
         self.deliver(process_id, body, timeout_ms)
     }
 }
@@ -1439,11 +1452,15 @@ pub struct PromptDeliverer {
 
 impl Deliverer for PromptDeliverer {
     fn deliver(&self, process_id: u32, body: &str, timeout_ms: u64) -> Delivery {
-        self.deliver_with(process_id, body, timeout_ms, false)
+        self.deliver_with(process_id, body, timeout_ms, false, true)
     }
 
     fn deliver_from_agent(&self, process_id: u32, body: &str, timeout_ms: u64) -> Delivery {
-        self.deliver_with(process_id, body, timeout_ms, true)
+        self.deliver_with(process_id, body, timeout_ms, true, true)
+    }
+
+    fn deliver_released(&self, process_id: u32, body: &str, timeout_ms: u64) -> Delivery {
+        self.deliver_with(process_id, body, timeout_ms, false, false)
     }
 }
 
@@ -1454,6 +1471,7 @@ impl PromptDeliverer {
         body: &str,
         timeout_ms: u64,
         from_agent: bool,
+        respect_draft: bool,
     ) -> Delivery {
         if self.registry.handle(process_id as TermId).is_none() {
             return Delivery {
@@ -1470,6 +1488,9 @@ impl PromptDeliverer {
         if from_agent {
             policy = policy.for_agent();
         }
+        if !respect_draft {
+            policy = policy.released_by_person();
+        }
         let receipt = crate::agents::deliver_prompt_when_ready(
             &self.registry,
             process_id as TermId,
@@ -1482,6 +1503,9 @@ impl PromptDeliverer {
             Some("blocked") => Some(format!(
                 "held: the process reported blocked for {timeout_ms} ms"
             )),
+            Some(crate::person_draft::HELD_REASON) => {
+                Some(crate::person_draft::HELD_REASON.to_owned())
+            }
             _ => None,
         };
         Delivery {
@@ -1579,6 +1603,21 @@ pub trait TimerHold: Send + Sync {
     fn name_of(&self, _process_id: u32) -> Option<String> {
         None
     }
+    /// Why the target's line stops a firing now: the person has text on it
+    /// they have not sent. `None` = clean (or not known).
+    fn draft_reason(&self, _process_id: u32) -> Option<String> {
+        None
+    }
+    /// Queue a firing until the target's line is clean; the row lists it
+    /// for the person.
+    fn hold_for_draft(
+        &self,
+        _process_id: u32,
+        _from: String,
+        _text: String,
+        _deliver: crate::delivery_hold::Deliver,
+    ) {
+    }
 }
 
 impl TimerHold for Registry {
@@ -1613,6 +1652,18 @@ impl TimerHold for Registry {
     fn name_of(&self, process_id: u32) -> Option<String> {
         Registry::name_of(self, process_id as TermId)
     }
+    fn draft_reason(&self, process_id: u32) -> Option<String> {
+        self.draft_hold_reason(process_id as TermId)
+    }
+    fn hold_for_draft(
+        &self,
+        process_id: u32,
+        from: String,
+        text: String,
+        deliver: crate::delivery_hold::Deliver,
+    ) {
+        Registry::hold_for_draft(self, process_id as TermId, from, text, deliver);
+    }
 }
 
 /// Make one firing: data safety first (it holds anything sent to an agent
@@ -1640,9 +1691,20 @@ fn run_job(
             );
             return;
         }
+        // The person's unsent line: nothing is typed into it.
+        if gate.draft_reason(job.process_id).is_some() {
+            hold_for_draft(deliverer, store, gate.clone(), job);
+            return;
+        }
     }
     let Some(sender) = job.sender else {
         let out = deliverer.deliver(job.process_id, &job.body, job.timeout_ms);
+        if out.held_by_draft() {
+            if let Some(gate) = gate {
+                hold_for_draft(deliverer, store, gate, job);
+                return;
+            }
+        }
         finish_job(&store, &job, &out);
         return;
     };
@@ -1668,7 +1730,8 @@ fn run_job(
                     // only for the program to be ready.
                     crate::delivery_hold::Release::Person => {
                         let body = sender_body(Some(again.as_ref()), &job, sender);
-                        let out = deliverer2.deliver(job.process_id, &body, job.timeout_ms);
+                        let out =
+                            deliverer2.deliver_released(job.process_id, &body, job.timeout_ms);
                         finish_job(&store2, &job, &out);
                     }
                 }),
@@ -1687,7 +1750,49 @@ fn run_job(
     }
     let body = sender_body(gate.as_deref(), &job, sender);
     let out = deliverer.deliver_from_agent(job.process_id, &body, job.timeout_ms);
+    if out.held_by_draft() {
+        if let Some(gate) = gate {
+            hold_for_draft(deliverer, store, gate, job);
+            return;
+        }
+    }
     finish_job(&store, &job, &out);
+}
+
+/// Hold a firing on the row while the person has unsent text on the
+/// target's line. The line turning clean runs the firing again from the
+/// top (data safety aside, which already let it through); the person
+/// releasing it types it as it is.
+fn hold_for_draft(
+    deliverer: Arc<dyn Deliverer>,
+    store: TimerStore,
+    gate: Arc<dyn TimerHold>,
+    job: Job,
+) {
+    let from = match job.sender {
+        Some(sender) => format!("timer {} (agent:{sender})", job.timer_id),
+        None => format!("timer {}", job.timer_id),
+    };
+    let (process_id, text) = (job.process_id, job.body.clone());
+    let again = gate.clone();
+    gate.hold_for_draft(
+        process_id,
+        from,
+        text,
+        Box::new(move |release| match release {
+            crate::delivery_hold::Release::Lifted => {
+                run_job(deliverer, store, Some(again), job, true)
+            }
+            crate::delivery_hold::Release::Person => {
+                let body = match job.sender {
+                    Some(sender) => sender_body(Some(again.as_ref()), &job, sender),
+                    None => job.body.clone(),
+                };
+                let out = deliverer.deliver_released(job.process_id, &body, job.timeout_ms);
+                finish_job(&store, &job, &out);
+            }
+        }),
+    );
 }
 
 /// A body an agent set, as delivered: with the sender line when it goes

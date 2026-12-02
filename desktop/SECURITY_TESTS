@@ -383,6 +383,17 @@ installed_packages_past_the_cap_are_refused_naming_the_largest
 a_whole_folder_set_gains_only_the_packages_its_script_reaches
 skipped_paths_count_only_where_kept
 
+# Automation never types into the person's unsent line: a timer, a message
+# or an agent's raw bytes wait on the row while the person has text typed
+# and not sent (the person's own raw bytes do not), nothing held is made
+# into such a line however long it waits, and a typed message's one Enter
+# retry never lands on a question on screen or on the person's typing.
+a_timer_waits_on_the_persons_unsent_line_and_nothing_reaches_the_pty
+an_agents_raw_bytes_wait_on_the_persons_line_and_the_persons_go_at_once
+nothing_held_is_made_into_a_dirty_draft_however_long_it_waits
+an_unconfirmed_enter_is_retried_once_and_never_onto_a_question_or_the_persons_typing
+a_swallowed_enter_is_retried_once_but_never_onto_a_question_or_the_persons_typing @unix
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set

@@ -360,7 +360,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes/{id}/input",
         fields: &["text", "submit?", "wait_ms?"],
-        description: "Write text to the pty in ONE atomic write (submit appends \\r to the same write). Text, not keys: escape sequences and control characters other than tab and line feed are removed, and the reply counts them in `controls_removed` (raw keys go through /bytes); text with a line break or tab goes as ONE bracketed paste when the program turned that mode on, so only the Enter `submit` appends submits it. Returns a receipt {written, seq_before, seq_after, had_output_within_ms, wait_ms} off the byte counter. For a json-transport agent the text is delivered as ONE user message (claude: a stream-json user line on stdin; opencode: a `run -s <session>` continuation child) and the receipt is {written, transport: \"json\", delivered, reason?, waited_ms, seq_before, turn_started_seq?, wait_ms}: delivered=true means the CLI's next turn_started arrived within wait_ms (default 5000, max 20000); reason=timeout means written but not yet acknowledged, exited = no child to write to (or it died before its turn started: `exited: <why>`), busy = the previous opencode turn is still running. `wait_ms` is the effective wait. A json agent takes whole messages: `submit: false` or empty text is a 400, and a refused send (busy/exited/unsupported) is not journaled. Held: when the target is an agent working next to a database a stack source reports may hold real data (its data-safety block covers the agent's folder), nothing is written; the text is queued and the answer is {written: false, held: true, held_count, reason}. Queued messages are delivered in order once the block clears (clean check or acknowledgement); what the person types is never held. From an agent token (see Callers): held while the target's screen shows a confirmation-shaped state ({written: false, held: true, held_id, held_count, reason}; the person releases or drops it on the row), refused (403) when the text is only a choice key, and written with the sender line first when the target is another agent.",
+        description: "Write text to the pty in ONE atomic write (submit appends \\r to the same write). Text, not keys: escape sequences and control characters other than tab and line feed are removed, and the reply counts them in `controls_removed` (raw keys go through /bytes); text with a line break or tab goes as ONE bracketed paste when the program turned that mode on, so only the Enter `submit` appends submits it. Returns a receipt {written, seq_before, seq_after, had_output_within_ms, wait_ms} off the byte counter. For a json-transport agent the text is delivered as ONE user message (claude: a stream-json user line on stdin; opencode: a `run -s <session>` continuation child) and the receipt is {written, transport: \"json\", delivered, reason?, waited_ms, seq_before, turn_started_seq?, wait_ms}: delivered=true means the CLI's next turn_started arrived within wait_ms (default 5000, max 20000); reason=timeout means written but not yet acknowledged, exited = no child to write to (or it died before its turn started: `exited: <why>`), busy = the previous opencode turn is still running. `wait_ms` is the effective wait. A json agent takes whole messages: `submit: false` or empty text is a 400, and a refused send (busy/exited/unsupported) is not journaled. Held: when the target is an agent working next to a database a stack source reports may hold real data (its data-safety block covers the agent's folder), nothing is written; the text is queued and the answer is {written: false, held: true, held_count, reason}. Queued messages are delivered in order once the block clears (clean check or acknowledgement); what the person types is never held. Held the same way, for every token, while the person has text on the row's line they have not sent (typed or pasted into the pane and not yet sent with Enter or cleared with Ctrl+C, Ctrl+U or Escape): {written: false, held: true, held_id, held_count, reason: \"unsent text you typed\", submitted: false}; nothing is ever typed into that line, it goes once the line is clean, and the person can release or drop it on the row. With submit, the receipt says whether the Enter was taken: `submitted` = true (`submit_confirmed_by`: `hook` when the program reported the prompt, `output` when an agent's program printed something after the write), false (not written, or no submit), or \"unconfirmed\". For an agent row that showed no sign within 1.5 s the app sends ONE bare Enter (`submit_retried: true`, journaled with via `submit-retry`), never while a question is on screen and never once the person typed into the pane after the write. From an agent token (see Callers): held while the target's screen shows a confirmation-shaped state ({written: false, held: true, held_id, held_count, reason}; the person releases or drops it on the row), refused (403) when the text is only a choice key, and written with the sender line first when the target is another agent.",
         handler: send_input,
         access: Access::Subtree,
     },
@@ -376,7 +376,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes/{id}/bytes",
         fields: &["bytes", "wait_ms?"],
-        description: "Raw bytes ([u8]) to the pty, same receipt and journal treatment as /input. The escape hatch for control sequences. Held like /input while a data-safety block covers an agent's folder. From an agent token: held and refused like /input, and refused (403) into another agent's terminal (raw bytes cannot carry the sender line).",
+        description: "Raw bytes ([u8]) to the pty, same receipt and journal treatment as /input. The escape hatch for control sequences. Held like /input while a data-safety block covers an agent's folder. From the person's token the bytes are written as sent even while the person has unsent text on the line (they are exact keys, chosen on purpose). From an agent token: held and refused like /input (including while the person has unsent text on the line), and refused (403) into another agent's terminal (raw bytes cannot carry the sender line).",
         handler: send_bytes,
         access: Access::Subtree,
     },
@@ -394,6 +394,14 @@ pub const ROUTES: &[Route] = &[
         fields: &["session_id"],
         description: "The process names the conversation it is running (the self-targeting half of the announce path: `set_session` over MCP sends the caller's own id here). The id lands on the row's current run under the run-uuid rule — the record head, the ledger row, and a `term://session` broadcast when it changed — and is what `POST /records/{record_id}/resume` continues later. The id must be one plain word, `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}` (it later becomes a word on the resume command line): anything else is a 400. Answers {id, record_id, run_uuid, session, durable}; durable=false for an ephemeral row (stored on the live row only). The other announce path needs no call at all: print `OSC 777;session;<id>` (`printf '\\033]777;session;%s\\007' \"$ID\"`).",
         handler: records::route_set_session,
+        access: Access::Subtree,
+    },
+    Route {
+        method: "POST",
+        path: "/processes/{id}/prompt_submitted",
+        fields: &["session_id?"],
+        description: "The program in the row accepted a prompt: what a Claude Code session started with the app's hooks file reports from its `UserPromptSubmit` hook (`chappa-ai-mcp session-hook`, with the same identity check as the session report). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
+        handler: prompt_submitted,
         access: Access::Subtree,
     },
     Route {
@@ -1995,7 +2003,15 @@ fn held(
         .hold_delivery(id, params.actor.clone(), text.to_owned(), deliver);
     json(
         200,
-        json!({"written": false, "held": true, "held_count": count, "reason": reason}),
+        json!({"written": false, "held": true, "held_count": count, "reason": reason, "submitted": false}),
+    )
+}
+
+/// The answer for a delivery queued on the row: nothing written yet.
+fn held_reply(count: usize, entry: Option<u64>, reason: String) -> Resp {
+    json(
+        200,
+        json!({"written": false, "held": true, "held_count": count, "held_id": entry, "reason": reason, "submitted": false}),
     )
 }
 
@@ -2086,12 +2102,6 @@ fn agent_send(
     } else {
         (typed, text)
     };
-    let held_answer = |count: usize, entry: Option<u64>, reason: String| {
-        json(
-            200,
-            json!({"written": false, "held": true, "held_count": count, "held_id": entry, "reason": reason}),
-        )
-    };
     if let Some(reason) = state.registry.hold_reason(id) {
         let deliver = agent_pty_delivery(
             state.registry.clone(),
@@ -2108,7 +2118,24 @@ fn agent_send(
             shown,
             Box::new(move || deliver(crate::delivery_hold::Release::Lifted)),
         );
-        return held_answer(count, None, reason);
+        return held_reply(count, None, reason);
+    }
+    // The person has text on the target's line they have not sent: an
+    // agent's keys would land after it, and its Enter would send both.
+    if let Some(reason) = state.registry.draft_hold_reason(id) {
+        let deliver = agent_pty_delivery(
+            state.registry.clone(),
+            id,
+            me,
+            raw,
+            payload,
+            shown.clone(),
+            submit,
+        );
+        let (entry, count) = state
+            .registry
+            .hold_for_draft(id, agent_actor(me), shown, deliver);
+        return held_reply(count, Some(entry), reason);
     }
     if let Some(question) = state.registry.confirmation_on_screen(id) {
         let reason = screen_hold_reason(&question);
@@ -2125,7 +2152,7 @@ fn agent_send(
             state
                 .registry
                 .hold_for_screen(id, reason.clone(), agent_actor(me), shown, deliver);
-        return held_answer(count, Some(entry), reason);
+        return held_reply(count, Some(entry), reason);
     }
     if crate::agent_delivery::is_choice_key(&raw) {
         return json(
@@ -2257,8 +2284,43 @@ fn send_input(state: &ControlState, params: &Params, _: &str, body: &str) -> Res
         );
         return with_controls_removed(resp, removed);
     }
+    // Text typed into the person's unsent line would be sent with it: it
+    // waits on the row until the line is clean (or the person lets it go).
+    if let Some(reason) = state.registry.draft_hold_reason(id) {
+        let registry = state.registry.clone();
+        let shown = text.clone();
+        let (entry, count) = state.registry.hold_for_draft(
+            id,
+            params.actor.clone(),
+            text,
+            Box::new(move |_| {
+                registry.write_journaled(id, &payload, shown, submit);
+            }),
+        );
+        return with_controls_removed(held_reply(count, Some(entry), reason), removed);
+    }
     let resp = deliver(state, id, &payload, text, submit, body.wait_ms);
     with_controls_removed(resp, removed)
+}
+
+/// `POST /processes/{id}/prompt_submitted`: the program in row `id` accepted
+/// a prompt (a Claude Code session's `UserPromptSubmit` hook). An agent
+/// token reports for its own row only.
+fn prompt_submitted(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+    let id = params.id.unwrap_or_default();
+    if let Some(me) = params.caller.grant().map(|g| g.process_id) {
+        if me != id {
+            return json(
+                403,
+                json!({"error": format!("forbidden: a program reports the prompts it accepts for its own row ({me}), not process {id}")}),
+            );
+        }
+    }
+    if state.registry.handle(id).is_none() {
+        return no_such_terminal(id);
+    }
+    let submits = state.registry.note_prompt_submitted(id);
+    json(200, json!({"id": id, "submits": submits}))
 }
 
 /// `GET /processes/{id}/agent_events?since=N`.
@@ -2371,6 +2433,7 @@ fn deliver_as(
         None => return no_such_terminal(id),
     };
     let seq_before = handle.io().output_bytes();
+    let before = crate::submission::Before::now(&state.registry, id, seq_before);
     if !state
         .registry
         .write_journaled_as(id, payload, text, submit, actor)
@@ -2380,6 +2443,14 @@ fn deliver_as(
     let seq_after = handle
         .io()
         .wait_for_output(seq_before, Duration::from_millis(wait_ms));
+    let outcome = if submit {
+        crate::submission::confirm(&state.registry, id, before, actor)
+    } else {
+        crate::submission::Outcome {
+            submitted: crate::submission::Submitted::No,
+            retried: false,
+        }
+    };
     json(
         200,
         json!({
@@ -2389,6 +2460,9 @@ fn deliver_as(
             "seq_after": seq_after,
             "had_output_within_ms": seq_after != seq_before,
             "wait_ms": wait_ms,
+            "submitted": outcome.submitted,
+            "submit_confirmed_by": outcome.submitted.confirmed_by(),
+            "submit_retried": outcome.retried,
         }),
     )
 }
@@ -2815,10 +2889,12 @@ pub fn render_api_doc() -> String {
     }
     out.push_str("\n## Receipts\n\n");
     out.push_str(
-        "`/input` and `/bytes` answer `{written, bytes_len, seq_before, seq_after, had_output_within_ms, wait_ms}`.\n\
+        "`/input` and `/bytes` answer `{written, bytes_len, seq_before, seq_after, had_output_within_ms, wait_ms, submitted, submit_confirmed_by, submit_retried}`.\n\
          `seq_*` is the actor's pty byte counter (byte flow, not render) read before the write and\n\
          after watching it for `wait_ms` (default 250, max 5000): `had_output_within_ms=true` means the\n\
-         write produced terminal activity. Every delivery is appended to the per-process input journal.\n\n",
+         write produced terminal activity. `submitted` is `true`, `false` or `\"unconfirmed\"` (see `/input`).\n\
+         A held delivery answers `{written: false, held: true, held_count, held_id?, reason, submitted: false}`.\n\
+         Every delivery is appended to the per-process input journal.\n\n",
     );
     out.push_str("## Liveness fields\n\n");
     out.push_str(

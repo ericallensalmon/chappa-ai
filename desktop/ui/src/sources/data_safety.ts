@@ -121,16 +121,32 @@ export function heldEntries(state: ipc.DataSafetyStateDto, termId: number): ipc.
 /** The held marker's tooltip: why messages to this pane wait. */
 export function heldTitle(entries: ipc.HeldEntryDto[]): string {
   const screen = entries.some((h) => h.kind === "screen");
+  const draft = entries.some((h) => h.kind === "draft");
   const safety = entries.some((h) => h.kind === "data-safety");
   const parts: string[] = [];
+  if (draft) {
+    parts.push(
+      "A message waits because you have typed text into this pane and not sent it: automation never types into your line. It goes once you send or clear your line.",
+    );
+  }
   if (screen) {
     parts.push("An agent's message waits because a question is on this pane's screen: an agent may not answer it for you.");
   }
-  if (safety || !screen) {
+  if (safety || (!screen && !draft)) {
     parts.push("Messages to this agent are held: the data next to its folder may be real. They are delivered once the block clears in Environment.");
   }
   parts.push("Click to release or drop them.");
   return parts.join(" ");
+}
+
+/** The marker a pane shows while automated input waits on the person's
+ *  unsent line. */
+export const DRAFT_WAIT_TEXT = "message waiting — finish or clear your line";
+
+/** Whether something automated waits for the person's line in pane
+ *  `termId` (the pane then shows {@link DRAFT_WAIT_TEXT}). */
+export function waitsOnDraft(state: ipc.DataSafetyStateDto, termId: number): boolean {
+  return heldEntries(state, termId).some((h) => h.kind === "draft");
 }
 
 /** The question shown for one held delivery. */

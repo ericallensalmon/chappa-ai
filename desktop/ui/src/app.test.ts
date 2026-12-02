@@ -4773,6 +4773,43 @@ describe("App agents", () => {
     panelDispose(app);
   });
 
+  it("a message waiting on the person's unsent line marks the pane itself until it goes", async () => {
+    const { api } = stubApi();
+    const store = new AgentToolsStore(agentApi([dockerTool(3)]));
+    await store.load();
+    let push: ((s: ipc.DataSafetyStateDto) => void) | null = null;
+    const dataSafety = {
+      state: vi.fn(async (): Promise<ipc.DataSafetyStateDto> => ({ blocks: [], agents: [], held: [] })),
+      listen: vi.fn(async (h: (s: ipc.DataSafetyStateDto) => void) => {
+        push = h;
+        return () => {};
+      }),
+    };
+    const root = document.createElement("div");
+    const app = new App({ root, api, settings: stubSettings().store, agentTools: store, confirm: async () => true, dataSafety });
+    await app.mount();
+    await app.newShell();
+    await FLUSH();
+    const [termId, entry] = [...phaseB(app).entries.entries()][0];
+    const marker = () => entry.host.querySelector<HTMLElement>(".chappa-draft-wait");
+    expect(marker()).toBeNull();
+    push!({
+      blocks: [],
+      agents: [],
+      held: [{ termId: Number(termId), count: 1 }],
+      heldItems: [
+        { id: 1, pane: Number(termId), from: "timer 2", queuedMs: 1, firstLine: "check the build", kind: "draft", reason: "unsent text you typed" },
+      ],
+    });
+    await FLUSH();
+    expect(marker()?.textContent).toBe("message waiting — finish or clear your line");
+    // The line was sent or cleared: the message went, the marker goes.
+    push!({ blocks: [], agents: [], held: [] });
+    await FLUSH();
+    expect(marker()).toBeNull();
+    panelDispose(app);
+  });
+
   it("an empty registry says so instead of offering nothing silently", async () => {
     const { root, app } = await mountedWithAgents([]);
     root.querySelector<HTMLButtonElement>(".chappa-new-agent")!.click();

@@ -20,11 +20,18 @@
 //! endpoint file first, the token only after it. Each report replaces the
 //! last, so after `/clear` the saved id is the new conversation.
 //!
+//! The same command is the session's `UserPromptSubmit` hook. That event
+//! fires each time Claude accepts a prompt (`hook_event_name:
+//! "UserPromptSubmit"`), and the hook then posts to `POST
+//! /processes/{id}/prompt_submitted` instead: how the app knows a message it
+//! typed into the session was sent, not left in the input box.
+//!
 //! Contract with Claude Code: the hook never blocks or disturbs the agent.
-//! It always exits 0, writes nothing to stdout (a `SessionStart` hook's
-//! stdout is added to the model's context), reports problems on stderr only,
-//! and gives up after [`TOTAL_DEADLINE`]. Outside the app (no process id, no
-//! endpoint file) it does nothing at all.
+//! It always exits 0 (for `UserPromptSubmit` another exit code could block
+//! the prompt), writes nothing to stdout (both events add a hook's stdout to
+//! the model's context), reports problems on stderr only, and gives up after
+//! [`TOTAL_DEADLINE`]. Outside the app (no process id, no endpoint file) it
+//! does nothing at all.
 
 use std::io::Read;
 use std::path::Path;
@@ -48,6 +55,9 @@ pub const TOTAL_DEADLINE: Duration = Duration::from_secs(2);
 /// More hook input than this is not a `SessionStart` payload.
 const MAX_INPUT: u64 = 256 * 1024;
 
+/// The event that reports an accepted prompt.
+pub const PROMPT_SUBMIT_EVENT: &str = "UserPromptSubmit";
+
 /// What one hook run did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookOutcome {
@@ -58,6 +68,8 @@ pub enum HookOutcome {
     NoSessionId,
     /// The app took the id.
     Reported,
+    /// The app took the report of an accepted prompt.
+    PromptReported,
     /// The report did not land (the reason, for stderr).
     Failed(String),
 }
@@ -68,6 +80,18 @@ pub fn parse_session_id(input: &str) -> Option<String> {
     let value: Value = serde_json::from_str(input.trim()).ok()?;
     let id = value.get("session_id")?.as_str()?.trim();
     (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Whether the hook's stdin JSON is the `UserPromptSubmit` event.
+pub fn is_prompt_submit(input: &str) -> bool {
+    serde_json::from_str::<Value>(input.trim())
+        .ok()
+        .and_then(|v| {
+            v.get("hook_event_name")
+                .and_then(Value::as_str)
+                .map(|e| e == PROMPT_SUBMIT_EVENT)
+        })
+        .unwrap_or(false)
 }
 
 /// `CHAPPA_AI_PROCESS_ID` as a process id: a plain non-negative integer,
@@ -91,6 +115,20 @@ pub fn run(process_id: Option<u64>, client: &Client, input: &mut dyn Read) -> Ho
     let mut text = String::new();
     if input.take(MAX_INPUT).read_to_string(&mut text).is_err() {
         return HookOutcome::NoSessionId;
+    }
+    if is_prompt_submit(&text) {
+        let body = match parse_session_id(&text) {
+            Some(session_id) => json!({"session_id": session_id}),
+            None => json!({}),
+        };
+        return match client.request(
+            "POST",
+            &format!("/processes/{process_id}/prompt_submitted"),
+            Some(&body),
+        ) {
+            Ok(_) => HookOutcome::PromptReported,
+            Err(err) => HookOutcome::Failed(err.to_string()),
+        };
     }
     let Some(session_id) = parse_session_id(&text) else {
         return HookOutcome::NoSessionId;
@@ -123,7 +161,7 @@ pub fn main() {
         let _ = tx.send(outcome);
     });
     match rx.recv_timeout(TOTAL_DEADLINE) {
-        Ok(HookOutcome::Skipped | HookOutcome::Reported) => {}
+        Ok(HookOutcome::Skipped | HookOutcome::Reported | HookOutcome::PromptReported) => {}
         Ok(HookOutcome::NoSessionId) => {
             eprintln!("chappa-ai-mcp {SUBCOMMAND}: the hook input carried no session_id; nothing reported");
         }
@@ -165,6 +203,22 @@ mod tests {
             r#"{"hook_event_name":"SessionStart"}"#,
         ] {
             assert_eq!(parse_session_id(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_prompt_submit_event_reads_as_an_accepted_prompt() {
+        assert!(is_prompt_submit(
+            r#"{"session_id":"abc","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#
+        ));
+        for other in [
+            r#"{"session_id":"abc","hook_event_name":"SessionStart","source":"startup"}"#,
+            r#"{"session_id":"abc"}"#,
+            r#"{"hook_event_name":"userpromptsubmit"}"#,
+            "not json",
+            "",
+        ] {
+            assert!(!is_prompt_submit(other), "{other:?}");
         }
     }
 

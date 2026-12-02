@@ -25,11 +25,14 @@
 //! now, whatever held it) or drop it ([`DeliveryHolds::release_one`],
 //! [`DeliveryHolds::discard`]).
 //!
-//! Two things hold a delivery ([`HoldKind`]): the data-safety gate, for
-//! anything sent to an agent next to data that may be real, and a question
-//! on the target's screen, for what an agent sends (see
-//! [`crate::agent_delivery`]). A screen hold lifts when the question is no
-//! longer on screen.
+//! Three things hold a delivery ([`HoldKind`]): the data-safety gate, for
+//! anything sent to an agent next to data that may be real; a question on
+//! the target's screen, for what an agent sends (see
+//! [`crate::agent_delivery`]); and text the person typed into the pane and
+//! has not sent (see [`crate::person_draft`]). A screen hold lifts when the
+//! question is no longer on screen. Nothing held is ever made into a pane
+//! whose draft is dirty, whatever held it: a release waits for the line to
+//! be clean, unless the person releases the delivery themselves.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -56,7 +59,12 @@ pub enum HoldKind {
     /// A confirmation-shaped state on the target's screen, for a delivery
     /// an agent sent.
     Screen,
+    /// Text the person typed into the target and has not sent.
+    Draft,
 }
+
+/// The reason of a delivery that queues behind earlier held ones.
+pub const BEHIND_REASON: &str = "waits behind an earlier held message for this pane";
 
 /// Who let a held delivery go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +194,9 @@ impl DeliveryHolds {
     }
 
     /// Queue `run` for pane `id`, sent by `from`, held by the data-safety
-    /// gate. Answers how many deliveries are now held for it.
+    /// gate, or, when it only queues behind earlier ones held for another
+    /// reason, by what holds those. Answers how many deliveries are now held
+    /// for it.
     pub fn hold(
         &self,
         id: u32,
@@ -194,15 +204,19 @@ impl DeliveryHolds {
         text: String,
         run: Box<dyn FnOnce() + Send>,
     ) -> usize {
-        self.hold_as(
-            id,
-            HoldKind::DataSafety,
-            String::new(),
-            from,
-            text,
-            Box::new(move |_| run()),
-        )
-        .1
+        let behind = self
+            .lock()
+            .panes
+            .get(&id)
+            .and_then(|q| q.items.back())
+            .map(|h| h.kind)
+            .filter(|k| *k != HoldKind::DataSafety);
+        let (kind, reason) = match behind {
+            Some(kind) => (kind, BEHIND_REASON.to_owned()),
+            None => (HoldKind::DataSafety, String::new()),
+        };
+        self.hold_as(id, kind, reason, from, text, Box::new(move |_| run()))
+            .1
     }
 
     /// Queue `run` for pane `id`, held by `kind` for `reason`. Answers the
@@ -314,16 +328,19 @@ impl DeliveryHolds {
     /// half way keeps the rest for the next release. Answers how many
     /// deliveries were made.
     pub fn release(&self, cwd_of: &dyn Fn(u32) -> Option<Option<std::path::PathBuf>>) -> usize {
-        self.release_with(cwd_of, &|_| None)
+        self.release_with(cwd_of, &|_| None, &|_| false)
     }
 
     /// [`DeliveryHolds::release`], with `screen_of` answering the question
     /// on a pane's screen now (`None` = none): a screen-held delivery at the
-    /// front of a queue waits while there is one.
+    /// front of a queue waits while there is one; and `draft_of` answering
+    /// whether the person has unsent text on a pane's line: nothing at all
+    /// is made into such a pane, whatever held it.
     pub fn release_with(
         &self,
         cwd_of: &dyn Fn(u32) -> Option<Option<std::path::PathBuf>>,
         screen_of: &dyn Fn(u32) -> Option<String>,
+        draft_of: &dyn Fn(u32) -> bool,
     ) -> usize {
         let gate = self.gate();
         let ids: Vec<u32> = self
@@ -357,7 +374,7 @@ impl DeliveryHolds {
                     .is_some_and(|h| h.kind == HoldKind::Screen)
                     && screen_of(id).is_some()
             };
-            if blocked(&gate) || front_waits_on_screen(self) {
+            if blocked(&gate) || front_waits_on_screen(self) || draft_of(id) {
                 continue;
             }
             match self.lock().panes.get_mut(&id) {
@@ -380,7 +397,7 @@ impl DeliveryHolds {
                 };
                 (next.run)(Release::Lifted);
                 delivered += 1;
-                if blocked(&self.gate()) || front_waits_on_screen(self) {
+                if blocked(&self.gate()) || front_waits_on_screen(self) || draft_of(id) {
                     if let Some(q) = self.lock().panes.get_mut(&id) {
                         q.releasing = false;
                     }
@@ -520,13 +537,17 @@ mod tests {
                 .load(Ordering::SeqCst)
                 .then(|| "a numbered choice".to_owned())
         };
-        assert_eq!(holds.release_with(&cwd_of, &screen_of), 0, "still asked");
+        assert_eq!(
+            holds.release_with(&cwd_of, &screen_of, &|_| false),
+            0,
+            "still asked"
+        );
         let released = holds.release_one(first).expect("held");
         assert_eq!(released.first_line, "1");
         assert_eq!(*out.lock().unwrap(), [("one", Release::Person)]);
         assert_eq!(holds.release_one(first), None);
         question.store(false, Ordering::SeqCst);
-        assert_eq!(holds.release_with(&cwd_of, &screen_of), 1);
+        assert_eq!(holds.release_with(&cwd_of, &screen_of, &|_| false), 1);
         assert_eq!(out.lock().unwrap()[1], ("two", Release::Lifted));
         assert!(holds.counts().is_empty());
     }
@@ -586,5 +607,63 @@ mod tests {
             ["a", "d"],
             "the discarded ones are never made"
         );
+    }
+
+    /// Nothing held is made into a pane whose line holds the person's
+    /// unsent text, however long it stays that way and whatever held it;
+    /// what queues behind a draft hold says so; the person can still release
+    /// one at once.
+    #[test]
+    fn nothing_held_is_made_into_a_dirty_draft_however_long_it_waits() {
+        let holds = DeliveryHolds::default();
+        let out = Arc::new(Mutex::new(Vec::<(&str, Release)>::new()));
+        let push = |text: &'static str| {
+            let out = out.clone();
+            Box::new(move |r: Release| out.lock().unwrap().push((text, r))) as Deliver
+        };
+        let (first, _) = holds.hold_as(
+            1,
+            HoldKind::Draft,
+            crate::person_draft::DRAFT_REASON.into(),
+            "timer 2".into(),
+            "check the build".into(),
+            push("timer"),
+        );
+        // A later one only queues behind it, and says what it waits on.
+        let o = out.clone();
+        holds.hold(
+            1,
+            "user".into(),
+            "later".into(),
+            Box::new(move || o.lock().unwrap().push(("later", Release::Lifted))),
+        );
+        // Data safety holds pane 2 for its own reason; its draft is dirty too.
+        holds.hold(2, "user".into(), "safety".into(), Box::new(|| {}));
+        let listed = holds.list(None);
+        assert_eq!(listed[0].kind, HoldKind::Draft);
+        assert_eq!(listed[0].reason, "unsent text you typed");
+        assert_eq!(listed[1].kind, HoldKind::Draft);
+        assert_eq!(listed[1].reason, BEHIND_REASON);
+        assert_eq!(listed[2].kind, HoldKind::DataSafety);
+        let dirty = AtomicBool::new(true);
+        let cwd_of = |_: u32| Some(None);
+        let draft_of = |_: u32| dirty.load(Ordering::SeqCst);
+        for _ in 0..50 {
+            assert_eq!(holds.release_with(&cwd_of, &|_| None, &draft_of), 0);
+        }
+        assert!(
+            out.lock().unwrap().is_empty(),
+            "nothing typed into the draft"
+        );
+        assert_eq!(holds.counts(), vec![(1, 2), (2, 1)]);
+        // The person releases the first: it goes now, draft or not.
+        holds.release_one(first).expect("held");
+        assert_eq!(*out.lock().unwrap(), [("timer", Release::Person)]);
+        // The line is sent or cleared: the rest go, once each.
+        dirty.store(false, Ordering::SeqCst);
+        assert_eq!(holds.release_with(&cwd_of, &|_| None, &draft_of), 2);
+        assert_eq!(holds.release_with(&cwd_of, &|_| None, &draft_of), 0);
+        assert_eq!(out.lock().unwrap().len(), 2);
+        assert!(holds.counts().is_empty());
     }
 }
