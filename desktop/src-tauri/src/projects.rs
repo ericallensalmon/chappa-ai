@@ -52,12 +52,13 @@ use tauri::{AppHandle, Emitter, State};
 use term_core::actor::epoch_ms;
 use term_core::pty::PtySpec;
 use term_core::status::ProcessStatus;
+use term_core::stop::{Plan, StopControl};
 
 use crate::coordination::Coordination;
 use crate::records::RunLedger;
 use crate::registry::{
     actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CreatedEvent, ExitHandler,
-    RecordBinding, Registry, TermId,
+    GracefulStop, RecordBinding, Registry, TermId,
 };
 use crate::roots::{Root, RootKind};
 use crate::scan_config::ScanConfigSource;
@@ -238,6 +239,9 @@ struct ProcessRuntime {
     /// it was trusted at, which every launch passes on (see
     /// [`ProjectRuntime::scan_config`]).
     scan_config: ProjectScanConfig,
+    /// A clean stop is under way: the row reads "Stopping…" and a start
+    /// waits for it, so the next run finds its ports free.
+    stopping: bool,
 }
 
 #[derive(Clone, Default)]
@@ -593,11 +597,12 @@ impl Projects {
     pub fn shutdown(&self, registry: &Registry) {
         let mut inner = self.inner.lock().unwrap();
         inner.shutting_down = true;
+        let mut closing = Vec::new();
         for runtime in inner.runtimes.values_mut() {
             for proc in runtime.processes.values_mut() {
                 proc.generation += 1; // cancels any scheduled respawn
                 if let Some(id) = proc.term_id.take() {
-                    registry.close(id);
+                    closing.push(id);
                 }
                 // Dropping the watcher stops notify → the consumer thread's
                 // channel disconnects and it exits on its next recv.
@@ -607,6 +612,12 @@ impl Projects {
         }
         inner.runtimes.clear();
         inner.notify_changed();
+        // Closed after the lock is released: a close joins the terminal's
+        // pump, which may be waiting on this lock to report an exit.
+        drop(inner);
+        for id in closing {
+            registry.close(id);
+        }
     }
 
     /// The shared state Arc. Helper threads (exit handlers, watcher
@@ -991,6 +1002,20 @@ fn emit_status(
     exit_code: Option<i32>,
     term_id: Option<TermId>,
 ) {
+    emit_process_status(app, project_id, name, status, exit_code, term_id, false);
+}
+
+/// [`emit_status`], saying whether a clean stop is under way (the row reads
+/// "Stopping…" until the event that says it is over).
+fn emit_process_status(
+    app: &AppHandle,
+    project_id: u32,
+    name: &str,
+    status: ProcessStatus,
+    exit_code: Option<i32>,
+    term_id: Option<TermId>,
+    stopping: bool,
+) {
     let _ = app.emit(
         "project://process_status",
         &serde_json::json!({
@@ -999,6 +1024,7 @@ fn emit_status(
             "status": status.as_str(),
             "exit_code": exit_code,
             "term_id": term_id,
+            "stopping": stopping,
         }),
     );
 }
@@ -1117,6 +1143,8 @@ fn spawn_process(
     let cfg = actor_config(spec, None, settings);
     proc.generation += 1;
     proc.spawned_at = Instant::now();
+    // A new run supersedes any stop of the previous one.
+    proc.stopping = false;
     proc.lifecycle.on(ProcessEvent::Spawned, now_ms());
 
     // The FIRST spawn arms the restart_when_changed consumer thread, which
@@ -1133,6 +1161,7 @@ fn spawn_process(
         projects,
         project_id,
         name.to_owned(),
+        proc.generation,
     );
     let record_id = record.as_ref().map(|r| r.record_id.clone());
     let created = match proc.term_id {
@@ -1172,6 +1201,8 @@ fn spawn_process(
     // The control snapshot (and timer name resolution) know
     // which project owns this terminal.
     registry.set_project(term_id, Some(project_id));
+    // A command: a stop gives it the grace period to clean up.
+    registry.set_graceful_stop(term_id);
     // Every successful project-process create — first spawn AND
     // auto-restart/watcher respawn (both funnel through here) — broadcasts
     // `term://created` so a webview that does not already know the terminal
@@ -1226,6 +1257,7 @@ fn make_exit_handler(
     projects: Arc<Mutex<Inner>>,
     project_id: u32,
     process_name: String,
+    spawn_generation: u32,
 ) -> ExitHandler {
     Arc::new(move |_term_id, code, success| {
         let restart_plan = {
@@ -1246,6 +1278,12 @@ fn make_exit_handler(
                 Some(proc) => proc,
                 None => return,
             };
+            // The exit of a run that was stopped, restarted or replaced since
+            // (the hook runs off the pump, so it can arrive after that) is
+            // not news: the newer state stands.
+            if proc.generation != spawn_generation {
+                return;
+            }
             proc.exit_code = code;
             let status = proc
                 .lifecycle
@@ -1340,6 +1378,9 @@ fn respawn_process(
     }
     if proc.lifecycle.status() == ProcessStatus::Stopped {
         return; // stopped-by-user never restarts
+    }
+    if proc.stopping {
+        return; // a stop under way is not undone by a restart signal
     }
     if proc.term_id.is_none() {
         return; // never started: nothing to respawn
@@ -1447,6 +1488,7 @@ fn spawn_ticker(projects: Arc<Mutex<Inner>>) {
         for (project_id, runtime) in inner.runtimes.iter_mut() {
             for (name, proc) in runtime.processes.iter_mut() {
                 if proc.lifecycle.status() == ProcessStatus::Starting
+                    && !proc.stopping
                     && proc.spawned_at.elapsed() >= Duration::from_millis(RUNNING_AFTER_MS)
                 {
                     let status = proc.lifecycle.tick(now);
@@ -3050,6 +3092,9 @@ fn stop_locked(inner: &mut Inner, registry: &Registry, app: &AppHandle, id: u32,
     };
     let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
     proc.generation += 1;
+    // Closed at once, whatever a clean stop was doing (its own end then
+    // finds the terminal gone and leaves the row as this left it).
+    proc.stopping = false;
     if let Some(term_id) = proc.term_id.take() {
         registry.close(term_id);
         source_gone(&sources, &root, name, &proc.def, "was stopped");
@@ -3142,6 +3187,7 @@ fn fresh_runtime(root: &Path, def: ProcessDef) -> ProcessRuntime {
         generation: 0,
         trusted_definition: None,
         scan_config: ProjectScanConfig::None,
+        stopping: false,
     }
 }
 
@@ -3563,6 +3609,7 @@ fn reload_locked(
                         held_back.push(name.clone());
                         let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
                         proc.generation += 1;
+                        proc.stopping = false;
                         if let Some(term_id) = proc.term_id.take() {
                             registry.close(term_id);
                             source_gone(
@@ -3877,9 +3924,10 @@ fn start_yml_reload_consumer(
 /// Start one process. The frontend supplies the frames Channel (per-terminal
 /// webview artifact); the process then runs via the execution profile with its
 /// working_dir/env resolved. Idempotent: starting an already-live process is a
-/// no-op returning its existing term id.
+/// no-op returning its existing term id. A start of a command that is still
+/// stopping waits for the stop to finish, off the main thread.
 #[tauri::command]
-pub fn start_project_process(
+pub async fn start_project_process(
     app: AppHandle,
     registry: State<'_, Registry>,
     projects: State<'_, Projects>,
@@ -3887,11 +3935,18 @@ pub fn start_project_process(
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    Ok(start_process(&app, &registry, &projects, id, name, frames)?)
+    let (registry, projects) = (registry.inner().clone(), projects.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        start_process(&app, &registry, &projects, id, name, frames).map_err(String::from)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Stop one process. Idempotent: stopping a non-running process is a no-op
 /// success (measured, 0.7.1), and a stopped process never auto-restarts.
+/// Answers at once: `stopping: true` while a live command gets its grace
+/// period (the row's events say when it is over). `force` is Force stop.
 #[tauri::command]
 pub fn stop_project_process(
     app: AppHandle,
@@ -3899,15 +3954,31 @@ pub fn stop_project_process(
     projects: State<'_, Projects>,
     id: u32,
     name: String,
-) -> Result<(), String> {
-    Ok(stop_process(&registry, &app, &projects, id, &name)?)
+    force: Option<bool>,
+) -> Result<StopAnswer, String> {
+    let stopping = stop_process(
+        &registry,
+        &app,
+        &projects,
+        id,
+        &name,
+        force.unwrap_or(false),
+    )?;
+    Ok(StopAnswer { stopping })
+}
+
+/// The answer to a stop: whether a clean stop is under way.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StopAnswer {
+    pub stopping: bool,
 }
 
 /// Restart one process: stop if live, then start (a stopped process just
-/// starts — matches the visible actions). Needs a frames Channel because a
-/// never-started process has none yet.
+/// starts — matches the visible actions). The start waits for the stop to
+/// finish, so the new run finds the old one's ports free. Needs a frames
+/// Channel because a never-started process has none yet.
 #[tauri::command]
-pub fn restart_project_process(
+pub async fn restart_project_process(
     app: AppHandle,
     registry: State<'_, Registry>,
     projects: State<'_, Projects>,
@@ -3915,8 +3986,14 @@ pub fn restart_project_process(
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    stop_process(&registry, &app, &projects, id, &name)?;
-    Ok(start_process(&app, &registry, &projects, id, name, frames)?)
+    let (registry, projects) = (registry.inner().clone(), projects.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        stop_process(&registry, &app, &projects, id, &name, false)?;
+        start_process(&app, &registry, &projects, id, name, frames)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(String::from)
 }
 
 // ---- control surface ---------------------------------------------
@@ -3954,6 +4031,9 @@ pub struct ControlLifecycleDto {
     pub status: &'static str,
     pub term_id: Option<TermId>,
     pub pending: bool,
+    /// A clean stop is under way (`status` reads `stopping` meanwhile): the
+    /// stop was accepted and finishes on its own.
+    pub stopping: bool,
 }
 
 impl Projects {
@@ -3984,15 +4064,18 @@ impl Projects {
         Ok(control_project_dto(&inner, project))
     }
 
-    /// Stop one process (idempotency: non-running = no-op success).
+    /// Stop one process (idempotency: non-running = no-op success). Answers
+    /// once the stop is accepted, not after the grace period (`stopping`);
+    /// `force` is Force stop.
     pub fn control_stop(
         &self,
         registry: &Registry,
         id: u32,
         name: &str,
+        force: bool,
     ) -> Result<ControlLifecycleDto, ControlError> {
         let app = self.app_handle()?;
-        stop_process(registry, &app, self, id, name)?;
+        stop_process(registry, &app, self, id, name, force)?;
         self.lifecycle_dto(id, name, false)
     }
 
@@ -4025,7 +4108,8 @@ impl Projects {
     ) -> Result<ControlLifecycleDto, ControlError> {
         let app = self.app_handle()?;
         let before_generation = {
-            let inner = self.store()?;
+            // A stop of this command finishes first (its ports, its files).
+            let inner = wait_stopped(self.store()?, id, name, STOP_WAIT)?;
             let runtime = inner
                 .runtimes
                 .get(&id)
@@ -4108,7 +4192,7 @@ impl Projects {
         match owner {
             Some((pid, name)) => {
                 let app = self.app_handle()?;
-                stop_process(registry, &app, self, pid, &name)?;
+                stop_process(registry, &app, self, pid, &name, false)?;
                 Ok(true)
             }
             None => Ok(false),
@@ -4123,7 +4207,7 @@ impl Projects {
         name: &str,
         wait_ms: u64,
     ) -> Result<ControlLifecycleDto, ControlError> {
-        self.control_stop(registry, id, name)?;
+        self.control_stop(registry, id, name, false)?;
         self.control_start(id, name, wait_ms)
     }
 
@@ -4161,9 +4245,14 @@ fn lifecycle_dto_of(
     ControlLifecycleDto {
         project_id: id,
         name: name.to_owned(),
-        status: proc.lifecycle.status().as_str(),
+        status: if proc.stopping {
+            "stopping"
+        } else {
+            proc.lifecycle.status().as_str()
+        },
         term_id: proc.term_id,
         pending,
+        stopping: proc.stopping,
     }
 }
 
@@ -4176,7 +4265,17 @@ fn control_project_dto(inner: &Inner, p: &project_model::projects::Project) -> C
         open: inner.runtimes.contains_key(&p.id),
         // Same rows the frontend's project view gets (`process_dtos` is empty
         // for a project that is not open, which is exactly this contract).
-        processes: process_dtos(inner, p.id),
+        // For a caller of the control surface a process in its grace period
+        // reads `stopping`; the webview keys its row off the flag instead.
+        processes: process_dtos(inner, p.id)
+            .into_iter()
+            .map(|mut dto| {
+                if dto.stopping {
+                    dto.status = "stopping";
+                }
+                dto
+            })
+            .collect(),
     }
 }
 
@@ -4190,7 +4289,9 @@ fn start_process(
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, ControlError> {
-    let mut inner = projects.store()?;
+    // A stop of this command finishes first: the new run must find the old
+    // one's ports and files released.
+    let mut inner = wait_stopped(projects.store()?, id, &name, STOP_WAIT)?;
     // Live check + clone the owned pieces BEFORE taking `&mut proc` (borrow
     // discipline: `spawn_process` needs `&mut ProcessRuntime` and an owned
     // root, never a live `&ProjectRuntime` at the same time).
@@ -4302,13 +4403,21 @@ fn live_term(proc: &ProcessRuntime) -> Option<TermId> {
 
 /// The stop half of the lifecycle commands; a plain `&Registry` / `&Projects`
 /// pair so commands never construct `tauri::State` by hand.
+///
+/// A live command is stopped cleanly on a thread of its own: it gets an
+/// interrupt and the grace period to clean up, the row reads "Stopping…"
+/// meanwhile, and it reads stopped once nothing the run started is left.
+/// The answer comes at once (`true` = a stop is under way). A second Stop
+/// changes nothing; `force` (Force stop) skips what is left of the grace.
+/// No lock is held while anything waits on the process.
 fn stop_process(
     registry: &Registry,
     app: &AppHandle,
     projects: &Projects,
     id: u32,
     name: &str,
-) -> Result<(), ControlError> {
+    force: bool,
+) -> Result<bool, ControlError> {
     let mut inner = projects.store()?;
     let sources = inner.sources.clone();
     let runtime = inner
@@ -4320,18 +4429,126 @@ fn stop_process(
         .processes
         .get_mut(name)
         .ok_or_else(|| ControlError::no_process(name, id))?;
-    let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
-    proc.generation += 1; // cancels any scheduled auto-restart / watcher respawn
-    let term_id = proc.term_id.take();
-    if let Some(term_id) = term_id {
-        registry.close(term_id);
-        source_gone(&sources, &root, name, &proc.def, "was stopped");
+    if proc.stopping {
+        if force {
+            if let Some(term_id) = proc.term_id {
+                registry.force_stop(term_id);
+            }
+        }
+        return Ok(true);
     }
+    let Some(term_id) = live_term(proc) else {
+        // Nothing running: stopped at once (a dead terminal that lingers is
+        // closed, after the lock is released).
+        let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
+        proc.generation += 1; // cancels any scheduled auto-restart / watcher respawn
+        let term_id = proc.term_id.take();
+        if term_id.is_some() {
+            source_gone(&sources, &root, name, &proc.def, "was stopped");
+        }
+        let exit_code = proc.exit_code;
+        inner.notify_changed();
+        drop(inner);
+        if let Some(term_id) = term_id {
+            registry.close(term_id);
+        }
+        emit_status(app, id, name, status, exit_code, None);
+        return Ok(false);
+    };
+    // Cancels any scheduled auto-restart / watcher respawn, and makes this
+    // run's exit hook stale: the stop decides how the run ends.
+    proc.generation += 1;
+    proc.stopping = true;
+    let (status, exit_code) = (proc.lifecycle.status(), proc.exit_code);
+    inner.notify_changed();
+    drop(inner);
+    emit_process_status(app, id, name, status, exit_code, Some(term_id), true);
+
+    let control = Arc::new(StopControl::new());
+    if force {
+        control.force();
+    }
+    let (registry, app, projects, name) = (
+        registry.clone(),
+        app.clone(),
+        projects.clone(),
+        name.to_owned(),
+    );
+    std::thread::spawn(move || {
+        let end = registry.close_gracefully(term_id, &Plan::native(), control);
+        finish_stop(&projects, &app, id, &name, term_id, end);
+    });
+    Ok(true)
+}
+
+/// The stop of `term_id` is over: the row reads stopped (unless something
+/// newer replaced the run meanwhile), and a start waiting on it goes ahead.
+fn finish_stop(
+    projects: &Projects,
+    app: &AppHandle,
+    id: u32,
+    name: &str,
+    term_id: TermId,
+    end: GracefulStop,
+) {
+    let Ok(mut inner) = projects.store() else {
+        return;
+    };
+    let sources = inner.sources.clone();
+    let Some(runtime) = inner.runtimes.get_mut(&id) else {
+        return;
+    };
+    let root = runtime.root.clone();
+    let Some(proc) = runtime.processes.get_mut(name) else {
+        return;
+    };
+    if !proc.stopping || proc.term_id != Some(term_id) {
+        return;
+    }
+    proc.stopping = false;
+    proc.term_id = None;
+    let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
+    source_gone(&sources, &root, name, &proc.def, "was stopped");
     let exit_code = proc.exit_code;
     inner.notify_changed();
+    drop(inner);
+    if let GracefulStop::Ended(end) = end {
+        log::info!("`{name}` stopped ({})", end.as_str());
+    }
     emit_status(app, id, name, status, exit_code, None);
-    Ok(())
 }
+
+/// Park until the clean stop of `name` (if one is under way) is over, or
+/// `timeout` passes. A start after a stop must find the old run's ports and
+/// files released.
+fn wait_stopped<'a>(
+    mut inner: std::sync::MutexGuard<'a, Inner>,
+    id: u32,
+    name: &str,
+    timeout: Duration,
+) -> Result<std::sync::MutexGuard<'a, Inner>, ControlError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let stopping = inner
+            .runtimes
+            .get(&id)
+            .and_then(|r| r.processes.get(name))
+            .is_some_and(|p| p.stopping);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !stopping || remaining.is_zero() {
+            return Ok(inner);
+        }
+        let changed = inner.changed.clone();
+        inner = match changed.wait_timeout(inner, remaining) {
+            Ok((inner, _)) => inner,
+            Err(_) => return Err(ControlError::Internal("projects state poisoned".to_owned())),
+        };
+    }
+}
+
+/// Longest a start waits for a stop of the same command: the grace period,
+/// the kill and its settling, with room to spare.
+const STOP_WAIT: Duration = Duration::from_secs(15);
 
 /// Build the restart_when_changed watcher for a process. The handle is parked
 /// in `ProcessRuntime` for the process's lifetime (dropping it stops notify);
@@ -4432,6 +4649,9 @@ pub struct ProjectProcessDto {
     /// `RunHead` shape every surface shares).
     pub record_id: Option<String>,
     pub last_run: Option<RunHead>,
+    /// A clean stop is under way: the row reads "Stopping…" and offers
+    /// Force stop until it is over.
+    pub stopping: bool,
 }
 
 impl ProjectProcessDto {
@@ -4466,6 +4686,7 @@ impl ProjectProcessDto {
             disable_auto_rename: record.is_some_and(|r| r.disable_auto_rename),
             record_id: record.and_then(|r| r.record_id.clone()),
             last_run: record.and_then(|r| r.last_run.as_ref().map(Run::head)),
+            stopping: p.stopping,
         }
     }
 }
@@ -5453,6 +5674,7 @@ mod tests {
             generation: 0,
             trusted_definition: None,
             scan_config: ProjectScanConfig::None,
+            stopping: false,
         }
     }
 

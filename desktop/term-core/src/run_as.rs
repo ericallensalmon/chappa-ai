@@ -295,11 +295,7 @@ mod win {
         TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
     };
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, CreateProcessWithLogonW, GetCurrentProcess, GetExitCodeProcess,
@@ -416,28 +412,14 @@ mod win {
     /// is killed when its last handle closes: when the relay ends, however
     /// it ends, nothing it started outlives it.
     fn join_kill_on_close_job() -> io::Result<()> {
-        // SAFETY: the job handle is deliberately leaked: it must stay open
-        // for this process's lifetime.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return Err(last_error("CreateJobObjectW"));
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            ) == 0
-            {
-                return Err(last_error("SetInformationJobObject"));
-            }
-            if AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
-                return Err(last_error("AssignProcessToJobObject"));
-            }
+        let job = crate::stop::job::Job::kill_on_close()
+            .map_err(|e| io::Error::new(e.kind(), format!("a kill-on-close job: {e}")))?;
+        // SAFETY: a live job handle and this process's pseudo-handle.
+        if unsafe { AssignProcessToJobObject(job.raw(), GetCurrentProcess()) } == 0 {
+            return Err(last_error("AssignProcessToJobObject"));
         }
+        // The job must stay open for this process's lifetime.
+        std::mem::forget(job);
         Ok(())
     }
 

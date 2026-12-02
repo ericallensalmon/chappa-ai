@@ -1038,6 +1038,8 @@ export interface ProjectProcessDto {
    *  by Rust; optional only so older fixtures still type. */
   recordId?: string | null;
   lastRun?: RunHeadDto | null;
+  /** A clean stop is under way (see `ProjectProcessStatusEvent.stopping`). */
+  stopping?: boolean;
 }
 
 /** The `open_project` answer: header + process rows + trust-gate state. */
@@ -1064,6 +1066,9 @@ export interface ProjectProcessStatusEvent {
   status: string;
   exit_code: number | null;
   term_id: number | null;
+  /** A clean stop is under way: the row reads "Stopping…" until an event
+   *  without it. Optional so older payloads still type. */
+  stopping?: boolean;
 }
 
 /** A `project://start_requested` event payload: the control
@@ -1442,8 +1447,19 @@ export function startProjectProcess(
   return call("start_project_process", { id, name, frames });
 }
 
-export function stopProjectProcess(id: number, name: string): Promise<void> {
-  return call("stop_project_process", { id, name });
+/** The answer to a stop: `stopping` while a running command gets its grace
+ *  period (its `project://process_status` events say when it is over). */
+export interface StopAnswer {
+  stopping: boolean;
+}
+
+/** Stop one process; `force` (Force stop) skips the grace period. */
+export function stopProjectProcess(
+  id: number,
+  name: string,
+  force?: boolean,
+): Promise<StopAnswer | void> {
+  return call("stop_project_process", force ? { id, name, force } : { id, name });
 }
 
 // --- notification levels ------------------------------------------
@@ -1702,6 +1718,8 @@ export interface WorkspaceStatusEvent {
   status: string;
   exit_code: number | null;
   term_id: number | null;
+  /** A clean stop is under way (see `ProjectProcessStatusEvent.stopping`). */
+  stopping?: boolean;
 }
 
 /** The COMMANDS rows, in stored order. */
@@ -1733,8 +1751,9 @@ export function startWorkspaceCommand(
   return call("start_workspace_command", { name, frames });
 }
 
-export function stopWorkspaceCommand(name: string): Promise<void> {
-  return call("stop_workspace_command", { name });
+/** Stop one workspace command; `force` (Force stop) skips the grace period. */
+export function stopWorkspaceCommand(name: string, force?: boolean): Promise<StopAnswer | void> {
+  return call("stop_workspace_command", force ? { name, force } : { name });
 }
 
 export function restartWorkspaceCommand(

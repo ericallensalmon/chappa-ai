@@ -393,6 +393,15 @@ an_agents_raw_bytes_wait_on_the_persons_line_and_the_persons_go_at_once
 nothing_held_is_made_into_a_dirty_draft_however_long_it_waits
 an_unconfirmed_enter_is_retried_once_and_never_onto_a_question_or_the_persons_typing
 a_swallowed_enter_is_retried_once_but_never_onto_a_question_or_the_persons_typing @unix
+# A stop signals only processes the run owns: never a pid whose identity
+# changed since it was found, never this app or pid 1; a child that left the
+# tree is found by the run's marker; agents and plain terminals get no grace.
+a_reused_pid_is_never_signalled
+ownership_follows_the_tree_and_the_marker_and_rejects_reused_pids
+pid_one_is_never_owned
+a_child_that_left_the_session_is_found_by_its_marker_and_stopped @unix
+without_the_marker_an_escaped_child_is_out_of_reach @unix
+agents_and_plain_terminals_stop_at_once
 
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run

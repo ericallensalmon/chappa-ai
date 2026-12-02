@@ -211,6 +211,10 @@ pub struct CommandBuilder {
     // inherits on purpose; see `inherit_handle`.
     #[cfg_attr(feature = "serde_support", serde(default))]
     inherit: Vec<u64>,
+    // Chappa'Ai change: a job object the child is placed in before it runs
+    // (Windows); see `assign_to_job`.
+    #[cfg_attr(feature = "serde_support", serde(default))]
+    job: Option<u64>,
 }
 
 impl CommandBuilder {
@@ -225,6 +229,7 @@ impl CommandBuilder {
             umask: None,
             controlling_tty: true,
             inherit: Vec::new(),
+            job: None,
         }
     }
 
@@ -238,6 +243,7 @@ impl CommandBuilder {
             umask: None,
             controlling_tty: true,
             inherit: Vec::new(),
+            job: None,
         }
     }
 
@@ -272,6 +278,20 @@ impl CommandBuilder {
         &self.inherit
     }
 
+    /// Chappa'Ai change: on Windows the child is created suspended, placed
+    /// in this job object (a HANDLE value), and only then resumed, so
+    /// nothing it starts can run outside the job. A failed assignment is
+    /// logged and the child runs outside it; the caller checks membership.
+    /// Ignored on Unix. The caller keeps the job open.
+    pub fn assign_to_job(&mut self, raw: u64) {
+        self.job = Some(raw);
+    }
+
+    /// The job object the child is placed in, if any.
+    pub fn job(&self) -> Option<u64> {
+        self.job
+    }
+
     /// Create a new builder instance that will run some idea of a default
     /// program.  Such a builder will panic if `arg` is called on it.
     pub fn new_default_prog() -> Self {
@@ -283,6 +303,7 @@ impl CommandBuilder {
             umask: None,
             controlling_tty: true,
             inherit: Vec::new(),
+            job: None,
         }
     }
 

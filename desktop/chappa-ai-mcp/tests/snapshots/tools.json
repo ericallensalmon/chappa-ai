@@ -460,10 +460,14 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Stop a project process. Stopping a non-running process is a no-op success, never an error.",
+    "description": "Stop a project process. Stopping a non-running process is a no-op success, never an error. A running command gets Ctrl+C and a few seconds to clean up before it and everything it started are killed: the reply comes when the stop is accepted (stopping=true, status \"stopping\"); poll get_project for the end. Stopping again does not shorten the grace; force=true kills at once.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "force": {
+          "description": "Kill at once instead of waiting out the grace period (Force stop).",
+          "type": "boolean"
+        },
         "name": {
           "description": "project process name (as shown by get_project).",
           "type": "string"

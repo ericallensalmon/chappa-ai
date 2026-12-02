@@ -620,8 +620,12 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "stop_process",
-            "description": "Stop a project process. Stopping a non-running process is a no-op success, never an error.",
-            "inputSchema": schema(json!({"project_id": project_id, "name": name}), &["project_id", "name"]),
+            "description": "Stop a project process. Stopping a non-running process is a no-op success, never an error. A running command gets Ctrl+C and a few seconds to clean up before it and everything it started are killed: the reply comes when the stop is accepted (stopping=true, status \"stopping\"); poll get_project for the end. Stopping again does not shorten the grace; force=true kills at once.",
+            "inputSchema": schema(json!({
+                "project_id": project_id,
+                "name": name,
+                "force": {"type": "boolean", "description": "Kill at once instead of waiting out the grace period (Force stop)."},
+            }), &["project_id", "name"]),
             "annotations": annotations(false, false, true),
         }),
         json!({
@@ -1341,7 +1345,7 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
             let project = req_u64(args, "project_id")?;
             let pname = arg_str(args, "name")?;
             let action = name.strip_suffix("_process").unwrap();
-            let body = pick(args, &["wait_ms"]);
+            let body = pick(args, &["wait_ms", "force"]);
             client.request(
                 "POST",
                 &format!(

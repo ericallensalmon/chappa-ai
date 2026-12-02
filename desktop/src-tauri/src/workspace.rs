@@ -61,11 +61,14 @@ use tauri::{AppHandle, Emitter, State};
 use term_core::actor::epoch_ms;
 use term_core::pty::PtySpec;
 use term_core::status::ProcessStatus;
+use term_core::stop::{Plan, StopControl};
 
 use crate::coordination::Coordination;
 use crate::projects::{process_command, ProcessDefDto};
 use crate::records::RunLedger;
-use crate::registry::{actor_config, ChannelSink, ExitHandler, RecordBinding, Registry, TermId};
+use crate::registry::{
+    actor_config, ChannelSink, ExitHandler, GracefulStop, RecordBinding, Registry, TermId,
+};
 use crate::settings::SettingsState;
 use crate::sources::Sources;
 use crate::workspace_file::{self as wsfile, Content};
@@ -101,6 +104,9 @@ struct WsProc {
     /// Started at least once since the app launched (the launch and a first
     /// trust start only the auto-start commands that never ran).
     started_once: bool,
+    /// A clean stop is under way: the row reads "Stopping…" and a start
+    /// waits for it, so the next run finds its ports free.
+    stopping: bool,
 }
 
 fn fresh(def: ProcessDef) -> WsProc {
@@ -118,6 +124,7 @@ fn fresh(def: ProcessDef) -> WsProc {
         trusted_definition: None,
         problem: None,
         started_once: false,
+        stopping: false,
     }
 }
 
@@ -393,14 +400,106 @@ impl Workspace {
 
     /// Stop one command by name (idempotent). `app` may be absent (no
     /// window, as in tests): nothing is told then.
+    ///
+    /// A live command is stopped cleanly on a thread of its own: it gets an
+    /// interrupt and the grace period to clean up, the row reads
+    /// "Stopping…" meanwhile and stopped once nothing the run started is
+    /// left. The answer comes at once (`true` = a stop is under way). A
+    /// second Stop changes nothing; `force` (Force stop) skips what is left
+    /// of the grace.
     pub fn stop(
         &self,
         registry: &Registry,
         app: Option<&AppHandle>,
         name: &str,
-    ) -> Result<(), String> {
+        force: bool,
+    ) -> Result<bool, String> {
         let mut inner = self.lock()?;
-        stop_locked(&mut inner, registry, app, name)
+        let proc = inner
+            .procs
+            .get_mut(name)
+            .ok_or_else(|| format!("no command named `{name}`"))?;
+        if proc.stopping {
+            if force {
+                if let Some(term_id) = proc.term_id {
+                    registry.force_stop(term_id);
+                }
+            }
+            return Ok(true);
+        }
+        let Some(term_id) = live_term(proc) else {
+            stop_locked(&mut inner, registry, app, name)?;
+            return Ok(false);
+        };
+        // Cancels any scheduled auto-restart, and makes this run's exit hook
+        // stale: the stop decides how the run ends.
+        proc.generation += 1;
+        proc.stopping = true;
+        let (status, exit_code) = (proc.lifecycle.status(), proc.exit_code);
+        drop(inner);
+        emit_ws_status(app, name, status, exit_code, Some(term_id), true);
+
+        let control = Arc::new(StopControl::new());
+        if force {
+            control.force();
+        }
+        let (registry, app, workspace, name) = (
+            registry.clone(),
+            app.cloned(),
+            self.clone(),
+            name.to_owned(),
+        );
+        std::thread::spawn(move || {
+            let end = registry.close_gracefully(term_id, &Plan::native(), control);
+            workspace.finish_stop(app.as_ref(), &name, term_id, end);
+        });
+        Ok(true)
+    }
+
+    /// The stop of `term_id` is over: the row reads stopped, unless
+    /// something newer replaced the run meanwhile.
+    fn finish_stop(&self, app: Option<&AppHandle>, name: &str, term_id: TermId, end: GracefulStop) {
+        let Ok(mut inner) = self.lock() else {
+            return;
+        };
+        let file_path = inner.file.as_ref().map(|l| l.file.path.clone());
+        let sources = inner.sources.clone();
+        let Some(proc) = inner.procs.get_mut(name) else {
+            return;
+        };
+        if !proc.stopping || proc.term_id != Some(term_id) {
+            return;
+        }
+        proc.stopping = false;
+        proc.term_id = None;
+        let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
+        if proc.from_file && proc.def.is_source() {
+            if let Some(path) = file_path {
+                sources.process_gone(&path, name, "was stopped");
+            }
+        }
+        let exit_code = proc.exit_code;
+        drop(inner);
+        if let GracefulStop::Ended(end) = end {
+            log::info!("workspace `{name}` stopped ({})", end.as_str());
+        }
+        emit_status(app, name, status, exit_code, None);
+    }
+
+    /// Wait (bounded) until a clean stop of `name`, if one is under way, is
+    /// over: a start after a stop must find the old run's ports released.
+    fn wait_stopped(&self, name: &str) {
+        let deadline = Instant::now() + STOP_WAIT;
+        while Instant::now() < deadline {
+            let stopping = self
+                .lock()
+                .ok()
+                .is_some_and(|inner| inner.procs.get(name).is_some_and(|p| p.stopping));
+            if !stopping {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     /// The status of the workspace file's commands, for a caller of the
@@ -445,11 +544,18 @@ impl Workspace {
     pub fn shutdown(&self, registry: &Registry) {
         let mut inner = self.inner.lock().unwrap();
         inner.shutting_down = true;
+        let mut closing = Vec::new();
         for proc in inner.procs.values_mut() {
             proc.generation += 1; // cancels any scheduled respawn
             if let Some(id) = proc.term_id.take() {
-                registry.close(id);
+                closing.push(id);
             }
+        }
+        // Closed after the lock is released: a close joins the terminal's
+        // pump, which may be waiting on this lock to report an exit.
+        drop(inner);
+        for id in closing {
+            registry.close(id);
         }
     }
 
@@ -669,6 +775,19 @@ fn emit_status(
     exit_code: Option<i32>,
     term_id: Option<TermId>,
 ) {
+    emit_ws_status(app, name, status, exit_code, term_id, false);
+}
+
+/// [`emit_status`], saying whether a clean stop is under way (the row reads
+/// "Stopping…" until the event that says it is over).
+fn emit_ws_status(
+    app: Option<&AppHandle>,
+    name: &str,
+    status: ProcessStatus,
+    exit_code: Option<i32>,
+    term_id: Option<TermId>,
+    stopping: bool,
+) {
     if let Some(app) = app {
         let _ = app.emit(
             "workspace://status",
@@ -677,10 +796,15 @@ fn emit_status(
                 "status": status.as_str(),
                 "exit_code": exit_code,
                 "term_id": term_id,
+                "stopping": stopping,
             }),
         );
     }
 }
+
+/// Longest a start waits for a stop of the same command: the grace period,
+/// the kill and its settling, with room to spare.
+const STOP_WAIT: Duration = Duration::from_secs(15);
 
 /// Tell the window the workspace file changed state (loaded, changed on
 /// disk, trusted, unlinked): it re-reads the rows and the status, and asks
@@ -788,9 +912,18 @@ fn spawn_proc(
     proc.generation += 1;
     proc.spawned_at = Instant::now();
     proc.lifecycle.on(ProcessEvent::Spawned, now_ms());
+    // A new run supersedes any stop of the previous one.
+    proc.stopping = false;
 
     let gone = source.map(|f| (f.sources.clone(), f.file.path.clone()));
-    let on_exit = make_exit_handler(registry.clone(), app.clone(), ws, name.to_owned(), gone);
+    let on_exit = make_exit_handler(
+        registry.clone(),
+        app.clone(),
+        ws,
+        name.to_owned(),
+        gone,
+        proc.generation,
+    );
     let created = match proc.term_id {
         Some(id) => registry.respawn_terminal(
             id,
@@ -820,6 +953,8 @@ fn spawn_proc(
         }
     };
     proc.term_id = Some(term_id);
+    // A command: a stop gives it the grace period to clean up.
+    registry.set_graceful_stop(term_id);
     proc.spawned_def = Some(effective_def(proc, settings));
     proc.started_once = true;
     if let Some(f) = source {
@@ -849,6 +984,7 @@ fn make_exit_handler(
     ws: Arc<Mutex<WsInner>>,
     name: String,
     gone: Option<(Sources, std::path::PathBuf)>,
+    spawn_generation: u32,
 ) -> ExitHandler {
     Arc::new(move |_term_id, code, success| {
         if let Some((sources, file)) = &gone {
@@ -866,6 +1002,12 @@ fn make_exit_handler(
                 Some(proc) => proc,
                 None => return,
             };
+            // The exit of a run that was stopped, restarted or replaced since
+            // (the hook runs off the pump, so it can arrive after that) is
+            // not news: the newer state stands.
+            if proc.generation != spawn_generation {
+                return;
+            }
             proc.exit_code = code;
             let status = proc
                 .lifecycle
@@ -927,6 +1069,9 @@ fn respawn_proc(
     if proc.lifecycle.status() == ProcessStatus::Stopped {
         return; // stopped-by-user never restarts
     }
+    if proc.stopping {
+        return; // a stop under way is not undone by a restart
+    }
     if proc.term_id.is_none() {
         return; // never started: nothing to respawn
     }
@@ -970,6 +1115,7 @@ fn spawn_ticker(ws: Arc<Mutex<WsInner>>) {
         };
         for (name, proc) in inner.procs.iter_mut() {
             if proc.lifecycle.status() == ProcessStatus::Starting
+                && !proc.stopping
                 && proc.spawned_at.elapsed() >= Duration::from_millis(RUNNING_AFTER_MS)
             {
                 let status = proc.lifecycle.tick(now);
@@ -1390,6 +1536,9 @@ fn stop_locked(
         .ok_or_else(|| format!("no command named `{name}`"))?;
     let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
     proc.generation += 1; // cancels any scheduled auto-restart
+                          // Closed at once, whatever a clean stop was doing (its own end then
+                          // finds the terminal gone and leaves the row as this left it).
+    proc.stopping = false;
     if let Some(id) = proc.term_id.take() {
         registry.close(id);
     }
@@ -1838,16 +1987,22 @@ pub fn delete_workspace_command(
 }
 
 /// Start one command. Live → idempotent no-op with its id. `frames` is the
-/// per-terminal channel the registry needs.
+/// per-terminal channel the registry needs. A start of a command that is
+/// still stopping waits for the stop to finish, off the main thread.
 #[tauri::command]
-pub fn start_workspace_command(
+pub async fn start_workspace_command(
     app: AppHandle,
     registry: State<'_, Registry>,
     workspace: State<'_, Workspace>,
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    start_ws(&app, &registry, &workspace, name, frames)
+    let (registry, workspace) = (registry.inner().clone(), workspace.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        start_ws(&app, &registry, &workspace, name, frames)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn start_ws(
@@ -1857,6 +2012,9 @@ fn start_ws(
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
+    // A stop of this command finishes first: the new run must find the old
+    // one's ports and files released.
+    workspace.wait_stopped(&name);
     let mut inner = workspace.lock()?;
     let live = inner.procs.get(&name).and_then(live_term);
     if let Some(id) = live {
@@ -1927,29 +2085,38 @@ fn start_ws(
 
 /// Stop one command. Idempotent: stopping a non-running one is a no-op
 /// success (measured, 0.7.1); a stopped command never auto-restarts.
+/// Answers at once: `stopping: true` while a live command gets its grace
+/// period. `force` is Force stop.
 #[tauri::command]
 pub fn stop_workspace_command(
     app: AppHandle,
     registry: State<'_, Registry>,
     workspace: State<'_, Workspace>,
     name: String,
-) -> Result<(), String> {
-    workspace.stop(&registry, Some(&app), &name)
+    force: Option<bool>,
+) -> Result<crate::projects::StopAnswer, String> {
+    let stopping = workspace.stop(&registry, Some(&app), &name, force.unwrap_or(false))?;
+    Ok(crate::projects::StopAnswer { stopping })
 }
 
 /// Restart one command: stop if live, then start (a stopped one just starts —
-/// matches the visible actions). Needs a frames Channel because a never-started
-/// one has none yet.
+/// matches the visible actions). The start waits for the stop to finish.
+/// Needs a frames Channel because a never-started one has none yet.
 #[tauri::command]
-pub fn restart_workspace_command(
+pub async fn restart_workspace_command(
     app: AppHandle,
     registry: State<'_, Registry>,
     workspace: State<'_, Workspace>,
     name: String,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    workspace.stop(&registry, Some(&app), &name)?;
-    start_ws(&app, &registry, &workspace, name, frames)
+    let (registry, workspace) = (registry.inner().clone(), workspace.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace.stop(&registry, Some(&app), &name, false)?;
+        start_ws(&app, &registry, &workspace, name, frames)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Settings ▸ Workspace: the linked file's status.

@@ -1219,6 +1219,49 @@ describe("App projects", () => {
     panelDispose(app);
   });
 
+  it("a command stopping cleanly reads Stopping… until the stop is over, and its Stop is Force stop meanwhile", async () => {
+    const { api, calls } = projectApi();
+    const forced: boolean[] = [];
+    api.stopProjectProcess = vi.fn(async (id: number, name: string, force?: boolean) => {
+      calls.stopProcess.push([id, name]);
+      forced.push(force === true);
+      return { stopping: true };
+    });
+    const root = document.createElement("div");
+    const app = new App({ root, api, confirm: async () => false, confirmProjectTrust: async () => false });
+    await app.mount();
+    await app.openProject(1);
+    await FLUSH();
+    const name = "import + summarize on open";
+    const first = projectRows(root)[0];
+    const pill = (): string | null | undefined => first.querySelector(".chappa-status-pill")?.textContent;
+    const appAny = app as unknown as { applyProcessStatus: (p: ipc.ProjectProcessStatusEvent) => void };
+
+    click(rowButton(first, "Start"));
+    await FLUSH();
+    appAny.applyProcessStatus({ project_id: 1, name, status: "running", exit_code: null, term_id: 42 });
+    click(rowButton(first, "Stop"));
+    await FLUSH();
+    // Accepted, not over: the row is not stopped yet.
+    expect(pill()).toBe("Stopping…");
+    const force = rowButton(first, "Force stop");
+    expect(force.disabled).toBe(false);
+    expect(rowButton(first, "Start").disabled).toBe(true);
+
+    // A second press of the same button is Force stop.
+    click(force);
+    await FLUSH();
+    expect(forced).toEqual([false, true]);
+    expect(pill()).toBe("Stopping…");
+
+    // The stop is over once nothing is left: stopped, and Stop is Stop again.
+    appAny.applyProcessStatus({ project_id: 1, name, status: "stopped", exit_code: null, term_id: null, stopping: false });
+    expect(pill()).toBe("stopped");
+    expect(rowButton(first, "Stop").disabled).toBe(true);
+    expect(rowButton(first, "Start").disabled).toBe(false);
+    panelDispose(app);
+  });
+
   it("re-Start after a natural exit spawns fresh (dead panel must not eat the start)", async () => {
     const { api, calls } = projectApi();
     const root = document.createElement("div");

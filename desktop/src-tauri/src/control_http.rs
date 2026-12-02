@@ -463,8 +463,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         path: "/projects/{project}/processes/{name}/stop",
-        fields: &[],
-        description: "Stop a project process. Non-running = no-op success (never an error).",
+        fields: &["force?"],
+        description: "Stop a project process. Non-running = no-op success (never an error). A running command is stopped cleanly: Ctrl+C to its foreground program, then (Unix) terminate at 1 s and hangup at 2 s to everything it started, including processes that left its tree but carry its CHAPPA_AI_SPAWN_UUID, and a kill at 3 s (Windows: the job object it runs in). The reply comes when the stop is accepted, not after the grace period: `{status: \"stopping\", stopping: true, term_id}`; `get_project` reads `stopping` until it is over, then `stopped`. Stopping again does not shorten the grace; `force: true` (Force stop) kills at once. The run's record notes the step that ended it (`stopped_by`).",
         handler: stop_process,
         access: Access::Person,
     },
@@ -472,7 +472,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/projects/{project}/processes/{name}/restart",
         fields: &["wait_ms?"],
-        description: "Restart = stop (no-op if not running) then start.",
+        description: "Restart = stop (no-op if not running) then start. The start waits for the stop to finish, so the new run finds the old one's ports free.",
         handler: restart_process,
         access: Access::Person,
     },
@@ -488,8 +488,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         path: "/workspace/commands/{name}/stop",
-        fields: &[],
-        description: "Stop a workspace command (the workspace file's or an app-only one). Non-running = no-op success. Starting one is done from the app (its terminal needs the window).",
+        fields: &["force?"],
+        description: "Stop a workspace command (the workspace file's or an app-only one). Non-running = no-op success. A running one is stopped cleanly, as a project process is (see its stop): the reply comes when the stop is accepted, `{name, stopped: false, stopping: true}`; `force: true` kills at once. Starting one is done from the app (its terminal needs the window).",
         handler: workspace_stop,
         access: Access::Person,
     },
@@ -1960,6 +1960,14 @@ struct WaitBody {
     wait_ms: Option<u64>,
 }
 
+/// A stop's body: `force` skips the grace period (Force stop), the same
+/// permission as a plain stop.
+#[derive(Debug, Deserialize, Default)]
+struct StopBody {
+    #[serde(default)]
+    force: bool,
+}
+
 /// Whether the program in pty `id` turned bracketed paste on.
 fn bracketed_paste_on(registry: &Registry, id: TermId) -> bool {
     registry
@@ -2612,6 +2620,14 @@ fn get_project(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp 
     project_response(state.projects.control_get(id))
 }
 
+fn parse_stop(body: &str) -> Result<StopBody, Resp> {
+    if body.trim().is_empty() {
+        return Ok(StopBody::default());
+    }
+    serde_json::from_str(body)
+        .map_err(|err| json(400, json!({"error": format!("bad body: {err}")})))
+}
+
 fn parse_wait(body: &str) -> Result<u64, Resp> {
     let wait: WaitBody = if body.trim().is_empty() {
         WaitBody::default()
@@ -2660,12 +2676,20 @@ fn start_process(state: &ControlState, params: &Params, _: &str, body: &str) -> 
     lifecycle_response(state.projects.control_start(project, &name, wait_ms))
 }
 
-fn stop_process(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+fn stop_process(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let stop = match parse_stop(body) {
+        Ok(stop) => stop,
+        Err(resp) => return resp,
+    };
     let (project, name) = (
         params.project.unwrap_or_default(),
         params.name.clone().unwrap_or_default(),
     );
-    lifecycle_response(state.projects.control_stop(&state.registry, project, &name))
+    lifecycle_response(
+        state
+            .projects
+            .control_stop(&state.registry, project, &name, stop.force),
+    )
 }
 
 fn restart_process(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
@@ -2688,13 +2712,20 @@ fn workspace_status(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp 
     json(200, state.workspace.file_status_json())
 }
 
-fn workspace_stop(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
+fn workspace_stop(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let stop = match parse_stop(body) {
+        Ok(stop) => stop,
+        Err(resp) => return resp,
+    };
     let name = params.name.clone().unwrap_or_default();
     match state
         .workspace
-        .stop(&state.registry, state.app.as_ref(), &name)
+        .stop(&state.registry, state.app.as_ref(), &name, stop.force)
     {
-        Ok(()) => json(200, json!({"name": name, "stopped": true})),
+        Ok(stopping) => json(
+            200,
+            json!({"name": name, "stopped": !stopping, "stopping": stopping}),
+        ),
         Err(e) if e.starts_with("no command named") => json(404, json!({"error": e})),
         Err(e) => json(500, json!({"error": e})),
     }

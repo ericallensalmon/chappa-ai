@@ -29,6 +29,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use term_core::status::ProcessStatus;
+use term_core::stop::StopEnd;
 
 /// How many output lines (or, for a json-transport agent, typed events) the
 /// automatic tail keeps when a run exits. Enough to read why something
@@ -247,6 +248,14 @@ pub struct Run {
     pub summary_source: Option<SummarySource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
+    /// For a run a clean stop ended: the step it ended after (interrupt,
+    /// terminate, hangup, forced). Only `forced` is worth an error mark.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub stopped_by: Option<StopEnd>,
 }
 
 /// A stored summary: a string, or the `text` of an object an earlier build
@@ -281,6 +290,7 @@ impl Run {
             summary: None,
             summary_source: None,
             session: None,
+            stopped_by: None,
         }
     }
 
@@ -307,6 +317,26 @@ impl Run {
     pub fn stop(&mut self, ended_at_ms: u64) {
         self.status = ProcessStatus::Stopped;
         self.ended_at_ms = Some(ended_at_ms);
+    }
+
+    /// A clean stop ended the run: stopped, with the step that ended it,
+    /// the exit the child reported on the way out (if it was seen) and the
+    /// screen as the stop left it.
+    pub fn stop_cleanly(
+        &mut self,
+        ended_at_ms: u64,
+        end: StopEnd,
+        exit_code: Option<i32>,
+        success: Option<bool>,
+        tail: Vec<Value>,
+    ) {
+        self.status = ProcessStatus::Stopped;
+        self.ended_at_ms = Some(ended_at_ms);
+        self.exit_code = exit_code;
+        self.success = success;
+        self.tail_kind = TailKind::Text;
+        self.tail = tail;
+        self.stopped_by = Some(end);
     }
 
     /// The provider named the session: the id replaces whatever the run
@@ -366,6 +396,7 @@ impl Run {
             summary: self.summary.clone(),
             summary_source: self.summary_source,
             session: self.session.clone(),
+            stopped_by: self.stopped_by,
         }
     }
 }
@@ -397,6 +428,12 @@ pub struct RunHead {
     pub summary_source: Option<SummarySource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub stopped_by: Option<StopEnd>,
 }
 
 /// The outcome of applying a late fact to a record's current run.

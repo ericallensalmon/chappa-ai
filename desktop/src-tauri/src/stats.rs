@@ -30,7 +30,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::{AppHandle, Emitter};
 use term_core::status::ActivityLimiter;
 
@@ -84,7 +84,7 @@ impl Sample {
 }
 
 /// One terminal the poller should sample, as the registry sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatsTarget {
     pub id: TermId,
     /// The pty child pid — the tree root. `None` for a no-pty actor.
@@ -92,6 +92,84 @@ pub struct StatsTarget {
     /// Still `starting`/`running`. A terminal that left those states owes one
     /// final zero and then stops being sampled.
     pub alive: bool,
+    /// The run's marker: a process carrying it in its environment is this
+    /// terminal's even after it left the tree (daemonized, re-parented),
+    /// the same set a stop sweeps.
+    pub marker: Option<String>,
+}
+
+/// Every process reachable from `root` or from one of `marked` (processes
+/// carrying the run's marker), each once, root first. The same walk, and the
+/// same reuse guard, as [`walk_tree`].
+pub fn owned_tree(table: &HashMap<u32, ProcInfo>, root: u32, marked: &[u32]) -> Vec<u32> {
+    let mut out = walk_tree(table, root);
+    let mut seen: HashSet<u32> = out.iter().copied().collect();
+    let mut marked = marked.to_vec();
+    marked.sort_unstable();
+    for seed in marked {
+        if seen.contains(&seed) {
+            continue;
+        }
+        for pid in walk_tree(table, seed) {
+            if seen.insert(pid) {
+                out.push(pid);
+            }
+        }
+    }
+    out
+}
+
+/// Which run marker each process carries, read once per process: only a
+/// pid (with its start time) the poller has not seen before costs an
+/// environment read, so the per-tick cost stays with new processes.
+#[derive(Default)]
+pub struct MarkerCache {
+    seen: HashMap<(u32, u64), Option<String>>,
+}
+
+impl MarkerCache {
+    /// Bring the cache in line with `topology`: forget what is gone, read
+    /// what is new.
+    fn refresh(&mut self, sys: &mut System, topology: &HashMap<u32, ProcInfo>) {
+        self.seen
+            .retain(|(pid, start), _| topology.get(pid).is_some_and(|p| p.start_time == *start));
+        let new: Vec<Pid> = topology
+            .values()
+            .filter(|p| !self.seen.contains_key(&(p.pid, p.start_time)))
+            .map(|p| Pid::from_u32(p.pid))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&new),
+            false,
+            ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+        );
+        let prefix = format!("{}=", term_core::stop::SPAWN_MARKER_ENV);
+        for pid in new {
+            let Some(info) = topology.get(&pid.as_u32()) else {
+                continue;
+            };
+            let marker = sys.process(pid).and_then(|p| {
+                p.environ()
+                    .iter()
+                    .filter_map(|e| e.to_str())
+                    .find_map(|e| e.strip_prefix(prefix.as_str()))
+                    .map(str::to_owned)
+            });
+            self.seen.insert((info.pid, info.start_time), marker);
+        }
+    }
+
+    /// The processes carrying `marker`.
+    fn carrying(&self, marker: &str) -> Vec<u32> {
+        self.seen
+            .iter()
+            .filter(|(_, m)| m.as_deref() == Some(marker))
+            .map(|((pid, _), _)| *pid)
+            .collect()
+    }
 }
 
 /// Every process in `table` reachable downward from `root`, root first.
@@ -309,6 +387,7 @@ pub fn spawn_poller(registry: Registry, app: AppHandle) -> JoinHandle<()> {
         let waker = registry.stats_waker();
         let mut sys = System::new();
         let mut tracker = StatsTracker::default();
+        let mut markers = MarkerCache::default();
         // Logical cores — the denominator `sysinfo`'s per-process percentages
         // are measured against. Read once: it does not change at runtime, and
         // `sysinfo`'s own cpu list would need a cpu refresh to populate.
@@ -327,7 +406,14 @@ pub fn spawn_poller(registry: Registry, app: AppHandle) -> JoinHandle<()> {
                 continue;
             }
             let now_ms = started.elapsed().as_millis() as u64;
-            for (id, sample, seq) in poll_once(&mut sys, &mut tracker, &targets, cores, now_ms) {
+            for (id, sample, seq) in poll_once(
+                &mut sys,
+                &mut tracker,
+                &mut markers,
+                &targets,
+                cores,
+                now_ms,
+            ) {
                 emit(&app, id, sample, seq);
             }
             std::thread::sleep(TICK);
@@ -339,6 +425,7 @@ pub fn spawn_poller(registry: Registry, app: AppHandle) -> JoinHandle<()> {
 fn poll_once(
     sys: &mut System,
     tracker: &mut StatsTracker,
+    markers: &mut MarkerCache,
     targets: &[StatsTarget],
     cores: usize,
     now_ms: u64,
@@ -357,6 +444,11 @@ fn poll_once(
     // `nothing()` reads no per-process counters at all).
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let topology = snapshot(sys);
+    // Environments are read only when some run has a marker, and then
+    // only for processes not seen before.
+    if targets.iter().any(|t| t.alive && t.marker.is_some()) {
+        markers.refresh(sys, &topology);
+    }
 
     let mut trees: Vec<(TermId, u32, Vec<u32>)> = Vec::new();
     let mut wanted: Vec<Pid> = Vec::new();
@@ -368,7 +460,12 @@ fn poll_once(
             continue;
         }
         let Some(root) = target.pid else { continue };
-        let tree = walk_tree(&topology, root);
+        let marked = target
+            .marker
+            .as_deref()
+            .map(|m| markers.carrying(m))
+            .unwrap_or_default();
+        let tree = owned_tree(&topology, root, &marked);
         wanted.extend(tree.iter().map(|pid| Pid::from_u32(*pid)));
         trees.push((target.id, root, tree));
     }
@@ -509,6 +606,28 @@ mod tests {
 
         // An unknown root yields nothing rather than a bogus empty tree root.
         assert!(walk_tree(&t, 12345).is_empty());
+    }
+
+    #[test]
+    fn a_child_that_left_the_tree_counts_when_it_carries_the_run_marker() {
+        // 300 daemonized: re-parented to init, so the walk from the shell
+        // never reaches it; it (and its child) carry the run's marker.
+        let t = table(&[
+            proc_(1, None, 1, 0.0, 0),
+            proc_(100, Some(1), 10, 1.0, 10),
+            proc_(200, Some(100), 20, 2.0, 20),
+            proc_(300, Some(1), 30, 30.0, 30),
+            proc_(301, Some(300), 31, 4.0, 40),
+            proc_(900, Some(1), 11, 99.0, 900),
+        ]);
+        assert_eq!(walk_tree(&t, 100), vec![100, 200]);
+        let tree = owned_tree(&t, 100, &[300]);
+        assert_eq!(tree, vec![100, 200, 300, 301]);
+        let s = aggregate(&t, 100, &tree, 1);
+        assert_eq!(s.subproc_count, 3);
+        assert_eq!(s.mem_bytes, 100 * 1024 * 1024);
+        // A marked pid already in the tree is not counted twice.
+        assert_eq!(owned_tree(&t, 100, &[200]), vec![100, 200]);
     }
 
     #[test]

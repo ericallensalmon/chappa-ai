@@ -48,6 +48,7 @@ use crate::pty::{self, ExitStatus, PtySession, PtySpec};
 use crate::scanner::{KittyEvent, OscEvent, OscScanner, PromptMarkKind};
 use crate::session::{LineMatcher, SessionMatcher};
 use crate::status::ProgramStatus;
+use crate::stop::{self, Found, Plan, StopControl, StopEnd};
 
 /// Re-exported so embedders never need to reach into alacritty_terminal.
 pub use alacritty_terminal::index::Point;
@@ -515,6 +516,9 @@ pub struct TermHandle {
     /// on purpose: the stats poller must be able to read it after the actor
     /// thread has ended, and a pid never changes for the life of the handle.
     pid: Option<u32>,
+    /// What a stop needs to find and signal this run's processes, captured
+    /// at spawn.
+    stop: Arc<StopParts>,
 }
 
 impl Clone for TermHandle {
@@ -526,6 +530,7 @@ impl Clone for TermHandle {
             join: self.join.clone(),
             io: self.io.clone(),
             pid: self.pid,
+            stop: self.stop.clone(),
         }
     }
 }
@@ -750,6 +755,52 @@ impl TermHandle {
         }
     }
 
+    /// Stop the child and everything it started, giving them the grace
+    /// period of `plan` to clean up (see [`crate::stop`]); `control` can cut
+    /// it short. Blocks until nothing is left or the kill is done, and says
+    /// which step that was. The actor keeps running (the pane stays
+    /// readable); shut it down afterwards. A child that runs as another
+    /// account, or an actor without a pty, cannot be signalled from here:
+    /// [`StopEnd::NoGrace`], nothing done.
+    pub fn stop(&self, plan: &Plan, control: &StopControl) -> StopEnd {
+        if self.stop.run_as || self.pid.is_none() {
+            return StopEnd::NoGrace;
+        }
+        let io = self.io.clone();
+        let tx = self.tx.clone();
+        let mut ops = stop::SystemOps {
+            root: self.stop.root,
+            marker: self.stop.marker.clone(),
+            alive: Box::new(move || io.child_alive()),
+            interrupt: Box::new(move || {
+                let _ = tx.send(Control::Interrupt);
+            }),
+            #[cfg(windows)]
+            job: self.stop.job.clone(),
+        };
+        stop::run(&mut ops, plan, control)
+    }
+
+    /// The root's identity and the run's marker: what the processes this
+    /// run owns are found by (the stop, the stats, the quit sweep).
+    pub fn ownership(&self) -> (Option<Found>, Option<String>) {
+        (self.stop.root, self.stop.marker.clone())
+    }
+
+    /// Make closing this terminal, however it closes, end everything its
+    /// child started (Windows: the child's job kills what it holds once the
+    /// terminal lets go of it). For commands; a shell or an agent keeps the
+    /// default, under which a program it launched outlives it. Nothing to
+    /// do on Unix, where a run's processes are found by their marker.
+    pub fn end_tree_on_close(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.stop.job {
+            if let Err(e) = job.set_kill_on_close() {
+                log::warn!("a command's job will not end its processes on close: {e}");
+            }
+        }
+    }
+
     /// Shut the child down, join the actor thread. Re-raises an actor panic (a
     /// panicking engine is a bug the embedder should see).
     pub fn shutdown(self) {
@@ -760,6 +811,36 @@ impl TermHandle {
             if let Err(panic) = join.join() {
                 std::panic::resume_unwind(panic);
             }
+        }
+    }
+}
+
+/// What a stop needs of one spawn: the root's identity (its start time, read
+/// before anything could reap it), the run's marker from the child's
+/// environment, and the job holding it on Windows.
+#[derive(Default)]
+struct StopParts {
+    root: Option<Found>,
+    marker: Option<String>,
+    run_as: bool,
+    #[cfg(windows)]
+    job: Option<Arc<stop::job::Job>>,
+}
+
+impl StopParts {
+    fn of(session: &PtySession, spec: &PtySpec, pid: Option<u32>) -> StopParts {
+        StopParts {
+            root: pid.and_then(|pid| stop::identity_of(pid).map(|start| Found { pid, start })),
+            marker: spec
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == stop::SPAWN_MARKER_ENV)
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty()),
+            run_as: session.runs_as_another_account(),
+            #[cfg(windows)]
+            job: session.job(),
         }
     }
 }
@@ -793,6 +874,8 @@ enum Control {
     Paste(String),
     Mouse(MouseEvent),
     Kill,
+    /// Ctrl+C for the foreground program (the first step of a stop).
+    Interrupt,
     Shutdown,
     /// A no-pty actor's external child exited.
     ChildExited(ExitStatus),
@@ -844,6 +927,7 @@ pub fn spawn_actor(cfg: ActorConfig, events: Sender<TermEvent>) -> pty::Result<T
     let spec = cfg.spec.clone();
     let mut session = PtySession::spawn(&spec)?;
     let pid = session.process_id();
+    let stop = Arc::new(StopParts::of(&session, &spec, pid));
     let reader = session.take_reader()?;
     let writer = Arc::new(Mutex::new(session.writer()?));
 
@@ -859,6 +943,7 @@ pub fn spawn_actor(cfg: ActorConfig, events: Sender<TermEvent>) -> pty::Result<T
         join: Arc::new(Mutex::new(None)),
         io,
         pid,
+        stop,
     };
 
     spawn_actor_thread(
@@ -896,6 +981,7 @@ pub fn spawn_actor_nopty(
         io: Arc::new(IoCounters::new(true)),
         // No pty, no child: nothing for the stats poller to walk.
         pid: None,
+        stop: Arc::new(StopParts::default()),
     };
 
     spawn_actor_thread(cfg, None, events, ctrl_rx, byte_rx, writer, &handle);
@@ -1559,6 +1645,11 @@ impl Actor {
                 }
             }
             Control::Shutdown => self.shutting_down = true,
+            Control::Interrupt => {
+                if let Some(session) = self.session.as_mut().filter(|_| !self.exited) {
+                    session.interrupt();
+                }
+            }
             Control::ChildExited(status) => {
                 if self.child_exited.is_none() {
                     self.child_exited = Some(status);

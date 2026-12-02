@@ -146,6 +146,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-status-pill{font:11px ui-monospace,monospace;color:#6b7280;}
 .chappa-status-pill.running{color:#3fb950;}
 .chappa-status-pill.starting{color:#d29922;}
+.chappa-status-pill.stopping{color:#d29922;}
 .chappa-status-pill.failed{color:#f85149;}
 .chappa-process-actions{display:flex;gap:4px;}
 .chappa-process-btn{flex:none;width:18px;height:18px;border:1px solid #262a31;border-radius:4px;background:#16181d;color:#8b949e;font:10px ui-monospace,monospace;cursor:pointer;padding:0;}
