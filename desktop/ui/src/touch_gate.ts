@@ -71,19 +71,30 @@ export interface SetupChoice {
   attachment: ipc.GateAttachment;
 }
 
-/** The setup choice a platform offers. Pure. Linux has no built-in
- *  authenticator: a security key, touch only. macOS: Touch ID (a Secure
- *  Enclave key). Windows: whatever the system dialog offers (Windows Hello
- *  or a security key). Never a typed secret. */
-export function setupChoice(platform: ipc.GateStatusDto["platform"] | undefined): SetupChoice {
+/** The setup choices a platform offers, the first the main one. Pure.
+ *  Linux has no built-in authenticator: a security key, touch only. macOS:
+ *  Touch ID (a Secure Enclave key). Windows: Windows Hello (made where
+ *  Windows can prove the key stays in the TPM) or a security key, each its
+ *  own system prompt. Never a typed secret. */
+export function setupChoices(platform: ipc.GateStatusDto["platform"] | undefined): SetupChoice[] {
   switch (platform) {
     case "linux":
-      return { label: "Use a security key", attachment: "cross-platform" };
+      return [{ label: "Use a security key", attachment: "cross-platform" }];
     case "macos":
-      return { label: "Set up Touch ID", attachment: "platform" };
+      return [{ label: "Set up Touch ID", attachment: "platform" }];
+    case "windows":
+      return [
+        { label: "Set up Windows Hello", attachment: "platform" },
+        { label: "Use a security key", attachment: "cross-platform" },
+      ];
     default:
-      return { label: "Set up", attachment: "any" };
+      return [{ label: "Set up", attachment: "any" }];
   }
+}
+
+/** The main setup choice. Pure. */
+export function setupChoice(platform: ipc.GateStatusDto["platform"] | undefined): SetupChoice {
+  return setupChoices(platform)[0];
 }
 
 /** The administrator's way out, as the window shows it: plain text, the
@@ -126,8 +137,8 @@ export function setupTitle(platform: ipc.GateStatusDto["platform"] | undefined):
 }
 
 /** A setup choice's key label. Pure. */
-export function choiceLabel(choice: SetupChoice): string {
-  if (choice.attachment === "platform") return "This Mac";
+export function choiceLabel(choice: SetupChoice, platform?: ipc.GateStatusDto["platform"]): string {
+  if (choice.attachment === "platform") return platform === "windows" ? "Windows Hello" : "This Mac";
   if (choice.attachment === "cross-platform") return "Security key";
   return "This computer or security key";
 }
@@ -358,7 +369,10 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
       LINE_CSS,
       "Trusting a project, acknowledging findings, destructive stack actions and widening what agents may " +
         "pass a tool each need a touch of a key you register now — something an agent running on this " +
-        "computer cannot do. One system prompt.",
+        "computer cannot do. " +
+        (status.platform === "windows"
+          ? "Windows Hello may ask twice: once to make the key, once to sign with it."
+          : "One system prompt."),
     ),
   );
   if (status.detail) box.appendChild(el("p", MUTED_CSS, status.detail));
@@ -367,31 +381,37 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
   box.appendChild(error);
   const row = el("div", ROW_CSS);
   const later = el("button", BTN_CSS, "Not now");
-  const choice = setupChoice(status.platform);
-  const setUp = el("button", OK_CSS, choice.label);
-  setUp.dataset.role = "gateSetUp";
-  // No authenticator found at all: nothing to set up with.
-  if (!status.authenticator) setUp.disabled = true;
-  row.append(later, setUp);
+  const choices = setupChoices(status.platform);
+  // The main choice last (next to "Not now" it reads as the default).
+  const buttons = choices.map((choice, i) => {
+    const b = el("button", i === 0 ? OK_CSS : BTN_CSS, choice.label);
+    b.dataset.role = i === 0 ? "gateSetUp" : "gateSetUpAlt";
+    // No authenticator found at all: nothing to set up with.
+    if (!status.authenticator) b.disabled = true;
+    return b;
+  });
+  row.append(later, ...buttons.slice(1), buttons[0]);
   box.appendChild(row);
   return new Promise((resolve) => {
     later.addEventListener("click", () => {
       close();
       resolve(false);
     });
-    setUp.addEventListener("click", () => {
-      setUp.disabled = true;
-      error.textContent = `${status.prompt || promptText}.`;
-      ipc.gateSetup(choiceLabel(choice), choice.attachment).then(
-        () => {
-          close();
-          resolve(true);
-        },
-        (err) => {
-          setUp.disabled = false;
-          error.textContent = String(err);
-        },
-      );
+    choices.forEach((choice, i) => {
+      buttons[i].addEventListener("click", () => {
+        for (const b of buttons) b.disabled = true;
+        error.textContent = `${status.prompt || promptText}.`;
+        ipc.gateSetup(choiceLabel(choice, status.platform), choice.attachment).then(
+          () => {
+            close();
+            resolve(true);
+          },
+          (err) => {
+            for (const b of buttons) b.disabled = false;
+            error.textContent = String(err);
+          },
+        );
+      });
     });
   });
 }

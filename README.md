@@ -390,8 +390,22 @@ running as you can write — the app's config, data or gate state — reads
 as unprotected. Anyone with administrator or root rights can do anything
 on the machine anyway, the gate included.
 
-**Windows Hello without hardware proof.** Current Windows 11 answers a
-Windows Hello registration with self attestation: the key vouches for
+**Windows Hello through the key API.** On Windows, "Set up Windows Hello"
+makes the key through Windows' own key API (`KeyCredentialManager`) first,
+which can hand out the TPM's attestation of the key: the TPM's attestation
+key, certified up to Microsoft's TPM root, certifies that the key was made
+in the TPM and never leaves it. The app checks that proof the way it
+checks a security key's chain, then asks Windows Hello a second time so
+the new key signs the setup itself; every later approval is a Hello prompt
+through the same API. The first time on a machine, Windows may still be
+fetching its attestation certificate: the app then says "Windows is still
+preparing this machine's hardware key proof; try again in a few minutes,
+or use a security key". Where the key API cannot prove the key (no
+attestable TPM, Hello not set up), the registration goes through WebAuthn
+as below. "Use a security key" always goes through WebAuthn.
+
+**Windows Hello without hardware proof.** Through WebAuthn, current
+Windows 11 answers a Windows Hello registration with self attestation: the key vouches for
 itself, with no TPM certificate chain, even on machines whose TPM could
 attest. Without that chain a key a program made in software looks exactly
 like a Hello key, so the app refuses it: "Windows Hello on this version of

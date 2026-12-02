@@ -15,6 +15,7 @@ import {
   formatCountdown,
   offerSetup,
   setupChoice,
+  setupChoices,
   waitingLabel,
 } from "./touch_gate";
 import { GateSection, RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine, unattestedLine } from "./gate_section";
@@ -161,7 +162,8 @@ describe("no typed secrets, and the administrator's way out", () => {
   it("offers only a touch on every platform: never a passphrase or a PIN field", () => {
     expect(setupChoice("linux")).toEqual({ label: "Use a security key", attachment: "cross-platform" });
     expect(setupChoice("macos")).toEqual({ label: "Set up Touch ID", attachment: "platform" });
-    expect(setupChoice("windows")).toEqual({ label: "Set up", attachment: "any" });
+    expect(setupChoice("windows")).toEqual({ label: "Set up Windows Hello", attachment: "platform" });
+    expect(setupChoices("windows")[1]).toEqual({ label: "Use a security key", attachment: "cross-platform" });
     void offerSetup(status({ state: "setup-required", platform: "linux", prompt: "Touch your security key" }));
     expect(document.querySelectorAll('input[type="password"]').length).toBe(0);
     expect(document.body.textContent).not.toMatch(/passphrase field|enter your PIN/i);
@@ -169,6 +171,19 @@ describe("no typed secrets, and the administrator's way out", () => {
       "Touch ID",
     );
     expect(requireLabel("macos")).toBe("Require a security key (Touch ID not accepted)");
+  });
+
+  it("on Windows, setup offers Windows Hello and a security key as separate prompts", async () => {
+    invoke.mockResolvedValue(undefined);
+    void offerSetup(status({ state: "setup-required", platform: "windows", authenticator: "Windows Hello or a security key" }));
+    const hello = document.querySelector<HTMLButtonElement>('[data-role="gateSetUp"]')!;
+    const key = document.querySelector<HTMLButtonElement>('[data-role="gateSetUpAlt"]')!;
+    expect(hello.textContent).toBe("Set up Windows Hello");
+    expect(key.textContent).toBe("Use a security key");
+    hello.click();
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledWith("gate_setup", { label: "Windows Hello", attachment: "platform" });
+    expect(key.disabled).toBe(true);
   });
 
   it("with no authenticator, setup shows the admin command as text and offers no button that runs it", async () => {

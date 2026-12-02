@@ -9,7 +9,8 @@
 
 import * as ipc from "./ipc";
 import { secureStatusCss } from "./security_palette";
-import { UNATTESTED_TEXT, UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoice, withHold } from "./touch_gate";
+import { UNATTESTED_TEXT, UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoices, withHold } from "./touch_gate";
+import type { SetupChoice } from "./touch_gate";
 import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** The touch window choices (minutes; 0 = off). */
@@ -62,6 +63,18 @@ export function statusLine(s: ipc.GateStatusDto): string {
   }
 }
 
+/** The "Add" button's text for a setup choice. Pure. */
+export function addKeyText(choice: SetupChoice, platform: ipc.GateStatusDto["platform"] | undefined): string {
+  if (platform === "linux") return "Add a security key";
+  if (platform === "windows") return choice.attachment === "platform" ? "Add Windows Hello" : "Add a security key";
+  return "Add a key";
+}
+
+/** The label a key added by a setup choice gets. Pure. */
+export function addKeyLabel(choice: SetupChoice, platform: ipc.GateStatusDto["platform"] | undefined): string {
+  return choice.attachment === "platform" ? choiceLabel(choice, platform) : "Spare key";
+}
+
 /** A key's line. Pure. */
 export function keyLine(k: ipc.GateKeyDto, platform?: ipc.GateStatusDto["platform"]): string {
   const kind =
@@ -93,7 +106,9 @@ export class GateSection {
   private readonly windowSelect: HTMLSelectElement;
   private readonly requireBox: HTMLInputElement;
   private readonly setUp: HTMLButtonElement;
+  private readonly setUpAlt: HTMLButtonElement;
   private readonly addKey: HTMLButtonElement;
+  private readonly addKeyAlt: HTMLButtonElement;
   private readonly adminSlot: HTMLDivElement;
   private readonly requireLabel: HTMLElement | null;
   private readonly disable: HTMLButtonElement;
@@ -122,20 +137,25 @@ export class GateSection {
     this.unattested.style.display = "none";
     this.keys = document.createElement("div");
     this.keys.dataset.role = "gateKeys";
-    const choice = () => setupChoice(this.current?.platform);
-    this.setUp = this.button("Set up", "gateSetUp", () =>
-      this.run(() => ipc.gateSetup(choiceLabel(choice()), choice().attachment)),
-    );
-    this.addKey = this.button("Add a key", "gateAddKey", () =>
-      this.run(() => ipc.gateAddKey(choice().attachment === "platform" ? "This Mac" : "Spare key", choice().attachment)),
-    );
+    // The platform's choices: the main one, and on Windows a security key
+    // as the second (each its own system prompt).
+    const choice = (i: number) => setupChoices(this.current?.platform)[i];
+    const platform = () => this.current?.platform;
+    const setUpWith = (i: number) => () =>
+      this.run(() => ipc.gateSetup(choiceLabel(choice(i), platform()), choice(i).attachment));
+    const addWith = (i: number) => () =>
+      this.run(() => ipc.gateAddKey(addKeyLabel(choice(i), platform()), choice(i).attachment));
+    this.setUp = this.button("Set up", "gateSetUp", setUpWith(0));
+    this.setUpAlt = this.button("Use a security key", "gateSetUpAlt", setUpWith(1));
+    this.addKey = this.button("Add a key", "gateAddKey", addWith(0));
+    this.addKeyAlt = this.button("Add a security key", "gateAddKeyAlt", addWith(1));
     this.adminSlot = document.createElement("div");
     this.disable = this.button("Turn off", "gateDisable", () =>
       this.run(() => withHold("Turning the gate off", () => ipc.gateDisable())),
     );
     const buttons = document.createElement("div");
     buttons.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
-    buttons.append(this.setUp, this.addKey, this.disable);
+    buttons.append(this.setUp, this.setUpAlt, this.addKey, this.addKeyAlt, this.disable);
     section.card.appendChild(settingsBlock(this.status, this.unattested, this.keys, buttons, this.error, this.adminSlot));
 
     this.controls = document.createElement("div");
@@ -210,11 +230,19 @@ export class GateSection {
     this.unattested.style.display = unattested ? "" : "none";
     const on = s.state === "on";
     const settingUp = s.state === "setup-required" || s.state === "off";
+    const choices = setupChoices(s.platform);
+    const alt = choices[1];
     this.setUp.style.display = settingUp ? "" : "none";
     this.setUp.disabled = !s.authenticator;
-    this.setUp.textContent = s.state === "off" ? "Turn on again" : setupChoice(s.platform).label;
+    this.setUp.textContent =
+      s.state === "off" ? `Turn on again${alt ? ` with ${choiceLabel(choices[0], s.platform)}` : ""}` : choices[0].label;
+    this.setUpAlt.style.display = settingUp && alt ? "" : "none";
+    this.setUpAlt.disabled = !s.authenticator;
+    this.setUpAlt.textContent = alt ? (s.state === "off" ? "Turn on again with a security key" : alt.label) : "";
     this.addKey.style.display = on ? "" : "none";
-    this.addKey.textContent = s.platform === "linux" ? "Add a security key" : "Add a key";
+    this.addKey.textContent = addKeyText(choices[0], s.platform);
+    this.addKeyAlt.style.display = on && alt ? "" : "none";
+    this.addKeyAlt.textContent = alt ? addKeyText(alt, s.platform) : "";
     this.adminSlot.replaceChildren();
     if (s.state === "setup-required" && s.adminCommand) this.adminSlot.appendChild(adminHelp(s));
     if (this.requireLabel) this.requireLabel.textContent = requireLabel(s.platform);
