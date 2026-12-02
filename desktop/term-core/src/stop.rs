@@ -277,8 +277,14 @@ pub trait StopOps {
     fn interrupt(&mut self);
     /// Every process the run owns now, the root included.
     fn scan(&mut self) -> Vec<Found>;
-    /// The identity `pid` has now; `None` once it is gone (a zombie is gone).
+    /// The identity `pid` has now; `None` once it is gone (a zombie is gone)
+    /// or while it cannot be read because it is on its way out.
     fn identity(&mut self, pid: u32) -> Option<u64>;
+    /// Whether `pid` is still exiting: no longer readable, but not yet done
+    /// letting go of what it held (see [`exiting`]).
+    fn exiting(&mut self, _pid: u32) -> bool {
+        false
+    }
     /// Send `signal` to one process. Called only right after its identity
     /// was checked.
     fn signal(&mut self, pid: u32, signal: Signal);
@@ -357,8 +363,16 @@ fn merge(found: &mut Vec<Found>, more: Vec<Found>) {
     }
 }
 
+/// Nothing in `found` is running or still exiting. A process killed a moment
+/// ago may be unreadable while it still holds its files and sockets; the
+/// stop is not over until it has let go of them, or a restart could find
+/// its port still taken.
 fn all_gone(ops: &mut dyn StopOps, found: &[Found]) -> bool {
-    !ops.root_alive() && found.iter().all(|p| ops.identity(p.pid) != Some(p.start))
+    !ops.root_alive()
+        && found.iter().all(|p| match ops.identity(p.pid) {
+            Some(start) => start != p.start,
+            None => !ops.exiting(p.pid),
+        })
 }
 
 /// Wait until nothing in `found` is left (true) or the deadline passes
@@ -428,6 +442,65 @@ pub fn identity_of(pid: u32) -> Option<u64> {
     sys.process(pid)
         .filter(|p| !gone(p))
         .map(|p| p.start_time())
+}
+
+/// Whether `pid` is a process still on its way out: one the kernel still
+/// holds, not yet a zombie. On macOS a process being torn down stops
+/// answering for itself (its info reads fail, so [`identity_of`] says
+/// `None`) a little before its open files are closed, listening sockets
+/// included; as a zombie it holds nothing. The kernel's own process entry
+/// still shows it, running, until then. Elsewhere an exiting process stays
+/// readable until it is a zombie, so this is never true.
+#[cfg(target_os = "macos")]
+pub fn exiting(pid: u32) -> bool {
+    /// The head of the kernel's `kinfo_proc` (its `extern_proc`), up to
+    /// the fields read here.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Head {
+        _start: [i64; 2],
+        _vmspace: usize,
+        _sigacts: usize,
+        _flag: i32,
+        stat: i8,
+        pid: i32,
+    }
+    /// `p_stat` of a process that has exited and waits to be reaped.
+    const SZOMB: i8 = 5;
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 1 {
+        return false;
+    }
+    // Larger than a `kinfo_proc` (648 bytes), 8-byte aligned.
+    let mut buf = [0u64; 128];
+    let mut len: libc::size_t = std::mem::size_of_val(&buf);
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    // SAFETY: a read-only sysctl into a buffer of the length given.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 || len < std::mem::size_of::<Head>() {
+        // No entry: reaped, or never there.
+        return false;
+    }
+    // SAFETY: at least a `Head`'s worth of bytes was written to an aligned
+    // buffer.
+    let head: Head = unsafe { std::ptr::read(buf.as_ptr().cast()) };
+    head.pid == pid && head.stat != SZOMB
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn exiting(_pid: u32) -> bool {
+    false
 }
 
 fn gone(p: &sysinfo::Process) -> bool {
@@ -512,6 +585,10 @@ impl StopOps for SystemOps {
 
     fn identity(&mut self, pid: u32) -> Option<u64> {
         identity_of(pid)
+    }
+
+    fn exiting(&mut self, pid: u32) -> bool {
+        exiting(pid)
     }
 
     fn signal(&mut self, pid: u32, signal: Signal) {
@@ -758,6 +835,10 @@ mod tests {
         foreign: HashSet<u32>,
         extra_scan: Vec<Found>,
         rest_killed: bool,
+        /// pid → how many more times it reads as still exiting once killed
+        /// (unreadable, but not yet done letting go of what it held).
+        linger: HashMap<u32, usize>,
+        exiting: HashMap<u32, usize>,
     }
 
     impl Fake {
@@ -777,6 +858,9 @@ mod tests {
             if signal == Signal::Kill || self.dies_on.get(&pid).is_some_and(|d| d.contains(&signal))
             {
                 self.alive.remove(&pid);
+                if let Some(n) = self.linger.remove(&pid) {
+                    self.exiting.insert(pid, n);
+                }
             }
         }
     }
@@ -814,6 +898,16 @@ mod tests {
 
         fn identity(&mut self, pid: u32) -> Option<u64> {
             self.alive.get(&pid).copied()
+        }
+
+        fn exiting(&mut self, pid: u32) -> bool {
+            match self.exiting.get_mut(&pid) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    true
+                }
+                _ => false,
+            }
         }
 
         fn signal(&mut self, pid: u32, signal: Signal) {
@@ -899,6 +993,29 @@ mod tests {
             StopEnd::Interrupt
         );
         assert!(fake.sent.is_empty());
+    }
+
+    #[test]
+    fn a_killed_process_still_exiting_is_waited_for_before_the_stop_ends() {
+        // Killed, it can no longer be read but is still letting go of its
+        // files and sockets for a few more looks: the stop is not over
+        // until it is done, so a restart never finds its port taken.
+        let plan = Plan {
+            poll: Duration::from_millis(5),
+            settle: Duration::from_secs(2),
+            ..Plan::interrupt_then_kill(Duration::from_millis(40))
+        };
+        let mut fake = Fake::with(&[(10, 1, &[Signal::Interrupt]), (11, 2, &[])]);
+        fake.linger.insert(11, 6);
+        let started = Instant::now();
+        assert_eq!(run(&mut fake, &plan, &StopControl::new()), StopEnd::Forced);
+        assert_eq!(
+            fake.exiting.get(&11),
+            Some(&0),
+            "the stop ended while a killed process was still exiting"
+        );
+        // It ends as soon as the process is done, not at the settle's end.
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
