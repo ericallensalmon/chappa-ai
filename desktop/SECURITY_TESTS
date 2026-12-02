@@ -236,6 +236,26 @@ a_hello_key_without_hardware_proof_counts_only_under_the_admin_policy_and_says_s
 a_hello_key_without_the_policy_sits_out_beside_a_security_key
 the_runner_counts_a_hello_key_without_hardware_proof_only_under_the_admin_policy
 
+# A Windows Hello key made through Windows' key API counts as hardware only
+# with the TPM's attestation: the AIK chains to a bundled TPM root and
+# signed the certify, the certify names the key blob's public area, that
+# key is the credential's and never leaves the TPM, the buffers parse
+# exactly; the key signs the registration's challenge itself, and the
+# interface mark in the signed state must match the registration.
+a_hello_key_from_the_key_api_with_tpm_attestation_registers_as_a_hardware_platform_key
+every_check_of_a_good_key_api_attestation_passes
+a_key_api_attestation_chained_to_an_unknown_root_is_refused
+a_key_api_attestation_with_a_bad_aik_signature_is_refused
+a_key_api_attestation_certifying_another_key_than_its_key_blob_is_refused
+a_key_api_attestation_of_another_public_key_than_the_credentials_is_refused
+a_key_api_attestation_of_a_key_that_can_leave_the_tpm_is_refused
+a_truncated_key_api_attestation_is_refused_at_every_length
+a_key_api_attestation_with_trailing_bytes_is_refused
+the_chain_buffer_may_carry_its_certificates_one_after_another_or_in_a_pkcs7_bundle
+a_key_api_registration_needs_the_keys_own_signature_over_its_challenge
+the_key_api_mark_must_match_the_registration
+a_state_without_the_interface_mark_reads_as_before
+
 # The stack runner checks the person's proof itself: acknowledgements,
 # destructive actions and person-only moves need the person's signed grant
 # for exactly that call (and the launch MAC when the app launched it); the

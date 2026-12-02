@@ -50,7 +50,7 @@ pub fn auth_data(flags: u8, attested: Option<(&[u8], &[u8])>) -> Vec<u8> {
     out
 }
 
-fn cbor(v: &Value) -> Vec<u8> {
+pub(crate) fn cbor(v: &Value) -> Vec<u8> {
     let mut out = Vec::new();
     ciborium::into_writer(v, &mut out).expect("CBOR writes to memory");
     out
@@ -89,7 +89,7 @@ fn attestation_object(fmt: &str, alg: i64, sig: Vec<u8>, auth: Vec<u8>) -> Vec<u
     ]))
 }
 
-fn signed_bytes(auth: &[u8], client_data_json: &[u8]) -> Vec<u8> {
+pub(crate) fn signed_bytes(auth: &[u8], client_data_json: &[u8]) -> Vec<u8> {
     let mut msg = auth.to_vec();
     msg.extend_from_slice(&sha256(client_data_json));
     msg
@@ -161,6 +161,18 @@ pub fn enclave_registration(
 
 /// A Secure Enclave assertion: `sign` signs with the key (raising Touch ID).
 pub fn enclave_assertion(
+    credential_id: &[u8],
+    client_data_json: &[u8],
+    sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, AuthError>,
+) -> Result<Assertion, AuthError> {
+    own_assertion(credential_id, client_data_json, sign)
+}
+
+/// An assertion by a credential the app made itself: authenticator data
+/// the app writes (presence and verification, which the backend enforced
+/// by asking the system before signing) and `sign`'s signature over it and
+/// the client data hash.
+pub(crate) fn own_assertion(
     credential_id: &[u8],
     client_data_json: &[u8],
     sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, AuthError>,

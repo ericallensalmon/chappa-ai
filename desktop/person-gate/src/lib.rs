@@ -22,7 +22,9 @@
 //! - [`grant`]: remembered decisions, each signed by a registered key over
 //!   its own hash, so no plain allow flag exists to hand-write.
 //!
-//! Backends: Windows (`webauthn.dll`) in `windows`; macOS (a Secure
+//! Backends: Windows (`webauthn.dll`) in `windows`, Windows Hello through
+//! the system's key API with TPM attestation in `windows_hello` (checks in
+//! [`keycred`]); macOS (a Secure
 //! Enclave key behind Touch ID) in `macos`; Linux (security keys over
 //! CTAP2 or U2F on hidraw, touch only, see [`ctap`]) in
 //! `linux`. The software authenticator in `soft` exists only under the
@@ -41,6 +43,7 @@ mod chain;
 pub mod cose;
 pub mod ctap;
 pub mod grant;
+pub mod keycred;
 pub mod local;
 pub mod ops;
 pub mod proof;
@@ -62,6 +65,8 @@ pub mod linux;
 pub mod macos;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_hello;
 
 use ring::digest;
 

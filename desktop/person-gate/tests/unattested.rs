@@ -41,6 +41,7 @@ fn genesis_with(auth: &SoftAuthenticator, mark: Attestation) -> GateLog {
                 client_data_json: Vec::new(),
             },
             attestation: mark,
+            api: Default::default(),
         }],
     };
     let challenge = registration_challenge("", &body, None);

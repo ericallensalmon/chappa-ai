@@ -51,6 +51,36 @@ pub struct Settings {
     pub require_security_key: bool,
 }
 
+/// Which system interface made a credential, so the app asks the same
+/// one for its assertions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CredentialApi {
+    /// The platform's authenticator interface: WebAuthn on Windows, CTAP
+    /// on Linux, the Secure Enclave key on macOS.
+    #[default]
+    Standard,
+    /// Windows' own key API (`KeyCredentialManager`), with the TPM's
+    /// attestation of the key ([`crate::keycred`]).
+    WindowsKeyCredential,
+}
+
+impl CredentialApi {
+    pub fn is_standard(&self) -> bool {
+        *self == CredentialApi::Standard
+    }
+
+    /// The interface a registration's attestation format comes from.
+    pub fn of_registration(reg: &Registration) -> CredentialApi {
+        match crate::attest::summary(&reg.attestation_object) {
+            Some(s) if s.fmt == crate::keycred::FMT_KEY_CREDENTIAL => {
+                CredentialApi::WindowsKeyCredential
+            }
+            _ => CredentialApi::Standard,
+        }
+    }
+}
+
 /// A registered key: its label, when it was added, and the registration
 /// that proves it is hardware.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +96,11 @@ pub struct Credential {
     /// machine policy allows it.
     #[serde(default, skip_serializing_if = "Attestation::is_hardware")]
     pub attestation: Attestation,
+    /// Which interface made the key. Left out for the standard one, so
+    /// every state written before this field existed hashes and verifies
+    /// as it did. Must match the registration's format.
+    #[serde(default, skip_serializing_if = "CredentialApi::is_standard")]
+    pub api: CredentialApi,
 }
 
 /// The whole state at one point.
@@ -109,10 +144,11 @@ pub fn entry_hash(e: &Entry) -> String {
 
 /// The challenge the registrations new in `body` are made over: `body`
 /// with every registration not in `previous` blanked, after `prev`. A new
-/// credential's attestation mark is blanked too: it is decided from what
-/// the authenticator answers, so it cannot be known before the challenge.
-/// It is no weaker for it: the mark must match the registration (checked
-/// in [`verify_entry`]), and every later entry's approval signs it.
+/// credential's attestation and interface marks are blanked too: they are
+/// decided from what the authenticator answers, so they cannot be known
+/// before the challenge. It is no weaker for it: each mark must match the
+/// registration (checked in [`verify_entry`]), and every later entry's
+/// approval signs it.
 pub fn registration_challenge(
     prev: &str,
     body: &StateBody,
@@ -126,6 +162,7 @@ pub fn registration_challenge(
                 client_data_json: Vec::new(),
             };
             c.attestation = Attestation::Hardware;
+            c.api = CredentialApi::Standard;
         }
     }
     tagged_hash("state-register", &[prev.as_bytes(), &json(&template)])
@@ -147,6 +184,8 @@ pub struct Key {
     pub added: u64,
     pub key: VerifiedKey,
     pub attestation: Attestation,
+    /// Which interface made it.
+    pub api: CredentialApi,
     /// Its credential's position in the state's `credentials`.
     pub credential: usize,
 }
@@ -291,10 +330,19 @@ pub fn verify_entry(
             uncounted.push(c.label.clone());
             continue;
         }
+        // The interface mark decides which system the app asks for this
+        // key's approvals: it must be the one the registration came from.
+        if c.api != CredentialApi::of_registration(&c.registration) {
+            return Err(GateError::refused(
+                "a key's interface mark does not match its registration",
+            ));
+        }
         let known = previous.and_then(|p| {
             p.keys.iter().find(|k| {
                 let pc = &p.body.credentials[k.credential];
-                pc.registration == c.registration && pc.attestation == c.attestation
+                pc.registration == c.registration
+                    && pc.attestation == c.attestation
+                    && pc.api == c.api
             })
         });
         let key = match known {
@@ -318,6 +366,7 @@ pub fn verify_entry(
             added: c.added,
             key,
             attestation: c.attestation,
+            api: c.api,
             credential: slot,
         });
     }
