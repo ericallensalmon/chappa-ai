@@ -8,7 +8,9 @@
 //!   thread pushes byte chunks into a second channel that is drained and
 //!   parsed immediately on arrival.
 //! - `Event::PtyWrite` from the terminal (DA/DSR/CPR replies) loops back into
-//!   the pty writer.
+//!   the pty writer; `Event::ColorRequest` (OSC 4/10/11/12 queries) is
+//!   answered from the program's own colours, else the active palette, in
+//!   stream order with the other replies.
 //! - A frame is emitted only when there is damage AND no un-acked frame is
 //!   outstanding; damage self-coalesces between acks.
 //! - The child exiting does NOT end the thread: the actor reports `Exited`
@@ -21,7 +23,7 @@
 //! map viewport rows onto scrollback lines. Alacritty's grid lines are
 //! converted at the boundary.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -39,13 +41,13 @@ use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, LineDamageBounds, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
-use crate::color::{self, Rgba};
+use crate::color::{self, ColorScheme, Rgba, TerminalTheme};
 use crate::frame::encoded_len;
 use crate::keys::{
     encode_key, encode_mouse, encode_paste, Key, KeyEvent, ModeSnapshot, MouseEvent, MouseProto,
 };
 use crate::pty::{self, ExitStatus, PtySession, PtySpec};
-use crate::scanner::{KittyEvent, OscEvent, OscScanner, PromptMarkKind};
+use crate::scanner::{KittyEvent, OscEvent, OscScanner, PromptMarkKind, SchemeEvent};
 use crate::session::{LineMatcher, SessionMatcher};
 use crate::status::ProgramStatus;
 use crate::stop::{self, Found, Plan, StopControl, StopEnd};
@@ -88,6 +90,9 @@ pub struct ActorConfig {
     /// stream is not inspected. The OSC `777;session;<id>` announcement is
     /// honoured regardless.
     pub session_matcher: Option<SessionMatcher>,
+    /// The palette and scheme to draw with from the first frame; replaced
+    /// live by [`TermHandle::set_theme`].
+    pub theme: TerminalTheme,
 }
 
 impl Default for ActorConfig {
@@ -98,6 +103,7 @@ impl Default for ActorConfig {
             synthetic_prompt_marks: false,
             wheel_speed: 3,
             session_matcher: None,
+            theme: TerminalTheme::default(),
         }
     }
 }
@@ -697,6 +703,14 @@ impl TermHandle {
         let _ = self.tx.send(Control::SetWheelSpeed(speed));
     }
 
+    /// Draw with another palette and scheme from the next frame on, which is
+    /// Full so every cell repaints. Colours the program set itself stay. A
+    /// program that asked to hear about scheme changes (mode 2031) gets the
+    /// report when anything changed.
+    pub fn set_theme(&self, theme: TerminalTheme) {
+        let _ = self.tx.send(Control::SetTheme(theme));
+    }
+
     /// Move the viewport to the next/previous match (relative to the current
     /// viewport), centered-ish. Wraps around the whole grid; no-op when no
     /// matches exist. Forces a Full frame so the fresh matches repaint.
@@ -865,6 +879,7 @@ enum Control {
     SearchNav(SearchNavDir),
     SetSyntheticMarks(bool),
     SetWheelSpeed(u8),
+    SetTheme(TerminalTheme),
     GetModes(ModesReply),
     CursorLine(CursorLineReply),
     Ack(u32),
@@ -1110,11 +1125,51 @@ impl LinkState {
     }
 }
 
+/// A reply the terminal owes the program, held until the parser returns
+/// when it needs the terminal's state to be worded.
+enum Reply {
+    Text(String),
+    /// An OSC 4/10/11/12 query: the slot asked about and the formatter of
+    /// the answer.
+    Color(usize, ColorFormat),
+}
+
+/// What `Event::ColorRequest` carries to word its answer.
+type ColorFormat = Arc<dyn Fn(alacritty_terminal::vte::ansi::Rgb) -> String + Send + Sync>;
+
+/// The DECRQM answer the terminal gives for mode 2031, which it does not
+/// know ("not recognised"); the listener puts the real state in its place.
+const SCHEME_MODE_UNKNOWN: &str = "\x1b[?2031;0$y";
+
 /// The listener handed to `Term`; forwards interesting `Event`s outward and
 /// loops `Event::PtyWrite` back into the pty writer.
+///
+/// Colour queries are answered once the parser returns (the colour comes
+/// from the term, which is busy parsing while this runs); every reply after
+/// one waits in `replies` too, so a program that asks for a colour and then
+/// for the device attributes still hears the two answers in that order.
 struct ActorListener {
     events: Sender<TermEvent>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+    /// Mode 2031 (scheme reports), shared with the actor that sets it.
+    scheme_reports: Arc<AtomicBool>,
+}
+
+impl ActorListener {
+    fn reply(&self, reply: Reply) {
+        let mut queue = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+        match reply {
+            Reply::Text(text) if queue.is_empty() => {
+                drop(queue);
+                if let Ok(mut writer) = self.writer.lock() {
+                    let _ = writer.write_all(text.as_bytes());
+                    let _ = writer.flush();
+                }
+            }
+            reply => queue.push_back(reply),
+        }
+    }
 }
 
 impl EventListener for ActorListener {
@@ -1130,16 +1185,24 @@ impl EventListener for ActorListener {
                 let _ = self.events.send(TermEvent::Bell);
             }
             Event::PtyWrite(text) => {
-                if let Ok(mut writer) = self.writer.lock() {
-                    let _ = writer.write_all(text.as_bytes());
-                    let _ = writer.flush();
-                }
+                let text = if text == SCHEME_MODE_UNKNOWN {
+                    let state = if self.scheme_reports.load(Ordering::Relaxed) {
+                        1
+                    } else {
+                        2
+                    };
+                    format!("\x1b[?2031;{state}$y")
+                } else {
+                    text
+                };
+                self.reply(Reply::Text(text));
             }
+            Event::ColorRequest(index, format) => self.reply(Reply::Color(index, format)),
             Event::ClipboardStore(_, text) => {
                 let _ = self.events.send(TermEvent::Clipboard(text));
             }
-            // ClipboardLoad / ColorRequest / TextAreaSizeRequest / ChildExit
-            // are the embedder's (or a wider harness's) job, not the actor's.
+            // ClipboardLoad / TextAreaSizeRequest / ChildExit are the
+            // embedder's (or a wider harness's) job, not the actor's.
             _ => {}
         }
     }
@@ -1193,6 +1256,16 @@ struct Actor {
     synthetic_prompt_marks: bool,
     wheel_speed: u8,
 
+    /// The palette cells resolve against and the scheme reported to
+    /// programs; replaced by `Control::SetTheme`.
+    theme: TerminalTheme,
+    /// Mode 2031: the program wants a scheme report on every theme change.
+    /// Shared with the listener, which answers the mode's DECRQM.
+    scheme_reports: Arc<AtomicBool>,
+    /// Replies the listener held for the parser to return (see
+    /// [`ActorListener`]).
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+
     child_exited: Option<ExitStatus>,
     eof_received: bool,
     exit_deadline: Option<Instant>,
@@ -1214,9 +1287,13 @@ impl Actor {
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
         io: Arc<IoCounters>,
     ) -> Self {
+        let replies = Arc::new(Mutex::new(VecDeque::new()));
+        let scheme_reports = Arc::new(AtomicBool::new(false));
         let listener = ActorListener {
             events: events.clone(),
             writer: writer.clone(),
+            replies: replies.clone(),
+            scheme_reports: scheme_reports.clone(),
         };
         let size = TermSize::new(cfg.spec.cols as usize, cfg.spec.rows as usize);
         let config = Config {
@@ -1249,6 +1326,9 @@ impl Actor {
             kitty_stack: Vec::new(),
             synthetic_prompt_marks: cfg.synthetic_prompt_marks,
             wheel_speed: cfg.wheel_speed,
+            theme: cfg.theme,
+            scheme_reports,
+            replies,
             child_exited: None,
             eof_received: false,
             exit_deadline: None,
@@ -1353,13 +1433,17 @@ impl Actor {
         // Code fell back to plain Enter for Shift+Enter when run on the host.
         // Kitty handling touches only our own flag stack, never `Term`,
         // so pre-advance processing is safe.
+        // The scheme query is answered here for the same reason.
         for event in &events {
-            if let OscEvent::Kitty(kitty) = event {
-                self.on_kitty(*kitty);
+            match event {
+                OscEvent::Kitty(kitty) => self.on_kitty(*kitty),
+                OscEvent::Scheme(scheme) => self.on_scheme(*scheme),
+                _ => {}
             }
         }
 
         self.processor.advance(&mut self.term, bytes);
+        self.flush_replies();
 
         for event in events {
             match event {
@@ -1400,7 +1484,7 @@ impl Actor {
                 OscEvent::Status { state } => {
                     let _ = self.events.send(TermEvent::Status(state));
                 }
-                OscEvent::Kitty(_) => {} // handled pre-advance above
+                OscEvent::Kitty(_) | OscEvent::Scheme(_) => {} // handled pre-advance above
             }
         }
     }
@@ -1452,7 +1536,56 @@ impl Actor {
             KittyEvent::Reset => {
                 self.kitty_stack.clear();
                 self.kitty_flags = 0;
+                // RIS resets every mode, scheme reports included.
+                self.scheme_reports.store(false, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// `CSI ? 996 n` and mode 2031, which the embedded terminal ignores.
+    fn on_scheme(&mut self, event: SchemeEvent) {
+        match event {
+            SchemeEvent::Query => self.write_pty(scheme_report(self.theme.scheme).as_bytes()),
+            SchemeEvent::Notify(on) => self.scheme_reports.store(on, Ordering::Relaxed),
+        }
+    }
+
+    /// Write the replies the listener held while the parser ran, in order;
+    /// a colour query is answered with what the terminal shows for that
+    /// slot: the program's own setting, else the active palette.
+    fn flush_replies(&mut self) {
+        let held: Vec<Reply> = {
+            let mut queue = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+            queue.drain(..).collect()
+        };
+        for reply in held {
+            match reply {
+                Reply::Text(text) => self.write_pty(text.as_bytes()),
+                Reply::Color(index, format) => {
+                    if let Some(c) = color::slot(self.term.colors(), &self.theme.palette, index) {
+                        let rgb = alacritty_terminal::vte::ansi::Rgb {
+                            r: c.r,
+                            g: c.g,
+                            b: c.b,
+                        };
+                        self.write_pty(format(rgb).as_bytes());
+                    }
+                }
+            }
+        }
+    }
+
+    /// A new palette and scheme: repaint everything, and tell a program
+    /// that asked for scheme reports.
+    fn set_theme(&mut self, theme: TerminalTheme) {
+        if theme == self.theme {
+            return;
+        }
+        self.theme = theme;
+        self.force_full = true;
+        self.dirty = true;
+        if self.scheme_reports.load(Ordering::Relaxed) && !self.exited {
+            self.write_pty(scheme_report(self.theme.scheme).as_bytes());
         }
     }
 
@@ -1564,6 +1697,7 @@ impl Actor {
             // nothing to repaint, nothing to force-full.
             Control::SetSyntheticMarks(on) => self.synthetic_prompt_marks = on,
             Control::SetWheelSpeed(speed) => self.wheel_speed = speed,
+            Control::SetTheme(theme) => self.set_theme(theme),
             Control::GetModes(reply) => {
                 let _ = reply.0.send(ModeDump {
                     bracketed_paste: self.mode_snapshot().bracketed_paste,
@@ -1953,8 +2087,14 @@ impl Actor {
         let mode = self.mode_snapshot();
         let mouse_capture = mode.mouse != MouseProto::None;
         let alt_screen = mode.alt_screen;
-        let (rows, zerowidth) =
-            build_rows(&self.term, &mut self.links, kind, damaged, display_offset);
+        let (rows, zerowidth) = build_rows(
+            &self.term,
+            &self.theme.palette,
+            &mut self.links,
+            kind,
+            damaged,
+            display_offset,
+        );
         let search_matches = build_search_matches(&mut self.search, &self.term, display_offset);
 
         let frame = FrameData {
@@ -2134,8 +2274,14 @@ fn count_search_matches(term: &Term<ActorListener>, regex: &mut RegexSearch) -> 
 /// A zero-width combiner, (viewport row, column, characters).
 pub type ZerowidthEntry = (u16, u16, Vec<char>);
 
+/// The `CSI ? 997 ; <1 dark | 2 light> n` report.
+fn scheme_report(scheme: ColorScheme) -> String {
+    format!("\x1b[?997;{}n", scheme.report_value())
+}
+
 fn build_rows(
     term: &Term<ActorListener>,
+    palette: &color::Palette,
     links: &mut LinkState,
     kind: FrameKind,
     damaged: &[LineDamageBounds],
@@ -2153,6 +2299,7 @@ fn build_rows(
                 let grid_line = Line(viewport_row as i32 - display_offset as i32);
                 rows.push(build_row(
                     term,
+                    palette,
                     links,
                     grid_line,
                     viewport_row,
@@ -2169,6 +2316,7 @@ fn build_rows(
                 let grid_line = Line(viewport_row as i32 - display_offset as i32);
                 rows.push(build_row(
                     term,
+                    palette,
                     links,
                     grid_line,
                     viewport_row,
@@ -2186,6 +2334,7 @@ fn build_rows(
 #[allow(clippy::too_many_arguments)]
 fn build_row(
     term: &Term<ActorListener>,
+    palette: &color::Palette,
     links: &mut LinkState,
     grid_line: Line,
     viewport_row: usize,
@@ -2204,8 +2353,8 @@ fn build_row(
 
         cells.push(Cell {
             ch: tcell.c,
-            fg: color::resolve(tcell.fg, term.colors()),
-            bg: color::resolve(tcell.bg, term.colors()),
+            fg: color::resolve(tcell.fg, term.colors(), palette),
+            bg: color::resolve(tcell.bg, term.colors(), palette),
             flags: CellFlags::from_alacritty(tcell.flags),
             link_id,
         });

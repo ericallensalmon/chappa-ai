@@ -12,6 +12,14 @@
 //! colors (alacritty's defaults), the 6×6×6 color cube, the 24-step gray
 //! ramp, and the fg/bg/cursor/dim slots. When a program sets a color via
 //! OSC 10/11/104… the `Some` value in the table wins over the default.
+//!
+//! The palette is per terminal and replaceable at runtime ([`TerminalTheme`]):
+//! the app's theme supplies the 16 ANSI colours and the foreground,
+//! background and cursor, the rest of the table (cube, gray ramp, dims) is
+//! derived. A program's own OSC 4/10/11/12 settings still win over it.
+
+use std::fmt;
+use std::sync::Arc;
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, Rgb};
@@ -44,22 +52,131 @@ impl Rgba {
     }
 }
 
+/// A full 269-slot table in [`DEFAULT_PALETTE`]'s layout.
+pub type Palette = [Rgba; 269];
+
+/// Slot of the default foreground in a [`Palette`].
+pub const FOREGROUND: usize = 256;
+/// Slot of the default background.
+pub const BACKGROUND: usize = 257;
+/// Slot of the cursor colour.
+pub const CURSOR: usize = 258;
+
 /// Resolve a symbolic cell color to RGBA, consulting the term's live color
-/// table first and falling back to the default palette.
+/// table first (what the program set) and falling back to `palette`.
 #[inline]
-pub fn resolve(color: Color, colors: &Colors) -> Rgba {
+pub fn resolve(color: Color, colors: &Colors, palette: &Palette) -> Rgba {
     match color {
         Color::Spec(rgb) => Rgba::from_rgb(rgb),
-        Color::Indexed(index) => table_or_default(colors, index as usize),
-        Color::Named(named) => table_or_default(colors, named as usize),
+        Color::Indexed(index) => table_or(colors, palette, index as usize),
+        Color::Named(named) => table_or(colors, palette, named as usize),
     }
 }
 
+/// The colour of slot `index` as the terminal shows it: the program's own
+/// setting when it made one, else the palette's. `None` past the table.
 #[inline]
-fn table_or_default(colors: &Colors, index: usize) -> Rgba {
+pub fn slot(colors: &Colors, palette: &Palette, index: usize) -> Option<Rgba> {
+    (index < palette.len()).then(|| table_or(colors, palette, index))
+}
+
+#[inline]
+fn table_or(colors: &Colors, palette: &Palette, index: usize) -> Rgba {
     match colors[index] {
         Some(rgb) => Rgba::from_rgb(rgb),
-        None => DEFAULT_PALETTE[index],
+        None => palette[index],
+    }
+}
+
+/// Whether the terminal's background reads as dark or light: what a program
+/// that asks (`CSI ? 996 n`) or listens (mode 2031) is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorScheme {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ColorScheme {
+    /// The parameter of the `CSI ? 997 ; <n> n` report: 1 dark, 2 light.
+    pub fn report_value(self) -> u8 {
+        match self {
+            ColorScheme::Dark => 1,
+            ColorScheme::Light => 2,
+        }
+    }
+}
+
+/// The colours a theme sets for its terminals; everything else in the table
+/// is derived from them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeColors {
+    /// Black, red, green, yellow, blue, magenta, cyan, white, then the
+    /// bright eight in the same order.
+    pub ansi: [Rgba; 16],
+    pub foreground: Rgba,
+    pub background: Rgba,
+    pub cursor: Rgba,
+}
+
+/// How much darker a dim colour is than its normal one (the factor the
+/// default table's dims were made with).
+const DIM_FACTOR: f32 = 0.66;
+
+fn dim(c: Rgba) -> Rgba {
+    let f = |v: u8| (v as f32 * DIM_FACTOR).round() as u8;
+    Rgba::rgb(f(c.r), f(c.g), f(c.b))
+}
+
+/// The full table for a theme's colours: its 16 ANSI colours and specials,
+/// the default table's cube and gray ramp, and dims derived from the ANSI
+/// eight and the foreground.
+pub fn palette_from(colors: &ThemeColors) -> Palette {
+    let mut p = DEFAULT_PALETTE;
+    p[..16].copy_from_slice(&colors.ansi);
+    p[FOREGROUND] = colors.foreground;
+    p[BACKGROUND] = colors.background;
+    p[CURSOR] = colors.cursor;
+    for i in 0..8 {
+        p[259 + i] = dim(colors.ansi[i]);
+    }
+    p[267] = colors.foreground;
+    p[268] = dim(colors.foreground);
+    p
+}
+
+/// The palette and scheme a terminal draws with. Cheap to clone (the table
+/// is shared), so one value can be handed to every open terminal.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TerminalTheme {
+    pub palette: Arc<Palette>,
+    pub scheme: ColorScheme,
+}
+
+impl TerminalTheme {
+    pub fn new(palette: Palette, scheme: ColorScheme) -> Self {
+        Self {
+            palette: Arc::new(palette),
+            scheme,
+        }
+    }
+}
+
+/// The look terminals have always had: [`DEFAULT_PALETTE`], dark.
+impl Default for TerminalTheme {
+    fn default() -> Self {
+        Self::new(DEFAULT_PALETTE, ColorScheme::Dark)
+    }
+}
+
+/// The table is 269 entries; print what identifies it instead.
+impl fmt::Debug for TerminalTheme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TerminalTheme")
+            .field("scheme", &self.scheme)
+            .field("foreground", &self.palette[FOREGROUND])
+            .field("background", &self.palette[BACKGROUND])
+            .finish_non_exhaustive()
     }
 }
 
@@ -152,5 +269,33 @@ mod tests {
         assert_eq!(DEFAULT_PALETTE[255], Rgba::rgb(0xEE, 0xEE, 0xEE));
         assert_eq!(DEFAULT_PALETTE[256], Rgba::rgb(0xD8, 0xD8, 0xD8));
         assert_eq!(DEFAULT_PALETTE[257], Rgba::rgb(0x18, 0x18, 0x18));
+    }
+
+    #[test]
+    fn a_theme_palette_keeps_the_cube_and_derives_its_dims() {
+        let ansi = std::array::from_fn(|i| Rgba::rgb(i as u8 * 10, 100, 200));
+        let colors = ThemeColors {
+            ansi,
+            foreground: Rgba::rgb(0x11, 0x22, 0x33),
+            background: Rgba::rgb(0xFA, 0xFB, 0xFC),
+            cursor: Rgba::rgb(1, 2, 3),
+        };
+        let p = palette_from(&colors);
+        assert_eq!(p[..16], ansi);
+        assert_eq!(p[FOREGROUND], colors.foreground);
+        assert_eq!(p[BACKGROUND], colors.background);
+        assert_eq!(p[CURSOR], colors.cursor);
+        assert_eq!(p[16..256], DEFAULT_PALETTE[16..256]);
+        // Dim red = red × 0.66, dim foreground likewise.
+        assert_eq!(p[260], Rgba::rgb(7, 66, 132));
+        assert_eq!(p[267], colors.foreground);
+        assert_eq!(p[268], Rgba::rgb(0x0B, 0x16, 0x22));
+    }
+
+    #[test]
+    fn the_default_theme_is_the_default_table() {
+        let t = TerminalTheme::default();
+        assert_eq!(*t.palette, DEFAULT_PALETTE);
+        assert_eq!(t.scheme, ColorScheme::Dark);
     }
 }
