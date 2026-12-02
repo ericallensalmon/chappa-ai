@@ -1048,6 +1048,10 @@ export interface OpenProjectResult {
   /** The content hash the trust prompt describes; pass it back to
    *  `confirmProjectTrust` so Run trusts exactly that content. */
   trustHash: string;
+  /** Why the project's folder cannot be used (it is not there), or
+   *  null/absent. While set, `processes` are the stored commands, read-only:
+   *  Rust refuses to start or edit them with this reason. */
+  folderUnavailable?: string | null;
   processes: ProjectProcessDto[];
 }
 

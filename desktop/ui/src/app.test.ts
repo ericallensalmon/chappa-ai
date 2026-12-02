@@ -4211,6 +4211,52 @@ describe("App chappa.yml write-back — the full command menu", () => {
     root.remove();
   });
 
+  it("a project whose folder is unavailable shows its commands read-only and starts nothing", async () => {
+    const why = "the project folder /p/chappa-ai is unavailable (moved, deleted, or on a drive that is not connected)";
+    const project = { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null };
+    const row = {
+      name: "dev",
+      command: "npm run dev",
+      status: "stopped",
+      autoStart: true,
+      autoRestart: false,
+      restartWhenChanged: [],
+      termId: null,
+      exitCode: null,
+      notificationLevel: null,
+      workingDir: null,
+      env: {},
+      favorite: false,
+      disableAutoRename: false,
+    };
+    const { calls, root, app } = await openedProject({
+      openResult: {
+        project,
+        trustPending: false,
+        trustCommands: [],
+        trustHash: "",
+        folderUnavailable: why,
+        processes: [row],
+      } as ipc.OpenProjectResult,
+    });
+    expect(rowNames(root)).toEqual(["dev"]);
+    // No launch: an auto-start command of a missing folder is not started.
+    expect(calls.startProcess).toEqual([]);
+    const errorEl = root.querySelector<HTMLElement>(".chappa-project-yml-error")!;
+    expect(errorEl.style.display).toBe("block");
+    expect(errorEl.textContent).toContain("Folder unavailable");
+    expect(errorEl.textContent).toContain(why);
+    expect(root.querySelector<HTMLButtonElement>(".chappa-process-add")!.disabled).toBe(true);
+    contextMenu(projectRows(root)[0]);
+    for (const cls of ["chappa-row-menu-edit", "chappa-row-menu-delete"]) {
+      const item = menuItem(root, cls);
+      expect(item.disabled, cls).toBe(true);
+      expect(item.title).toContain("is unavailable");
+    }
+    panelDispose(app);
+    root.remove();
+  });
+
   it("a chappa.yml load error disables every mutation with a visible reason until a reload succeeds", async () => {
     const { api, calls, root, app } = await openedProject();
     const d = ymlDrive(app);

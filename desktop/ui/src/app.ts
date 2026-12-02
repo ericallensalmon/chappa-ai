@@ -519,6 +519,9 @@ export interface ProjectState {
   /** Why the last chappa.yml reload failed, or null while it parses.
    *  While set, every yml mutation is disabled with this as the reason. */
   ymlError: string | null;
+  /** The project's folder is not there: `ymlError` holds why, and the
+   *  rows are its stored commands, read-only. */
+  folderUnavailable?: boolean;
   /** Monotonic counter of row-list sources (reload fetches and mutation
    *  answers). A fetch that resolves after a newer source has been applied is
    *  stale and dropped — it could dispose the panel of a PTY Rust still runs
@@ -2364,8 +2367,9 @@ export class App {
       ((name, running) =>
         confirmDialog(
           `Remove project "${name}" from chappa-ai?\n\nThe folder and its ` +
-            `chappa.yml stay on disk; trust, favorites and notification levels ` +
-            `for it are forgotten.` +
+            `chappa.yml stay on disk. Removed with the project: its command ` +
+            `and agent records and their run history, what its sources kept, ` +
+            `and its trust, favorites and notification levels.` +
             (running.length > 0 ? `\n\nThis stops:\n${running.join("\n")}` : ""),
           { okLabel: "Remove" },
         ));
@@ -3447,6 +3451,7 @@ export class App {
     const state = this.openProjects.get(p.project_id);
     if (!state) return;
     state.ymlError = p.error;
+    state.folderUnavailable = false; // a reload read the folder's file
     if (p.error !== null) {
       // Rows stay as they were (Rust restarted/removed nothing); only the
       // reason and the disabled mutations change.
@@ -5192,10 +5197,12 @@ export class App {
       console.error(`[chappa-ai] failed to open project ${id}: ${err}`);
       return;
     }
+    const unavailable = result.folderUnavailable ?? null;
     const state: ProjectState = {
       id,
       processRows: new Map(),
-      ymlError: null,
+      ymlError: unavailable,
+      folderUnavailable: unavailable !== null,
       reloadSeq: 0,
       bell: false,
       activity: false,
@@ -5224,9 +5231,10 @@ export class App {
     // The fresh project expands; the previously expanded one (if any)
     // collapses to a summary row — its processes, panels and terminals are
     // untouched.
-    if (deferLaunch) state.deferredLaunch = result;
+    // A project whose folder is not there has nothing to trust or start.
+    if (deferLaunch && unavailable === null) state.deferredLaunch = result;
     this.expandProject(id);
-    if (deferLaunch) {
+    if (deferLaunch || unavailable !== null) {
       this.renderProjectBar();
       return;
     }
@@ -6718,9 +6726,12 @@ export class App {
     // actually changes (this runs on every rail event).
     this.scratchpads.setProject(state.id);
     // The load-error line, and the mutation surfaces it disables.
-    this.projectYmlErrorEl.textContent = state.ymlError
-      ? `chappa.yml failed to load — editing disabled until it parses again:\n${state.ymlError}`
-      : "";
+    this.projectYmlErrorEl.textContent = !state.ymlError
+      ? ""
+      : state.folderUnavailable
+        ? `Folder unavailable — its commands are shown read-only; starting and editing ` +
+          `are refused until the folder is back:\n${state.ymlError}`
+        : `chappa.yml failed to load — editing disabled until it parses again:\n${state.ymlError}`;
     this.projectYmlErrorEl.style.display = state.ymlError ? "block" : "none";
     this.projectCmdList.textContent = "";
     // Favorites first within COMMANDS; a stable sort keeps the file

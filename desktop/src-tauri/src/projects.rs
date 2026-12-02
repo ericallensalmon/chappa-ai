@@ -1912,7 +1912,24 @@ pub fn open_project(
     let mut scan_pin = ProjectScanConfig::None;
     let mut content_paths: Vec<PathBuf> = Vec::new();
     let mut loaded_bytes = None;
-    let (processes, yml_hash, trust_pending, name, icon) = if !project_file.exists() {
+    let unavailable = project_model::native::folder_unavailable(&root);
+    let (processes, yml_hash, trust_pending, name, icon) = if unavailable.is_some() {
+        // The folder is not there (moved, deleted, a drive not connected):
+        // the project keeps its stored commands, shown read-only. Nothing
+        // is loaded, trusted, watched or written for it, and every start
+        // and edit refuses with the reason until the folder is back.
+        (
+            store
+                .process_defs(id)
+                .into_iter()
+                .map(|(n, def)| (n, fresh_runtime(&root, def)))
+                .collect(),
+            String::new(),
+            false,
+            stored.name.clone(),
+            stored.icon.clone(),
+        )
+    } else if !project_file.exists() {
         // A bare project: no file until the first command is added. Empty
         // defs, no trust gate, no load error — the first mutation
         // materializes chappa.yml, which the armed watcher then reloads.
@@ -2045,7 +2062,11 @@ pub fn open_project(
 
     // Watch chappa.yml itself so an external edit (or our own
     // write-back) hot-reloads through the diffing path.
-    let yml_watcher = match (inner.app.clone(), yml_watcher_for(&root)) {
+    let watched = unavailable
+        .is_none()
+        .then(|| yml_watcher_for(&root))
+        .flatten();
+    let yml_watcher = match (inner.app.clone(), watched) {
         (Some(app), Some((watcher, rx))) => {
             start_yml_reload_consumer(projects.arc(), registry.inner().clone(), app, id, rx);
             Some(watcher)
@@ -2089,7 +2110,7 @@ pub fn open_project(
             yml_hash,
             loaded_bytes,
             processes,
-            load_error: None,
+            load_error: unavailable.clone(),
             _yml_watcher: yml_watcher,
             worktrees: None,
             scan_config: scan_pin,
@@ -2127,6 +2148,7 @@ pub fn open_project(
         trust_pending,
         trust_commands,
         trust_hash,
+        folder_unavailable: unavailable,
         processes: inner
             .runtimes
             .get(&id)
@@ -2848,6 +2870,14 @@ pub fn set_project_secret_scan(
 /// by loading fresh; this is the early, cheaper refusal with the recorded
 /// reason.
 fn refuse_while_load_error(inner: &Inner, id: u32) -> Result<(), String> {
+    let root = inner
+        .store
+        .as_ref()
+        .and_then(|s| s.get(id))
+        .map(|p| p.path.clone());
+    if let Some(why) = root.and_then(|r| project_model::native::folder_unavailable(&r)) {
+        return Err(why);
+    }
     match inner.runtimes.get(&id).and_then(|r| r.load_error.as_ref()) {
         Some(e) => Err(format!(
             "{} is not loadable, refusing to write: {e}",
@@ -4004,6 +4034,11 @@ impl Projects {
                 return Ok(lifecycle_dto_of(id, name, proc, false)); // already live
             }
             // Refused here too, before the webview is asked to start it.
+            if let Some(why) = project_model::native::folder_unavailable(&runtime.root) {
+                return Err(ControlError::NotFound(format!(
+                    "cannot start `{name}`: {why}"
+                )));
+            }
             if !content_trusted(&inner, id) {
                 return Err(ControlError::untrusted(name));
             }
@@ -4174,6 +4209,11 @@ fn start_process(
         .and_then(|r| r.processes.get(&name))
         .map(|p| p.def.clone())
         .ok_or_else(|| ControlError::no_process(&name, id))?;
+    if let Some(why) = project_model::native::folder_unavailable(&root) {
+        return Err(ControlError::NotFound(format!(
+            "cannot start `{name}`: {why}"
+        )));
+    }
     if !content_trusted(&inner, id) {
         return Err(ControlError::untrusted(&name));
     }
@@ -4438,6 +4478,10 @@ pub struct OpenProjectResult {
     /// The content hash the trust prompt describes; Run sends it back so
     /// exactly that content is trusted (see [`confirm_project_trust`]).
     pub trust_hash: String,
+    /// Why the project's folder cannot be used (it is not there), or
+    /// `None`. While set, `processes` are the stored commands, read-only:
+    /// starting or editing them is refused with this reason.
+    pub folder_unavailable: Option<String>,
     pub processes: Vec<ProjectProcessDto>,
 }
 

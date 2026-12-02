@@ -261,3 +261,41 @@ fn a_rename_keeps_an_outside_edit_untrusted_and_never_creates_the_file() {
         .unwrap();
     assert_eq!(stored.as_deref(), Some("Bare one"));
 }
+
+/// A project whose folder is gone (moved, deleted, a drive not connected)
+/// keeps its stored commands; an edit or a copy into it refuses with that
+/// reason and recreates neither the folder nor a `chappa.yml` in it. A
+/// rename only renames the row.
+#[test]
+fn a_missing_project_folder_refuses_edits_and_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::new(dir.path().join("projects.json"));
+    let (id, root) = project(dir.path(), "gone", &mut store, true);
+    let (source, _) = project(dir.path(), "source", &mut store, true);
+    let projects = Projects::with_store(store);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let err = projects
+        .save_process_definition(id, None, dto("new", "echo hi"))
+        .unwrap_err();
+    assert!(err.contains("is unavailable"), "{err}");
+    let err = projects
+        .save_process_definition(id, Some("web"), dto("web", "npm start"))
+        .unwrap_err();
+    assert!(err.contains("is unavailable"), "{err}");
+    let err = projects
+        .duplicate_process_definitions(source, vec!["web".into()], id)
+        .unwrap_err();
+    assert!(err.contains("is unavailable"), "{err}");
+    projects.rename_project(id, "Still here").unwrap();
+    assert!(!root.exists(), "nothing may recreate the folder");
+
+    let stored = projects
+        .store_access(|s| s.process_defs(id).keys().cloned().collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(
+        stored,
+        vec!["web".to_owned()],
+        "the stored commands are kept"
+    );
+}

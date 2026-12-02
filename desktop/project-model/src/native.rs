@@ -40,6 +40,20 @@ fn no_project(id: u32) -> String {
     format!("no such project: {id}")
 }
 
+/// Why project folder `root` cannot be used, or `None` when it is there.
+/// A folder that was moved, deleted, or lives on a drive that is not
+/// connected keeps its project and stored commands; nothing may be written
+/// for it (a first command would otherwise create `chappa.yml`, and the
+/// folders above it, where the project used to be) and nothing started.
+pub fn folder_unavailable(root: &Path) -> Option<String> {
+    (!root.is_dir()).then(|| {
+        format!(
+            "the project folder {} is unavailable (moved, deleted, or on a drive that is not connected)",
+            root.display()
+        )
+    })
+}
+
 /// A process-draft is only committed/backwritten when every definition is
 /// valid against the project root (command non-blank, env keys non-blank,
 /// working-dir containment revalidated) — the same validation the write-back runs
@@ -69,6 +83,9 @@ fn persist(
         .get(id)
         .map(|p| p.path.clone())
         .ok_or_else(|| no_project(id))?;
+    if let Some(why) = folder_unavailable(&root) {
+        return Err(why);
+    }
     if root.join(CHAPPA_YML_NAME).exists() {
         writeback_apply(store, id, defs)
     } else {
@@ -197,6 +214,9 @@ pub fn mutate(
         .get(id)
         .map(|p| p.path.clone())
         .ok_or_else(|| no_project(id))?;
+    if let Some(why) = folder_unavailable(&root) {
+        return Err(why);
+    }
     let written = if root.join(CHAPPA_YML_NAME).exists() {
         crate::writeback::apply_on(store, id, base, |root, yml| {
             edit(&mut yml.processes)?;
@@ -939,5 +959,29 @@ processes:
         assert_eq!(store.process_defs(id), before);
         // A refused mutation leaves both the store AND the file untouched.
         assert_eq!(fs::read(root.join(CHAPPA_YML_NAME)).unwrap(), file_before);
+    }
+
+    /// A project whose folder is gone keeps its stored commands, and no
+    /// edit recreates the folder or a `chappa.yml` in it: the mutation
+    /// refuses with the reason and the store keeps what it had.
+    #[test]
+    fn a_missing_project_folder_refuses_every_write_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("gone");
+        let mut store = ProjectStore::new(dir.path().join("projects.json"));
+        let id = store.add(root.clone(), "gone".into(), None).unwrap().id;
+        let defs = ProjectYml::from_str(FIXTURE).unwrap().processes;
+        store.set_processes(id, defs.clone()).unwrap();
+
+        let err = mutate(&mut store, id, None, |d| {
+            add_process(d, "new", d["alpha"].clone())
+        })
+        .unwrap_err();
+        assert!(err.contains("is unavailable"), "{err}");
+        assert!(!root.exists(), "the folder must not be recreated");
+        assert_eq!(store.process_defs(id), defs);
+        assert!(folder_unavailable(&root).is_some());
+        fs::create_dir_all(&root).unwrap();
+        assert!(folder_unavailable(&root).is_none());
     }
 }
