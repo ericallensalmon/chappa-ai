@@ -2251,6 +2251,9 @@ export interface GateKeyDto {
   /** `platform`: Windows Hello or Touch ID. */
   kind: "security-key" | "platform";
   added: number;
+  /** No hardware proof: counts only while an administrator's policy on
+   *  this machine allows it. */
+  unattested?: boolean;
 }
 
 export interface GateStatusDto {
@@ -2274,6 +2277,12 @@ export interface GateStatusDto {
   adminCommand: string;
   /** Where that policy file lives. */
   policyPath: string | null;
+  /** Set while a registered key without hardware proof counts (an
+   *  administrator allows it): shown permanently. */
+  unattestedNotice?: string | null;
+  /** Registered keys that do not count now (a key without hardware proof
+   *  once the administrator's policy that allowed it is gone). */
+  uncountedKeys?: string[];
 }
 
 export type GateAttachment = "any" | "platform" | "cross-platform";

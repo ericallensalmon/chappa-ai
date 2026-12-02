@@ -49,6 +49,7 @@ impl Gate {
             Ok(log.lock().unwrap_or_else(|p| p.into_inner()).clone())
         })
         .with_admin_policy(Box::new(|| false))
+        .with_unattested_policy(Box::new(|| false))
     }
 
     /// The person's touch: a one-off grant of `kind` on `target` for

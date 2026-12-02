@@ -64,7 +64,10 @@ fn a_software_attested_registration_is_refused_by_the_bundled_roots() {
 #[test]
 fn a_registration_without_hardware_attestation_is_refused() {
     for (mode, why) in [
-        (Mode::NoAttestation, "no attestation"),
+        (
+            Mode::NoAttestation,
+            "doesn't prove its key is kept in hardware",
+        ),
         (Mode::SelfAttestation, "self attestation"),
         (Mode::UnknownRoot, "trusted hardware root"),
     ] {

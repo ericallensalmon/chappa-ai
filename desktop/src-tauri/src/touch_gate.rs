@@ -24,6 +24,12 @@
 //! needs a key's signature, the second a file only an administrator can
 //! write, re-read on every state read.
 //!
+//! The same policy file can also allow a Windows Hello key that comes with
+//! self attestation only (current Windows gives no hardware proof for
+//! Hello keys made through WebAuthn). Such a key counts only while that
+//! line is honoured, read fresh on every state read; while one counts,
+//! Settings and the window say so on a permanent line.
+//!
 //! The flow of a gated action: the action calls [`TouchGate::require`].
 //! With a valid approval it goes ahead. Otherwise the request lands in the
 //! waiting list and the call fails with [`TOUCH_REQUIRED`] and the
@@ -70,6 +76,10 @@ pub const NO_AUTHENTICATOR: &str = "No security key or built-in authenticator is
 /// What the window shows while the machine-wide policy is in force.
 pub const UNPROTECTED: &str =
     "Unprotected — an administrator turned off the security-key gate on this machine";
+/// What Settings and the window show while a key without hardware proof
+/// counts.
+pub const UNATTESTED_ALLOWED: &str =
+    "A Windows Hello key without hardware proof is allowed by an administrator on this machine";
 /// The in-app text while the system dialog is open.
 #[cfg(windows)]
 pub const TOUCH_PROMPT: &str = "Touch your security key or confirm with Windows Hello";
@@ -190,6 +200,8 @@ pub struct KeyDto {
     pub label: String,
     pub kind: person_gate::attest::KeyKind,
     pub added: u64,
+    /// No hardware proof: counts only under the administrator's policy.
+    pub unattested: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -216,6 +228,11 @@ pub struct StatusDto {
     pub admin_command: &'static str,
     /// Where that policy lives.
     pub policy_path: Option<String>,
+    /// [`UNATTESTED_ALLOWED`] while a key without hardware proof counts.
+    pub unattested_notice: Option<&'static str>,
+    /// Registered keys that do not count now (a key without hardware proof
+    /// once the administrator's policy that allowed it is gone).
+    pub uncounted_keys: Vec<String>,
 }
 
 /// A request for one gated action.
@@ -232,7 +249,9 @@ pub struct Action<'a> {
 
 #[derive(Default)]
 struct Inner {
-    cache: Option<(GateLog, VerifiedState)>,
+    /// The last verified state, with the log and the administrator's
+    /// allowance it was verified under: either changing means re-checking.
+    cache: Option<(GateLog, bool, VerifiedState)>,
     pending: Vec<Pending>,
     approvals: Vec<(SignedGrant, Instant)>,
     window_until: Option<Instant>,
@@ -257,6 +276,44 @@ pub struct TouchGate {
     /// Whether the machine-wide policy is in force; asked on every state
     /// read (never cached, so nothing can be planted in between).
     unprotected: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the machine-wide policy allows Windows Hello keys without
+    /// hardware proof; asked on every state read, like `unprotected`.
+    unattested: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// The platform's authenticator, with each registration's attestation
+/// format written to the log: what Windows answered is the one thing a
+/// person whose key does not register cannot see.
+struct Logged(Arc<dyn Authenticator>);
+
+impl Authenticator for Logged {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn register(
+        &self,
+        req: &person_gate::authenticator::RegisterRequest,
+    ) -> Result<person_gate::authenticator::Registration, person_gate::authenticator::AuthError>
+    {
+        let reg = self.0.register(req)?;
+        match person_gate::attest::summary(&reg.attestation_object) {
+            Some(s) => log::info!("gate registration attestation: {s}"),
+            None => log::info!("gate registration attestation does not parse"),
+        }
+        Ok(reg)
+    }
+
+    fn assert(
+        &self,
+        req: &person_gate::authenticator::AssertRequest,
+    ) -> Result<person_gate::authenticator::Assertion, person_gate::authenticator::AuthError> {
+        self.0.assert(req)
+    }
+
+    fn cancel(&self) {
+        self.0.cancel()
+    }
 }
 
 static INSTALLED: OnceLock<Arc<TouchGate>> = OnceLock::new();
@@ -399,13 +456,31 @@ impl TouchGate {
         store: GateProject,
     ) -> TouchGate {
         TouchGate {
-            auth,
+            auth: auth.map(|a| Arc::new(Logged(a)) as Arc<dyn Authenticator>),
             roots,
             store,
             inner: Mutex::new(Inner::default()),
             listener: Mutex::new(None),
             unprotected: Box::new(stack_core::admin_policy::machine_unprotected),
+            unattested: Box::new(stack_core::admin_policy::machine_allows_unattested_platform_key),
         }
+    }
+
+    /// Where the policy's allowance for Windows Hello keys without hardware
+    /// proof is asked (tests put a stand-in here; the default reads the
+    /// administrator's file).
+    pub fn with_unattested_policy(mut self, allowed: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.unattested = allowed;
+        self
+    }
+
+    /// The roots with the administrator's allowance as it is now.
+    fn roots_now(&self) -> (Roots, bool) {
+        let allowed = (self.unattested)();
+        (
+            self.roots.clone().with_unattested_platform(allowed),
+            allowed,
+        )
     }
 
     /// Where the machine-wide policy is asked (tests put a stand-in here;
@@ -448,19 +523,20 @@ impl TouchGate {
             Ok(None) => return Mode::SetupRequired("no security key is set up".into()),
             Err(e) => return Mode::SetupRequired(format!("the gate's state is not usable: {e}")),
         };
+        let (roots, allowed) = self.roots_now();
         let cached = {
             let inner = self.inner();
             inner
                 .cache
                 .as_ref()
-                .filter(|(l, _)| *l == log)
-                .map(|(_, s)| s.clone())
+                .filter(|(l, a, _)| *l == log && *a == allowed)
+                .map(|(_, _, s)| s.clone())
         };
         let state = match cached {
             Some(s) => s,
-            None => match verify_log(&log, &self.roots, None) {
+            None => match verify_log(&log, &roots, None) {
                 Ok(s) => {
-                    self.inner().cache = Some((log, s.clone()));
+                    self.inner().cache = Some((log, allowed, s.clone()));
                     s
                 }
                 Err(e) => {
@@ -781,9 +857,17 @@ impl TouchGate {
                         label: k.label.clone(),
                         kind: k.key.kind,
                         added: k.added,
+                        unattested: !k.attestation.is_hardware(),
                     })
                     .collect(),
             ),
+        };
+        let (unattested_notice, uncounted_keys) = match &mode {
+            Mode::On(s) | Mode::Off(s) => (
+                s.has_unattested_key().then_some(UNATTESTED_ALLOWED),
+                s.uncounted.clone(),
+            ),
+            _ => (None, Vec::new()),
         };
         let window_secs_left = {
             let inner = self.inner();
@@ -816,6 +900,8 @@ impl TouchGate {
             admin_command: stack_core::admin_policy::admin_command(),
             policy_path: stack_core::admin_policy::machine_policy_path()
                 .map(|p| p.display().to_string()),
+            unattested_notice,
+            uncounted_keys,
         }
     }
 
@@ -846,9 +932,10 @@ impl TouchGate {
             _ => {}
         }
         let label = clean_label(label);
+        let (roots, _) = self.roots_now();
         let (log, _) = ops::setup(
             auth.as_ref(),
-            &self.roots,
+            &roots,
             &label,
             attachment,
             Default::default(),
@@ -872,8 +959,9 @@ impl TouchGate {
             return Err("the gate is not on".to_owned());
         };
         let log = self.current_log()?;
+        let (roots, _) = self.roots_now();
         let (next, _) =
-            ops::change(auth.as_ref(), &self.roots, &log, body, attachment).map_err(op_error)?;
+            ops::change(auth.as_ref(), &roots, &log, body, attachment).map_err(op_error)?;
         if hold {
             self.hold()?;
         }

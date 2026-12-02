@@ -18,8 +18,17 @@
 //! - Windows: `%ProgramData%\Chappa AI\gate-policy`
 //!
 //! Format: text; blank lines and `#` comments are ignored; the only other
-//! line allowed is `unprotected = true`. Anything else — another line, a
-//! typo, a file over 4 KiB, unreadable bytes — means "not unprotected".
+//! lines allowed are `unprotected = true` and
+//! `allow_unattested_platform_key = true`, each at most once. Anything
+//! else — another line, a typo, another value, a file over 4 KiB,
+//! unreadable bytes — voids the whole file: neither setting holds.
+//!
+//! `allow_unattested_platform_key = true` lets the gate accept a Windows
+//! Hello key that comes with self attestation only (Windows does not prove
+//! such a key is kept in hardware, so it cannot be told from a key a
+//! program made in software). It is an administrator's decision for the
+//! machine, read the same way as the rest of the file, and it never
+//! reaches security keys: they still need their vendor's chain.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -47,6 +56,17 @@ pub trait OwnershipCheck {
 /// The real check.
 pub struct SystemCheck;
 
+/// What an honoured policy file says. Every field is off unless the file
+/// turns it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Policy {
+    /// An administrator turned the gate off for this machine.
+    pub unprotected: bool,
+    /// An administrator allows a Windows Hello key without hardware proof
+    /// (self attestation) to be registered and to count.
+    pub allow_unattested_platform_key: bool,
+}
+
 /// The verdict on a policy file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -54,21 +74,53 @@ pub enum Verdict {
     Absent,
     /// A policy file that does not count, and why.
     Ignored(String),
-    /// An administrator turned the gate off for this machine.
-    Unprotected,
+    /// A policy file that counts, and what it says.
+    Honoured(Policy),
 }
 
-/// Whether the content says `unprotected = true` and nothing else.
-pub fn parse(content: &str) -> bool {
-    let mut lines = content
+impl Verdict {
+    /// What is in force: the honoured policy, or nothing.
+    pub fn policy(&self) -> Policy {
+        match self {
+            Verdict::Honoured(p) => *p,
+            Verdict::Absent | Verdict::Ignored(_) => Policy::default(),
+        }
+    }
+}
+
+/// The settings in `content`, or `None` when the file is void: a line
+/// that is not one of the known settings set to `true`, a setting given
+/// twice, or no setting at all. Strict on purpose: a file that says
+/// something the app does not understand must not be read as saying less.
+pub fn parse_policy(content: &str) -> Option<Policy> {
+    let mut policy = Policy::default();
+    let mut any = false;
+    for line in content
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'));
-    let ok = matches!(
-        lines.next().and_then(|l| l.split_once('=')),
-        Some((k, v)) if k.trim() == "unprotected" && v.trim() == "true"
-    );
-    ok && lines.next().is_none()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (k, v) = line.split_once('=')?;
+        if v.trim() != "true" {
+            return None;
+        }
+        let slot = match k.trim() {
+            "unprotected" => &mut policy.unprotected,
+            "allow_unattested_platform_key" => &mut policy.allow_unattested_platform_key,
+            _ => return None,
+        };
+        if *slot {
+            return None;
+        }
+        *slot = true;
+        any = true;
+    }
+    any.then_some(policy)
+}
+
+/// Whether the content turns the gate off (and is otherwise valid).
+pub fn parse(content: &str) -> bool {
+    parse_policy(content).is_some_and(|p| p.unprotected)
 }
 
 /// What each path on the way must satisfy: the file itself and its folder
@@ -125,10 +177,11 @@ pub fn read_policy(path: &Path, check: &dyn OwnershipCheck) -> Verdict {
     if read.is_err() || text.len() > 4096 {
         return Verdict::Ignored("the policy file cannot be read as short text".into());
     }
-    if parse(&text) {
-        Verdict::Unprotected
-    } else {
-        Verdict::Ignored("the policy file does not say `unprotected = true`".into())
+    match parse_policy(&text) {
+        Some(policy) => Verdict::Honoured(policy),
+        None => Verdict::Ignored(
+            "the policy file says something other than `unprotected = true` and `allow_unattested_platform_key = true`".into(),
+        ),
     }
 }
 
@@ -168,9 +221,35 @@ pub fn admin_command() -> &'static str {
     }
 }
 
+/// The administrator's command that allows Windows Hello keys without
+/// hardware proof on this machine (Windows only; elsewhere empty): shown
+/// to the person, never run by the app. It keeps a line the file already
+/// has (`unprotected = true`) and adds the new one.
+pub fn unattested_platform_admin_command() -> &'static str {
+    if cfg!(windows) {
+        "$d = Join-Path $env:ProgramData 'Chappa AI'; $f = Join-Path $d 'gate-policy'; New-Item -ItemType Directory -Force $d | Out-Null; icacls $d /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null; $l = @(if (Test-Path $f) { Get-Content $f | Where-Object { ($_ -replace ' ', '') -eq 'unprotected=true' } }) + 'allow_unattested_platform_key = true'; Set-Content -Path $f -Value $l -Encoding ascii"
+    } else {
+        ""
+    }
+}
+
+/// What the machine-wide policy says now. Read fresh on every call:
+/// nothing is cached, so a file removed a moment ago no longer counts.
+pub fn machine_policy() -> Policy {
+    machine_policy_path()
+        .map(|p| read_policy(&p, &SystemCheck).policy())
+        .unwrap_or_default()
+}
+
 /// Whether an administrator turned the gate off for this machine.
 pub fn machine_unprotected() -> bool {
-    machine_policy_path().is_some_and(|p| read_policy(&p, &SystemCheck) == Verdict::Unprotected)
+    machine_policy().unprotected
+}
+
+/// Whether an administrator allows Windows Hello keys without hardware
+/// proof on this machine.
+pub fn machine_allows_unattested_platform_key() -> bool {
+    machine_policy().allow_unattested_platform_key
 }
 
 // ---- The real check ---------------------------------------------------------
@@ -304,6 +383,20 @@ mod tests {
         }
     }
 
+    const UNPROTECTED: Verdict = Verdict::Honoured(Policy {
+        unprotected: true,
+        allow_unattested_platform_key: false,
+    });
+    const UNATTESTED_ONLY: Verdict = Verdict::Honoured(Policy {
+        unprotected: false,
+        allow_unattested_platform_key: true,
+    });
+    const BOTH: Verdict = Verdict::Honoured(Policy {
+        unprotected: true,
+        allow_unattested_platform_key: true,
+    });
+    const ALLOW_LINE: &str = "allow_unattested_platform_key = true\n";
+
     const ADMIN: Facts = Facts {
         admin_owned: true,
         user_can_write: false,
@@ -334,13 +427,10 @@ mod tests {
 
     #[test]
     fn a_root_or_admin_owned_policy_reads_as_unprotected() {
-        assert_eq!(
-            setup("unprotected = true\n", |_, _, _| {}),
-            Verdict::Unprotected
-        );
+        assert_eq!(setup("unprotected = true\n", |_, _, _| {}), UNPROTECTED);
         assert_eq!(
             setup("# set by IT\n\n  unprotected=true  \n", |_, _, _| {}),
-            Verdict::Unprotected
+            UNPROTECTED
         );
     }
 
@@ -387,7 +477,7 @@ mod tests {
         let v = setup("unprotected = true", |_, d, m| {
             m.get_mut(d.parent().unwrap()).unwrap().user_can_write = true;
         });
-        assert_eq!(v, Verdict::Unprotected);
+        assert_eq!(v, UNPROTECTED);
     }
 
     #[test]
@@ -413,6 +503,69 @@ mod tests {
         }
         let long = format!("unprotected = true\n{}", "#".repeat(5000));
         assert!(matches!(setup(&long, |_, _, _| {}), Verdict::Ignored(_)));
+    }
+
+    #[test]
+    fn the_unattested_platform_line_is_honoured_alone_and_beside_unprotected() {
+        assert_eq!(setup(ALLOW_LINE, |_, _, _| {}), UNATTESTED_ONLY);
+        assert_eq!(
+            setup(
+                "# set by IT\n allow_unattested_platform_key=true \nunprotected = true\n",
+                |_, _, _| {}
+            ),
+            BOTH
+        );
+        assert!(UNATTESTED_ONLY.policy().allow_unattested_platform_key);
+        assert!(!UNATTESTED_ONLY.policy().unprotected);
+        assert_eq!(Verdict::Absent.policy(), Policy::default());
+    }
+
+    /// Anything the parser does not know voids the whole file: neither
+    /// setting holds, however valid the other lines are.
+    #[test]
+    fn a_policy_with_an_unknown_repeated_or_false_line_allows_no_unattested_key() {
+        for text in [
+            "allow_unattested_platform_key = true\nunprotected = true\nextra = 1",
+            "allow_unattested_platform_key = true\nallow_unattested_platform_key = true",
+            "allow_unattested_platform_key = yes",
+            "allow_unattested_platform_key = false\nunprotected = true",
+            "allow_unattested_platform_keys = true",
+            "Allow_unattested_platform_key = true",
+            "allow_unattested_platform_key",
+            "# only a comment",
+        ] {
+            assert_eq!(parse_policy(text), None, "{text:?}");
+            let v = setup(text, |_, _, _| {});
+            assert!(matches!(v, Verdict::Ignored(_)), "{text:?}: {v:?}");
+            assert_eq!(v.policy(), Policy::default());
+        }
+        let long = format!("{ALLOW_LINE}{}", "#".repeat(5000));
+        assert_eq!(setup(&long, |_, _, _| {}).policy(), Policy::default());
+    }
+
+    /// The new line is judged by the same ownership checks as the old one:
+    /// a file or folder the user could have written allows nothing.
+    #[test]
+    fn an_unattested_key_policy_the_user_could_write_or_link_is_ignored() {
+        type Tweak = fn(&Path, &Path, &mut HashMap<PathBuf, Facts>);
+        let tweaks: [Tweak; 6] = [
+            |f, _, m| m.get_mut(f).unwrap().user_can_write = true,
+            |f, _, m| m.get_mut(f).unwrap().admin_owned = false,
+            |f, _, m| m.get_mut(f).unwrap().is_link = true,
+            |_, d, m| m.get_mut(d).unwrap().user_can_write = true,
+            |_, d, m| m.get_mut(d).unwrap().is_link = true,
+            |_, d, m| m.get_mut(d.parent().unwrap()).unwrap().user_can_replace = true,
+        ];
+        for tweak in tweaks {
+            let v = setup(ALLOW_LINE, tweak);
+            assert!(matches!(v, Verdict::Ignored(_)), "{v:?}");
+            assert!(!v.policy().allow_unattested_platform_key);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gate-policy");
+        std::fs::write(&file, ALLOW_LINE).unwrap();
+        let v = read_policy(&file, &SystemCheck);
+        assert!(matches!(v, Verdict::Ignored(_)), "{v:?}");
     }
 
     #[test]

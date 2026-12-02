@@ -390,6 +390,41 @@ running as you can write — the app's config, data or gate state — reads
 as unprotected. Anyone with administrator or root rights can do anything
 on the machine anyway, the gate included.
 
+**Windows Hello without hardware proof.** Current Windows 11 answers a
+Windows Hello registration with self attestation: the key vouches for
+itself, with no TPM certificate chain, even on machines whose TPM could
+attest. Without that chain a key a program made in software looks exactly
+like a Hello key, so the app refuses it: "Windows Hello on this version of
+Windows doesn't prove its key is kept in hardware, so it can't be used to
+protect this app. Use a security key (for example a YubiKey), or ask an
+administrator." An administrator can accept that for a machine with a
+second line in the same policy file:
+
+```
+allow_unattested_platform_key = true
+```
+
+It may stand alone or beside `unprotected = true`; each line counts on its
+own, at most once, and anything else in the file (another line, a typo,
+`false`, a repeated line) voids both. The file is judged by the same
+ownership checks and re-read on every state read. What it gives up: as
+with a Touch ID key, a program running as you can write a fresh gate state
+around a software key of its own, and the app cannot tell it from your
+Hello key (the "On since" date in Settings ▸ Security then changes).
+What it keeps: security keys still need their vendor's chain (a security
+key with self attestation is refused even with this line); the accepted
+key is marked `unattested-by-admin-policy` in the signed gate state;
+Settings ▸ Security and a permanent banner say "A Windows Hello key without
+hardware proof is allowed by an administrator on this machine"; and when
+the line is removed, that key stops counting at once (with no other key
+registered, the gate reads as not set up, and changes that key approved no
+longer verify). To write it on Windows, in an elevated PowerShell (keeps an
+`unprotected = true` line already there):
+
+```
+$d = Join-Path $env:ProgramData 'Chappa AI'; $f = Join-Path $d 'gate-policy'; New-Item -ItemType Directory -Force $d | Out-Null; icacls $d /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null; $l = @(if (Test-Path $f) { Get-Content $f | Where-Object { ($_ -replace ' ', '') -eq 'unprotected=true' } }) + 'allow_unattested_platform_key = true'; Set-Content -Path $f -Value $l -Encoding ascii
+```
+
 <!-- screenshot: assets/screenshots/trust-prompt.png — The trust prompt for a newly opened project, listing its auto-start commands with their environment and working folder -->
 
 **Project trust.** Opening a project whose `chappa.yml` you have not

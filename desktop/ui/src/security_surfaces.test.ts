@@ -139,6 +139,38 @@ describe("security surfaces under a hostile theme", () => {
     expect(list.querySelector("[data-role=gatePending]")).not.toBeNull();
   });
 
+  it("the line about a Hello key without hardware proof keeps the fixed palette in the window and Settings", () => {
+    const s = {
+      state: "on",
+      detail: null,
+      authenticator: "a key",
+      since: 1_700_000_000,
+      keys: [{ id: "k", label: "Windows Hello", kind: "platform", added: 1_700_000_000, unattested: true }],
+      touchWindowMinutes: 0,
+      requireSecurityKey: false,
+      windowSecsLeft: null,
+      pending: [],
+      platform: "windows",
+      prompt: "Touch your key",
+      adminCommand: "admin",
+      policyPath: "policy",
+      unattestedNotice: "allowed",
+    } as ipc.GateStatusDto;
+    const ind = new GateIndicators(deps);
+    ind.render(s);
+    const banner = document.querySelector<HTMLElement>("[data-role=gateUnprotected]")!;
+    expect(banner.style.display).toBe("");
+    expectFixed(banner);
+    expectColours(banner, SECURITY.unprotectedFg, SECURITY.unprotectedBg);
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(s);
+    const line = section.element.querySelector<HTMLElement>("[data-role=gateUnattested]")!;
+    expect(line.style.display).toBe("");
+    expectFixed(line);
+    expect(line.style.color).toBe(canon(SECURITY.warn));
+  });
+
   it("confirmation, trust and choice dialogs keep the fixed palette", () => {
     void confirmDialog("Delete command \"dev\"?", { okLabel: "Delete" });
     void trustDialog("Run these commands?", ["npm run dev"]);

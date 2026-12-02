@@ -619,3 +619,32 @@ fn a_data_safety_acknowledgement_without_the_persons_approval_clears_nothing() {
     let wrong = acknowledge_approved(&v, "db", PERSON, "x", "t", Some(wrong_kind));
     assert!(!ack_clears(&wrong, &v));
 }
+
+/// The runner reads the administrator's allowance for a Windows Hello key
+/// without hardware proof on every view, as the app does: a gate whose
+/// only key is one reads as on while the policy allows it and as locked
+/// once it is gone.
+#[test]
+fn the_runner_counts_a_hello_key_without_hardware_proof_only_under_the_admin_policy() {
+    use person_gate::proof::GateView;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let auth =
+        person_gate::soft::SoftAuthenticator::new(person_gate::soft::Mode::HelloSelfAttestation);
+    let (log, _) = person_gate::ops::setup(
+        &auth,
+        &test_roots().with_unattested_platform(true),
+        "hello",
+        person_gate::authenticator::Attachment::Platform,
+        person_gate::state::Settings::default(),
+    )
+    .unwrap();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let flag = allowed.clone();
+    let reader =
+        chappa_stack::person::GateReader::from_fn(test_roots(), move || Ok(Some(log.clone())))
+            .with_admin_policy(Box::new(|| false))
+            .with_unattested_policy(Box::new(move || flag.load(Ordering::SeqCst)));
+    assert!(matches!(reader.view(), GateView::On(s) if s.has_unattested_key()));
+    allowed.store(false, Ordering::SeqCst);
+    assert!(matches!(reader.view(), GateView::Locked(_)));
+}
