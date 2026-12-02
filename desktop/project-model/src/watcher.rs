@@ -43,6 +43,38 @@ pub struct ChangeMatcher {
     /// exclusion silently ate every event the yml watcher was armed for, and
     /// external project-file edits never hot-reloaded).
     skip_own_yml: bool,
+    /// Paths that never count unless they also match `unless`
+    /// ([`skipping`](Self::skipping)). Both empty by default.
+    skip: GlobSet,
+    unless: GlobSet,
+}
+
+/// `name` as a glob that matches only itself.
+pub fn escape_glob(name: &str) -> String {
+    let mut pattern = String::with_capacity(name.len());
+    for c in name.chars() {
+        if "*?[]{}".contains(c) {
+            pattern.push('[');
+            pattern.push(c);
+            pattern.push(']');
+        } else {
+            pattern.push(c);
+        }
+    }
+    pattern
+}
+
+fn glob_set(patterns: &[String]) -> GlobSet {
+    let mut builder = GlobSetBuilder::new();
+    for p in patterns {
+        match Glob::new(p) {
+            Ok(glob) => {
+                builder.add(glob);
+            }
+            Err(_) => warn!("watcher: ignoring invalid glob `{p}`"),
+        }
+    }
+    builder.build().unwrap_or_default()
 }
 
 impl ChangeMatcher {
@@ -68,7 +100,19 @@ impl ChangeMatcher {
             set,
             patterns: kept,
             skip_own_yml: true,
+            skip: GlobSet::empty(),
+            unless: GlobSet::empty(),
         }
+    }
+
+    /// This matcher, with paths matching `skip` no longer counting unless
+    /// they also match `unless` (both relative to the root, like the
+    /// patterns): a folder's dependencies left out but for the few that
+    /// are part of what is watched.
+    pub fn skipping(mut self, skip: &[String], unless: &[String]) -> Self {
+        self.skip = glob_set(skip);
+        self.unless = glob_set(unless);
+        self
     }
 
     /// The project-file reload watcher's matcher: matches `chappa.yml` in
@@ -94,17 +138,7 @@ impl ChangeMatcher {
     /// themselves, and the name is matched even when it is the project
     /// file's own name.
     pub fn for_file(folder: PathBuf, name: &str) -> Self {
-        let mut pattern = String::with_capacity(name.len());
-        for c in name.chars() {
-            if "*?[]{}".contains(c) {
-                pattern.push('[');
-                pattern.push(c);
-                pattern.push(']');
-            } else {
-                pattern.push(c);
-            }
-        }
-        let mut m = Self::new(folder, &[pattern]);
+        let mut m = Self::new(folder, &[escape_glob(name)]);
         m.skip_own_yml = false;
         m
     }
@@ -139,7 +173,9 @@ impl ChangeMatcher {
                 .as_deref()
                 .and_then(|resolved| path.strip_prefix(resolved).ok())
         });
-        rel.is_some_and(|rel| self.set.is_match(rel))
+        rel.is_some_and(|rel| {
+            self.set.is_match(rel) && !(self.skip.is_match(rel) && !self.unless.is_match(rel))
+        })
     }
 }
 
@@ -314,6 +350,23 @@ mod tests {
         assert!(!m.matches(&root.path().join("docs/intro.md")));
         // Paths outside the root never match.
         assert!(!m.matches(&tempfile::tempdir().unwrap().path().join("app/docs/a.md")));
+    }
+
+    /// A skipped folder's changes do not count, except under the folders
+    /// kept back from the skip.
+    #[test]
+    fn skipped_paths_count_only_where_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let m = ChangeMatcher::new(r.to_path_buf(), &["**".into()]).skipping(
+            &["**/node_modules/**".into()],
+            &[format!("node_modules/{}/**", escape_glob("@s/[x]"))],
+        );
+        assert!(m.matches(&r.join("src/a.js")));
+        assert!(!m.matches(&r.join("node_modules/other/index.js")));
+        assert!(!m.matches(&r.join("lib/node_modules/other/index.js")));
+        assert!(m.matches(&r.join("node_modules/@s/[x]/index.js")));
+        assert!(!m.matches(&r.join("node_modules/@s/x/index.js")));
     }
 
     /// Events can arrive under the root's resolved path (macOS reports them

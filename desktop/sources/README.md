@@ -25,8 +25,13 @@ A source can only read and load what the person trusted. A Node source
 line) runs under Node's permission model: it reads only inside the project
 or workspace folder, starts no program, worker thread or native add-on,
 and every module it loads is checked against the trusted files as they
-were. Declare anything more under `needs`; it is part of the trust and
-shown in the prompt:
+were. The installed packages it imports are part of that: each package
+found in `node_modules` from the importing file (as Node finds it), every
+file in it, and the packages it depends on, in turn. An install that
+changes one of them asks again, naming the package; a package the source
+does not import is refused if it loads it, as is a native add-on (`.node`)
+or a package linked in from outside the folder. Declare anything more
+under `needs`; it is part of the trust and shown in the prompt:
 
 ```yaml
     source:
@@ -38,8 +43,8 @@ shown in the prompt:
   missing).
 - `child_process`, `addons`: start programs, load native add-ons. Node
   cannot hold what those do, so such a source is trusted by its whole
-  folder, like a source in another language: any change in the folder asks
-  again.
+  folder (and the installed packages its script reaches), like a source in
+  another language: any change there asks again.
 
 The app starts it like any other command (and the usual trust prompt for
 the project applies). Before it spawns, it picks a free loopback port and

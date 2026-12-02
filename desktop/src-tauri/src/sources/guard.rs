@@ -175,6 +175,13 @@ pub fn plain_shell_line(line: &str) -> bool {
     })
 }
 
+/// Whether `path` is a native add-on (`.node`), which an enforced source
+/// never loads.
+pub fn is_native_addon(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("node"))
+}
+
 /// Whether `program` (resolved) is Node itself.
 pub fn is_node(program: &Path) -> bool {
     let stem = program

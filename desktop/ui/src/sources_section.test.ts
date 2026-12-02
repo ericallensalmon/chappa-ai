@@ -128,6 +128,7 @@ describe("SourcesSection", () => {
     const { section } = await mount({ sources: [], hiddenViews: [] });
     const text = section.element.textContent ?? "";
     expect(text).toContain("can only read and load what you trusted");
+    expect(text).toContain("the installed packages it reaches included, so an install that changes one asks again");
     expect(text).toContain("trusted by its whole folder, so any change there asks again");
     section.dispose();
   });

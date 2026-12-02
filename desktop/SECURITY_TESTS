@@ -363,6 +363,25 @@ declared_needs_appear_in_the_prompt_and_change_the_hash
 declared_needs_are_read_strictly
 only_a_line_with_nothing_for_a_shell_runs_without_one
 a_whole_folder_covers_every_file_but_dependencies_git_and_the_apps_records
+# The installed packages a Node source reaches are part of what is trusted:
+# found the way Node finds them, every file of each package and of what it
+# depends on, by its real path, within the caps; a package file that
+# changed, a package nothing reached, one installed outside the folder and
+# a native add-on are refused at load, and an install that changes a
+# reached package asks again, also for a whole-folder source while it runs.
+an_enforced_source_runs_with_the_installed_packages_it_reaches
+a_package_file_changed_or_not_reached_is_refused_when_it_loads
+a_native_addon_in_a_reached_package_is_never_loaded
+a_linked_package_outside_the_folder_is_not_covered_and_refused @unix
+installed_packages_over_the_cap_refuse_the_launch
+a_source_whose_installed_package_changed_asks_again_naming_the_package
+a_whole_folder_node_source_asks_again_only_for_the_packages_it_reaches
+a_package_is_found_from_the_importer_the_way_node_finds_it
+an_imported_package_is_covered_by_every_file_in_its_folder
+a_linked_package_is_covered_only_when_its_real_folder_is_inside @unix
+installed_packages_past_the_cap_are_refused_naming_the_largest
+a_whole_folder_set_gains_only_the_packages_its_script_reaches
+skipped_paths_count_only_where_kept
 
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run

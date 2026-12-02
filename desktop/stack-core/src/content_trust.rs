@@ -32,9 +32,13 @@
 //! - [`ContentSet::add_script_imports`]: the files a JavaScript or
 //!   TypeScript script loads, followed from its import and require string
 //!   literals with Node's rules for relative paths, kept when they resolve
-//!   inside `root` (or the script's own folder); what leads out, what is
-//!   computed when it runs and what is an installed package are listed as
-//!   not covered, never followed.
+//!   inside `root` (or the script's own folder); what leads out and what is
+//!   computed when it runs are listed as not covered, never followed. A
+//!   bare specifier names an installed package: it is found the way Node
+//!   finds it, every file of its folder is covered, then the packages it
+//!   depends on in turn (see [`ContentSet::add_script_imports`]).
+//! - [`ContentSet::add_script_packages`]: only the installed packages a
+//!   script reaches, for a set that already covers the script's folder.
 //!
 //! [`ContentSet::digest`] is what goes into the trust hash. The bytes are
 //! read when the hash is taken, so trusting covers the bytes as they were
@@ -147,8 +151,9 @@ pub enum FileState {
     /// could be told.
     Outside { target: String },
     /// Named, but what it is cannot be read before it runs (a computed
-    /// import, an installed package, a script whose imports are not
-    /// followed): listed, not covered, with the reason.
+    /// import, a package that is not installed or lies outside the folder,
+    /// a script whose imports are not followed): listed, not covered,
+    /// with the reason.
     NotCovered { reason: String },
 }
 
@@ -174,6 +179,21 @@ pub struct ContentSet {
     paths: BTreeMap<String, PathBuf>,
     bytes: u64,
     refusal: Option<String>,
+    /// The installed packages it covers, by the key prefix of their files
+    /// (ending in `/`), so a prompt can show a package as one row.
+    packages: BTreeMap<String, PackageInfo>,
+}
+
+/// One installed package a set covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageInfo {
+    /// `name@version` (just the name when it has no version).
+    pub label: String,
+    pub files: usize,
+    pub bytes: u64,
+    /// Its folder as found and by its real path (once when no link leads
+    /// to it), for a watch on what it runs.
+    pub dirs: Vec<PathBuf>,
 }
 
 /// The digest over `entries` (sorted by key) and a refusal, if any.
@@ -573,8 +593,23 @@ impl ContentSet {
     /// already covered as a tree, whose files are keyed `<tree_prefix><path
     /// under tree>` as [`ContentSet::add_tree`] keys them). Anything else is
     /// listed, never followed: a path or link leading out as outside, a
-    /// computed import, an installed package or a URL as not covered.
-    /// Built-in modules come with the program and are skipped.
+    /// computed import or a URL as not covered. Built-in modules come with
+    /// the program and are skipped.
+    ///
+    /// A bare specifier (`lodash`, `@scope/name/sub`) names an installed
+    /// package, found as Node finds it from the importing file's folder
+    /// (see [`find_package`]). Every file of the package's folder is
+    /// covered, not only the ones the scan would follow, since a package
+    /// computes what it loads inside itself; its own nested `node_modules`
+    /// hold other packages, reached in turn. Then the packages it depends
+    /// on (`dependencies`, `optionalDependencies`, `peerDependencies`), each
+    /// found from the package's own folder the same way: a required one that
+    /// is not installed is listed as not covered, a missing optional or peer
+    /// one is skipped (the package runs without it). A package whose real
+    /// folder lies outside `root` and `tree` (a link into a store elsewhere)
+    /// is listed as not covered, with where it is. Package files count
+    /// against the caps; past them the set is refused, naming the largest
+    /// packages.
     ///
     /// The scan reads the text, not the syntax: an import inside a comment
     /// or a string is covered too (more is covered, nothing is run), which
@@ -587,39 +622,61 @@ impl ContentSet {
         tree_prefix: &str,
         tree: &Path,
     ) {
-        let tree_real = real(tree);
-        let root_real = real(root);
+        self.scan_script(root, script, tree_prefix, tree, true);
+    }
+
+    /// Only the installed packages `script` reaches, found and covered as
+    /// [`ContentSet::add_script_imports`] covers them, for a set that
+    /// already covers every file of `tree` (a whole folder): the script's
+    /// own files and what they import inside the folder are read to find
+    /// the packages, not listed again. A module too large to read for its
+    /// imports is listed as not covered (its packages could not be
+    /// followed). A script in another language reaches no packages.
+    pub fn add_script_packages(
+        &mut self,
+        root: &Path,
+        script: &Path,
+        tree_prefix: &str,
+        tree: &Path,
+    ) {
+        self.scan_script(root, script, tree_prefix, tree, false);
+    }
+
+    fn scan_script(
+        &mut self,
+        root: &Path,
+        script: &Path,
+        tree_prefix: &str,
+        tree: &Path,
+        record: bool,
+    ) {
+        let scope = Scope {
+            tree_prefix: tree_prefix.to_owned(),
+            tree_real: real(tree),
+            root_shown: root.display().to_string(),
+            root_real: real(root),
+        };
         let Some(script_real) = real(script) else {
             return;
         };
-        let key_of = |p: &Path| -> String {
-            if let Some(rel) = tree_real.as_deref().and_then(|t| rel_key(t, p)) {
-                return format!("{tree_prefix}{rel}");
-            }
-            if let Some(rel) = root_real.as_deref().and_then(|r| rel_key(r, p)) {
-                return format!("{}{}{rel}", root.display(), std::path::MAIN_SEPARATOR);
-            }
-            p.display().to_string()
-        };
-        let inside = |p: &Path| {
-            tree_real.as_deref().is_some_and(|t| p.starts_with(t))
-                || root_real.as_deref().is_some_and(|r| p.starts_with(r))
-        };
         if !is_module(&script_real) {
-            let what = match script_real.extension().and_then(|e| e.to_str()) {
-                Some(ext) => format!("a .{ext} script"),
-                None => "this script".to_owned(),
-            };
-            self.note(
-                format!("{}: what it loads", key_of(&script_real)),
-                FileState::NotCovered {
-                    reason: format!(
-                        "the files {what} loads from outside its folder are not followed"
-                    ),
-                },
-            );
+            if record {
+                let what = match script_real.extension().and_then(|e| e.to_str()) {
+                    Some(ext) => format!("a .{ext} script"),
+                    None => "this script".to_owned(),
+                };
+                self.note(
+                    format!("{}: what it loads", scope.key_of(&script_real)),
+                    FileState::NotCovered {
+                        reason: format!(
+                            "the files {what} loads from outside its folder are not followed"
+                        ),
+                    },
+                );
+            }
             return;
         }
+        let mut reached: Vec<Wanted> = Vec::new();
         let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
         let mut todo = vec![script_real];
         while let Some(file) = todo.pop() {
@@ -629,7 +686,7 @@ impl ContentSet {
             if !seen.insert(file.clone()) {
                 continue;
             }
-            let key = key_of(&file);
+            let key = scope.key_of(&file);
             let Some(dir) = file.parent() else {
                 continue;
             };
@@ -641,6 +698,21 @@ impl ContentSet {
                         return;
                     }
                 },
+                Ok(_) if !record => {
+                    // The folder's trust already covers this file; what it
+                    // cannot say is which packages the file reaches.
+                    self.note(
+                        format!("{key}: the packages it loads"),
+                        FileState::NotCovered {
+                            reason: format!(
+                                "over the {} MiB limit for reading a script's imports, so the \
+                                 installed packages it loads are not followed",
+                                SCAN_CAP / (1024 * 1024)
+                            ),
+                        },
+                    );
+                    continue;
+                }
                 Ok(_) => {
                     // Unread imports would be code that runs without being
                     // covered, so a module too large to read is refused
@@ -660,13 +732,15 @@ impl ContentSet {
             for reference in module_refs(&text) {
                 let spec = match reference {
                     ModuleRef::Computed(expr) => {
-                        self.note(
-                            format!("{key}: {expr}"),
-                            FileState::NotCovered {
-                                reason: "computed when it runs, so what it loads is not known"
-                                    .to_owned(),
-                            },
-                        );
+                        if record {
+                            self.note(
+                                format!("{key}: {expr}"),
+                                FileState::NotCovered {
+                                    reason: "computed when it runs, so what it loads is not known"
+                                        .to_owned(),
+                                },
+                            );
+                        }
                         continue;
                     }
                     ModuleRef::Literal(spec) => spec,
@@ -674,21 +748,23 @@ impl ContentSet {
                 let base = match module_target(&spec, dir) {
                     ModuleTarget::Builtin => continue,
                     ModuleTarget::Package(name) => {
-                        self.note(
-                            format!("package {name}"),
-                            FileState::NotCovered {
-                                reason: "an installed dependency".to_owned(),
-                            },
-                        );
+                        reached.push(Wanted {
+                            name,
+                            from: dir.to_path_buf(),
+                            by: None,
+                            required: true,
+                        });
                         continue;
                     }
                     ModuleTarget::NotFollowed(why) => {
-                        self.note(
-                            format!("{key} imports {spec}"),
-                            FileState::NotCovered {
-                                reason: why.to_owned(),
-                            },
-                        );
+                        if record {
+                            self.note(
+                                format!("{key} imports {spec}"),
+                                FileState::NotCovered {
+                                    reason: why.to_owned(),
+                                },
+                            );
+                        }
                         continue;
                     }
                     ModuleTarget::Path(base) => base,
@@ -696,10 +772,10 @@ impl ContentSet {
                 let mut modules = Vec::new();
                 let mut manifests = Vec::new();
                 resolve_module(&base, 2, &mut modules, &mut manifests);
-                if modules.is_empty() {
+                if modules.is_empty() && record {
                     let lexical_base = lexical(&base);
-                    if inside(&lexical_base) {
-                        let k = key_of(&lexical_base);
+                    if scope.inside(&lexical_base) {
+                        let k = scope.key_of(&lexical_base);
                         self.note(k, FileState::Missing);
                     } else {
                         self.note(
@@ -718,12 +794,14 @@ impl ContentSet {
                     let Some(resolved) = real(path) else {
                         continue;
                     };
-                    if inside(&resolved) {
-                        self.insert_file(key_of(&resolved), &resolved);
+                    if scope.inside(&resolved) {
+                        if record {
+                            self.insert_file(scope.key_of(&resolved), &resolved);
+                        }
                         if follow && is_module(&resolved) {
                             todo.push(resolved);
                         }
-                    } else {
+                    } else if record {
                         self.note(
                             format!("{key} imports {spec}"),
                             FileState::Outside {
@@ -734,6 +812,171 @@ impl ContentSet {
                 }
             }
         }
+        if self.refusal.is_none() {
+            self.add_packages(&scope, reached);
+        }
+    }
+
+    /// The packages `wanted` names, and the packages they depend on, found
+    /// and covered (see [`ContentSet::add_script_imports`]).
+    fn add_packages(&mut self, scope: &Scope, wanted: Vec<Wanted>) {
+        let mut queue: std::collections::VecDeque<Wanted> = wanted.into();
+        let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut found: Vec<FoundPackage> = Vec::new();
+        while let Some(w) = queue.pop_front() {
+            if self.refusal.is_some() {
+                return;
+            }
+            let shown = match &w.by {
+                Some(parent) => format!("package {} (a dependency of {parent})", w.name),
+                None => format!("package {}", w.name),
+            };
+            if !valid_package_name(&w.name) {
+                if w.required {
+                    self.note(
+                        shown,
+                        FileState::NotCovered {
+                            reason: "not a package name, so it is not followed".to_owned(),
+                        },
+                    );
+                }
+                continue;
+            }
+            let Some(dir) = find_package(&w.from, &w.name) else {
+                if w.required {
+                    self.note(
+                        shown,
+                        FileState::NotCovered {
+                            reason: format!(
+                                "not installed: no node_modules/{} in {} or a folder above it",
+                                w.name,
+                                w.from.display()
+                            ),
+                        },
+                    );
+                }
+                continue;
+            };
+            let Some(real_dir) = real(&dir) else {
+                continue;
+            };
+            if !scope.inside(&real_dir) {
+                self.note(
+                    shown,
+                    FileState::NotCovered {
+                        reason: format!(
+                            "installed outside the folder, at {}, so it is not covered and \
+                             the source cannot read it",
+                            real_dir.display()
+                        ),
+                    },
+                );
+                continue;
+            }
+            if !seen.insert(real_dir.clone()) {
+                continue;
+            }
+            let meta = read_package_json(&real_dir.join("package.json"));
+            let label = match (&meta.name, &meta.version) {
+                (Some(n), Some(v)) => format!("{n}@{v}"),
+                (Some(n), None) => n.clone(),
+                (None, Some(v)) => format!("{}@{v}", w.name),
+                (None, None) => w.name.clone(),
+            };
+            let prefix = format!("{}/", scope.key_of(&real_dir));
+            if !meta.readable {
+                self.note(
+                    format!("package {label}: what it depends on"),
+                    FileState::NotCovered {
+                        reason: "its package.json cannot be read, so the packages it depends \
+                                 on are not followed"
+                            .to_owned(),
+                    },
+                );
+            }
+            for (dep, required) in &meta.deps {
+                queue.push_back(Wanted {
+                    name: dep.clone(),
+                    from: real_dir.clone(),
+                    by: Some(label.clone()),
+                    required: *required,
+                });
+            }
+            let mut dirs = vec![real_dir.clone()];
+            if dir != real_dir {
+                dirs.push(dir);
+            }
+            let listing = list_package(&real_dir, &prefix);
+            if let Some(e) = listing.error {
+                self.refuse(format!("package {label} cannot be read: {e}"));
+                return;
+            }
+            found.push(FoundPackage {
+                prefix,
+                label,
+                dirs,
+                listing,
+            });
+        }
+        let files: usize = found.iter().map(|p| p.listing.files.len()).sum();
+        let bytes: u64 = found.iter().map(|p| p.listing.bytes).sum();
+        let over = found.iter().any(|p| p.listing.over)
+            || self.entries.len() + files > FILES_CAP
+            || self.bytes + bytes > BYTES_CAP;
+        if over {
+            let mut largest: Vec<&FoundPackage> = found.iter().collect();
+            largest.sort_by(|a, b| {
+                (b.listing.bytes, b.listing.files.len())
+                    .cmp(&(a.listing.bytes, a.listing.files.len()))
+            });
+            let named: Vec<String> = largest
+                .iter()
+                .take(3)
+                .map(|p| {
+                    format!(
+                        "{} ({}, {})",
+                        p.label,
+                        size_text(p.listing.bytes),
+                        plural(p.listing.files.len(), "file")
+                    )
+                })
+                .collect();
+            self.refuse(format!(
+                "the installed packages it reaches add {} and {}, over the cap for trusting by \
+                 content ({FILES_CAP} files, {} MiB in all); the largest: {}",
+                plural(files, "file"),
+                size_text(bytes),
+                BYTES_CAP / (1024 * 1024),
+                named.join(", ")
+            ));
+        }
+        for p in found {
+            if !over {
+                for (key, path, _) in &p.listing.files {
+                    self.insert_file(key.clone(), path);
+                }
+                for (key, target) in p.listing.outside {
+                    self.entries
+                        .entry(key)
+                        .or_insert(FileState::Outside { target });
+                }
+            }
+            self.packages.insert(
+                p.prefix,
+                PackageInfo {
+                    label: p.label,
+                    files: p.listing.files.len(),
+                    bytes: p.listing.bytes,
+                    dirs: p.dirs,
+                },
+            );
+        }
+    }
+
+    /// The installed packages this set covers, by the key prefix of their
+    /// files.
+    pub fn packages(&self) -> impl Iterator<Item = (&str, &PackageInfo)> {
+        self.packages.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Everything `other` covers, added to this set.
@@ -747,6 +990,9 @@ impl ContentSet {
             }
         }
         self.bytes += other.bytes;
+        for (k, v) in &other.packages {
+            self.packages.entry(k.clone()).or_insert_with(|| v.clone());
+        }
         if let Some(r) = &other.refusal {
             self.refuse(r.clone());
         }
@@ -777,7 +1023,16 @@ impl ContentSet {
                 )
             })
             .collect();
-        ContentManifest { salt, files }
+        let packages = self
+            .packages
+            .iter()
+            .map(|(p, info)| (p.clone(), info.label.clone()))
+            .collect();
+        ContentManifest {
+            salt,
+            files,
+            packages,
+        }
     }
 
     /// What changed from `trusted` to this set, changed files only, in key
@@ -820,21 +1075,65 @@ impl ContentSet {
     /// `trusted` first (when given and different), then every path it
     /// covers (count and list), then why it cannot be trusted, if so.
     /// Empty when it covers nothing. `what` names whose files they are.
+    ///
+    /// An installed package is one row, not a row per file: `package
+    /// name@version — N files, X KB` in the list, and in the changes a row
+    /// per changed package (before the other changed files) naming its
+    /// changed files.
     pub fn prompt_entries(&self, what: &str, trusted: Option<&ContentManifest>) -> Vec<String> {
         if self.is_empty() {
             return Vec::new();
         }
         let shown = |s: &str| crate::trust::visible(s);
         let mut out = Vec::new();
+        let mut changed_packages: BTreeSet<String> = BTreeSet::new();
         if let Some(t) = trusted.filter(|t| t.digest() != self.digest()) {
             let changes = self.changes_since(t);
             if !changes.is_empty() {
+                // Packages as they are now, and as they were for files no
+                // longer there.
+                let mut labels: BTreeMap<&str, &str> = t
+                    .packages
+                    .iter()
+                    .map(|(p, l)| (p.as_str(), l.as_str()))
+                    .collect();
+                for (p, info) in &self.packages {
+                    labels.insert(p, &info.label);
+                }
+                let mut by_package: BTreeMap<(&str, &str), Vec<&FileChange>> = BTreeMap::new();
+                let mut loose = Vec::new();
+                for c in &changes {
+                    match package_prefix(labels.keys().copied(), &c.path) {
+                        Some(p) => by_package.entry((labels[p], p)).or_default().push(c),
+                        None => loose.push(c),
+                    }
+                }
                 let mut entry = format!(
                     "{}{CHANGED_MARK}{}):",
                     shown(what),
                     plural(changes.len(), "file")
                 );
-                for c in &changes {
+                for ((label, prefix), list) in &by_package {
+                    changed_packages.insert((*prefix).to_owned());
+                    entry.push_str(&format!(
+                        "\n    package {}: {} changed",
+                        shown(label),
+                        plural(list.len(), "file")
+                    ));
+                    for c in list.iter().take(PACKAGE_CHANGES_SHOWN) {
+                        let mut inside = (*c).clone();
+                        inside.path = c.path[prefix.len()..].to_owned();
+                        entry.push_str("\n      ");
+                        entry.push_str(&shown(&inside.describe()));
+                    }
+                    if list.len() > PACKAGE_CHANGES_SHOWN {
+                        entry.push_str(&format!(
+                            "\n      … and {} more",
+                            list.len() - PACKAGE_CHANGES_SHOWN
+                        ));
+                    }
+                }
+                for c in loose {
                     entry.push_str("\n    ");
                     entry.push_str(&shown(&c.describe()));
                 }
@@ -847,6 +1146,11 @@ impl ContentSet {
             plural(self.entries.len(), "file")
         );
         for (key, state) in &self.entries {
+            let in_package =
+                package_prefix(self.packages.keys().map(String::as_str), key).is_some();
+            if in_package && matches!(state, FileState::File { .. }) {
+                continue;
+            }
             entry.push_str("\n    ");
             entry.push_str(&shown(key));
             match state {
@@ -862,11 +1166,280 @@ impl ContentSet {
                 }
             }
         }
+        let mut rows: Vec<(bool, &str, &PackageInfo)> = self
+            .packages
+            .iter()
+            .map(|(p, info)| (!changed_packages.contains(p), info.label.as_str(), info))
+            .collect();
+        rows.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        for (unchanged, _, info) in rows {
+            entry.push_str(&format!(
+                "\n    package {} — {}, {}{}",
+                shown(&info.label),
+                plural(info.files, "file"),
+                size_text(info.bytes),
+                if unchanged { "" } else { " (changed)" }
+            ));
+        }
         out.push(entry);
         if let Some(r) = &self.refusal {
             out.push(format!("{} cannot be trusted: {}", shown(what), shown(r)));
         }
         out
+    }
+}
+
+/// The longest of `prefixes` that `key` starts with: the package a file
+/// belongs to (a package nested in another's `node_modules` is its own).
+fn package_prefix<'a>(prefixes: impl Iterator<Item = &'a str>, key: &str) -> Option<&'a str> {
+    prefixes
+        .filter(|p| key.starts_with(p))
+        .max_by_key(|p| p.len())
+}
+
+/// How many changed files of one package a prompt names before it says
+/// how many more there are.
+const PACKAGE_CHANGES_SHOWN: usize = 20;
+
+/// `12 KB`, `3.4 MB`: a size as a prompt shows it.
+fn size_text(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    if bytes < KB * KB {
+        format!("{} KB", bytes.div_ceil(KB))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (KB * KB) as f64)
+    }
+}
+
+/// A bare specifier's package to find, and who wants it.
+struct Wanted {
+    name: String,
+    /// The folder to look from: the importing file's, or the depending
+    /// package's.
+    from: PathBuf,
+    /// The package that depends on it, by label (none for an import).
+    by: Option<String>,
+    /// Whether it must be there (an import, a `dependencies` entry) or may
+    /// be missing (an optional or peer dependency).
+    required: bool,
+}
+
+/// A package found, with its files listed but not yet read.
+struct FoundPackage {
+    prefix: String,
+    label: String,
+    dirs: Vec<PathBuf>,
+    listing: PackageListing,
+}
+
+/// The files of one package's folder.
+#[derive(Default)]
+struct PackageListing {
+    /// Key, real path and length of each file.
+    files: Vec<(String, PathBuf, u64)>,
+    /// Links that lead out of the package, by key, with where they lead.
+    outside: Vec<(String, String)>,
+    bytes: u64,
+    /// More files than one set may cover.
+    over: bool,
+    error: Option<String>,
+}
+
+/// Every file under a package's real folder `top`, keyed `<prefix><path
+/// under it>`, without its nested `node_modules` (other packages) and
+/// `.git`; a link leading out of the package is listed as outside, never
+/// followed. Stops listing past [`FILES_CAP`].
+fn list_package(top: &Path, prefix: &str) -> PackageListing {
+    let mut out = PackageListing::default();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut todo: Vec<(PathBuf, String)> = vec![(top.to_path_buf(), String::new())];
+    while let Some((folder, rel)) = todo.pop() {
+        if !seen.insert(folder.clone()) {
+            continue;
+        }
+        let mut names: Vec<(String, PathBuf)> = match std::fs::read_dir(&folder) {
+            Ok(rd) => rd
+                .filter_map(Result::ok)
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+                .collect(),
+            Err(e) => {
+                out.error = Some(format!("{}: {e}", folder.display()));
+                return out;
+            }
+        };
+        names.sort();
+        for (name, path) in names {
+            let key_rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let target = if meta.file_type().is_symlink() {
+                match real(&path) {
+                    Some(t) if t.starts_with(top) => t,
+                    other => {
+                        let shown = other
+                            .map(|t| t.display().to_string())
+                            .or_else(|| {
+                                std::fs::read_link(&path)
+                                    .ok()
+                                    .map(|t| t.display().to_string())
+                            })
+                            .unwrap_or_default();
+                        out.outside.push((format!("{prefix}{key_rel}"), shown));
+                        continue;
+                    }
+                }
+            } else {
+                path.clone()
+            };
+            if target.is_dir() {
+                if SKIPPED_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                todo.push((target, key_rel));
+            } else if let Some(m) = std::fs::metadata(&target).ok().filter(|m| m.is_file()) {
+                if out.files.len() >= FILES_CAP {
+                    out.over = true;
+                    return out;
+                }
+                out.bytes += m.len();
+                out.files
+                    .push((format!("{prefix}{key_rel}"), target, m.len()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `name` is a package name a bare specifier can give: one plain
+/// segment, or `@scope/name`.
+fn valid_package_name(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
+    let plain = |p: &str| !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '\0']);
+    match parts.as_slice() {
+        [one] => plain(one) && !one.starts_with('@'),
+        [scope, one] => {
+            scope.len() > 1 && scope.starts_with('@') && plain(&scope[1..]) && plain(one)
+        }
+        _ => false,
+    }
+}
+
+/// The folder of package `name` as Node finds it from a file in `from`:
+/// `node_modules/<name>` in `from`, then in each folder above it, skipping
+/// a folder that is itself named `node_modules` (Node never looks in
+/// `node_modules/node_modules`). The first one there wins, so a package's
+/// own nested copy comes before one higher up. As found, links unresolved.
+pub fn find_package(from: &Path, name: &str) -> Option<PathBuf> {
+    if !valid_package_name(name) {
+        return None;
+    }
+    let mut dir = Some(from);
+    while let Some(d) = dir {
+        if d.file_name().is_none_or(|n| n != "node_modules") {
+            let mut candidate = d.join("node_modules");
+            for part in name.split('/') {
+                candidate.push(part);
+            }
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// What a package's `package.json` says about it.
+#[derive(Default)]
+struct PackageJson {
+    readable: bool,
+    name: Option<String>,
+    version: Option<String>,
+    /// Each package it depends on, and whether it must be there.
+    deps: Vec<(String, bool)>,
+}
+
+/// A package's name, version and what it depends on. A package without a
+/// `package.json` depends on nothing; one that cannot be read or parsed
+/// says so (`readable` false).
+fn read_package_json(path: &Path) -> PackageJson {
+    if !path.exists() {
+        return PackageJson {
+            readable: true,
+            ..Default::default()
+        };
+    }
+    let readable = std::fs::metadata(path).is_ok_and(|m| m.len() <= PACKAGE_JSON_CAP);
+    let Some(json) = readable
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(serde_json::Value::is_object)
+    else {
+        return PackageJson::default();
+    };
+    let text = |k: &str| {
+        json.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let names = |k: &str| -> Vec<String> {
+        json.get(k)
+            .and_then(|v| v.as_object())
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let optional: BTreeSet<String> = names("optionalDependencies")
+        .into_iter()
+        .chain(names("peerDependencies"))
+        .collect();
+    let mut deps: BTreeMap<String, bool> = BTreeMap::new();
+    for name in &optional {
+        deps.insert(name.clone(), false);
+    }
+    for name in names("dependencies") {
+        // npm lists an optional dependency under both keys.
+        let required = !optional.contains(&name);
+        deps.insert(name, required);
+    }
+    PackageJson {
+        readable: true,
+        name: text("name"),
+        version: text("version"),
+        deps: deps.into_iter().collect(),
+    }
+}
+
+/// How the files a scan reaches are keyed, and which of them count as
+/// inside: the script's own folder (`tree`, keyed by `tree_prefix`) and the
+/// folder the definition belongs to (`root`).
+struct Scope {
+    tree_prefix: String,
+    tree_real: Option<PathBuf>,
+    root_shown: String,
+    root_real: Option<PathBuf>,
+}
+
+impl Scope {
+    fn key_of(&self, p: &Path) -> String {
+        if let Some(rel) = self.tree_real.as_deref().and_then(|t| rel_key(t, p)) {
+            return format!("{}{rel}", self.tree_prefix);
+        }
+        if let Some(rel) = self.root_real.as_deref().and_then(|r| rel_key(r, p)) {
+            return format!("{}{}{rel}", self.root_shown, std::path::MAIN_SEPARATOR);
+        }
+        p.display().to_string()
+    }
+
+    fn inside(&self, p: &Path) -> bool {
+        self.tree_real.as_deref().is_some_and(|t| p.starts_with(t))
+            || self.root_real.as_deref().is_some_and(|r| p.starts_with(r))
     }
 }
 
@@ -1217,6 +1790,11 @@ pub struct ContentManifest {
     /// The salt of the line hashes, random per manifest.
     pub salt: String,
     pub files: BTreeMap<String, ManifestEntry>,
+    /// The installed packages it covered, by the key prefix of their files,
+    /// with their `name@version`, so a later prompt can group a package's
+    /// changed files under it. Explains only, like the rest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1519,7 +2097,8 @@ mod tests {
             assert!(covered(f), "{f}: {e:?}");
         }
         // What nothing loads is not covered; built-ins come with the
-        // program; an installed package is listed as not covered.
+        // program; a package that is not installed is listed as not
+        // covered.
         assert!(!e.keys().any(|k| k.ends_with("unused.mjs")), "{e:?}");
         assert!(
             matches!(e.get("package lodash"), Some(FileState::NotCovered { .. })),
@@ -1723,5 +2302,399 @@ mod tests {
         // The manifest keeps no text.
         let kept = serde_json::to_string(&trusted).unwrap();
         assert!(!kept.contains("three"), "{kept}");
+    }
+
+    /// Write `files` (path under `root`, text) into place.
+    fn write_all(root: &Path, files: &[(&str, &str)]) {
+        for (rel, text) in files {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+    }
+
+    /// A package is found as Node finds it: `node_modules/<name>` in the
+    /// importing file's folder, then in each folder above, the nearest
+    /// first, never inside a folder named `node_modules` itself; scoped
+    /// names are two folders deep; what is not a package name is not
+    /// looked for.
+    #[test]
+    fn a_package_is_found_from_the_importer_the_way_node_finds_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in [
+            "node_modules/a",
+            "node_modules/@s/b",
+            "node_modules/x/node_modules/a",
+            "src/deep/er/here",
+            "src/node_modules/a",
+            "node_modules/@s/node_modules/c",
+        ] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let found = |from: &str, name: &str| {
+            find_package(&root.join(from), name).map(|p| {
+                p.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+        };
+        // From a deep importer, the walk up finds the nearest copy.
+        assert_eq!(
+            found("src/deep/er/here", "a").as_deref(),
+            Some("src/node_modules/a")
+        );
+        assert_eq!(found("lib", "a").as_deref(), Some("node_modules/a"));
+        // A package's own nested copy comes before the one higher up.
+        assert_eq!(
+            found("node_modules/x", "a").as_deref(),
+            Some("node_modules/x/node_modules/a")
+        );
+        // Scoped: two folders deep.
+        assert_eq!(
+            found("src/deep", "@s/b").as_deref(),
+            Some("node_modules/@s/b")
+        );
+        assert_eq!(found("src", "@s").as_deref(), None);
+        // Never `node_modules/node_modules`, even from inside one.
+        fs::create_dir_all(root.join("node_modules/node_modules/z")).unwrap();
+        assert_eq!(found("node_modules/a", "z"), None);
+        assert_eq!(found("src", "missing"), None);
+        for bad in ["..", "../x", "a/b", "@s/../x", "", "@/x", "c:x"] {
+            assert_eq!(found("src", bad), None, "{bad}");
+        }
+    }
+
+    /// A project whose script imports installed packages every way Node
+    /// can load them.
+    fn package_project(root: &Path) -> PathBuf {
+        write_all(
+            root,
+            &[
+                (
+                    "src/main.mjs",
+                    "import { esm } from \"esm-pkg\";\nimport { t } from '@scope/tool/sub.js';\n\
+                     const c = require(\"cjs-pkg\");\nimport fs from 'node:fs';\n",
+                ),
+                (
+                    "node_modules/esm-pkg/package.json",
+                    r#"{"name":"esm-pkg","version":"1.0.0","type":"module","exports":"./index.js"}"#,
+                ),
+                (
+                    "node_modules/esm-pkg/index.js",
+                    "const p = 'inner';\nexport const esm = (await import('./parts/' + p + '.js')).v;\n",
+                ),
+                ("node_modules/esm-pkg/parts/inner.js", "export const v = 1;\n"),
+                (
+                    "node_modules/@scope/tool/package.json",
+                    r#"{"name":"@scope/tool","version":"2.0.0"}"#,
+                ),
+                ("node_modules/@scope/tool/sub.js", "exports.t = 1;\n"),
+                (
+                    "node_modules/cjs-pkg/package.json",
+                    r#"{"name":"cjs-pkg","version":"3.1.0","dependencies":{"dep-a":"1","gone":"1"},
+                       "optionalDependencies":{"maybe":"1"},"peerDependencies":{"peer":"1"}}"#,
+                ),
+                ("node_modules/cjs-pkg/index.js", "module.exports = require('dep-a');\n"),
+                (
+                    "node_modules/cjs-pkg/node_modules/dep-a/package.json",
+                    r#"{"name":"dep-a","version":"1.2.0","dependencies":{"dep-b":"1"}}"#,
+                ),
+                (
+                    "node_modules/cjs-pkg/node_modules/dep-a/index.js",
+                    "module.exports = 1;\n",
+                ),
+                (
+                    "node_modules/dep-b/package.json",
+                    r#"{"name":"dep-b","version":"0.1.0"}"#,
+                ),
+                ("node_modules/dep-b/index.js", "module.exports = 2;\n"),
+                (
+                    "node_modules/dep-a/package.json",
+                    r#"{"name":"dep-a","version":"0.9.0"}"#,
+                ),
+                ("node_modules/dep-a/index.js", "module.exports = 0;\n"),
+                (
+                    "node_modules/unreached/package.json",
+                    r#"{"name":"unreached","version":"1.0.0"}"#,
+                ),
+                ("node_modules/unreached/index.js", "module.exports = 3;\n"),
+            ],
+        );
+        root.join("src/main.mjs")
+    }
+
+    /// Each installed package a script reaches is covered by every file in
+    /// its folder (also files only a computed path inside it loads), apart
+    /// from its own nested packages, which are reached in turn through what
+    /// it depends on, found from its own folder. A missing required
+    /// dependency is listed as not covered, a missing optional or peer one
+    /// is skipped, and a package nothing reaches is not covered at all.
+    #[test]
+    fn an_imported_package_is_covered_by_every_file_in_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let script = package_project(root);
+        let s = launch_set(root, &script);
+        let keys: Vec<String> = s
+            .entries()
+            .filter(|(_, v)| matches!(v, FileState::File { .. }))
+            .map(|(k, _)| k.replace('\\', "/"))
+            .collect();
+        let has = |tail: &str| keys.iter().any(|k| k.ends_with(tail));
+        for f in [
+            "node_modules/esm-pkg/package.json",
+            "node_modules/esm-pkg/index.js",
+            "node_modules/esm-pkg/parts/inner.js",
+            "node_modules/@scope/tool/sub.js",
+            "node_modules/@scope/tool/package.json",
+            "node_modules/cjs-pkg/index.js",
+            "node_modules/cjs-pkg/node_modules/dep-a/index.js",
+            "node_modules/dep-b/index.js",
+        ] {
+            assert!(has(f), "{f}: {keys:?}");
+        }
+        // The nearer copy of dep-a is the one covered; nothing reaches the
+        // other, or the unreached package.
+        assert!(
+            !keys
+                .iter()
+                .any(|k| k.ends_with("node_modules/dep-a/index.js") && !k.contains("cjs-pkg")),
+            "{keys:?}"
+        );
+        assert!(!has("unreached/index.js"), "{keys:?}");
+        let e: BTreeMap<&str, &FileState> = s.entries().collect();
+        assert!(
+            matches!(
+                e.get("package gone (a dependency of cjs-pkg@3.1.0)"),
+                Some(FileState::NotCovered { reason }) if reason.contains("not installed")
+            ),
+            "{e:?}"
+        );
+        assert!(
+            !e.keys().any(|k| k.contains("maybe") || k.contains("peer")),
+            "{e:?}"
+        );
+        let labels: Vec<&str> = s.packages().map(|(_, p)| p.label.as_str()).collect();
+        let mut sorted = labels.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            [
+                "@scope/tool@2.0.0",
+                "cjs-pkg@3.1.0",
+                "dep-a@1.2.0",
+                "dep-b@0.1.0",
+                "esm-pkg@1.0.0"
+            ]
+        );
+        assert!(s.refusal().is_none());
+        // The load-time list holds every package file by its real path.
+        assert!(s
+            .covered_files()
+            .any(|(p, _)| p.ends_with("parts/inner.js") || p.ends_with("parts\\inner.js")));
+
+        // The prompt shows each package as one row, not a row per file.
+        let listed = s.prompt_entries("x", None).join("\n");
+        assert!(
+            listed.contains("package esm-pkg@1.0.0 — 3 files, 1 KB"),
+            "{listed}"
+        );
+        assert!(!listed.contains("parts/inner.js"), "{listed}");
+
+        // A file deep in a package changes: new content, and the prompt
+        // names the package first and the file under it.
+        let trusted = s.manifest();
+        let before = s.digest();
+        fs::write(
+            root.join("node_modules/esm-pkg/parts/inner.js"),
+            "export const v = 2;\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/main.mjs"), {
+            let mut t = fs::read_to_string(&script).unwrap();
+            t.push_str("// note\n");
+            t
+        })
+        .unwrap();
+        let now = launch_set(root, &script);
+        assert_ne!(now.digest(), before);
+        let entries = now.prompt_entries("x", Some(&trusted));
+        let changed = &entries[0];
+        let lines: Vec<&str> = changed.lines().collect();
+        assert!(
+            lines[0].contains("changed since trusted (2 files)"),
+            "{changed}"
+        );
+        assert_eq!(
+            lines[1], "    package esm-pkg@1.0.0: 1 file changed",
+            "{changed}"
+        );
+        assert_eq!(
+            lines[2], "      parts/inner.js: changed (+1 −1 lines)",
+            "{changed}"
+        );
+        assert!(
+            lines[3].ends_with("main.mjs: changed (+1 −0 lines)"),
+            "{changed}"
+        );
+        assert!(
+            entries[1].contains("package esm-pkg@1.0.0 — 3 files, 1 KB (changed)"),
+            "{}",
+            entries[1]
+        );
+        // An unreached package changing changes nothing.
+        let now_digest = now.digest();
+        fs::write(root.join("node_modules/unreached/index.js"), "x").unwrap();
+        assert_eq!(launch_set(root, &script).digest(), now_digest);
+        // Installing a missing dependency is new content.
+        write_all(root, &[("node_modules/gone/index.js", "1")]);
+        assert_ne!(launch_set(root, &script).digest(), now_digest);
+    }
+
+    /// A package reached through a link is covered by its real folder when
+    /// that lies inside (a store under `node_modules`), and not covered when
+    /// it lies outside: listed, with where it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_package_is_covered_only_when_its_real_folder_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        write_all(
+            &root,
+            &[
+                ("src/main.mjs", "import 'stored';\nimport 'far';\n"),
+                (
+                    "node_modules/.store/stored@1.0.0/node_modules/stored/package.json",
+                    r#"{"name":"stored","version":"1.0.0","dependencies":{"helper":"1"}}"#,
+                ),
+                (
+                    "node_modules/.store/stored@1.0.0/node_modules/stored/index.js",
+                    "require('helper');\n",
+                ),
+                (
+                    "node_modules/.store/helper@1.0.0/node_modules/helper/index.js",
+                    "1",
+                ),
+            ],
+        );
+        write_all(tmp.path(), &[("elsewhere/far/index.js", "1")]);
+        let link = |target: &Path, at: &Path| {
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, at).unwrap();
+        };
+        link(
+            &root.join("node_modules/.store/stored@1.0.0/node_modules/stored"),
+            &root.join("node_modules/stored"),
+        );
+        // The store's layout: a dependency sits beside the package.
+        link(
+            &root.join("node_modules/.store/helper@1.0.0/node_modules/helper"),
+            &root.join("node_modules/.store/stored@1.0.0/node_modules/helper"),
+        );
+        link(
+            &tmp.path().join("elsewhere/far"),
+            &root.join("node_modules/far"),
+        );
+        let s = launch_set(&root, &root.join("src/main.mjs"));
+        let e: BTreeMap<&str, &FileState> = s.entries().collect();
+        assert!(
+            e.keys()
+                .any(|k| k.ends_with(".store/stored@1.0.0/node_modules/stored/index.js")),
+            "{e:?}"
+        );
+        assert!(
+            e.keys()
+                .any(|k| k.ends_with(".store/helper@1.0.0/node_modules/helper/index.js")),
+            "{e:?}"
+        );
+        assert!(
+            matches!(
+                e.get("package far"),
+                Some(FileState::NotCovered { reason }) if reason.contains("installed outside the folder")
+            ),
+            "{e:?}"
+        );
+        assert!(!e.keys().any(|k| k.contains("elsewhere")), "{e:?}");
+        let stored = s
+            .packages()
+            .find(|(_, p)| p.label == "stored@1.0.0")
+            .unwrap()
+            .1;
+        assert_eq!(stored.dirs.len(), 2, "{stored:?}");
+    }
+
+    /// Package files count against the caps: past them the set is refused,
+    /// naming the largest packages, and nothing is silently left out.
+    #[test]
+    fn installed_packages_past_the_cap_are_refused_naming_the_largest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_all(
+            root,
+            &[
+                ("src/main.mjs", "import 'big';\nimport 'small';\n"),
+                (
+                    "node_modules/big/package.json",
+                    r#"{"name":"big","version":"9.0.0"}"#,
+                ),
+                (
+                    "node_modules/small/package.json",
+                    r#"{"name":"small","version":"1.0.0"}"#,
+                ),
+            ],
+        );
+        for i in 0..FILES_CAP {
+            fs::write(root.join(format!("node_modules/big/f{i}.js")), "x").unwrap();
+        }
+        let s = launch_set(root, &root.join("src/main.mjs"));
+        let why = s.refusal().expect("over the cap");
+        assert!(why.contains("over the cap"), "{why}");
+        assert!(why.contains("the largest: big@9.0.0"), "{why}");
+        assert!(why.contains("small@1.0.0"), "{why}");
+        // Under the cap, the same packages are covered.
+        for i in 10..FILES_CAP {
+            fs::remove_file(root.join(format!("node_modules/big/f{i}.js"))).unwrap();
+        }
+        assert!(launch_set(root, &root.join("src/main.mjs"))
+            .refusal()
+            .is_none());
+    }
+
+    /// For a set that already covers the folder, only the packages are
+    /// added: the script's own imports are read, not listed again.
+    #[test]
+    fn a_whole_folder_set_gains_only_the_packages_its_script_reaches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let script = package_project(root);
+        fs::write(
+            root.join("src/main.mjs"),
+            "import './helper.mjs';\nawait import(name);\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/helper.mjs"), "import 'esm-pkg';\n").unwrap();
+        let prefix = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+        let mut s = ContentSet::new();
+        s.add_folder(&prefix, root);
+        let folder_only = s.clone();
+        s.add_script_packages(root, &script, &prefix, root);
+        let added: Vec<&str> = s
+            .entries()
+            .map(|(k, _)| k)
+            .filter(|k| !folder_only.entries().any(|(f, _)| f == *k))
+            .collect();
+        assert!(!added.is_empty());
+        assert!(
+            added.iter().all(|k| k.contains("node_modules")),
+            "{added:?}"
+        );
+        assert_eq!(
+            s.packages()
+                .map(|(_, p)| p.label.as_str())
+                .collect::<Vec<_>>(),
+            ["esm-pkg@1.0.0"]
+        );
     }
 }

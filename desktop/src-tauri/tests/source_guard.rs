@@ -807,3 +807,522 @@ fn declared_needs_appear_in_the_prompt_and_change_the_hash() {
     assert!(err.contains("unknown need `network`"), "{err}");
     sources.shutdown();
 }
+
+/// Write `files` (path under `root`, text) into place.
+fn write_all(root: &Path, files: &[(&str, &str)]) {
+    for (rel, text) in files {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+/// A source that loads installed packages every way Node can: an ES
+/// module package that loads a file inside itself by a computed path, a
+/// scoped CommonJS package imported from ESM, a CommonJS package loaded
+/// with `require` that requires its dependency, found nested in its own
+/// `node_modules` before a different copy higher up, which requires a
+/// dependency of its own. Beside them a package nothing reaches. With
+/// `import <name>` or `require <name>` it also loads a module by a
+/// computed name.
+const PACKAGE_MAIN: &str = r#"import { esm } from "esm-pkg";
+import { scoped } from "@scope/tool";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const [check, arg] = process.argv.slice(2);
+try {
+  const cjs = require("cjs-pkg");
+  if (check === "import") {
+    const m = await import(arg);
+    console.log("RESULT ok " + (m.value ?? m.default));
+  } else if (check === "require") {
+    console.log("RESULT ok " + require(arg));
+  } else {
+    console.log(`RESULT ok ${esm} ${scoped} ${cjs}`);
+  }
+} catch (e) {
+  console.log("RESULT denied " + (e.code ?? "") + " " + e.message);
+}
+"#;
+
+fn package_project(dir: &Path) -> (PathBuf, Vec<String>) {
+    let project = dir.join("project");
+    write_all(
+        &project,
+        &[
+            ("src/main.mjs", PACKAGE_MAIN),
+            (
+                "node_modules/esm-pkg/package.json",
+                r#"{"name":"esm-pkg","version":"1.0.0","type":"module","exports":"./index.js"}"#,
+            ),
+            (
+                "node_modules/esm-pkg/index.js",
+                "const part = [\"in\", \"ner\"].join(\"\");\n\
+                 export const esm = (await import(\"./parts/\" + part + \".js\")).v;\n",
+            ),
+            (
+                "node_modules/esm-pkg/parts/inner.js",
+                "export const v = \"esm\";\n",
+            ),
+            (
+                "node_modules/@scope/tool/package.json",
+                r#"{"name":"@scope/tool","version":"2.0.0","main":"main.cjs"}"#,
+            ),
+            (
+                "node_modules/@scope/tool/main.cjs",
+                "exports.scoped = \"scoped\";\n",
+            ),
+            (
+                "node_modules/cjs-pkg/package.json",
+                r#"{"name":"cjs-pkg","version":"3.1.0","dependencies":{"dep-a":"1"},"optionalDependencies":{"absent":"1"}}"#,
+            ),
+            (
+                "node_modules/cjs-pkg/index.js",
+                "const lib = \"./lib/\" + \"x\";\n\
+                 module.exports = \"cjs+\" + require(lib) + \"+\" + require(\"dep-a\");\n",
+            ),
+            ("node_modules/cjs-pkg/lib/x.js", "module.exports = \"x\";\n"),
+            (
+                "node_modules/cjs-pkg/node_modules/dep-a/package.json",
+                r#"{"name":"dep-a","version":"1.2.0","dependencies":{"dep-b":"1"}}"#,
+            ),
+            (
+                "node_modules/cjs-pkg/node_modules/dep-a/index.js",
+                "module.exports = \"a\" + require(\"dep-b\");\n",
+            ),
+            (
+                "node_modules/dep-a/package.json",
+                r#"{"name":"dep-a","version":"0.9.0"}"#,
+            ),
+            (
+                "node_modules/dep-a/index.js",
+                "module.exports = \"wrong copy\";\n",
+            ),
+            (
+                "node_modules/dep-b/package.json",
+                r#"{"name":"dep-b","version":"0.1.0"}"#,
+            ),
+            ("node_modules/dep-b/index.js", "module.exports = \"b\";\n"),
+            (
+                "node_modules/unreached/package.json",
+                r#"{"name":"unreached","version":"1.0.0","main":"index.js"}"#,
+            ),
+            (
+                "node_modules/unreached/index.js",
+                "module.exports = \"unreached\";\n",
+            ),
+        ],
+    );
+    let words = vec![
+        "node".to_owned(),
+        project.join("src").join("main.mjs").display().to_string(),
+    ];
+    (project, words)
+}
+
+/// Run the spec to its end; everything it printed.
+fn output_of(spec: &PtySpec) -> String {
+    let out = command_of(spec).output().expect("run the source");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn with_args(words: &[String], more: &[&str]) -> Vec<String> {
+    let mut w = words.to_vec();
+    w.extend(more.iter().map(|s| s.to_string()));
+    w
+}
+
+/// Whether this Node can hold the package project's source.
+fn packages_enforced_here(project: &Path, words: &[String]) -> bool {
+    let content = LaunchContent::read(project, project, &SourceCommand::argv(words, &[])).unwrap();
+    match &content.hold {
+        Hold::Enforced(_) => true,
+        Hold::WholeFolder { why } => {
+            eprintln!("skipping the run-time checks: {why}");
+            assert!(why.contains("permission model"), "{why}");
+            false
+        }
+        Hold::Runner => panic!("not the runner"),
+    }
+}
+
+/// An enforced source that imports installed packages (ES module and
+/// CommonJS, scoped and not, a package loading a computed path inside
+/// itself, a dependency of a dependency) runs: every file of each package
+/// it reaches is on the trusted list, by its real path. The prompt shows
+/// each package as one row; what nothing reaches is not there.
+#[test]
+fn an_enforced_source_runs_with_the_installed_packages_it_reaches() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, words) = package_project(dir.path());
+    let content =
+        LaunchContent::read(&project, &project, &SourceCommand::argv(&words, &[])).unwrap();
+    let listed = content.set.prompt_entries("x", None).join("\n");
+    for row in [
+        "package esm-pkg@1.0.0 — 3 files",
+        "package @scope/tool@2.0.0 — 2 files",
+        "package cjs-pkg@3.1.0 — 3 files",
+        "package dep-a@1.2.0 — 2 files",
+        "package dep-b@0.1.0 — 2 files",
+    ] {
+        assert!(listed.contains(row), "{row}: {listed}");
+    }
+    assert!(!listed.contains("dep-a@0.9.0"), "{listed}");
+    assert!(!listed.contains("unreached"), "{listed}");
+    assert!(!listed.contains("absent"), "{listed}");
+    if !packages_enforced_here(&project, &words) {
+        return;
+    }
+    let sources = started(&dir.path().join("config"));
+    let spec = guarded(&sources, &project, "pkgs", &words, &[]).unwrap();
+    assert_eq!(result_of(&spec), "ok esm scoped cjs+x+ab");
+    sources.shutdown();
+}
+
+/// A package file changed after the launch read is refused when it loads;
+/// a package in `node_modules` that the source does not reach is refused
+/// when loaded by a computed name, as is the other copy of a dependency.
+#[test]
+fn a_package_file_changed_or_not_reached_is_refused_when_it_loads() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, words) = package_project(dir.path());
+    if !packages_enforced_here(&project, &words) {
+        return;
+    }
+    let sources = started(&dir.path().join("config"));
+    let spec = guarded(&sources, &project, "pkgs", &words, &[]).unwrap();
+    assert_eq!(result_of(&spec), "ok esm scoped cjs+x+ab");
+
+    // Present but not reached: refused, by either loader.
+    let spec = guarded(
+        &sources,
+        &project,
+        "pkgs",
+        &with_args(&words, &["import", "unreached"]),
+        &[],
+    )
+    .unwrap();
+    let r = result_of(&spec);
+    assert!(r.starts_with("denied ERR_CHAPPA_UNTRUSTED_MODULE"), "{r}");
+    assert!(r.contains("not one of the files"), "{r}");
+    let spec = guarded(
+        &sources,
+        &project,
+        "pkgs",
+        &with_args(&words, &["require", "../node_modules/dep-a"]),
+        &[],
+    )
+    .unwrap();
+    let r = result_of(&spec);
+    assert!(r.starts_with("denied ERR_CHAPPA_UNTRUSTED_MODULE"), "{r}");
+
+    // A file deep in a reached package, loaded by a computed path, changes
+    // after the read: refused (while the source's imports load, before its
+    // own code runs).
+    let spec = guarded(&sources, &project, "pkgs", &words, &[]).unwrap();
+    std::fs::write(
+        project.join("node_modules/esm-pkg/parts/inner.js"),
+        "export const v = \"swapped\";\n",
+    )
+    .unwrap();
+    let out = output_of(&spec);
+    assert!(!out.contains("RESULT ok"), "{out}");
+    assert!(out.contains("ERR_CHAPPA_UNTRUSTED_MODULE"), "{out}");
+    assert!(
+        out.contains("inner.js was not loaded: it changed since"),
+        "{out}"
+    );
+    sources.shutdown();
+}
+
+/// A native add-on inside a reached package is covered by its bytes but
+/// never on the list an enforced source loads from: requiring it is
+/// refused before anything opens it as an add-on.
+#[test]
+fn a_native_addon_in_a_reached_package_is_never_loaded() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, words) = package_project(dir.path());
+    write_all(
+        &project,
+        &[(
+            "node_modules/cjs-pkg/build/binding.node",
+            "not really an add-on\n",
+        )],
+    );
+    let content =
+        LaunchContent::read(&project, &project, &SourceCommand::argv(&words, &[])).unwrap();
+    assert!(content
+        .set
+        .covered_files()
+        .any(|(p, _)| p.ends_with("binding.node")));
+    if !packages_enforced_here(&project, &words) {
+        return;
+    }
+    let sources = started(&dir.path().join("config"));
+    let spec = guarded(
+        &sources,
+        &project,
+        "pkgs",
+        &with_args(&words, &["require", "cjs-pkg/build/binding.node"]),
+        &[],
+    )
+    .unwrap();
+    let r = result_of(&spec);
+    assert!(r.starts_with("denied "), "{r}");
+    assert!(!r.contains("ERR_DLOPEN_FAILED"), "opened as an add-on: {r}");
+    let guard = sources.guard_dir().unwrap();
+    let mut lists = 0;
+    for e in std::fs::read_dir(&guard).unwrap().flatten() {
+        if e.file_name().to_string_lossy().starts_with("modules-") {
+            lists += 1;
+            let list = std::fs::read_to_string(e.path()).unwrap();
+            assert!(list.contains("inner.js"), "{list}");
+            assert!(!list.contains(".node\""), "{list}");
+        }
+    }
+    assert_eq!(lists, 1);
+    sources.shutdown();
+}
+
+/// A package reached through a link whose real folder is outside the
+/// project is not covered: the prompt says where it is and why, and
+/// loading it is refused.
+#[cfg(unix)]
+#[test]
+fn a_linked_package_outside_the_folder_is_not_covered_and_refused() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, words) = package_project(dir.path());
+    write_all(
+        dir.path(),
+        &[
+            (
+                "store/far/package.json",
+                r#"{"name":"far","version":"1.0.0","main":"index.js"}"#,
+            ),
+            ("store/far/index.js", "module.exports = \"far\";\n"),
+        ],
+    );
+    std::os::unix::fs::symlink(
+        dir.path().join("store/far"),
+        project.join("node_modules/far"),
+    )
+    .unwrap();
+    let main = project.join("src/main.mjs");
+    let text = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("import \"far\";\n{text}")).unwrap();
+    let content =
+        LaunchContent::read(&project, &project, &SourceCommand::argv(&words, &[])).unwrap();
+    let listed = content.set.prompt_entries("x", None).join("\n");
+    assert!(
+        listed.contains("package far (not covered: installed outside the folder, at "),
+        "{listed}"
+    );
+    assert!(listed.contains("the source cannot read it"), "{listed}");
+    if !packages_enforced_here(&project, &words) {
+        return;
+    }
+    let sources = started(&dir.path().join("config"));
+    let spec = guarded(&sources, &project, "pkgs", &words, &[]).unwrap();
+    let out = output_of(&spec);
+    assert!(!out.contains("RESULT ok"), "{out}");
+    assert!(
+        out.contains("ERR_ACCESS_DENIED") || out.contains("ERR_CHAPPA_UNTRUSTED_MODULE"),
+        "{out}"
+    );
+    sources.shutdown();
+}
+
+/// Installed packages count against the caps: past them an enforced launch
+/// starts nothing and says why, naming the largest packages.
+#[test]
+fn installed_packages_over_the_cap_refuse_the_launch() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, words) = package_project(dir.path());
+    let big = project.join("node_modules/esm-pkg/generated");
+    std::fs::create_dir_all(&big).unwrap();
+    for i in 0..stack_core::content_trust::FILES_CAP {
+        std::fs::write(big.join(format!("f{i}.js")), "x").unwrap();
+    }
+    let content =
+        LaunchContent::read(&project, &project, &SourceCommand::argv(&words, &[])).unwrap();
+    let why = content.set.refusal().expect("over the cap").to_owned();
+    assert!(why.contains("the largest: esm-pkg@1.0.0"), "{why}");
+    if !packages_enforced_here(&project, &words) {
+        return;
+    }
+    let sources = started(&dir.path().join("config"));
+    let err = guarded(&sources, &project, "pkgs", &words, &[]).unwrap_err();
+    assert!(err.contains("cannot be trusted"), "{err}");
+    assert!(err.contains("esm-pkg@1.0.0"), "{err}");
+    sources.shutdown();
+}
+
+/// The fixture source importing an installed package (`fixture-dep`, in
+/// the project's `node_modules` beside one it does not import), the
+/// import placed right after its first line.
+fn fixture_with_package(project: &Path) -> PathBuf {
+    let script = fixture_in(project);
+    write_all(
+        project,
+        &[
+            (
+                "node_modules/fixture-dep/package.json",
+                r#"{"name":"fixture-dep","version":"1.0.0","main":"index.js"}"#,
+            ),
+            ("node_modules/fixture-dep/index.js", "module.exports = 1;\n"),
+            (
+                "node_modules/other-dep/package.json",
+                r#"{"name":"other-dep","version":"1.0.0"}"#,
+            ),
+            ("node_modules/other-dep/index.js", "module.exports = 2;\n"),
+        ],
+    );
+    let text = std::fs::read_to_string(&script).unwrap();
+    let (first, rest) = text.split_once('\n').unwrap();
+    std::fs::write(&script, format!("{first}\nimport \"fixture-dep\";\n{rest}")).unwrap();
+    script
+}
+
+/// An enforced source with an installed package comes up trusted, stays
+/// trusted when relaunched unchanged, and when a file of the package
+/// changed its relaunch asks again, naming the package and the file first.
+#[test]
+fn a_source_whose_installed_package_changed_asks_again_naming_the_package() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    stack_core::gate_store::install_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let script = fixture_with_package(&project);
+    let sources = started(&dir.path().join("config"));
+    let child = launch_fixture(&sources, &project, &script, &[], 1);
+    let (id, trust) = wait_for("needs review", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
+    });
+    let listed = trust.content.join("\n");
+    assert!(
+        listed.contains("package fixture-dep@1.0.0 — 2 files"),
+        "{listed}"
+    );
+    sources.trust_answer(&id, true, &trust.hash).unwrap();
+    let up = |sources: &Sources| {
+        wait_for("up and trusted", Duration::from_secs(20), || {
+            let s = &sources.listing().sources[0];
+            (s.status == SourceStatus::Up && s.trusted).then_some(())
+        })
+    };
+    up(&sources);
+    drop(child);
+    sources.process_gone(&project, "fixture-source", "stopped by the test");
+    let child = launch_fixture(&sources, &project, &script, &[], 2);
+    up(&sources);
+
+    // An install changes the package: the relaunch asks, package first.
+    drop(child);
+    sources.process_gone(&project, "fixture-source", "stopped by the test");
+    std::fs::write(
+        project.join("node_modules/fixture-dep/index.js"),
+        "module.exports = 1;\nmodule.exports.more = 2;\n",
+    )
+    .unwrap();
+    let _child = launch_fixture(&sources, &project, &script, &[], 3);
+    let again = wait_for("needs review again", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::NeedsReview && s.trust.as_ref()?.hash != trust.hash)
+            .then(|| s.trust.clone().unwrap())
+    });
+    let first = &again.content[0];
+    assert!(first.contains("changed since trusted (1 file)"), "{first}");
+    assert!(
+        first.contains(
+            "package fixture-dep@1.0.0: 1 file changed\n      index.js: changed (+1 −0 lines)"
+        ),
+        "{first}"
+    );
+    sources.shutdown();
+}
+
+/// A Node source trusted by its whole folder covers the installed
+/// packages its script reaches too: while it runs, a change in a package
+/// it does not reach asks nothing, and a change in a reached package stops
+/// it being trusted at once.
+#[test]
+fn a_whole_folder_node_source_asks_again_only_for_the_packages_it_reaches() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    stack_core::gate_store::install_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let script = fixture_with_package(&project);
+    let sources = started(&dir.path().join("config"));
+    let _child = launch_fixture(&sources, &project, &script, &["child_process"], 1);
+    let (id, trust) = wait_for("needs review", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
+    });
+    let listed = trust.content.join("\n");
+    assert!(listed.contains("trusted by its whole folder"), "{listed}");
+    assert!(
+        listed.contains("package fixture-dep@1.0.0 — 2 files"),
+        "{listed}"
+    );
+    assert!(!listed.contains("other-dep"), "{listed}");
+    sources.trust_answer(&id, true, &trust.hash).unwrap();
+    wait_for("up and trusted", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::Up && s.trusted).then_some(())
+    });
+
+    // A package it does not reach changes: nothing asks.
+    std::fs::write(
+        project.join("node_modules/other-dep/index.js"),
+        "module.exports = 3;\n",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let s = sources.listing().sources[0].clone();
+    assert!(s.trusted && s.status == SourceStatus::Up, "{s:?}");
+    assert!(sources.is_content_trusted(&project, "fixture-source"));
+
+    // A package it reaches changes: untrusted at once.
+    std::fs::write(
+        project.join("node_modules/fixture-dep/index.js"),
+        "module.exports = 4;\n",
+    )
+    .unwrap();
+    wait_for("no longer trusted", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (!s.trusted && s.status == SourceStatus::NeedsReview).then_some(())
+    });
+    assert!(!sources.is_content_trusted(&project, "fixture-source"));
+    sources.shutdown();
+}

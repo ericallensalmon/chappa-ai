@@ -359,12 +359,14 @@ pub fn source_trust_hash(manifest_hash: &str, content: Option<&LaunchContent>) -
 /// (see [`guard`]). Always: the program its command names (resolved the
 /// way the launch resolves it, hashed by its bytes). Enforced by Node: every
 /// file in the folder of its script argument (the first argument naming an
-/// existing file), without `node_modules` and `.git`, capped, and the files
-/// that script loads from elsewhere inside the project or workspace folder
-/// (see [`ContentSet::add_script_imports`]); at run time it reads nothing
+/// existing file), without `node_modules` and `.git`, capped, the files
+/// that script loads from elsewhere inside the project or workspace folder,
+/// and every file of each installed package it reaches (see
+/// [`ContentSet::add_script_imports`]); at run time it reads nothing
 /// outside those folders and loads nothing else. Trusted by its whole
 /// folder: every file of the project or workspace folder (and of the
-/// script's folder when that lies outside), capped. The folders, command
+/// script's folder when that lies outside), capped, and for a Node program
+/// the installed packages its script reaches. The folders, command
 /// words and declared needs are kept so the trust answer can read the same
 /// files again and refuse when they moved on since the launch.
 #[derive(Debug, Clone)]
@@ -462,9 +464,14 @@ impl LaunchContent {
                 if let Some(why) = self.set.refusal() {
                     return Err(format!("This source cannot be trusted: {why}."));
                 }
+                // A native add-on is never on the list, wherever it lies: the
+                // trust covers its bytes, but loading one is out of Node's
+                // reach, so only a source declaring `addons` (held by its
+                // whole folder) may.
                 let files: Vec<(String, String)> = self
                     .set
                     .covered_files()
+                    .filter(|(p, _)| !guard::is_native_addon(p))
                     .map(|(p, h)| (guard::plain_path(p), h.to_owned()))
                     .collect();
                 let (url, hook, list) = guard::write_files(guard_dir, key, &files)?;
@@ -509,8 +516,9 @@ impl LaunchContent {
                 };
                 format!(
                     "How it is held: enforced by Node {}.\n    It can read only inside {}.\n    \
-                     It loads only the files listed below as they are now: a module that is not \
-                     listed, or changed since, is refused when it loads.\n    {may}\n    {declared}",
+                     It loads only the files listed below as they are now, the installed packages \
+                     it reaches included: a module that is not listed, or changed since, is \
+                     refused when it loads.\n    {may}\n    {declared}",
                     plan.version,
                     reads.join(" and ")
                 )
@@ -518,8 +526,8 @@ impl LaunchContent {
             guard::Hold::WholeFolder { why } => format!(
                 "How it is held: trusted by its whole folder, {}.\n    The app cannot hold it to \
                  the files it was trusted with: {why}.\n    So every file in that folder is part \
-                 of the trust (not node_modules, .git or .work), and any change there asks \
-                 again.\n    {declared}",
+                 of the trust (not .git or .work, and of node_modules only the installed \
+                 packages its script reaches), and any change there asks again.\n    {declared}",
                 guard::plain_path(&self.root)
             ),
             guard::Hold::Runner => format!(
@@ -673,6 +681,13 @@ fn launch_content_set(root: &Path, cwd: &Path, words: &[String], hold: &guard::H
         if let Some(dir) = outside {
             let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
             set.add_folder(&prefix, &dir);
+        }
+        // The folder walk skips `node_modules`, so for Node the installed
+        // packages its script reaches are added by the same scan an
+        // enforced source gets: an install that changes them asks again.
+        let node = resolve_launch_program(cwd, program).is_some_and(|p| guard::is_node(&p));
+        if let (true, Some(p)) = (node, script.as_deref()) {
+            set.add_script_packages(root, p, &prefix, root);
         }
         return set;
     }
@@ -1091,7 +1106,14 @@ impl Sources {
     /// review.
     pub fn set_launch_content(&self, project_path: &Path, command: &str, content: LaunchContent) {
         let key = SourceStore::launched_key(project_path, command);
-        let whole = content.hold.is_whole_folder().then(|| content.root.clone());
+        let whole = content.hold.is_whole_folder().then(|| {
+            let packages: Vec<PathBuf> = content
+                .set
+                .packages()
+                .flat_map(|(_, p)| p.dirs.iter().cloned())
+                .collect();
+            (content.root.clone(), packages)
+        });
         let generation = {
             let mut inner = self.lock();
             let Some(state) = inner.sources.get_mut(&key) else {
@@ -1102,8 +1124,8 @@ impl Sources {
             state.folder_watch = None;
             state.generation
         };
-        if let Some(root) = whole {
-            self.watch_folder(key, generation, root);
+        if let Some((root, packages)) = whole {
+            self.watch_folder(key, generation, root, &packages);
         }
     }
 
@@ -1147,10 +1169,29 @@ impl Sources {
     /// A source trusted by its whole folder: any change there, while it
     /// runs, makes it untrusted (nothing more is polled) until it is
     /// relaunched and its new content reviewed. Only a change of what the
-    /// trust covers counts (a file under `node_modules` or `.git` does not).
-    fn watch_folder(&self, key: String, generation: u64, root: PathBuf) {
-        use project_model::watcher::{ChangeMatcher, RestartWatcher};
-        let matcher = ChangeMatcher::new(root.clone(), &["**".to_owned()]);
+    /// trust covers counts: a file under `node_modules` only in one of the
+    /// installed packages it reaches (`packages`, each folder as found and by
+    /// its real path), so an install elsewhere there re-reads nothing.
+    fn watch_folder(&self, key: String, generation: u64, root: PathBuf, packages: &[PathBuf]) {
+        use project_model::watcher::{escape_glob, ChangeMatcher, RestartWatcher};
+        let root_real = std::fs::canonicalize(&root).ok();
+        let reached: Vec<String> = packages
+            .iter()
+            .filter_map(|dir| {
+                dir.strip_prefix(&root)
+                    .ok()
+                    .or_else(|| root_real.as_deref().and_then(|r| dir.strip_prefix(r).ok()))
+            })
+            .map(|rel| {
+                let parts: Vec<String> = rel
+                    .components()
+                    .map(|c| escape_glob(&c.as_os_str().to_string_lossy()))
+                    .collect();
+                format!("{}/**", parts.join("/"))
+            })
+            .collect();
+        let matcher = ChangeMatcher::new(root.clone(), &["**".to_owned()])
+            .skipping(&["**/node_modules/**".to_owned()], &reached);
         let (watcher, rx) = match RestartWatcher::start(root, matcher) {
             Ok(w) => w,
             Err(e) => {

@@ -289,10 +289,18 @@ runs under Node's permission model (Node 22.15 or later): it can read only
 inside its project or workspace folder, it cannot start programs, worker
 threads or native add-ons, and every module it loads, however it names
 it, is checked against the files you trusted as they were then; one that
-is not among them or has changed is refused. A source the app cannot hold
+is not among them or has changed is refused. The installed packages a
+Node source reaches are part of what you trust: each package it imports,
+found in `node_modules` the way Node finds it, and the packages those
+depend on, every file of each (the prompt shows a package as one row,
+`name@version`, with its file count and size). An `npm install` that
+changes one asks again, naming the package and its changed files; a
+package it does not reach is refused if it tries to load it, and so is
+one linked in from outside the folder. A source the app cannot hold
 to that (another language, an older Node, a command line that goes
 through the shell, or a source that declares it starts programs) is
-trusted by its whole folder, so any change there asks again, and a change
+trusted by its whole folder and, for Node, the installed packages its
+script reaches, so any change there asks again, and a change
 while it runs stops it until you restart and review it. The trust prompt
 says which of the two applies and why. A source declares what more it
 needs in its `source:` options (`needs: [worker]`, `fs_write:<folder>`,
