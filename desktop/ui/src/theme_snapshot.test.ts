@@ -108,7 +108,9 @@ function terminalApi(): TerminalApi {
   });
 }
 
-describe("built-in Dark draws what the literal colours drew", () => {
+// Each test renders whole views in jsdom; on a slow or busy machine that
+// passes vitest's default per-test limit, which is not what this checks.
+describe("built-in Dark draws what the literal colours drew", { timeout: 30_000 }, () => {
   it("dialogs", async () => {
     const views: Record<string, string[]> = {};
     const grab = (name: string): void => {
