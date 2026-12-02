@@ -268,8 +268,9 @@ pub struct RunExit {
 /// run uuid so the receiver can drop a fact for a run the record has since
 /// left behind.
 pub trait RunRecorder: Send + Sync + 'static {
-    /// The child exited (tail captured). Called on the pump thread BEFORE the
-    /// exit handler, which may respawn into the same terminal id.
+    /// The child exited (tail captured). Called BEFORE the exit handler,
+    /// which may respawn into the same terminal id, on a thread of its own
+    /// (never the pump's: it may wait on a lock a closer holds).
     fn run_exited(&self, record_id: &str, run_uuid: &str, exit: RunExit);
     /// The row was closed before any exit was observed.
     fn run_stopped(&self, record_id: &str, run_uuid: &str, ended_at_ms: u64);
@@ -2396,6 +2397,7 @@ fn spawn_pump(
                         }
                         Err(_) => (None, false, None), // poisoned: nothing to report
                     };
+                    let mut late_exit = None;
                     // The record's run ends HERE, before `on_exit`: a project
                     // command's exit handler may respawn into this same
                     // terminal id, replacing the actor whose screen holds
@@ -2438,9 +2440,9 @@ fn spawn_pump(
                                 }
                                 None => (TailKind::Text, text_tail(handle.dump_text(TAIL_LINES))),
                             };
-                            recorder.run_exited(
-                                &binding.record_id,
-                                &binding.run_uuid,
+                            late_exit = Some((
+                                recorder,
+                                binding.clone(),
                                 RunExit {
                                     ended_at_ms,
                                     exit_code: status.code,
@@ -2448,12 +2450,24 @@ fn spawn_pump(
                                     tail_kind,
                                     tail,
                                 },
-                            );
+                            ));
                         }
                         exit_recorded = true;
                     }
-                    if let Some(on_exit) = on_exit {
-                        on_exit(term_id, status.code, status.success);
+                    // The run's exit fact and the exit hook both take other
+                    // components' locks (the record store, the project
+                    // runner). They run on a thread of their own, in that
+                    // order, so whoever joins this pump while holding one of
+                    // those locks (a stop) never waits on itself.
+                    if late_exit.is_some() || on_exit.is_some() {
+                        std::thread::spawn(move || {
+                            if let Some((recorder, binding, exit)) = late_exit {
+                                recorder.run_exited(&binding.record_id, &binding.run_uuid, exit);
+                            }
+                            if let Some(on_exit) = on_exit {
+                                on_exit(term_id, status.code, status.success);
+                            }
+                        });
                     }
                     push(
                         term_id,

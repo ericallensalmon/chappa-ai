@@ -593,11 +593,12 @@ impl Projects {
     pub fn shutdown(&self, registry: &Registry) {
         let mut inner = self.inner.lock().unwrap();
         inner.shutting_down = true;
+        let mut closing = Vec::new();
         for runtime in inner.runtimes.values_mut() {
             for proc in runtime.processes.values_mut() {
                 proc.generation += 1; // cancels any scheduled respawn
                 if let Some(id) = proc.term_id.take() {
-                    registry.close(id);
+                    closing.push(id);
                 }
                 // Dropping the watcher stops notify → the consumer thread's
                 // channel disconnects and it exits on its next recv.
@@ -607,6 +608,12 @@ impl Projects {
         }
         inner.runtimes.clear();
         inner.notify_changed();
+        // Closed after the lock is released: a close joins the terminal's
+        // pump, which may be waiting on this lock to report an exit.
+        drop(inner);
+        for id in closing {
+            registry.close(id);
+        }
     }
 
     /// The shared state Arc. Helper threads (exit handlers, watcher
@@ -1133,6 +1140,7 @@ fn spawn_process(
         projects,
         project_id,
         name.to_owned(),
+        proc.generation,
     );
     let record_id = record.as_ref().map(|r| r.record_id.clone());
     let created = match proc.term_id {
@@ -1226,6 +1234,7 @@ fn make_exit_handler(
     projects: Arc<Mutex<Inner>>,
     project_id: u32,
     process_name: String,
+    spawn_generation: u32,
 ) -> ExitHandler {
     Arc::new(move |_term_id, code, success| {
         let restart_plan = {
@@ -1246,6 +1255,12 @@ fn make_exit_handler(
                 Some(proc) => proc,
                 None => return,
             };
+            // The exit of a run that was stopped, restarted or replaced since
+            // (the hook runs off the pump, so it can arrive after that) is
+            // not news: the newer state stands.
+            if proc.generation != spawn_generation {
+                return;
+            }
             proc.exit_code = code;
             let status = proc
                 .lifecycle
@@ -4323,12 +4338,17 @@ fn stop_process(
     let status = proc.lifecycle.on(ProcessEvent::Stop, now_ms());
     proc.generation += 1; // cancels any scheduled auto-restart / watcher respawn
     let term_id = proc.term_id.take();
-    if let Some(term_id) = term_id {
-        registry.close(term_id);
+    if term_id.is_some() {
         source_gone(&sources, &root, name, &proc.def, "was stopped");
     }
     let exit_code = proc.exit_code;
     inner.notify_changed();
+    // Closed after the lock is released: the close joins the terminal's
+    // pump, which may be waiting on this lock to report the child's exit.
+    drop(inner);
+    if let Some(term_id) = term_id {
+        registry.close(term_id);
+    }
     emit_status(app, id, name, status, exit_code, None);
     Ok(())
 }
