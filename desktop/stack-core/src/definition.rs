@@ -426,7 +426,16 @@ pub struct JobsDef {
     pub keep_days: u32,
     #[serde(default = "default_jobs_keep_count")]
     pub keep_count: u32,
+    /// How long, in whole seconds, a job's pane gets to stop on its own
+    /// (Ctrl+C, which the runner takes as its cancel, then the kill) when
+    /// it is cancelled or closed. `None` = the app's setting; 0 = at once.
+    /// At most [`MAX_JOB_STOP_GRACE_S`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_grace: Option<u32>,
 }
+
+/// The longest `jobs.stopGrace` a stack can ask for, in seconds.
+pub const MAX_JOB_STOP_GRACE_S: u32 = 60;
 
 /// Default job-record age kept, in days.
 pub const DEFAULT_JOBS_KEEP_DAYS: u32 = 90;
@@ -445,6 +454,7 @@ impl Default for JobsDef {
         Self {
             keep_days: DEFAULT_JOBS_KEEP_DAYS,
             keep_count: DEFAULT_JOBS_KEEP_COUNT,
+            stop_grace: None,
         }
     }
 }
@@ -1884,6 +1894,15 @@ fn validate_stack(
             base.clone(),
             format!("stack name `{stack_name}` must match [A-Za-z0-9._-] and be at most {KEY_MAX_LEN} chars"),
         );
+    }
+    if let Some(g) = stack.jobs.as_ref().and_then(|j| j.stop_grace) {
+        if g > MAX_JOB_STOP_GRACE_S {
+            err(
+                Rule::InvalidKey,
+                format!("{base}.jobs.stopGrace"),
+                format!("`stopGrace: {g}` must be a whole number of seconds from 0 to {MAX_JOB_STOP_GRACE_S}"),
+            );
+        }
     }
     if let Some(v) = &stack.status_slow_after {
         if parse_interval(v).filter(|d| !d.is_zero()).is_none() {
@@ -3804,6 +3823,40 @@ stacks:
             diags
                 .iter()
                 .any(|d| d.path == "stacks.s.statusSlowAfter" && d.severity == Severity::Error),
+            "{diags:?}"
+        );
+    }
+
+    #[test]
+    fn a_job_stop_grace_reads_in_seconds_and_past_a_minute_is_an_error() {
+        let doc: StacksDocument = serde_yaml::from_str(
+            "stacks:
+  s:
+    jobs:
+      stopGrace: 20
+    components: {}
+",
+        )
+        .unwrap();
+        assert_eq!(doc.stacks["s"].jobs.as_ref().unwrap().stop_grace, Some(20));
+        assert_eq!(doc.stacks["s"].jobs.as_ref().unwrap().keep_count, 500);
+        assert!(validate(&doc, &ValidationContext::default())
+            .iter()
+            .all(|d| d.severity != Severity::Error || !d.path.ends_with("stopGrace")));
+        let doc: StacksDocument = serde_yaml::from_str(
+            "stacks:
+  s:
+    jobs:
+      stopGrace: 61
+    components: {}
+",
+        )
+        .unwrap();
+        let diags = validate(&doc, &ValidationContext::default());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "stacks.s.jobs.stopGrace" && d.severity == Severity::Error),
             "{diags:?}"
         );
     }

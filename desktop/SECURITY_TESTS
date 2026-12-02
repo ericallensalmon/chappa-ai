@@ -406,6 +406,12 @@ agents_and_plain_terminals_stop_at_once
 # app's job records name it: never another terminal, whatever the source
 # answered.
 a_cancel_stops_only_the_pane_of_the_running_job_it_names
+# Closing a cleanly stopped terminal over the control surface (an agent's
+# close_terminal) is never a way around its clean stop; and how long a stop
+# waits stays bounded whatever a source or a hand-edited store asks for.
+closing_a_job_pane_over_the_control_surface_stops_it_cleanly
+a_run_block_grace_period_is_whole_seconds_up_to_a_minute
+a_value_past_the_maximum_is_held_to_it
 
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run

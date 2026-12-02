@@ -101,6 +101,10 @@ pub const TERM_PROGRAM_STATUS: &str = "term://program_status";
 /// on its processes; plain shells leave it `None`.
 pub type ExitHandler = Arc<dyn Fn(TermId, Option<i32>, bool) + Send + Sync>;
 
+/// How long a clean stop of a pane that stays waits, once nothing is left
+/// running, for the pane's own reader to see the child's exit.
+const EXIT_SEEN_WAIT: Duration = Duration::from_secs(2);
+
 /// One outbound JSON event. `event` is the wire kind (`term://title`, …) and
 /// also the Tauri global event name the frontend listens on; `seq` is the
 /// per-terminal monotonic stream position (frames included), so a listener
@@ -289,12 +293,23 @@ pub enum GracefulStop {
     Unknown,
 }
 
+/// What a clean stop begun by [`Registry::stop_terminal`] does with the
+/// entry once nothing its run started is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterStop {
+    /// Close it: the person (or a caller) closed the pane.
+    Close,
+    /// Keep it, showing how its run ended, like a stopped command's: the
+    /// run was stopped or its job cancelled, nobody asked for the pane to go.
+    Keep,
+}
+
 /// How [`Registry::stop_terminal`] answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopTerminal {
-    /// A clean stop is under way (begun now, or already); the entry closes
-    /// once it is over.
+    /// A clean stop is under way (begun now, or already); the entry closes,
+    /// or stays showing its end, once it is over.
     Stopping,
     /// Closed at once: the entry takes no clean stop.
     Closed,
@@ -470,13 +485,20 @@ pub struct ClosedEvent {
 pub trait ClosedBroadcast: Send + Sync + 'static {
     fn closed(&self, event: &ClosedEvent);
     /// A clean stop of a running entry began; `term://closed` follows once
-    /// it is over.
+    /// it is over, or `term://stopped` when the entry stays.
     fn stopping(&self, _event: &StoppingEvent) {}
+    /// A clean stop of an entry that stays ([`AfterStop::Keep`]) is over.
+    fn stopped(&self, _event: &StoppingEvent) {}
 }
 
 /// The app-wide `term://stopping` broadcast: a row's run is being stopped
-/// cleanly (it reads "Stopping…" until its `term://closed`).
+/// cleanly (it reads "Stopping…" until its `term://closed`, or its
+/// `term://stopped` when the pane stays).
 pub const TERM_STOPPING: &str = "term://stopping";
+
+/// The app-wide `term://stopped` broadcast: the clean stop of a row that
+/// stays open is over (it shows how its run ended).
+pub const TERM_STOPPED: &str = "term://stopped";
 
 /// One `term://stopping` payload.
 #[derive(Debug, Clone, Serialize)]
@@ -494,6 +516,10 @@ impl ClosedBroadcast for AppClosedBroadcast {
 
     fn stopping(&self, event: &StoppingEvent) {
         let _ = self.0.emit(TERM_STOPPING, event);
+    }
+
+    fn stopped(&self, event: &StoppingEvent) {
+        let _ = self.0.emit(TERM_STOPPED, event);
     }
 }
 
@@ -1959,11 +1985,11 @@ impl Registry {
 
     /// Stop entry `id` the way its kind is stopped: a running entry with a
     /// stop plan ([`Registry::set_stop_plan`]) cleanly with that plan, on a
-    /// thread of its own, closing once nothing it started is left; anything
-    /// else is closed now. Answers once the stop has begun. While a stop is
-    /// under way a second one changes nothing, and `force` (Force stop) cuts
-    /// it short.
-    pub fn stop_terminal(&self, id: TermId, force: bool) -> StopTerminal {
+    /// thread of its own, then closed or kept (`after`) once nothing it
+    /// started is left; anything else is closed now. Answers once the stop
+    /// has begun. While a stop is under way a second one changes nothing,
+    /// and `force` (Force stop) cuts it short.
+    pub fn stop_terminal(&self, id: TermId, force: bool, after: AfterStop) -> StopTerminal {
         let control = Arc::new(StopControl::new());
         if force {
             control.force();
@@ -1990,7 +2016,7 @@ impl Registry {
                 let plan = plan.unwrap_or_else(Plan::native);
                 let registry = self.clone();
                 std::thread::spawn(move || {
-                    registry.run_stop(id, &plan, control, begun);
+                    registry.run_stop(id, &plan, control, begun, after);
                 });
                 StopTerminal::Stopping
             }
@@ -2027,7 +2053,9 @@ impl Registry {
                 Some(_) => GracefulStop::Ended(StopEnd::NoGrace),
                 None => GracefulStop::Unknown,
             },
-            Begin::Begun(begun) => GracefulStop::Ended(self.run_stop(id, plan, control, begun)),
+            Begin::Begun(begun) => {
+                GracefulStop::Ended(self.run_stop(id, plan, control, begun, AfterStop::Close))
+            }
         }
     }
 
@@ -2079,20 +2107,29 @@ impl Registry {
         Begin::Begun(begun)
     }
 
-    /// The part of a clean stop that waits: the stop sequence, the close,
-    /// and the run's record.
+    /// The part of a clean stop that waits: the stop sequence, the close
+    /// (or, for an entry that stays, the end of its stop), and the run's
+    /// record.
     fn run_stop(
         &self,
         id: TermId,
         plan: &Plan,
         control: Arc<StopControl>,
         begun: Begun,
+        after: AfterStop,
     ) -> StopEnd {
         let Begun {
-            handle, binding, ..
+            handle,
+            binding,
+            alive,
         } = begun;
         let end = handle.stop(plan, &control);
         let ended_at_ms = epoch_ms();
+        if after == AfterStop::Keep && alive {
+            // The pane stays showing how the run ended: let its pump see
+            // the exit first, so the exit code is the one it shows.
+            self.wait_exit_seen(id, EXIT_SEEN_WAIT);
+        }
         // The exit the root reported, if it was seen, and the screen as the
         // stop left it.
         let (exit_code, success) = self
@@ -2114,8 +2151,14 @@ impl Registry {
                 .and_then(|e| e.stop.as_ref())
                 .is_some_and(|c| Arc::ptr_eq(c, &control))
         });
+        let mut ended_hook = None;
         if ours {
-            self.close(id);
+            match after {
+                AfterStop::Close => {
+                    self.close(id);
+                }
+                AfterStop::Keep => ended_hook = self.end_kept_stop(id, alive),
+            }
         }
         if let (Some(binding), Some(recorder)) = (binding, self.run_recorder()) {
             recorder.run_stop_ended(
@@ -2130,7 +2173,56 @@ impl Registry {
                 },
             );
         }
+        // The run of a pane that stays has ended: whoever started it learns
+        // so the way an exit tells it (a job's source gets its exit report),
+        // since the exit during the stop told nobody. Only an entry stopped
+        // and kept gets here, so this never restarts what was stopped.
+        if let Some(hook) = ended_hook {
+            hook(id, exit_code, success.unwrap_or(false));
+        }
         end
+    }
+
+    /// Wait (bounded) until the pump of entry `id` has seen its child exit.
+    fn wait_exit_seen(&self, id: TermId, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            let seen = self.inner.lock().ok().is_none_or(|inner| {
+                inner
+                    .entries
+                    .get(&id)
+                    .is_none_or(|e| e.ended_at_ms.is_some())
+            });
+            if seen || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The clean stop of entry `id`, which stays, is over: it no longer
+    /// reads as stopping, and a later close is an ordinary one. Answers the
+    /// entry's exit hook when the run was still going at the start of the
+    /// stop (its exit reported nothing then).
+    fn end_kept_stop(&self, id: TermId, alive: bool) -> Option<ExitHandler> {
+        let hook = {
+            let mut inner = self.inner.lock().ok()?;
+            let entry = inner.entries.get_mut(&id)?;
+            entry.stop = None;
+            // An exit not seen yet stays the stop's when it comes: it must
+            // not read as an exit of its own (no hook, no second record).
+            if entry.ended_at_ms.is_some() {
+                entry.stopping.store(false, Ordering::SeqCst);
+            }
+            entry.on_exit.clone().filter(|_| alive)
+        };
+        let broadcast = self
+            .closed_broadcast
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        broadcast.stopped(&StoppingEvent { term_id: id });
+        hook
     }
 
     /// Force stop: cut the clean stop of entry `id` short (kill now).

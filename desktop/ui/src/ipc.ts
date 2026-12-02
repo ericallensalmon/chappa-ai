@@ -257,7 +257,8 @@ export function stopTerminal(id: number, force = false): Promise<StopTerminalAns
 }
 
 /** A `term://stopping` broadcast payload: a clean stop of this terminal's
- *  run began; its `term://closed` follows once it is over. */
+ *  run began; its `term://closed` follows once it is over, or its
+ *  `term://stopped` (same payload) when the pane stays. */
 export interface TerminalStoppingEvent {
   term_id: number;
 }
@@ -1227,6 +1228,15 @@ export interface SettingsDto {
   /** Row heights, paddings and type sizes: "comfortable" or "compact".
    *  FRONTEND-ONLY consumer. Default "comfortable". */
   density: Density;
+  /** Seconds a command gets to stop on its own after Stop (0..=60, default
+   *  3; 0 = at once, no Ctrl+C). A command's `stop_grace` overrides it. */
+  commandStopGraceS: number;
+  /** Seconds a stack job's pane gets to stop on its own when it is closed
+   *  or its job cancelled (0..=60, default 10). */
+  jobStopGraceS: number;
+  /** Seconds the run a restart (a file change, an auto-restart) replaces
+   *  gets to stop (0..=60, default 1). */
+  restartStopGraceS: number;
 }
 
 export type ThemeChoice = "dark" | "light" | "system";

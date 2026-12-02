@@ -52,7 +52,7 @@ use tauri::{AppHandle, Emitter, State};
 use term_core::actor::epoch_ms;
 use term_core::pty::PtySpec;
 use term_core::status::ProcessStatus;
-use term_core::stop::{Plan, StopControl};
+use term_core::stop::StopControl;
 
 use crate::coordination::Coordination;
 use crate::records::RunLedger;
@@ -1344,20 +1344,16 @@ fn make_exit_handler(
     })
 }
 
-/// How long a restart (files changed, an auto-restart) gives the run it
-/// replaces: Ctrl+C, then everything the run started is killed at this
-/// mark. Short, because the person asked for the new run, not a slow stop;
-/// long enough for a dev server to let go of its port and lock files.
-pub(crate) const RESTART_GRACE: Duration = Duration::from_secs(1);
-
 /// One auto-restart / watcher respawn. Runs on its own thread (backoff sleep
 /// or watcher consumer), locking the projects state fresh. `generation` is
 /// the value the scheduling side captured; a user stop/start since then (or a
 /// second signal) supersedes this respawn.
 ///
-/// The run being replaced is stopped cleanly first, with
-/// [`RESTART_GRACE`] (a run that already exited has what it left behind
-/// swept the same way: a daemonized child keeps its port otherwise), and
+/// The run being replaced is stopped cleanly first, with the restart grace
+/// period ([`crate::stop_plans::restart`]: Ctrl+C, then everything the run
+/// started is killed at its end; a run that already exited has what it
+/// left behind swept the same way: a daemonized child keeps its port
+/// otherwise), and
 /// only then does the new run start. No lock is held while that waits.
 /// `absorb` is called right before the start: restart signals that came in
 /// during the stop are covered by this start.
@@ -1371,7 +1367,7 @@ fn respawn_process(
     absorb: &mut dyn FnMut(),
 ) {
     // Decide, and mark the restart, under the lock.
-    let (term_id, live, status, exit_code) = {
+    let (term_id, live, status, exit_code, plan) = {
         let mut inner = match projects.lock() {
             Ok(inner) => inner,
             Err(_) => return, // poisoned: nothing left to manage
@@ -1379,6 +1375,7 @@ fn respawn_process(
         if inner.shutting_down {
             return;
         }
+        let settings = inner.settings.snapshot();
         let Some(proc) = inner
             .runtimes
             .get_mut(&project_id)
@@ -1399,13 +1396,14 @@ fn respawn_process(
             return; // never started: nothing to respawn
         };
         let live = live_term(proc).is_some();
+        let plan = crate::stop_plans::restart(&settings, proc.def.stop_grace);
         proc.restarting = Some(generation);
         // A run still going reads "Stopping…" during its grace, and a start
         // asked for meanwhile waits for it.
         proc.stopping = live;
         let (status, exit_code) = (proc.lifecycle.status(), proc.exit_code);
         inner.notify_changed();
-        (term_id, live, status, exit_code)
+        (term_id, live, status, exit_code, plan)
     };
     if live {
         emit_process_status(
@@ -1418,11 +1416,7 @@ fn respawn_process(
             true,
         );
     }
-    let end = registry.close_gracefully(
-        term_id,
-        &Plan::interrupt_then_kill(RESTART_GRACE),
-        Arc::new(StopControl::new()),
-    );
+    let end = registry.close_gracefully(term_id, &plan, Arc::new(StopControl::new()));
     if let GracefulStop::Ended(end) = end {
         log::info!(
             "`{process_name}` restarting: the previous run ended ({})",
@@ -2627,6 +2621,7 @@ impl ProcessDefDto {
                 // value over, so an edit never strips a command's `source:`.
                 source: None,
                 unknown: IndexMap::new(),
+                stop_grace: None,
             },
         )
     }
@@ -4283,12 +4278,15 @@ impl Projects {
     /// or the runtime keeps a dead `term_id` as "running" forever — start
     /// answers "already live", output 404s, auto_restart never fires. Finds
     /// the owner under one lock, then stops it through the normal path.
-    /// `Ok(false)` = no project process owns this terminal.
+    /// `Ok(None)` = no project process owns this terminal; otherwise
+    /// whether its clean stop is under way (`Some(false)`: stopped at once,
+    /// nothing was running).
     pub fn stop_owner_of_terminal(
         &self,
         registry: &Registry,
         term_id: TermId,
-    ) -> Result<bool, ControlError> {
+        force: bool,
+    ) -> Result<Option<bool>, ControlError> {
         let owner = {
             let inner = self.store()?;
             inner.runtimes.iter().find_map(|(pid, r)| {
@@ -4301,10 +4299,9 @@ impl Projects {
         match owner {
             Some((pid, name)) => {
                 let app = self.app_handle()?;
-                stop_process(registry, &app, self, pid, &name, false)?;
-                Ok(true)
+                stop_process(registry, &app, self, pid, &name, force).map(Some)
             }
-            None => Ok(false),
+            None => Ok(None),
         }
     }
 
@@ -4529,6 +4526,7 @@ fn stop_process(
 ) -> Result<bool, ControlError> {
     let mut inner = projects.store()?;
     let sources = inner.sources.clone();
+    let settings = inner.settings.snapshot();
     let runtime = inner
         .runtimes
         .get_mut(&id)
@@ -4579,6 +4577,7 @@ fn stop_process(
     proc.generation += 1;
     proc.stopping = true;
     let (status, exit_code) = (proc.lifecycle.status(), proc.exit_code);
+    let plan = crate::stop_plans::command_stop(&settings, proc.def.stop_grace);
     inner.notify_changed();
     drop(inner);
     emit_process_status(app, id, name, status, exit_code, Some(term_id), true);
@@ -4594,7 +4593,7 @@ fn stop_process(
         name.to_owned(),
     );
     std::thread::spawn(move || {
-        let end = registry.close_gracefully(term_id, &Plan::native(), control);
+        let end = registry.close_gracefully(term_id, &plan, control);
         finish_stop(&projects, &app, id, &name, term_id, end);
     });
     Ok(true)
@@ -4665,9 +4664,8 @@ fn wait_stopped<'a>(
     }
 }
 
-/// Longest a start waits for a stop of the same command: the grace period,
-/// the kill and its settling, with room to spare.
-const STOP_WAIT: Duration = Duration::from_secs(15);
+/// Longest a start waits for a stop of the same command.
+const STOP_WAIT: Duration = crate::stop_plans::STOP_WAIT;
 
 /// Build the restart_when_changed watcher for a process. The handle is parked
 /// in `ProcessRuntime` for the process's lifetime (dropping it stops notify);

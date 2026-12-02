@@ -10,9 +10,11 @@
 // - Closing a running job's pane asks to cancel the job instead: the source
 //   stops its current step with everything it started, and the pane is
 //   stopped the way a command is (it reads "Stopping…", gets Ctrl+C, and
-//   whatever is left at the end of the grace period is killed), closing
-//   once nothing the job started is left. Its record keeps the last screen.
-//   A cancel from the source's own view takes the same path.
+//   whatever is left at the end of the grace period is killed). The pane
+//   then stays, showing how the job ended, like a stopped command's; its
+//   record keeps the last screen. A cancel from the source's own view takes
+//   the same path. Closing the pane anyway (when the source cannot cancel)
+//   stops it the same way and closes it once nothing it started is left.
 
 import type * as ipc from "./ipc";
 
@@ -61,7 +63,7 @@ export function cancelQuestion(job: ipc.SourceJobDto): string {
   return (
     `"${jobLabel(job)}" is still running in this pane. Closing it would stop the job part-way.\n\n` +
     "Cancel the job instead? Its current step is stopped with everything it started, the steps after " +
-    "it do not run, and the pane closes once the job has ended."
+    "it do not run, and the pane stays open until the job has ended."
   );
 }
 

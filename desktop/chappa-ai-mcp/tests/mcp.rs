@@ -571,7 +571,15 @@ fn every_tool_round_trips_with_the_token_attached() {
             json!({"id": 1, "confirm": true}),
             "POST",
             "/processes/1/close",
-            json!({"confirm": true}),
+            json!({"confirm": true, "force": false}),
+            json!({"ok": true, "id": 1, "verification": null}),
+        ),
+        (
+            "close_terminal",
+            json!({"id": 1, "confirm": true, "force": true}),
+            "POST",
+            "/processes/1/close",
+            json!({"confirm": true, "force": true}),
             json!({"ok": true, "id": 1, "verification": null}),
         ),
         (

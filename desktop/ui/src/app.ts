@@ -1272,6 +1272,10 @@ const LAST_PROJECT_DIR_KEY = "chappa-ai.lastProjectDir";
  *  `closeActiveByShortcut`). Shorter than the OS key-repeat delay, so two
  *  deliberate presses still close two panes. */
 export const CLOSE_SHORTCUT_REPEAT_MS = 200;
+/** The longest a restart waits for the stop before it: the longest grace
+ *  period a program can be given (60 s) plus the kill and its settling,
+ *  with room to spare. A lost end event cannot hang a restart past it. */
+const STOP_WAIT_MS = 75_000;
 
 /** The header-line add glyph (fullwidth plus: it centres in a 20px square
  *  where the ASCII plus sits low). */
@@ -3155,12 +3159,21 @@ export class App {
     }
   }
 
-  /** `term://stopping`: the row reads "Stopping…" until its close. A
-   *  command's own row says so through its process status instead. */
+  /** `term://stopping`: the row reads "Stopping…" until its close (or,
+   *  for a pane that stays, its `term://stopped`). A command's own row says
+   *  so through its process status instead. */
   private applyStopping(id: number): void {
     const entry = this.entries.get(id);
     if (!entry || entry.kind === "process" || entry.stopping) return;
     entry.stopping = true;
+    this.renderRail();
+  }
+
+  /** `term://stopped`: the clean stop of a pane that stays is over. */
+  private applyStopped(id: number): void {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.stopping) return;
+    entry.stopping = false;
     this.renderRail();
   }
 
@@ -3440,6 +3453,9 @@ export class App {
     // A clean stop of a row's run began: it reads "Stopping…" until the
     // `term://closed` that ends it.
     on<ipc.TerminalStoppingEvent>("term://stopping", (p) => this.applyStopping(p.term_id));
+    // The clean stop of a pane that stays (a cancelled job's) is over: it
+    // shows how its run ended, and its × closes it again.
+    on<ipc.TerminalStoppingEvent>("term://stopped", (p) => this.applyStopped(p.term_id));
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
     // A run learned its provider session: keep it on the record's newest
@@ -6348,7 +6364,7 @@ export class App {
       const waiters = this.stopWaiters.get(row) ?? [];
       waiters.push(resolve);
       this.stopWaiters.set(row, waiters);
-      setTimeout(resolve, 15_000);
+      setTimeout(resolve, STOP_WAIT_MS);
     });
   }
 
@@ -6631,7 +6647,7 @@ export class App {
         const waiters = this.wsStopWaiters.get(row) ?? [];
         waiters.push(resolve);
         this.wsStopWaiters.set(row, waiters);
-        setTimeout(resolve, 15_000);
+        setTimeout(resolve, STOP_WAIT_MS);
       });
     }
     await this.startWorkspace(name);

@@ -90,9 +90,34 @@ pub struct ProcessDef {
     /// null, which is "absent").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceOptions>,
+    /// How long, in whole seconds, this command gets to stop on its own
+    /// (Ctrl+C, then the kill at the end) when it is stopped or replaced by
+    /// a restart. `None` = the app's setting for that kind of stop; 0 = stop
+    /// at once. At most [`MAX_STOP_GRACE_S`]: a larger value refuses the
+    /// file rather than run with a period nobody wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_grace: Option<u32>,
     /// Keys chappa-ai does not model, preserved verbatim through write-back.
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
+}
+
+/// The longest `stop_grace` a command can ask for, in seconds.
+pub const MAX_STOP_GRACE_S: u32 = 60;
+
+/// `Err` naming the command when its `stop_grace` is out of range.
+pub(crate) fn check_stop_grace(name: Option<&str>, grace: Option<u32>) -> Result<(), String> {
+    match grace {
+        Some(g) if g > MAX_STOP_GRACE_S => Err(match name {
+            Some(name) => format!(
+                "chappa.yml: `stop_grace` of `{name}` is {g}; it must be a whole number of seconds from 0 to {MAX_STOP_GRACE_S}"
+            ),
+            None => format!(
+                "stop_grace is {g}; it must be a whole number of seconds from 0 to {MAX_STOP_GRACE_S}"
+            ),
+        }),
+        _ => Ok(()),
+    }
 }
 
 impl Default for ProcessDef {
@@ -105,6 +130,7 @@ impl Default for ProcessDef {
             restart_when_changed: Vec::new(),
             env: IndexMap::new(),
             source: None,
+            stop_grace: None,
             unknown: IndexMap::new(),
         }
     }
@@ -336,6 +362,8 @@ struct ProcessDefRaw {
     env: IndexMap<String, String>,
     #[serde(default)]
     source: Option<SourceOptions>,
+    #[serde(default)]
+    stop_grace: Option<u32>,
     #[serde(flatten)]
     unknown: IndexMap<String, YamlValue>,
 }
@@ -441,6 +469,11 @@ impl ProjectYml {
         for key in raw.unknown.keys() {
             warn!("chappa.yml: ignoring unknown top-level key `{key}` (kept for write-back)");
         }
+        if let Some(map) = &raw.processes {
+            for (name, p) in map {
+                check_stop_grace(Some(name), p.stop_grace)?;
+            }
+        }
         let processes = raw
             .processes
             .map(|map| {
@@ -461,6 +494,7 @@ impl ProjectYml {
                                 restart_when_changed: p.restart_when_changed,
                                 env: p.env,
                                 source: p.source,
+                                stop_grace: p.stop_grace,
                                 unknown: p.unknown,
                             },
                         )
@@ -534,9 +568,13 @@ impl ProjectYml {
         if def.unknown.is_empty() {
             def.unknown = self.processes[idx].unknown.clone();
         }
-        // The editor has no control for `source:`; an edit must not strip it.
+        // The editor has no control for `source:` or `stop_grace:`; an edit
+        // must not strip them.
         if def.source.is_none() {
             def.source = self.processes[idx].source.clone();
+        }
+        if def.stop_grace.is_none() {
+            def.stop_grace = self.processes[idx].stop_grace;
         }
         if new_name == old_name {
             self.processes[idx] = def;
@@ -632,13 +670,15 @@ impl ProcessDef {
                 self.env[key]
             ));
         }
+        check_stop_grace(None, self.stop_grace)?;
         self.resolve_working_dir(project_root).map(|_| ())
     }
 
     /// True when a change between two definitions needs the LIVE process
     /// restarted: only the spawn inputs count. `auto_start`/`auto_restart`
-    /// are policy read at the next start/exit, and unknown keys are opaque to
-    /// chappa-ai — neither justifies killing a running process (the
+    /// and `stop_grace` are policy read at the next start/exit/stop, and
+    /// unknown keys are opaque to chappa-ai — neither justifies killing a
+    /// running process (the
     /// watcher guard). `source` IS a spawn input: a source gets its address
     /// and token in the environment, an ordinary command does not.
     pub fn runtime_eq(&self, other: &ProcessDef) -> bool {
@@ -850,6 +890,7 @@ processes:
                         env: IndexMap::new(),
                         source: None,
                         unknown: IndexMap::new(),
+                        stop_grace: None,
                     },
                 ),
                 (
@@ -863,6 +904,7 @@ processes:
                         env: IndexMap::new(),
                         source: None,
                         unknown: IndexMap::new(),
+                        stop_grace: None,
                     },
                 ),
                 (
@@ -876,6 +918,7 @@ processes:
                         env: IndexMap::new(),
                         source: None,
                         unknown: IndexMap::new(),
+                        stop_grace: None,
                     },
                 ),
             ]
@@ -1232,5 +1275,63 @@ processes:
             assert!(yml.processes["x"].command.is_blank(), "{text}");
             assert!(yml.processes["x"].validate(root.path()).is_err(), "{text}");
         }
+    }
+
+    /// `stop_grace` is a command's own grace period: kept through a load
+    /// and a write, 0 and 60 accepted, anything above 60, negative or
+    /// fractional refuses the file, and the editor (which has no control
+    /// for it) never strips it.
+    #[test]
+    fn stop_grace_is_validated_and_survives_load_write_and_edit() {
+        let yml = ProjectYml::parse(
+            "processes:
+  web:
+    command: npm run dev
+    stop_grace: 12
+  now:
+    command: x
+    stop_grace: 0
+  max:
+    command: y
+    stop_grace: 60
+",
+        )
+        .unwrap();
+        assert_eq!(yml.processes["web"].stop_grace, Some(12));
+        assert_eq!(yml.processes["now"].stop_grace, Some(0));
+        assert_eq!(yml.processes["max"].stop_grace, Some(60));
+        let text = yml.to_yaml_string().unwrap();
+        assert!(text.contains("stop_grace: 12"), "{text}");
+        assert_eq!(ProjectYml::parse(&text).unwrap(), yml);
+
+        for bad in ["61", "-1", "2.5", "soon"] {
+            let err = ProjectYml::parse(&format!(
+                "processes:
+  web:
+    command: x
+    stop_grace: {bad}
+"
+            ))
+            .expect_err(bad);
+            assert!(
+                err.contains("stop_grace") || err.contains("chappa.yml"),
+                "{bad}: {err}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut yml = yml;
+        let edited = ProcessDef {
+            command: CommandLine::Shell("npm run dev -- --port 4000".into()),
+            ..ProcessDef::default()
+        };
+        yml.edit_process(dir.path(), "web", "web", edited).unwrap();
+        assert_eq!(yml.processes["web"].stop_grace, Some(12));
+        let too_long = ProcessDef {
+            command: CommandLine::Shell("x".into()),
+            stop_grace: Some(61),
+            ..ProcessDef::default()
+        };
+        assert!(yml.add_process(dir.path(), "slow", too_long).is_err());
     }
 }

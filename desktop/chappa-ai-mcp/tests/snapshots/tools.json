@@ -528,12 +528,16 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Close a terminal and kill its child. Requires confirm=true — there is no undo.",
+    "description": "Close a terminal and kill its child. Requires confirm=true — there is no undo. A command or a stack job's pane is stopped the way its Stop does it (Ctrl+C and its grace period to clean up, then whatever it started is killed): the answer comes at once with stopping=true and the terminal goes once the stop is over. force=true skips what is left of that grace period.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "confirm": {
           "description": "Must be true.",
+          "type": "boolean"
+        },
+        "force": {
+          "description": "Skip what is left of the grace period of a command or a job's pane (Force stop). Default false.",
           "type": "boolean"
         },
         "id": {

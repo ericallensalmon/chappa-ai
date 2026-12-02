@@ -49,8 +49,9 @@ pub enum StopEnd {
     /// Killed: at the end of the grace period, on Force stop, or because the
     /// run owned too many processes to stop one by one.
     Forced,
-    /// Closed at once, with no grace period: the child runs as another
-    /// account, which this app cannot signal.
+    /// Stopped with no grace period: killed at once because the grace
+    /// period was set to zero, or closed at once because the child runs as
+    /// another account, which this app cannot signal.
     NoGrace,
 }
 
@@ -92,6 +93,9 @@ impl Signal {
     }
 }
 
+/// The grace period a program gets when nothing else is set.
+pub const DEFAULT_GRACE: Duration = Duration::from_secs(3);
+
 /// When each step happens, counted from the start of the stop.
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -107,20 +111,28 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// The plan of this platform: interrupt, terminate at 1 s and hang up at
-    /// 2 s on Unix; on Windows the console only has Ctrl+C. Both kill at 3 s.
+    /// The plan of this platform with the default grace period
+    /// ([`Plan::graceful`] of 3 s).
     pub fn native() -> Plan {
-        let steps = if cfg!(unix) {
+        Plan::graceful(DEFAULT_GRACE)
+    }
+
+    /// The plan of this platform with a grace period of `grace`: interrupt,
+    /// then on Unix terminate at a third of it and hang up at two thirds (on
+    /// Windows the console only has Ctrl+C), and kill at its end. A zero
+    /// grace period kills at once, without the interrupt.
+    pub fn graceful(grace: Duration) -> Plan {
+        let steps = if cfg!(unix) && !grace.is_zero() {
             vec![
-                (Duration::from_secs(1), Signal::Terminate),
-                (Duration::from_secs(2), Signal::Hangup),
+                (grace / 3, Signal::Terminate),
+                (grace * 2 / 3, Signal::Hangup),
             ]
         } else {
             Vec::new()
         };
         Plan {
             steps,
-            kill_after: Duration::from_secs(3),
+            kill_after: grace,
             poll: Duration::from_millis(50),
             settle: Duration::from_secs(1),
         }
@@ -280,6 +292,11 @@ pub trait StopOps {
 pub fn run(ops: &mut dyn StopOps, plan: &Plan, control: &StopControl) -> StopEnd {
     let started = Instant::now();
     let mut found = ops.scan();
+    if plan.kill_after.is_zero() {
+        // No grace period: no interrupt to wait on, everything goes now.
+        kill(ops, &mut found, plan);
+        return StopEnd::NoGrace;
+    }
     if found.len() > SWEEP_LIMIT || control.is_forced() {
         return kill(ops, &mut found, plan);
     }
@@ -882,6 +899,62 @@ mod tests {
             StopEnd::Interrupt
         );
         assert!(fake.sent.is_empty());
+    }
+
+    #[test]
+    fn a_zero_grace_period_kills_at_once_without_the_interrupt() {
+        let plan = Plan {
+            poll: Duration::from_millis(5),
+            settle: Duration::from_millis(20),
+            ..Plan::graceful(Duration::ZERO)
+        };
+        // Even a program that would leave on the interrupt is not asked.
+        let mut fake = Fake::with(&[(10, 1, &[Signal::Interrupt]), (11, 2, &[])]);
+        assert_eq!(run(&mut fake, &plan, &StopControl::new()), StopEnd::NoGrace);
+        assert_eq!(fake.interrupts, 0, "no Ctrl+C with no time to act on it");
+        assert!(fake.alive.is_empty());
+        assert!(fake.rest_killed);
+
+        let restart = Plan {
+            poll: Duration::from_millis(5),
+            settle: Duration::from_millis(20),
+            ..Plan::interrupt_then_kill(Duration::ZERO)
+        };
+        let mut fake = Fake::with(&[(10, 1, &[Signal::Interrupt])]);
+        assert_eq!(
+            run(&mut fake, &restart, &StopControl::new()),
+            StopEnd::NoGrace
+        );
+        assert_eq!(fake.interrupts, 0);
+    }
+
+    #[test]
+    fn the_steps_scale_with_the_grace_period() {
+        let plan = Plan::graceful(Duration::from_secs(9));
+        assert_eq!(plan.kill_after, Duration::from_secs(9));
+        if cfg!(unix) {
+            assert_eq!(
+                plan.steps,
+                vec![
+                    (Duration::from_secs(3), Signal::Terminate),
+                    (Duration::from_secs(6), Signal::Hangup),
+                ]
+            );
+        } else {
+            assert!(plan.steps.is_empty());
+        }
+        let native = Plan::native();
+        assert_eq!(native.kill_after, DEFAULT_GRACE);
+        if cfg!(unix) {
+            assert_eq!(
+                native.steps,
+                vec![
+                    (Duration::from_secs(1), Signal::Terminate),
+                    (Duration::from_secs(2), Signal::Hangup),
+                ]
+            );
+        }
+        assert!(Plan::graceful(Duration::ZERO).steps.is_empty());
     }
 
     #[test]

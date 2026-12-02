@@ -37,6 +37,7 @@ pub mod spawn_gate;
 pub mod stack_trust;
 pub mod startup_questions;
 pub mod stats;
+pub mod stop_plans;
 pub mod submission;
 pub mod timers;
 pub mod timers_http;

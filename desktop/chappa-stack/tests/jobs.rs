@@ -153,6 +153,10 @@ fn up_is_offered_with_its_plan_and_answers_a_pane_to_run_it_in() {
         std::path::absolute(&p.dir).unwrap()
     );
     assert_eq!(body["run"]["title"], "local: bring up");
+    assert!(
+        body["run"].get("stopGrace").is_none(),
+        "no grace period of its own unless the definition names one"
+    );
     let rec = JobRecord::load(&p.work(), id).unwrap().unwrap();
     assert_eq!(rec.status, JobStatus::Pending);
     assert_eq!(rec.action, "up");
@@ -169,6 +173,45 @@ fn up_is_offered_with_its_plan_and_answers_a_pane_to_run_it_in() {
 /// record written into the work folder (a copy of a real one under a new
 /// id, by anything working in the project) runs nothing, while the real
 /// one is still there waiting.
+/// A definition that names `jobs.stopGrace` hands it to the app with the
+/// job's pane, so the pane gets that long to stop on its own.
+#[test]
+fn a_job_names_the_grace_period_its_definition_gives_its_pane() {
+    let p = Project::example();
+    let yml = p.dir.join("chappa.yml");
+    let text = fs::read_to_string(&yml).unwrap();
+    assert!(
+        text.contains(
+            "stacks:
+  local:
+"
+        ),
+        "the example's layout changed"
+    );
+    fs::write(
+        &yml,
+        text.replacen(
+            "stacks:
+  local:
+",
+            "stacks:
+  local:
+    jobs:
+      stopGrace: 25
+",
+            1,
+        ),
+    )
+    .unwrap();
+    let f = fakes(fresh(), FakeHttp::default());
+    let src = source(f.world.clone(), &p.dir);
+    let (_, env) = get(&src, "/api/environment");
+    let up = stack_action(&env, "up");
+    let (status, body) = post(&src, "/api/actions", &call(up, None, true), true);
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["run"]["stopGrace"], 25);
+}
+
 #[test]
 fn a_job_record_planted_in_the_work_folder_does_not_run() {
     let p = Project::example();
@@ -711,6 +754,7 @@ fn retention_keeps_the_younger_or_the_newest_whichever_keeps_more() {
         &JobsDef {
             keep_days: 90,
             keep_count: 1,
+            stop_grace: None,
         },
         now,
     );
@@ -732,6 +776,7 @@ fn retention_keeps_the_younger_or_the_newest_whichever_keeps_more() {
         &JobsDef {
             keep_days: 1,
             keep_count: 3,
+            stop_grace: None,
         },
         now,
     );
@@ -741,6 +786,7 @@ fn retention_keeps_the_younger_or_the_newest_whichever_keeps_more() {
         &JobsDef {
             keep_days: 1,
             keep_count: 1,
+            stop_grace: None,
         },
         now,
     );
@@ -750,7 +796,8 @@ fn retention_keeps_the_younger_or_the_newest_whichever_keeps_more() {
         records::retention(&Default::default()),
         JobsDef {
             keep_days: 90,
-            keep_count: 500
+            keep_count: 500,
+            stop_grace: None,
         }
     );
 }

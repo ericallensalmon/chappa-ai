@@ -1394,17 +1394,17 @@ impl Source {
         self.forget_jobs_view();
         self.background.invalidate_facts();
         if runs_jobs {
-            return (
-                202,
-                json!({
-                    "jobId": job_id,
-                    "run": {
-                        "argv": argv,
-                        "cwd": loaded.dir.display().to_string(),
-                        "title": title,
-                    },
-                }),
-            );
+            let mut run = json!({
+                "argv": argv,
+                "cwd": loaded.dir.display().to_string(),
+                "title": title,
+            });
+            // The definition's own grace period for the job's pane, when it
+            // names one; the app's setting otherwise.
+            if let Some(grace) = loaded.stack.jobs.as_ref().and_then(|j| j.stop_grace) {
+                run["stopGrace"] = json!(grace);
+            }
+            return (202, json!({ "jobId": job_id, "run": run }));
         }
         match self.world.spawner.spawn(&self.world, &loaded.dir, &job_id) {
             Ok(()) => (202, json!({ "jobId": job_id })),

@@ -640,10 +640,11 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "close_terminal",
-            "description": "Close a terminal and kill its child. Requires confirm=true — there is no undo.",
+            "description": "Close a terminal and kill its child. Requires confirm=true — there is no undo. A command or a stack job's pane is stopped the way its Stop does it (Ctrl+C and its grace period to clean up, then whatever it started is killed): the answer comes at once with stopping=true and the terminal goes once the stop is over. force=true skips what is left of that grace period.",
             "inputSchema": schema(json!({
                 "id": id,
                 "confirm": {"type": "boolean", "description": "Must be true."},
+                "force": {"type": "boolean", "description": "Skip what is left of the grace period of a command or a job's pane (Force stop). Default false."},
             }), &["id", "confirm"]),
             "annotations": annotations(false, true, true),
         }),
@@ -1437,10 +1438,11 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
                     "close_terminal requires confirm=true (it kills the child; no undo)".into(),
                 ));
             }
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             client.request(
                 "POST",
                 &format!("/processes/{id}/close"),
-                Some(&json!({"confirm": true})),
+                Some(&json!({"confirm": true, "force": force})),
             )
         }
         other if other.starts_with("timer_") => call_timer_tool(client, other, args),

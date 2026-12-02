@@ -115,6 +115,29 @@ describe("SettingsPane — terminal section", () => {
     pane.dispose();
   });
 
+  it("shows the three stop grace periods on the Terminal tab, writes a change and snaps to Rust's clamp", async () => {
+    const { pane, harness } = await makePane({}, (s) => ({
+      ...s,
+      jobStopGraceS: Math.min(60, Math.max(0, s.jobStopGraceS)),
+    }));
+    const command = pane.element.querySelector<HTMLInputElement>('[data-tab="terminal"] [data-setting="commandStopGraceS"]')!;
+    const job = control<HTMLInputElement>(pane, "jobStopGraceS");
+    const restart = control<HTMLInputElement>(pane, "restartStopGraceS");
+    expect([command.value, job.value, restart.value]).toEqual(["3", "10", "1"]);
+    expect(pane.element.textContent).toContain("Stopping programs");
+    command.value = "0";
+    command.dispatchEvent(new Event("change"));
+    await Promise.resolve();
+    expect(harness.saved()!.commandStopGraceS).toBe(0);
+    job.value = "600";
+    job.dispatchEvent(new Event("change"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.store.get().jobStopGraceS).toBe(60);
+    expect(job.value).toBe("60");
+    pane.dispose();
+  });
+
   it("scroll-speed and line-height pickers write through the segmented rows", async () => {
     const { pane, harness } = await makePane();
     const speed = control<HTMLElement>(pane, "scrollWheelSpeed");

@@ -122,6 +122,15 @@ describe("clampSettings", () => {
     expect(clampSettings({ idleThresholdMs: "soon" as unknown as number }).idleThresholdMs).toBe(120000);
   });
 
+  it("defaults and clamps the stop grace periods like Rust does", () => {
+    const d = defaultSettings();
+    expect([d.commandStopGraceS, d.jobStopGraceS, d.restartStopGraceS]).toEqual([3, 10, 1]);
+    expect(clampSettings({ commandStopGraceS: 0 }).commandStopGraceS).toBe(0);
+    expect(clampSettings({ jobStopGraceS: 61 }).jobStopGraceS).toBe(60);
+    expect(clampSettings({ restartStopGraceS: -5 }).restartStopGraceS).toBe(0);
+    expect(clampSettings({ commandStopGraceS: "soon" as unknown as number }).commandStopGraceS).toBe(3);
+  });
+
   it("round-trips an off-step line height untouched (the step is UI-only)", () => {
     // Rust: "arbitrary in-range floats round-trip untouched". Snapping here
     // would silently rewrite a hand-edited 1.25 the next time ANY other

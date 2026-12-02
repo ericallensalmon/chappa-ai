@@ -2,6 +2,9 @@
 //!  - a command's run ends recorded as stopped, with the step that ended it;
 //!  - a second stop does not shorten the grace period, Force stop does;
 //!  - agents and plain terminals stop at once, with no grace period;
+//!  - a zero grace period stops at once, without the interrupt;
+//!  - a job's pane stopped by a cancel stays, showing how it ended, and one
+//!    closed over the control surface still gets its clean stop;
 //!  - a close racing the child's own exit never deadlocks against a lock the
 //!    exit report needs, and either order leaves the run's record closed.
 //!
@@ -14,8 +17,8 @@ use app_lib::coordination::Coordination;
 use app_lib::projects::Projects;
 use app_lib::records::{Records, Scope};
 use app_lib::registry::{
-    ClosedBroadcast, ClosedEvent, EventSink, GracefulStop, JsonEvent, RecordBinding, Registry,
-    StopTerminal, StoppingEvent,
+    AfterStop, ClosedBroadcast, ClosedEvent, EventSink, ExitHandler, GracefulStop, JsonEvent,
+    RecordBinding, Registry, StopTerminal, StoppingEvent,
 };
 use app_lib::workspace::Workspace;
 use project_model::projects::ProjectStore;
@@ -366,7 +369,10 @@ fn a_job_pane_is_stopped_cleanly_and_reads_stopping_until_it_closes() {
     wait_for_text(&w, id, "ready");
 
     let started = Instant::now();
-    assert_eq!(w.registry.stop_terminal(id, false), StopTerminal::Stopping);
+    assert_eq!(
+        w.registry.stop_terminal(id, false, AfterStop::Close),
+        StopTerminal::Stopping
+    );
     assert!(
         started.elapsed() < Duration::from_millis(500),
         "the answer waited on the stop"
@@ -378,14 +384,20 @@ fn a_job_pane_is_stopped_cleanly_and_reads_stopping_until_it_closes() {
         .iter()
         .any(|row| row.base.id == id && row.stopping));
     // A second stop: still stopping, nothing cut short.
-    assert_eq!(w.registry.stop_terminal(id, false), StopTerminal::Stopping);
+    assert_eq!(
+        w.registry.stop_terminal(id, false, AfterStop::Close),
+        StopTerminal::Stopping
+    );
     std::thread::sleep(Duration::from_millis(1200));
     assert!(
         w.registry.handle(id).is_some(),
         "a second stop cut the grace short"
     );
     // Force stop does.
-    assert_eq!(w.registry.stop_terminal(id, true), StopTerminal::Stopping);
+    assert_eq!(
+        w.registry.stop_terminal(id, true, AfterStop::Close),
+        StopTerminal::Stopping
+    );
     wait_until(|| w.registry.handle(id).is_none().then_some(()));
     assert!(
         started.elapsed() < Duration::from_millis(2900),
@@ -401,7 +413,10 @@ fn a_job_pane_is_stopped_cleanly_and_reads_stopping_until_it_closes() {
     };
     let plain = spawn(&w, "t-plain-stop", spec);
     wait_for_text(&w, plain, "ready");
-    assert_eq!(w.registry.stop_terminal(plain, false), StopTerminal::Closed);
+    assert_eq!(
+        w.registry.stop_terminal(plain, false, AfterStop::Close),
+        StopTerminal::Closed
+    );
     assert!(w.registry.handle(plain).is_none());
     assert_eq!(*seen.stopping.lock().unwrap(), vec![id]);
 }
@@ -674,5 +689,272 @@ sleep 300;
             survived && held,
             "the plain close reached the escaped child"
         );
+    }
+}
+
+/// [`spawn`] with an exit hook, the way a source's job pane is spawned.
+fn spawn_with_exit(w: &World, record_id: &str, spec: PtySpec, on_exit: ExitHandler) -> u32 {
+    w.records
+        .add_terminal_record(
+            Scope::Workspace,
+            TerminalRecord {
+                record_id: record_id.into(),
+                name: "job".into(),
+                shell_profile: None,
+                cwd: None,
+                last_run: None,
+            },
+        )
+        .unwrap();
+    let run_uuid = format!("{record_id}-run");
+    w.records
+        .begin_run(
+            Scope::Workspace,
+            RecordKind::Terminal,
+            record_id,
+            &Run::begin(run_uuid.clone(), 1, TailKind::Text),
+        )
+        .unwrap();
+    w.registry
+        .create_terminal_with_exit(
+            ActorConfig {
+                spec,
+                scrollback_lines: 1000,
+                ..ActorConfig::default()
+            },
+            Arc::new(MockSink::default()),
+            None,
+            "job".into(),
+            Some(on_exit),
+            Some(RecordBinding {
+                record_id: record_id.into(),
+                run_uuid,
+            }),
+        )
+        .expect("spawn")
+}
+
+#[derive(Default)]
+struct Stops {
+    stopping: Mutex<Vec<u32>>,
+    stopped: Mutex<Vec<u32>>,
+    closed: Mutex<Vec<u32>>,
+}
+
+impl ClosedBroadcast for Stops {
+    fn closed(&self, event: &ClosedEvent) {
+        self.closed.lock().unwrap().push(event.term_id);
+    }
+    fn stopping(&self, event: &StoppingEvent) {
+        self.stopping.lock().unwrap().push(event.term_id);
+    }
+    fn stopped(&self, event: &StoppingEvent) {
+        self.stopped.lock().unwrap().push(event.term_id);
+    }
+}
+
+/// A job's pane stopped because its job was cancelled (not closed by
+/// anyone) stays, showing how the run ended: it reads stopped once the stop
+/// is over, the record keeps the step that ended it and the last screen,
+/// whoever started the job hears of its end once, and a later close is an
+/// ordinary one that leaves the record as the stop wrote it.
+#[test]
+fn a_cancelled_job_pane_stays_showing_its_end_once_the_stop_is_over() {
+    let Some(spec) = handles_the_interrupt() else {
+        eprintln!("no program to stop on this host; skipped");
+        return;
+    };
+    let w = world();
+    let seen = Arc::new(Stops::default());
+    w.registry.set_closed_broadcast(seen.clone());
+    let ended: Arc<Mutex<Vec<Option<i32>>>> = Arc::default();
+    let hook = {
+        let ended = ended.clone();
+        Arc::new(move |_: u32, code: Option<i32>, _: bool| ended.lock().unwrap().push(code))
+    };
+    let id = spawn_with_exit(&w, "j-kept", spec, hook);
+    w.registry
+        .set_stop_plan(id, Plan::interrupt_then_kill(Duration::from_secs(3)));
+    wait_for_text(&w, id, "ready");
+
+    assert_eq!(
+        w.registry.stop_terminal(id, false, AfterStop::Keep),
+        StopTerminal::Stopping
+    );
+    assert_eq!(*seen.stopping.lock().unwrap(), vec![id]);
+    wait_until(|| seen.stopped.lock().unwrap().contains(&id).then_some(()));
+
+    assert!(
+        w.registry.handle(id).is_some(),
+        "the pane went with the stop"
+    );
+    assert!(seen.closed.lock().unwrap().is_empty());
+    let row = w
+        .registry
+        .list_rows()
+        .into_iter()
+        .find(|row| row.base.id == id)
+        .expect("the row stays");
+    assert!(!row.stopping, "the row still reads Stopping…");
+    assert_eq!(row.base.status, ProcessStatus::Stopped);
+    assert!(!w.registry.is_stopping(id));
+    let run = closed_run(&w, "j-kept");
+    assert_eq!(run.status, ProcessStatus::Stopped);
+    assert_eq!(run.stopped_by, Some(StopEnd::Interrupt));
+    assert!(
+        run.tail
+            .iter()
+            .any(|line| line.as_str().is_some_and(|s| s.contains("ready"))),
+        "the record keeps the last screen: {:?}",
+        run.tail
+    );
+    assert!(
+        !w.registry
+            .open_runs()
+            .iter()
+            .any(|(record, _)| record == "j-kept"),
+        "a quit would record the run again"
+    );
+    wait_until(|| (!ended.lock().unwrap().is_empty()).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ended.lock().unwrap().len(), 1, "its end was told once");
+
+    // Closing it later is an ordinary close: the record stays as the stop
+    // wrote it.
+    w.registry.close(id);
+    assert!(w.registry.handle(id).is_none());
+    std::thread::sleep(Duration::from_millis(300));
+    let run = closed_run(&w, "j-kept");
+    assert_eq!(run.stopped_by, Some(StopEnd::Interrupt));
+    assert_eq!(ended.lock().unwrap().len(), 1);
+}
+
+/// A grace period of 0 stops at once: no Ctrl+C for the program to act on
+/// (its handler never runs), everything killed, the run recorded as
+/// stopped with no grace period.
+#[test]
+fn a_zero_grace_period_stops_at_once_without_the_interrupt() {
+    let Some(spec) = handles_the_interrupt() else {
+        eprintln!("no program to stop on this host; skipped");
+        return;
+    };
+    let w = world();
+    let id = spawn(&w, "c-zero", spec);
+    w.registry.set_graceful_stop(id);
+    wait_for_text(&w, id, "ready");
+    let started = Instant::now();
+    let end = w.registry.close_gracefully(
+        id,
+        &Plan::graceful(Duration::ZERO),
+        Arc::new(StopControl::new()),
+    );
+    assert_eq!(end, GracefulStop::Ended(StopEnd::NoGrace));
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "a zero grace period waited: {:?}",
+        started.elapsed()
+    );
+    let run = closed_run(&w, "c-zero");
+    assert_eq!(run.stopped_by, Some(StopEnd::NoGrace));
+    assert!(
+        !run.tail
+            .iter()
+            .any(|line| line.as_str().is_some_and(|s| s.contains("bye"))),
+        "the program was interrupted: {:?}",
+        run.tail
+    );
+}
+
+/// The control surface's close, as an agent's `close_terminal` reaches it.
+mod control_close {
+    use super::*;
+    use app_lib::control_http::{self, ControlState};
+    use serde_json::{json, Value};
+    use std::io::Write;
+    use std::net::TcpStream;
+
+    fn start_control(registry: Registry) -> (String, String) {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+        let addr = server.server_addr().to_string();
+        let token = "t0ken-for-tests".to_owned();
+        let state = ControlState {
+            registry,
+            ..ControlState::default()
+        };
+        let t = token.clone();
+        std::thread::spawn(move || control_http::serve(server, state, t));
+        (addr, token)
+    }
+
+    fn post(addr: &str, token: &str, path: &str, body: &Value) -> (u16, Value) {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let body = body.to_string();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let reply = chappa_ai_mcp::http::read_control_reply(&mut stream).expect("control reply");
+        (
+            reply.status,
+            serde_json::from_slice(&reply.body).unwrap_or(Value::Null),
+        )
+    }
+
+    /// Closing a stack job's pane over the control surface (what an agent's
+    /// `close_terminal` sends) does not skip its clean stop: the answer
+    /// comes at once saying it is stopping, the pane is still there while
+    /// its program gets the grace period, and it goes once the stop is over
+    /// (here cut short by `force`, as Force stop does). A plain close would
+    /// end the job half-way and leave what it started running.
+    #[test]
+    fn closing_a_job_pane_over_the_control_surface_stops_it_cleanly() {
+        let Some(spec) = ignores_everything() else {
+            eprintln!("no program to stop on this host; skipped");
+            return;
+        };
+        let w = world();
+        let id = spawn(&w, "j-ctl", spec);
+        w.registry
+            .set_stop_plan(id, Plan::interrupt_then_kill(Duration::from_secs(3)));
+        wait_for_text(&w, id, "ready");
+        let (addr, token) = start_control(w.registry.clone());
+        let path = format!("/processes/{id}/close");
+
+        let started = Instant::now();
+        let (status, body) = post(&addr, &token, &path, &json!({"confirm": true}));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["stopping"], true, "{body}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "the answer waited on the stop"
+        );
+        assert!(
+            w.registry.handle(id).is_some() && w.registry.is_stopping(id),
+            "the close skipped the clean stop"
+        );
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(
+            w.registry.handle(id).is_some(),
+            "the grace period was cut short"
+        );
+
+        let (status, body) = post(
+            &addr,
+            &token,
+            &path,
+            &json!({"confirm": true, "force": true}),
+        );
+        assert_eq!(status, 200, "{body}");
+        wait_until(|| w.registry.handle(id).is_none().then_some(()));
+        assert!(
+            started.elapsed() < Duration::from_millis(2900),
+            "force waited out the grace period: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(closed_run(&w, "j-ctl").stopped_by, Some(StopEnd::Forced));
     }
 }
