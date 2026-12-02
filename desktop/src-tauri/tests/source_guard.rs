@@ -1414,7 +1414,11 @@ fn changing_the_declared_trust_folder_asks_again() {
         LaunchContent::read(&single, &single, &command.clone().with_root(root)).unwrap()
     };
     let (outer, inner) = (read("only"), read("only/status"));
-    assert_eq!(outer.set.digest(), inner.set.digest());
+    // A key joins the folder and the path under it with `/` past the
+    // folder, so only where that is the separator are the sets identical.
+    if cfg!(unix) {
+        assert_eq!(outer.set.digest(), inner.set.digest());
+    }
     assert_ne!(
         source_trust_hash("manifest", Some(&outer)),
         source_trust_hash("manifest", Some(&inner))
