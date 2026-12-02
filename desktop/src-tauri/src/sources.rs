@@ -638,7 +638,13 @@ fn decide_hold(
     guard::Hold::Enforced(guard::NodePlan {
         program: resolved,
         version,
-        script_word: words[1].clone(),
+        // By its real path: every module URL then names the files as the
+        // trust lists them (no 8.3 short names on Windows), and Node's own
+        // walk to the script stays inside the folders it may read (a
+        // temporary folder reached through `/var` on macOS).
+        script_word: std::fs::canonicalize(&script)
+            .map(|p| guard::plain_path(&p))
+            .unwrap_or_else(|_| words[1].clone()),
         rest: words[2..].to_vec(),
         reads,
     })

@@ -138,7 +138,7 @@ pub struct NodePlan {
     pub program: PathBuf,
     /// What it said its version is.
     pub version: String,
-    /// The script argument as written, and the words after it.
+    /// The script by its real path, and the words after it.
     pub script_word: String,
     pub rest: Vec<String>,
     /// Folders it may read: the project or workspace folder, and the
