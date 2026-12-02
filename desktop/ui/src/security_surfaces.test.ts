@@ -11,10 +11,14 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => undefined, Channel:
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => undefined }));
 
 import type * as ipc from "./ipc";
+import { AgentToolsStore, type AgentTool, type AgentToolsApi } from "./agent_tools";
+import { AgentsSection } from "./agents_section";
 import { choiceDialog, confirmDialog, promptDialog, trustDialog } from "./dialog";
+import { stubSettings } from "./term/test-utils";
 import { GateSection } from "./gate_section";
 import {
   SECURE_HELD_CHIP_CSS,
+  SECURE_PROTECTION_CSS,
   SECURITY,
   secureAccountCheckCss,
   secureAccountSummaryCss,
@@ -169,6 +173,7 @@ describe("security surfaces under a hostile theme", () => {
       [secureAccountSummaryCss(true), SECURITY.ok],
       [secureAccountSummaryCss(false), SECURITY.warn],
       [SECURE_HELD_CHIP_CSS, SECURITY.heldFg],
+      [SECURE_PROTECTION_CSS, SECURITY.muted],
     ] as const) {
       const probe = new GateSectionProbe(css);
       expect(css).not.toContain("var(");
@@ -177,6 +182,51 @@ describe("security surfaces under a hostile theme", () => {
       // Readable on the card or rail the line sits on.
       expect(contrastRatio(color, SECURITY.card)!).toBeGreaterThanOrEqual(4.5);
     }
+  });
+});
+
+describe("the protection label on an agent tool's row", () => {
+  it("keeps the fixed palette under a hostile theme", async () => {
+    const tool: AgentTool = {
+      id: 1,
+      name: "claude",
+      tool_type: "claude",
+      program: "claude",
+      args: ["--dangerously-skip-permissions"],
+      model: "",
+      runtime: { kind: "host" },
+      env: {},
+      enabled: true,
+      max_busy: null,
+      transport: "tty",
+      resume_argv: [],
+      prompt_argv: [],
+      session_capture: { kind: "none" },
+    };
+    const api: AgentToolsApi = {
+      listAgentTools: async () => ({
+        tools: [{ ...tool }],
+        machine_mode_types: ["claude"],
+        protection: { "1": { kind: "bypass", label: "not protected: permission checks are off", detail: "why" } },
+      }),
+      upsertAgentTool: async (t) => t,
+      deleteAgentTool: async () => {},
+      parseAgentCommand: async () => ({ tool, docker_detected: false, warnings: [] }),
+    };
+    const store = new AgentToolsStore(api);
+    const settings = stubSettings();
+    await settings.store.load();
+    const section = new AgentsSection({ store, settings: settings.store, modalContainer: document.body });
+    document.body.appendChild(section.element);
+    section.activate();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    const line = section.element.querySelector<HTMLElement>(".chappa-agent-protection")!;
+    expect(line.textContent).toBe("not protected: permission checks are off");
+    expect(line.style.display).toBe("");
+    expectFixed(line);
+    expect(line.style.color).toBe(canon(SECURITY.muted));
+    expect(contrastRatio(SECURITY.muted, SECURITY.card)!).toBeGreaterThanOrEqual(4.5);
+    section.dispose();
   });
 });
 

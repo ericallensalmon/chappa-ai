@@ -1,7 +1,8 @@
 // The fixed look of the security surfaces: the security-key prompt, its
 // waiting list and countdown, trust prompts and every confirmation dialog,
 // the Unprotected banner and the gate status in Settings, and the
-// agent-boundary status lines (the separate-user check, held deliveries).
+// agent-boundary status lines (the separate-user check, the launch
+// protection of each agent tool, held deliveries).
 //
 // These never read a theme token. A theme decides how the rest of the app
 // looks; it must not be able to make a question about trust or deletion
@@ -131,6 +132,12 @@ export function secureAccountCheckCss(passed: boolean | null): string {
     `color:${color};font:12px ${MONO};`
   );
 }
+
+/** An agent tool's launch protection on its row in Settings ▸ Agents
+ *  ("protected by the tool's permissions", "not protected", …). */
+export const SECURE_PROTECTION_CSS =
+  "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" +
+  `color:${S.muted};font:12px ${MONO};`;
 
 /** The verdict line at the top of the account check report in the agent
  *  tool editor. */

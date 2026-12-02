@@ -3,9 +3,9 @@
 // `var(--ui-…)` instead of a literal colour or size.
 //
 // One module owns the token names, the two built-in themes (Dark, Light), the
-// two densities (comfortable, compact) and applying them, so a theme loaded
-// from a file later only has to produce a token object and hand it to
-// `applyAppearance`. Names say what a value is FOR (text, muted text, a row's
+// two densities (comfortable, compact), the built-in terminal palettes and
+// applying them; a theme file (`theme_file.ts`) is validated into a token
+// object that `applyAppearance` lays over its base. Names say what a value is FOR (text, muted text, a row's
 // hover, the active-row bar), never what it looks like, so a theme can
 // change the look without the names lying.
 //
@@ -181,16 +181,17 @@ const COLOR_TOKENS: ReadonlyArray<readonly [string, string, string]> = [
   ["badge-orange-fg", "#ffe4bd", "#ffe4bd"],
   ["badge-pink-bg", "#6b2a52", "#6b2a52"],
   ["badge-pink-fg", "#ffd6ee", "#ffd6ee"],
-  // Chrome drawn over the terminal grid. The terminal keeps its own palette
-  // on either base, so these stay dark-on-dark friendly in Light too.
-  ["term-bg", "#181818", "#181818"],
+  // Chrome drawn over the terminal grid. `term-bg` is the terminal palette's
+  // background (the viewport shows it where no cell paints); the HUD and
+  // the pills keep a dark pill look on either base.
+  ["term-bg", "#181818", "#ffffff"],
   ["term-hud-bg", "rgba(20,21,24,.85)", "rgba(20,21,24,.85)"],
   ["term-hud-fg", "#9aa0aa", "#9aa0aa"],
-  ["term-selection", "rgba(94,166,255,.3)", "rgba(94,166,255,.3)"],
-  ["term-match", "rgba(255,191,0,.28)", "rgba(255,191,0,.28)"],
-  ["term-scrollbar-hover", "rgba(255,255,255,.04)", "rgba(255,255,255,.04)"],
-  ["term-thumb", "rgba(255,255,255,.22)", "rgba(255,255,255,.22)"],
-  ["term-thumb-hover", "rgba(255,255,255,.35)", "rgba(255,255,255,.35)"],
+  ["term-selection", "rgba(94,166,255,.3)", "rgba(9,105,218,.22)"],
+  ["term-match", "rgba(255,191,0,.28)", "rgba(191,135,0,.3)"],
+  ["term-scrollbar-hover", "rgba(255,255,255,.04)", "rgba(0,0,0,.04)"],
+  ["term-thumb", "rgba(255,255,255,.22)", "rgba(0,0,0,.22)"],
+  ["term-thumb-hover", "rgba(255,255,255,.35)", "rgba(0,0,0,.35)"],
   ["term-compose-bg", "#fff", "#fff"],
   ["term-cursor", "#fff", "#fff"],
   ["term-pill-bg", "#2a2c31", "#2a2c31"],
@@ -252,6 +253,57 @@ export const TOKEN_NAMES: readonly string[] = Object.freeze([
 ]);
 
 export const builtinTheme = (base: ThemeBase): ThemeTokens => (base === "light" ? LIGHT : DARK);
+
+// --- terminal palettes ----------------------------------------------------
+
+/** A theme's terminal colours, every value `#rrggbb`: the 16 ANSI colours
+ *  (black, red, green, yellow, blue, magenta, cyan, white, then the bright
+ *  eight), foreground, background and cursor. */
+export interface TerminalColors {
+  ansi: string[];
+  foreground: string;
+  background: string;
+  cursor: string;
+}
+
+/** The palette terminals have always had (term-core's default table). Dark
+ *  sends no colours at all: Rust keeps that table as it is. */
+export const TERMINAL_DARK: TerminalColors = Object.freeze({
+  ansi: Object.freeze([
+    "#181818", "#ac4242", "#90a959", "#f4bf75", "#6a9fb5", "#aa759f", "#75b5aa", "#d8d8d8",
+    "#6b6b6b", "#c55555", "#aac474", "#feca88", "#82b8c8", "#c28cb8", "#93d3c3", "#f8f8f8",
+  ]) as string[],
+  foreground: "#d8d8d8",
+  background: "#181818",
+  cursor: "#d8d8d8",
+});
+
+/** Light's terminal: dark text on white. White and bright white are greys
+ *  dark enough to read on the white background (they are text colours too:
+ *  `ls` and prompts print in them). */
+export const TERMINAL_LIGHT: TerminalColors = Object.freeze({
+  ansi: Object.freeze([
+    "#24292f", "#cf222e", "#116329", "#4d2d00", "#0969da", "#8250df", "#1b7c83", "#6e7781",
+    "#57606a", "#a40e26", "#1a7f37", "#633c01", "#218bff", "#a475f9", "#3192aa", "#8c959f",
+  ]) as string[],
+  foreground: "#1f2328",
+  background: "#ffffff",
+  cursor: "#1f2328",
+});
+
+/** The minimum contrast every ANSI colour of a built-in palette keeps on its
+ *  background (white and bright white are text colours too), and the
+ *  built-in foreground's. A theme file's terminal foreground must reach the
+ *  first: schemes people import are often softer than the built-ins. */
+export const TERMINAL_ANSI_FLOOR = 3;
+export const TERMINAL_TEXT_FLOOR = 4.5;
+
+// --- icons ----------------------------------------------------------------
+
+/** How the app's line icons are drawn: as they are, with heavier or lighter
+ *  strokes, or with their shapes filled in. */
+export const ICON_SETS = ["default", "bold", "light", "filled"] as const;
+export type IconSet = (typeof ICON_SETS)[number];
 export const builtinDensity = (d: Density): ThemeTokens => (d === "compact" ? COMPACT : COMFORTABLE);
 
 /**
@@ -358,6 +410,9 @@ const THEME_HOOKS_CSS = `
 .chappa-sv-chip[data-tone="info"]{background:var(--ui-chip-info-bg);}
 .chappa-sv-chip[data-tone="muted"]{background:var(--ui-chip-muted-bg);}
 .chappa-dt-cols,.chappa-env-cols{text-transform:var(--ui-colhead-case);}
+:root[data-icons="bold"] svg[aria-hidden="true"] :is(path,rect,circle){stroke-width:2.25px;}
+:root[data-icons="light"] svg[aria-hidden="true"] :is(path,rect,circle){stroke-width:1px;}
+:root[data-icons="filled"] svg[aria-hidden="true"] :is(path,rect,circle){fill:currentColor;fill-opacity:.35;}
 `;
 
 /** The `:root` block for a token set (each name becomes `--ui-<name>`). */
@@ -385,13 +440,15 @@ export function resolveBase(choice: ThemeChoice, win?: Pick<Window, "matchMedia"
  * tokens and the hook rules, plus `data-theme` / `data-density` on the root
  * element and the matching `color-scheme` (native scrollbars and form
  * controls follow it). `tokens` overrides the base theme's values, which is
- * how a theme that names only some tokens inherits the rest.
+ * how a theme that names only some tokens inherits the rest. `icons` picks
+ * the icon drawing (`data-icons` on the root; the hook rules apply it).
  */
 export function applyAppearance(
   base: ThemeBase,
   density: Density,
   tokens: Partial<Record<string, string>> = {},
   doc: Document | undefined = typeof document === "undefined" ? undefined : document,
+  icons: IconSet = "default",
 ): void {
   if (!doc) return;
   const merged: Record<string, string> = { ...builtinTheme(base), ...builtinDensity(density) };
@@ -407,53 +464,7 @@ export function applyAppearance(
   const root = doc.documentElement;
   root.dataset.theme = base;
   root.dataset.density = density;
+  if (icons === "default") delete root.dataset.icons;
+  else root.dataset.icons = icons;
   root.style.colorScheme = base;
-}
-
-/**
- * Keeps the applied appearance in step with the setting and, under "Follow
- * system", with the OS: a change of the OS setting re-applies live.
- */
-export class Appearance {
-  private choice: ThemeChoice = "dark";
-  private density: Density = "comfortable";
-  private query: MediaQueryList | null = null;
-  /** What was last published, so a settings notification that changed
-   *  something else does not rewrite the token sheet (a full restyle). */
-  private applied = "";
-  private readonly onSystem = (): void => this.apply();
-
-  private readonly win: (Window & typeof globalThis) | undefined;
-
-  constructor(win: (Window & typeof globalThis) | undefined = typeof window === "undefined" ? undefined : window) {
-    this.win = win;
-    try {
-      this.query = this.win?.matchMedia?.("(prefers-color-scheme: light)") ?? null;
-    } catch {
-      this.query = null;
-    }
-    this.query?.addEventListener?.("change", this.onSystem);
-  }
-
-  /** The base currently drawn. */
-  get base(): ThemeBase {
-    return this.choice === "system" ? (this.query?.matches ? "light" : "dark") : this.choice;
-  }
-
-  set(choice: unknown, density: unknown): void {
-    this.choice = clampThemeChoice(choice);
-    this.density = clampDensity(density);
-    this.apply();
-  }
-
-  apply(): void {
-    const sig = `${this.base}/${this.density}`;
-    if (sig === this.applied) return;
-    this.applied = sig;
-    applyAppearance(this.base, this.density, {}, this.win?.document);
-  }
-
-  dispose(): void {
-    this.query?.removeEventListener?.("change", this.onSystem);
-  }
 }

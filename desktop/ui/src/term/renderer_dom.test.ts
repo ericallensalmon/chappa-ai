@@ -296,6 +296,19 @@ describe("style mapping table", () => {
     expect(s.backgroundColor).toBe("");
   });
 
+  it("follows a new palette's default background after a theme switch", () => {
+    const WHITE = 0xffffffff;
+    const { container, r } = makeRenderer();
+    const span = (bg: number): CSSStyleDeclaration => {
+      r.render(makeFrame({ rows: [{ row: 0, cells: [{ ch: "a", flags: 0, fg: RED, bg }] }] }));
+      return (container.querySelector('.term-row[data-row="0"] span') as HTMLSpanElement).style;
+    };
+    expect(span(WHITE).backgroundColor).toContain("255, 255, 255");
+    r.setLook({ defaultBg: WHITE, cursor: RED });
+    expect(span(WHITE).backgroundColor).toBe("");
+    expect(span(DEFAULT_BG).backgroundColor).toContain("24, 24, 24");
+  });
+
   it("maps bold/italic/dim", () => {
     expect(firstSpan(CELL_FLAGS.bold).fontWeight).toBe("700");
     expect(firstSpan(CELL_FLAGS.italic).fontStyle).toBe("italic");

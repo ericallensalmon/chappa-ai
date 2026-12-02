@@ -10,7 +10,7 @@
 // scrolled, and reaching for it closed the window instead.
 //
 // Tabs: Terminal (behavior, opening files, appearance, shell profiles),
-// Appearance (the app's theme and density), Agents (the tool
+// Appearance (the app's theme, theme files and density), Agents (the tool
 // registry and the agent knobs), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
 // with content exist; the last tab used is remembered.
@@ -40,6 +40,8 @@ import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
 import type { AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
 import { DENSITIES, THEME_CHOICES } from "./theme";
+import { BrandingCard, ThemeSection } from "./theme_section";
+import type { ThemeCatalogStore } from "./appearance";
 import { openLogFolder } from "./ipc";
 import {
   AT_LAUNCH_MODES,
@@ -179,6 +181,9 @@ export interface SettingsPaneOptions {
   /** Opens the app's log folder (About tab). Defaults to the app's command;
    *  tests inject one. */
   openLogFolder?: () => Promise<void>;
+  /** The theme files and branding behind the Appearance and About tabs.
+   *  Defaults to the app-wide catalogue; tests inject one. */
+  themeCatalog?: ThemeCatalogStore;
 }
 
 interface ProfileRowRefs {
@@ -210,6 +215,9 @@ export class SettingsPane {
   private readonly clipboardWritesPicker: Segmented<ClipboardWritesMode>;
   private readonly themePicker: Segmented<ThemeChoice>;
   private readonly densityPicker: Segmented<Density>;
+  /** Appearance ▸ Theme file: the theme files, preview, errors, import. */
+  private readonly themeSection: ThemeSection;
+  private readonly brandingCard: BrandingCard;
   private readonly atLaunchPicker: Segmented<AtLaunchMode>;
   private readonly lineHeightPicker: Segmented<number>;
   private readonly fontSizeValue: HTMLSpanElement;
@@ -537,7 +545,8 @@ export class SettingsPane {
         label: t === "dark" ? "Dark" : t === "light" ? "Light" : "Follow system",
       })),
       value: "dark",
-      onChange: (t) => void this.store.update({ theme: t }),
+      // A built-in choice draws the built-in theme, whatever file was picked.
+      onChange: (t) => void this.store.update({ theme: t, themeName: "builtin" }),
     });
     this.themePicker.element.dataset.setting = "theme";
     look.card.appendChild(
@@ -554,6 +563,8 @@ export class SettingsPane {
       settingsRow("Density", this.densityPicker.element, "Compact fits more rows in the sidebar and the tables."),
     );
     this.panels.get("appearance")!.appendChild(look.element);
+    this.themeSection = new ThemeSection({ settings: this.store, catalog: opts.themeCatalog });
+    this.panels.get("appearance")!.appendChild(this.themeSection.element);
 
     const shells = settingsSection(
       "Shell profiles",
@@ -654,7 +665,8 @@ export class SettingsPane {
     const openLogsRow = document.createElement("div");
     openLogsRow.append(openLogs, openLogsNote);
     diagnostics.card.appendChild(settingsRow("Log folder", openLogsRow));
-    this.panels.get("about")!.appendChild(diagnostics.element);
+    this.brandingCard = new BrandingCard(opts.themeCatalog);
+    this.panels.get("about")!.append(this.brandingCard.element, diagnostics.element);
 
     const column = document.createElement("div");
     column.className = "chappa-settings-column";
@@ -727,6 +739,7 @@ export class SettingsPane {
     this.sources.activate();
     this.security.activate();
     this.timers.activate();
+    this.themeSection.activate();
     this.wrap.style.display = "flex";
     document.addEventListener("keydown", this.escape, true);
   }
@@ -742,6 +755,7 @@ export class SettingsPane {
     this.sources.deactivate();
     this.security.deactivate();
     this.timers.deactivate();
+    this.themeSection.deactivate();
     this.opts.onClose?.();
   }
 
@@ -777,6 +791,8 @@ export class SettingsPane {
     this.sources.dispose();
     this.security.dispose();
     this.timers.dispose();
+    this.themeSection.dispose();
+    this.brandingCard.dispose();
     this.projectsSection?.dispose();
     this.workspaceSection?.dispose();
     this.wrap.remove();
@@ -796,6 +812,7 @@ export class SettingsPane {
     this.clipboardWritesPicker.setValue(s.clipboardWrites);
     this.themePicker.setValue(s.theme);
     this.densityPicker.setValue(s.density);
+    this.themeSection.sync(s);
     this.atLaunchPicker.setValue(s.atLaunch);
     // An off-ladder stored value (hand-edited config; Rust round-trips those)
     // displays as its nearest step — the store keeps the exact number.

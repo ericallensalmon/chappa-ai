@@ -12,6 +12,7 @@
 // just those rows as long as the untouched rows keep showing their accumulated
 // store content.
 
+import type { TermLook } from "./look";
 import type { CellStore, Frame } from "./protocol";
 
 /** Cell/font metrics a renderer sizes itself to. All lengths in CSS px unless
@@ -45,6 +46,9 @@ export interface TermRenderer {
   setMetrics(m: RendererMetrics): void;
   /** Terminal focus state; block cursors render hollow when unfocused. */
   focus(focused: boolean): void;
+  /** The palette's default background and cursor changed (a theme switch).
+   *  The Full frame Rust sends with the new palette does the repaint. */
+  setLook?(look: TermLook): void;
   /** Release DOM/GPU resources and detach from the container. */
   dispose(): void;
 }

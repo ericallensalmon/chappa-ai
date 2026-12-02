@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { setPlatform } from "./platform";
+import { ThemeCatalogStore, type AppearanceApi } from "./appearance";
+import type * as ipc from "./ipc";
 import { SettingsPane } from "./settings_pane";
 import { stubSettings } from "./term/test-utils";
 import type { Settings } from "./settings";
@@ -616,5 +618,141 @@ describe("SettingsPane — Appearance tab", () => {
     odd.pane.open("appearance");
     expect(control<HTMLElement>(odd.pane, "theme").querySelector('[aria-checked="true"]')?.textContent).toBe("Dark");
     odd.pane.dispose();
+  });
+});
+
+describe("SettingsPane — theme files", () => {
+  const ANSI = Array.from({ length: 16 }, (_, i) => `#${(i * 16).toString(16).padStart(2, "0")}8080`);
+  function catalogApi(over: Partial<AppearanceApi> = {}): AppearanceApi {
+    return {
+      getAppearance: async () => ({
+        branding: { name: "Acme Terminal", accent: null, logo: "data:image/png;base64,iVBORw0KGgo=" },
+        appTheme: JSON.stringify({ version: 1, name: "Acme", base: "light" }),
+        userThemes: [
+          {
+            id: "user:Harbour",
+            file: "Harbour.json",
+            text: JSON.stringify({
+              version: 1,
+              name: "Harbour",
+              base: "dark",
+              density: "compact",
+              fonts: { terminal: "JetBrains Mono", terminalSize: 13 },
+              terminal: { foreground: "#e0e0e0", background: "#101418", ansi: ANSI },
+            }),
+            error: null,
+          },
+          { id: "user:Broken", file: "Broken.json", text: '{"version":1,"name":"B","base":"dark","tokens":{"bg":"url(x)"}}', error: null },
+        ],
+        themesDir: "/cfg/themes",
+      }),
+      saveTheme: async () => "user:x",
+      pickColorScheme: async () => null,
+      openThemesFolder: async () => {},
+      onThemesChanged: async () => () => {},
+      ...over,
+    };
+  }
+
+  async function paneWith(seed: Partial<Settings>, api = catalogApi()) {
+    const harness = stubSettings(seed);
+    await harness.store.load();
+    const themeCatalog = new ThemeCatalogStore(api);
+    const pane = new SettingsPane({ store: harness.store, themeCatalog });
+    pane.open("appearance");
+    await new Promise((r) => setTimeout(r, 0));
+    return { pane, harness, themeCatalog };
+  }
+
+  it("lists the built-in, the build's default and the person's themes, and says why one is not offered", async () => {
+    const { pane } = await paneWith({ themeName: "" });
+    const select = control<HTMLSelectElement>(pane, "themeName");
+    expect([...select.options].map((o) => [o.value, o.textContent, o.disabled])).toEqual([
+      ["builtin", "Built-in", false],
+      ["app", "Acme (default)", false],
+      ["user:Harbour", "Harbour", false],
+      ["user:Broken", "Broken.json (not valid)", true],
+    ]);
+    expect(select.value).toBe("app");
+    const errors = pane.element.querySelector<HTMLElement>('[data-role="themeErrors"]')!;
+    expect(errors.textContent).toContain("Broken.json: bg: \"url(x)\" is not a colour");
+    expect(pane.element.querySelector('[data-role="themesDir"]')!.textContent).toBe("Theme files live in /cfg/themes");
+    pane.dispose();
+  });
+
+  it("picking a theme saves it with the density and terminal font it brings, and previews its palette", async () => {
+    const { pane, harness } = await paneWith({ themeName: "" });
+    const select = control<HTMLSelectElement>(pane, "themeName");
+    select.value = "user:Harbour";
+    select.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.saved()).toMatchObject({ themeName: "user:Harbour", density: "compact", fontFamily: "JetBrains Mono", fontSize: 13 });
+    const term = pane.element.querySelector<HTMLElement>('[data-role="terminalPreview"]')!;
+    expect(term.style.background).toBe("rgb(16, 20, 24)");
+    expect(term.querySelectorAll("[data-ansi]")).toHaveLength(16);
+    // A built-in choice above switches back to the built-in theme.
+    const theme = control<HTMLElement>(pane, "theme");
+    theme.querySelectorAll<HTMLButtonElement>("button")[1].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.saved()).toMatchObject({ theme: "light", themeName: "builtin" });
+    pane.dispose();
+  });
+
+  it("a stored theme that does not validate shows Dark and says so", async () => {
+    const { pane } = await paneWith({ themeName: "user:Broken" });
+    const errors = pane.element.querySelector<HTMLElement>('[data-role="themeErrors"]')!;
+    expect(errors.textContent).toContain("Not applied, showing Dark: Broken.json:");
+    pane.dispose();
+  });
+
+  it("imports a scheme and picks it; a failed import says why", async () => {
+    const saves: string[] = [];
+    const scheme = {
+      name: "Night",
+      background: "#000000",
+      foreground: "#d0d0d0",
+      ...Object.fromEntries(
+        ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white", "brightBlack", "brightRed",
+          "brightGreen", "brightYellow", "brightBlue", "brightPurple", "brightCyan", "brightWhite"].map((k, i) => [k, ANSI[i]]),
+      ),
+    };
+    let pick: ipc.SchemeFileDto | null = { name: "night.json", text: JSON.stringify(scheme) };
+    const { pane, harness } = await paneWith(
+      { themeName: "" },
+      catalogApi({
+        pickColorScheme: async () => pick,
+        saveTheme: async (name) => {
+          saves.push(name);
+          return `user:${name}`;
+        },
+      }),
+    );
+    pane.element.querySelector<HTMLButtonElement>('[data-action="importScheme"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(saves).toEqual(["Night"]);
+    expect(harness.saved()?.themeName).toBe("user:Night");
+    const note = pane.element.querySelector<HTMLElement>('[data-role="themeNote"]')!;
+    expect(note.textContent).toBe("Imported 1 theme.");
+    pick = { name: "bad.itermcolors", text: "<plist><dict/></plist>" };
+    pane.element.querySelector<HTMLButtonElement>('[data-action="importScheme"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(note.textContent).toContain("bad.itermcolors:");
+    pane.dispose();
+  });
+
+  it("the About tab shows a branded build's name and logo, and nothing for the app's own", async () => {
+    const { pane, themeCatalog } = await paneWith({});
+    pane.open("about");
+    await themeCatalog.reload();
+    const card = pane.element.querySelector<HTMLElement>('[data-tab="about"] [data-role="branding"]')!;
+    expect(card.style.display).toBe("");
+    expect(card.querySelector('[data-role="brandName"]')!.textContent).toBe("Acme Terminal");
+    expect(card.querySelector<HTMLImageElement>('[data-role="brandLogo"]')!.src).toBe("data:image/png;base64,iVBORw0KGgo=");
+    pane.dispose();
+    const plain = await makePane();
+    plain.pane.open("about");
+    expect(plain.pane.element.querySelector<HTMLElement>('[data-role="branding"]')!.style.display).toBe("none");
+    plain.pane.dispose();
   });
 });
