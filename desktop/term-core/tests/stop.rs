@@ -209,6 +209,58 @@ sleep 300;
         term.shutdown();
     }
 
+    /// What the stop counts as gone must hold nothing any more: a killed
+    /// process that can no longer be read (on macOS that happens a little
+    /// before its files are closed) reads as still exiting until its
+    /// listening socket is released, so a restart never finds the port
+    /// taken.
+    #[test]
+    fn a_killed_process_counts_as_gone_only_once_it_has_let_go_of_its_port() {
+        use std::net::TcpListener;
+        use std::process::{Command, Stdio};
+        use term_core::stop::exiting;
+
+        let port_free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
+        for round in 0..20 {
+            let port = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let mut child = Command::new("perl")
+                .args([
+                    "-MIO::Socket::INET",
+                    "-e",
+                    "my $s = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => $ARGV[0], \
+                     Listen => 5) or die \"listen: $!\"; sleep 300",
+                    &port.to_string(),
+                ])
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while port_free(port) {
+                assert!(Instant::now() < deadline, "the child never listened");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // SAFETY: a plain kill(2) of this test's own child.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            // Look as often as possible: the window is well under a
+            // millisecond on an idle machine.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while identity_of(pid).is_some() || exiting(pid) {
+                assert!(Instant::now() < deadline, "the killed child never left");
+            }
+            let free = port_free(port);
+            let _ = child.wait();
+            assert!(
+                free,
+                "round {round}: the killed child counted as gone while it still held its port"
+            );
+        }
+    }
+
     #[test]
     fn force_cuts_the_grace_short() {
         let script = "trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done";
