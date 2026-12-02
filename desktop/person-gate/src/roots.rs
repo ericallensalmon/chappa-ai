@@ -111,6 +111,11 @@ pub struct LocalPolicy {
     /// U2F because CTAP2 would need the key's PIN (Linux). Still chained to
     /// the bundled roots.
     pub fido_u2f: bool,
+    /// Windows Hello keys with self attestation only: an administrator's
+    /// machine policy allows them (Windows does not prove these keys are
+    /// in hardware). Set from that policy each time the gate is read, never
+    /// by the app on its own; security keys are not affected.
+    pub unattested_platform: bool,
 }
 
 impl std::fmt::Debug for LocalPolicy {
@@ -118,6 +123,7 @@ impl std::fmt::Debug for LocalPolicy {
         f.debug_struct("LocalPolicy")
             .field("enclave", &self.enclave.is_some())
             .field("fido_u2f", &self.fido_u2f)
+            .field("unattested_platform", &self.unattested_platform)
             .finish()
     }
 }
@@ -176,6 +182,14 @@ impl Roots {
     /// Accept `fido-u2f` attestation (chained to the same roots) or not.
     pub fn with_fido_u2f(mut self, on: bool) -> Roots {
         self.local.fido_u2f = on;
+        self
+    }
+
+    /// Accept Windows Hello keys with self attestation only, or not. Only
+    /// an administrator's machine policy turns this on; the caller reads it
+    /// fresh for every check.
+    pub fn with_unattested_platform(mut self, on: bool) -> Roots {
+        self.local.unattested_platform = on;
         self
     }
 

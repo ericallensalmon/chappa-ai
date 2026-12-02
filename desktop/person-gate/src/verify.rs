@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::attest::{self, KeyKind};
+use crate::attest::{self, Attestation, KeyKind};
 use crate::authdata::AuthData;
 use crate::authenticator::{Assertion, Ceremony, Registration};
 use crate::cose::PublicKey;
@@ -85,6 +85,22 @@ pub fn verify_registration(
     roots: &Roots,
     now: Option<u64>,
 ) -> Result<VerifiedKey, GateError> {
+    verify_registration_as(reg, challenge, roots, now, Attestation::Hardware)
+}
+
+/// [`verify_registration`] for a credential the signed state marks as
+/// `attestation`: a hardware chain, or a Windows Hello key with self
+/// attestation that only an administrator's machine policy (in `roots`)
+/// lets count. The mark must match the registration: a hardware-marked
+/// registration without a chain is refused, and so is an unattested-marked
+/// one that carries a chain.
+pub fn verify_registration_as(
+    reg: &Registration,
+    challenge: &[u8; 32],
+    roots: &Roots,
+    now: Option<u64>,
+    attestation: Attestation,
+) -> Result<VerifiedKey, GateError> {
     check_client_data(&reg.client_data_json, Ceremony::Create, challenge)?;
     let obj = attest::parse_object(&reg.attestation_object)?;
     let auth = AuthData::parse(&obj.auth_data_raw)?;
@@ -93,7 +109,13 @@ pub fn verify_registration(
         .attested
         .clone()
         .ok_or_else(|| GateError::malformed("authenticator data", "no credential"))?;
-    let kind = attest::verify_statement(&obj, &auth, &sha256(&reg.client_data_json), roots, now)?;
+    let cdh = sha256(&reg.client_data_json);
+    let kind = match attestation {
+        Attestation::Hardware => attest::verify_statement(&obj, &auth, &cdh, roots, now)?,
+        Attestation::UnattestedByAdminPolicy => {
+            attest::verify_self_attested_platform(&obj, &auth, &cdh, roots)?
+        }
+    };
     Ok(VerifiedKey {
         credential_id: cred.credential_id,
         public_key_cose: cred.public_key_cose,

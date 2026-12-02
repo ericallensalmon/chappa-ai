@@ -219,6 +219,23 @@ no_authenticator_and_no_policy_locks_every_gated_action
 a_hand_written_unprotected_or_off_gate_state_without_the_policy_reads_as_setup_required
 the_admin_policy_opens_the_gate_as_unprotected_and_says_so
 
+# A Windows Hello key without hardware proof (self attestation) is refused
+# with its own message; only a valid administrator-owned policy line lets
+# it in, never a security key; it is marked in the signed state, counts
+# only while the policy holds (read fresh), and the app says so.
+the_unattested_platform_line_is_honoured_alone_and_beside_unprotected
+a_policy_with_an_unknown_repeated_or_false_line_allows_no_unattested_key
+an_unattested_key_policy_the_user_could_write_or_link_is_ignored
+a_self_attested_hello_registration_is_refused_without_the_policy_with_the_specific_message
+a_self_attested_hello_registration_is_accepted_under_the_admin_policy_and_marked
+a_security_key_with_self_attestation_is_refused_even_under_the_admin_policy
+the_attestation_mark_must_match_the_registration_and_cannot_be_flipped
+the_self_attestation_must_be_the_credentials_own_signature
+removing_the_admin_policy_uncounts_a_key_without_hardware_proof
+a_hello_key_without_hardware_proof_counts_only_under_the_admin_policy_and_says_so
+a_hello_key_without_the_policy_sits_out_beside_a_security_key
+the_runner_counts_a_hello_key_without_hardware_proof_only_under_the_admin_policy
+
 # The stack runner checks the person's proof itself: acknowledgements,
 # destructive actions and person-only moves need the person's signed grant
 # for exactly that call (and the launch MAC when the app launched it); the
@@ -429,6 +446,8 @@ an_imported_theme_gets_a_safe_new_file_name
 theme_name_keeps_only_names_the_app_can_mean
 
 [ui]
+a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
+the line about a Hello key without hardware proof keeps the fixed palette in the window and Settings
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set
 shows the start and the end, and says how much lies between

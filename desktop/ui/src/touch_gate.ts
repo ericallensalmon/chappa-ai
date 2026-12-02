@@ -38,6 +38,21 @@ export const TOUCH_PROMPT = "Touch your security key or confirm with Windows Hel
 export const LOCKED_TEXT = "Set up confirmation of protected actions to trust projects";
 /** The banner while an administrator's policy turns the gate off. */
 export const UNPROTECTED_TEXT = "Unprotected — an administrator turned off the security-key gate on this machine";
+/** The permanent line while a Windows Hello key without hardware proof
+ *  counts because an administrator allows it (the status carries the same
+ *  words from Rust). */
+export const UNATTESTED_TEXT =
+  "A Windows Hello key without hardware proof is allowed by an administrator on this machine";
+
+/** What the window's permanent security banner says, or null for none:
+ *  the gate turned off for the machine, or a key without hardware proof
+ *  allowed by an administrator. Pure. */
+export function bannerText(status: ipc.GateStatusDto): string | null {
+  if (status.state === "unprotected") return UNPROTECTED_TEXT;
+  if ((status.state === "on" || status.state === "off") && status.unattestedNotice) return UNATTESTED_TEXT;
+  return null;
+}
+
 /** What setup says when this machine has no authenticator. */
 export const NO_AUTHENTICATOR_TEXT =
   "No security key or built-in authenticator? Gated actions stay locked. An administrator can turn the gate " +
@@ -255,7 +270,9 @@ export class GateIndicators {
   render(status: ipc.GateStatusDto): void {
     this.status = status;
     setPromptText(status.prompt);
-    this.banner.style.display = status.state === "unprotected" ? "" : "none";
+    const banner = bannerText(status);
+    this.banner.style.display = banner ? "" : "none";
+    this.banner.textContent = banner ?? UNPROTECTED_TEXT;
     const waiting = status.pending.filter((p) => p.waitsForApprove);
     this.pill.style.display = waiting.length ? "" : "none";
     this.pill.textContent = waitingLabel(waiting.length);

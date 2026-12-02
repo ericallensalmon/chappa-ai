@@ -2,6 +2,7 @@
 //! for what it needs and checks the answer before returning anything to
 //! store. A step that fails returns an error and nothing to write.
 
+use crate::attest::Attestation;
 use crate::authenticator::{
     client_data, AssertRequest, Attachment, AuthError, Authenticator, Ceremony, RegisterRequest,
 };
@@ -34,9 +35,13 @@ fn empty_registration() -> crate::authenticator::Registration {
 }
 
 /// Register every credential of `body` whose registration is still empty,
-/// over the challenge for `body` after `previous`.
+/// over the challenge for `body` after `previous`. A Windows Hello key
+/// that answers with self attestation is marked as such when `roots`
+/// carries the administrator's allowance (and is then checked that way);
+/// otherwise it stays marked as hardware and is refused by the checks.
 fn register_new(
     auth: &dyn Authenticator,
+    roots: &Roots,
     prev: &str,
     body: &mut StateBody,
     previous: Option<&StateBody>,
@@ -55,6 +60,11 @@ fn register_new(
                 timeout_ms: DIALOG_TIMEOUT_MS,
             };
             c.registration = auth.register(&req)?;
+            if roots.local().unattested_platform
+                && crate::attest::is_self_attested_platform(&c.registration.attestation_object)
+            {
+                c.attestation = Attestation::UnattestedByAdminPolicy;
+            }
         }
     }
     Ok(())
@@ -78,9 +88,10 @@ pub fn setup(
             label: label.to_owned(),
             added: now,
             registration: empty_registration(),
+            attestation: Attestation::Hardware,
         }],
     };
-    register_new(auth, "", &mut body, None, attachment, Vec::new())?;
+    register_new(auth, roots, "", &mut body, None, attachment, Vec::new())?;
     let entry = Entry {
         body,
         prev: String::new(),
@@ -114,6 +125,7 @@ pub fn change(
         .collect();
     register_new(
         auth,
+        roots,
         &prev,
         &mut body,
         Some(&current.body),
@@ -145,6 +157,7 @@ pub fn with_new_key(state: &VerifiedState, label: &str) -> StateBody {
         label: label.to_owned(),
         added: now_secs(),
         registration: empty_registration(),
+        attestation: Attestation::Hardware,
     });
     body
 }
@@ -152,14 +165,9 @@ pub fn with_new_key(state: &VerifiedState, label: &str) -> StateBody {
 /// `state`'s body without the key `credential_id`.
 pub fn without_key(state: &VerifiedState, credential_id: &[u8]) -> StateBody {
     let mut body = state.body.clone();
-    let keep: Vec<Credential> = body
-        .credentials
-        .iter()
-        .zip(&state.keys)
-        .filter(|(_, k)| k.key.credential_id != credential_id)
-        .map(|(c, _)| c.clone())
-        .collect();
-    body.credentials = keep;
+    if let Some(k) = state.key(credential_id) {
+        body.credentials.remove(k.credential);
+    }
     body
 }
 

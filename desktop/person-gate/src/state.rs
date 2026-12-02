@@ -26,7 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::attest::KeyKind;
+use crate::attest::{Attestation, KeyKind};
 use crate::authenticator::{Assertion, Registration};
 use crate::roots::Roots;
 use crate::verify::{self, Asserted, VerifiedKey};
@@ -36,6 +36,8 @@ use crate::{hex, tagged_hash, GateError};
 pub const VERSION: u32 = 1;
 /// The longest touch window a person can set, in minutes.
 pub const MAX_TOUCH_WINDOW_MINUTES: u32 = 15;
+/// Why an enabled state reads as not set up when none of its keys counts.
+pub const UNCOUNTED_ONLY: &str = "no registered key counts: a Windows Hello key without hardware proof counts only while an administrator's policy on this machine allows it";
 
 /// The gate's settings; every one is part of the signed state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,13 @@ pub struct Credential {
     pub label: String,
     pub added: u64,
     pub registration: Registration,
+    /// How the registration proves hardware. Left out when it is a vendor
+    /// chain, so every state written before this field existed hashes and
+    /// verifies as it did. `unattested-by-admin-policy`: a Windows Hello key
+    /// with self attestation, which counts only while an administrator's
+    /// machine policy allows it.
+    #[serde(default, skip_serializing_if = "Attestation::is_hardware")]
+    pub attestation: Attestation,
 }
 
 /// The whole state at one point.
@@ -99,7 +108,11 @@ pub fn entry_hash(e: &Entry) -> String {
 }
 
 /// The challenge the registrations new in `body` are made over: `body`
-/// with every registration not in `previous` blanked, after `prev`.
+/// with every registration not in `previous` blanked, after `prev`. A new
+/// credential's attestation mark is blanked too: it is decided from what
+/// the authenticator answers, so it cannot be known before the challenge.
+/// It is no weaker for it: the mark must match the registration (checked
+/// in [`verify_entry`]), and every later entry's approval signs it.
 pub fn registration_challenge(
     prev: &str,
     body: &StateBody,
@@ -112,6 +125,7 @@ pub fn registration_challenge(
                 attestation_object: Vec::new(),
                 client_data_json: Vec::new(),
             };
+            c.attestation = Attestation::Hardware;
         }
     }
     tagged_hash("state-register", &[prev.as_bytes(), &json(&template)])
@@ -132,18 +146,34 @@ pub struct Key {
     pub label: String,
     pub added: u64,
     pub key: VerifiedKey,
+    pub attestation: Attestation,
+    /// Its credential's position in the state's `credentials`.
+    pub credential: usize,
 }
 
 /// A log that passed every check: its current state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedState {
     pub body: StateBody,
+    /// The keys that count now. A credential that does not count (a Windows
+    /// Hello key without hardware proof, once the administrator's policy
+    /// that allowed it is gone) is in `body` but not here.
     pub keys: Vec<Key>,
+    /// The labels of the credentials that do not count now.
+    pub uncounted: Vec<String>,
     /// The hash of the last entry (what a next entry's `prev` must be).
     pub head: String,
 }
 
 impl VerifiedState {
+    /// Whether a key that counts has no hardware proof (allowed by an
+    /// administrator's policy): the app then says so permanently.
+    pub fn has_unattested_key(&self) -> bool {
+        self.keys
+            .iter()
+            .any(|k| k.attestation == Attestation::UnattestedByAdminPolicy)
+    }
+
     pub fn key(&self, credential_id: &[u8]) -> Option<&Key> {
         self.keys
             .iter()
@@ -250,16 +280,32 @@ pub fn verify_entry(
     }
     let reg_challenge = registration_challenge(prev_hash, body, previous.map(|p| &p.body));
     let mut keys: Vec<Key> = Vec::new();
-    for c in &body.credentials {
-        let key = match previous.and_then(|p| {
-            p.body
-                .credentials
-                .iter()
-                .position(|pc| pc.registration == c.registration)
-                .map(|i| p.keys[i].key.clone())
-        }) {
-            Some(k) => k,
-            None => verify::verify_registration(&c.registration, &reg_challenge, roots, now)?,
+    let mut uncounted = Vec::new();
+    for (slot, c) in body.credentials.iter().enumerate() {
+        // Without the administrator's policy a key without hardware proof
+        // cannot be told from one a program made: it does not count, so it
+        // approves nothing (an entry it approved does not verify either).
+        if c.attestation == Attestation::UnattestedByAdminPolicy
+            && !roots.local().unattested_platform
+        {
+            uncounted.push(c.label.clone());
+            continue;
+        }
+        let known = previous.and_then(|p| {
+            p.keys.iter().find(|k| {
+                let pc = &p.body.credentials[k.credential];
+                pc.registration == c.registration && pc.attestation == c.attestation
+            })
+        });
+        let key = match known {
+            Some(k) => k.key.clone(),
+            None => verify::verify_registration_as(
+                &c.registration,
+                &reg_challenge,
+                roots,
+                now,
+                c.attestation,
+            )?,
         };
         if keys
             .iter()
@@ -271,7 +317,12 @@ pub fn verify_entry(
             label: c.label.clone(),
             added: c.added,
             key,
+            attestation: c.attestation,
+            credential: slot,
         });
+    }
+    if body.enabled && keys.is_empty() {
+        return Err(GateError::refused(UNCOUNTED_ONLY));
     }
     if body.settings.require_security_key
         && body.enabled
@@ -284,6 +335,7 @@ pub fn verify_entry(
     Ok(VerifiedState {
         body: body.clone(),
         keys,
+        uncounted,
         head: entry_hash(entry),
     })
 }

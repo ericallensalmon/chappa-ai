@@ -53,6 +53,9 @@ pub struct GateReader {
     roots: Roots,
     read_log: LogReader,
     unprotected: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the machine-wide policy allows Windows Hello keys without
+    /// hardware proof; asked on every view, like `unprotected`.
+    unattested: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl GateReader {
@@ -67,6 +70,7 @@ impl GateReader {
                     .map_err(|e| e.to_string())
             }),
             unprotected: Box::new(stack_core::admin_policy::machine_unprotected),
+            unattested: Box::new(stack_core::admin_policy::machine_allows_unattested_platform_key),
         }
     }
 
@@ -81,6 +85,9 @@ impl GateReader {
                     roots: Roots::none(),
                     read_log: Box::new(move || Err(why.clone())),
                     unprotected: Box::new(stack_core::admin_policy::machine_unprotected),
+                    unattested: Box::new(
+                        stack_core::admin_policy::machine_allows_unattested_platform_key,
+                    ),
                 }
             }
         }
@@ -96,6 +103,7 @@ impl GateReader {
             roots,
             read_log: Box::new(read_log),
             unprotected: Box::new(stack_core::admin_policy::machine_unprotected),
+            unattested: Box::new(stack_core::admin_policy::machine_allows_unattested_platform_key),
         }
     }
 
@@ -105,9 +113,21 @@ impl GateReader {
         self
     }
 
-    /// The gate now. Never cached: a state written in between is read.
+    /// Where the policy's allowance for Windows Hello keys without hardware
+    /// proof is asked (tests put a stand-in here).
+    pub fn with_unattested_policy(mut self, allowed: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.unattested = allowed;
+        self
+    }
+
+    /// The gate now. Never cached: a state written in between is read, and
+    /// so is the administrator's policy.
     pub fn view(&self) -> GateView {
-        gate_view((self.unprotected)(), (self.read_log)(), &self.roots)
+        let roots = self
+            .roots
+            .clone()
+            .with_unattested_platform((self.unattested)());
+        gate_view((self.unprotected)(), (self.read_log)(), &roots)
     }
 }
 

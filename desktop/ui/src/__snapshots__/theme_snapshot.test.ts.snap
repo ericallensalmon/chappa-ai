@@ -930,6 +930,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div[attachError] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); white-space: pre-wrap; display: none;",
     "input => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
     "div[gateStatus] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",
+    "div[gateUnattested] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); padding: 2px 0px 6px; display: none;",
     "div => display: flex; gap: 8px; flex-wrap: wrap;",
     "button[gateSetUp] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
     "button[gateAddKey] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",

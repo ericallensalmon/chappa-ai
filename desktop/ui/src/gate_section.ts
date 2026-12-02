@@ -9,7 +9,7 @@
 
 import * as ipc from "./ipc";
 import { secureStatusCss } from "./security_palette";
-import { UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoice, withHold } from "./touch_gate";
+import { UNATTESTED_TEXT, UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoice, withHold } from "./touch_gate";
 import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** The touch window choices (minutes; 0 = off). */
@@ -66,7 +66,22 @@ export function statusLine(s: ipc.GateStatusDto): string {
 export function keyLine(k: ipc.GateKeyDto, platform?: ipc.GateStatusDto["platform"]): string {
   const kind =
     k.kind === "platform" ? builtInName(platform) : "security key";
-  return `${k.label} — ${kind}, added ${new Date(k.added * 1000).toLocaleDateString()}`;
+  const proof = k.unattested ? " (no hardware proof)" : "";
+  return `${k.label} — ${kind}${proof}, added ${new Date(k.added * 1000).toLocaleDateString()}`;
+}
+
+/** The line about a key without hardware proof: allowed by an
+ *  administrator while it counts, or which keys stopped counting once that
+ *  policy went away. Null when neither applies. Pure. */
+export function unattestedLine(s: ipc.GateStatusDto): string | null {
+  if (s.state !== "on" && s.state !== "off") return null;
+  if (s.unattestedNotice) return `${UNATTESTED_TEXT}.`;
+  const out = s.uncountedKeys ?? [];
+  if (!out.length) return null;
+  return (
+    `Not counted: ${out.join(", ")} — a Windows Hello key without hardware proof counts only while an ` +
+    "administrator's policy on this machine allows it."
+  );
 }
 
 export class GateSection {
@@ -74,6 +89,7 @@ export class GateSection {
   private readonly status: HTMLDivElement;
   private readonly keys: HTMLDivElement;
   private readonly error: HTMLDivElement;
+  private readonly unattested: HTMLDivElement;
   private readonly windowSelect: HTMLSelectElement;
   private readonly requireBox: HTMLInputElement;
   private readonly setUp: HTMLButtonElement;
@@ -100,6 +116,10 @@ export class GateSection {
     this.status.dataset.role = "gateStatus";
     this.error = hint("");
     this.error.style.cssText = secureStatusCss("notice");
+    this.unattested = hint("");
+    this.unattested.style.cssText = secureStatusCss("warn");
+    this.unattested.dataset.role = "gateUnattested";
+    this.unattested.style.display = "none";
     this.keys = document.createElement("div");
     this.keys.dataset.role = "gateKeys";
     const choice = () => setupChoice(this.current?.platform);
@@ -116,7 +136,7 @@ export class GateSection {
     const buttons = document.createElement("div");
     buttons.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
     buttons.append(this.setUp, this.addKey, this.disable);
-    section.card.appendChild(settingsBlock(this.status, this.keys, buttons, this.error, this.adminSlot));
+    section.card.appendChild(settingsBlock(this.status, this.unattested, this.keys, buttons, this.error, this.adminSlot));
 
     this.controls = document.createElement("div");
     this.windowSelect = document.createElement("select");
@@ -185,6 +205,9 @@ export class GateSection {
   render(s: ipc.GateStatusDto): void {
     this.current = s;
     this.status.textContent = statusLine(s);
+    const unattested = unattestedLine(s);
+    this.unattested.textContent = unattested ?? "";
+    this.unattested.style.display = unattested ? "" : "none";
     const on = s.state === "on";
     const settingUp = s.state === "setup-required" || s.state === "off";
     this.setUp.style.display = settingUp ? "" : "none";

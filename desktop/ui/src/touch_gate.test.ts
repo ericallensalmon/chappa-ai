@@ -9,6 +9,7 @@ import * as ipc from "./ipc";
 import {
   GateIndicators,
   TOUCH_PROMPT,
+  UNATTESTED_TEXT,
   UNPROTECTED_TEXT,
   askTouch,
   formatCountdown,
@@ -16,7 +17,7 @@ import {
   setupChoice,
   waitingLabel,
 } from "./touch_gate";
-import { RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine } from "./gate_section";
+import { GateSection, RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine, unattestedLine } from "./gate_section";
 
 function request(over: Partial<ipc.GatePendingDto> = {}): ipc.GatePendingDto {
   return {
@@ -192,5 +193,35 @@ describe("no typed secrets, and the administrator's way out", () => {
     expect(statusLine(status({ state: "unprotected" }))).toContain(UNPROTECTED_TEXT);
     ind.render(status({ state: "on" }));
     expect(banner.style.display).toBe("none");
+  });
+
+  it("a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings", () => {
+    const key: ipc.GateKeyDto = { id: "k", label: "Windows Hello", kind: "platform", added: 1_700_000_000, unattested: true };
+    const allowed = status({ state: "on", keys: [key], unattestedNotice: UNATTESTED_TEXT });
+    const ind = new GateIndicators();
+    ind.render(allowed);
+    const banner = document.querySelector<HTMLElement>('[data-role="gateUnprotected"]')!;
+    expect(banner.style.display).toBe("");
+    expect(banner.textContent).toBe(UNATTESTED_TEXT);
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(allowed);
+    const line = section.element.querySelector<HTMLElement>('[data-role="gateUnattested"]')!;
+    expect(line.style.display).toBe("");
+    expect(line.textContent).toContain(UNATTESTED_TEXT);
+    expect(keyLine(key, "windows")).toContain("no hardware proof");
+    // The administrator's policy wins the banner while it turns the gate off.
+    ind.render(status({ state: "unprotected", unattestedNotice: UNATTESTED_TEXT }));
+    expect(banner.textContent).toBe(UNPROTECTED_TEXT);
+    // Without the notice, nothing claims an administrator allowed anything.
+    ind.render(status({ state: "on" }));
+    section.render(status({ state: "on" }));
+    expect(banner.style.display).toBe("none");
+    expect(line.style.display).toBe("none");
+    expect(unattestedLine(status({ state: "setup-required", unattestedNotice: UNATTESTED_TEXT }))).toBeNull();
+    // A key that stopped counting is named.
+    section.render(status({ state: "on", uncountedKeys: ["Windows Hello"] }));
+    expect(line.style.display).toBe("");
+    expect(line.textContent).toContain("Not counted: Windows Hello");
   });
 });

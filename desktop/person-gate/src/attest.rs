@@ -11,6 +11,14 @@
 //! checked live on this machine; see [`crate::local`]) and `fido-u2f`
 //! (Linux, security keys the app registers over U2F so it never needs the
 //! key's PIN; chained to the same bundled roots).
+//!
+//! Current Windows answers a Windows Hello registration with self
+//! attestation, even on a machine whose TPM could attest. That is refused
+//! with its own message ([`UNATTESTED_PLATFORM_MESSAGE`]), and accepted
+//! only through [`verify_self_attested_platform`], where an administrator's
+//! machine policy allows it: such a key is marked
+//! [`Attestation::UnattestedByAdminPolicy`] in the signed state and counts
+//! only while that policy holds. Security keys never take that path.
 
 use ciborium::value::Value;
 use x509_cert::der::asn1::ObjectIdentifier;
@@ -36,6 +44,111 @@ pub enum KeyKind {
     /// The machine's own authenticator: the TPM behind Windows Hello
     /// (`tpm`) or a Secure Enclave key behind Touch ID.
     Platform,
+}
+
+/// What a refused Windows Hello registration says when Windows gave no
+/// proof that the key is in hardware (self attestation, or none at all).
+pub const UNATTESTED_PLATFORM_MESSAGE: &str = "Windows Hello on this version of Windows doesn't prove its key is kept in hardware, so it can't be used to protect this app. Use a security key (for example a YubiKey), or ask an administrator.";
+
+/// The AAGUIDs Windows Hello reports (its hardware, VBS and software
+/// authenticators). Only a self-attested registration naming one of these
+/// can be accepted under the administrator's policy; it is the
+/// authenticator's own claim, which is exactly what that policy accepts.
+pub const WINDOWS_HELLO_AAGUIDS: [[u8; 16]; 3] = [
+    // 08987058-cadc-4b81-b6e1-30de50dcbe96
+    [
+        0x08, 0x98, 0x70, 0x58, 0xca, 0xdc, 0x4b, 0x81, 0xb6, 0xe1, 0x30, 0xde, 0x50, 0xdc, 0xbe,
+        0x96,
+    ],
+    // 9ddd1817-af5a-4672-a2b9-3e3dd95000a9
+    [
+        0x9d, 0xdd, 0x18, 0x17, 0xaf, 0x5a, 0x46, 0x72, 0xa2, 0xb9, 0x3e, 0x3d, 0xd9, 0x50, 0x00,
+        0xa9,
+    ],
+    // 6028b017-b1d4-4c02-b4b3-afcdafc96bb2
+    [
+        0x60, 0x28, 0xb0, 0x17, 0xb1, 0xd4, 0x4c, 0x02, 0xb4, 0xb3, 0xaf, 0xcd, 0xaf, 0xc9, 0x6b,
+        0xb2,
+    ],
+];
+
+/// Whether `aaguid` names Windows Hello.
+pub fn is_windows_hello(aaguid: &[u8; 16]) -> bool {
+    WINDOWS_HELLO_AAGUIDS.contains(aaguid)
+}
+
+/// How a registered key's hardware was established, as the signed state
+/// records it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Attestation {
+    /// A vendor chain (or, on macOS, the live Secure Enclave check).
+    #[default]
+    Hardware,
+    /// A Windows Hello key with self attestation only, accepted because an
+    /// administrator's machine policy allows it. Counts only while that
+    /// policy holds.
+    UnattestedByAdminPolicy,
+}
+
+impl Attestation {
+    pub fn is_hardware(&self) -> bool {
+        *self == Attestation::Hardware
+    }
+}
+
+/// What an attestation object says about itself, for the log: its
+/// format, whether it carries a certificate chain, and the AAGUID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub fmt: String,
+    pub x5c: bool,
+    pub aaguid: Option<[u8; 16]>,
+}
+
+impl std::fmt::Display for Summary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "fmt={} x5c={} aaguid=", self.fmt, self.x5c)?;
+        match &self.aaguid {
+            Some(a) => {
+                let h = crate::hex(a);
+                write!(
+                    f,
+                    "{}-{}-{}-{}-{}",
+                    &h[..8],
+                    &h[8..12],
+                    &h[12..16],
+                    &h[16..20],
+                    &h[20..]
+                )
+            }
+            None => write!(f, "none"),
+        }
+    }
+}
+
+/// The [`Summary`] of a registration's attestation object, or `None` when
+/// it does not parse.
+pub fn summary(attestation_object: &[u8]) -> Option<Summary> {
+    let obj = parse_object(attestation_object).ok()?;
+    let aaguid = AuthData::parse(&obj.auth_data_raw)
+        .ok()
+        .and_then(|a| a.attested.map(|c| c.aaguid));
+    Some(Summary {
+        x5c: stmt(&obj.att_stmt, "x5c").is_some(),
+        fmt: obj.fmt,
+        aaguid,
+    })
+}
+
+/// Whether a registration is a Windows Hello key with self attestation
+/// (`packed` without a chain, naming a Windows Hello AAGUID): the only
+/// kind an administrator's policy can let in. Decides only the shape; the
+/// signature is checked by [`verify_self_attested_platform`].
+pub fn is_self_attested_platform(attestation_object: &[u8]) -> bool {
+    summary(attestation_object).is_some_and(|s| {
+        s.fmt == "packed" && !s.x5c && s.aaguid.is_some_and(|a| is_windows_hello(&a))
+    })
 }
 
 /// The parts of an attestation object.
@@ -132,6 +245,9 @@ pub fn verify_statement(
     signed.extend_from_slice(client_data_hash);
     match obj.fmt.as_str() {
         "packed" => {
+            if stmt(&obj.att_stmt, "x5c").is_none() && is_windows_hello(&attested.aaguid) {
+                return Err(GateError::refused(UNATTESTED_PLATFORM_MESSAGE));
+            }
             let x5c = stmt_x5c(&obj.att_stmt)?;
             let alg = stmt_alg(&obj.att_stmt)?;
             let sig = stmt_bytes(&obj.att_stmt, "sig")?;
@@ -158,13 +274,63 @@ pub fn verify_statement(
             crate::local::verify_enclave_statement(&obj.att_stmt, &signed, attested, roots)?;
             Ok(KeyKind::Platform)
         }
-        "none" => Err(GateError::refused(
-            "the authenticator gave no attestation, so it cannot be told from software; use a security key or Windows Hello with a TPM",
-        )),
+        "none" => Err(GateError::refused(UNATTESTED_PLATFORM_MESSAGE)),
         other => Err(GateError::refused(format!(
             "attestation format `{other}` is not accepted; only security keys (packed) and TPM-backed Windows Hello (tpm) are"
         ))),
     }
+}
+
+/// A Windows Hello registration with self attestation (WebAuthn §8.2,
+/// `packed` without `x5c`), accepted only while an administrator's machine
+/// policy allows it ([`crate::roots::LocalPolicy::unattested_platform`]).
+/// Even then: only `alg` and `sig` in the statement, a Windows Hello
+/// AAGUID (a security key keeps needing its vendor's chain), `alg` the
+/// credential's own algorithm, and the signature by the credential's own
+/// key over `authData ‖ clientDataHash`.
+pub fn verify_self_attested_platform(
+    obj: &AttestationObject,
+    auth: &AuthData,
+    client_data_hash: &[u8; 32],
+    roots: &Roots,
+) -> Result<KeyKind, GateError> {
+    if !roots.local().unattested_platform {
+        return Err(GateError::refused(UNATTESTED_PLATFORM_MESSAGE));
+    }
+    let attested = auth
+        .attested
+        .as_ref()
+        .ok_or_else(|| GateError::malformed("authenticator data", "no attested credential"))?;
+    if obj.fmt != "packed" {
+        return Err(GateError::refused(
+            "only a self-attested (packed) Windows Hello key can be allowed without hardware proof",
+        ));
+    }
+    if obj
+        .att_stmt
+        .iter()
+        .any(|(k, _)| !matches!(k.as_text(), Some("alg") | Some("sig")))
+    {
+        return Err(GateError::refused(
+            "a key with an attestation chain is checked against it, never accepted without one",
+        ));
+    }
+    if !is_windows_hello(&attested.aaguid) {
+        return Err(GateError::refused(
+            "a security key needs its vendor's attestation; only Windows Hello keys can be allowed without it",
+        ));
+    }
+    if stmt_alg(&obj.att_stmt)? != attested.public_key.alg() {
+        return Err(GateError::refused(
+            "the self attestation names another algorithm than the credential's",
+        ));
+    }
+    let mut signed = obj.auth_data_raw.clone();
+    signed.extend_from_slice(client_data_hash);
+    attested
+        .public_key
+        .verify(&signed, stmt_bytes(&obj.att_stmt, "sig")?)?;
+    Ok(KeyKind::Platform)
 }
 
 /// `fido-u2f` (WebAuthn §8.6): accepted only where the app registers

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use app_lib::agent_tools::{AgentTool, ToolType};
 use app_lib::sources::store::SourceStore;
 use app_lib::touch_gate::{
-    self, Action, Mode, Requester, TouchGate, LOCKED, NO_AUTHENTICATOR, TOUCH_REQUIRED, UNPROTECTED,
+    self, Action, Mode, Requester, TouchGate, LOCKED, NO_AUTHENTICATOR, TOUCH_REQUIRED,
+    UNATTESTED_ALLOWED, UNPROTECTED,
 };
 use person_gate::authenticator::{Attachment, Authenticator};
 use person_gate::grant::ActionKind;
@@ -552,4 +553,95 @@ fn an_agent_request_for_a_gated_runner_action_never_yields_a_proof_without_the_p
         .require_signed(&once("d"), &other(), false)
         .unwrap()
         .is_none());
+}
+
+/// A Windows Hello key that comes with self attestation only: refused with
+/// its own message unless the administrator's policy allows it; while it
+/// counts, Settings says so; once the policy is gone it counts for nothing
+/// and the gate reads as not set up again (it is the only key).
+#[test]
+fn a_hello_key_without_hardware_proof_counts_only_under_the_admin_policy_and_says_so() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Arc::new(SoftAuthenticator::new(SoftMode::HelloSelfAttestation));
+    let dyn_auth: Arc<dyn Authenticator> = auth.clone();
+    let allowed = Arc::new(AtomicBool::new(false));
+    let flag = allowed.clone();
+    let gate = TouchGate::new(
+        Some(dyn_auth),
+        test_roots(),
+        GateStore::new(dir.path()).app(),
+    )
+    .with_admin_policy(Box::new(|| false))
+    .with_unattested_policy(Box::new(move || flag.load(Ordering::SeqCst)));
+
+    let err = gate
+        .setup("Windows Hello", Attachment::Platform)
+        .unwrap_err();
+    assert_eq!(err, person_gate::attest::UNATTESTED_PLATFORM_MESSAGE);
+    assert!(matches!(gate.mode(), Mode::SetupRequired(_)));
+    assert_eq!(gate.status().unattested_notice, None);
+
+    allowed.store(true, Ordering::SeqCst);
+    gate.setup("Windows Hello", Attachment::Platform).unwrap();
+    assert!(matches!(gate.mode(), Mode::On(_)));
+    let status = gate.status();
+    assert_eq!(status.state, "on");
+    assert_eq!(status.unattested_notice, Some(UNATTESTED_ALLOWED));
+    assert!(status.keys[0].unattested);
+    let id = pending_id(&gate.require(&once("p"), &Requester::Window).unwrap_err());
+    gate.approve(&id).unwrap();
+    gate.require(&once("p"), &Requester::Window).unwrap();
+
+    // The policy line removed: read fresh, the cached state does not survive.
+    allowed.store(false, Ordering::SeqCst);
+    assert!(matches!(gate.mode(), Mode::SetupRequired(_)));
+    let status = gate.status();
+    assert_eq!(status.state, "setup-required");
+    assert_eq!(status.unattested_notice, None);
+    assert_eq!(
+        gate.require(&once("p"), &Requester::Window).unwrap_err(),
+        LOCKED
+    );
+    allowed.store(true, Ordering::SeqCst);
+    assert!(matches!(gate.mode(), Mode::On(_)));
+}
+
+/// Beside a security key, a Hello key without proof that loses the policy
+/// is listed as not counting and cannot approve; the gate stays on.
+#[test]
+fn a_hello_key_without_the_policy_sits_out_beside_a_security_key() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Arc::new(SoftAuthenticator::new(SoftMode::SecurityKey));
+    let dyn_auth: Arc<dyn Authenticator> = auth.clone();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let flag = allowed.clone();
+    let gate = TouchGate::new(
+        Some(dyn_auth),
+        test_roots(),
+        GateStore::new(dir.path()).app(),
+    )
+    .with_admin_policy(Box::new(|| false))
+    .with_unattested_policy(Box::new(move || flag.load(Ordering::SeqCst)));
+    gate.setup("YubiKey", Attachment::Any).unwrap();
+    auth.set_mode(SoftMode::HelloSelfAttestation);
+    gate.add_key("Windows Hello", Attachment::Platform).unwrap();
+    let status = gate.status();
+    assert_eq!(status.keys.len(), 2);
+    assert_eq!(status.unattested_notice, Some(UNATTESTED_ALLOWED));
+
+    allowed.store(false, Ordering::SeqCst);
+    let status = gate.status();
+    assert_eq!(status.state, "on");
+    assert_eq!(status.keys.len(), 1);
+    assert_eq!(status.keys[0].label, "YubiKey");
+    assert_eq!(status.uncounted_keys, vec!["Windows Hello".to_owned()]);
+    assert_eq!(status.unattested_notice, None);
+    // The Hello key's signature approves nothing now.
+    auth.force_credential(Some(1));
+    let id = pending_id(&gate.require(&once("p"), &Requester::Window).unwrap_err());
+    assert!(gate.approve(&id).is_err());
+    auth.force_credential(None);
+    gate.approve(&id).unwrap();
 }
