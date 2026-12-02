@@ -289,6 +289,36 @@ pub enum GracefulStop {
     Unknown,
 }
 
+/// How [`Registry::stop_terminal`] answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopTerminal {
+    /// A clean stop is under way (begun now, or already); the entry closes
+    /// once it is over.
+    Stopping,
+    /// Closed at once: the entry takes no clean stop.
+    Closed,
+    /// No such entry.
+    Unknown,
+}
+
+/// What a clean stop found when it began ([`Registry::close_gracefully`]).
+enum Begin {
+    Unknown,
+    AlreadyStopping,
+    /// The entry takes no clean stop: close it now.
+    Now,
+    Begun(Begun),
+}
+
+struct Begun {
+    handle: TermHandle,
+    /// The run the stop records; `None` when its exit was recorded already.
+    binding: Option<RecordBinding>,
+    /// The child was still running when the stop began.
+    alive: bool,
+}
+
 /// Where a record-bound entry reports its run's end. Set once at app setup
 /// to the records service; tests record into a fake. Both calls carry the
 /// run uuid so the receiver can drop a fact for a run the record has since
@@ -439,6 +469,19 @@ pub struct ClosedEvent {
 /// (real impl forwards to the Tauri app handle; tests use a recording fake).
 pub trait ClosedBroadcast: Send + Sync + 'static {
     fn closed(&self, event: &ClosedEvent);
+    /// A clean stop of a running entry began; `term://closed` follows once
+    /// it is over.
+    fn stopping(&self, _event: &StoppingEvent) {}
+}
+
+/// The app-wide `term://stopping` broadcast: a row's run is being stopped
+/// cleanly (it reads "Stopping…" until its `term://closed`).
+pub const TERM_STOPPING: &str = "term://stopping";
+
+/// One `term://stopping` payload.
+#[derive(Debug, Clone, Serialize)]
+pub struct StoppingEvent {
+    pub term_id: TermId,
 }
 
 /// The real `term://closed` broadcast via the tauri `Emitter`.
@@ -447,6 +490,10 @@ pub struct AppClosedBroadcast(pub AppHandle);
 impl ClosedBroadcast for AppClosedBroadcast {
     fn closed(&self, event: &ClosedEvent) {
         let _ = self.0.emit(TERM_CLOSED, event);
+    }
+
+    fn stopping(&self, event: &StoppingEvent) {
+        let _ = self.0.emit(TERM_STOPPING, event);
     }
 }
 
@@ -492,6 +539,8 @@ pub struct RailRow {
     /// What the running program last reported about itself
     /// (`OSC 777;status`), `None` when it never did or the run ended.
     pub program_status: Option<ProgramStatus>,
+    /// A clean stop of the row's run is under way (`term://stopping`).
+    pub stopping: bool,
 }
 
 /// The registry's projection of one agent for the pure guards:
@@ -591,10 +640,10 @@ struct Entry {
     /// The row that spawned this one with its own agent token (its
     /// authority reaches this row), `None` for anything the person started.
     spawned_by: Option<TermId>,
-    /// A command: a stop gives it the grace period to clean up
-    /// ([`Registry::close_gracefully`]). Agents and plain terminals stop at
-    /// once, so they never get it.
-    graceful_stop: bool,
+    /// A command or a source job's pane: a stop gives it the grace period of
+    /// this plan to clean up ([`Registry::close_gracefully`]). Agents and
+    /// plain terminals stop at once, so they never get one.
+    stop_plan: Option<Plan>,
     /// The clean stop under way, if any: what Force stop cuts short.
     stop: Option<Arc<StopControl>>,
     /// Shared with the pump. While a stop is under way an exit is the stop's
@@ -1705,7 +1754,7 @@ impl Registry {
             program_status: None,
             cwd: cfg.spec.cwd.clone(),
             spawned_by,
-            graceful_stop: false,
+            stop_plan: None,
             stop: None,
             stopping: stopping.clone(),
         };
@@ -1828,8 +1877,10 @@ impl Registry {
                     .entries
                     .values()
                     // A run whose child exited during a clean stop is still
-                    // open: the stop has not recorded it yet.
-                    .filter(|e| e.ended_at_ms.is_none() || e.stop.is_some())
+                    // open: the stop has not recorded it yet. (A sweep of
+                    // what an exited run left behind is not its stop: that
+                    // run recorded its exit.)
+                    .filter(|e| e.ended_at_ms.is_none() || e.stopping.load(Ordering::SeqCst))
                     .filter_map(|e| e.record.clone().map(|r| (r, e.uuid.clone())))
                     .collect()
             })
@@ -1879,10 +1930,69 @@ impl Registry {
     /// Mark entry `id` as a command: [`Registry::close_gracefully`] gives it
     /// the grace period. Unknown id: no-op.
     pub fn set_graceful_stop(&self, id: TermId) {
+        self.set_stop_plan(id, Plan::native());
+    }
+
+    /// Mark entry `id` as stopped cleanly with `plan` by
+    /// [`Registry::stop_terminal`] (and as eligible for
+    /// [`Registry::close_gracefully`]), and as ending everything its child
+    /// started however it closes. For what is neither a shell nor an agent:
+    /// a command, a source job's pane. Unknown id: no-op.
+    pub fn set_stop_plan(&self, id: TermId, plan: Plan) {
         if let Ok(mut inner) = self.inner.lock() {
             if let Some(entry) = inner.entries.get_mut(&id) {
-                entry.graceful_stop = true;
+                entry.stop_plan = Some(plan);
                 entry.handle.end_tree_on_close();
+            }
+        }
+    }
+
+    /// Whether entry `id` is stopped cleanly ([`Registry::set_stop_plan`]).
+    pub fn has_stop_plan(&self, id: TermId) -> bool {
+        self.inner.lock().ok().is_some_and(|inner| {
+            inner
+                .entries
+                .get(&id)
+                .is_some_and(|e| e.stop_plan.is_some())
+        })
+    }
+
+    /// Stop entry `id` the way its kind is stopped: a running entry with a
+    /// stop plan ([`Registry::set_stop_plan`]) cleanly with that plan, on a
+    /// thread of its own, closing once nothing it started is left; anything
+    /// else is closed now. Answers once the stop has begun. While a stop is
+    /// under way a second one changes nothing, and `force` (Force stop) cuts
+    /// it short.
+    pub fn stop_terminal(&self, id: TermId, force: bool) -> StopTerminal {
+        let control = Arc::new(StopControl::new());
+        if force {
+            control.force();
+        }
+        let plan = match self.inner.lock() {
+            Ok(inner) => inner.entries.get(&id).and_then(|e| e.stop_plan.clone()),
+            Err(_) => return StopTerminal::Unknown,
+        };
+        match self.begin_stop(id, &control) {
+            Begin::Unknown => StopTerminal::Unknown,
+            Begin::AlreadyStopping => {
+                if force {
+                    self.force_stop(id);
+                }
+                StopTerminal::Stopping
+            }
+            Begin::Now => match self.close(id) {
+                Some(_) => StopTerminal::Closed,
+                None => StopTerminal::Unknown,
+            },
+            Begin::Begun(begun) => {
+                // Begun only where a plan was set (or the entry was replaced
+                // in between by one that has one).
+                let plan = plan.unwrap_or_else(Plan::native);
+                let registry = self.clone();
+                std::thread::spawn(move || {
+                    registry.run_stop(id, &plan, control, begun);
+                });
+                StopTerminal::Stopping
             }
         }
     }
@@ -1893,47 +2003,94 @@ impl Registry {
     /// closes only once nothing is left. The run is recorded as stopped,
     /// with the step that ended it.
     ///
+    /// A command whose child already exited still has what it started
+    /// swept the same way (a daemonized child can outlive its parent and
+    /// keep a port), and its run keeps the exit it recorded.
+    ///
     /// Blocks for up to the grace period: call it on a thread of its own,
     /// never one holding a lock the pump or an exit hook takes. A second
     /// call while a stop is under way changes nothing (a second Stop does
     /// not shorten the grace) — [`Registry::force_stop`] does. An entry that
-    /// is not a command (an agent, a plain terminal) or whose child already
-    /// exited is closed at once. `control` is the stop's: forcing it (now or
-    /// later) skips what is left of the grace.
+    /// is not a command (an agent, a plain terminal) is closed at once.
+    /// `control` is the stop's: forcing it (now or later) skips what is left
+    /// of the grace.
     pub fn close_gracefully(
         &self,
         id: TermId,
         plan: &Plan,
         control: Arc<StopControl>,
     ) -> GracefulStop {
-        let begun = {
-            let Ok(mut inner) = self.inner.lock() else {
-                return GracefulStop::Unknown;
-            };
-            let Some(entry) = inner.entries.get_mut(&id) else {
-                return GracefulStop::Unknown;
-            };
-            if entry.stop.is_some() {
-                return GracefulStop::AlreadyStopping;
-            }
-            if entry.graceful_stop && entry.ended_at_ms.is_none() {
-                entry.stop = Some(control.clone());
-                entry.stopping.store(true, Ordering::SeqCst);
-                let binding = entry.record.clone().map(|record_id| RecordBinding {
-                    record_id,
-                    run_uuid: entry.uuid.clone(),
-                });
-                Some((entry.handle.clone(), binding))
-            } else {
-                None
-            }
-        };
-        let Some((handle, binding)) = begun else {
-            return match self.close(id) {
+        match self.begin_stop(id, &control) {
+            Begin::Unknown => GracefulStop::Unknown,
+            Begin::AlreadyStopping => GracefulStop::AlreadyStopping,
+            Begin::Now => match self.close(id) {
                 Some(_) => GracefulStop::Ended(StopEnd::NoGrace),
                 None => GracefulStop::Unknown,
+            },
+            Begin::Begun(begun) => GracefulStop::Ended(self.run_stop(id, plan, control, begun)),
+        }
+    }
+
+    /// The part of a clean stop taken under the lock: the entry is marked
+    /// as stopping (Force stop reaches `control` from here on), or found
+    /// not to take one.
+    fn begin_stop(&self, id: TermId, control: &Arc<StopControl>) -> Begin {
+        let begun = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return Begin::Unknown;
             };
+            let Some(entry) = inner.entries.get_mut(&id) else {
+                return Begin::Unknown;
+            };
+            if entry.stop.is_some() {
+                return Begin::AlreadyStopping;
+            }
+            if entry.stop_plan.is_none() {
+                return Begin::Now;
+            }
+            entry.stop = Some(control.clone());
+            // A run still going is the stop's to record; one that already
+            // exited has its exit recorded, and only what it left behind is
+            // stopped.
+            let alive = entry.ended_at_ms.is_none();
+            let binding = if alive {
+                entry.stopping.store(true, Ordering::SeqCst);
+                entry.record.clone().map(|record_id| RecordBinding {
+                    record_id,
+                    run_uuid: entry.uuid.clone(),
+                })
+            } else {
+                None
+            };
+            Begun {
+                handle: entry.handle.clone(),
+                binding,
+                alive,
+            }
         };
+        if begun.alive {
+            let broadcast = self
+                .closed_broadcast
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            broadcast.stopping(&StoppingEvent { term_id: id });
+        }
+        Begin::Begun(begun)
+    }
+
+    /// The part of a clean stop that waits: the stop sequence, the close,
+    /// and the run's record.
+    fn run_stop(
+        &self,
+        id: TermId,
+        plan: &Plan,
+        control: Arc<StopControl>,
+        begun: Begun,
+    ) -> StopEnd {
+        let Begun {
+            handle, binding, ..
+        } = begun;
         let end = handle.stop(plan, &control);
         let ended_at_ms = epoch_ms();
         // The exit the root reported, if it was seen, and the screen as the
@@ -1973,7 +2130,7 @@ impl Registry {
                 },
             );
         }
-        GracefulStop::Ended(end)
+        end
     }
 
     /// Force stop: cut the clean stop of entry `id` short (kill now).
@@ -2145,7 +2302,7 @@ impl Registry {
         // program launched from a shell or by an agent is left running.
         let owners: Vec<_> = entries
             .iter()
-            .filter(|(_, entry)| entry.graceful_stop && entry.pid.is_some())
+            .filter(|(_, entry)| entry.stop_plan.is_some() && entry.pid.is_some())
             .map(|(_, entry)| entry.handle.ownership())
             .collect();
         term_core::stop::kill_owned(&owners);
@@ -3061,6 +3218,7 @@ fn rail_row(id: TermId, entry: &Entry) -> RailRow {
         record_id: entry.record.clone(),
         last_run: entry.record.as_ref().map(|_| run_head(entry)),
         program_status: entry.program_status,
+        stopping: entry.stop.is_some() && entry.stopping.load(Ordering::SeqCst),
     }
 }
 

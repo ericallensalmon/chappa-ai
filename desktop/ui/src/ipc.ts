@@ -241,6 +241,27 @@ export function closeTerminal(id: number): Promise<string | null> {
   return call<string | null>("close_terminal", { id });
 }
 
+/** How `stop_terminal` answered: `stopping` = a clean stop is under way
+ *  (the row reads "Stopping…" until its `term://closed`); `closed` = closed
+ *  at once; `unknown` = no such terminal. */
+export type StopTerminalAnswer = "stopping" | "closed" | "unknown";
+
+/**
+ * Stop a terminal the way its kind is stopped: a source job's pane gets a
+ * clean stop (Ctrl+C, then the kill at the end of its grace period) and
+ * closes once that is over; anything else closes now. `force` (Force stop)
+ * cuts a stop under way short.
+ */
+export function stopTerminal(id: number, force = false): Promise<StopTerminalAnswer> {
+  return call<StopTerminalAnswer>("stop_terminal", { id, force });
+}
+
+/** A `term://stopping` broadcast payload: a clean stop of this terminal's
+ *  run began; its `term://closed` follows once it is over. */
+export interface TerminalStoppingEvent {
+  term_id: number;
+}
+
 // --- agents --------------------------------------------------------
 
 /** The tool-type set plus `custom`. */
@@ -849,6 +870,8 @@ export interface TerminalInfoDto {
   /** What the running program last reported about itself
    *  (`OSC 777;status`); null when it never did or the run ended. */
   program_status?: ProgramStatus | null;
+  /** A clean stop of the run is under way (`term://stopping`). */
+  stopping?: boolean;
 }
 
 export function listTerminals(): Promise<TerminalInfoDto[]> {

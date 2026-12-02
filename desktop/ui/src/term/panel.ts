@@ -50,6 +50,8 @@ export interface TerminalApi {
    *  agent (`gone | still-present | container-down | unresolved`), null
    *  otherwise. */
   closeTerminal(id: number): Promise<string | null>;
+  /** Stop a terminal the way its kind is stopped (`ipc.stopTerminal`). */
+  stopTerminal(id: number, force?: boolean): Promise<ipc.StopTerminalAnswer>;
   /** Actor-side frame stats for the debug HUD; null when the term is gone. */
   debugStats(id: number): Promise<DebugStatsDto | null>;
   /** Rail snapshot for hydration (list_terminals). */
@@ -197,6 +199,7 @@ export const tauriApi: TerminalApi = {
   search: (id, regex) => ipc.search(id, regex),
   searchNav: (id, dir) => ipc.searchNav(id, dir),
   closeTerminal: (id) => ipc.closeTerminal(id),
+  stopTerminal: (id, force) => ipc.stopTerminal(id, force),
   debugStats: (id) => ipc.debugStats(id),
   listTerminals: () => ipc.listTerminals(),
   attachTerminal: (id, frames) => ipc.attachTerminal(id, frames),

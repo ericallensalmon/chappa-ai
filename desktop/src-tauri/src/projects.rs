@@ -242,6 +242,11 @@ struct ProcessRuntime {
     /// A clean stop is under way: the row reads "Stopping…" and a start
     /// waits for it, so the next run finds its ports free.
     stopping: bool,
+    /// A restart (files changed, or an auto-restart) is under way, begun
+    /// under this generation: the old run gets a short clean stop before
+    /// the new one starts. Another restart meanwhile adds nothing, and a
+    /// Stop meanwhile turns it into that stop.
+    restarting: Option<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -1332,16 +1337,30 @@ fn make_exit_handler(
                     project_id,
                     &process_name,
                     generation,
+                    &mut || {},
                 );
             });
         }
     })
 }
 
+/// How long a restart (files changed, an auto-restart) gives the run it
+/// replaces: Ctrl+C, then everything the run started is killed at this
+/// mark. Short, because the person asked for the new run, not a slow stop;
+/// long enough for a dev server to let go of its port and lock files.
+pub(crate) const RESTART_GRACE: Duration = Duration::from_secs(1);
+
 /// One auto-restart / watcher respawn. Runs on its own thread (backoff sleep
 /// or watcher consumer), locking the projects state fresh. `generation` is
 /// the value the scheduling side captured; a user stop/start since then (or a
 /// second signal) supersedes this respawn.
+///
+/// The run being replaced is stopped cleanly first, with
+/// [`RESTART_GRACE`] (a run that already exited has what it left behind
+/// swept the same way: a daemonized child keeps its port otherwise), and
+/// only then does the new run start. No lock is held while that waits.
+/// `absorb` is called right before the start: restart signals that came in
+/// during the stop are covered by this start.
 fn respawn_process(
     registry: &Registry,
     app: &AppHandle,
@@ -1349,42 +1368,118 @@ fn respawn_process(
     project_id: u32,
     process_name: &str,
     generation: u32,
+    absorb: &mut dyn FnMut(),
 ) {
+    // Decide, and mark the restart, under the lock.
+    let (term_id, live, status, exit_code) = {
+        let mut inner = match projects.lock() {
+            Ok(inner) => inner,
+            Err(_) => return, // poisoned: nothing left to manage
+        };
+        if inner.shutting_down {
+            return;
+        }
+        let Some(proc) = inner
+            .runtimes
+            .get_mut(&project_id)
+            .and_then(|r| r.processes.get_mut(process_name))
+        else {
+            return;
+        };
+        if proc.generation != generation {
+            return; // superseded by a user action
+        }
+        if proc.lifecycle.status() == ProcessStatus::Stopped {
+            return; // stopped-by-user never restarts
+        }
+        if proc.stopping || proc.restarting.is_some() {
+            return; // a stop or a restart under way is not stacked on
+        }
+        let Some(term_id) = proc.term_id else {
+            return; // never started: nothing to respawn
+        };
+        let live = live_term(proc).is_some();
+        proc.restarting = Some(generation);
+        // A run still going reads "Stopping…" during its grace, and a start
+        // asked for meanwhile waits for it.
+        proc.stopping = live;
+        let (status, exit_code) = (proc.lifecycle.status(), proc.exit_code);
+        inner.notify_changed();
+        (term_id, live, status, exit_code)
+    };
+    if live {
+        emit_process_status(
+            app,
+            project_id,
+            process_name,
+            status,
+            exit_code,
+            Some(term_id),
+            true,
+        );
+    }
+    let end = registry.close_gracefully(
+        term_id,
+        &Plan::interrupt_then_kill(RESTART_GRACE),
+        Arc::new(StopControl::new()),
+    );
+    if let GracefulStop::Ended(end) = end {
+        log::info!(
+            "`{process_name}` restarting: the previous run ended ({})",
+            end.as_str()
+        );
+    }
+
     let mut inner = match projects.lock() {
         Ok(inner) => inner,
-        Err(_) => return, // poisoned: nothing left to manage
+        Err(_) => return,
     };
-    if inner.shutting_down {
+    let shutting_down = inner.shutting_down;
+    let Some(proc) = inner
+        .runtimes
+        .get_mut(&project_id)
+        .and_then(|r| r.processes.get_mut(process_name))
+    else {
+        return;
+    };
+    // The restart is over either way; it is ours to clear unless something
+    // since took the process over (and cleared it).
+    let ours = proc.restarting == Some(generation);
+    if ours {
+        proc.restarting = None;
+    }
+    let start = ours && proc.generation == generation && !shutting_down;
+    if !start {
+        // A Stop during the grace turned this restart into that stop: the
+        // stop's end is this stop's end. Anything else that took over (a
+        // reload, a close, a start) has already settled the row.
+        drop(inner);
+        if live {
+            finish_stop(
+                &Projects {
+                    inner: projects.clone(),
+                },
+                app,
+                project_id,
+                process_name,
+                term_id,
+                end,
+            );
+        }
         return;
     }
-    // Clone the pieces we need BEFORE taking `&mut proc` (borrow discipline:
-    // never hold `&ProjectRuntime` alongside `&mut ProcessRuntime`).
-    let root = match inner.runtimes.get(&project_id) {
-        Some(runtime) => runtime.root.clone(),
-        None => return,
+    proc.stopping = false;
+    // Signals that came in while the old run stopped are for this start.
+    absorb();
+    // Clone the pieces we need BEFORE taking `&mut proc` again (borrow
+    // discipline: never hold `&ProjectRuntime` alongside
+    // `&mut ProcessRuntime`).
+    let Some(root) = inner.runtimes.get(&project_id).map(|r| r.root.clone()) else {
+        return;
     };
     // Settings are re-read on every respawn, so an exec-profile change takes
     // effect on the next restart without reopening the project.
     let settings = inner.launch_settings();
-    let Some(proc) = inner
-        .runtimes
-        .get(&project_id)
-        .and_then(|r| r.processes.get(process_name))
-    else {
-        return;
-    };
-    if proc.generation != generation {
-        return; // superseded by a user action
-    }
-    if proc.lifecycle.status() == ProcessStatus::Stopped {
-        return; // stopped-by-user never restarts
-    }
-    if proc.stopping {
-        return; // a stop under way is not undone by a restart signal
-    }
-    if proc.term_id.is_none() {
-        return; // never started: nothing to respawn
-    }
     // Every respawn is a NEW run of the same record, begun before the
     // terminal (and before `proc` is borrowed mutably).
     let record = begin_command_run(&mut inner, project_id, process_name);
@@ -1412,6 +1507,18 @@ fn respawn_process(
     inner.notify_changed();
 }
 
+/// Feed the debounced restart signals of `rx` to `restart`, one restart at
+/// a time. A restart takes a while (the old run's grace period), and the
+/// signals that arrive meanwhile are covered by the run it is about to
+/// start: `restart` gets a way to take them off the channel right before
+/// that start, so a burst of file changes ends in one start, of the latest
+/// files. Ends when the channel disconnects.
+fn consume_restarts(rx: &Receiver<()>, mut restart: impl FnMut(&mut dyn FnMut())) {
+    while rx.recv().is_ok() {
+        restart(&mut || while rx.try_recv().is_ok() {});
+    }
+}
+
 /// ONE consumer thread per process, armed at first spawn. Each debounced
 /// restart signal stops + respawns the process through the same
 /// generation-checked path the auto_restart backoff uses, so a user action
@@ -1426,7 +1533,7 @@ fn start_watcher_consumer(
     rx: Receiver<()>,
 ) {
     std::thread::spawn(move || {
-        while rx.recv().is_ok() {
+        consume_restarts(&rx, |absorb| {
             // Capture the generation at signal time: a stop that lands after
             // the debounce but before this thread locks still supersedes.
             let (generation, held) = match projects.lock() {
@@ -1452,7 +1559,7 @@ fn start_watcher_consumer(
                 log::info!(
                     "`{process_name}`: files changed, but the source is not trusted by content; not restarted"
                 );
-                continue;
+                return;
             }
             respawn_process(
                 &registry,
@@ -1461,8 +1568,9 @@ fn start_watcher_consumer(
                 project_id,
                 &process_name,
                 generation,
+                absorb,
             );
-        }
+        });
     });
 }
 
@@ -3188,6 +3296,7 @@ fn fresh_runtime(root: &Path, def: ProcessDef) -> ProcessRuntime {
         trusted_definition: None,
         scan_config: ProjectScanConfig::None,
         stopping: false,
+        restarting: None,
     }
 }
 
@@ -4430,8 +4539,18 @@ fn stop_process(
         .get_mut(name)
         .ok_or_else(|| ControlError::no_process(name, id))?;
     if proc.stopping {
+        // A restart giving the old run its grace becomes this stop: the
+        // run ends as it would have, and nothing starts after it.
+        let took_over = proc.restarting.take().is_some();
+        if took_over {
+            proc.generation += 1;
+        }
+        let term_id = proc.term_id;
+        if took_over {
+            inner.notify_changed();
+        }
         if force {
-            if let Some(term_id) = proc.term_id {
+            if let Some(term_id) = term_id {
                 registry.force_stop(term_id);
             }
         }
@@ -4714,6 +4833,38 @@ pub struct OpenProjectResult {
 mod tests {
     use super::*;
     use project_model::settings::ShellProfile;
+
+    /// File changes that land while a restart is stopping the old run are
+    /// covered by the run that restart starts: a burst of changes ends in
+    /// one start. A change after that start is a restart of its own.
+    #[test]
+    fn file_changes_during_a_restart_end_in_one_start() {
+        let (changes, rx) = std::sync::mpsc::channel::<()>();
+        let (stopping_tx, stopping) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let consumer = std::thread::spawn(move || {
+            let mut starts = 0usize;
+            consume_restarts(&rx, |absorb| {
+                let _ = stopping_tx.send(());
+                // The old run's grace period.
+                std::thread::sleep(Duration::from_millis(200));
+                absorb();
+                starts += 1;
+                let _ = started_tx.send(());
+            });
+            starts
+        });
+        changes.send(()).unwrap();
+        stopping.recv().unwrap();
+        // Two more changes while the old run is stopping.
+        changes.send(()).unwrap();
+        changes.send(()).unwrap();
+        started.recv().unwrap();
+        // One after the new run started.
+        changes.send(()).unwrap();
+        drop(changes);
+        assert_eq!(consumer.join().unwrap(), 2);
+    }
 
     fn settings_with(exec: &str, profiles: Vec<ShellProfile>) -> Settings {
         Settings {
@@ -5675,6 +5826,7 @@ mod tests {
             trusted_definition: None,
             scan_config: ProjectScanConfig::None,
             stopping: false,
+            restarting: None,
         }
     }
 

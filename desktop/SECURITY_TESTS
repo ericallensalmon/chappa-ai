@@ -402,6 +402,10 @@ pid_one_is_never_owned
 a_child_that_left_the_session_is_found_by_its_marker_and_stopped @unix
 without_the_marker_an_escaped_child_is_out_of_reach @unix
 agents_and_plain_terminals_stop_at_once
+# A source's cancel stops only the pane of its own running job, as the
+# app's job records name it: never another terminal, whatever the source
+# answered.
+a_cancel_stops_only_the_pane_of_the_running_job_it_names
 
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run

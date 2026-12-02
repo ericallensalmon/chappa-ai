@@ -144,6 +144,7 @@ export function stubApi(): ApiHarness {
     search: vi.fn(async () => {}),
     searchNav: vi.fn(async () => {}),
     closeTerminal: vi.fn(async () => null),
+    stopTerminal: vi.fn(async () => "closed" as const),
     debugStats: vi.fn(async () => null),
     listTerminals: vi.fn(async () => []),
     attachTerminal: vi.fn(async (_id: number, _frames: unknown) => ({

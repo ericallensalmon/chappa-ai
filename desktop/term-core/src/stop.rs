@@ -125,6 +125,18 @@ impl Plan {
             settle: Duration::from_secs(1),
         }
     }
+
+    /// Ctrl+C, then the kill at `grace`, with no signals in between. For a
+    /// run being replaced (a restart wants the old one gone quickly, its
+    /// ports free) and for a program that treats Ctrl+C as its own orderly
+    /// stop, which a terminate in the middle would cut short.
+    pub fn interrupt_then_kill(grace: Duration) -> Plan {
+        Plan {
+            steps: Vec::new(),
+            kill_after: grace,
+            ..Plan::native()
+        }
+    }
 }
 
 /// Shared between a stop in progress and whoever may cut it short.
@@ -841,6 +853,35 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(120));
         assert!(fake.alive.is_empty());
         assert!(fake.rest_killed);
+    }
+
+    #[test]
+    fn interrupt_then_kill_sends_nothing_between_the_interrupt_and_the_kill() {
+        let plan = Plan {
+            poll: Duration::from_millis(5),
+            settle: Duration::from_millis(20),
+            ..Plan::interrupt_then_kill(Duration::from_millis(120))
+        };
+        // One that leaves on a terminate still waits for the kill: none is
+        // sent.
+        let mut fake = Fake::with(&[(10, 1, &[Signal::Terminate]), (11, 2, &[])]);
+        let started = Instant::now();
+        assert_eq!(run(&mut fake, &plan, &StopControl::new()), StopEnd::Forced);
+        assert!(started.elapsed() >= Duration::from_millis(120));
+        assert!(
+            fake.sent.iter().all(|(_, s)| *s == Signal::Kill),
+            "only the kill after the interrupt: {:?}",
+            fake.sent
+        );
+        assert!(fake.alive.is_empty());
+
+        // One that handles the interrupt ends the stop there.
+        let mut fake = Fake::with(&[(10, 1, &[Signal::Interrupt])]);
+        assert_eq!(
+            run(&mut fake, &plan, &StopControl::new()),
+            StopEnd::Interrupt
+        );
+        assert!(fake.sent.is_empty());
     }
 
     #[test]

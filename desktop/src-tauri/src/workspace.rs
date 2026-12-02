@@ -1043,6 +1043,10 @@ fn make_exit_handler(
 /// command of the workspace file respawns only while the file's content is
 /// trusted: an edit waiting for its prompt starts nothing, a restart
 /// included.
+///
+/// What the exited run left behind (a daemonized child keeps its port
+/// otherwise) is stopped first, the way a restart stops a run
+/// ([`crate::projects::RESTART_GRACE`]), with no lock held while that waits.
 fn respawn_proc(
     registry: &Registry,
     app: &AppHandle,
@@ -1050,39 +1054,31 @@ fn respawn_proc(
     name: &str,
     generation: u32,
 ) {
+    let Some(term_id) = respawn_target(ws, name, generation) else {
+        return;
+    };
+    registry.close_gracefully(
+        term_id,
+        &Plan::interrupt_then_kill(crate::projects::RESTART_GRACE),
+        Arc::new(StopControl::new()),
+    );
+    if respawn_target(ws, name, generation) != Some(term_id) {
+        return; // something since took the command over
+    }
     let mut inner = match ws.lock() {
         Ok(inner) => inner,
         Err(_) => return,
     };
-    if inner.shutting_down {
-        return;
-    }
     let settings = inner.settings.snapshot();
-    let trusted = inner.file_trusted();
     let file = inner.file_ctx();
-    let Some(proc) = inner.procs.get(name) else {
-        return;
-    };
-    if proc.generation != generation {
-        return; // superseded by a user action
-    }
-    if proc.lifecycle.status() == ProcessStatus::Stopped {
-        return; // stopped-by-user never restarts
-    }
-    if proc.stopping {
-        return; // a stop under way is not undone by a restart
-    }
-    if proc.term_id.is_none() {
-        return; // never started: nothing to respawn
-    }
-    if proc.from_file && wsfile::start_refusal(name, trusted, proc.problem.as_deref()).is_some() {
-        return;
-    }
     // Every respawn is a new run of the same record.
     let record = begin_command_run(&inner, name);
     let Some(proc) = inner.procs.get_mut(name) else {
         return;
     };
+    if proc.generation != generation {
+        return;
+    }
     let _ = spawn_proc(
         registry,
         app,
@@ -1093,6 +1089,31 @@ fn respawn_proc(
         record,
         file.as_ref(),
     );
+}
+
+/// The terminal an auto-restart scheduled under `generation` would replace,
+/// while that restart still stands.
+fn respawn_target(ws: &Arc<Mutex<WsInner>>, name: &str, generation: u32) -> Option<TermId> {
+    let inner = ws.lock().ok()?;
+    if inner.shutting_down {
+        return None;
+    }
+    let trusted = inner.file_trusted();
+    let proc = inner.procs.get(name)?;
+    if proc.generation != generation {
+        return None; // superseded by a user action
+    }
+    if proc.lifecycle.status() == ProcessStatus::Stopped {
+        return None; // stopped-by-user never restarts
+    }
+    if proc.stopping {
+        return None; // a stop under way is not undone by a restart
+    }
+    if proc.from_file && wsfile::start_refusal(name, trusted, proc.problem.as_deref()).is_some() {
+        return None;
+    }
+    // Never started: nothing to respawn.
+    proc.term_id
 }
 
 /// One ticker: commands alive ≥500ms with no output graduate starting →

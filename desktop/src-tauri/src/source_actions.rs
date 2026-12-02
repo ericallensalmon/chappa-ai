@@ -48,6 +48,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 use term_core::actor::epoch_ms;
 use term_core::pty::PtySpec;
+use term_core::stop::Plan;
 
 use crate::agent_tools::AgentToolsState;
 use crate::agents::{spawn_agent_with, SpawnAgentRequest, SpawnContext};
@@ -465,6 +466,14 @@ fn run_found(
             );
             match reply.status {
                 200 => {
+                    if id == CANCEL_JOB_ACTION {
+                        stop_cancelled_job_panes(
+                            deps,
+                            source_id,
+                            body["params"]["jobId"].as_str(),
+                            key,
+                        );
+                    }
                     // What the source just did may show in its views now.
                     deps.sources.refresh_soon(source_id);
                     Ok(ActionOutcome::Done {
@@ -909,7 +918,12 @@ fn spawn_job_run(
         Some(on_exit),
         record,
     ) {
-        Ok(id) => Ok(id),
+        Ok(id) => {
+            // Closing the pane stops the job cleanly, and everything it
+            // started goes with the pane however it closes.
+            deps.registry.set_stop_plan(id, job_stop_plan());
+            Ok(id)
+        }
         Err(e) => {
             // The run began in the store but no terminal ever ran it.
             if let (Some(record_id), Some(run_uuid)) = (record_id, run_uuid) {
@@ -919,6 +933,52 @@ fn spawn_job_run(
             Err(e)
         }
     }
+}
+
+/// How a job's pane is stopped (closing it, cancelling its job): Ctrl+C,
+/// which a job runner takes as its own cancel (it stops the running step
+/// with everything that step started), then the kill at the end of the
+/// grace. No terminate in between: it would end the runner half-way
+/// through that cancel.
+pub fn job_stop_plan() -> Plan {
+    Plan::interrupt_then_kill(JOB_STOP_GRACE)
+}
+
+/// The grace period of a job's pane: the same as a command's.
+pub const JOB_STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// A cancel the source took: the job's pane, while it still runs, is
+/// stopped the way closing it stops it, so it ends even when the program in
+/// it does not end by itself.
+fn stop_cancelled_job_panes(
+    deps: &ActionDeps,
+    source_id: &str,
+    job_id: Option<&str>,
+    key: Option<&str>,
+) {
+    for term_id in cancelled_job_panes(&deps.sources.jobs(source_id), job_id, key) {
+        // Only a pane that takes a clean stop: never a hard close here.
+        if deps.registry.has_stop_plan(term_id) {
+            deps.registry.stop_terminal(term_id, false);
+        }
+    }
+}
+
+/// The panes a cancel of `jobs` (one source's) reaches: the pane of the job
+/// `job_id`, or without one (the source cancels the job of the row `key`)
+/// of every job started on that row; only panes this app runs a job in
+/// that is still running. The panes come from the app's own job records,
+/// never from what the source answered, so a source cannot reach any other
+/// terminal.
+fn cancelled_job_panes(jobs: &[JobRecord], job_id: Option<&str>, key: Option<&str>) -> Vec<TermId> {
+    jobs.iter()
+        .filter(|j| j.run && j.state == "running")
+        .filter(|j| match job_id {
+            Some(id) => j.job_id == id,
+            None => key.is_some() && j.key.as_deref() == key,
+        })
+        .filter_map(|j| j.term_id)
+        .collect()
 }
 
 /// Write the job's record and its first (only) run before the pane exists.
@@ -1225,6 +1285,7 @@ pub fn cancel_job(
     );
     deps.sources.refresh_soon(source_id);
     Ok(if (200..300).contains(&reply.status) {
+        stop_cancelled_job_panes(deps, source_id, Some(job_id), None);
         CancelOutcome {
             accepted: true,
             message: reply.body["message"]
@@ -1332,6 +1393,46 @@ pub fn set_source_prompt_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn job(id: &str, key: Option<&str>, run: bool, state: &str, term_id: Option<u32>) -> JobRecord {
+        JobRecord {
+            job_id: id.into(),
+            label: None,
+            action_id: "deploy".into(),
+            view: "environment".into(),
+            key: key.map(str::to_owned),
+            started_utc: String::new(),
+            state: state.into(),
+            run,
+            term_id,
+            exit_code: None,
+            ended_utc: None,
+            log: None,
+        }
+    }
+
+    /// A cancel reaches only the pane of the job it names (or of the jobs
+    /// started on the row it names) while that job runs in a pane here:
+    /// never a polled job's, an ended job's, another job's, or anything
+    /// when it names neither.
+    #[test]
+    fn a_cancel_stops_only_the_pane_of_the_running_job_it_names() {
+        let jobs = vec![
+            job("j1", Some("dev"), true, "running", Some(10)),
+            job("j2", Some("dev"), true, "done", Some(11)),
+            job("j3", Some("qa"), true, "running", Some(12)),
+            job("j4", Some("dev"), false, "running", None),
+            job("j5", Some("dev"), false, "running", Some(14)),
+        ];
+        assert_eq!(cancelled_job_panes(&jobs, Some("j1"), None), vec![10]);
+        assert_eq!(cancelled_job_panes(&jobs, Some("j1"), Some("qa")), vec![10]);
+        assert!(cancelled_job_panes(&jobs, Some("j2"), None).is_empty());
+        assert!(cancelled_job_panes(&jobs, Some("j5"), None).is_empty());
+        assert!(cancelled_job_panes(&jobs, Some("nope"), None).is_empty());
+        assert_eq!(cancelled_job_panes(&jobs, None, Some("dev")), vec![10]);
+        assert_eq!(cancelled_job_panes(&jobs, None, Some("qa")), vec![12]);
+        assert!(cancelled_job_panes(&jobs, None, None).is_empty());
+    }
 
     #[test]
     fn output_is_capped_on_a_char_boundary_with_a_marker() {

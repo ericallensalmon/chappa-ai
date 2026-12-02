@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use app_lib::coordination::Coordination;
 use app_lib::projects::Projects;
 use app_lib::records::{Records, Scope};
-use app_lib::registry::{EventSink, GracefulStop, JsonEvent, RecordBinding, Registry};
+use app_lib::registry::{
+    ClosedBroadcast, ClosedEvent, EventSink, GracefulStop, JsonEvent, RecordBinding, Registry,
+    StopTerminal, StoppingEvent,
+};
 use app_lib::workspace::Workspace;
 use project_model::projects::ProjectStore;
 use project_model::records::{RecordKind, Run, TailKind, TerminalRecord};
@@ -329,6 +332,80 @@ fn agents_and_plain_terminals_stop_at_once() {
     assert_eq!(closed_run(&w, "t-plain").status, ProcessStatus::Stopped);
 }
 
+#[derive(Default)]
+struct Broadcasts {
+    stopping: Mutex<Vec<u32>>,
+    closed: Mutex<Vec<u32>>,
+}
+
+impl ClosedBroadcast for Broadcasts {
+    fn closed(&self, event: &ClosedEvent) {
+        self.closed.lock().unwrap().push(event.term_id);
+    }
+    fn stopping(&self, event: &StoppingEvent) {
+        self.stopping.lock().unwrap().push(event.term_id);
+    }
+}
+
+/// A source job's pane closed from the app: a clean stop with its plan,
+/// answered at once, the row reading stopping (and the broadcast saying so)
+/// until the close that ends it; a second stop changes nothing and Force
+/// stop cuts it short. A terminal that takes no clean stop closes at once.
+#[test]
+fn a_job_pane_is_stopped_cleanly_and_reads_stopping_until_it_closes() {
+    let Some(spec) = ignores_everything() else {
+        eprintln!("no program to stop on this host; skipped");
+        return;
+    };
+    let w = world();
+    let seen = Arc::new(Broadcasts::default());
+    w.registry.set_closed_broadcast(seen.clone());
+    let id = spawn(&w, "j-pane", spec);
+    w.registry
+        .set_stop_plan(id, Plan::interrupt_then_kill(Duration::from_secs(3)));
+    wait_for_text(&w, id, "ready");
+
+    let started = Instant::now();
+    assert_eq!(w.registry.stop_terminal(id, false), StopTerminal::Stopping);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the answer waited on the stop"
+    );
+    assert_eq!(*seen.stopping.lock().unwrap(), vec![id]);
+    assert!(w
+        .registry
+        .list_rows()
+        .iter()
+        .any(|row| row.base.id == id && row.stopping));
+    // A second stop: still stopping, nothing cut short.
+    assert_eq!(w.registry.stop_terminal(id, false), StopTerminal::Stopping);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(
+        w.registry.handle(id).is_some(),
+        "a second stop cut the grace short"
+    );
+    // Force stop does.
+    assert_eq!(w.registry.stop_terminal(id, true), StopTerminal::Stopping);
+    wait_until(|| w.registry.handle(id).is_none().then_some(()));
+    assert!(
+        started.elapsed() < Duration::from_millis(2900),
+        "Force stop waited out the grace period: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(*seen.closed.lock().unwrap(), vec![id]);
+    assert_eq!(closed_run(&w, "j-pane").stopped_by, Some(StopEnd::Forced));
+
+    // A plain terminal is closed at once, with no stopping broadcast.
+    let Some(spec) = ignores_everything() else {
+        return;
+    };
+    let plain = spawn(&w, "t-plain-stop", spec);
+    wait_for_text(&w, plain, "ready");
+    assert_eq!(w.registry.stop_terminal(plain, false), StopTerminal::Closed);
+    assert!(w.registry.handle(plain).is_none());
+    assert_eq!(*seen.stopping.lock().unwrap(), vec![id]);
+}
+
 /// Run `f` on its own thread; a deadlock fails the test instead of hanging
 /// it.
 fn within(limit: Duration, f: impl FnOnce() + Send + 'static) {
@@ -412,6 +489,190 @@ fn a_stop_racing_an_exit_never_deadlocks_and_both_orders_leave_a_closed_record()
         assert!(
             matches!(status, ProcessStatus::Exited | ProcessStatus::Stopped),
             "round {round}: {status:?}"
+        );
+    }
+}
+
+/// What a restart does to the run it replaces: Ctrl+C, then everything the
+/// run started killed at a short grace, before the new run may start. A
+/// dev server's child that left the session (daemonized) would otherwise
+/// keep the port the new run needs.
+#[cfg(unix)]
+mod restart {
+    use super::*;
+    use std::net::TcpListener;
+
+    const RESTART_GRACE: Duration = Duration::from_secs(1);
+
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn port_free(port: u16) -> bool {
+        TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    /// A command whose child double-forks into a session of its own,
+    /// ignores the interrupt and the hangup, and holds `port`. The command
+    /// itself keeps running (`live`) or exits once the child is set up.
+    /// Returns the terminal and the escaped child's pid.
+    fn holding_a_port(
+        w: &World,
+        record: &str,
+        dir: &std::path::Path,
+        port: u16,
+        live: bool,
+    ) -> (u32, u32) {
+        let script = dir.join("escape.pl");
+        let pidfile = dir.join("escaped.pid");
+        std::fs::write(
+            &script,
+            r#"use POSIX ();
+use IO::Socket::INET;
+my ($pidfile, $port) = @ARGV;
+defined(my $p = fork) or die "fork: $!"; exit 0 if $p;
+POSIX::setsid();
+defined($p = fork) or die "fork: $!"; exit 0 if $p;
+$SIG{INT} = 'IGNORE';
+$SIG{HUP} = 'IGNORE';
+my $s = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => $port, Listen => 5)
+    or die "listen: $!";
+open(my $f, '>', "$pidfile.tmp") or die "open: $!";
+print $f $$;
+close $f;
+rename("$pidfile.tmp", $pidfile) or die "rename: $!";
+sleep 300;
+"#,
+        )
+        .unwrap();
+        let tail = if live {
+            "echo ready; exec sleep 300"
+        } else {
+            "echo ready"
+        };
+        let id = spawn(
+            w,
+            record,
+            spec(
+                "sh",
+                &[
+                    "-c",
+                    &format!("perl \"$0\" \"$1\" \"$2\"; {tail}"),
+                    &script.display().to_string(),
+                    &pidfile.display().to_string(),
+                    &port.to_string(),
+                ],
+            ),
+        );
+        w.registry.set_graceful_stop(id);
+        let pid = wait_until(|| {
+            std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+        });
+        wait_until(|| (!port_free(port)).then_some(()));
+        (id, pid)
+    }
+
+    fn alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    fn reap(pid: u32) {
+        // SAFETY: a plain kill(2) of the test's own escaped child.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+
+    #[test]
+    fn a_restart_frees_the_port_a_child_that_left_the_session_held_while_the_run_was_live() {
+        let w = world();
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_port();
+        let (id, escaped) = holding_a_port(&w, "r-live", dir.path(), port, true);
+        wait_for_text(&w, id, "ready");
+
+        let started = Instant::now();
+        let end = w.registry.close_gracefully(
+            id,
+            &Plan::interrupt_then_kill(RESTART_GRACE),
+            Arc::new(StopControl::new()),
+        );
+        let took = started.elapsed();
+        let freed = port_free(port);
+        let gone = !alive(escaped);
+        reap(escaped);
+        assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
+        assert!(
+            freed,
+            "the port was still held when the restart could start"
+        );
+        assert!(gone, "the child that left the session outlived the restart");
+        assert!(
+            took < Duration::from_millis(2900),
+            "a restart waited out a command's whole grace period: {took:?}"
+        );
+        assert!(w.registry.handle(id).is_none());
+        assert_eq!(closed_run(&w, "r-live").stopped_by, Some(StopEnd::Forced));
+    }
+
+    #[test]
+    fn an_auto_restart_frees_the_port_a_child_left_behind_by_a_run_that_exited() {
+        let w = world();
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_port();
+        let (id, escaped) = holding_a_port(&w, "r-exited", dir.path(), port, false);
+        // The run exited (and recorded so) while its child holds the port.
+        let run = closed_run(&w, "r-exited");
+        assert_eq!(run.status, ProcessStatus::Exited);
+        assert!(!port_free(port));
+
+        let end = w.registry.close_gracefully(
+            id,
+            &Plan::interrupt_then_kill(RESTART_GRACE),
+            Arc::new(StopControl::new()),
+        );
+        let freed = port_free(port);
+        let gone = !alive(escaped);
+        reap(escaped);
+        assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
+        assert!(
+            freed,
+            "the port was still held when the restart could start"
+        );
+        assert!(
+            gone,
+            "the child the exited run left behind outlived the restart"
+        );
+        assert!(w.registry.handle(id).is_none());
+        // The run keeps the exit it recorded: the sweep is not its stop.
+        let run = closed_run(&w, "r-exited");
+        assert_eq!(run.status, ProcessStatus::Exited);
+        assert_eq!(run.stopped_by, None);
+    }
+
+    /// Why a restart may not simply replace the run: closing the terminal
+    /// alone leaves a child that left the session running, holding its
+    /// port, so the new run could not bind it.
+    #[test]
+    fn closing_the_terminal_alone_leaves_a_child_that_left_the_session_holding_its_port() {
+        let w = world();
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_port();
+        let (id, escaped) = holding_a_port(&w, "r-hard", dir.path(), port, true);
+        wait_for_text(&w, id, "ready");
+        w.registry.close(id);
+        std::thread::sleep(Duration::from_millis(300));
+        let held = !port_free(port);
+        let survived = alive(escaped);
+        reap(escaped);
+        assert!(
+            survived && held,
+            "the plain close reached the escaped child"
         );
     }
 }

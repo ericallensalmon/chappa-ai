@@ -2909,6 +2909,17 @@ impl Sources {
             .cloned()
     }
 
+    /// Every job of `source_id` this app knows of.
+    pub fn jobs(&self, source_id: &str) -> Vec<JobRecord> {
+        let inner = self.lock();
+        inner
+            .sources
+            .values()
+            .find(|s| s.id == source_id)
+            .map(|s| s.jobs.clone())
+            .unwrap_or_default()
+    }
+
     /// The jobs running in a pane of this app now, as `(label, started)`:
     /// quitting would end them part-way, so the app asks first.
     pub fn running_pane_jobs(&self) -> Vec<(String, String)> {

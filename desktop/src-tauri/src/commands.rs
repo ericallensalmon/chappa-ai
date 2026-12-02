@@ -702,6 +702,26 @@ pub async fn close_terminal(
     }
 }
 
+/// Stop a terminal the way its kind is stopped: a source job's pane gets
+/// its clean stop (Ctrl+C, then the kill at the end of the grace) and
+/// closes once it is over — the answer, `stopping`, comes at once; anything
+/// else closes now (`closed`). While a stop is under way `force` (Force
+/// stop) cuts it short. `unknown`: no such terminal.
+#[tauri::command]
+pub fn stop_terminal(
+    registry: State<'_, Registry>,
+    id: TermId,
+    force: Option<bool>,
+) -> crate::registry::StopTerminal {
+    let registry = registry.inner().clone();
+    if registry.has_stop_plan(id) {
+        return registry.stop_terminal(id, force.unwrap_or(false));
+    }
+    // A plain close can wait on a docker exec: never on the main thread.
+    std::thread::spawn(move || registry.stop_terminal(id, false));
+    crate::registry::StopTerminal::Closed
+}
+
 /// Fire one OS notification. Deliberately dumb: the UI's pure
 /// decision function decides WHEN — "pump keeps emitting raw events —
 /// filtering happens at the decision function, so levels change with zero Rust

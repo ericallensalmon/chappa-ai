@@ -453,6 +453,10 @@ export interface RailEntry {
    *  in their project's COMMANDS card, not the rail — this flag is what
    *  lets the shared row machinery hold a placeholder for them. */
   adopted?: boolean;
+  /** A clean stop of the run is under way (`term://stopping`, a source
+   *  job's pane being closed or its job cancelled): the row reads
+   *  "Stopping…" and its × is Force stop until the `term://closed`. */
+  stopping?: boolean;
 }
 
 /**
@@ -2812,6 +2816,7 @@ export class App {
           ended_at_ms: t.last_run?.ended_at_ms ?? null,
           summary: runSummary(t.last_run),
           program_status: t.program_status ?? null,
+          stopping: t.stopping ?? false,
         });
       }
     } catch {
@@ -2854,6 +2859,8 @@ export class App {
     summary?: RunSummary | null;
     /** What the program last reported, as the snapshot knows it. */
     program_status?: ipc.ProgramStatus | null;
+    /** A clean stop of the run is under way, as the snapshot knows it. */
+    stopping?: boolean;
   }): void {
     const id = f.term_id;
     if (this.seen.has(id) || this.entries.has(id)) return;
@@ -2877,6 +2884,7 @@ export class App {
       ...(f.record_id && f.kind !== "process" ? { recordId: f.record_id } : {}),
       ...(f.summary ? { summary: f.summary } : {}),
       ...(f.program_status && isLive(status) ? { programStatus: f.program_status } : {}),
+      ...(f.stopping && f.kind !== "process" ? { stopping: true } : {}),
     };
     if (f.kind === "agent") {
       entry = {
@@ -3086,6 +3094,9 @@ export class App {
   async closePanel(id: number): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) return;
+    // Already stopping: a second close does not shorten the grace period
+    // (the row's Force stop does).
+    if (entry.stopping) return;
     const running = entry.status === "starting" || entry.status === "running";
     // A source job's pane is its runner: closing it would end the job
     // part-way, so the job is cancelled instead (the pane ends with it).
@@ -3103,8 +3114,54 @@ export class App {
       // closeAll teardown) — forceClosePanel would be a no-op, but re-checking
       // keeps the intent readable.
       if (!this.entries.has(id)) return;
+      // A job's pane still running is stopped cleanly: it reads
+      // "Stopping…" and goes once nothing it started is left.
+      if (this.isJobPane(entry)) {
+        void this.stopJobPane(id);
+        return;
+      }
     }
     this.forceClosePanel(id);
+  }
+
+  /** Whether `entry` is the pane a source opened for one of its jobs. */
+  private isJobPane(entry: RailEntry): boolean {
+    return entry.recordId !== undefined && this.records.get(entry.recordId)?.kind === "job";
+  }
+
+  /** Stop a job's pane cleanly (closing it once the stop is over, which
+   *  the `term://closed` broadcast says). A pane Rust closed at once goes
+   *  now. */
+  private async stopJobPane(id: number, force = false): Promise<void> {
+    let answer: ipc.StopTerminalAnswer = "closed";
+    try {
+      answer = await this.api.stopTerminal(id, force);
+    } catch {
+      // Not in Tauri / transient: the close below still drops the row.
+    }
+    if (answer === "stopping") {
+      this.applyStopping(id);
+      return;
+    }
+    if (this.entries.has(id)) this.dropEntry(id, false);
+  }
+
+  /** The × of a row that is stopping: Force stop. */
+  private async forceStopTerminal(id: number): Promise<void> {
+    try {
+      await this.api.stopTerminal(id, true);
+    } catch {
+      // Not in Tauri / transient: the row keeps waiting for its close.
+    }
+  }
+
+  /** `term://stopping`: the row reads "Stopping…" until its close. A
+   *  command's own row says so through its process status instead. */
+  private applyStopping(id: number): void {
+    const entry = this.entries.get(id);
+    if (!entry || entry.kind === "process" || entry.stopping) return;
+    entry.stopping = true;
+    this.renderRail();
   }
 
   /** Closing a running job's pane: cancel the job (asked first); a source
@@ -3127,7 +3184,7 @@ export class App {
       `${jobLabel(job)} could not be cancelled: ${refused}\n\nClose its pane anyway? The job stops part-way.`,
       { okLabel: "Close anyway", safeDefault: true },
     );
-    if (anyway && this.entries.has(id)) this.forceClosePanel(id);
+    if (anyway && this.entries.has(id)) void this.stopJobPane(id);
     return anyway;
   }
 
@@ -3380,6 +3437,9 @@ export class App {
     // unknown id is a no-op; the frontend's own × path must not double-remove
     // (this is idempotent by id — the entry is already deleted).
     on<ipc.TerminalClosedEvent>("term://closed", (p) => this.dropEntry(p.term_id, false));
+    // A clean stop of a row's run began: it reads "Stopping…" until the
+    // `term://closed` that ends it.
+    on<ipc.TerminalStoppingEvent>("term://stopping", (p) => this.applyStopping(p.term_id));
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
     // A run learned its provider session: keep it on the record's newest
@@ -4339,14 +4399,24 @@ export class App {
       code.title = `exit code ${code.textContent}`;
       row.append(code);
     }
+    // A run being stopped cleanly says so until it is gone, and its × cuts
+    // the grace period short.
+    const stopping = entry.stopping === true;
+    if (stopping) {
+      const pill = document.createElement("span");
+      pill.className = "chappa-status-pill stopping";
+      pill.textContent = "Stopping…";
+      row.append(pill);
+    }
 
     const close = document.createElement("button");
     close.className = "chappa-rail-close";
     close.textContent = "×";
-    close.title = "Close";
+    close.title = stopping ? "Force stop" : "Close";
     close.addEventListener("click", (e) => {
       e.stopPropagation();
-      void this.closePanel(id);
+      if (stopping) void this.forceStopTerminal(id);
+      else void this.closePanel(id);
     });
     row.append(close);
     return row;
@@ -7913,7 +7983,7 @@ export class App {
     // joined pieces can contain it in practice.
     const sig = [
       ...rows.map(([id, e]) =>
-        [id, e.title ?? e.name, e.status, e.bell, e.activity, id === this.activeId].join("\u001f"),
+        [id, e.title ?? e.name, e.status, e.bell, e.activity, e.stopping === true, id === this.activeId].join("\u001f"),
       ),
       ...recs.map((r) => this.recordSig(r)),
     ].join("\u001e");

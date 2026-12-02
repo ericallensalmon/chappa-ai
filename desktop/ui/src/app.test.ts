@@ -132,6 +132,7 @@ function stubApi(): {
     search: vi.fn(async () => {}),
     searchNav: vi.fn(async () => {}),
     closeTerminal: vi.fn(async () => null),
+    stopTerminal: vi.fn(async () => "closed" as const),
     debugStats: vi.fn(async () => null),
     listTerminals: vi.fn(async () =>
       ids.map((id) => ({ id, name: "shell", status: statuses.get(id) ?? "starting", exit_code: null, cols: 80, rows: 24, seq: 0 })),
@@ -783,6 +784,7 @@ function projectApi(over: {
     search: vi.fn(async () => {}),
     searchNav: vi.fn(async () => {}),
     closeTerminal: vi.fn(async () => null),
+    stopTerminal: vi.fn(async () => "closed" as const),
     debugStats: vi.fn(async () => null),
     listTerminals: vi.fn(async () => []),
     attachTerminal: vi.fn(async (id: number) => ({
@@ -6737,6 +6739,66 @@ describe("App record rows and the record pane", () => {
     const row = root.querySelector<HTMLElement>(".chappa-project-term-list .chappa-record-row")!;
     expect(row).not.toBeNull();
     expect(row.querySelector(".chappa-record-start")).toBeNull();
+    teardown(app, root);
+  });
+
+  it("closing a running job pane stops it cleanly: Stopping… with a Force stop × until its close, and a second close waits", async () => {
+    const confirmClose = vi.fn(async () => true);
+    const { api, root, app } = await mounted([], { project: true, app: { confirm: confirmClose } });
+    vi.mocked(api.listRecords).mockResolvedValue([jobRecord({ record_id: "j9", status: "running", term_id: 50 })]);
+    vi.mocked(api.stopTerminal).mockResolvedValue("stopping");
+    drive(app).applyCreated({
+      term_id: 50,
+      name: "Seed data",
+      kind: "terminal",
+      project_id: 1,
+      agent_tool_id: null,
+      parent_process_id: null,
+      record_id: "j9",
+      record_kind: "job",
+    });
+    await FLUSH();
+    await app.closePanel(50);
+    await FLUSH();
+    expect(confirmClose).toHaveBeenCalledTimes(1);
+    expect(api.stopTerminal).toHaveBeenCalledWith(50, false);
+    expect(api.closeTerminal).not.toHaveBeenCalled();
+    const pill = root.querySelector<HTMLElement>(".chappa-project-term-list .chappa-status-pill.stopping");
+    expect(pill?.textContent).toBe("Stopping…");
+    const close = pill!.parentElement!.querySelector<HTMLButtonElement>(".chappa-rail-close")!;
+    expect(close.title).toBe("Force stop");
+    // A second close does not shorten the grace period ...
+    await app.closePanel(50);
+    expect(api.stopTerminal).toHaveBeenCalledTimes(1);
+    expect(confirmClose).toHaveBeenCalledTimes(1);
+    // ... the row's Force stop does.
+    close.click();
+    await FLUSH();
+    expect(api.stopTerminal).toHaveBeenLastCalledWith(50, true);
+    // The close that ends the stop leaves the stopped job row.
+    drive(app).dropEntry(50, false);
+    expect(root.querySelector(".chappa-status-pill.stopping")).toBeNull();
+    expect(root.querySelector(".chappa-project-term-list .chappa-record-row")).not.toBeNull();
+    teardown(app, root);
+  });
+
+  it("a stop of a job pane begun elsewhere (its job cancelled) reads Stopping… on its row", async () => {
+    const { api, root, app } = await mounted([], { project: true });
+    vi.mocked(api.listRecords).mockResolvedValue([jobRecord({ record_id: "j9", status: "running", term_id: 50 })]);
+    drive(app).applyCreated({
+      term_id: 50,
+      name: "Seed data",
+      kind: "terminal",
+      project_id: 1,
+      agent_tool_id: null,
+      parent_process_id: null,
+      record_id: "j9",
+      record_kind: "job",
+    });
+    await FLUSH();
+    expect(root.querySelector(".chappa-status-pill.stopping")).toBeNull();
+    (app as unknown as { applyStopping: (id: number) => void }).applyStopping(50);
+    expect(root.querySelector(".chappa-project-term-list .chappa-status-pill.stopping")?.textContent).toBe("Stopping…");
     teardown(app, root);
   });
 
