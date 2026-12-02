@@ -14,7 +14,7 @@
 // half-typed tool must not be written on every keystroke. Every commit
 // round-trips through the store, which adopts what Rust returns.
 
-import { secureAccountCheckCss, secureAccountSummaryCss } from "./security_palette";
+import { SECURE_PROTECTION_CSS, secureAccountCheckCss, secureAccountSummaryCss } from "./security_palette";
 import { Segmented } from "./segmented";
 import {
   AGENT_TOOL_TYPES,
@@ -454,7 +454,9 @@ export class AgentsSection {
     const protection = this.store.protection(tool.id);
     const guard = document.createElement("span");
     guard.className = "chappa-agent-protection";
-    guard.style.cssText = MUTED_CSS;
+    // How far the launch protection reaches is an agent-boundary line:
+    // fixed palette, whatever the theme.
+    guard.style.cssText = SECURE_PROTECTION_CSS;
     guard.dataset.protection = protection?.kind ?? "";
     guard.textContent = protection?.label ?? "";
     guard.title = protection?.detail ?? "";

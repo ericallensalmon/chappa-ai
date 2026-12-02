@@ -21,6 +21,7 @@
 
 import { CELL_FLAGS, type Frame, type Range, type CellStore } from "./protocol";
 import { cssFontFamily } from "./atlas";
+import type { TermLook } from "./look";
 import type { RendererMetrics, TermRenderer } from "./renderer";
 
 export interface DomRendererOptions {
@@ -241,6 +242,10 @@ export class DomRenderer implements TermRenderer {
     this.renderOverlays(frame);
     this.pill.style.display = frame.displayOffset > 0 ? "block" : "none";
     this.renderScrollbar();
+  }
+
+  setLook(look: TermLook): void {
+    this.opts.defaultBg = look.defaultBg;
   }
 
   dispose(): void {

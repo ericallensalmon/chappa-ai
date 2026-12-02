@@ -100,6 +100,18 @@ pub enum KittyEvent {
     Reset,
 }
 
+/// The colour-scheme sequences the embedded terminal does not know: a
+/// program asking whether the terminal is dark or light, and asking to be
+/// told when that changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemeEvent {
+    /// `CSI ? 996 n` — report the scheme now (`CSI ? 997 ; 1|2 n`).
+    Query,
+    /// `CSI ? 2031 h` (true) / `CSI ? 2031 l` (false), also inside a list of
+    /// modes — send that report unasked whenever the theme changes.
+    Notify(bool),
+}
+
 /// An OSC sequence we extracted that the terminal itself ignores.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
@@ -111,6 +123,8 @@ pub enum OscEvent {
     /// A kitty keyboard-protocol control sequence (`CSI ? u`, `CSI > … u`,
     /// `CSI < … u`, `ESC c`). See [`KittyEvent`].
     Kitty(KittyEvent),
+    /// A colour-scheme query or mode change. See [`SchemeEvent`].
+    Scheme(SchemeEvent),
     /// `OSC 777;session;<id>`: the process announces the id of the
     /// conversation it is running, so the embedder can offer to resume it
     /// later. Any program can emit it with one `printf`.
@@ -240,6 +254,8 @@ impl OscScanner {
                         b if (0x40..=0x7E).contains(&b) => {
                             if let Some(event) = parse_kitty(&self.csi, b) {
                                 events.push(OscEvent::Kitty(event));
+                            } else if let Some(event) = parse_scheme(&self.csi, b) {
+                                events.push(OscEvent::Scheme(event));
                             }
                             self.csi.clear();
                             self.state = State::Ground;
@@ -450,6 +466,20 @@ fn parse_kitty(buf: &[u8], final_byte: u8) -> Option<KittyEvent> {
             }
             Some(KittyEvent::Set(flags, mode))
         }
+        _ => None,
+    }
+}
+
+/// Decide whether a completed CSI is `CSI ? 996 n` or sets/resets private
+/// mode 2031 (alone or among other modes, which the parser still applies).
+fn parse_scheme(buf: &[u8], final_byte: u8) -> Option<SchemeEvent> {
+    let params = buf.strip_prefix(b"?")?;
+    match final_byte {
+        b'n' if params == b"996" => Some(SchemeEvent::Query),
+        b'h' | b'l' => params
+            .split(|b| *b == b';')
+            .any(|p| p == b"2031")
+            .then_some(SchemeEvent::Notify(final_byte == b'h')),
         _ => None,
     }
 }

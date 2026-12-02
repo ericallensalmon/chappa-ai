@@ -15,6 +15,7 @@ import { decodeFrame, type CellStore, type Frame, type GridDims } from "./protoc
 import { cssFontFamily } from "./atlas";
 import { DomRenderer } from "./renderer_dom";
 import { WebGLRenderer } from "./renderer_webgl";
+import { onTermLook, termLook } from "./look";
 import type { RendererMetrics, TermRenderer } from "./renderer";
 import { InputController, isMarkNavShortcut, isSearchShortcut } from "./input";
 import { linkAt, LinkIndex, rowText, schemeAllowed } from "./links";
@@ -436,6 +437,7 @@ export class TerminalPanel {
   private textarea: HTMLTextAreaElement;
   private compose: HTMLDivElement;
   private renderer: TermRenderer;
+  private readonly lookUnbind: () => void;
   private input: InputController;
   private menu!: HTMLDivElement;
   private menuCopy!: HTMLButtonElement;
@@ -553,6 +555,9 @@ export class TerminalPanel {
     this.rendererKind = kind;
     this.renderer = this.buildRenderer(kind);
     this.renderer.focus(true);
+    // A theme switch: the renderer learns the new default background and
+    // cursor; Rust's Full frame with the new palette follows.
+    this.lookUnbind = onTermLook((look) => this.renderer.setLook?.(look));
 
     this.input = new InputController({
       element: this.viewport,
@@ -666,8 +671,10 @@ export class TerminalPanel {
   }
 
   private buildRenderer(kind: RendererKind): TermRenderer {
+    const look = termLook();
     const domOptions = {
       container: this.viewport,
+      defaultBg: look.defaultBg,
       cellW: this.cellW,
       cellH: this.cellH,
       fontFamily: this.fontFamily,
@@ -686,6 +693,8 @@ export class TerminalPanel {
           baseline: this.cellH * 0.8,
           fontFamily: this.fontFamily,
           fontSize: this.fontSize,
+          defaultBg: look.defaultBg,
+          cursorColor: look.cursor,
           onRequestFull: () => {
             if (this.termId >= 0) void this.api.requestFull(this.termId);
           },
@@ -1141,6 +1150,7 @@ export class TerminalPanel {
     this.viewport.removeEventListener("contextmenu", this.onContextMenu);
     document.removeEventListener("keydown", this.onFeatureKeydown);
     this.input.destroy();
+    this.lookUnbind();
     if (!this.glReleased) this.renderer.dispose();
     this.hud.dispose();
     this.searchBar.dispose();

@@ -78,6 +78,7 @@ pub fn actor_config(
         synthetic_prompt_marks: settings.synthetic_prompt_marks,
         wheel_speed: settings.scroll_wheel_speed,
         session_matcher: None,
+        theme: crate::appearance::terminal_theme(),
     }
 }
 

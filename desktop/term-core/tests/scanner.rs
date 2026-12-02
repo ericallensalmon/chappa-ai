@@ -1,7 +1,7 @@
 //! Tests for the OSC pre-scan scanner (deliverables).
 
 use term_core::scanner::{
-    cap_summary, KittyEvent, OscEvent, OscScanner, PromptMarkKind, SUMMARY_MAX_BYTES,
+    cap_summary, KittyEvent, OscEvent, OscScanner, PromptMarkKind, SchemeEvent, SUMMARY_MAX_BYTES,
     SUMMARY_TRUNCATED_MARKER,
 };
 use term_core::status::ProgramStatus;
@@ -771,4 +771,16 @@ fn find_esc_agrees_with_naive_on_structured_corpus() {
     }
     let naive = v.iter().position(|&b| b == 0x1B);
     assert_eq!(scan::find_esc(&v), naive);
+}
+
+#[test]
+fn colour_scheme_query_and_mode_2031_are_extracted() {
+    let bytes = b"\x1b[?996n\x1b[?2031h\x1b[?1049;2031l\x1b[?2031$p\x1b[996n\x1b[?20311h\x1b[?25h";
+    let want = vec![
+        OscEvent::Scheme(SchemeEvent::Query),
+        OscEvent::Scheme(SchemeEvent::Notify(true)),
+        OscEvent::Scheme(SchemeEvent::Notify(false)),
+    ];
+    assert_eq!(OscScanner::new().feed(bytes), want);
+    assert_eq!(feed_one_byte_at_a_time(&mut OscScanner::new(), bytes), want);
 }

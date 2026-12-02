@@ -1227,10 +1227,82 @@ export interface SettingsDto {
   /** Row heights, paddings and type sizes: "comfortable" or "compact".
    *  FRONTEND-ONLY consumer. Default "comfortable". */
   density: Density;
+  /** Which theme file draws the app: "" = the build's default theme if it
+   *  has one, else `theme`; "builtin" = `theme`; "app" = the build's
+   *  default; "user:<name>" = `<app-config>/themes/<name>.json`.
+   *  FRONTEND-ONLY consumer. Default "". */
+  themeName: string;
 }
 
 export type ThemeChoice = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
+
+// --- appearance -------------------------------------------------------------
+
+/** The build's branding (all null = the app's own identity). */
+export interface BrandingDto {
+  name: string | null;
+  accent: string | null;
+  /** A `data:` URL of the logo, checked and embedded at build time. */
+  logo: string | null;
+}
+
+/** One file of the themes folder: its text, or why it was not read. */
+export interface ThemeFileDto {
+  id: string;
+  file: string;
+  text: string | null;
+  error: string | null;
+}
+
+export interface AppearanceDto {
+  branding: BrandingDto;
+  /** The build's default theme file, if it has one. */
+  appTheme: string | null;
+  userThemes: ThemeFileDto[];
+  themesDir: string;
+}
+
+/** A colour-scheme file picked for import: its name and text. */
+export interface SchemeFileDto {
+  name: string;
+  text: string;
+}
+
+export function getAppearance(): Promise<AppearanceDto> {
+  return call("get_appearance");
+}
+
+/** The active theme's terminal colours (null = the built-in palette) and
+ *  whether it is dark; every open terminal repaints. */
+export function setTerminalTheme(
+  colors: { ansi: string[]; foreground: string; background: string; cursor: string } | null,
+  dark: boolean,
+): Promise<void> {
+  const plain = colors
+    ? { ansi: [...colors.ansi], foreground: colors.foreground, background: colors.background, cursor: colors.cursor }
+    : null;
+  return call("set_terminal_theme", { colors: plain, dark });
+}
+
+/** Save an imported theme into the themes folder; its id. */
+export function saveTheme(name: string, text: string): Promise<string> {
+  return call<string>("save_theme", { name, text });
+}
+
+/** Pick a colour-scheme file to import (null = cancelled). */
+export function pickColorScheme(): Promise<SchemeFileDto | null> {
+  return call<SchemeFileDto | null>("pick_color_scheme");
+}
+
+export function openThemesFolder(): Promise<void> {
+  return call("open_themes_folder");
+}
+
+/** `appearance://themes-changed`: a file in the themes folder changed. */
+export function onThemesChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("appearance://themes-changed", () => handler());
+}
 
 export type ClipboardWritesMode = "off" | "ask" | "allow";
 export type AtLaunchMode = "nothing" | "select-last" | "reopen-last";

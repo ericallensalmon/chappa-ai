@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
+import { Appearance } from "./appearance";
 import { join } from "node:path";
 import {
-  Appearance,
   COMFORTABLE,
   COMPACT,
   CONTRAST_PAIRS,

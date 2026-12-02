@@ -407,6 +407,21 @@ agents_and_plain_terminals_stop_at_once
 # answered.
 a_cancel_stops_only_the_pane_of_the_running_job_it_names
 
+# Theming is data only. A build's logo is rebuilt from shapes (no script,
+# style, link or outside reference survives) and read from the build's own
+# branding folder only; a person's theme files are read size-capped and
+# never interpreted; only sixteen plain colours and three specials reach a
+# terminal; an import never overwrites a file or writes outside the themes
+# folder.
+an_svg_logo_keeps_only_shapes_and_paint
+an_svg_logo_with_declarations_or_bad_nesting_fails_the_build
+branding_paths_stay_in_the_branding_folder
+a_png_logo_must_be_a_png_within_the_caps
+terminal_colours_are_sixteen_plain_hex_values
+theme_files_are_listed_capped_and_never_interpreted
+an_imported_theme_gets_a_safe_new_file_name
+theme_name_keeps_only_names_the_app_can_mean
+
 [ui]
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
 ask: names the terminal by its row's name, never the title its program set
@@ -449,6 +464,18 @@ the gate status lines in Settings and the agent-boundary lines keep the fixed pa
 # A source's trust dialog shows what it runs, changed files first.
 lists the files a source runs, the ones changed since trusted before everything else
 states the rule a launched source is held to
+
+# Theme files are data: raw CSS, url(), imports, scripts, out-of-range
+# values, unknown fonts and low contrast are refused and the file is not
+# applied; an imported scheme is read as data. The agent rows' protection
+# label keeps the fixed palette under a hostile theme.
+rejects raw CSS, url(), imports, scripts and markup in any value
+rejects values out of range for their token
+rejects fonts the app does not ship
+rejects a theme whose core text falls below the contrast floor
+does not apply a theme that fails validation, a missing one, or an unreadable one: Dark, with the reason
+refuses files that are not schemes, entity tricks and bad colours
+keeps the fixed palette under a hostile theme
 
 [node]
 gh missing gives an empty list and one clear error

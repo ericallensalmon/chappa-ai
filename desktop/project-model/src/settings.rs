@@ -426,6 +426,26 @@ fn deserialize_editor_command<'de, D: serde::Deserializer<'de>>(
     Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
+/// Longest `theme_name` kept.
+pub const THEME_NAME_MAX_CHARS: usize = 64;
+
+/// A `theme_name` the app can mean: empty, `builtin`, `app`, or `user:`
+/// and a file name the themes folder could hold (no separators, not
+/// hidden, no control characters).
+pub fn is_theme_name(value: &str) -> bool {
+    match value {
+        "" | "builtin" | "app" => true,
+        _ => value.strip_prefix("user:").is_some_and(|name| {
+            !name.is_empty()
+                && name.chars().count() <= THEME_NAME_MAX_CHARS
+                && !name.starts_with('.')
+                && !name
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+        }),
+    }
+}
+
 /// The whole settings surface. `#[serde(default)]` at the container level is
 /// what makes a PARTIAL file fill per field: serde takes each missing field
 /// from `Settings::default()` instead of failing the parse.
@@ -523,6 +543,13 @@ pub struct Settings {
     pub theme: Theme,
     /// Comfortable or compact spacing.
     pub density: Density,
+    /// Which theme file draws the app, when not one of the built-ins:
+    /// empty = the build's default theme if it has one, else `theme`;
+    /// `builtin` = `theme` even when the build has a default; `app` = the
+    /// build's default; `user:<name>` = `<app-config>/themes/<name>.json`.
+    /// FRONTEND-ONLY consumer; anything else loads as empty.
+    #[serde(deserialize_with = "deserialize_editor_command")]
+    pub theme_name: String,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -570,6 +597,7 @@ impl Default for Settings {
             workspace_file: String::new(),
             theme: Theme::default(),
             density: Density::default(),
+            theme_name: String::new(),
         }
     }
 }
@@ -655,6 +683,9 @@ impl Settings {
         }
         if self.workspace_file.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
             self.workspace_file.clear();
+        }
+        if !is_theme_name(&self.theme_name) {
+            self.theme_name.clear();
         }
     }
 
@@ -1272,6 +1303,33 @@ mod tests {
         .unwrap();
         assert_eq!(wire["theme"], "system");
         assert_eq!(wire["density"], "compact");
+    }
+
+    #[test]
+    fn theme_name_keeps_only_names_the_app_can_mean() {
+        for good in ["", "builtin", "app", "user:Nord", "user:Solarized Dark 2"] {
+            let mut s: Settings =
+                serde_json::from_value(serde_json::json!({ "themeName": good })).unwrap();
+            s.normalize();
+            assert_eq!(s.theme_name, good);
+        }
+        for bad in [
+            serde_json::json!("user:"),
+            serde_json::json!("user:../x"),
+            serde_json::json!("user:a\\b"),
+            serde_json::json!("user:.hidden"),
+            serde_json::json!("system"),
+            serde_json::json!("file:x"),
+            serde_json::json!(7),
+            serde_json::json!(format!("user:{}", "x".repeat(THEME_NAME_MAX_CHARS + 1))),
+        ] {
+            let mut s: Settings =
+                serde_json::from_value(serde_json::json!({ "themeName": bad, "fontSize": 16 }))
+                    .unwrap();
+            s.normalize();
+            assert_eq!(s.theme_name, "", "{bad}");
+            assert_eq!(s.font_size, 16);
+        }
     }
 
     #[test]

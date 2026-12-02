@@ -119,6 +119,8 @@ export function defaultSettings(): Settings {
     // Today's look (matches `project_model`).
     theme: "dark",
     density: "comfortable",
+    // The build's default theme if it has one, else `theme`.
+    themeName: "",
   };
 }
 
@@ -304,7 +306,19 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     secretScanConfig: clampConfigPath(s.secretScanConfig),
     theme: clampThemeChoice(s.theme),
     density: clampDensity(s.density),
+    themeName: clampThemeName(s.themeName),
   };
+}
+
+/** A `themeName` the app can mean (mirrors `project_model`); anything else
+ *  is "", the default. */
+export function clampThemeName(v: unknown): string {
+  if (typeof v !== "string") return "";
+  if (v === "" || v === "builtin" || v === "app") return v;
+  const name = v.startsWith("user:") ? v.slice(5) : null;
+  if (name === null || name === "" || [...name].length > 64 || name.startsWith(".")) return "";
+  if ([...name].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f || "/\\:".includes(c))) return "";
+  return v;
 }
 
 /**

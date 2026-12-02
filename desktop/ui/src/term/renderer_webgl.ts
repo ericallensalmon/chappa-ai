@@ -42,6 +42,7 @@
 // renderers, so GL does not need to know about it.
 
 import { CELL_FLAGS, type CellStore, type Frame, type Range, type RowSpan } from "./protocol";
+import type { TermLook } from "./look";
 import type { RendererMetrics, TermRenderer } from "./renderer";
 import {
   ATLAS_DEFAULT_MAX_PAGES,
@@ -711,8 +712,8 @@ export interface WebGLRendererOptions {
 export class WebGLRenderer implements TermRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly onRequestFull: () => void;
-  private readonly defaultBg: number;
-  private readonly cursorColor: number;
+  private defaultBg: number;
+  private cursorColor: number;
   private readonly pageSize: number;
   private readonly maxPages: number;
 
@@ -1059,6 +1060,11 @@ export class WebGLRenderer implements TermRenderer {
       this.blinkTimer = null;
     }
     this.blinkVisible = true;
+  }
+
+  setLook(look: TermLook): void {
+    this.defaultBg = look.defaultBg;
+    this.cursorColor = look.cursor;
   }
 
   dispose(): void {

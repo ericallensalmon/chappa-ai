@@ -25,14 +25,18 @@ pub fn build<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<taur
     };
 
     let info = app.package_info();
+    // A branded build's About names the build.
+    let name = crate::appearance::branding::NAME
+        .map(str::to_owned)
+        .unwrap_or_else(|| info.name.clone());
     let about = AboutMetadata {
-        name: Some(info.name.clone()),
+        name: Some(name.clone()),
         version: Some(info.version.to_string()),
         ..Default::default()
     };
     let app_menu = Submenu::with_items(
         app,
-        info.name.clone(),
+        name,
         true,
         &[
             &PredefinedMenuItem::about(app, None, Some(about))?,
