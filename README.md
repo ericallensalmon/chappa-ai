@@ -277,7 +277,8 @@ and, for a JavaScript or TypeScript script, the files it imports from
 elsewhere in the project or workspace folder (its `import`, `export …
 from` and `require` string literals, followed file to file with Node's
 rules for relative paths, extensions, `index` files and a local
-package's `main`/`exports`). A
+package's `main`/`exports`; a module over 4 MiB cannot be trusted and
+says so — split it into smaller modules). A
 changed file — a `git pull`, an agent's edit — is new content: nothing it
 covers starts or runs on its own until you trust it again, the stack's
 Environment names the file, and the trust prompt lists the changed files

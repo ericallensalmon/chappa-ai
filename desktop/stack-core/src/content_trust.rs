@@ -125,6 +125,9 @@ const NODE_BUILTINS: &[&str] = &[
     "worker_threads",
     "zlib",
 ];
+/// Largest JavaScript or TypeScript module read for its imports. A module
+/// over it is refused, not skipped: its imports could not be followed.
+pub const SCAN_CAP: u64 = 4 * 1024 * 1024;
 /// Largest `package.json` read for a local package's entry points.
 const PACKAGE_JSON_CAP: u64 = 1024 * 1024;
 
@@ -599,7 +602,7 @@ impl ContentSet {
                 continue;
             };
             let text = match std::fs::metadata(&file) {
-                Ok(m) if m.len() <= LINES_CAP => match std::fs::read(&file) {
+                Ok(m) if m.len() <= SCAN_CAP => match std::fs::read(&file) {
                     Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                     Err(e) => {
                         self.refuse(format!("{key} cannot be read: {e}"));
@@ -607,13 +610,15 @@ impl ContentSet {
                     }
                 },
                 Ok(_) => {
-                    self.note(
-                        format!("{key}: what it loads"),
-                        FileState::NotCovered {
-                            reason: "too large to read for its imports".to_owned(),
-                        },
-                    );
-                    continue;
+                    // Unread imports would be code that runs without being
+                    // covered, so a module too large to read is refused
+                    // rather than listed.
+                    self.refuse(format!(
+                        "{key} is over the {} MiB limit for reading a script's imports; \
+                         split it into smaller modules to trust it by content",
+                        SCAN_CAP / (1024 * 1024)
+                    ));
+                    return;
                 }
                 Err(e) => {
                     self.refuse(format!("{key} cannot be read: {e}"));
@@ -1570,6 +1575,36 @@ mod tests {
         fs::write(&script, endless).unwrap();
         let why = launch_set(root, &script).refusal().unwrap().to_owned();
         assert!(why.contains("cap"), "{why}");
+    }
+
+    #[test]
+    fn a_module_too_large_to_read_for_its_imports_refuses_trust() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("lib")).unwrap();
+        let script = root.join("src/index.mjs");
+        fs::write(&script, "import \"../lib/bundle.mjs\";\n").unwrap();
+        // Just under the limit: read, and trusted by content.
+        let mut body = vec![b'/'; SCAN_CAP as usize];
+        body[SCAN_CAP as usize - 1] = b'\n';
+        fs::write(root.join("lib/bundle.mjs"), &body).unwrap();
+        assert!(launch_set(root, &script).refusal().is_none());
+        // One byte over, two imports in: refused, naming the file and the
+        // limit, and saying how to get under it.
+        body.push(b'\n');
+        fs::write(root.join("lib/bundle.mjs"), &body).unwrap();
+        let s = launch_set(root, &script);
+        let why = s.refusal().unwrap();
+        assert!(why.contains("bundle.mjs"), "{why}");
+        assert!(why.contains("4 MiB limit"), "{why}");
+        assert!(why.contains("split it"), "{why}");
+        let lines = s.prompt_entries("x", None).join("\n");
+        assert!(lines.contains("cannot be trusted"), "{lines}");
+        // The entry script itself is held to the same limit.
+        fs::write(&script, &body).unwrap();
+        let why = launch_set(root, &script).refusal().unwrap().to_owned();
+        assert!(why.contains("index.mjs"), "{why}");
     }
 
     #[test]
