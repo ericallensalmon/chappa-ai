@@ -9,6 +9,7 @@ import * as ipc from "./ipc";
 import {
   GateIndicators,
   TOUCH_PROMPT,
+  UNATTESTED_DISMISSED_KEY,
   UNATTESTED_TEXT,
   UNPROTECTED_TEXT,
   askTouch,
@@ -210,6 +211,40 @@ describe("no typed secrets, and the administrator's way out", () => {
     expect(banner.style.display).toBe("none");
   });
 
+  it("the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot", () => {
+    window.localStorage.removeItem(UNATTESTED_DISMISSED_KEY);
+    const key: ipc.GateKeyDto = { id: "k", label: "Windows Hello", kind: "platform", added: 1_700_000_000, unattested: true };
+    const allowed = status({ state: "on", keys: [key], unattestedNotice: UNATTESTED_TEXT });
+    const ind = new GateIndicators();
+    ind.render(allowed);
+    const banner = () => [...document.querySelectorAll<HTMLElement>('[data-role="gateUnprotected"]')].at(-1)!;
+    const close = banner().querySelector<HTMLButtonElement>('[data-role="gateBannerDismiss"]')!;
+    expect(close).not.toBeNull();
+    close.click();
+    expect(banner().style.display).toBe("none");
+    // It stays dismissed on the next status and in a new window.
+    ind.render(allowed);
+    expect(banner().style.display).toBe("none");
+    const again = new GateIndicators();
+    again.render(allowed);
+    expect(banner().style.display).toBe("none");
+    // Settings still shows it.
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(allowed);
+    expect(section.element.querySelector<HTMLElement>('[data-role="gateUnattested"]')!.style.display).toBe("");
+    // Another key without hardware proof brings it back.
+    const second: ipc.GateKeyDto = { ...key, id: "k2" };
+    again.render(status({ state: "on", keys: [key, second], unattestedNotice: UNATTESTED_TEXT }));
+    expect(banner().style.display).toBe("");
+    // The gate turned off for the machine has no dismiss and shows whatever was dismissed.
+    again.render(status({ state: "unprotected", keys: [key], unattestedNotice: UNATTESTED_TEXT }));
+    expect(banner().style.display).toBe("");
+    expect(banner().textContent).toBe(UNPROTECTED_TEXT);
+    expect(banner().querySelector('[data-role="gateBannerDismiss"]')).toBeNull();
+    window.localStorage.removeItem(UNATTESTED_DISMISSED_KEY);
+  });
+
   it("a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings", () => {
     const key: ipc.GateKeyDto = { id: "k", label: "Windows Hello", kind: "platform", added: 1_700_000_000, unattested: true };
     const allowed = status({ state: "on", keys: [key], unattestedNotice: UNATTESTED_TEXT });
@@ -217,7 +252,7 @@ describe("no typed secrets, and the administrator's way out", () => {
     ind.render(allowed);
     const banner = document.querySelector<HTMLElement>('[data-role="gateUnprotected"]')!;
     expect(banner.style.display).toBe("");
-    expect(banner.textContent).toBe(UNATTESTED_TEXT);
+    expect(banner.textContent).toContain(UNATTESTED_TEXT);
     const section = new GateSection();
     document.body.appendChild(section.element);
     section.render(allowed);
