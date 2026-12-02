@@ -636,6 +636,14 @@ fn chain_with_aik_first(buf: &[u8]) -> Result<Vec<Certificate>, GateError> {
 /// The AIK's signature over the certify: a raw signature (RSA PKCS #1 v1.5
 /// with SHA-256 or SHA-1, or ECDSA with SHA-256), or an RSASSA
 /// TPMT_SIGNATURE around one. Returns which form verified.
+///
+/// SHA-1 stays accepted: Windows' attestation key signs with it on current
+/// TPMs, so refusing it would refuse Hello there. A collision does not help
+/// an attacker here: the TPM writes the signed structure itself (magic,
+/// type, clock, firmware, the certified key's name) and the caller adds at
+/// most a digest's worth of bytes, far too few for a chosen-prefix
+/// collision; and only a caller who can already use the attestation key
+/// gets a signature at all, which would need no collision.
 fn aik_signature(aik: &Certificate, certify: &[u8], sig: &[u8]) -> Result<String, GateError> {
     let mut tries: Vec<(Hash, &[u8], &str)> = Vec::new();
     match chain::key_type(aik)? {
