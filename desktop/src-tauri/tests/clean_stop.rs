@@ -598,6 +598,20 @@ sleep 300;
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
 
+    /// Gone within a short wait. A killed process can stay in the table
+    /// for a moment until its new parent reaps it, and `kill(pid, 0)` still
+    /// finds it there; it holds nothing by then (its port is already free).
+    fn gone_soon(pid: u32) -> bool {
+        let until = Instant::now() + Duration::from_secs(2);
+        while alive(pid) {
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     fn reap(pid: u32) {
         // SAFETY: a plain kill(2) of the test's own escaped child.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
@@ -619,7 +633,7 @@ sleep 300;
         );
         let took = started.elapsed();
         let freed = port_free(port);
-        let gone = !alive(escaped);
+        let gone = gone_soon(escaped);
         reap(escaped);
         assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
         assert!(
@@ -652,7 +666,7 @@ sleep 300;
             Arc::new(StopControl::new()),
         );
         let freed = port_free(port);
-        let gone = !alive(escaped);
+        let gone = gone_soon(escaped);
         reap(escaped);
         assert_eq!(end, GracefulStop::Ended(StopEnd::Forced));
         assert!(
