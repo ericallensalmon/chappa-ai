@@ -8,8 +8,7 @@
 // scrollback `scroll(delta)` calls.
 //
 // Shortcut policy: a small allowlist is kept local — F11/F12 stay with the
-// browser, the focus nav (Cmd+←/↑/↓ on macOS, Ctrl+Alt+Shift+←/↑/↓
-// elsewhere) and copy-with-a-selection are
+// browser and copy-with-a-selection are
 // app-level — everything else goes to the terminal. Mod is the platform's
 // app modifier (../platform.ts): Cmd on macOS, where every Cmd chord stays
 // with the app or the system and every Ctrl chord reaches the terminal;
@@ -240,8 +239,6 @@ function baseChar(code: string | undefined): string {
  * whether to preventDefault). "Mod" is the app modifier (`hasAppMod`): Cmd
  * on macOS, Ctrl elsewhere. The split:
  * - F11/F12 stay with the browser (fullscreen/devtools) — no preventDefault.
- * - The focus/nav ring (`Unfocus · Prev · Next`, {@link isFocusNavShortcut}):
- *   Cmd+←/↑/↓ on macOS, Ctrl+Alt+Shift+←/↑/↓ elsewhere — not terminal keys.
  * - Copy while a selection exists → copy_selection: Ctrl/Cmd+C elsewhere,
  *   Cmd+C on macOS (where Ctrl+C is always the interrupt).
  * - Mod+Shift+D → debug HUD toggle (hud.ts).
@@ -306,13 +303,12 @@ export function isAppShortcut(
   return isAppChord(e);
 }
 
-/** One of the app's own chords (focus nav, search, mark nav, HUD, panel and
+/** One of the app's own chords (search, mark nav, HUD, panel and
  *  project chords), which the app performs and the terminal never sees. */
 export function isAppChord(
   e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
 ): boolean {
   return (
-    isFocusNavShortcut(e) ||
     isSearchShortcut(e) ||
     isMarkNavShortcut(e) ||
     isHudShortcut(e) ||
@@ -335,22 +331,6 @@ export function navTabShortcut(
   if (!hasAppMod(e) || e.altKey || e.shiftKey !== !isMac()) return null;
   const m = /^Digit([1-5])$/.exec(e.code ?? "") ?? /^([1-5])$/.exec(e.key);
   return m ? Number(m[1]) : null;
-}
-
-/**
- * The focus/nav ring on ←/↑/↓: Cmd+arrow on macOS, where no Cmd chord
- * reaches the terminal anyway, and Ctrl+Alt+Shift+arrow elsewhere. Plain
- * Ctrl+arrow is word movement in shells and editors (Ctrl+← must reach them
- * as Ctrl+→ does), Ctrl+Shift+arrow is word-select and Ctrl+Alt+↑/↓ is
- * prompt-mark navigation, so the ring takes the one combination left that
- * programs do not bind.
- */
-export function isFocusNavShortcut(
-  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
-): boolean {
-  if (!(e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "ArrowDown")) return false;
-  if (isMac()) return hasAppMod(e) && !e.altKey && !e.shiftKey;
-  return e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
 }
 
 /**
@@ -698,7 +678,7 @@ export class InputController {
       } else if (e.key === "F11" || e.key === "F12") {
         // Browser keeps these; no preventDefault, no terminal.
       } else {
-        e.preventDefault(); // app-level (focus nav): keep the caret put
+        e.preventDefault(); // an app chord: keep the caret put
       }
       return;
     }

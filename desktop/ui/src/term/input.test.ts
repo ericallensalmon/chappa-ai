@@ -18,7 +18,6 @@ import {
   isCommitEcho,
   isAppShortcut,
   isCopyShortcut,
-  isFocusNavShortcut,
   isCtrlCCopyOnlyShortcut,
   isCtrlVPasteShortcut,
   isHudShortcut,
@@ -124,43 +123,37 @@ describe("app shortcut allowlist", () => {
     expect(isAppShortcut(new KeyboardEvent("keydown", { key: "F12" }), true)).toBe(true);
   });
 
-  it("gives Ctrl+arrows to the terminal and keeps Ctrl+Alt+Shift+←/↑/↓ for focus nav", () => {
+  it("gives every Ctrl-modified arrow, Ctrl+Alt+Shift included, to the terminal", () => {
     setPlatform("other");
     try {
       for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight"]) {
-        // Word movement in shells and editors: every Ctrl+arrow reaches the program.
         expect(isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }), false)).toBe(false);
-        expect(isFocusNavShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }))).toBe(false);
+        expect(
+          isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true, altKey: true, shiftKey: true }), false),
+        ).toBe(false);
       }
-      for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
-        const ring = { key, ctrlKey: true, altKey: true, shiftKey: true };
-        expect(isFocusNavShortcut(new KeyboardEvent("keydown", ring))).toBe(true);
-        expect(isAppShortcut(new KeyboardEvent("keydown", ring), false)).toBe(true);
-      }
-      // Not the ring: right arrow, word-select and the mark-nav chord.
-      expect(
-        isFocusNavShortcut(
-          new KeyboardEvent("keydown", { key: "ArrowRight", ctrlKey: true, altKey: true, shiftKey: true }),
-        ),
-      ).toBe(false);
       expect(
         isAppShortcut(new KeyboardEvent("keydown", { key: "ArrowLeft", ctrlKey: true, shiftKey: true }), false),
       ).toBe(false);
-      expect(isFocusNavShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, altKey: true }))).toBe(
-        false,
+      // Real chords are unaffected: Ctrl+Alt+↑/↓ still jumps between prompts.
+      expect(isAppShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, altKey: true }), false)).toBe(
+        true,
       );
     } finally {
       setPlatform(null);
     }
   });
 
-  it("keeps Cmd+←/↑/↓ as the focus nav ring on macOS", () => {
+  it("does not treat Ctrl+arrow as an app chord on macOS", () => {
     setPlatform("mac");
     try {
       for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
-        expect(isFocusNavShortcut(new KeyboardEvent("keydown", { key, metaKey: true }))).toBe(true);
-        // Ctrl+arrow on macOS is the terminal's, as every Ctrl chord there.
         expect(isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true }), false)).toBe(false);
+        expect(
+          isAppShortcut(new KeyboardEvent("keydown", { key, ctrlKey: true, altKey: true, shiftKey: true }), false),
+        ).toBe(false);
+        // Cmd+arrow is no app chord either (the system keeps every Cmd chord).
+        expect(isAppChord(new KeyboardEvent("keydown", { key, metaKey: true }))).toBe(false);
       }
     } finally {
       setPlatform(null);
@@ -545,7 +538,7 @@ describe("InputController key handling", () => {
     }
   });
 
-  it("keeps Ctrl+Alt+Shift+← local (app focus nav), nothing to the terminal", () => {
+  it("sends Ctrl+Alt+Shift+← to the terminal (no app chord swallows it)", () => {
     setPlatform("other");
     try {
       const h = makeHarness();
@@ -558,7 +551,7 @@ describe("InputController key handling", () => {
         cancelable: true,
       });
       h.textarea.dispatchEvent(ev);
-      expect(h.onKey.length).toBe(0);
+      expect(h.onKey).toEqual([{ key: { kind: "left" }, mods: MOD_CTRL | MOD_ALT | MOD_SHIFT }]);
       expect(ev.defaultPrevented).toBe(true);
     } finally {
       setPlatform(null);
@@ -952,9 +945,6 @@ describe("keyboard on macOS", () => {
 
   it("moves every app chord from Ctrl to Cmd", () => {
     const chords: KeyboardEventInit[] = [
-      { key: "ArrowLeft" },
-      { key: "ArrowUp" },
-      { key: "ArrowDown" },
       { key: "f" },
       { key: "ArrowUp", altKey: true },
       { key: "d", shiftKey: true },
