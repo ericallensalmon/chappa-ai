@@ -2044,7 +2044,7 @@ mod tests {
             SETTINGS_FLAG.into(),
             "settings/my-settings.json".into()
         ]));
-        assert!(!carries_session_hook(&[arg.clone()]));
+        assert!(!carries_session_hook(std::slice::from_ref(&arg)));
 
         // Same content: the file is left untouched (a marker survives).
         let text = std::fs::read_to_string(&file).unwrap();
