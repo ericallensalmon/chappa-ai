@@ -38,6 +38,16 @@ fn wait_until(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// Stops a component when the test ends, passed or failed, so nothing it
+/// started is left holding the test runner's output.
+struct Cleanup(ProcessId);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = OsProcesses::default().stop(&self.0, Duration::ZERO);
+    }
+}
+
 fn read_pid(file: &Path) -> Option<u32> {
     std::fs::read_to_string(file).ok()?.trim().parse().ok()
 }
@@ -56,13 +66,16 @@ fn node_run(dir: &Path, script: &str, args: &[&str]) -> RunBlock {
 
 /// A component that starts a child which starts a grandchild and exits at
 /// once: the grandchild's parent is gone, so only the component's marker
-/// ties it to the component. Writes `root`, `grandchild` pid files.
+/// ties it to the component. Writes `root`, `grandchild` pid files. The
+/// grandchild is started detached: node on Windows otherwise puts the
+/// children it starts in a job of its own that ends them when it exits.
 const TREE: &str = r#""use strict";
 const { spawn } = require("child_process");
 const fs = require("fs");
 const inner = `
 const { spawn } = require("child_process");
-const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
+g.unref();
 require("fs").writeFileSync("grandchild", String(g.pid));
 process.exit(0);
 `;
@@ -84,6 +97,7 @@ fn stopping_a_component_ends_its_whole_tree_including_a_grandchild_whose_parent_
             &dir.path().join("tree.log"),
         )
         .unwrap();
+    let _cleanup = Cleanup(id.clone());
     assert!(id.start.is_some() && id.marker.is_some(), "{id:?}");
     let grandchild = dir.path().join("grandchild");
     wait_until("the grandchild started", Duration::from_secs(20), || {
@@ -205,6 +219,7 @@ fn a_component_is_asked_to_stop_before_it_is_killed() {
             &dir.path().join("g.log"),
         )
         .unwrap();
+    let _cleanup = Cleanup(id.clone());
     wait_until("the component started", Duration::from_secs(20), || {
         dir.path().join("root").exists()
     });
@@ -237,6 +252,7 @@ fn without_its_console_break_a_windows_component_is_only_killed() {
             &dir.path().join("g.log"),
         )
         .unwrap();
+    let _cleanup = Cleanup(id.clone());
     wait_until("the component started", Duration::from_secs(20), || {
         dir.path().join("root").exists()
     });
@@ -318,6 +334,13 @@ fn starter(dir: &Path) -> Starter {
     }
 }
 
+impl Drop for Starter {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Starter {
     fn go(&self) -> ProcessId {
         std::fs::write(&self.go, "").unwrap();
@@ -340,6 +363,7 @@ fn a_component_outlives_the_stop_of_the_terminal_run_that_started_it() {
         start: identity_of(s.child.id()).unwrap(),
     };
     let id = s.go();
+    let _cleanup = Cleanup(id.clone());
     let host = OsProcesses::default();
     assert!(host.alive(&id));
     // It carries its own marker, never the run's.
@@ -407,6 +431,11 @@ fn a_component_survives_closing_the_job_of_the_command_that_started_it() {
         return;
     }
     if !breakaway_possible() {
+        // On CI the runner allows it: the test must run there.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "a job around this test forbids leaving it"
+        );
         eprintln!("skipping: a job around this test forbids leaving it");
         return;
     }
@@ -415,6 +444,7 @@ fn a_component_survives_closing_the_job_of_the_command_that_started_it() {
     let job = term_core::stop::job::Job::for_command().unwrap();
     put_in_job(&job, &s.child);
     let id = s.go();
+    let _cleanup = Cleanup(id.clone());
     let host = OsProcesses::default();
     assert!(host.alive(&id));
     // The command's terminal closes: its job's last handle goes, and
@@ -443,6 +473,7 @@ fn a_component_cannot_leave_a_job_that_forbids_it() {
     let job = term_core::stop::job::Job::kill_on_close().unwrap();
     put_in_job(&job, &s.child);
     let id = s.go();
+    let _cleanup = Cleanup(id.clone());
     let host = OsProcesses::default();
     assert!(host.alive(&id));
     drop(job);
