@@ -20,8 +20,17 @@
 //! 5. runs it under the container engine ([`contain::job`],
 //!    [`contain::jobrun`]): the snapshot loaded into a fresh read-only
 //!    volume, a fresh output volume, the job's caps, no network unless the
-//!    definition says `internal`, extra host folders only read-only and
-//!    only from the person's own list;
+//!    definition says `internal` or `registries`, extra host folders only
+//!    read-only and only from the person's own list. A `registries` job's
+//!    gateway reaches only the hosts on the person's registry list
+//!    ([`effective_registries`]) and the job's private feeds, which the app
+//!    serves with the broker's token added on its side
+//!    ([`broker::feed`]); the hosts it reached are kept with the record. A
+//!    job's `restore` (a Linux job, typically with `registries`) runs
+//!    first, and what it leaves in its output comes back as plain files
+//!    mounted read-only into the job's own steps: that is how a Windows
+//!    container job, which Docker gives no internal network, gets its
+//!    packages;
 //! 6. keeps a record per job (the snapshot's commit and patch hash, the
 //!    image and its digest, the caps, the network, each step's timing and
 //!    exit) with the log, the test reports and the artifacts, in a folder of
@@ -37,8 +46,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use contain::job::{Engine, JobSpec, Network, Os, Step};
-use contain::jobrun::{self, Collect, Pile, Runner, Status};
+use contain::job::{Engine, JobGateway, JobLink, JobSpec, Network, Os, Step};
+use contain::jobrun::{self, Collect, Hooks, Pile, Runner, Status};
 use contain::plan::{HostOs, Keep};
 use person_gate::grant::ActionKind;
 use serde::{Deserialize, Serialize};
@@ -139,6 +148,135 @@ pub fn set_mounts(
         .map_err(|e| e.to_string())
 }
 
+// ---- the person's list of registries jobs may reach ---------------------------
+
+/// The record the list is kept in (app-private gate storage).
+pub const REGISTRIES_RECORD: &str = "job-registries";
+/// What the list's grant is for.
+pub const REGISTRIES_TARGET: &str = "job-registries";
+
+/// The hosts a `registries` job reaches when the person has set no list of
+/// their own: the public package registries (npm, NuGet, PyPI, crates,
+/// Maven Central). Container registries are not on it: a job's image is
+/// pulled by the app, never from inside.
+pub const DEFAULT_REGISTRIES: &[&str] = &[
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "api.nuget.org",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "repo1.maven.org",
+    "repo.maven.apache.org",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredRegistries {
+    hosts: Vec<String>,
+}
+
+/// The hash the person's grant for a list is over.
+pub fn registries_hash(hosts: &[String]) -> String {
+    crate::touch_gate::content_hash(&("job-registries", hosts))
+}
+
+/// The list as stored.
+pub fn stored_registries(store: &GateProject) -> Vec<String> {
+    store
+        .read::<StoredRegistries>(Scope::Project, REGISTRIES_RECORD)
+        .ok()
+        .flatten()
+        .map(|s| s.hosts)
+        .unwrap_or_default()
+}
+
+/// The list that counts: the stored one when the person's signed grant
+/// covers exactly it, else the defaults. A list written into the store by
+/// hand widens nothing.
+pub fn effective_registries(
+    stored: &[String],
+    granted: &dyn Fn(ActionKind, &str, &str) -> bool,
+) -> Vec<String> {
+    if stored.is_empty()
+        || !granted(
+            ActionKind::JobRegistries,
+            REGISTRIES_TARGET,
+            &registries_hash(stored),
+        )
+    {
+        return DEFAULT_REGISTRIES.iter().map(|h| (*h).to_owned()).collect();
+    }
+    stored.to_vec()
+}
+
+/// Why `host` cannot be on the list: a name (`registry.example.com`) or
+/// every name under a domain (`*.example.com`), never an address, a port
+/// or a bare word. Names that resolve to a private address are refused
+/// when a job connects, whatever the list says.
+pub fn registry_host_refusal(host: &str) -> Option<String> {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let shaped = !name.is_empty()
+        && name.contains('.')
+        && !name.starts_with(['.', '-'])
+        && !name.ends_with(['.', '-'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    let address = name.parse::<std::net::IpAddr>().is_ok()
+        || name
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()));
+    if !shaped || address {
+        return Some(format!(
+            "`{host}` is not a host name (write names like registry.example.com or *.example.com; no addresses or ports)"
+        ));
+    }
+    None
+}
+
+/// Change the list: every host a name, then the person's key, then the
+/// record. An empty list goes back to the defaults.
+pub fn set_registries(
+    store: &GateProject,
+    require: &dyn Fn(&Action<'_>) -> Result<(), String>,
+    hosts: Vec<String>,
+) -> Result<(), String> {
+    let mut clean: Vec<String> = Vec::new();
+    for h in hosts {
+        let h = h.trim().to_ascii_lowercase();
+        if h.is_empty() || clean.contains(&h) {
+            continue;
+        }
+        if let Some(why) = registry_host_refusal(&h) {
+            return Err(format!("{REFUSAL_LEAD} {why}"));
+        }
+        clean.push(h);
+    }
+    require(&Action {
+        kind: ActionKind::JobRegistries,
+        target: REGISTRIES_TARGET,
+        content_hash: &registries_hash(&clean),
+        description: &if clean.is_empty() {
+            "Jobs on the registries network reach the public package registries".to_owned()
+        } else {
+            format!(
+                "Jobs on the registries network may reach these hosts: {}",
+                clean.join(", ")
+            )
+        },
+    })?;
+    store
+        .write(
+            Scope::Project,
+            REGISTRIES_RECORD,
+            &StoredRegistries { hosts: clean },
+        )
+        .map_err(|e| e.to_string())
+}
+
 // ---- records ---------------------------------------------------------------
 
 /// Who asked for a job.
@@ -214,6 +352,42 @@ pub struct FileRecord {
     pub bytes: u64,
 }
 
+/// What a job's network let through: the hosts its proxy reached (with
+/// how many connections), what its feeds answered, and what was refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkLog {
+    #[serde(default)]
+    pub reached: Vec<String>,
+    #[serde(default)]
+    pub feeds: Vec<String>,
+    #[serde(default)]
+    pub refused: Vec<String>,
+}
+
+/// How a job's restore ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreRecord {
+    pub image: ImageFacts,
+    pub network: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<String>,
+    /// Where the packages were mounted in the job's steps.
+    pub packages_at: String,
+    pub status: String,
+    #[serde(default)]
+    pub steps: Vec<StepRecord>,
+    /// The package files that came back, and their bytes.
+    pub files: u32,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_log: Option<NetworkLog>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One job: what was asked, what it ran from and under, how it went.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,7 +419,16 @@ pub struct JobRecord {
     pub engine: String,
     pub os: String,
     pub network: String,
+    /// The private feeds the job reached through the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<String>,
     pub caps: Caps,
+    /// The restore that ran first, when the job has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreRecord>,
+    /// What the job's own network let through (`registries` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_log: Option<NetworkLog>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
     #[serde(default)]
@@ -319,8 +502,20 @@ pub fn agent_slot(
 
 // ---- the runner --------------------------------------------------------------
 
-/// What makes the engine client for a job.
-pub type RunnerFor = Arc<dyn Fn(JobEngine) -> Arc<dyn Runner> + Send + Sync>;
+/// What makes the engine client for a job: the engine, and variables the
+/// client gets on top of the app's own (a gateway's link secret, passed
+/// into its container by name).
+pub type RunnerFor = Arc<dyn Fn(JobEngine, &[(String, String)]) -> Arc<dyn Runner> + Send + Sync>;
+
+/// A job's restore, not yet run.
+struct RestorePending {
+    spec: JobSpec,
+    image: String,
+    pinned: bool,
+    feeds: Vec<String>,
+    max: u64,
+    at: String,
+}
 
 /// A job not yet run: what the runner needs beyond its record.
 struct Pending {
@@ -330,6 +525,44 @@ struct Pending {
     reports_max: u64,
     artifacts_max: u64,
     engine: JobEngine,
+    feeds: Vec<String>,
+    restore: Option<RestorePending>,
+    /// The hosts the job's gateway reaches (the person's list as it
+    /// counted when the job was asked for).
+    registries: Vec<String>,
+}
+
+/// The app's side of a job's network: where the gateway program is, and
+/// what the egress proxy may reach. Tests point it at a local build and
+/// at loopback servers.
+#[derive(Clone)]
+pub struct NetConfig {
+    /// The gateway program; `None`: the bundle's static Linux helper.
+    pub gateway_bin: Option<PathBuf>,
+    pub gateway_image: String,
+    /// How the proxy resolves names; `None`: the system's.
+    pub resolve: Option<contain::host::Resolver>,
+    /// Lets the proxy reach loopback and private addresses. Tests only.
+    pub allow_private_egress: bool,
+    pub egress_ports: Vec<u16>,
+    /// The broker the feeds ask; `None`: the app's.
+    pub broker: Option<Arc<broker::engine::Broker>>,
+    /// How often a feed call waiting for the person is asked about again.
+    pub feed_poll: std::time::Duration,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        NetConfig {
+            gateway_bin: None,
+            gateway_image: crate::contained::GATEWAY_IMAGE.to_owned(),
+            resolve: None,
+            allow_private_egress: false,
+            egress_ports: vec![443],
+            broker: None,
+            feed_poll: std::time::Duration::from_secs(1),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -347,6 +580,7 @@ struct Inner {
     root: Option<PathBuf>,
     runner: RunnerFor,
     state: Mutex<State>,
+    net: Mutex<NetConfig>,
 }
 
 /// The jobs: their queues, runners and records. Cloning shares them. The
@@ -364,7 +598,14 @@ impl Default for StackJobs {
 
 /// The engine program on this machine.
 pub fn real_runner() -> RunnerFor {
-    Arc::new(|e: JobEngine| -> Arc<dyn Runner> { Arc::new(contain::engine::Cli::new(e.program())) })
+    Arc::new(
+        |e: JobEngine, env: &[(String, String)]| -> Arc<dyn Runner> {
+            Arc::new(contain::engine::Cli {
+                program: e.program().to_owned(),
+                env: env.to_vec(),
+            })
+        },
+    )
 }
 
 /// One job asked for.
@@ -389,6 +630,11 @@ pub struct Submit<'a> {
     pub keep: Vec<Keep>,
     /// Podman runs in a machine VM on this host.
     pub machine: bool,
+    /// The hosts a `registries` job reaches (the person's list as it
+    /// counts now).
+    pub registries: Vec<String>,
+    /// The project's broker services a job may name as a feed (HTTP ones).
+    pub feeds_available: Vec<String>,
 }
 
 /// A queued job.
@@ -491,11 +737,31 @@ fn spec_of(
         cpus: r.cpus,
         pids_limit: PIDS_LIMIT,
         network: match r.network {
+            NetworkPolicy::None => Network::None,
             NetworkPolicy::Internal => Network::Internal,
-            _ => Network::None,
+            NetworkPolicy::Registries => Network::Gateway,
         },
+        // The gateway and the app's folders are added when the job runs.
+        gateway: None,
+        app_mounts: Vec::new(),
         env: r.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
     }
+}
+
+/// Everything [`contain::job::plan`] refuses about `spec` that is known
+/// before it runs (its gateway is made then).
+fn precheck(spec: &JobSpec) -> Result<(), Refusal> {
+    let mut pre = spec.clone();
+    if pre.network == Network::Gateway {
+        pre.network = Network::Internal;
+    }
+    contain::job::plan(&pre).map(|_| ()).map_err(|e| (409, e))
+}
+
+/// The id of a job's restore: the job's own with `r` added, so its
+/// volumes, network and containers carry a name of their own.
+fn restore_id(id: &str) -> String {
+    format!("{id}r")
 }
 
 /// The stack `name` of `doc` (its only or first one when `None`).
@@ -606,8 +872,23 @@ impl StackJobs {
                 root,
                 runner,
                 state: Mutex::new(State::default()),
+                net: Mutex::new(NetConfig::default()),
             }),
         }
+    }
+
+    /// Set the app's side of the jobs' networks (tests point it at a local
+    /// gateway build and loopback servers).
+    pub fn set_net(&self, net: NetConfig) {
+        *self.inner.net.lock().unwrap_or_else(|e| e.into_inner()) = net;
+    }
+
+    fn net(&self) -> NetConfig {
+        self.inner
+            .net
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The jobs folder under the app's config folder.
@@ -616,7 +897,68 @@ impl StackJobs {
         if let Err(e) = project_model::atomic::ensure_private_dir(&root) {
             log::error!("[jobs] cannot secure {}: {e}", root.display());
         }
-        StackJobs::new(Some(root), real_runner())
+        let jobs = StackJobs::new(Some(root), real_runner());
+        let me = jobs.clone();
+        let _ = std::thread::Builder::new()
+            .name("job-sweep".into())
+            .spawn(move || me.sweep_leftovers());
+        jobs
+    }
+
+    /// What jobs of an earlier run of the app left behind when it ended
+    /// before their cleanup: the engines' containers, volumes and networks
+    /// labelled as a job's (never a cache, never anything unlabelled), the
+    /// gateways' folders, and the snapshots of jobs that never finished.
+    pub fn sweep_leftovers(&self) {
+        // A job of this run (or its restore) is never swept: asked each
+        // time, so one that starts while the sweep runs is kept too.
+        let known = |id: &str| {
+            let st = self.lock();
+            st.records.contains_key(id)
+                || id
+                    .strip_suffix('r')
+                    .is_some_and(|job| st.records.contains_key(job))
+        };
+        for engine in [JobEngine::Podman, JobEngine::Docker] {
+            let r = (self.inner.runner)(engine, &[]);
+            if r.run(&["--version".into()]).is_err() {
+                continue;
+            }
+            let e = match engine {
+                JobEngine::Podman => Engine::Podman,
+                JobEngine::Docker => Engine::Docker,
+            };
+            let removed = jobrun::sweep(r.as_ref(), e, &known);
+            if !removed.is_empty() {
+                log::info!(
+                    "[jobs] removed what earlier jobs left in {}: {}",
+                    engine.program(),
+                    removed.join(", ")
+                );
+            }
+        }
+        if let Some(nets) = job_net_dir("x").parent() {
+            if let Ok(entries) = fs::read_dir(nets) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if !known(&name) {
+                        let _ = fs::remove_dir_all(e.path());
+                    }
+                }
+            }
+        }
+        // A snapshot whose record is kept but not of this run: its job
+        // never finished. (One without a record is being taken now.)
+        if let Ok(root) = self.root() {
+            if let Ok(entries) = fs::read_dir(root) {
+                for e in entries.flatten() {
+                    let id = e.file_name().to_string_lossy().into_owned();
+                    if e.path().join("record.json").is_file() && !known(&id) {
+                        let _ = fs::remove_file(e.path().join("snapshot.tar"));
+                    }
+                }
+            }
+        }
     }
 
     fn root(&self) -> Result<&Path, Refusal> {
@@ -671,17 +1013,68 @@ impl StackJobs {
         let resolved = def
             .resolve()
             .map_err(|why| (409, format!("{REFUSAL_LEAD} {}", why.join("; "))))?;
-        if resolved.network == NetworkPolicy::Registries || !resolved.feeds.is_empty() {
+        let restore_def = resolved.restore.as_deref();
+        let wants_gateway = resolved.network == NetworkPolicy::Registries
+            || restore_def.is_some_and(|r| r.network == NetworkPolicy::Registries);
+        if wants_gateway && !cfg!(any(target_os = "linux", windows)) {
             return refuse(
                 409,
-                "`network: registries` (and private feeds) are not offered by this version's job runner; use `none` or `internal` with a cache filled beforehand",
+                "the registries network runs on Linux and Windows hosts only",
             );
+        }
+        for f in resolved
+            .feeds
+            .iter()
+            .chain(restore_def.into_iter().flat_map(|r| r.feeds.iter()))
+        {
+            if !s.feeds_available.contains(f) {
+                return refuse(
+                    409,
+                    format!(
+                        "feed `{f}` is not an HTTP service of this project's credential broker (declare it in the project's `broker:` section, or as a service of your own)"
+                    ),
+                );
+            }
         }
         let id = new_id();
         let key = cache_key(s.project_id, &stack_name, s.slot, s.component);
-        let spec = spec_of(&id, &key, &resolved, s.allowed_mounts, s.keep, s.machine);
+        let mut spec = spec_of(
+            &id,
+            &key,
+            &resolved,
+            s.allowed_mounts.clone(),
+            s.keep.clone(),
+            s.machine,
+        );
+        let restore = match restore_def {
+            None => None,
+            Some(r) => {
+                let rspec = spec_of(
+                    &restore_id(&id),
+                    &key,
+                    r,
+                    s.allowed_mounts.clone(),
+                    s.keep.clone(),
+                    s.machine,
+                );
+                precheck(&rspec)?;
+                let at = resolved.packages.clone().unwrap_or_default();
+                // The packages are mounted where the job says; the plan
+                // checks the place with a stand-in folder now.
+                spec.app_mounts.push((std::env::temp_dir(), at.clone()));
+                Some(RestorePending {
+                    spec: rspec,
+                    image: r.image.clone(),
+                    pinned: r.pinned,
+                    feeds: r.feeds.clone(),
+                    max: resolved.packages_max_bytes,
+                    at,
+                })
+            }
+        };
         // Everything the plan refuses is refused now, before a snapshot.
-        contain::job::plan(&spec).map_err(|e| (409, e))?;
+        precheck(&spec)?;
+        spec.app_mounts.clear();
 
         let dir = root.join(&id);
         fs::create_dir_all(&dir).map_err(|e| (500, format!("{}: {e}", dir.display())))?;
@@ -729,6 +1122,9 @@ impl StackJobs {
                 JobOs::Windows => "windows".into(),
             },
             network: resolved.network.as_str().to_owned(),
+            feeds: resolved.feeds.clone(),
+            restore: None,
+            network_log: None,
             caps: Caps {
                 memory_mb: resolved.memory_mb,
                 cpus: resolved.cpus,
@@ -744,11 +1140,15 @@ impl StackJobs {
             notes: Vec::new(),
             error: None,
         };
-        self.persist(&record);
+        // In memory first, then on disk: a sweep of an earlier run's
+        // leftovers never takes a job it can see.
+        let on_disk = record.clone();
         let queue_key = format!("{}/{instance}", s.project_id);
         let position = {
             let mut st = self.lock();
             st.records.insert(id.clone(), record);
+            // Under the lock, so the runner's own writes come after it.
+            self.persist(&on_disk);
             st.pending.insert(
                 id.clone(),
                 Pending {
@@ -758,6 +1158,9 @@ impl StackJobs {
                     reports_max: resolved.reports_max_bytes,
                     artifacts_max: resolved.artifacts_max_bytes,
                     engine: resolved.engine,
+                    feeds: resolved.feeds.clone(),
+                    restore,
+                    registries: s.registries,
                 },
             );
             st.cancels
@@ -835,7 +1238,6 @@ impl StackJobs {
         };
         let log_path = dir.join("job.log");
         let snap_path = dir.join("snapshot.tar");
-        let runner = (self.inner.runner)(p.engine);
         let finish = |mut record: JobRecord| {
             record.ended_utc = Some(stack_core::intent::utc_now());
             let _ = fs::remove_file(&snap_path);
@@ -845,6 +1247,62 @@ impl StackJobs {
             record.status = "cancelled".into();
             return finish(record);
         }
+        let mut spec = p.spec;
+
+        // The restore first: its output is the job's packages.
+        if let Some(r) = p.restore {
+            let packages = dir.join("restore");
+            let (rec, files) = self.run_restore(
+                &record,
+                r,
+                &p.registries,
+                &packages,
+                &snap_path,
+                &log_path,
+                cancel,
+            );
+            let ok = rec.status == "done";
+            let (status, error) = (rec.status.clone(), rec.error.clone());
+            let at = rec.packages_at.clone();
+            record.restore = Some(rec);
+            if !ok {
+                record.status = if status == "done" {
+                    "error".into()
+                } else {
+                    status
+                };
+                record.error = Some(match error {
+                    Some(e) => format!("the restore did not finish: {e}"),
+                    None => "the restore did not finish; the job's steps did not run".into(),
+                });
+                return finish(record);
+            }
+            spec.app_mounts.push((files, at));
+        }
+
+        let mut net: Option<JobNet> = None;
+        if spec.network == Network::Gateway {
+            match self.start_net(&record, &spec.id, &p.registries, &p.feeds, &dir) {
+                Ok(n) => {
+                    spec.gateway = Some(n.gateway.clone());
+                    if let Some((host, at)) = &n.feeds_dir {
+                        spec.app_mounts.push((host.clone(), at.clone()));
+                        spec.env.extend(contain::feeds::env(&p.feeds));
+                    }
+                    net = Some(n);
+                }
+                Err(e) => {
+                    record.status = "error".into();
+                    record.error = Some(e);
+                    return finish(record);
+                }
+            }
+        }
+        let runner_env = net
+            .as_ref()
+            .map(|n| n.engine_env.clone())
+            .unwrap_or_default();
+        let runner = (self.inner.runner)(p.engine, &runner_env);
         let mut log = match fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -858,7 +1316,7 @@ impl StackJobs {
             }
         };
         let facts =
-            jobrun::resolve_image(runner.as_ref(), p.spec.engine, &record.image.name, &mut log);
+            jobrun::resolve_image(runner.as_ref(), spec.engine, &record.image.name, &mut log);
         drop(log);
         let facts = match facts {
             Ok(f) => f,
@@ -870,7 +1328,6 @@ impl StackJobs {
         };
         record.image.id = Some(facts.id.clone());
         record.image.digests = facts.digests.clone();
-        let mut spec = p.spec;
         spec.image = facts.id;
         let plan = match contain::job::plan(&spec) {
             Ok(plan) => plan,
@@ -890,7 +1347,13 @@ impl StackJobs {
                 None
             }
         };
-        let out = jobrun::run(
+        // Over the TCP link the gateway is waited for; the socket is there
+        // before it starts.
+        let ready = net
+            .as_ref()
+            .filter(|n| n.tcp)
+            .map(|n| move || n.host.wait_ready(crate::contained::LINK_WAIT));
+        let out = jobrun::run_with(
             runner.as_ref(),
             &plan,
             &snap_path,
@@ -902,43 +1365,256 @@ impl StackJobs {
                 artifacts_max: p.artifacts_max,
                 dest: dir.join("out"),
             },
+            &Hooks {
+                gateway_ready: ready.as_ref().map(|f| f as &dyn Fn() -> bool),
+            },
         );
+        if let Some(n) = &net {
+            let l = n.log();
+            write_network_log(&log_path, "", &l);
+            record.network_log = Some(l);
+        }
+        drop(net);
         record.status = out.status.as_str().into();
         record.error = out.error;
-        record.steps = out
-            .steps
-            .into_iter()
-            .map(|s| StepRecord {
-                argv: s.argv,
-                exit: s.exit,
-                timed_out: s.timed_out,
-                cancelled: s.cancelled,
-                millis: s.millis,
-            })
-            .collect();
-        record.reports = out
-            .collected
-            .reports
-            .into_iter()
-            .map(|c| FileRecord {
-                path: c.path,
-                bytes: c.bytes,
-            })
-            .collect();
-        record.artifacts = out
-            .collected
-            .artifacts
-            .into_iter()
-            .map(|c| FileRecord {
-                path: c.path,
-                bytes: c.bytes,
-            })
-            .collect();
+        record.steps = steps_of(out.steps);
+        record.reports = files_of(out.collected.reports);
+        record.artifacts = files_of(out.collected.artifacts);
         record.notes.extend(out.collected.notes);
         if out.status == Status::Cancelled {
             record.notes.push("cancelled while it ran".into());
         }
         finish(record)
+    }
+
+    /// Run a job's restore from the same snapshot; what it leaves in its
+    /// output comes back under `packages` as plain files. The record, and
+    /// the folder the job's steps mount.
+    #[allow(clippy::too_many_arguments)]
+    fn run_restore(
+        &self,
+        job: &JobRecord,
+        r: RestorePending,
+        registries: &[String],
+        packages: &Path,
+        snap_path: &Path,
+        log_path: &Path,
+        cancel: &AtomicBool,
+    ) -> (RestoreRecord, PathBuf) {
+        let files = packages.join("artifacts");
+        let mut rec = RestoreRecord {
+            image: ImageFacts {
+                name: r.image.clone(),
+                pinned: r.pinned,
+                id: None,
+                digests: Vec::new(),
+            },
+            network: match r.spec.network {
+                Network::None => "none",
+                Network::Internal => "internal",
+                Network::Gateway => "registries",
+            }
+            .into(),
+            feeds: r.feeds.clone(),
+            packages_at: r.at.clone(),
+            status: "error".into(),
+            steps: Vec::new(),
+            files: 0,
+            bytes: 0,
+            network_log: None,
+            notes: Vec::new(),
+            error: None,
+        };
+        let mut spec = r.spec;
+        let mut net: Option<JobNet> = None;
+        if spec.network == Network::Gateway {
+            match self.start_net(job, &spec.id, registries, &r.feeds, packages) {
+                Ok(n) => {
+                    spec.gateway = Some(n.gateway.clone());
+                    if let Some((host, at)) = &n.feeds_dir {
+                        spec.app_mounts.push((host.clone(), at.clone()));
+                        spec.env.extend(contain::feeds::env(&r.feeds));
+                    }
+                    net = Some(n);
+                }
+                Err(e) => {
+                    rec.error = Some(e);
+                    return (rec, files);
+                }
+            }
+        }
+        let env = net
+            .as_ref()
+            .map(|n| n.engine_env.clone())
+            .unwrap_or_default();
+        let runner = (self.inner.runner)(JobEngine::Podman, &env);
+        let mut log = match fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                rec.error = Some(format!("the log could not be opened: {e}"));
+                return (rec, files);
+            }
+        };
+        let _ = std::io::Write::write_all(&mut log, b"== restore\n");
+        let facts = jobrun::resolve_image(runner.as_ref(), spec.engine, &r.image, &mut log);
+        drop(log);
+        let facts = match facts {
+            Ok(f) => f,
+            Err(e) => {
+                rec.error = Some(e);
+                return (rec, files);
+            }
+        };
+        rec.image.id = Some(facts.id.clone());
+        rec.image.digests = facts.digests;
+        spec.image = facts.id;
+        let plan = match contain::job::plan(&spec) {
+            Ok(p) => p,
+            Err(e) => {
+                rec.error = Some(e);
+                return (rec, files);
+            }
+        };
+        let everything = |_: &str| Some(Pile::Artifacts);
+        // Over the TCP link the gateway is waited for; the socket is there
+        // before it starts.
+        let ready = net
+            .as_ref()
+            .filter(|n| n.tcp)
+            .map(|n| move || n.host.wait_ready(crate::contained::LINK_WAIT));
+        let out = jobrun::run_with(
+            runner.as_ref(),
+            &plan,
+            snap_path,
+            log_path,
+            cancel,
+            &Collect {
+                classify: &everything,
+                reports_max: 0,
+                artifacts_max: r.max,
+                dest: packages.to_path_buf(),
+            },
+            &Hooks {
+                gateway_ready: ready.as_ref().map(|f| f as &dyn Fn() -> bool),
+            },
+        );
+        if let Some(n) = &net {
+            let l = n.log();
+            write_network_log(log_path, "restore ", &l);
+            rec.network_log = Some(l);
+        }
+        drop(net);
+        // The job's steps mount this folder even when nothing came back.
+        let _ = fs::create_dir_all(&files);
+        rec.status = out.status.as_str().into();
+        rec.error = out.error;
+        rec.steps = steps_of(out.steps);
+        rec.files = out.collected.artifacts.len() as u32;
+        rec.bytes = out.collected.artifacts.iter().map(|c| c.bytes).sum();
+        // Over the cap is a failed restore: a build against part of its
+        // packages would fail in ways that hide why.
+        let over: Vec<String> = out
+            .collected
+            .notes
+            .iter()
+            .filter(|n| n.contains("over the"))
+            .cloned()
+            .collect();
+        rec.notes = out.collected.notes;
+        if rec.status == "done" && !over.is_empty() {
+            rec.status = "failed".into();
+            rec.error = Some(format!(
+                "the packages are larger than packagesMaxMb ({} files left out)",
+                over.len()
+            ));
+        }
+        (rec, files)
+    }
+
+    /// Start the app's side of one job's `registries` network: the
+    /// gateway's socket (Linux) or TCP link (Windows, where podman's
+    /// containers run in a VM), its egress list, and the job's feeds served
+    /// by the app with the broker's token added here.
+    fn start_net(
+        &self,
+        job: &JobRecord,
+        id: &str,
+        registries: &[String],
+        feeds: &[String],
+        dir: &Path,
+    ) -> Result<JobNet, String> {
+        let cfg = self.net();
+        let lead = REFUSAL_LEAD;
+        let bin = match &cfg.gateway_bin {
+            Some(b) => b.clone(),
+            None => {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("{lead} the app's own folder is not known: {e}"))?;
+                let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+                crate::contained::find_helpers(
+                    &crate::contained::helper_dirs(
+                        &exe,
+                        crate::contained::helper_arch(),
+                        crate::contained::helper_triple(),
+                        cfg!(target_os = "linux"),
+                    ),
+                    &exe_dir,
+                )?
+                .gateway
+            }
+        };
+        let mut reserved = std::collections::BTreeSet::from([crate::control_http::bind_port()]);
+        let bound = crate::control_http::BOUND_PORT.load(Ordering::Relaxed);
+        if bound != 0 {
+            reserved.insert(bound);
+        }
+        let gw_dir = job_net_dir(id);
+        let mut host_cfg =
+            contain::host::HostConfig::new(gw_dir.clone(), registries.to_vec(), reserved);
+        host_cfg.egress_ports = cfg.egress_ports.clone();
+        host_cfg.allow_private_egress = cfg.allow_private_egress;
+        if let Some(r) = &cfg.resolve {
+            host_cfg.resolve = r.clone();
+        }
+        let mut feeds_dir = None;
+        if !feeds.is_empty() {
+            let broker = cfg
+                .broker
+                .clone()
+                .or_else(crate::broker_app::installed)
+                .ok_or_else(|| format!("{lead} the credential broker is not running, so the job's feeds cannot be reached"))?;
+            host_cfg.services.insert(
+                contain::feeds::FEED_PORT,
+                feed_service(broker, job, feeds, cfg.feed_poll),
+            );
+            // The tools' configuration: the feeds' addresses, no secret.
+            let fdir = dir.join(format!("feeds-{id}"));
+            fs::create_dir_all(&fdir).map_err(|e| format!("{}: {e}", fdir.display()))?;
+            let nuget_org = registries
+                .iter()
+                .any(|h| contain::host::host_allowed(std::slice::from_ref(h), "api.nuget.org"));
+            for (name, text) in contain::feeds::files(feeds, nuget_org) {
+                fs::write(fdir.join(name), text).map_err(|e| e.to_string())?;
+            }
+            feeds_dir = Some((fdir, contain::feeds::FEEDS_AT.to_owned()));
+        }
+        let (host, link, engine_env, tcp) = start_gateway_host(host_cfg)?;
+        Ok(JobNet {
+            host,
+            gateway: JobGateway {
+                image: cfg.gateway_image,
+                bin,
+                link,
+            },
+            engine_env,
+            tcp,
+            dir: gw_dir,
+            feeds_dir,
+        })
     }
 
     /// A job's record and, while it waits or runs, its position.
@@ -1113,6 +1789,213 @@ impl StackJobs {
             self.lock().records.remove(&id);
         }
     }
+}
+
+// ---- a job's network on the app's side ---------------------------------------
+
+/// One job's `registries` network while it runs: the gateway's app side
+/// (dropping it stops it), what the plan needs to start the gateway
+/// container, and the folder of the feeds' configuration.
+struct JobNet {
+    host: contain::host::GatewayHost,
+    gateway: JobGateway,
+    /// Variables the engine client gets (the TCP link's secret).
+    engine_env: Vec<(String, String)>,
+    /// The gateway dials the app over TCP (and is waited for).
+    tcp: bool,
+    dir: PathBuf,
+    /// (host folder, container path) of the feeds' configuration.
+    feeds_dir: Option<(PathBuf, String)>,
+}
+
+impl JobNet {
+    fn log(&self) -> NetworkLog {
+        NetworkLog {
+            reached: self
+                .host
+                .reached()
+                .into_iter()
+                .map(|(h, n)| format!("{h} ({n})"))
+                .collect(),
+            feeds: self.host.served(),
+            refused: self.host.refusals(),
+        }
+    }
+}
+
+impl Drop for JobNet {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The folder of a job's gateway socket: short (a socket path is limited
+/// to about 100 bytes) and the person's own.
+fn job_net_dir(id: &str) -> PathBuf {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        crate::contained::runtime_base().join("jobs").join(id)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        std::env::temp_dir().join("chappa-ai-jobs").join(id)
+    }
+}
+
+/// A started gateway's app side, how the plan names its link, the engine
+/// client's variables, and whether it dials the app over TCP.
+type GatewayStart = (
+    contain::host::GatewayHost,
+    JobLink,
+    Vec<(String, String)>,
+    bool,
+);
+
+/// The gateway's app side on a Linux host: a socket in an owner-only
+/// folder, mounted into the gateway container.
+#[cfg(unix)]
+fn start_gateway_host(cfg: contain::host::HostConfig) -> Result<GatewayStart, String> {
+    let dir = cfg.dir.clone();
+    let host = contain::host::GatewayHost::start(cfg)
+        .map_err(|e| format!("{REFUSAL_LEAD} the job's gateway socket: {e}"))?;
+    Ok((host, JobLink::Socket(dir), Vec::new(), false))
+}
+
+/// The gateway's app side on Windows, where podman runs its containers in
+/// a VM: one TCP listener on the address the VM reaches the host on, with
+/// a secret only the gateway container gets.
+#[cfg(windows)]
+fn start_gateway_host(cfg: contain::host::HostConfig) -> Result<GatewayStart, String> {
+    use contain::machine::EngineState;
+    let machine = match crate::contained::engine_state() {
+        EngineState::Ready(m) => m,
+        other => return Err(format!("{REFUSAL_LEAD} {}", other.say())),
+    };
+    let at = crate::contained::link_address(machine.as_ref())
+        .map_err(|e| format!("{REFUSAL_LEAD} {e}"))?;
+    let secret = crate::control_http::random_hex(32).map_err(|e| e.to_string())?;
+    let host = contain::host::GatewayHost::start_tcp(
+        cfg,
+        contain::host::TcpLink {
+            bind: at.bind,
+            secret: secret.clone(),
+            control: None,
+            broker: None,
+        },
+    )
+    .map_err(|e| {
+        format!(
+            "{REFUSAL_LEAD} the app could not listen on {} for the job's gateway ({e})",
+            at.bind
+        )
+    })?;
+    let port = host.addr().map(|a| a.port()).unwrap_or(0);
+    Ok((
+        host,
+        JobLink::Tcp(format!("{}:{port}", at.dial)),
+        vec![(contain::plan::GATEWAY_SECRET_ENV.to_owned(), secret)],
+        true,
+    ))
+}
+
+/// The broker caller a job's feed calls are made as: the job's requester,
+/// so a gated call waits in the person's list as theirs.
+pub fn feed_actor(job: &JobRecord) -> broker::engine::Actor {
+    match &job.requester {
+        Requester::Person => broker::engine::Actor {
+            kind: "person",
+            label: format!("you (stack job {})", job.id),
+            process_id: None,
+            project: Some(job.project_id),
+        },
+        Requester::Agent { process_id, label } => broker::engine::Actor {
+            kind: "agent",
+            label: match label {
+                Some(n) => format!("agent {process_id} ({n}), stack job {}", job.id),
+                None => format!("agent {process_id}, stack job {}", job.id),
+            },
+            process_id: Some(*process_id),
+            project: Some(job.project_id),
+        },
+    }
+}
+
+/// The app's service behind a job's feed port: each connection one feed
+/// request, decided by the broker as the job's requester.
+pub fn feed_service(
+    broker: Arc<broker::engine::Broker>,
+    job: &JobRecord,
+    feeds: &[String],
+    poll: std::time::Duration,
+) -> contain::host::Service {
+    let actor = feed_actor(job);
+    let names = feeds.to_vec();
+    let reason = Some(format!(
+        "stack job {} ({} / {}){}",
+        job.id,
+        job.component,
+        job.job,
+        job.reason
+            .as_deref()
+            .map(|r| format!(": {r}"))
+            .unwrap_or_default()
+    ));
+    let public = format!(
+        "http://{}:{}",
+        contain::plan::GATEWAY_HOST,
+        contain::feeds::FEED_PORT
+    );
+    Arc::new(move |conn: &mut dyn contain::host::Conn| {
+        broker::feed::Feeds {
+            broker: &broker,
+            actor: actor.clone(),
+            names: names.clone(),
+            public: public.clone(),
+            reason: reason.clone(),
+            poll,
+        }
+        .serve(conn)
+    })
+}
+
+/// Append what a network let through to the job's log.
+fn write_network_log(log_path: &Path, phase: &str, l: &NetworkLog) {
+    use std::io::Write as _;
+    let Ok(mut f) = fs::OpenOptions::new().append(true).open(log_path) else {
+        return;
+    };
+    for h in &l.reached {
+        let _ = writeln!(f, "== {phase}network: reached {h}");
+    }
+    for h in &l.feeds {
+        let _ = writeln!(f, "== {phase}feed: {h}");
+    }
+    for h in &l.refused {
+        let _ = writeln!(f, "== {phase}network: refused {h}");
+    }
+}
+
+fn steps_of(steps: Vec<jobrun::StepOutcome>) -> Vec<StepRecord> {
+    steps
+        .into_iter()
+        .map(|s| StepRecord {
+            argv: s.argv,
+            exit: s.exit,
+            timed_out: s.timed_out,
+            cancelled: s.cancelled,
+            millis: s.millis,
+        })
+        .collect()
+}
+
+fn files_of(files: Vec<jobrun::Copied>) -> Vec<FileRecord> {
+    files
+        .into_iter()
+        .map(|c| FileRecord {
+            path: c.path,
+            bytes: c.bytes,
+        })
+        .collect()
 }
 
 fn position_in(st: &State, r: &JobRecord) -> Option<usize> {
@@ -1450,6 +2333,8 @@ pub fn request(
         allowed_mounts: installed_mounts(),
         keep: mount_keep(home.as_deref(), &app, &all, &extra),
         machine: cfg!(windows),
+        registries: installed_registries(),
+        feeds_available: feed_services(state, auth.project_id),
     })?;
     log::info!(
         "[jobs] {} queued {component}/{job} in project {} ({})",
@@ -1458,6 +2343,19 @@ pub fn request(
         queued.id
     );
     Ok(queued)
+}
+
+/// The names of the project's broker services a job may use as a feed: the
+/// HTTP ones.
+fn feed_services(state: &ControlState, project: u32) -> Vec<String> {
+    crate::broker_app::installed()
+        .or_else(|| state.broker.clone())
+        .map(|b| b.services_for(Some(project)))
+        .unwrap_or_default()
+        .iter()
+        .filter(|v| v["http"].is_string())
+        .filter_map(|v| v["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// `POST /stack/jobs`.
@@ -1763,6 +2661,65 @@ pub fn stack_job_cancel(window: tauri::Window, id: String) -> Result<Value, Stri
     Ok(record_json(&r, None))
 }
 
+/// The person's registry list as it counts now.
+pub fn installed_registries() -> Vec<String> {
+    app_store()
+        .map(|s| effective_registries(&stored_registries(&s), &crate::touch_gate::granted))
+        .unwrap_or_else(|_| DEFAULT_REGISTRIES.iter().map(|h| (*h).to_owned()).collect())
+}
+
+/// Settings: the registry list as stored, whether it counts, and the
+/// defaults it replaces.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistriesDto {
+    pub hosts: Vec<String>,
+    /// The stored list is covered by the person's grant (an empty one
+    /// means the defaults).
+    pub approved: bool,
+    pub defaults: Vec<String>,
+}
+
+#[tauri::command]
+pub fn job_registries() -> Result<RegistriesDto, String> {
+    let store = app_store()?;
+    let hosts = stored_registries(&store);
+    let approved = hosts.is_empty()
+        || crate::touch_gate::granted(
+            ActionKind::JobRegistries,
+            REGISTRIES_TARGET,
+            &registries_hash(&hosts),
+        );
+    Ok(RegistriesDto {
+        hosts,
+        approved,
+        defaults: DEFAULT_REGISTRIES.iter().map(|h| (*h).to_owned()).collect(),
+    })
+}
+
+#[tauri::command]
+pub fn set_job_registries(
+    window: tauri::Window,
+    hosts: Vec<String>,
+) -> Result<RegistriesDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let store = app_store()?;
+    set_registries(&store, &crate::touch_gate::require, hosts)?;
+    job_registries()
+}
+
+/// Open the folder a job's reports and artifacts were brought back to in
+/// the file manager.
+#[tauri::command]
+pub fn stack_job_open_folder(window: tauri::Window, id: String) -> Result<(), String> {
+    crate::sources::main_window_only(&window)?;
+    let state = serving()?;
+    state.stack_jobs.get(&id).map_err(text)?;
+    let dir = state.stack_jobs.job_dir(&id).map_err(text)?.join("out");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::open_path::open_folder(&dir)
+}
+
 /// The folder a job's reports and artifacts were brought back to, for the
 /// person to open.
 #[tauri::command]
@@ -1811,6 +2768,9 @@ mod tests {
             engine: "podman".into(),
             os: "linux".into(),
             network: "none".into(),
+            feeds: vec![],
+            restore: None,
+            network_log: None,
             caps: Caps {
                 memory_mb: 1,
                 cpus: 1.0,
@@ -1949,6 +2909,70 @@ mod tests {
         // …and slot 0 of a one-slot stack.
         stack.slots.count = 1;
         assert_eq!(agent_slot(&stack, project, &elsewhere, &active), Some(0));
+    }
+
+    /// The registry list a job reaches is the person's only with their
+    /// grant over exactly that list; otherwise (a hand-written list, or
+    /// none) it is the public registries, and never a container registry.
+    #[test]
+    fn a_stored_registry_list_counts_only_with_the_persons_grant() {
+        let list = vec!["nuget.corp.example".to_owned()];
+        let defaults: Vec<String> = DEFAULT_REGISTRIES.iter().map(|h| (*h).to_owned()).collect();
+        let none = |_: ActionKind, _: &str, _: &str| false;
+        assert_eq!(effective_registries(&list, &none), defaults);
+        let other = |k: ActionKind, t: &str, h: &str| {
+            k == ActionKind::JobRegistries
+                && t == REGISTRIES_TARGET
+                && h == registries_hash(&["*.example".to_owned()])
+        };
+        assert_eq!(effective_registries(&list, &other), defaults);
+        let right = |k: ActionKind, t: &str, h: &str| {
+            k == ActionKind::JobRegistries
+                && t == REGISTRIES_TARGET
+                && h == registries_hash(&["nuget.corp.example".to_owned()])
+        };
+        assert_eq!(effective_registries(&list, &right), list);
+        // The defaults reach package registries, not image registries.
+        for h in &defaults {
+            assert!(!h.contains("docker") && !h.contains("ghcr") && !h.contains("quay"));
+        }
+        // Names only: no addresses, ports or bare words.
+        for bad in [
+            "10.0.0.5",
+            "localhost",
+            "a.b:443",
+            "http://a.b",
+            "*.",
+            "a b.c",
+            "1.2.3.4",
+        ] {
+            assert!(registry_host_refusal(bad).is_some(), "{bad}");
+        }
+        for good in ["registry.npmjs.org", "*.pkg.example.com"] {
+            assert!(registry_host_refusal(good).is_none(), "{good}");
+        }
+    }
+
+    /// A feed call from a job is made as the job's requester (an agent's
+    /// own process, or the person), so a gated one waits in the person's
+    /// list under that name, in the job's project.
+    #[test]
+    fn a_feed_call_is_made_as_the_jobs_requester() {
+        let mut r = record(
+            3,
+            Requester::Agent {
+                process_id: 7,
+                label: Some("builder".into()),
+            },
+        );
+        let a = feed_actor(&r);
+        assert_eq!(a.kind, "agent");
+        assert_eq!(a.process_id, Some(7));
+        assert_eq!(a.project, Some(3));
+        assert!(a.label.contains("agent 7 (builder)") && a.label.contains("stack job j1"));
+        r.requester = Requester::Person;
+        let p = feed_actor(&r);
+        assert_eq!((p.kind, p.process_id, p.project), ("person", None, Some(3)));
     }
 
     #[test]

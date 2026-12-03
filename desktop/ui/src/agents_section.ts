@@ -47,8 +47,10 @@ import {
   containedEngineState,
   forgetRunAsPassword,
   jobMounts,
+  jobRegistries,
   setAgentJobsPolicy,
   setJobMounts,
+  setJobRegistries,
   startPodmanMachine,
   storeRunAsPassword,
   type AccountReportDto,
@@ -56,6 +58,7 @@ import {
   type AgentJobsPolicyDto,
   type ContainedEngineStateDto,
   type JobMountsDto,
+  type JobRegistriesDto,
 } from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
@@ -211,6 +214,23 @@ export const MOUNTS_HINT =
   "may name only folders inside these; your home itself, credential folders, the app's folders, projects and " +
   "engine sockets are refused whatever is listed. Changing the list asks for your security key.";
 
+/** The hosts jobs on the registries network may reach (Tauri by default). */
+export interface JobRegistriesApi {
+  get(): Promise<JobRegistriesDto>;
+  /** Asks for the security key when the gate is on. */
+  set(hosts: string[]): Promise<JobRegistriesDto>;
+}
+
+const tauriRegistries: JobRegistriesApi = { get: jobRegistries, set: setJobRegistries };
+
+/** Under the registries list. */
+export const REGISTRIES_HINT =
+  "Package registries a stack job with `network: registries` may reach over HTTPS, one host per line (a name, or " +
+  "*.domain for every name under it). Empty means the public npm, NuGet, PyPI, crates and Maven Central " +
+  "registries. Names that resolve to a private address are refused whatever is listed, and container image " +
+  "registries are never reached from inside a job. A job's private feeds go through the credential broker " +
+  "instead. Changing the list asks for your security key.";
+
 export interface AgentsSectionOptions {
   store: AgentToolsStore;
   settings: SettingsStore;
@@ -224,6 +244,8 @@ export interface AgentsSectionOptions {
   jobs?: AgentJobsApi;
   /** The folders jobs may read; tests pass a fake. */
   mounts?: JobMountsApi;
+  /** The registries jobs may reach; tests pass a fake. */
+  registries?: JobRegistriesApi;
   /** Podman's state for contained tools; tests pass a fake. */
   engine?: ContainedEngineApi;
 }
@@ -394,7 +416,9 @@ export class AgentsSection {
         "(orphans of a hard restart or a mid-close docker hiccup) and kill them — at app start and on the bridge probe.",
     );
 
-    this.element.appendChild(this.jobsSetting(opts.jobs ?? tauriJobs, opts.mounts ?? tauriMounts));
+    this.element.appendChild(
+      this.jobsSetting(opts.jobs ?? tauriJobs, opts.mounts ?? tauriMounts, opts.registries ?? tauriRegistries),
+    );
 
     this.sync(this.store.get());
     this.syncSettings(this.settings.get());
@@ -403,7 +427,7 @@ export class AgentsSection {
   /** "Stack jobs agents may ask for": container jobs only, or host jobs
    *  each approved with the key. What counts is what the app reports back
    *  (a wider setting without the person's grant reads as the default). */
-  private jobsSetting(api: AgentJobsApi, mounts: JobMountsApi): HTMLElement {
+  private jobsSetting(api: AgentJobsApi, mounts: JobMountsApi, registries: JobRegistriesApi): HTMLElement {
     const section = settingsSection("Stack jobs");
     const select = document.createElement("select");
     select.style.cssText = SELECT_CSS;
@@ -447,7 +471,62 @@ export class AgentsSection {
     section.card.appendChild(settingsRow("Agents may ask for", select, JOBS_HINT));
     section.card.appendChild(note);
     section.card.appendChild(this.mountsSetting(mounts));
+    section.card.appendChild(this.registriesSetting(registries));
     return section.element;
+  }
+
+  /** "Registries jobs may reach": the person's list, saved with the key;
+   *  empty means the public registries. What is shown is what the app
+   *  reports back. */
+  private registriesSetting(api: JobRegistriesApi): HTMLElement {
+    const box = document.createElement("div");
+    const area = document.createElement("textarea");
+    area.dataset.field = "jobRegistries";
+    area.rows = 3;
+    area.spellcheck = false;
+    area.style.cssText = "width:100%;box-sizing:border-box;font:var(--ui-size-caption) var(--ui-font-mono);";
+    area.disabled = true;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = "Use these registries";
+    save.dataset.action = "saveJobRegistries";
+    save.disabled = true;
+    const note = hint("");
+    note.className = "chappa-job-registries-note";
+    let shown: string[] = [];
+    const apply = (dto: JobRegistriesDto | undefined): void => {
+      if (!dto) return;
+      shown = dto.hosts;
+      area.value = dto.hosts.join("\n");
+      area.placeholder = dto.defaults.join("\n");
+      area.disabled = false;
+      save.disabled = false;
+      note.textContent = dto.approved
+        ? dto.hosts.length === 0
+          ? `Jobs reach the public registries: ${dto.defaults.join(", ")}.`
+          : ""
+        : "The stored list is not approved with your key, so jobs reach the public registries only.";
+    };
+    save.addEventListener("click", () => {
+      const want = area.value
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "");
+      save.disabled = true;
+      api
+        .set(want)
+        .then(apply)
+        .catch((err: unknown) => {
+          area.value = shown.join("\n");
+          save.disabled = false;
+          note.textContent = String(err);
+        });
+    });
+    api.get().then(apply, () => {
+      note.textContent = "The list could not be read.";
+    });
+    box.append(settingsRow("Registries jobs may reach", area, REGISTRIES_HINT), save, note);
+    return box;
   }
 
   /** "Folders jobs may read": the person's list, saved with the key. What

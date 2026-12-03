@@ -12,14 +12,26 @@
 //! - **caps**: memory (swap included), CPUs and a process limit on every
 //!   step; no capabilities beyond the few a build's file handling needs
 //!   (all namespaced under rootless podman), no privilege gain;
-//! - **network**: `none`, or an internal network with no route out. The
-//!   proxied `registries` policy is not offered by this runner;
+//! - **network**: `none`; an internal network with no route out; or the
+//!   `registries` network: an internal network whose only peer is a
+//!   gateway container that forwards to the app's side, where an HTTPS
+//!   `CONNECT` reaches only the hosts on the person's registry list (public
+//!   addresses only) and the job's private feeds are served by the app
+//!   itself, which adds their token ([`crate::host`]). Linux containers
+//!   only: Docker's Windows containers have no internal network, so a
+//!   Windows job gets its packages from a Linux restore job instead (see
+//!   the app's runner), mounted read-only;
+//! - **folders of the app's own** for this job (its feed configuration,
+//!   packages restored for it): read-only, holding only what the app wrote;
 //! - nothing of the app's: no engine socket, no token, no variable that
 //!   would point a client at an engine ([`crate::plan::REFUSED_ENV`]).
 
 use std::path::{Path, PathBuf};
 
-use crate::plan::{host_path, is_engine_socket, mount_source, HostOs, Keep};
+use crate::plan::{
+    host_path, is_engine_socket, mount_source, proxy_env, HostOs, Keep, GATEWAY_BIN, GATEWAY_DIR,
+    GATEWAY_HOST, GATEWAY_SECRET_ENV, PROXY_PORT,
+};
 
 /// The engine program a job runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +61,30 @@ pub enum Os {
 pub enum Network {
     None,
     Internal,
+    /// An internal network with the job's gateway on it ([`JobGateway`]).
+    Gateway,
+}
+
+/// How a `registries` job's gateway reaches the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobLink {
+    /// The gateway folder on a Linux host (its socket and port list),
+    /// mounted read-only.
+    Socket(PathBuf),
+    /// `address:port` as the machine VM reaches the host; the secret goes to
+    /// the gateway container by name ([`GATEWAY_SECRET_ENV`], from the
+    /// engine client's own variables).
+    Tcp(String),
+}
+
+/// The gateway of a `registries` job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobGateway {
+    /// A small base image; the gateway program is mounted.
+    pub image: String,
+    /// The gateway program on the host (a static Linux build).
+    pub bin: PathBuf,
+    pub link: JobLink,
 }
 
 /// One step to run.
@@ -91,6 +127,12 @@ pub struct JobSpec {
     pub cpus: f64,
     pub pids_limit: u32,
     pub network: Network,
+    /// With [`Network::Gateway`]: the gateway.
+    pub gateway: Option<JobGateway>,
+    /// Folders the app made for this job (host folder, container path),
+    /// mounted read-only. Not on the person's list: they hold only what the
+    /// app wrote (the feeds' configuration, packages restored for the job).
+    pub app_mounts: Vec<(PathBuf, String)>,
     pub env: Vec<(String, String)>,
 }
 
@@ -131,6 +173,8 @@ pub struct JobPlan {
     pub source_volume: String,
     pub output_volume: String,
     pub network: Option<String>,
+    /// The gateway container's name (`registries` only).
+    pub gateway: Option<String>,
     pub create: Vec<Vec<String>>,
     pub load: Load,
     pub steps: Vec<StepRun>,
@@ -287,6 +331,37 @@ pub fn check_mounts(spec: &JobSpec) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// The app's own folders for the job, as the engine is told them: each at
+/// a container path of its own, never over the source, the output, a cache
+/// or an extra mount.
+fn check_app_mounts(spec: &JobSpec) -> Result<Vec<(String, String)>, String> {
+    let norm = |p: &str| {
+        let p = p.replace('\\', "/").trim_end_matches('/').to_owned();
+        if spec.os == Os::Windows {
+            p.to_ascii_lowercase()
+        } else {
+            p
+        }
+    };
+    let nested = |a: &str, b: &str| {
+        let (a, b) = (norm(a), norm(b));
+        a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+    };
+    let mut taken: Vec<String> = vec![spec.source_at.clone(), spec.output_at.clone()];
+    taken.extend(spec.caches.iter().map(|(_, at)| at.clone()));
+    taken.extend(spec.mounts.iter().map(|(_, at)| at.clone()));
+    let mut out = Vec::new();
+    for (host, at) in &spec.app_mounts {
+        container_path(spec.os, "app folder", at)?;
+        if let Some(t) = taken.iter().find(|t| nested(t, at)) {
+            return refuse(format!("the app's folder at `{at}` overlaps `{t}`"));
+        }
+        taken.push(at.clone());
+        out.push((engine_source(spec.host, spec.machine, host)?, at.clone()));
+    }
+    Ok(out)
+}
+
 /// The variable names a job never gets.
 fn check_env(env: &[(String, String)]) -> Result<(), String> {
     for (k, v) in env {
@@ -346,6 +421,20 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
             "an internal network is not offered for Windows containers; use `network: none`",
         );
     }
+    if spec.network == Network::Gateway {
+        if spec.os == Os::Windows {
+            return refuse(
+                "Windows containers reach no registry (Docker gives them no internal network); \
+                 restore their packages with a Linux `restore` job",
+            );
+        }
+        if spec.engine != Engine::Podman {
+            return refuse("the registries network runs under rootless podman only");
+        }
+        if spec.gateway.is_none() {
+            return refuse("the registries network needs the app's gateway");
+        }
+    }
     if spec.steps.is_empty() {
         return refuse("a job needs at least one step");
     }
@@ -376,6 +465,7 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
     }
     check_env(&spec.env)?;
     let mounts = check_mounts(spec)?;
+    let app_mounts = check_app_mounts(spec)?;
     for s in &spec.steps {
         if s.argv.is_empty() || s.argv[0].is_empty() {
             return refuse("a step has no program");
@@ -419,7 +509,7 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
     }
     let network = match spec.network {
         Network::None => None,
-        Network::Internal => {
+        Network::Internal | Network::Gateway => {
             let n = format!("chappa-job-{id}");
             create.push(vec![
                 "network".into(),
@@ -432,6 +522,64 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
             Some(n)
         }
     };
+    let mut uplink: Option<String> = None;
+    let mut gateway_name: Option<String> = None;
+    if let (Network::Gateway, Some(gw), Some(net)) = (spec.network, &spec.gateway, &network) {
+        let name = format!("chappa-job-{id}-gw");
+        let bin = engine_source(spec.host, spec.machine, &gw.bin)?;
+        let mut run: Vec<String> = vec![
+            "run".into(),
+            "-d".into(),
+            "--name".into(),
+            name.clone(),
+            "--label".into(),
+            label.clone(),
+            "--network".into(),
+            net.clone(),
+        ];
+        if matches!(gw.link, JobLink::Tcp(_)) {
+            // Its own way to the app: a network with a route out, which the
+            // job's containers are never on.
+            let up = format!("chappa-job-{id}-up");
+            create.push(vec![
+                "network".into(),
+                "create".into(),
+                "--label".into(),
+                label.clone(),
+                up.clone(),
+            ]);
+            run.extend(["--network".into(), up.clone()]);
+            uplink = Some(up);
+        }
+        run.extend(["--network-alias".into(), GATEWAY_HOST.into()]);
+        run.extend(crate::plan::hardening());
+        run.extend([
+            "--read-only".into(),
+            "--memory=256m".into(),
+            "-v".into(),
+            format!("{bin}:{GATEWAY_BIN}:ro"),
+        ]);
+        let args: Vec<String> = match &gw.link {
+            JobLink::Socket(dir) => {
+                let dir = engine_source(spec.host, spec.machine, dir)?;
+                run.extend(["-v".into(), format!("{dir}:{GATEWAY_DIR}:ro")]);
+                vec!["--dir".into(), GATEWAY_DIR.into()]
+            }
+            JobLink::Tcp(app) => {
+                if app.is_empty() || app.starts_with('-') || app.contains(char::is_whitespace) {
+                    return refuse(format!("\"{app}\" is not an address:port for the gateway"));
+                }
+                run.extend(["-e".into(), GATEWAY_SECRET_ENV.into()]);
+                vec!["--app".into(), app.clone()]
+            }
+        };
+        run.extend(["--entrypoint".into(), GATEWAY_BIN.into(), gw.image.clone()]);
+        run.extend(args);
+        run.extend(["--proxy-port".into(), PROXY_PORT.to_string()]);
+        plain("gateway image", &gw.image)?;
+        create.push(run);
+        gateway_name = Some(name);
+    }
 
     // The options every container of the job gets.
     let mut common: Vec<String> = vec!["--label".into(), label.clone()];
@@ -482,11 +630,23 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
             args.push("--mount".into());
             args.push(mount_bind(e, host, at));
         }
+        for (host, at) in &app_mounts {
+            args.push("--mount".into());
+            args.push(mount_bind(e, host, at));
+        }
         args.push("-w".into());
         args.push(spec.workdir.clone());
         for (k, v) in &spec.env {
             args.push("-e".into());
             args.push(format!("{k}={v}"));
+        }
+        if spec.network == Network::Gateway {
+            // Every client that honours them leaves only through the
+            // gateway's proxy; the feeds (on the gateway) go direct.
+            for (k, v) in proxy_env(None) {
+                args.push("-e".into());
+                args.push(format!("{k}={v}"));
+            }
         }
         args.push(spec.image.clone());
         args.extend(s.argv.iter().cloned());
@@ -599,16 +759,29 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
         ]);
         cleanup.push(vec!["rm".into(), "-f".into(), saver]);
     }
+    if let Some(g) = &gateway_name {
+        cleanup.push(vec![
+            "rm".into(),
+            "-f".into(),
+            "-t".into(),
+            "0".into(),
+            g.clone(),
+        ]);
+    }
     cleanup.push(vec!["volume".into(), "rm".into(), "-f".into(), src.clone()]);
     cleanup.push(vec!["volume".into(), "rm".into(), "-f".into(), out.clone()]);
     if let Some(n) = &network {
         cleanup.push(vec!["network".into(), "rm".into(), "-f".into(), n.clone()]);
+    }
+    if let Some(n) = uplink {
+        cleanup.push(vec!["network".into(), "rm".into(), "-f".into(), n]);
     }
     Ok(JobPlan {
         program: e.program().to_owned(),
         source_volume: src,
         output_volume: out,
         network,
+        gateway: gateway_name,
         create,
         load,
         steps,
@@ -651,7 +824,97 @@ mod tests {
             cpus: 1.5,
             pids_limit: 4096,
             network: Network::None,
+            gateway: None,
+            app_mounts: Vec::new(),
             env: vec![("CI".into(), "1".into())],
+        }
+    }
+
+    fn gateway(link: JobLink) -> JobGateway {
+        JobGateway {
+            image: "docker.io/library/alpine:3.20".into(),
+            bin: "/opt/app/chappa-gateway".into(),
+            link,
+        }
+    }
+
+    /// A `registries` job: its steps are on an internal network whose
+    /// only peer is the gateway, with the proxy variables set; the gateway
+    /// is hardened, mounts only its program and the app's folder
+    /// read-only, and goes with the job.
+    #[test]
+    fn a_registries_job_reaches_out_only_through_its_gateway() {
+        let mut s = spec();
+        s.network = Network::Gateway;
+        s.gateway = Some(gateway(JobLink::Socket(
+            "/run/user/1/chappa-ai/jx/gw".into(),
+        )));
+        let p = plan(&s).unwrap();
+        let a = &p.steps[0].args;
+        assert!(has(a, "--network=chappa-job-j1a2b3"), "{a:?}");
+        assert!(has(a, "HTTPS_PROXY=http://chappa-gateway:3128"));
+        assert!(a.iter().any(|w| w.starts_with("NO_PROXY=chappa-gateway")));
+        assert!(p
+            .create
+            .iter()
+            .any(|c| c[..3] == ["network", "create", "--internal"]));
+        // No network with a route out on a Linux host.
+        assert!(!p
+            .create
+            .iter()
+            .any(|c| c[..2] == ["network", "create"] && !c.contains(&"--internal".to_string())));
+        let gw = p.create.last().unwrap();
+        assert_eq!(gw[..2], ["run", "-d"]);
+        assert!(has(gw, "--cap-drop=ALL") && has(gw, "--read-only"));
+        assert!(has(gw, "/opt/app/chappa-gateway:/opt/chappa/gateway:ro"));
+        assert!(has(gw, "/run/user/1/chappa-ai/jx/gw:/run/chappa-gw:ro"));
+        assert!(!gw.iter().any(|w| w.contains("chappa-job-j1a2b3-src")));
+        assert_eq!(p.gateway.as_deref(), Some("chappa-job-j1a2b3-gw"));
+        assert!(p
+            .cleanup
+            .iter()
+            .any(|c| c.ends_with(&["chappa-job-j1a2b3-gw".to_string()])));
+        // Over the TCP link: an uplink only the gateway is on, the secret
+        // by name.
+        s.machine = false;
+        s.gateway = Some(gateway(JobLink::Tcp("172.20.0.1:40001".into())));
+        let p = plan(&s).unwrap();
+        let gw = p.create.last().unwrap();
+        assert!(has(gw, "chappa-job-j1a2b3-up") && has(gw, GATEWAY_SECRET_ENV));
+        assert!(!p.steps[0].args.iter().any(|w| w.contains("-up")));
+        assert!(p
+            .cleanup
+            .iter()
+            .any(|c| c.ends_with(&["chappa-job-j1a2b3-up".to_string()])));
+        // Never for Windows containers, never without the gateway, never
+        // under docker.
+        let mut w = s.clone();
+        w.os = Os::Windows;
+        w.engine = Engine::Docker;
+        assert!(plan(&w).unwrap_err().contains("restore"));
+        let mut d = s.clone();
+        d.engine = Engine::Docker;
+        assert!(plan(&d).is_err());
+        let mut n = s.clone();
+        n.gateway = None;
+        assert!(plan(&n).is_err());
+    }
+
+    /// The app's own folders are read-only and never over the source, the
+    /// output or a cache.
+    #[test]
+    fn the_apps_folders_for_a_job_are_read_only_and_apart() {
+        let mut s = spec();
+        s.app_mounts = vec![("/cfg/jobs/j1/feeds".into(), "/chappa/feeds".into())];
+        let p = plan(&s).unwrap();
+        assert!(has(
+            &p.steps[0].args,
+            "type=bind,source=/cfg/jobs/j1/feeds,target=/chappa/feeds,ro=true"
+        ));
+        for at in ["/src", "/src/x", "/out", "/root/.npm/a", "/"] {
+            let mut s = spec();
+            s.app_mounts = vec![("/cfg/x".into(), at.into())];
+            assert!(plan(&s).is_err(), "{at}");
         }
     }
 
@@ -833,5 +1096,72 @@ mod tests {
             &p2.steps[0].args,
             "type=bind,source=/mnt/d/sdk/net8,target=/sdk,ro=true"
         ));
+    }
+
+    /// On a Windows host: the restore is a Linux job under podman in its
+    /// machine VM, on the registries network, its gateway dialling the app
+    /// over TCP with the secret passed by name and its feed configuration
+    /// mounted through the VM's drive share; the Windows build then runs
+    /// under docker with Hyper-V isolation and no network, the restored
+    /// packages mounted read-only from the app's folder.
+    #[test]
+    fn a_windows_build_reads_packages_a_linux_restore_fetched_with_no_network_of_its_own() {
+        let app = r"C:\Users\p\AppData\Roaming\app\stack-jobs\j1a2b3";
+        let mut restore = spec();
+        restore.id = "j1a2b3r".into();
+        restore.host = HostOs::Windows;
+        restore.machine = true;
+        restore.keep = vec![Keep::Home(r"C:\Users\p".into())];
+        restore.allowed_mounts = Vec::new();
+        restore.network = Network::Gateway;
+        restore.gateway = Some(JobGateway {
+            image: "docker.io/library/alpine:3.20".into(),
+            bin: r"C:\Program Files\app\helpers\linux-x86_64\chappa-gateway".into(),
+            link: JobLink::Tcp("172.24.0.1:40001".into()),
+        });
+        restore.app_mounts = vec![(
+            format!(r"{app}\restore\feeds-j1a2b3r").into(),
+            "/chappa/feeds".into(),
+        )];
+        let r = plan(&restore).unwrap();
+        assert_eq!(r.program, "podman");
+        let gw = r.create.last().unwrap();
+        assert!(has(gw, "--app") && has(gw, "172.24.0.1:40001"), "{gw:?}");
+        assert!(has(gw, GATEWAY_SECRET_ENV));
+        assert!(!gw
+            .iter()
+            .any(|w| w.contains('=') && w.starts_with(GATEWAY_SECRET_ENV)));
+        assert!(has(
+            gw,
+            "/mnt/c/Program Files/app/helpers/linux-x86_64/chappa-gateway:/opt/chappa/gateway:ro"
+        ));
+        assert!(has(
+            &r.steps[0].args,
+            "type=bind,source=/mnt/c/Users/p/AppData/Roaming/app/stack-jobs/j1a2b3/restore/feeds-j1a2b3r,target=/chappa/feeds,ro=true"
+        ));
+        let mut build = spec();
+        build.engine = Engine::Docker;
+        build.os = Os::Windows;
+        build.host = HostOs::Windows;
+        build.source_at = r"C:\src".into();
+        build.workdir = r"C:\src".into();
+        build.output_at = r"C:\out".into();
+        build.caches = Vec::new();
+        build.keep = vec![Keep::Home(r"C:\Users\p".into())];
+        build.app_mounts = vec![(
+            format!(r"{app}\restore\artifacts").into(),
+            r"C:\packages".into(),
+        )];
+        let b = plan(&build).unwrap();
+        let a = &b.steps[0].args;
+        assert!(
+            has(a, "--network=none") && has(a, "--isolation=hyperv"),
+            "{a:?}"
+        );
+        assert!(has(
+            a,
+            &format!(r"type=bind,source={app}\restore\artifacts,target=C:\packages,readonly")
+        ));
+        assert!(b.gateway.is_none() && b.network.is_none());
     }
 }

@@ -348,6 +348,9 @@ fn job_record(id: &str, pid: u32) -> app_lib::stack_jobs::JobRecord {
         engine: "podman".into(),
         os: "linux".into(),
         network: "none".into(),
+        feeds: vec![],
+        restore: None,
+        network_log: None,
         caps: Caps {
             memory_mb: 512,
             cpus: 1.0,

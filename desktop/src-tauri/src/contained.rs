@@ -456,7 +456,7 @@ pub fn helper_arch() -> &'static str {
     }
 }
 
-fn helper_triple() -> &'static str {
+pub(crate) fn helper_triple() -> &'static str {
     if cfg!(target_arch = "aarch64") {
         "aarch64-unknown-linux-musl"
     } else {
@@ -603,7 +603,7 @@ pub fn windows_extra_keep(
 /// limited to about 100 bytes), else the temp folder. Windows: the
 /// person's local app-data folder. Owner-only either way.
 #[cfg(any(target_os = "linux", windows))]
-fn runtime_base() -> PathBuf {
+pub(crate) fn runtime_base() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA")
     } else {
@@ -639,7 +639,7 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Where the gateway reaches the app over the TCP link on this host.
 #[cfg(any(target_os = "linux", windows))]
-fn link_address(
+pub(crate) fn link_address(
     machine: Option<&contain::machine::Machine>,
 ) -> Result<contain::machine::ListenAt, String> {
     use contain::engine::Engine as _;

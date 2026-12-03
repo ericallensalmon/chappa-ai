@@ -764,6 +764,30 @@ a_changed_job_definition_is_refused_until_trusted_again @unix
 jobs_of_one_instance_run_one_at_a_time_in_order @unix
 a_job_record_holds_its_snapshot_image_caps_steps_and_results @unix
 the_job_client_reaches_only_its_own_agents_jobs_over_the_control_socket @unix
+# A job's network: `registries` reaches only the hosts on the person's list
+# (their grant, else the public package registries), only through its
+# gateway, never directly; never for Windows containers, whose packages
+# come from a Linux restore mounted read-only into a step with no network.
+# Private feeds: reads of the job's own feeds only, decided by the broker as
+# the job's requester, the token added on the app's side and never inside.
+# A crash leaves nothing a later start does not sweep, and the sweep takes
+# only what carries a job's label.
+a_registries_job_reaches_out_only_through_its_gateway
+the_apps_folders_for_a_job_are_read_only_and_apart
+a_windows_build_reads_packages_a_linux_restore_fetched_with_no_network_of_its_own
+a_restore_job_is_a_linux_job_whose_output_is_the_packages
+a_stored_registry_list_counts_only_with_the_persons_grant
+a_feed_call_is_made_as_the_jobs_requester
+the_feed_files_point_at_the_gateway_and_hold_no_secret
+a_location_under_the_base_comes_back_through_the_feed
+a_secret_split_across_reads_is_still_replaced
+a_feed_request_gets_the_token_added_app_side_and_never_back
+a_job_reads_only_its_own_feeds
+a_gated_feed_call_waits_for_the_person_as_the_jobs_requester
+a_job_objects_name_carries_its_id
+a_registries_job_reaches_only_listed_hosts_through_its_gateway @linux
+a_crash_sweep_removes_only_labelled_job_leftovers @linux
+a_feeds_job_gets_the_credential_added_app_side_and_the_container_never_sees_it @linux
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
@@ -962,6 +986,7 @@ a link with hidden characters, spaces or another scheme is refused, never altere
 lists the declared jobs with where they run, and a refused one cannot run
 an untrusted definition runs nothing and says why
 job folders show what counts and a refused change goes back to the saved list
+job registries show the public defaults when none are stored and a refused change goes back
 
 [node]
 gh missing gives an empty list and one clear error

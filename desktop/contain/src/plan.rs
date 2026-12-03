@@ -554,7 +554,7 @@ fn bind(src: &str, dst: &str, mode: &str) -> String {
 /// The options every container of a contained agent gets: no capabilities,
 /// no privilege gain, the person's own id inside (so the worktree keeps its
 /// owner and the sockets their owner-only mode).
-fn hardening() -> Vec<String> {
+pub(crate) fn hardening() -> Vec<String> {
     [
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",

@@ -480,6 +480,50 @@ struct Inner {
     windows: Vec<Window>,
 }
 
+/// A call the broker decided may go, not yet run.
+struct Go {
+    actor: Actor,
+    service: Service,
+    call: Call,
+    verdict: Verdict,
+    outcome: &'static str,
+    layer_label: String,
+}
+
+enum Routed {
+    Go(Box<Go>),
+    Done(Answer),
+}
+
+/// An HTTP call the broker let through for its caller to stream itself
+/// (a package feed's files are binary and can be large): where it goes and
+/// the one header that carries the token. Nothing here reaches the caller
+/// of the feed; the app's side sends it.
+pub struct Pass {
+    /// The service's base plus the call's path, checked to stay on it.
+    pub url: url::Url,
+    /// The service's base as declared (rewritten to the feed's own address
+    /// in what comes back).
+    pub base: String,
+    pub method: String,
+    /// The token's header, when a token is set.
+    pub auth: Option<(String, String)>,
+    /// The token itself, to keep it out of anything that goes back.
+    pub token: Option<String>,
+    /// The app's own `HTTPS_PROXY` for this URL, when it has one.
+    pub proxy: Option<String>,
+    pub timeout_secs: u64,
+    go: Go,
+}
+
+/// What a feed request came to.
+pub enum PassAnswer {
+    /// Send it (allowed, or approved by the person).
+    Go(Box<Pass>),
+    /// Refused, waiting for the person, expired or failed.
+    Stop(Answer),
+}
+
 /// The broker.
 pub struct Broker {
     gate: Arc<dyn KeyGate>,
@@ -627,30 +671,46 @@ impl Broker {
 
     /// A call from `req.actor`.
     pub fn call(&self, req: Request) -> Answer {
+        match self.route(req) {
+            Routed::Go(g) => self.run(
+                &g.actor,
+                &g.service,
+                &g.call,
+                &g.verdict,
+                g.outcome,
+                &g.layer_label,
+            ),
+            Routed::Done(a) => a,
+        }
+    }
+
+    /// Decide a call without running it: what [`Broker::call`] would run,
+    /// or its answer.
+    fn route(&self, req: Request) -> Routed {
         self.sweep();
         let p = self.personal();
         let Some((service, base_layer, project_name)) =
             self.find_service(req.actor.project, &req.service, &p)
         else {
-            return Answer::Failed {
+            return Routed::Done(Answer::Failed {
                 message: format!(
                     "no service `{}` is declared for this caller (in its project's trusted file, or in your own services)",
                     req.service
                 ),
-            };
+            });
         };
         let transport_ok = match &req.call {
             Call::Cli { .. } => service.def.cli.is_some(),
             Call::Http { .. } => service.def.http.is_some(),
         };
         if !transport_ok {
-            return Answer::Failed {
+            return Routed::Done(Answer::Failed {
                 message: format!(
                     "`{}` has no {} transport",
                     service.name,
                     req.call.transport()
                 ),
-            };
+            });
         }
         let overrides = self.override_rules(&p, &service.name);
         let host = service
@@ -668,14 +728,14 @@ impl Broker {
             host.as_deref(),
         );
         match verdict.effect {
-            Effect::Allow => self.run(
-                &req.actor,
-                &service,
-                &req.call,
-                &verdict,
-                "allowed",
-                verdict.layer.as_str(),
-            ),
+            Effect::Allow => Routed::Go(Box::new(Go {
+                layer_label: verdict.layer.as_str().to_owned(),
+                actor: req.actor,
+                service,
+                call: req.call,
+                verdict,
+                outcome: "allowed",
+            })),
             Effect::Deny => {
                 self.audit(
                     &req.actor,
@@ -687,7 +747,7 @@ impl Broker {
                     None,
                     0,
                 );
-                Answer::Denied {
+                Routed::Done(Answer::Denied {
                     message: match verdict.layer {
                         Layer::Builtin => format!("refused, always: {}", verdict.rule),
                         Layer::Unknown => "refused: this call is not in the policy".to_owned(),
@@ -696,17 +756,22 @@ impl Broker {
                     rule: verdict.rule.clone(),
                     layer: verdict.layer,
                     say: verdict.say.clone(),
-                }
+                })
             }
             Effect::Gate => {
                 if verdict.kind == Kind::Read
                     && self.window_covers(req.actor.project, &service.name, &verdict)
                 {
-                    return self.run(
-                        &req.actor, &service, &req.call, &verdict, "approved", "window",
-                    );
+                    return Routed::Go(Box::new(Go {
+                        actor: req.actor,
+                        service,
+                        call: req.call,
+                        verdict,
+                        outcome: "approved",
+                        layer_label: "window".to_owned(),
+                    }));
                 }
-                self.wait(req, service, project_name, verdict, &p)
+                Routed::Done(self.wait(req, service, project_name, verdict, &p))
             }
         }
     }
@@ -771,6 +836,20 @@ impl Broker {
 
     /// The caller comes back for call `id`. Only the actor that asked may.
     pub fn poll(&self, id: &str, actor: &Actor) -> Answer {
+        match self.route_poll(id, actor) {
+            Routed::Go(g) => self.run(
+                &g.actor,
+                &g.service,
+                &g.call,
+                &g.verdict,
+                g.outcome,
+                &g.layer_label,
+            ),
+            Routed::Done(a) => a,
+        }
+    }
+
+    fn route_poll(&self, id: &str, actor: &Actor) -> Routed {
         self.sweep();
         let found = {
             let inner = self.inner();
@@ -781,11 +860,11 @@ impl Broker {
                 .cloned()
         };
         let Some(p) = found else {
-            return Answer::Failed {
+            return Routed::Done(Answer::Failed {
                 message: format!("no call `{id}` of yours is known (it may have finished)"),
-            };
+            });
         };
-        match &p.state {
+        Routed::Done(match &p.state {
             State::Waiting => Answer::Waiting {
                 id: p.id.clone(),
                 say: p.verdict.say.clone(),
@@ -808,17 +887,86 @@ impl Broker {
                 Answer::Expired { id: id.to_owned() }
             }
             State::Approved { layer_label, .. } => {
+                let layer_label = layer_label.clone();
                 self.remove(id);
-                self.run(
-                    &p.actor,
-                    &p.service,
-                    &p.call,
-                    &p.verdict,
-                    "approved",
+                return Routed::Go(Box::new(Go {
                     layer_label,
-                )
+                    actor: p.actor,
+                    service: p.service,
+                    call: p.call,
+                    verdict: p.verdict,
+                    outcome: "approved",
+                }));
             }
+        })
+    }
+
+    /// Decide an HTTP call that the caller streams itself
+    /// ([`crate::feed`]): the same layers, rules, waiting list and
+    /// approvals as [`Broker::call`], without running it.
+    pub fn pass(&self, req: Request) -> PassAnswer {
+        match self.route(req) {
+            Routed::Go(g) => self.go(*g),
+            Routed::Done(a) => PassAnswer::Stop(a),
         }
+    }
+
+    /// The caller comes back for a waiting [`Broker::pass`] call.
+    pub fn pass_poll(&self, id: &str, actor: &Actor) -> PassAnswer {
+        match self.route_poll(id, actor) {
+            Routed::Go(g) => self.go(*g),
+            Routed::Done(a) => PassAnswer::Stop(a),
+        }
+    }
+
+    fn go(&self, g: Go) -> PassAnswer {
+        let fail = |message: String| PassAnswer::Stop(Answer::Failed { message });
+        let (Call::Http { method, .. }, Some(def)) = (&g.call, g.service.def.http.as_ref()) else {
+            return fail("no HTTP transport".into());
+        };
+        let url = match crate::http::request_url(&def.base, &g.call) {
+            Ok(u) => u,
+            Err(e) => return fail(e),
+        };
+        let proxy = match crate::http::proxy_for(&url, &|n| std::env::var(n).ok()) {
+            Ok(p) => p,
+            Err(e) => return fail(e),
+        };
+        let token = self.token_for(&g.service);
+        PassAnswer::Go(Box::new(Pass {
+            auth: token.as_deref().map(|t| crate::http::auth_header(def, t)),
+            token,
+            base: def.base.clone(),
+            method: method.clone(),
+            url,
+            proxy,
+            timeout_secs: def
+                .timeout
+                .unwrap_or(crate::http::DEFAULT_TIMEOUT_SECS)
+                .clamp(1, crate::http::MAX_TIMEOUT_SECS),
+            go: g,
+        }))
+    }
+
+    /// Note how a [`Pass`] went in the audit log: its status, or that it
+    /// failed.
+    pub fn pass_done(&self, p: &Pass, status: Option<u16>, bytes: u64) {
+        let g = &p.go;
+        let outcome = if status.is_some() {
+            g.outcome
+        } else {
+            "failed"
+        };
+        self.audit(
+            &g.actor,
+            &g.service,
+            &g.call,
+            &g.verdict,
+            &g.layer_label,
+            outcome,
+            status.map(i64::from),
+            bytes,
+        );
     }
 
     fn remove(&self, id: &str) {

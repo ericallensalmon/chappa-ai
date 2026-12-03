@@ -251,6 +251,14 @@ fn log_stdio(log_path: &Path) -> io::Result<(Stdio, Stdio)> {
     Ok((Stdio::from(f), Stdio::from(g)))
 }
 
+/// What the app does at points of a run.
+#[derive(Default)]
+pub struct Hooks<'a> {
+    /// Once the gateway container started: whether it reached the app's
+    /// side (waited for over the TCP link). `false` ends the job.
+    pub gateway_ready: Option<&'a dyn Fn() -> bool>,
+}
+
 /// Run `plan`: `snapshot` is the tar the source volume is loaded from,
 /// `log_path` gets the job's own lines and every container's output.
 pub fn run(
@@ -260,6 +268,27 @@ pub fn run(
     log_path: &Path,
     cancel: &AtomicBool,
     collect: &Collect<'_>,
+) -> Outcome {
+    run_with(
+        r,
+        plan,
+        snapshot,
+        log_path,
+        cancel,
+        collect,
+        &Hooks::default(),
+    )
+}
+
+/// [`run`], with the app's hooks.
+pub fn run_with(
+    r: &dyn Runner,
+    plan: &JobPlan,
+    snapshot: &Path,
+    log_path: &Path,
+    cancel: &AtomicBool,
+    collect: &Collect<'_>,
+    hooks: &Hooks<'_>,
 ) -> Outcome {
     let mut log = match OpenOptions::new().append(true).create(true).open(log_path) {
         Ok(f) => f,
@@ -272,7 +301,9 @@ pub fn run(
             }
         }
     };
-    let outcome = run_inner(r, plan, snapshot, log_path, &mut log, cancel, collect);
+    let outcome = run_inner(
+        r, plan, snapshot, log_path, &mut log, cancel, collect, hooks,
+    );
     let _ = writeln!(log, "== cleaning up");
     for step in &plan.cleanup {
         let _ = r.run(step);
@@ -290,6 +321,7 @@ pub fn run(
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_inner(
     r: &dyn Runner,
     plan: &JobPlan,
@@ -298,6 +330,7 @@ fn run_inner(
     log: &mut File,
     cancel: &AtomicBool,
     collect: &Collect<'_>,
+    hooks: &Hooks<'_>,
 ) -> Outcome {
     let error = |steps: Vec<StepOutcome>, e: String| Outcome {
         status: Status::Error,
@@ -314,6 +347,18 @@ fn run_inner(
             if !is_cache {
                 return error(Vec::new(), e);
             }
+        }
+    }
+    if let (Some(gw), Some(ready)) = (&plan.gateway, hooks.gateway_ready) {
+        let _ = writeln!(log, "== waiting for the gateway to reach the app");
+        if !ready() {
+            return error(
+                Vec::new(),
+                format!(
+                    "the job's gateway did not reach the app; a firewall may block the container engine's VM from reaching it (`{} logs {gw}` says more)",
+                    plan.program
+                ),
+            );
         }
     }
     let _ = writeln!(log, "== loading the snapshot");
@@ -547,9 +592,79 @@ pub fn bring_back(
     Ok(got)
 }
 
+/// The job id in a job object's name (`chappa-job-<id>` or
+/// `chappa-job-<id>-…`).
+pub fn job_id_of(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("chappa-job-")?;
+    let id = rest.split('-').next()?;
+    (!id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+    .then_some(id)
+}
+
+/// Remove what jobs of an earlier run of the app left behind (it ended
+/// before its cleanup ran): containers, volumes and networks that carry a
+/// job's label and a job's name, except those of the jobs `keep` names. A
+/// cache (labelled apart) stays, and nothing without the label is touched,
+/// whatever its name. The names removed.
+pub fn sweep(r: &dyn Runner, engine: Engine, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let filter = format!("label={}", crate::job::LABEL);
+    let list = |args: &[&str]| -> Vec<String> {
+        let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        a.push("--filter".into());
+        a.push(filter.clone());
+        r.run(&a)
+            .map(|out| {
+                out.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let stale = |name: &String| job_id_of(name).is_some_and(|id| !keep(id));
+    let mut removed = Vec::new();
+    let kill: &[&str] = match engine {
+        Engine::Podman => &["rm", "-f", "--time", "0"],
+        Engine::Docker => &["rm", "-f"],
+    };
+    let kinds: [(&[&str], &[&str]); 3] = [
+        (&["ps", "-a", "--format", "{{.Names}}"], kill),
+        (&["volume", "ls", "-q"], &["volume", "rm", "-f"]),
+        (
+            &["network", "ls", "--format", "{{.Name}}"],
+            &["network", "rm", "-f"],
+        ),
+    ];
+    for (ls, rm) in kinds {
+        for name in list(ls).into_iter().filter(stale) {
+            let mut a: Vec<String> = rm.iter().map(|s| (*s).to_owned()).collect();
+            a.push(name.clone());
+            if r.run(&a).is_ok() {
+                removed.push(name);
+            }
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_objects_name_carries_its_id() {
+        assert_eq!(job_id_of("chappa-job-j1a2-src"), Some("j1a2"));
+        assert_eq!(job_id_of("chappa-job-j1a2"), Some("j1a2"));
+        assert_eq!(job_id_of("chappa-job-j1a2-gw"), Some("j1a2"));
+        assert_eq!(job_id_of("chappa-cache-p1-x"), None);
+        assert_eq!(job_id_of("chappa-job-"), None);
+        assert_eq!(job_id_of("chappa-job-J1"), None);
+        assert_eq!(job_id_of("other"), None);
+    }
 
     fn collect(dest: &Path) -> Collect<'_> {
         Collect {

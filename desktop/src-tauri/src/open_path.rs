@@ -356,6 +356,11 @@ fn has_trailing_dot_or_space(path: &Path) -> bool {
 /// selected in its folder (Explorer's select, Finder's reveal, the file
 /// manager on the parent directory elsewhere). A name ending in a dot or a
 /// space is refused outright: what it names is not what it reads as.
+/// Show `dir` in the OS file manager.
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    open_with_os(dir, PathKind::Dir)
+}
+
 fn open_with_os(path: &Path, kind: PathKind) -> Result<(), String> {
     if has_trailing_dot_or_space(path) {
         return Err(format!(

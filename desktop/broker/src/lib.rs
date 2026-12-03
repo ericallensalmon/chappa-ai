@@ -16,6 +16,8 @@
 //! - [`audit`]: the audit log.
 //! - [`engine`]: the broker itself: calls, the waiting list, the person's
 //!   layer.
+//! - [`feed`]: package feeds for stack jobs, streamed through the app with
+//!   the service's token added on the app's side.
 
 pub mod audit;
 pub mod builtin;
@@ -24,6 +26,7 @@ pub mod catalog;
 pub mod cli;
 pub mod decide;
 pub mod engine;
+pub mod feed;
 pub mod http;
 pub mod pattern;
 pub mod policy;

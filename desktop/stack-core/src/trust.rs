@@ -917,6 +917,13 @@ fn job_lines(def: &crate::component_jobs::JobDef) -> Vec<String> {
     for f in &def.feeds {
         lines.push(visible(&format!("feed {f}")));
     }
+    if let Some(r) = &def.restore {
+        lines.extend(job_lines(r).into_iter().map(|l| format!("restore: {l}")));
+        lines.push(visible(&format!(
+            "restored packages read-only at {}",
+            def.packages.as_deref().unwrap_or("the default folder")
+        )));
+    }
     lines
 }
 

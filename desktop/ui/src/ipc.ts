@@ -2610,6 +2610,24 @@ export function setJobMounts(folders: string[]): Promise<JobMountsDto> {
   return gatedCall("set_job_mounts", { folders });
 }
 
+/** The hosts a stack job on the registries network may reach (Settings ▸
+ *  Agents). Only a list approved with the person's key counts; without one
+ *  the public package registries (`defaults`) do. */
+export interface JobRegistriesDto {
+  hosts: string[];
+  approved: boolean;
+  defaults: string[];
+}
+
+export function jobRegistries(): Promise<JobRegistriesDto> {
+  return call("job_registries");
+}
+
+/** Changing it asks for the security key (gate permitting). */
+export function setJobRegistries(hosts: string[]): Promise<JobRegistriesDto> {
+  return gatedCall("set_job_registries", { hosts });
+}
+
 /** One job a component declares, as the stack view lists it. */
 export interface StackJobDefDto {
   stack: string;
@@ -2632,6 +2650,30 @@ export interface StackJobFileDto {
   bytes: number;
 }
 
+/** What a job's network let through. */
+export interface StackJobNetworkLogDto {
+  /** `host:port (connections)`. */
+  reached: string[];
+  /** One line per feed request. */
+  feeds: string[];
+  refused: string[];
+}
+
+/** How a job's restore ran. */
+export interface StackJobRestoreDto {
+  image: { name: string; pinned: boolean; id?: string; digests?: string[] };
+  network: string;
+  feeds?: string[];
+  packagesAt: string;
+  status: string;
+  steps: { argv: string[]; exit?: number; timedOut: boolean; cancelled: boolean; millis: number }[];
+  files: number;
+  bytes: number;
+  networkLog?: StackJobNetworkLogDto;
+  notes?: string[];
+  error?: string;
+}
+
 /** One job's record. */
 export interface StackJobDto {
   id: string;
@@ -2652,7 +2694,13 @@ export interface StackJobDto {
   engine: string;
   os: string;
   network: string;
+  /** The private feeds it reached through the app. */
+  feeds?: string[];
   caps: { memoryMb: number; cpus: number; pidsLimit: number; stepTimeoutsSecs: number[] };
+  /** The restore that ran first, when the job has one. */
+  restore?: StackJobRestoreDto;
+  /** What its own network let through (`registries` only). */
+  networkLog?: StackJobNetworkLogDto;
   steps: { argv: string[]; exit?: number; timedOut: boolean; cancelled: boolean; millis: number }[];
   reports: StackJobFileDto[];
   artifacts: StackJobFileDto[];
@@ -2689,6 +2737,11 @@ export function stackJobCancel(id: string): Promise<StackJobDto> {
 /** The folder a job's reports and artifacts were brought back to. */
 export function stackJobFolder(id: string): Promise<string> {
   return call("stack_job_folder", { id });
+}
+
+/** Show that folder in the file manager. */
+export function stackJobOpenFolder(id: string): Promise<void> {
+  return call("stack_job_open_folder", { id });
 }
 
 /** Podman's state for contained tools (Settings ▸ Agents). */

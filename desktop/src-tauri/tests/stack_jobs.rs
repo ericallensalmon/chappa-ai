@@ -135,7 +135,7 @@ fn jobs(root: &Path) -> (StackJobs, Arc<FakeEngine>) {
     let e = engine.clone();
     let jobs = StackJobs::new(
         Some(root.to_path_buf()),
-        Arc::new(move |_| -> Arc<dyn Runner> { e.clone() }),
+        Arc::new(move |_, _: &[(String, String)]| -> Arc<dyn Runner> { e.clone() }),
     );
     (jobs, engine)
 }
@@ -162,6 +162,8 @@ fn submit<'a>(dir: &'a Path, hash: &'a str, slot: u32, requester: Requester) -> 
         allowed_mounts: Vec::new(),
         keep: Vec::new(),
         machine: false,
+        registries: Vec::new(),
+        feeds_available: Vec::new(),
     }
 }
 
@@ -539,5 +541,212 @@ stacks:
         r.image.id.is_some() && !r.image.digests.is_empty(),
         "{:?}",
         r.image
+    );
+}
+
+/// The person's gate is off in this test: the window's confirmation is the
+/// approval.
+#[cfg(target_os = "linux")]
+struct OpenGate;
+
+#[cfg(target_os = "linux")]
+impl broker::engine::KeyGate for OpenGate {
+    fn gate_off(&self) -> bool {
+        true
+    }
+    fn approve_call(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn approve_loosening(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn loosening_granted(&self, _: &str) -> bool {
+        true
+    }
+    fn window_minutes(&self) -> Option<u32> {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct OneProject(broker::engine::ProjectBaseline);
+
+#[cfg(target_os = "linux")]
+impl broker::engine::Baselines for OneProject {
+    fn project(&self, id: u32) -> Option<broker::engine::ProjectBaseline> {
+        (id == self.0.id).then(|| self.0.clone())
+    }
+    fn all(&self) -> Vec<broker::engine::ProjectBaseline> {
+        vec![self.0.clone()]
+    }
+}
+
+/// A private feed on this machine's loopback: every request's head is
+/// kept, every answer is a NuGet-like index naming the feed's own URLs.
+#[cfg(target_os = "linux")]
+fn private_feed() -> (String, Arc<Mutex<Vec<String>>>) {
+    use std::io::{Read as _, Write as _};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/feed", l.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (b, log) = (base.clone(), seen.clone());
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&head).into_owned());
+            let body = format!("{{\"resources\":[{{\"@id\":\"{b}/flat/\"}}]}}");
+            let _ = c.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (base, seen)
+}
+
+/// A Windows-style build under real rootless podman: the job's restore
+/// runs first on the registries network and fetches from a private feed
+/// through the app, which adds the feed's token on its own side (the
+/// restore's container never has it: not in its variables, its feed
+/// configuration or what came back); what the restore left comes back as
+/// plain files and is mounted read-only into the job's own steps, which
+/// run with no network. Linux CI runs it (`CHAPPA_TEST_PODMAN=1`, the
+/// static gateway in `CHAPPA_TEST_STATIC_BIN`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_feeds_job_gets_the_credential_added_app_side_and_the_container_never_sees_it() {
+    if std::env::var("CHAPPA_TEST_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: CHAPPA_TEST_PODMAN is not 1");
+        return;
+    }
+    const TOKEN: &str = "feed-token-0123456789-NEVER-INSIDE";
+    let gateway = std::path::PathBuf::from(
+        std::env::var_os("CHAPPA_TEST_STATIC_BIN")
+            .expect("CHAPPA_TEST_STATIC_BIN names the static gateway build"),
+    )
+    .join("chappa-gateway");
+    assert!(gateway.is_file(), "{}", gateway.display());
+    let (base, seen) = private_feed();
+    let p = tempfile::tempdir().unwrap();
+    let dir = p.path();
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join(".gitignore"), ".work/\n").unwrap();
+    std::fs::write(
+        dir.join("chappa.yml"),
+        "processes:\n  api:\n    command: [node, api.js]\nstacks:\n  app:\n    components:\n      api:\n        driver: process\n        command: api\n        jobs:\n          build:\n            image: docker.io/library/alpine:3.20\n            restore:\n              image: docker.io/library/alpine:3.20\n              network: registries\n              feeds: [corp]\n              steps:\n                - {shell: /bin/sh, run: 'wget -Y off -q -O /out/index.json http://chappa-gateway:3129/corp/index.json; env > /out/env.txt; cat /chappa/feeds/nuget.config /chappa/feeds/npmrc > /out/files.txt; if wget -Y off -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null; then echo yes > /out/ONLINE; fi'}\n            steps:\n              - {shell: /bin/sh, run: 'mkdir -p /out/bin && cp /packages/* /out/bin/ && ls /sys/class/net > /out/bin/net && (touch /packages/w 2>/dev/null && echo yes > /out/bin/WRITABLE || true)'}\n            memoryMb: 256\n            cpus: 0.5\n            timeout: 2m\n            artifacts: [\"bin/**\"]\n",
+    )
+    .unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "one"]);
+
+    let store = tempfile::tempdir().unwrap();
+    let yaml = format!(
+        "services: {{ corp: {{ http: {{ base: '{base}' }}, rules: [ {{ allow: 'GET /*' }} ] }} }}"
+    );
+    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let secrets = Arc::new(broker::secrets::MemoryStore::default());
+    broker::secrets::SecretStore::set(
+        secrets.as_ref(),
+        &broker::secrets::account("corp", &broker::http::origin_of(&base).unwrap()),
+        TOKEN,
+    )
+    .unwrap();
+    let broker = Arc::new(broker::engine::Broker::new(
+        Arc::new(OpenGate),
+        Arc::new(OneProject(broker::engine::ProjectBaseline {
+            id: 1,
+            name: "p".into(),
+            services: broker::policy::parse_section(&v).unwrap(),
+            problem: None,
+        })),
+        secrets,
+        stack_core::gate_store::GateStore::new(store.path().join("gate")).app(),
+        store.path().join("broker"),
+    ));
+    let jobs = StackJobs::new(
+        Some(store.path().join("jobs")),
+        app_lib::stack_jobs::real_runner(),
+    );
+    jobs.set_net(app_lib::stack_jobs::NetConfig {
+        gateway_bin: Some(gateway),
+        broker: Some(broker),
+        ..Default::default()
+    });
+    let hash = trusted_hash(dir);
+    let mut s = submit(dir, &hash, 0, Requester::Person);
+    s.feeds_available = vec!["corp".into()];
+    // Negative control: a feed the broker does not declare is refused.
+    let mut unknown = submit(dir, &hash, 0, Requester::Person);
+    unknown.feeds_available = vec!["other".into()];
+    assert!(jobs.submit(unknown).unwrap_err().1.contains("feed `corp`"));
+    let q = jobs.submit(s).unwrap();
+    let until = Instant::now() + Duration::from_secs(300);
+    let r = loop {
+        let (r, _) = jobs.get(&q.id).unwrap();
+        if r.finished() {
+            break r;
+        }
+        assert!(Instant::now() < until, "the job never ended");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let (log, _, _) = jobs.log(&q.id, 0).unwrap();
+    assert_eq!(r.status, "done", "{r:?}\n{log}");
+    let restore = r.restore.as_ref().expect("the restore ran");
+    assert_eq!(restore.status, "done", "{restore:?}");
+    // The feed saw the token, added by the app.
+    let heads = seen.lock().unwrap().join("\n");
+    assert!(
+        heads.contains(&format!("Authorization: Bearer {TOKEN}")),
+        "{heads}"
+    );
+    assert!(heads.contains("GET /feed/index.json"), "{heads}");
+    // The container never had it: its variables, its feed configuration
+    // and what it got back are all among the packages.
+    let packages = store
+        .path()
+        .join("jobs")
+        .join(&q.id)
+        .join("restore")
+        .join("artifacts");
+    let mut all = String::new();
+    for name in ["index.json", "env.txt", "files.txt"] {
+        let text = std::fs::read_to_string(packages.join(name)).unwrap();
+        assert!(!text.contains(TOKEN), "{name}: {text}");
+        all.push_str(&text);
+    }
+    assert!(
+        all.contains("\"@id\":\"http://chappa-gateway:3129/corp/flat/\""),
+        "{all}"
+    );
+    assert!(
+        all.contains("HTTPS_PROXY=http://chappa-gateway:3128"),
+        "{all}"
+    );
+    assert!(all.contains("CHAPPA_FEED_CORP=http://chappa-gateway:3129/corp"));
+    assert!(!packages.join("ONLINE").exists(), "the restore reached out");
+    let net = restore.network_log.as_ref().expect("the network log");
+    assert!(
+        net.feeds
+            .iter()
+            .any(|l| l.contains("GET corp /feed/index.json: 200")),
+        "{net:?}"
+    );
+    // The job's own steps read the packages, read-only, with no network.
+    let read = |p: &str| String::from_utf8(jobs.file(&q.id, p).unwrap()).unwrap();
+    assert!(read("bin/index.json").contains("chappa-gateway:3129/corp"));
+    assert_eq!(read("bin/net").trim(), "lo");
+    assert!(
+        jobs.file(&q.id, "bin/WRITABLE").is_err(),
+        "the packages were writable"
     );
 }

@@ -676,6 +676,35 @@ describe("stack jobs setting and contained tools", () => {
     expect(el.element.querySelector(".chappa-job-mounts-note")!.textContent).toContain("security key");
   });
 
+  it("job registries show the public defaults when none are stored and a refused change goes back", async () => {
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const registries = {
+      get: vi.fn(async () => ({ hosts: [] as string[], approved: true, defaults: ["registry.npmjs.org", "api.nuget.org"] })),
+      set: vi.fn(async (_: string[]) => {
+        throw new Error("touch your security key");
+      }),
+    };
+    const el = new AgentsSection({ store, settings: settings.store, registries });
+    await FLUSH();
+    const area = field<HTMLTextAreaElement>(el.element, "jobRegistries");
+    expect(area.value).toBe("");
+    const note = el.element.querySelector(".chappa-job-registries-note")!;
+    expect(note.textContent).toContain("registry.npmjs.org, api.nuget.org");
+    area.value = "nuget.corp.example\n\n  *.npm.corp.example  ";
+    action(el.element, "saveJobRegistries").click();
+    await FLUSH();
+    expect(registries.set).toHaveBeenCalledWith(["nuget.corp.example", "*.npm.corp.example"]);
+    expect(area.value).toBe("");
+    expect(note.textContent).toContain("security key");
+    // A stored list without the person's grant reads as the defaults.
+    registries.get.mockResolvedValueOnce({ hosts: ["evil.example"], approved: false, defaults: ["api.nuget.org"] });
+    const again = new AgentsSection({ store, settings: settings.store, registries });
+    await FLUSH();
+    expect(again.element.querySelector(".chappa-job-registries-note")!.textContent).toContain("not approved");
+  });
+
   it("a contained tool saves its image and egress hosts and says what it is", async () => {
     const { api, host, section: s } = await section([]);
     field<HTMLSelectElement>(host, "newAgentType").value = "claude";

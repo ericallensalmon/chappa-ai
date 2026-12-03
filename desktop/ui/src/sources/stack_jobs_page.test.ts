@@ -64,6 +64,7 @@ function fakeApi(list: StackJobsListDto): StackJobsApi & { [k: string]: ReturnTy
     log: vi.fn(async (_id: string, offset: number) => ({ text: offset === 0 ? "== step 1/1\nbuilding\n" : "", offset: 21, done: true })),
     cancel: vi.fn(async () => job({ status: "cancelled" })),
     folder: vi.fn(async () => "/app/stack-jobs/j0/out"),
+    openFolder: vi.fn(async () => {}),
   };
 }
 
@@ -129,6 +130,42 @@ describe("the stack's jobs page", () => {
     await FLUSH();
     expect(p.el.textContent).toContain("not the one you trusted");
     expect(p.el.querySelector<HTMLButtonElement>('[data-def="app/api/build"] [data-action="run"]')!.disabled).toBe(true);
+  });
+
+  it("opens a run's results folder and shows its restore and the hosts its network reached", async () => {
+    const restored = job({
+      id: "j5",
+      status: "done",
+      position: undefined,
+      os: "windows",
+      engine: "docker",
+      artifacts: [{ path: "bin/app.exe", bytes: 9 }],
+      restore: {
+        image: { name: "sdk-linux:8", pinned: false },
+        network: "registries",
+        feeds: ["corp"],
+        packagesAt: "C:\\packages",
+        status: "done",
+        steps: [],
+        files: 12,
+        bytes: 2 * 1024 * 1024,
+        networkLog: { reached: ["api.nuget.org:443 (4)"], feeds: ["GET corp /v3/index.json: 200 (900 bytes)"], refused: ["evil.example is not on the egress list"] },
+      },
+    });
+    const api = fakeApi(listing({ jobs: [restored] }));
+    const p = page(api);
+    await FLUSH();
+    const row = p.el.querySelector<HTMLElement>('[data-job="j5"]')!;
+    expect(row.textContent).toContain("restore done: sdk-linux:8 · network registries · feeds corp · 12 files (2.0 MB) at C:\\packages, read-only");
+    const net = [...row.querySelectorAll<HTMLElement>("[data-network]")].map((e) => e.textContent);
+    expect(net).toEqual([
+      "restore reached api.nuget.org:443 (4)",
+      "restore feeds: GET corp /v3/index.json: 200 (900 bytes)",
+      "restore refused: evil.example is not on the egress list",
+    ]);
+    row.querySelector<HTMLButtonElement>('[data-action="openFolder"]')!.click();
+    await FLUSH();
+    expect(api.openFolder).toHaveBeenCalledWith("j5");
   });
 
   it("words its lines", () => {

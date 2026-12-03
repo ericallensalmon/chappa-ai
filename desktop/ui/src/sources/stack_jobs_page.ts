@@ -9,6 +9,7 @@ import {
   stackJobCancel,
   stackJobFolder,
   stackJobLog,
+  stackJobOpenFolder,
   stackJobRun,
   stackJobsList,
   type StackJobDefDto,
@@ -25,6 +26,8 @@ export interface StackJobsApi {
   log(id: string, offset: number): Promise<{ text: string; offset: number; done: boolean }>;
   cancel(id: string): Promise<StackJobDto>;
   folder(id: string): Promise<string>;
+  /** Show the job's results folder in the file manager. */
+  openFolder(id: string): Promise<void>;
 }
 
 export const tauriStackJobs: StackJobsApi = {
@@ -33,6 +36,7 @@ export const tauriStackJobs: StackJobsApi = {
   log: stackJobLog,
   cancel: stackJobCancel,
   folder: stackJobFolder,
+  openFolder: stackJobOpenFolder,
 };
 
 /** What the Environment view needs to offer a stack's jobs. */
@@ -111,6 +115,27 @@ export function jobMeta(j: StackJobDto): string {
   const changes = `+${j.snapshot.added} ~${j.snapshot.changed} -${j.snapshot.deleted}`;
   const digest = j.image.digests?.[0] ? ` @ ${j.image.digests[0].slice(0, 19)}` : "";
   return `${head} ${changes} · ${j.image.name}${digest} · ${j.caps.memoryMb} MB · ${j.caps.cpus} CPU · network ${j.network} · ${requesterText(j)}`;
+}
+
+/** How a job's restore went, in one line. */
+export function restoreText(j: StackJobDto): string | null {
+  const r = j.restore;
+  if (!r) return null;
+  const mb = (r.bytes / (1024 * 1024)).toFixed(1);
+  const feeds = r.feeds?.length ? ` · feeds ${r.feeds.join(", ")}` : "";
+  return `restore ${r.status}: ${r.image.name} · network ${r.network}${feeds} · ${r.files} files (${mb} MB) at ${r.packagesAt}, read-only`;
+}
+
+/** What a job's network let through: the hosts reached, the feed
+ *  requests, what was refused. `phase` names the restore's. */
+export function networkLines(log: StackJobDto["networkLog"], phase = ""): string[] {
+  if (!log) return [];
+  const out: string[] = [];
+  if (log.reached.length) out.push(`${phase}reached ${log.reached.join(", ")}`);
+  else out.push(`${phase}reached no host`);
+  if (log.feeds.length) out.push(`${phase}feeds: ${log.feeds.join(" · ")}`);
+  if (log.refused.length) out.push(`${phase}refused: ${log.refused.join(" · ")}`);
+  return out;
 }
 
 export class StackJobsPage implements Subpage {
@@ -235,6 +260,13 @@ export class StackJobsPage implements Subpage {
     if (j.reason) row.appendChild(el("div", "chappa-jobs-meta", `the requester says (unverified): ${j.reason}`));
     if (j.error) row.appendChild(el("div", "chappa-jobs-refused", j.error));
     const steps = j.steps.map((s, i) => `step ${i + 1}: ${s.timedOut ? "past its limit" : s.cancelled ? "cancelled" : `exit ${s.exit ?? "?"}`} in ${(s.millis / 1000).toFixed(1)}s`);
+    const restore = restoreText(j);
+    if (restore) row.appendChild(el("div", j.restore?.status === "done" ? "chappa-jobs-meta" : "chappa-jobs-refused", restore));
+    for (const n of [...networkLines(j.restore?.networkLog, "restore "), ...networkLines(j.networkLog)]) {
+      const line = el("div", "chappa-jobs-meta", n);
+      line.dataset.network = "";
+      row.appendChild(line);
+    }
     if (steps.length) row.appendChild(el("div", "chappa-jobs-meta", steps.join(" · ")));
     const files = [...j.reports.map((f) => `report ${f.path}`), ...j.artifacts.map((f) => `artifact ${f.path}`)];
     if (files.length) {
@@ -247,7 +279,11 @@ export class StackJobsPage implements Subpage {
         );
       });
       where.dataset.action = "folder";
-      f.appendChild(where);
+      const open = button("Open folder", () => {
+        this.api.openFolder(j.id).catch((err: unknown) => this.say(String(err), "error"));
+      });
+      open.dataset.action = "openFolder";
+      f.append(where, open);
       row.appendChild(f);
     }
     for (const n of [...(j.snapshot.notes ?? []), ...(j.notes ?? [])]) row.appendChild(el("div", "chappa-jobs-meta", n));

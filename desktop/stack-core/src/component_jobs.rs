@@ -22,6 +22,18 @@
 //!         network: none                   # none | internal | registries
 //!         reports: ["test/**/*.trx"]      # under the output folder
 //!         artifacts: ["bin/**"]
+//!       build-win:
+//!         engine: docker
+//!         os: windows
+//!         image: mcr.example/sdk:ltsc2022
+//!         restore:                        # a Linux job run first, with network
+//!           image: mcr.example/sdk:8.0
+//!           network: registries
+//!           feeds: [corp-nuget]
+//!           steps:
+//!             - { shell: sh, run: "cp -r /src /tmp/w && dotnet restore /tmp/w/App.sln --packages /out" }
+//!         packages: C:\packages           # its output, read-only, for the steps
+//!         steps: [[dotnet, build, C:\src\App.sln, --source, C:\packages]]
 //! ```
 //!
 //! The job runs agent-written code (build scripts, test runners), so what
@@ -41,7 +53,17 @@
 //!   writable, relative, `~`, an engine socket or a credential folder is
 //!   refused here; the runner also refuses one that is not on the person's
 //!   own list of folders jobs may read, or that is or holds their home;
-//! - **network** defaults to `none`.
+//! - **network** defaults to `none`. `registries` reaches the hosts on the
+//!   person's registry list through the app's proxy and the named `feeds`
+//!   through the app (which adds their token); it runs Linux containers
+//!   under podman only;
+//! - **restore**: a job may name a Linux job that runs first, from the same
+//!   snapshot, typically with `registries`; the files it leaves in its
+//!   output folder come back as plain files (capped by `packagesMaxMb`) and
+//!   are mounted read-only at `packages` in every step of the job itself,
+//!   which can then run with no network. This is how a Windows container
+//!   job gets packages: Docker gives Windows containers no internal
+//!   network, so they never reach a registry themselves.
 //!
 //! Every value is part of the parsed definition and so of the stack's trust
 //! hash ([`crate::trust`]): a changed job asks for trust again.
@@ -75,8 +97,13 @@ pub const DEFAULT_SNAPSHOT_MAX_MB: u32 = 512;
 pub const DEFAULT_ARTIFACTS_MAX_MB: u32 = 256;
 /// The test-report cap when the definition names none.
 pub const DEFAULT_REPORTS_MAX_MB: u32 = 32;
-/// The most any of the three caps may be.
+/// The most any of the transfer caps may be.
 pub const MAX_TRANSFER_MB: u32 = 8192;
+/// The restored packages' cap when the definition names none.
+pub const DEFAULT_PACKAGES_MAX_MB: u32 = 2048;
+/// Where restored packages are mounted when the definition does not say.
+pub const DEFAULT_PACKAGES_LINUX: &str = "/packages";
+pub const DEFAULT_PACKAGES_WINDOWS: &str = r"C:\packages";
 /// Where the snapshot is mounted when the definition does not say.
 pub const DEFAULT_SOURCE_LINUX: &str = "/src";
 pub const DEFAULT_SOURCE_WINDOWS: &str = r"C:\src";
@@ -263,6 +290,14 @@ pub struct JobDef {
     pub artifacts_max_mb: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reports_max_mb: Option<u32>,
+    /// A Linux job run first; its output folder is the packages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<Box<JobDef>>,
+    /// Where the restored packages are mounted, read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages_max_mb: Option<u32>,
     /// Keys this version does not know. Refused, not ignored: a misspelt
     /// limit (`memroyMb`) would otherwise quietly run with the default.
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
@@ -313,6 +348,12 @@ pub struct ResolvedJob {
     pub snapshot_max_bytes: u64,
     pub artifacts_max_bytes: u64,
     pub reports_max_bytes: u64,
+    /// The Linux job run first, and where its output is mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<Box<ResolvedJob>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages: Option<String>,
+    pub packages_max_bytes: u64,
 }
 
 /// Shells a `{shell, run}` step may name, and how each takes a line.
@@ -583,6 +624,61 @@ impl JobDef {
         if let Some(w) = container_path_refusal(os, "workdir", &workdir) {
             why.push(w);
         }
+        let restore = match &self.restore {
+            None => None,
+            Some(r) => {
+                let mut bad = Vec::new();
+                if r.restore.is_some() {
+                    bad.push("a restore job has no restore of its own".to_owned());
+                }
+                if r.os() != JobOs::Linux || r.engine != JobEngine::Podman {
+                    bad.push("a restore job is a Linux job under podman".to_owned());
+                }
+                if !r.reports.is_empty() || !r.artifacts.is_empty() {
+                    bad.push(
+                        "a restore job's whole output folder is the packages; it has no reports or artifacts"
+                            .to_owned(),
+                    );
+                }
+                if r.packages.is_some() || r.packages_max_mb.is_some() {
+                    bad.push("`packages` belongs to the job the packages are for".to_owned());
+                }
+                match r.resolve() {
+                    Ok(res) if bad.is_empty() => Some(Box::new(res)),
+                    Ok(_) => {
+                        why.extend(bad.into_iter().map(|b| format!("restore: {b}")));
+                        None
+                    }
+                    Err(e) => {
+                        why.extend(bad.into_iter().chain(e).map(|b| format!("restore: {b}")));
+                        None
+                    }
+                }
+            }
+        };
+        let packages = if self.restore.is_some() {
+            let at = self.packages.clone().unwrap_or_else(|| match os {
+                JobOs::Linux => DEFAULT_PACKAGES_LINUX.to_owned(),
+                JobOs::Windows => DEFAULT_PACKAGES_WINDOWS.to_owned(),
+            });
+            targets.push(("packages".into(), at.clone()));
+            Some(at)
+        } else {
+            if self.packages.is_some() || self.packages_max_mb.is_some() {
+                why.push("`packages` needs a `restore` job that fills it".into());
+            }
+            None
+        };
+        if self.network == NetworkPolicy::Registries {
+            if os == JobOs::Windows {
+                why.push(
+                    "`network: registries` is not offered for Windows containers (Docker gives them no internal network); restore their packages with a Linux `restore` job"
+                        .into(),
+                );
+            } else if self.engine != JobEngine::Podman {
+                why.push("`network: registries` runs under podman only".into());
+            }
+        }
         for (name, at) in &self.caches {
             if !is_valid_key(name) {
                 why.push(format!("cache name `{name}` must match [A-Za-z0-9._-]"));
@@ -668,6 +764,7 @@ impl JobDef {
             ("snapshotMaxMb", self.snapshot_max_mb),
             ("artifactsMaxMb", self.artifacts_max_mb),
             ("reportsMaxMb", self.reports_max_mb),
+            ("packagesMaxMb", self.packages_max_mb),
         ] {
             if let Some(v) = v {
                 if v == 0 || v > MAX_TRANSFER_MB {
@@ -699,6 +796,9 @@ impl JobDef {
             snapshot_max_bytes: mb(self.snapshot_max_mb, DEFAULT_SNAPSHOT_MAX_MB),
             artifacts_max_bytes: mb(self.artifacts_max_mb, DEFAULT_ARTIFACTS_MAX_MB),
             reports_max_bytes: mb(self.reports_max_mb, DEFAULT_REPORTS_MAX_MB),
+            restore,
+            packages,
+            packages_max_bytes: mb(self.packages_max_mb, DEFAULT_PACKAGES_MAX_MB),
         })
     }
 }
@@ -939,6 +1039,67 @@ mod tests {
             let why = refusals(&format!("{OK}{extra}"));
             assert!(why.iter().any(|w| w.contains(word)), "{extra}: {why:?}");
         }
+    }
+
+    /// A restore job runs Linux under podman, has no restore of its own
+    /// and no reports or artifacts; its packages are mounted where the job
+    /// says (or the OS's default). Registries are refused for Windows
+    /// containers and for docker.
+    #[test]
+    fn a_restore_job_is_a_linux_job_whose_output_is_the_packages() {
+        let win = "image: sdk\nengine: docker\nos: windows\nsteps: [[msbuild]]\n";
+        let r = job(&format!(
+            "{win}restore: {{image: sdk-linux, network: registries, feeds: [corp], steps: [[dotnet, restore]]}}\n"
+        ))
+        .resolve()
+        .unwrap();
+        assert_eq!(r.packages.as_deref(), Some(r"C:\packages"));
+        let restore = r.restore.unwrap();
+        assert_eq!(restore.os, JobOs::Linux);
+        assert_eq!(restore.network, NetworkPolicy::Registries);
+        assert_eq!(restore.feeds, ["corp"]);
+        assert_eq!(
+            r.packages_max_bytes,
+            u64::from(DEFAULT_PACKAGES_MAX_MB) << 20
+        );
+        let lin = job(&format!(
+            "{OK}restore: {{image: a, steps: [[x]]}}\npackages: /pk\n"
+        ))
+        .resolve()
+        .unwrap();
+        assert_eq!(lin.packages.as_deref(), Some("/pk"));
+        for (extra, word) in [
+            (
+                "restore: {image: a, os: windows, engine: docker, steps: [[x]]}\n",
+                "Linux job",
+            ),
+            (
+                "restore: {image: a, steps: [[x]], restore: {image: b, steps: [[y]]}}\n",
+                "no restore",
+            ),
+            (
+                "restore: {image: a, steps: [[x]], artifacts: ['*']}\n",
+                "whole output",
+            ),
+            (
+                "restore: {image: a, steps: ['make']}\n",
+                "restore: steps[0]",
+            ),
+            ("packages: /pk\n", "needs a `restore`"),
+            (
+                "restore: {image: a, steps: [[x]]}\npackages: /src/pk\n",
+                "overlap",
+            ),
+            ("network: registries\nengine: docker\n", "podman only"),
+        ] {
+            let why = refusals(&format!("{OK}{extra}"));
+            assert!(why.iter().any(|w| w.contains(word)), "{extra}: {why:?}");
+        }
+        let why = refusals(&format!("{win}network: registries\n"));
+        assert!(
+            why.iter().any(|w| w.contains("Windows containers")),
+            "{why:?}"
+        );
     }
 
     /// The refusals reach the definition's findings as errors at the

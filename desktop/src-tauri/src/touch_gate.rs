@@ -184,6 +184,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::AgentJobs
             | ActionKind::HostJob
             | ActionKind::JobMounts
+            | ActionKind::JobRegistries
     )
 }
 

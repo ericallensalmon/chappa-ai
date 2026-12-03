@@ -16,8 +16,15 @@
 //!   public one: a listed name that resolves to loopback or a private
 //!   address would otherwise reach the person's machine or network.
 //!
+//! - a port of the app's own **services** ([`HostConfig::services`]): served
+//!   here, in the app, by the service's handler (a stack job's package
+//!   feeds). No listener on the host's loopback stands behind it, so
+//!   nothing else on the machine can reach what the handler adds.
+//!
 //! The decision is made here, never in the container: the gateway program
-//! is only a forwarder.
+//! is only a forwarder. What went out is kept: the hosts the proxy reached
+//! ([`GatewayHost::reached`]), what each service answered
+//! ([`GatewayHost::served`]) and what was refused.
 //!
 //! Two ways the gateway reaches this side:
 //!
@@ -37,7 +44,7 @@
 //!   broker servers on the app's loopback; they still take only that
 //!   agent's token).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -61,6 +68,19 @@ pub const MIN_SECRET_LEN: usize = 32;
 const POLL: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEAD: usize = 8192;
+
+/// A connection handed to one of the app's services.
+pub trait Conn: Read + Write + Send {}
+impl<T: Read + Write + Send> Conn for T {}
+
+/// One of the app's services behind a gateway port: it serves the
+/// connection and says, in one line, what it did.
+pub type Service = Arc<dyn Fn(&mut dyn Conn) -> io::Result<String> + Send + Sync>;
+
+/// How long a service's connection may sit idle.
+pub const SERVICE_IDLE: Duration = Duration::from_secs(300);
+/// Entries kept of what went out.
+const KEEP_SERVED: usize = 2000;
 
 /// What a connection over the TCP link is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +146,8 @@ pub struct HostConfig {
     pub resolve: Resolver,
     /// Lets the proxy reach loopback and private addresses. Tests only.
     pub allow_private_egress: bool,
+    /// Ports served by the app itself (always listened on).
+    pub services: BTreeMap<u16, Service>,
 }
 
 impl HostConfig {
@@ -137,6 +159,7 @@ impl HostConfig {
             reserved,
             resolve: system_resolver(),
             allow_private_egress: false,
+            services: BTreeMap::new(),
         }
     }
 }
@@ -165,6 +188,10 @@ struct Shared {
     ready: AtomicBool,
     /// The last refusals, newest last (for the row's facts and tests).
     log: Mutex<Vec<String>>,
+    /// Hosts (`host:port`) the proxy connected to, and how often.
+    reached: Mutex<BTreeMap<String, u64>>,
+    /// What the app's services answered, oldest first.
+    served: Mutex<Vec<String>>,
 }
 
 /// A running app side; dropping it stops it (and removes its socket).
@@ -231,15 +258,18 @@ pub fn same_secret(a: &str, b: &str) -> bool {
 
 impl GatewayHost {
     fn shared(cfg: HostConfig, link: Option<TcpLink>) -> Arc<Shared> {
+        let services: BTreeSet<u16> = cfg.services.keys().copied().collect();
         Arc::new(Shared {
             cfg,
             link,
-            ports: Mutex::new(BTreeSet::new()),
+            ports: Mutex::new(services),
             stop: AtomicBool::new(false),
             open: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
             ready: AtomicBool::new(false),
             log: Mutex::new(Vec::new()),
+            reached: Mutex::new(BTreeMap::new()),
+            served: Mutex::new(Vec::new()),
         })
     }
 
@@ -257,7 +287,10 @@ impl GatewayHost {
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         let shared = Self::shared(cfg, None);
-        write_ports(&shared.cfg.dir, &BTreeSet::new())?;
+        write_ports(
+            &shared.cfg.dir,
+            &shared.ports.lock().unwrap_or_else(|e| e.into_inner()),
+        )?;
         let s = shared.clone();
         let thread = thread::spawn(move || {
             accept_loop(
@@ -313,11 +346,13 @@ impl GatewayHost {
     }
 
     /// The instance's published ports now. Reserved ports are dropped (and
-    /// noted); with the socket link the gateway's list file is rewritten.
+    /// noted); the app's own services stay; with the socket link the
+    /// gateway's list file is rewritten.
     pub fn set_ports(&self, ports: &BTreeSet<u16>) -> io::Result<()> {
         let allowed: BTreeSet<u16> = ports
             .difference(&self.shared.cfg.reserved)
             .copied()
+            .chain(self.shared.cfg.services.keys().copied())
             .collect();
         for p in ports.intersection(&self.shared.cfg.reserved) {
             self.shared.note(format!(
@@ -347,6 +382,28 @@ impl GatewayHost {
     pub fn refusals(&self) -> Vec<String> {
         self.shared
             .log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The hosts (`host:port`) the egress proxy connected to, with how
+    /// many connections each.
+    pub fn reached(&self) -> Vec<(String, u64)> {
+        self.shared
+            .reached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect()
+    }
+
+    /// What the app's services answered, oldest first (the newest
+    /// 2000 lines).
+    pub fn served(&self) -> Vec<String> {
+        self.shared
+            .served
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -525,6 +582,21 @@ fn refuse_line<S: Write>(stream: &mut S, shared: &Shared, why: String) -> io::Re
 }
 
 fn forward_port<S: Duplex>(mut stream: S, shared: &Shared, port: u16) -> io::Result<()> {
+    if let Some(service) = shared.cfg.services.get(&port) {
+        stream.write_all(b"OK\n")?;
+        stream.set_read_timeout(Some(SERVICE_IDLE))?;
+        let line = match service(&mut stream) {
+            Ok(l) => l,
+            Err(e) => format!("port {port}: {e}"),
+        };
+        let mut served = shared.served.lock().unwrap_or_else(|e| e.into_inner());
+        served.push(line);
+        let n = served.len();
+        if n > KEEP_SERVED {
+            served.drain(..n - KEEP_SERVED);
+        }
+        return Ok(());
+    }
     if shared.cfg.reserved.contains(&port) {
         return refuse_line(
             &mut stream,
@@ -686,6 +758,12 @@ fn proxy<S: Duplex>(mut stream: S, shared: &Shared) -> io::Result<()> {
     for addr in &addrs {
         match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
             Ok(up) => {
+                *shared
+                    .reached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(format!("{host}:{port}"))
+                    .or_default() += 1;
                 stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
                 stream.set_read_timeout(None)?;
                 return join(stream, up, &rest);

@@ -52,10 +52,12 @@ pub enum ActionKind {
     HostJob,
     /// Let stack jobs read these host folders (read-only).
     JobMounts,
+    /// Let stack jobs on the registries network reach these hosts.
+    JobRegistries,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 13] = [
+    pub const ALL: [ActionKind; 14] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -69,6 +71,7 @@ impl ActionKind {
         ActionKind::AgentJobs,
         ActionKind::HostJob,
         ActionKind::JobMounts,
+        ActionKind::JobRegistries,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -86,6 +89,7 @@ impl ActionKind {
             ActionKind::AgentJobs => "agent-jobs",
             ActionKind::HostJob => "host-job",
             ActionKind::JobMounts => "job-mounts",
+            ActionKind::JobRegistries => "job-registries",
         }
     }
 
@@ -105,6 +109,7 @@ impl ActionKind {
             ActionKind::AgentJobs => "Change which stack jobs agents may ask for",
             ActionKind::HostJob => "Run a job an agent asked for on this computer",
             ActionKind::JobMounts => "Change which host folders stack jobs may read",
+            ActionKind::JobRegistries => "Change which package registries stack jobs may reach",
         }
     }
 }

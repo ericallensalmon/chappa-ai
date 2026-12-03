@@ -376,7 +376,7 @@ computer as you. A component declares its jobs in the stack definition
 (podman, or docker for Windows containers), the image, the steps as argument
 lists (a shell line only with the image's shell named), where the source
 and the output go, named caches, memory, CPUs and a time limit per step, the
-network (`none`, the default, or `internal`), extra host folders (read-only,
+network (`none`, the default, `internal`, or `registries`), extra host folders (read-only,
 and only inside folders you list in Settings ▸ Agents, which takes your
 security key; your home, credential folders, the app's folders, projects
 and engine sockets are refused whatever is listed), and which test reports
@@ -395,9 +395,47 @@ image and its digest, the caps, the network, each step's exit and time).
 Jobs get no credentials. Jobs of one stack instance wait in one queue and
 run one at a time; an agent runs only its own project's jobs, for its own
 instance, and reads back only its own. The person runs, follows and
-cancels jobs from the stack's Jobs page in the Environment view. Package
-registries and private feeds (`network: registries`) are not offered yet:
-fill a cache first or use `internal`.
+cancels jobs from the stack's Jobs page in the Environment view, and opens
+a job's results folder from there.
+
+A job with `network: registries` gets package registries and nothing else.
+Its containers sit on an internal network whose only peer is a gateway
+container, like a contained agent's; the job's `HTTPS_PROXY` points at it,
+and the app decides every connection: an HTTPS `CONNECT` only to a host on
+your registry list (Settings ▸ Agents ▸ "Registries jobs may reach", which
+takes your security key; empty means the public npm, NuGet, PyPI, crates
+and Maven Central registries) and only at public addresses. Container
+image registries are never reachable from inside: the app pulls the image.
+The record lists the hosts the job reached and what was refused. Private
+feeds are credential-broker HTTP services the job names (`feeds:
+[corp-nuget]`): the job reaches `http://chappa-gateway:3129/<feed>/…`, the
+app asks the broker as the job's requester (a gated call waits in your list
+under that name), adds the service's token on its own side and streams the
+reply back with the token removed and the feed's own links pointing at the
+feed again. Only reads (`GET`, `HEAD`) of the job's own feeds go through.
+The job gets a `nuget.config` and an `npmrc` under `/chappa/feeds` that
+point at its feeds and hold no secret (`NPM_CONFIG_USERCONFIG` is set;
+NuGet takes `--configfile /chappa/feeds/nuget.config`), and each feed's
+address as `CHAPPA_FEED_<NAME>`. Registries run Linux containers under
+podman.
+
+Docker gives Windows containers no internal network, so a Windows job never
+reaches a registry itself. It names a `restore:` instead: a Linux job that
+runs first from the same snapshot (typically `network: registries` with its
+feeds, e.g. `cp -r /src /tmp/w && dotnet restore /tmp/w/App.sln --packages
+/out`, since the source is read-only). What the restore leaves in its output
+comes back as plain files (capped by `packagesMaxMb`, 2 GB by default) and
+is mounted read-only at `packages` (`C:\packages` by default) in every step
+of the Windows job, which runs with no network and restores from that folder
+as a local feed (`dotnet restore --source C:\packages`, `msbuild /restore
+/p:RestoreSources=C:\packages`). This covers PackageReference projects:
+what `dotnet restore` resolves on Linux (set `EnableWindowsTargeting=true`
+for Windows-only target frameworks, and `-r win-x64` for runtime packs). It
+does not cover `packages.config` projects restored by `nuget.exe`, projects
+whose evaluation needs Visual Studio's own targets, or package references
+conditioned on the build running on Windows: restore those into a cache by
+hand, or list the packages explicitly in a project the restore can
+evaluate. A Linux job may use `restore:` the same way, to build offline.
 
 Settings ▸ Agents ▸ "Stack jobs" decides whether agents may ask for host
 jobs at all ("container jobs only", the default, or "host jobs, each with

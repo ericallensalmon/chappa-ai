@@ -63,6 +63,8 @@ fn spec(id: &str, image_id: &str, steps: Vec<Step>, network: Network) -> JobSpec
         cpus: 0.5,
         pids_limit: 4096,
         network,
+        gateway: None,
+        app_mounts: Vec::new(),
         env: vec![("CI".into(), "1".into())],
     }
 }
@@ -302,4 +304,249 @@ fn a_job_container_carries_its_caps_and_a_read_only_source() {
     assert_eq!(words.get(3).copied(), Some("none"), "{seen}");
     assert!(seen.contains("/src=false"), "{seen}");
     assert!(seen.contains("/out=true"), "{seen}");
+}
+
+/// The static gateway program CI builds (`CHAPPA_TEST_STATIC_BIN`). A run
+/// with real podman needs it: the gateway container has no C library to
+/// match a dynamic build.
+fn gateway_bin() -> std::path::PathBuf {
+    let dir = std::env::var_os("CHAPPA_TEST_STATIC_BIN")
+        .expect("CHAPPA_TEST_STATIC_BIN names the folder of the static gateway build");
+    let bin = std::path::PathBuf::from(dir).join("chappa-gateway");
+    assert!(bin.is_file(), "no gateway program at {}", bin.display());
+    bin
+}
+
+/// A loopback server answering every connection with `hello <name>`.
+fn hello(name: &'static str) -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let _ = std::io::Write::write_all(&mut c, format!("hello {name}\n").as_bytes());
+        }
+    });
+    port
+}
+
+fn names(cli: &Cli, what: &[&str], filter: &str) -> String {
+    let mut args: Vec<String> = what.iter().map(|s| (*s).to_owned()).collect();
+    args.push("--filter".into());
+    args.push(filter.to_owned());
+    cli.run(&args).unwrap_or_default()
+}
+
+/// A `registries` job reaches out only through its gateway: a host on the
+/// list through the proxy, never one off it, the app's own feed port, and
+/// nothing directly. The gateway, its networks and the job's volumes go
+/// with the job.
+#[test]
+fn a_registries_job_reaches_only_listed_hosts_through_its_gateway() {
+    if !enabled() {
+        return;
+    }
+    use contain::host::{GatewayHost, HostConfig};
+    use contain::job::{JobGateway, JobLink};
+    let cli = Cli::new("podman");
+    let image = image_id(&cli);
+    let bin = gateway_bin();
+    let dir = tempfile::tempdir().unwrap();
+    let snap = snapshot(dir.path());
+    let registry = hello("registry");
+    let other = hello("other");
+    let mut cfg = HostConfig::new(
+        dir.path().join("gw"),
+        vec!["registry.test".into()],
+        Default::default(),
+    );
+    cfg.resolve = std::sync::Arc::new(move |host: &str, _| {
+        let port = match host {
+            "registry.test" => registry,
+            "other.test" => other,
+            _ => return Err(std::io::Error::other("unknown")),
+        };
+        Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))])
+    });
+    cfg.allow_private_egress = true;
+    cfg.egress_ports = vec![registry, other];
+    cfg.services.insert(
+        contain::feeds::FEED_PORT,
+        std::sync::Arc::new(|conn: &mut dyn contain::host::Conn| {
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && conn.read(&mut b)? == 1 {
+                head.push(b[0]);
+            }
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nfeed ok\n",
+            )?;
+            Ok(String::from_utf8_lossy(&head)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned())
+        }),
+    );
+    let host = GatewayHost::start(cfg).unwrap();
+    let id = id();
+    let script = "mkdir -p /out/bin; env | grep -i _proxy > /out/bin/proxyenv; \
+        (printf 'CONNECT registry.test:%s HTTP/1.1\\r\\n\\r\\n' $REG; sleep 2) | nc -w 3 chappa-gateway 3128 > /out/bin/registry 2>&1; \
+        (printf 'CONNECT other.test:%s HTTP/1.1\\r\\n\\r\\n' $OTHER; sleep 2) | nc -w 3 chappa-gateway 3128 > /out/bin/other 2>&1; \
+        wget -Y off -q -T 10 -O /out/bin/feed http://chappa-gateway:3129/corp/x; \
+        if wget -Y off -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null; then echo yes > /out/bin/ONLINE; fi";
+    let mut s = spec(&id, &image, vec![sh(script, 120)], Network::Gateway);
+    s.env.push(("REG".into(), registry.to_string()));
+    s.env.push(("OTHER".into(), other.to_string()));
+    s.gateway = Some(JobGateway {
+        image: IMAGE.into(),
+        bin,
+        link: JobLink::Socket(dir.path().join("gw")),
+    });
+    let p = plan(&s).unwrap();
+    let dest = dir.path().join("dest");
+    let log = dir.path().join("log");
+    let out = jobrun::run(
+        &cli,
+        &p,
+        &snap,
+        &log,
+        &AtomicBool::new(false),
+        &Collect {
+            classify: &classify,
+            reports_max: 1 << 20,
+            artifacts_max: 1 << 20,
+            dest: dest.clone(),
+        },
+    );
+    let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(out.status, Status::Done, "{out:?}\n{log_text}");
+    let read = |p: &str| std::fs::read_to_string(dest.join(p)).unwrap_or_default();
+    let reached = read("artifacts/bin/registry");
+    assert!(reached.contains("200 Connection established"), "{reached}");
+    assert!(reached.contains("hello registry"), "{reached}");
+    let refused = read("artifacts/bin/other");
+    assert!(refused.contains("403"), "{refused}");
+    assert!(!refused.contains("hello other"), "{refused}");
+    assert_eq!(read("artifacts/bin/feed"), "feed ok\n");
+    assert!(
+        read("artifacts/bin/proxyenv").contains("HTTPS_PROXY=http://chappa-gateway:3128"),
+        "{}",
+        read("artifacts/bin/proxyenv")
+    );
+    assert!(
+        !dest.join("artifacts/bin/ONLINE").exists(),
+        "the job reached out past its gateway"
+    );
+    assert!(
+        host.reached()
+            .iter()
+            .any(|(h, _)| *h == format!("registry.test:{registry}")),
+        "{:?}",
+        host.reached()
+    );
+    assert!(!host
+        .reached()
+        .iter()
+        .any(|(h, _)| h.starts_with("other.test")));
+    assert!(host.refusals().iter().any(|r| r.contains("other.test")));
+    assert!(host.served().iter().any(|l| l.contains("GET /corp/x")));
+    let filter = format!("label=chappa.job={id}");
+    assert_eq!(names(&cli, &["ps", "-a", "-q"], &filter), "");
+    assert_eq!(names(&cli, &["volume", "ls", "-q"], &filter), "");
+    assert_eq!(
+        names(&cli, &["network", "ls", "--format", "{{.Name}}"], &filter),
+        ""
+    );
+}
+
+/// After a crash, the sweep removes the containers, volumes and networks
+/// that carry a job's label, and nothing else: not a cache, not a live
+/// job's, not an unlabelled object even with a job's name.
+#[test]
+fn a_crash_sweep_removes_only_labelled_job_leftovers() {
+    if !enabled() {
+        return;
+    }
+    let cli = Cli::new("podman");
+    let image = image_id(&cli);
+    let id = id();
+    let live = format!("{id}l");
+    let run = |args: &[&str]| {
+        cli.run(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+            .unwrap()
+    };
+    let label = format!("chappa.job={id}");
+    run(&[
+        "volume",
+        "create",
+        "--label",
+        &label,
+        &format!("chappa-job-{id}-src"),
+    ]);
+    run(&[
+        "network",
+        "create",
+        "--internal",
+        "--label",
+        &label,
+        &format!("chappa-job-{id}"),
+    ]);
+    run(&[
+        "create",
+        "--label",
+        &label,
+        "--name",
+        &format!("chappa-job-{id}-1"),
+        &image,
+        "true",
+    ]);
+    let live_label = format!("chappa.job={live}");
+    run(&[
+        "volume",
+        "create",
+        "--label",
+        &live_label,
+        &format!("chappa-job-{live}-src"),
+    ]);
+    let cache = format!("chappa-job-{id}c-cache");
+    run(&[
+        "volume",
+        "create",
+        "--label",
+        "chappa.job-cache=test",
+        &cache,
+    ]);
+    let unlabelled = format!("chappa-job-{id}u-src");
+    run(&["volume", "create", &unlabelled]);
+    let unlabelled_c = format!("chappa-job-{id}u-1");
+    run(&["create", "--name", &unlabelled_c, &image, "true"]);
+
+    let mine = id.clone();
+    let keep_live = live.clone();
+    let removed = jobrun::sweep(&cli, Engine::Podman, &|job| {
+        !job.starts_with(&mine) || job == keep_live
+    });
+    for gone in [
+        format!("chappa-job-{id}-src"),
+        format!("chappa-job-{id}"),
+        format!("chappa-job-{id}-1"),
+    ] {
+        assert!(removed.contains(&gone), "{gone} not removed: {removed:?}");
+    }
+    let vols = run(&["volume", "ls", "-q"]);
+    let ctrs = run(&["ps", "-a", "--format", "{{.Names}}"]);
+    let nets = run(&["network", "ls", "--format", "{{.Name}}"]);
+    assert!(!vols.lines().any(|l| l == format!("chappa-job-{id}-src")));
+    assert!(!nets.lines().any(|l| l == format!("chappa-job-{id}")));
+    assert!(!ctrs.lines().any(|l| l == format!("chappa-job-{id}-1")));
+    // Kept: a live job's, a cache, and whatever carries no job label.
+    assert!(vols.lines().any(|l| l == format!("chappa-job-{live}-src")));
+    assert!(vols.lines().any(|l| l == cache));
+    assert!(vols.lines().any(|l| l == unlabelled));
+    assert!(ctrs.lines().any(|l| l == unlabelled_c));
+    run(&["rm", "-f", &unlabelled_c]);
+    for v in [format!("chappa-job-{live}-src"), cache, unlabelled] {
+        run(&["volume", "rm", "-f", &v]);
+    }
 }

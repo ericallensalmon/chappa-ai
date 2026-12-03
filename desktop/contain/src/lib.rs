@@ -21,7 +21,9 @@
 //! Stack jobs run here too ([`job`], [`jobrun`], [`tarball`]): a
 //! component's build, run or test job in a container of its own, from a
 //! snapshot loaded read-only into a fresh volume, under its caps and
-//! network, with its reports and artifacts read back as plain files.
+//! network, with its reports and artifacts read back as plain files. A
+//! `registries` job reaches package registries through a gateway like an
+//! agent's, and its private feeds through the app ([`feeds`]).
 //!
 //! On a Linux host the app's sockets are mounted in. Where podman runs its
 //! containers in a machine VM (Windows), the gateway reaches the app over
@@ -29,6 +31,7 @@
 //! ([`host`], [`machine`]).
 
 pub mod engine;
+pub mod feeds;
 pub mod host;
 pub mod job;
 pub mod jobrun;

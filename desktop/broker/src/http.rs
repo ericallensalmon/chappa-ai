@@ -212,7 +212,8 @@ pub fn redact(text: &str, secret: &str) -> String {
     text.replace(secret, REDACTED)
 }
 
-fn auth_header(def: &HttpDef, token: &str) -> (String, String) {
+/// The header that carries `token` for `def`.
+pub fn auth_header(def: &HttpDef, token: &str) -> (String, String) {
     match def.auth {
         Auth::Bearer => ("Authorization".into(), format!("Bearer {token}")),
         Auth::Basic => {
