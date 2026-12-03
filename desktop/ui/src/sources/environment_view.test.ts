@@ -268,7 +268,7 @@ describe("EnvironmentView", () => {
     v.host.querySelector<HTMLButtonElement>('.chappa-sv-header-actions .chappa-sv-action[data-action="up"]')!.click();
     await FLUSH();
     const dialog = document.querySelector<HTMLElement>(".chappa-dialog")!;
-    expect(dialog.querySelector(".chappa-dialog-message")?.textContent).toBe("Pull api; start api, db.");
+    expect(dialog.querySelector(".chappa-dialog-message")?.textContent).toBe("Fixture asks:\nPull api; start api, db.");
     const select = dialog.querySelector<HTMLSelectElement>('select[data-name="selection"]')!;
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "named:backend", "picked"]);
     expect(select.value).toBe("default");

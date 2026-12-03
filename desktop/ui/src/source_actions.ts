@@ -11,8 +11,10 @@
 // views that do read `actionButtonState`, then `confirmEndpoint` /
 // `confirmAgentPrompt`, then `runAction`.
 
-import { confirmDialog, fieldsDialog, promptDialog } from "./dialog";
+import { confirmDialog, fieldsDialog, promptDialog, trustDialog } from "./dialog";
 import * as ipc from "./ipc";
+import type { LaunchModel } from "./trust_prompt";
+import { visibleText } from "./visible";
 
 export type SourceAction = ipc.SourceActionShape;
 export type ActionVerdict = ipc.ActionVerdictDto;
@@ -73,25 +75,29 @@ export function endpointQuestion(action: Extract<SourceAction, { kind: "endpoint
 
 /** What the agent-prompt dialog shows: the whole prompt, the tool, the
  *  folder and every env entry, so nothing a source wrote reaches an agent
- *  unseen. Pure. */
-export function agentPromptMessage(
+ *  unseen. The trust renderer draws it, so every part is shown with its
+ *  invisible characters made visible. Pure. */
+export function agentLaunchModel(
   action: Extract<SourceAction, { kind: "agent" }>,
   verdict: ActionVerdict,
   sourceLabel: string,
-): string {
-  const tool = verdict.tool ? verdict.tool[1] : (action.tool ?? "the default agent tool");
-  const cwd = verdict.cwd ?? action.cwd;
-  const env = Object.entries(action.env);
-  const lines = [
-    `${sourceLabel} wants to launch ${tool}`,
-    `in ${cwd}`,
-    ...(env.length ? ["with env:", ...env.map(([k, v]) => `  ${k}=${v}`)] : []),
-    "",
-    "and hand it this prompt:",
-    "",
-    action.prompt,
-  ];
-  return lines.join("\n");
+): LaunchModel {
+  return {
+    source: sourceLabel,
+    tool: verdict.tool ? verdict.tool[1] : (action.tool ?? "the default agent tool"),
+    cwd: verdict.cwd ?? action.cwd,
+    env: Object.entries(action.env),
+    prompt: action.prompt,
+  };
+}
+
+/** The question of an endpoint action's dialog: the source that will act,
+ *  by the name it is shown by, then its question. An item action's confirm
+ *  text is filled from another source's row and may name that source; the
+ *  asker is still named first, so a question never reads as coming from the
+ *  row's owner. Pure. */
+export function endpointPrompt(sourceLabel: string, question: string): string {
+  return `${visibleText(sourceLabel)} asks:\n${visibleText(question)}`;
 }
 
 export interface ConfirmedEndpoint {
@@ -156,6 +162,7 @@ function sentValues(values: Record<string, unknown>): Record<string, unknown> {
  */
 export async function confirmEndpoint(
   action: Extract<SourceAction, { kind: "endpoint" }>,
+  sourceLabel: string,
   opts: { container?: HTMLElement } = {},
 ): Promise<ConfirmedEndpoint | null> {
   const { confirm, note } = endpointQuestion(action);
@@ -163,7 +170,7 @@ export async function confirmEndpoint(
   if (inputs.length) {
     // One dialog: the question, every input with its default, the note.
     const answer = await fieldsDialog(
-      confirm ?? `${action.label}?`,
+      endpointPrompt(sourceLabel, confirm ?? `${action.label}?`),
       inputs.map((i) => ({ name: i.name, label: i.label, kind: i.kind, options: i.options, required: i.required, value: i.default, max: i.max })),
       { okLabel: action.label, note, check: (values) => checkInputValues(inputs, values), ...opts },
     );
@@ -171,7 +178,7 @@ export async function confirmEndpoint(
     return { confirmed: confirm !== null, note: answer.note, values: sentValues(answer.values) };
   }
   if (!confirm && !note) return { confirmed: false, note: null };
-  const question = confirm ?? `${action.label}?`;
+  const question = endpointPrompt(sourceLabel, confirm ?? `${action.label}?`);
   if (note) {
     const prompt = note === "required" ? `${question}\n\nA note is required.` : `${question}\n\nAdd a note (optional).`;
     // Loop until a usable answer: a required note refuses the empty string
@@ -188,14 +195,20 @@ export async function confirmEndpoint(
 }
 
 /** The dialog before an agent action runs: the full prompt, tool, folder
- *  and env. Resolves true on "Launch". */
+ *  and env, drawn by the trust renderer (Cancel focused, Launch enabled
+ *  once the whole prompt has been scrolled through). Resolves true on
+ *  "Launch". */
 export function confirmAgentPrompt(
   action: Extract<SourceAction, { kind: "agent" }>,
   verdict: ActionVerdict,
   sourceLabel: string,
   opts: { container?: HTMLElement } = {},
 ): Promise<boolean> {
-  return confirmDialog(agentPromptMessage(action, verdict, sourceLabel), { okLabel: "Launch", safeDefault: true, ...opts });
+  return trustDialog(
+    `${visibleText(sourceLabel)} wants to launch an agent with this prompt.`,
+    { kind: "launch", launch: agentLaunchModel(action, verdict, sourceLabel) },
+    { okLabel: "Launch", ...opts },
+  );
 }
 
 /** One line for the user about what `source_run_action` answered. Pure. */
@@ -243,7 +256,7 @@ export async function runAction(
   let values: Record<string, unknown> | undefined;
   const dialog = opts.container ? { container: opts.container } : {};
   if (action.kind === "endpoint") {
-    const answer = await confirmEndpoint(action, dialog);
+    const answer = await confirmEndpoint(action, sourceLabel, dialog);
     if (answer === null) return null;
     confirmed = answer.confirmed;
     note = answer.note;

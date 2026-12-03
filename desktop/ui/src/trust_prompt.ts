@@ -1,5 +1,5 @@
 // The one renderer every trust prompt draws through: a project's chappa.yml,
-// the workspace file, and a source's manifest.
+// the workspace file, a source's manifest, and an agent a source launches.
 //
 // Rust sends what the trust covers as data (commands with their argv,
 // environment and working folder; covered files; the stack runners; for a
@@ -19,16 +19,29 @@
 import type * as ipc from "./ipc";
 import { SECURE_DIALOG, SECURE_TRUST } from "./security_palette";
 import { VIEW_LABELS, isRailView, linkHostText, originLabel } from "./sources_store";
-import { visibleText } from "./visible";
+import { mixedScripts, visibleText } from "./visible";
 
 /** How many characters one line of a trust entry shows before the rest
  *  folds behind a "…(N more characters)" toggle. */
 export const TRUST_LINE_CAP = 300;
 
-/** What a trust prompt draws: a file's content, or a source. */
+/** What a trust prompt draws: a file's content, a source, or an agent a
+ *  source asks to launch. */
 export type TrustModel =
   | { kind: "file"; data: ipc.TrustPromptData }
-  | { kind: "source"; source: ipc.SourceDto; trust: ipc.SourceTrustDto };
+  | { kind: "source"; source: ipc.SourceDto; trust: ipc.SourceTrustDto }
+  | { kind: "launch"; launch: LaunchModel };
+
+/** An agent launch as it is approved: who asks, what runs where, with
+ *  which env, and the whole prompt the agent is handed. */
+export interface LaunchModel {
+  /** The asking source, by the name it is shown by. */
+  source: string;
+  tool: string;
+  cwd: string;
+  env: [string, string][];
+  prompt: string;
+}
 
 /** What the renderer needs from the dialog around it. */
 export interface RenderContext {
@@ -844,7 +857,7 @@ function summaryEntry(text: string): HTMLElement {
   return box;
 }
 
-function textEntry(lines: string[], ctx: RenderContext, warn = false, css = SECURE_TRUST.detail): HTMLElement {
+function textEntry(lines: string[], ctx: RenderContext, warn = false, css: string = SECURE_TRUST.detail): HTMLElement {
   const box = entry(warn);
   for (const l of lines) box.appendChild(approvalLine(l, ctx, warn ? SECURE_TRUST.flag : css));
   return box;
@@ -924,6 +937,11 @@ function sourceModel(source: ipc.SourceDto, trust: ipc.SourceTrustDto, ctx: Rend
   who.appendChild(approvalLine(`From: ${originLabel(source)}`, ctx, SECURE_TRUST.detail));
   if (source.version) who.appendChild(approvalLine(`Version ${source.version}`, ctx, SECURE_TRUST.muted));
   out.push(who);
+  // A name built from letters of look-alike scripts reads as another name.
+  const mixed = mixedScripts(`${trust.label} ${trust.id}`);
+  if (mixed.length) {
+    out.push(textEntry([`⚠ Its name mixes ${joinNames(mixed)} letters that look alike; it may be posing as another source.`], ctx, true));
+  }
   // What changed.
   const previous = trust.previous;
   let lines: { text: string; tone: "added" | "removed" | "changed" }[] = [];
@@ -1015,7 +1033,43 @@ function actionWords(kind: string, mutates: boolean, confirm: string | null): st
   }
 }
 
+/** An agent launch: who asks and what runs, the env one exact
+ *  `NAME=value` line each, then the prompt line by line. Every line goes
+ *  through {@link approvalLine}, so a control, bidi, zero-width or tag
+ *  character in any of it shows as a glyph instead of hiding text the agent
+ *  would still receive. */
+function launchModel(launch: LaunchModel, ctx: RenderContext): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const who = entry();
+  who.classList.add("chappa-trust-who");
+  who.appendChild(el("div", "chappa-trust-title", SECURE_TRUST.title, `${launch.source} wants to launch ${launch.tool}`));
+  who.appendChild(approvalLine(`in ${launch.cwd}`, ctx, SECURE_TRUST.detail));
+  out.push(who);
+  if (launch.env.length) {
+    out.push(heading("Environment", "Set for the agent exactly as written."));
+    out.push(textEntry(launch.env.map(([k, v]) => `${k}=${v}`), ctx, false, SECURE_TRUST.code));
+  }
+  out.push(heading("Prompt", "The agent is handed exactly this text."));
+  const prompt = entry();
+  prompt.classList.add("chappa-launch-prompt");
+  // One row per line of the prompt: its own line breaks are layout here,
+  // every other control shows as a glyph. An empty line keeps its height.
+  for (const line of launch.prompt.split("\n")) {
+    prompt.appendChild(approvalLine(line, ctx, line === "" ? `${SECURE_TRUST.code}min-height:1.2em;` : SECURE_TRUST.code));
+  }
+  out.push(prompt);
+  out.push(footer("Launch runs exactly this; a change to any of it asks again.", ctx));
+  return out;
+}
+
 /** Draw `model` as the dialog's list entries. */
 export function renderTrustPrompt(model: TrustModel, ctx: RenderContext): HTMLElement[] {
-  return model.kind === "file" ? fileModel(model.data, ctx) : sourceModel(model.source, model.trust, ctx);
+  switch (model.kind) {
+    case "file":
+      return fileModel(model.data, ctx);
+    case "source":
+      return sourceModel(model.source, model.trust, ctx);
+    case "launch":
+      return launchModel(model.launch, ctx);
+  }
 }
