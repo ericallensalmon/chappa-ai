@@ -212,6 +212,9 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
         ),
         ("POST", "/processes/1/bytes") => (200, json!({"written": true})),
         ("POST", "/processes/1/close") => (200, json!({"ok": true, "id": 1, "verification": null})),
+        ("GET", "/broker/services") => (200, json!({"services": []})),
+        ("POST", "/broker/call") => (200, json!({"outcome": "ran", "exit": 0})),
+        ("GET", "/broker/calls/abc") => (202, json!({"outcome": "waiting", "id": "abc"})),
         ("GET", "/whoami") => (
             200,
             json!({"kind": "agent", "process_id": 4, "project_id": 1, "parent": null, "routes": []}),
@@ -720,6 +723,30 @@ fn every_tool_round_trips_with_the_token_attached() {
             json!({"text": "## done\n- ok"}),
             json!({"id": 7, "record_id": null, "run_uuid": null, "summary": "done", "summary_source": "mcp", "truncated": false, "durable": false}),
         ),
+        (
+            "list_broker_services",
+            json!({}),
+            "GET",
+            "/broker/services",
+            Value::Null,
+            json!({"services": []}),
+        ),
+        (
+            "broker_call",
+            json!({"service": "boards", "argv": ["repos", "pr", "list"], "reason": "why"}),
+            "POST",
+            "/broker/call",
+            json!({"service": "boards", "argv": ["repos", "pr", "list"], "reason": "why"}),
+            json!({"outcome": "ran", "exit": 0}),
+        ),
+        (
+            "broker_call_result",
+            json!({"id": "abc", "wait_ms": 1000}),
+            "GET",
+            "/broker/calls/abc?wait_ms=1000",
+            Value::Null,
+            json!({"outcome": "waiting", "id": "abc"}),
+        ),
     ];
     let tool_names: Vec<String> = tools()
         .iter()
@@ -775,6 +802,9 @@ fn every_tool_round_trips_with_the_token_attached() {
         "resume_agent",
         "set_session",
         "set_summary",
+        "list_broker_services",
+        "broker_call",
+        "broker_call_result",
     ]
     .into_iter()
     .collect();

@@ -742,6 +742,107 @@
   {
     "annotations": {
       "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "The outside services this caller may reach through the app's credential broker: [{name, layer, http (base URL), cli (program), rules: [\"allow: ...\", \"gate: ...\", \"deny: ...\"]}]. An `allow` rule runs at once, a `gate` rule waits for the person, anything else is refused. Tokens and logins stay with the app; none is ever returned.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "description": "Project whose rules apply (the person's token only; an agent always gets its own project's).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_broker_services"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Call an outside service through the app's credential broker, which adds the credential and checks the call against the project's allowlist. CLI: `argv` = the arguments for the service's program (never a shell line; one array item per argument). HTTP: `method` + `path` (under the service's base, may carry `?query`) + optional JSON `body`. Answers {outcome: ran, exit/stdout/stderr or status/body, say, rule, layer}; {outcome: waiting, id, say, expiresSecs} when the person must approve (then call broker_call_result with the id); a refusal is an error naming the rule. `reason` is shown to the person as your own words.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "description": "CLI arguments, one per item, without the program.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "body": {
+          "description": "HTTP body: JSON, or a string sent as it is."
+        },
+        "method": {
+          "description": "HTTP method (GET, POST, PUT, PATCH, DELETE, HEAD).",
+          "type": "string"
+        },
+        "path": {
+          "description": "HTTP path under the service's base, starting with /.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Project whose rules apply (the person's token only).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why you need this call, shown to the person (marked unverified).",
+          "type": "string"
+        },
+        "service": {
+          "description": "Service name from list_broker_services.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
+    },
+    "name": "broker_call"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "The answer to a broker call that was waiting for the person: still waiting, refused, expired, or (once approved) the call runs now and its result comes back, once. Only the caller that made the call gets it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The id broker_call answered with.",
+          "type": "string"
+        },
+        "wait_ms": {
+          "description": "How long to wait for the person's decision before answering (default 0, max 5000).",
+          "maximum": 5000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "broker_call_result"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": false,
       "readOnlyHint": false

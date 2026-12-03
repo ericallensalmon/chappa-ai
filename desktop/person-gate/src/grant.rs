@@ -38,10 +38,17 @@ pub enum ActionKind {
     /// person may leave, entering one a person must approve, approving or
     /// sending back a waiting move.
     PersonMove,
+    /// One call through the credential broker that a rule says waits for
+    /// the person.
+    BrokerCall,
+    /// Let the credential broker allow more than the project's policy: an
+    /// "always allow" override, a service of the person's own, asking about
+    /// calls the policy does not name.
+    BrokerLoosen,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 8] = [
+    pub const ALL: [ActionKind; 10] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -50,6 +57,8 @@ impl ActionKind {
         ActionKind::ToolArgs,
         ActionKind::ChangeGate,
         ActionKind::PersonMove,
+        ActionKind::BrokerCall,
+        ActionKind::BrokerLoosen,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -62,6 +71,8 @@ impl ActionKind {
             ActionKind::ToolArgs => "tool-args",
             ActionKind::ChangeGate => "change-gate",
             ActionKind::PersonMove => "person-move",
+            ActionKind::BrokerCall => "broker-call",
+            ActionKind::BrokerLoosen => "broker-loosen",
         }
     }
 
@@ -76,6 +87,8 @@ impl ActionKind {
             ActionKind::ToolArgs => "Let agents pass this tool more arguments",
             ActionKind::ChangeGate => "Change the security key gate",
             ActionKind::PersonMove => "Make a workflow move only a person may make",
+            ActionKind::BrokerCall => "Let a waiting service call through",
+            ActionKind::BrokerLoosen => "Let agents reach more through the credential broker",
         }
     }
 }

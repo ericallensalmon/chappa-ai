@@ -15,12 +15,22 @@
 //! `SessionStart` and `UserPromptSubmit` hook that reports the session id of
 //! the app-spawned agent it runs under, and each prompt that agent accepts
 //! (see `session_hook`). It always exits 0.
+//!
+//! `chappa-ai-mcp broker ...` is the `broker` command for scripts: a call
+//! through the app's credential broker (see `broker_cli`).
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some(chappa_ai_mcp::session_hook::SUBCOMMAND) {
         chappa_ai_mcp::session_hook::main();
         return;
+    }
+    if args.first().map(String::as_str) == Some("broker") {
+        let client = chappa_ai_mcp::Client::from_env().with_timeouts(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(660),
+        );
+        std::process::exit(chappa_ai_mcp::broker_cli::run(&client, &args[1..]));
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         // This binary's own path, so the registration line works as printed.
@@ -31,6 +41,7 @@ fn main() {
             "chappa-ai-mcp {} — stdio MCP server proxying to the chappa-ai control surface.\n\
              Usage: claude mcp add chappa-ai -- \"{me}\"\n\
              \x20      chappa-ai-mcp session-hook  (Claude Code SessionStart and UserPromptSubmit hook; JSON on stdin)\n\
+             \x20      chappa-ai-mcp broker ...    (a call through the app's credential broker; `broker --help`)\n\
              Env: CHAPPA_AI_CONTROL_URL, CHAPPA_AI_CONTROL_ENDPOINT_FILE,\n\
              CHAPPA_AI_CONTROL_TOKEN, CHAPPA_AI_CONTROL_TOKEN_FILE, CHAPPA_PROFILE_DIR\n\
              Default token file: {}\n\

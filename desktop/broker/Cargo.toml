@@ -1,0 +1,49 @@
+[package]
+name = "broker"
+version = "0.1.0"
+description = "Credential broker: agents and scripts reach outside services only through an allowlist, and the credentials never enter their world"
+edition = "2021"
+rust-version = "1.90"
+
+# Headless and testable on every OS: the policy, the matcher, the layers,
+# the transports, the audit log and the waiting list. The app wires it to
+# its window, its control surface and the person's security-key gate.
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+# Ids for waiting calls and overrides, from the OS random source.
+getrandom = "0.3"
+# Content hashes of what the person approved (overrides, services).
+sha2 = "0.10"
+# URL parsing for the service's declared base and every request built on it.
+url = "2"
+# Owner-only folders and records, the PATH lookup the CLI transport uses.
+stack-core = { path = "../stack-core" }
+# The HTTP transport: blocking, rustls, roots from the OS store (services
+# behind a company's own certificate authority still verify). No redirect
+# is ever followed.
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
+# Service tokens live in the OS keychain: Credential Manager, Keychain, the
+# Secret Service.
+keyring = { version = "3.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+tempfile = "3"
+# A loopback server stands in for the services in the transport tests.
+tiny_http = "0.12"
+
+[target.'cfg(unix)'.dependencies]
+# The CLI transport stops a timed-out program's whole process group.
+libc = "0.2"
