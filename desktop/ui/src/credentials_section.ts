@@ -9,7 +9,11 @@
 //   pane, with the broker's own login profile.
 // - A personal service, like every "always allow", allows more than the
 //   project's shared policy: adding one shows the warning first, and asks for
-//   the key unless an administrator turned the gate off on this machine.
+//   the key unless an administrator turned the gate off on this machine. So
+//   does turning on the one-time ask about calls the policy does not know.
+// - A service or an override that does not count (a project section that
+//   does not parse or is not trusted, a loosening whose key approval does not
+//   verify) is listed with why, never shown as if it were in effect.
 // - Every override is listed with when and from which ask it was made and is
 //   revoked with one click; one that allows more stays marked "allowed by
 //   your override" for as long as it exists, here and in the audit log.
@@ -58,7 +62,32 @@ export const AUDIT_LAYER_TEXT: Record<ipc.BrokerAuditEntryDto["layer"], string> 
   override: "your override",
   unknown: "not in policy",
   "one-time": "one-time approval",
+  window: "approved for a while",
 };
+
+/** The mark of an allow override that does not count. */
+export const INACTIVE_MARK = "not in effect: its approval with your key does not verify";
+
+/** The key wording, unless an administrator turned the gate off. */
+export const KEY_WORDING = "asks for your security key";
+
+/** The waiting time the broker accepts, in minutes. */
+export const WAIT_MINUTES = { min: 1, max: 60 } as const;
+
+/** An RFC 3339 UTC time as "YYYY-MM-DD HH:MM UTC"; anything else as given.
+ *  Pure. */
+export function utcText(utc: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?Z$/.exec(utc);
+  return m ? `${m[1]} ${m[2]} UTC` : utc;
+}
+
+/** Where a service comes from, in words. Pure. */
+export function originText(s: ipc.BrokerServiceDto): string {
+  if (s.layer === "personal") return "personal";
+  const names = s.projects ?? [];
+  if (names.length === 0) return "shared with a project";
+  return `shared with ${names.length === 1 ? "the project" : "the projects"} ${names.join(", ")}`;
+}
 
 /** Whether an audit entry ran because of a loosening override. Pure. */
 export function allowedByOverride(e: ipc.BrokerAuditEntryDto): boolean {
@@ -76,13 +105,13 @@ export function loginText(loggedIn: boolean | null): string {
 }
 
 /** Why a personal service cannot be added as typed, or null. Pure. The
- *  broker checks again; this only says it sooner. */
+ *  broker checks again (with the same rules); this only says it sooner. */
 export function serviceProblem(def: ipc.BrokerServiceDef, existing: readonly string[]): string | null {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(def.name)) {
-    return "Name: letters, digits, dot, dash or underscore, starting with a letter or digit.";
+  if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(def.name)) {
+    return "Name: lowercase letters, digits, dash or underscore, starting with a letter or digit (at most 40).";
   }
   if (existing.includes(def.name)) return `A service named ${def.name} already exists.`;
-  if (!def.http && !def.cli) return "Give a base URL, a command-line program, or both.";
+  if (!def.http && !def.cli && !def.git) return "Give a base URL, a command-line program, a git host, or more than one.";
   if (def.http) {
     let url: URL;
     try {
@@ -96,7 +125,13 @@ export function serviceProblem(def: ipc.BrokerServiceDef, existing: readonly str
     }
     if (url.username || url.password) return "The base URL must not carry a user name or password.";
   }
-  if (def.cli && !/^[^\s/\\]+$/.test(def.cli.program)) return "The program is one name, without a path or spaces.";
+  if (def.cli) {
+    const p = def.cli.program;
+    const absolute = p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
+    if (!absolute && /[/\\]/.test(p)) return "The program is a name on PATH or a full path.";
+    if (/[\0\n\r]/.test(p)) return "The program name holds a control character.";
+  }
+  if (def.git && !/^[A-Za-z0-9.-]+(:\d+)?$/.test(def.git.host)) return "The git host is a host name, like git.example.com.";
   return null;
 }
 
@@ -106,6 +141,8 @@ export interface CredentialsSectionOptions {
   confirm?: (message: string, okLabel: string) => Promise<boolean>;
   /** The clock for the audit period (ms). */
   now?: () => number;
+  /** Shows the terminal a login runs in. */
+  showTerminal?: (id: number) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, css: string, text?: string): HTMLElementTagNameMap[K] {
@@ -138,10 +175,14 @@ export class CredentialsSection {
   private readonly services: HTMLDivElement;
   private readonly overrides: HTMLDivElement;
   private readonly unknownToggle: HTMLInputElement;
+  private readonly unknownKeyNote: HTMLDivElement;
+  private readonly waitInput: HTMLInputElement;
+  private readonly showTerminal: (id: number) => void;
   private readonly addName: HTMLInputElement;
   private readonly addBase: HTMLInputElement;
   private readonly addProgram: HTMLInputElement;
   private readonly addLogin: HTMLInputElement;
+  private readonly addGit: HTMLInputElement;
   private readonly addNote: HTMLDivElement;
   private readonly auditService: HTMLSelectElement;
   private readonly auditPeriod: HTMLSelectElement;
@@ -154,6 +195,7 @@ export class CredentialsSection {
     this.api = opts.api ?? realBrokerApi;
     this.confirm = opts.confirm ?? ((message, okLabel) => confirmDialog(message, { okLabel, safeDefault: true }));
     this.now = opts.now ?? Date.now;
+    this.showTerminal = opts.showTerminal ?? (() => undefined);
     this.element = el("div", "");
     this.element.className = "chappa-credentials-section";
     this.status = el("div", secureStatusCss("plain"));
@@ -172,13 +214,14 @@ export class CredentialsSection {
     this.addName = this.input("Name", "brokerAddName");
     this.addBase = this.input("https://… (base URL)", "brokerAddBase");
     this.addProgram = this.input("program", "brokerAddProgram");
-    this.addLogin = this.input("login command (e.g. program login)", "brokerAddLogin");
+    this.addLogin = this.input("login words (e.g. auth login)", "brokerAddLogin");
+    this.addGit = this.input("git host (optional)", "brokerAddGit");
     this.addNote = el("div", NOTE_CSS);
     this.addNote.dataset.role = "brokerAddNote";
     const add = smallButton("Add service…", "brokerAddService");
     add.addEventListener("click", () => void this.addService());
     const addLine = el("div", LINE_CSS);
-    addLine.append(this.addName, this.addBase, this.addProgram, this.addLogin, add);
+    addLine.append(this.addName, this.addBase, this.addProgram, this.addLogin, this.addGit, add);
     services.card.appendChild(
       settingsBlock(hint("Add a personal service (only on this computer):"), addLine, this.addNote),
     );
@@ -201,10 +244,7 @@ export class CredentialsSection {
     this.unknownToggle.dataset.setting = "brokerOneTimeUnknown";
     this.unknownToggle.addEventListener("change", () => {
       const value = this.unknownToggle.checked;
-      this.api.setOption("oneTimeUnknown", value).then(
-        () => this.refresh(),
-        () => this.refresh(),
-      );
+      void this.run(() => this.api.setOption("oneTimeUnknown", value));
     });
     unknown.card.appendChild(
       settingsRow(
@@ -212,6 +252,31 @@ export class CredentialsSection {
         this.unknownToggle,
         "Off: such calls are refused. On: each one waits for your approval, with a description marked as a guess " +
           "and the exact call shown.",
+      ),
+    );
+    this.unknownKeyNote = el("div", NOTE_CSS);
+    this.unknownKeyNote.dataset.role = "brokerUnknownKeyNote";
+    unknown.card.appendChild(settingsBlock(this.unknownKeyNote));
+    this.waitInput = el("input", `${INPUT_CSS}width:64px;`);
+    this.waitInput.type = "number";
+    this.waitInput.min = String(WAIT_MINUTES.min);
+    this.waitInput.max = String(WAIT_MINUTES.max);
+    this.waitInput.step = "1";
+    this.waitInput.dataset.setting = "brokerWaitMinutes";
+    this.waitInput.addEventListener("change", () => {
+      const n = Number(this.waitInput.value);
+      if (!Number.isInteger(n) || n < WAIT_MINUTES.min || n > WAIT_MINUTES.max) {
+        this.status.textContent = `The waiting time is ${WAIT_MINUTES.min} to ${WAIT_MINUTES.max} minutes.`;
+        if (this.state) this.waitInput.value = String(this.state.options.waitMinutes);
+        return;
+      }
+      void this.run(() => this.api.setOption("waitMinutes", n));
+    });
+    unknown.card.appendChild(
+      settingsRow(
+        "Minutes a call waits for you",
+        this.waitInput,
+        "A call that needs your approval is refused when nobody decides within this time.",
       ),
     );
 
@@ -281,6 +346,9 @@ export class CredentialsSection {
     this.state = state;
     this.status.textContent = "";
     this.unknownToggle.checked = state.options.oneTimeUnknown;
+    this.unknownKeyNote.textContent =
+      state.gateOff || state.options.oneTimeUnknown ? "" : `Turning this on ${KEY_WORDING}.`;
+    this.waitInput.value = String(state.options.waitMinutes);
     this.services.replaceChildren(...state.services.map((s) => this.serviceRow(s)));
     if (state.services.length === 0) this.services.appendChild(hint("No services declared."));
     this.overrides.replaceChildren(...state.overrides.map((o) => this.overrideRow(o)));
@@ -292,11 +360,18 @@ export class CredentialsSection {
     const row = el("div", "padding:6px 0;");
     row.dataset.role = "brokerService";
     row.dataset.service = s.name;
+    if (s.name === "") {
+      // A project's section that cannot be used: nothing in it counts.
+      row.dataset.role = "brokerSectionProblem";
+      const names = (s.projects ?? []).join(", ");
+      row.append(
+        el("div", NAME_CSS, `The broker section of ${names || "a project"} is not used`),
+        el("div", secureStatusCss("warn"), s.problem ?? ""),
+      );
+      return row;
+    }
     const head = el("div", LINE_CSS);
-    head.append(
-      el("span", NAME_CSS, s.name),
-      el("span", TEXT_CSS, s.layer === "personal" ? "personal" : "shared with the project"),
-    );
+    head.append(el("span", NAME_CSS, s.name), el("span", TEXT_CSS, originText(s)));
     if (s.layer === "personal") {
       const remove = smallButton("Remove", "brokerRemoveService");
       remove.addEventListener("click", () => {
@@ -307,6 +382,11 @@ export class CredentialsSection {
       head.appendChild(remove);
     }
     row.appendChild(head);
+    if (s.problem) {
+      const p = el("div", secureStatusCss("warn"), s.problem);
+      p.dataset.role = "brokerServiceProblem";
+      row.appendChild(p);
+    }
     if (s.http) {
       const line = el("div", LINE_CSS);
       line.dataset.role = "brokerHttp";
@@ -342,8 +422,20 @@ export class CredentialsSection {
       state.dataset.role = "brokerLoginState";
       const login = smallButton("Log in", "brokerLogin");
       login.title = "Opens the program's login in a terminal pane, with the broker's own profile.";
-      login.addEventListener("click", () => void this.run(() => this.api.login(s.name)));
+      login.addEventListener(
+        "click",
+        () =>
+          void this.run(async () => {
+            this.showTerminal(await this.api.login(s.name));
+          }),
+      );
       line.append(el("span", TEXT_CSS, visibleText(s.cli.program)), state, login);
+      row.appendChild(line);
+    }
+    if (s.git) {
+      const line = el("div", LINE_CSS);
+      line.dataset.role = "brokerGit";
+      line.append(el("span", TEXT_CSS, `git: ${visibleText(s.git.host)}`));
       row.appendChild(line);
     }
     return row;
@@ -364,9 +456,13 @@ export class CredentialsSection {
     row.appendChild(el("div", TEXT_CSS, visibleText(o.rule)));
     const from = o.fromAsk ? ` · from the ask "${o.fromAsk}"` : "";
     row.appendChild(
-      el("div", TEXT_CSS, `${o.scope === "exact" ? "this exact call" : "calls of this shape"} · ${o.createdUtc}${from}`),
+      el("div", TEXT_CSS, `${o.scope === "exact" ? "this exact call" : "calls of this shape"} · ${utcText(o.createdUtc)}${from}`),
     );
-    if (o.effect === "allow") {
+    if (o.effect === "allow" && o.active === false) {
+      const mark = el("div", secureStatusCss("warn"), INACTIVE_MARK);
+      mark.dataset.role = "brokerOverrideInactive";
+      row.appendChild(mark);
+    } else if (o.effect === "allow") {
       const mark = el("div", secureStatusCss("warn"), `${OVERRIDE_MARK} — more than the project's shared policy`);
       mark.dataset.role = "brokerOverrideMark";
       row.appendChild(mark);
@@ -417,7 +513,7 @@ export class CredentialsSection {
   private auditRow(e: ipc.BrokerAuditEntryDto): HTMLDivElement {
     const row = el("div", AUDIT_ROW_CSS);
     row.dataset.role = "brokerAuditEntry";
-    const left = el("div", "color:var(--ui-text-muted);", e.utc);
+    const left = el("div", "color:var(--ui-text-muted);", utcText(e.utc));
     const right = el("div", "");
     const status = e.status === null || e.status === undefined ? "" : ` · ${e.status}`;
     const bytes = e.bytes === null || e.bytes === undefined ? "" : ` · ${e.bytes} bytes`;
@@ -444,21 +540,25 @@ export class CredentialsSection {
     const base = this.addBase.value.trim();
     const program = this.addProgram.value.trim();
     const login = this.addLogin.value.trim();
+    const git = this.addGit.value.trim();
     const def: ipc.BrokerServiceDef = { name };
     if (base) def.http = { base };
     if (program) def.cli = { program, login: login ? login.split(/\s+/) : [] };
+    if (git) def.git = { host: git };
     const problem = serviceProblem(def, (this.state?.services ?? []).map((s) => s.name));
     if (problem) {
       this.addNote.textContent = problem;
       return;
     }
-    const key = this.state?.gateOff ? "" : "\n\nAdding it asks for your security key.";
-    const reach = [def.http?.base, def.cli?.program].filter(Boolean).join(" and ");
+    const key = this.state?.gateOff ? "" : `\n\nAdding it ${KEY_WORDING}.`;
+    const reach = [def.http?.base, def.cli?.program, def.git ? `git on ${def.git.host}` : undefined]
+      .filter(Boolean)
+      .join(" and ");
     const ok = await this.confirm(`Add the personal service ${name} (${reach})?\n\n${SERVICE_WARNING}${key}`, "Add service");
     if (!ok) return;
     await this.run(async () => {
       await this.api.addService(def);
-      for (const i of [this.addName, this.addBase, this.addProgram, this.addLogin]) i.value = "";
+      for (const i of [this.addName, this.addBase, this.addProgram, this.addLogin, this.addGit]) i.value = "";
     });
   }
 

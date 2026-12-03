@@ -210,22 +210,106 @@ fn take(sink: &Sink, until: Instant) -> (Vec<u8>, usize, bool) {
     }
 }
 
-#[cfg(unix)]
-fn kill_tree(child: &mut std::process::Child) {
-    // The program runs in a process group of its own: everything it
-    // started goes with it.
-    let pid = child.id() as i32;
-    // SAFETY: plain syscall on a process group this function's caller
-    // created; no memory is shared.
-    unsafe {
-        libc::kill(-pid, libc::SIGKILL);
-    }
-    let _ = child.kill();
+/// Everything a call's program started, so a timeout ends all of it.
+///
+/// On Unix the program leads a process group of its own. On Windows it is
+/// created suspended, placed in a job object that kills what it holds when
+/// its last handle closes, and only then resumed: nothing it starts can run
+/// outside the job, and whatever is left when the call ends (a timeout, or
+/// a helper it left behind) ends with the job.
+struct Tree {
+    #[cfg(windows)]
+    job: Option<term_core::stop::job::Job>,
 }
 
-#[cfg(not(unix))]
-fn kill_tree(child: &mut std::process::Child) {
-    let _ = child.kill();
+impl Tree {
+    #[cfg(unix)]
+    fn contain(_child: &std::process::Child) -> Tree {
+        Tree {}
+    }
+
+    #[cfg(windows)]
+    fn contain(child: &std::process::Child) -> Tree {
+        let job = term_core::stop::job::Job::kill_on_close()
+            .ok()
+            .filter(|job| win::assign(job, child));
+        // Resumed in every case: a program that could not be placed in a
+        // job still runs (its own process is killed at the timeout).
+        win::resume(child.id());
+        Tree { job }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn contain(_child: &std::process::Child) -> Tree {
+        Tree {}
+    }
+
+    fn kill(&self, child: &mut std::process::Child) {
+        #[cfg(unix)]
+        {
+            // SAFETY: plain syscall on the process group this module
+            // created for the program; no memory is shared.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Some(job) = &self.job {
+                job.terminate();
+            }
+        }
+        let _ = child.kill();
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    pub use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+    pub fn assign(job: &term_core::stop::job::Job, child: &std::process::Child) -> bool {
+        // SAFETY: both handles are live for the call.
+        unsafe { AssignProcessToJobObject(job.raw(), child.as_raw_handle() as HANDLE) != 0 }
+    }
+
+    /// Resume the threads of `pid`, which was created suspended.
+    pub fn resume(pid: u32) {
+        // SAFETY: a thread snapshot of the whole system; closed below.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return;
+        }
+        // SAFETY: a zeroed entry is valid once its size is set.
+        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        // SAFETY: `entry` carries its size, as the calls require.
+        let mut more = unsafe { Thread32First(snap, &mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: a thread id from the snapshot; the handle is closed.
+                unsafe {
+                    let t = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !t.is_null() {
+                        ResumeThread(t);
+                        CloseHandle(t);
+                    }
+                }
+            }
+            // SAFETY: as above.
+            more = unsafe { Thread32Next(snap, &mut entry) } != 0;
+        }
+        // SAFETY: the snapshot handle is ours.
+        unsafe { CloseHandle(snap) };
+    }
 }
 
 /// Run `argv` with the service's program in `profile`.
@@ -267,12 +351,14 @@ pub fn run(def: &CliDef, argv: &[String], profile: &Path) -> Result<CliReply, St
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // No console window flashing up for a call.
-        cmd.creation_flags(0x0800_0000);
+        // No console window flashing up for a call; suspended until it is
+        // in its job (see `Tree`).
+        cmd.creation_flags(win::CREATE_NO_WINDOW | win::CREATE_SUSPENDED);
     }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{} did not start: {e}", def.program))?;
+    let tree = Tree::contain(&child);
     let out = drain(child.stdout.take().ok_or("no stdout")?, cap);
     let err = drain(child.stderr.take().ok_or("no stderr")?, cap);
     let start = Instant::now();
@@ -282,7 +368,7 @@ pub fn run(def: &CliDef, argv: &[String], profile: &Path) -> Result<CliReply, St
             Ok(Some(s)) => break Some(s),
             Ok(None) if start.elapsed() >= timeout => {
                 timed_out = true;
-                kill_tree(&mut child);
+                tree.kill(&mut child);
                 break child.wait().ok();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),

@@ -11,8 +11,11 @@
 //! The packs cover four kinds of service: a cloud devops service (its CLI
 //! and its REST API: work items, boards, repositories, pull requests), an
 //! issue tracker's REST API, an enterprise git forge's REST API, and a
-//! metrics service's CLI (metric and log queries). The shapes are the
-//! public ones of the common products of each kind.
+//! metrics service's CLI (metric and log queries). The first three follow
+//! the public shapes of the common products of each kind. Metrics CLIs
+//! differ too much for that: their pack describes the generic verbs such a
+//! CLI tends to have (`query`, `<thing> list`, ...), and the person names
+//! the program and its login words.
 
 use crate::call::{Call, Kind};
 use crate::pattern::{fill, Captures};
@@ -277,19 +280,27 @@ const FORGE: &[Entry] = &[
 ];
 
 const METRICS: &[Entry] = &[
-    e("nrql query *", "Run a metrics or log query", Read),
-    e("entity search *", "Search monitored entities", Read),
+    e("query *", "Run a metrics or log query", Read),
     e(
-        "apm application search *",
-        "Search monitored applications",
+        "{what:metrics|logs|events|traces|spans} {query|search} *",
+        "Run a {what} query",
         Read,
     ),
     e(
-        "apm application get *",
-        "Read a monitored application",
+        "{what:dashboards|dashboard|alerts|alert|monitors|monitor|entities|entity|services|service|applications|application} {list|search|get|show|describe|view} *",
+        "Look up {what}",
         Read,
     ),
-    e("decode url *", "Decode a dashboard link", Read),
+    warn(
+        "{what:alerts|alert|monitors|monitor} {mute|silence|disable} *",
+        "Silence {what}",
+        Change,
+    ),
+    warn(
+        "{what:dashboards|dashboard|alerts|alert|monitors|monitor} {delete|remove} *",
+        "Delete {what}",
+        Delete,
+    ),
 ];
 
 /// Every pack the app ships.
@@ -451,13 +462,19 @@ pub const STARTER: &str = r#"broker:
     metrics:
       pack: metrics
       cli:
-        program: newrelic
-        login: [profile, add, --profile, default]
+        # Your metrics CLI's program name on PATH.
+        program: metrics-cli
+        # The words that log it in, e.g. [auth, login]: "Log in" in
+        # Settings > Credentials runs them in a terminal, in the broker's
+        # own profile for this service.
+        # login: [auth, login]
+        # If the CLI keeps its login in a folder named by a variable, name
+        # it here so that folder is the broker's profile too.
+        # profile_env: [METRICS_CONFIG_DIR]
       rules:
-        - allow: nrql query *
-        - allow: entity search *
-        - allow: apm application search *
-        - allow: apm application get *
+        - allow: query *
+        - allow: "{what:metrics|logs|events|traces|spans} {query|search} *"
+        - allow: "{what:dashboards|dashboard|alerts|alert|monitors|monitor|entities|entity|services|service|applications|application} {list|search|get|show|describe|view} *"
 "#;
 
 #[cfg(test)]
@@ -493,6 +510,33 @@ mod tests {
 
     fn pack_entry_for(pack_name: &str, text: &str) -> Option<&'static Entry> {
         pack(pack_name)?.entries.iter().find(|e| e.pattern == text)
+    }
+
+    /// The metrics pack guesses no product: no program or login words of
+    /// its own, only generic verbs.
+    #[test]
+    fn the_metrics_starter_names_no_login_and_reads_generic_verbs() {
+        let v: serde_yaml::Value = serde_yaml::from_str(STARTER).unwrap();
+        let services = parse_section(&v["broker"]).unwrap();
+        let m = services.iter().find(|s| s.name == "metrics").unwrap();
+        let cli = m.def.cli.as_ref().unwrap();
+        assert!(cli.login.is_empty());
+        assert!(cli.profile_env.is_empty());
+        let c = Call::cli(vec![
+            "logs".into(),
+            "query".into(),
+            "--since".into(),
+            "1h".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            describe("metrics", &c).map(|(s, k, _)| (s, k)),
+            Some(("Run a logs query".to_owned(), Kind::Read))
+        );
+        let c = Call::cli(vec!["alert".into(), "delete".into(), "7".into()]).unwrap();
+        let (_, kind, highlight) = describe("metrics", &c).unwrap();
+        assert_eq!(kind, Kind::Delete);
+        assert!(highlight);
     }
 
     #[test]

@@ -32,11 +32,16 @@ export function fakeAsk(over: Partial<ipc.BrokerPendingDto> = {}): ipc.BrokerPen
 export function fakeState(over: Partial<ipc.BrokerStateDto> = {}): ipc.BrokerStateDto {
   return {
     services: [
-      { name: "forge", layer: "baseline", http: { base: "https://forge.example.test/api", tokenSet: true } },
-      { name: "boards", layer: "baseline", cli: { program: "boards", loggedIn: false } },
+      {
+        name: "forge",
+        layer: "baseline",
+        http: { base: "https://forge.example.test/api", tokenSet: true },
+        projects: ["shop"],
+      },
+      { name: "boards", layer: "baseline", cli: { program: "boards", loggedIn: false }, projects: ["shop"] },
     ],
     overrides: [],
-    options: { oneTimeUnknown: false },
+    options: { oneTimeUnknown: false, waitMinutes: 10 },
     gateOff: false,
     ...over,
   };
@@ -48,8 +53,10 @@ export class FakeBroker implements BrokerApi {
   pendingValue: ipc.BrokerPendingDto[];
   auditValue: ipc.BrokerAuditEntryDto[] = [];
   minutes = 5;
-  /** What `decide` answers; a function may throw (a cancelled touch). */
+  /** What `decide` answers; a refusal throws, as the command rejects. */
   decideAnswer: (id: string) => ipc.BrokerDecideResult = () => ({ ok: true });
+  /** The terminal id `login` resolves with. */
+  loginTerminal = 41;
   previews: Record<ipc.BrokerScope, ipc.BrokerPreviewDto> = {
     exact: { rule: "PUT /repos/shop/pulls/12/merge", say: "Merge pull request #12" },
     shape: { rule: "PUT /repos/shop/pulls/{id:number}/merge", say: "Merge any pull request in shop" },
@@ -93,7 +100,7 @@ export class FakeBroker implements BrokerApi {
   async decide(id: string, decision: ipc.BrokerDecision, scope?: ipc.BrokerScope): Promise<ipc.BrokerDecideResult> {
     this.log("decide", id, decision, scope);
     const answer = this.decideAnswer(id);
-    if ("ok" in answer) this.pendingValue = this.pendingValue.filter((p) => p.id !== id);
+    this.pendingValue = this.pendingValue.filter((p) => p.id !== id);
     return answer;
   }
 
@@ -109,8 +116,9 @@ export class FakeBroker implements BrokerApi {
     if (s?.http) s.http.tokenSet = false;
   }
 
-  async login(service: string): Promise<void> {
+  async login(service: string): Promise<number> {
     this.log("login", service);
+    return this.loginTerminal;
   }
 
   async addService(def: ipc.BrokerServiceDef): Promise<void> {
@@ -120,6 +128,8 @@ export class FakeBroker implements BrokerApi {
       layer: "personal",
       ...(def.http ? { http: { base: def.http.base, tokenSet: false } } : {}),
       ...(def.cli ? { cli: { program: def.cli.program, loggedIn: null } } : {}),
+      ...(def.git ? { git: { host: def.git.host } } : {}),
+      projects: [],
     });
   }
 
@@ -133,7 +143,7 @@ export class FakeBroker implements BrokerApi {
     this.stateValue.overrides = this.stateValue.overrides.filter((o) => o.id !== id);
   }
 
-  async setOption(name: ipc.BrokerOptionName, value: boolean): Promise<void> {
+  async setOption<K extends ipc.BrokerOptionName>(name: K, value: ipc.BrokerOptions[K]): Promise<void> {
     this.log("setOption", name, value);
     this.stateValue.options[name] = value;
   }

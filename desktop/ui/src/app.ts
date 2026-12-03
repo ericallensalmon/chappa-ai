@@ -2699,6 +2699,10 @@ export class App {
   /** `term://created` — a terminal the app did NOT initiate appeared on the
    *  backend (MCP/control spawn, agent spawn, project process). Adopt it as a
    *  rail row in the right section; no pane until the user clicks it. */
+  /** A terminal to bring to the front once it is adopted (see
+   *  `showTerminalSoon`). */
+  private showAfterAdopt: number | null = null;
+
   private applyCreated(p: ipc.TerminalCreatedEvent): void {
     // A spawn this window made itself (a shell from the ＋) learns its record
     // only from this broadcast: bind it, so closing the row leaves the record.
@@ -2730,6 +2734,10 @@ export class App {
       ended_at_ms: p.last_run?.ended_at_ms ?? null,
       summary: runSummary(p.last_run),
     });
+    if (this.showAfterAdopt === p.term_id) {
+      this.showAfterAdopt = null;
+      this.activate(p.term_id);
+    }
   }
 
   /** The stored agent, shell and source-job records (`list_records`), as
@@ -4474,6 +4482,7 @@ export class App {
           this.gear.classList.remove("open");
           if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
         },
+        showTerminal: (id) => this.showTerminalSoon(id),
       });
     }
     return this.settingsPane;
@@ -4511,6 +4520,23 @@ export class App {
       add: () => this.addProjectFlow(),
       stackLine: async (id) => ipc.stackChoiceLine(await ipc.projectStackChoice(id)),
     };
+  }
+
+  /** Show terminal `id`, which the backend just started for the person (a
+   *  CLI login): settings close, and the terminal comes to the front as soon
+   *  as this window knows it (its `term://created` broadcast may land before
+   *  or after the command's answer). */
+  showTerminalSoon(id: number): void {
+    if (this.settingsPane?.isOpen()) {
+      this.settingsPane.close();
+      this.gear.classList.remove("open");
+    }
+    if (this.entries.has(id)) {
+      this.showAfterAdopt = null;
+      this.activate(id);
+    } else {
+      this.showAfterAdopt = id;
+    }
   }
 
   toggleSettings(): void {

@@ -388,6 +388,12 @@ pub struct CliState {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GitState {
+    pub host: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceState {
     pub name: String,
     /// baseline | personal
@@ -396,6 +402,8 @@ pub struct ServiceState {
     pub http: Option<HttpState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli: Option<CliState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitState>,
     /// The projects whose files declare it (empty for a personal one).
     pub projects: Vec<String>,
     /// A personal service that does not count (its approval does not
@@ -414,7 +422,8 @@ pub struct OverrideState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub say: Option<String>,
     pub scope: OverrideScope,
-    pub created_utc: u64,
+    /// When it was made, as an RFC 3339 time (like the audit log's).
+    pub created_utc: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_ask: Option<String>,
     /// An allow override whose approval does not verify counts for nothing.
@@ -1107,7 +1116,16 @@ impl Broker {
                     .rules
                     .iter()
                     .find(|r| r.text == rule)
-                    .and_then(|r| r.say.clone());
+                    .and_then(|r| r.say.clone())
+                    // A rule without its own words reads as its pack's
+                    // entry for the same shape, when the pack has one.
+                    .or_else(|| {
+                        let pack = crate::catalog::pack(p.service.def.pack.as_deref()?)?;
+                        pack.entries
+                            .iter()
+                            .find(|e| e.pattern == rule)
+                            .map(|e| e.say.to_owned())
+                    });
                 let say = decide::shape_sentence(template.as_deref(), &pattern);
                 (rule, None, Some(say))
             }
@@ -1211,9 +1229,13 @@ impl Broker {
             }
             Decision::AlwaysAllow => {
                 let o = self.always_override(&p, Effect::Allow, scope.unwrap_or_default())?;
+                let what = match &o.say {
+                    Some(say) => format!("{say} (rule `{}`)", o.rule),
+                    None => format!("`{}`", o.rule),
+                };
                 self.gate.approve_loosening(
                     &o.content_hash(),
-                    &format!("Always allow on {}: {}", o.service, o.rule),
+                    &format!("Always allow on {}, without asking: {what}", o.service),
                 )?;
                 self.edit_personal(|pers| {
                     pers.overrides.push(o);
@@ -1279,6 +1301,7 @@ impl Broker {
                     layer: "baseline",
                     http: None,
                     cli: None,
+                    git: None,
                     projects: vec![b.name.clone()],
                     problem: Some(problem.clone()),
                 });
@@ -1310,6 +1333,7 @@ impl Broker {
                     layer: "personal",
                     http: None,
                     cli: None,
+                    git: None,
                     projects: vec![],
                     problem: Some(e),
                 },
@@ -1329,7 +1353,7 @@ impl Broker {
                 rule: o.rule.clone(),
                 say: o.say.clone(),
                 scope: o.scope,
-                created_utc: o.created_utc,
+                created_utc: audit::rfc3339(o.created_utc),
                 from_ask: o.from_ask.clone(),
                 active: o.effect != Effect::Allow || self.gate.loosening_granted(&o.content_hash()),
             })
@@ -1374,6 +1398,9 @@ impl Broker {
                     // valid login only the CLI can say.
                     (!has_any).then_some(false)
                 }),
+            }),
+            git: s.def.git.as_ref().map(|g| GitState {
+                host: g.host.clone(),
             }),
             projects: Vec::new(),
             problem: None,
@@ -1450,6 +1477,13 @@ impl Broker {
             })
             .ok_or_else(|| format!("no service `{name}` has a CLI"))?;
         let def = service.def.cli.clone().ok_or("no CLI")?;
+        if def.login.is_empty() {
+            // Running the program bare is not a login, and the broker does
+            // not guess one: the service's author names it.
+            return Err(format!(
+                "`{name}` declares no login command: add the words that log its CLI in as `login:` under its `cli:`"
+            ));
+        }
         let dir = self.profile_dir(&service).ok_or("no CLI")?;
         crate::cli::prepare_profile(&dir)?;
         let program = crate::cli::resolve(&def.program)?;

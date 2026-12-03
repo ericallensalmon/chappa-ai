@@ -11,11 +11,12 @@ export interface BrokerApi {
   decide(id: string, decision: ipc.BrokerDecision, scope?: ipc.BrokerScope): Promise<ipc.BrokerDecideResult>;
   setToken(service: string, token: string): Promise<void>;
   clearToken(service: string): Promise<void>;
-  login(service: string): Promise<void>;
+  /** Resolves with the id of the terminal running the login. */
+  login(service: string): Promise<number>;
   addService(def: ipc.BrokerServiceDef): Promise<void>;
   removeService(name: string): Promise<void>;
   removeOverride(id: string): Promise<void>;
-  setOption(name: ipc.BrokerOptionName, value: boolean): Promise<void>;
+  setOption<K extends ipc.BrokerOptionName>(name: K, value: ipc.BrokerOptions[K]): Promise<void>;
   audit(query: ipc.BrokerAuditQuery): Promise<ipc.BrokerAuditEntryDto[]>;
   onPendingChanged(handler: () => void): Promise<() => void>;
   /** The gate's approval window in minutes (0: none), for "Approve for N

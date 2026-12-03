@@ -142,7 +142,7 @@ mod tests {
         for ok in [
             "repos pr list",
             "boards work-item show --id 4",
-            "nrql query --query x",
+            "logs query --query x",
         ] {
             assert!(denial(&cli(ok)).is_none(), "{ok}");
         }

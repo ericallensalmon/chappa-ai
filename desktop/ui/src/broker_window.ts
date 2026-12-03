@@ -258,12 +258,12 @@ class AskWindow {
       this.busy = true;
       for (const b of buttons) b.disabled = true;
       error.textContent = "";
+      // A refusal rejects with its text (the gate's own "touch required"
+      // request is answered inside the call, by the key prompt).
       this.opts.api.decide(ask.id, decision).then(
-        (r) => {
+        () => {
           this.busy = false;
-          if ("ok" in r && r.ok) return this.finish(decision);
-          for (const b of buttons) b.disabled = false;
-          error.textContent = "error" in r ? r.error : "Not decided.";
+          this.finish(decision);
         },
         (err: unknown) => {
           this.busy = false;
@@ -380,11 +380,9 @@ class AskWindow {
       confirm.disabled = true;
       const chosen = scope;
       opts.api.decide(ask.id, decision, chosen).then(
-        (r) => {
+        () => {
           this.busy = false;
-          if ("ok" in r && r.ok) return this.finish(decision);
-          confirm.disabled = false;
-          error.textContent = "error" in r ? r.error : "Not saved.";
+          this.finish(decision);
         },
         (err: unknown) => {
           this.busy = false;

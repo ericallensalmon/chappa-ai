@@ -222,6 +222,62 @@ whether its Enter was taken: a Claude Code session confirms each prompt it
 accepts through a hook the app installs, and an agent that shows no sign
 gets one more Enter, never while a question is on screen or after you typed.
 
+### Credential broker
+
+Agents and scripts reach outside services (an issue tracker's REST API, a
+git forge, a cloud or metrics CLI) through the broker, which holds the
+credentials and runs a call only when a rule allows it, or when you approve
+it. Tokens live in the OS keychain; a CLI's login lives in a profile folder
+of the broker's own. A call is `POST /broker/call` on the control surface,
+the MCP tool `broker_call`, or the `broker` command for scripts. Calls that
+print or export a credential are always refused. Uncontained, this is an
+allowlist and an audit trail: an agent running as you can still run the
+CLI itself.
+
+A project declares its services under `broker:` in `chappa.yml` (trusted
+with the rest of the file); you can add personal ones in Settings ▸
+Credentials, which asks for your security key. A rule is `allow`, `gate`
+(waits for you) or `deny`, followed by `METHOD /path` for HTTP or the CLI's
+words; `{number}`, `{a|b}`, `*` (one word) and a trailing `*` (the rest)
+match, `{name}` or `{name:number}` capture for the `say:` sentence. Any CLI
+can be a service; for example a metrics CLI that logs in with
+`metrics-cli auth login` and keeps its login in the folder `METRICS_CONFIG_DIR`
+names:
+
+```yaml
+broker:
+  services:
+    metrics:
+      pack: metrics            # optional: the app's descriptions of common calls
+      cli:
+        program: metrics-cli   # a name on PATH, or a full path
+        login: [auth, login]   # what "Log in" in Settings runs, in a terminal
+        profile_env: [METRICS_CONFIG_DIR]  # pointed at the broker's profile too
+        timeout: 60            # seconds; the program and all it started end then
+      rules:
+        - allow: query *
+        - allow: "{what:dashboards|alerts} {list|get} *"
+        - gate: alerts mute {id:number}
+          say: Mute alert {id}
+    tracker:
+      http:
+        base: https://tracker.example.com
+        auth: bearer           # or basic (with user:) or header (with header:)
+      rules:
+        - allow: GET /rest/api/{2|3}/issue/{key}
+```
+
+The program runs without a shell, in a cleared environment whose home and
+config folders (and every variable `profile_env` names) point into the
+broker's profile for that service, so the CLI's login there never mixes with
+yours. HTTP goes to `https://` bases only (plain `http://` only to this
+machine), follows no redirect, and carries the token to the declared host
+only. A proxy comes from the app's own environment: `HTTPS_PROXY` (an
+`http://` proxy, used through CONNECT) and `NO_PROXY` (hosts that go
+direct); loopback always goes direct. Without `HTTPS_PROXY` the broker
+connects directly. Every call is in the audit log (Settings ▸ Credentials),
+kept 30 days.
+
 ## Safety model
 
 A cloned repository can name any command. The rule: nothing a repository
@@ -678,6 +734,7 @@ desktop/
   stack-core/        stacks: definition, planning, ports, secrets, data-safety and secret-scan engines
   chappa-stack/      the stack runner: serves the Environment view, runs stack jobs
   chappa-ai-mcp/     stdio MCP server over the control surface
+  broker/            the credential broker: policy, matcher, transports, waiting list, audit log
   src-tauri/         Tauri v2 shell (package chappa-ai-desktop): commands, registry, sources, trust
   ui/                Vite and vanilla TypeScript webview, no framework
   sources/           the source contract, the GitHub source, a fixture source, their tests

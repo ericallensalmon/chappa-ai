@@ -2503,12 +2503,21 @@ export type BrokerScope = "exact" | "shape";
 export type BrokerDecision = "deny" | "once" | "window" | "always-allow" | "always-deny";
 
 export interface BrokerServiceDto {
+  /** Empty for the entry that stands for a project whose broker section
+   *  cannot be used (its `problem` says why, `projects` names it). */
   name: string;
   layer: BrokerServiceLayer;
   /** The token itself never crosses the wire: only whether one is stored. */
   http?: { base: string; tokenSet: boolean };
   /** `loggedIn` null: the broker cannot tell. */
   cli?: { program: string; loggedIn: boolean | null };
+  /** Git fetch/push through the broker, for this host. */
+  git?: { host: string };
+  /** The projects whose files declare it; empty for a personal one. */
+  projects: string[];
+  /** Why it is not used: a section that does not parse or is not trusted,
+   *  or a personal service whose key approval does not verify. */
+  problem?: string;
 }
 
 export interface BrokerOverrideDto {
@@ -2518,15 +2527,19 @@ export interface BrokerOverrideDto {
   rule: string;
   say?: string;
   scope: BrokerScope;
+  /** RFC 3339 UTC. */
   createdUtc: string;
   /** The ask it was made from ("always" in the approval window). */
   fromAsk?: string;
+  /** False for an allow whose key approval does not verify: it counts for
+   *  nothing. */
+  active: boolean;
 }
 
 export interface BrokerStateDto {
   services: BrokerServiceDto[];
   overrides: BrokerOverrideDto[];
-  options: { oneTimeUnknown: boolean };
+  options: BrokerOptions;
   /** An administrator turned the security-key gate off on this machine:
    *  approvals are a plain confirmation. */
   gateOff: boolean;
@@ -2566,7 +2579,9 @@ export interface BrokerPreviewDto {
   say: string;
 }
 
-export type BrokerDecideResult = { ok: true } | { error: string };
+/** A refusal (a "touch required" request, a call no longer waiting, the
+ *  window not in front) rejects with its text, like every gated command. */
+export type BrokerDecideResult = { ok: true };
 
 /** A personal service as Settings ▸ Credentials declares it. Rules come
  *  later, from "always" answers or a service pack. */
@@ -2574,6 +2589,7 @@ export interface BrokerServiceDef {
   name: string;
   http?: { base: string };
   cli?: { program: string; login: string[] };
+  git?: { host: string };
 }
 
 export interface BrokerAuditQuery {
@@ -2589,14 +2605,26 @@ export interface BrokerAuditEntryDto {
   service: string;
   transport: BrokerTransport;
   rule: string;
-  layer: BrokerCallLayer | "one-time";
+  /** "one-time": an unknown call approved once; "window": a read under a
+   *  rule approved for a while. */
+  layer: BrokerCallLayer | "one-time" | "window";
   call: string;
+  /** allowed | approved | denied | expired | failed */
   outcome: string;
-  status: string | number | null;
-  bytes: number | null;
+  /** The exit code or HTTP status, when the call ran. */
+  status: number | null;
+  bytes: number;
 }
 
-export type BrokerOptionName = "oneTimeUnknown";
+export interface BrokerOptions {
+  /** Ask once about calls the policy does not know (turning it on needs
+   *  the key). */
+  oneTimeUnknown: boolean;
+  /** How long a call waits for the person before it is refused (1..60). */
+  waitMinutes: number;
+}
+
+export type BrokerOptionName = keyof BrokerOptions;
 
 export function brokerState(): Promise<BrokerStateDto> {
   return call("broker_state");
@@ -2625,8 +2653,8 @@ export function brokerClearToken(service: string): Promise<void> {
 }
 
 /** Opens a terminal pane running the service's CLI login with the broker's
- *  own profile. */
-export function brokerLogin(service: string): Promise<void> {
+ *  own profile; resolves with that terminal's id. */
+export function brokerLogin(service: string): Promise<number> {
   return call("broker_login", { service });
 }
 
@@ -2642,7 +2670,7 @@ export function brokerRemoveOverride(id: string): Promise<void> {
   return gatedCall("broker_remove_override", { id });
 }
 
-export function brokerSetOption(name: BrokerOptionName, value: boolean): Promise<void> {
+export function brokerSetOption<K extends BrokerOptionName>(name: K, value: BrokerOptions[K]): Promise<void> {
   return gatedCall("broker_set_option", { name, value });
 }
 

@@ -368,7 +368,18 @@ pub fn broker_decide(
 ) -> Result<Value, String> {
     let b = window_only(&window)?;
     let focused = window.is_focused().unwrap_or(false);
-    b.decide(&id, decision, scope, focused)?;
+    decide_reply(&b, &id, decision, scope, focused)
+}
+
+/// What `broker_decide` answers the window, given whether it is in front.
+pub fn decide_reply(
+    b: &Broker,
+    id: &str,
+    decision: Decision,
+    scope: Option<OverrideScope>,
+    focused: bool,
+) -> Result<Value, String> {
+    b.decide(id, decision, scope, focused)?;
     Ok(json!({"ok": true}))
 }
 
@@ -475,19 +486,29 @@ pub fn broker_audit(
     since: Option<String>,
     service: Option<String>,
 ) -> Result<Vec<Value>, String> {
+    let b = window_only(&window)?;
+    audit_reply(&b, limit, since, service)
+}
+
+/// What `broker_audit` answers the window.
+pub fn audit_reply(
+    b: &Broker,
+    limit: Option<usize>,
+    since: Option<String>,
+    service: Option<String>,
+) -> Result<Vec<Value>, String> {
     let since = since
         .as_deref()
         .map(|s| {
             broker::audit::parse_rfc3339(s).ok_or_else(|| format!("`{s}` is not an RFC 3339 time"))
         })
         .transpose()?;
-    Ok(window_only(&window)?
-        .audit_log(&broker::audit::Query {
-            since,
-            service,
-            limit,
-        })
-        .iter()
-        .map(broker::audit::Entry::to_window)
-        .collect())
+    Ok(b.audit_log(&broker::audit::Query {
+        since,
+        service,
+        limit,
+    })
+    .iter()
+    .map(broker::audit::Entry::to_window)
+    .collect())
 }

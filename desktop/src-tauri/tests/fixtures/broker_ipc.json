@@ -1,0 +1,191 @@
+{
+  "audit": [
+    {
+      "actor": "agent 7 (claude)",
+      "bytes": 0,
+      "call": "boards auth token",
+      "layer": "builtin",
+      "outcome": "denied",
+      "rule": "`token` prints, exports or manages a credential",
+      "service": "boards",
+      "status": null,
+      "transport": "cli",
+      "utc": "2026-01-02T03:04:05Z"
+    },
+    {
+      "actor": "agent 7 (claude)",
+      "bytes": 0,
+      "call": "boards item close 42",
+      "layer": "baseline",
+      "outcome": "denied",
+      "rule": "item close {id:number}",
+      "service": "boards",
+      "status": null,
+      "transport": "cli",
+      "utc": "2026-01-02T03:04:05Z"
+    }
+  ],
+  "auditBadSince": "`yesterday` is not an RFC 3339 time",
+  "decideAlwaysRefusal": {
+    "prefix": "touch-required:",
+    "request": {
+      "ageSecs": 4,
+      "description": "Always allow on forge, without asking: Merge pull request #(any id) in (any owner)/(any repo) (rule `PUT /repos/{owner}/{repo}/pulls/{id:number}/merge`)",
+      "id": "id-1",
+      "kind": "broker-loosen",
+      "requester": "you, in the app",
+      "target": "credential-broker",
+      "verb": "Let agents reach more outside services without asking",
+      "waitsForApprove": false
+    }
+  },
+  "decideDenied": {
+    "ok": true
+  },
+  "decideOnceRefusal": {
+    "prefix": "touch-required:",
+    "request": {
+      "ageSecs": 4,
+      "description": "Merge pull request #12 in shop/site — agent 7 (claude) asks through forge",
+      "id": "id-2",
+      "kind": "broker-call",
+      "requester": "you, in the app",
+      "target": "forge",
+      "verb": "Approve a call to an outside service",
+      "waitsForApprove": false
+    }
+  },
+  "decideUnfocusedRefusal": "Bring the app's window to the front to approve: an approval is never asked for in the background",
+  "pending": [
+    {
+      "actor": {
+        "kind": "agent",
+        "label": "agent 7 (claude)",
+        "project": "shop"
+      },
+      "ageSecs": 4,
+      "agentReason": "The checks passed.",
+      "exact": {
+        "method": "PUT",
+        "path": "/repos/shop/site/pulls/12/merge"
+      },
+      "expiresSecs": 596,
+      "guess": false,
+      "highlight": true,
+      "id": "id-3",
+      "kind": "change",
+      "layer": "baseline",
+      "say": "Merge pull request #12 in shop/site",
+      "service": "forge",
+      "transport": "http"
+    },
+    {
+      "actor": {
+        "kind": "agent",
+        "label": "agent 7 (claude)",
+        "project": "shop"
+      },
+      "ageSecs": 4,
+      "exact": {
+        "argv": [
+          "boards",
+          "item",
+          "close",
+          "42"
+        ]
+      },
+      "expiresSecs": 596,
+      "guess": false,
+      "highlight": false,
+      "id": "id-4",
+      "kind": "change",
+      "layer": "baseline",
+      "say": "Close work item 42",
+      "service": "boards",
+      "transport": "cli"
+    }
+  ],
+  "previewExact": {
+    "rule": "allow: PUT /repos/shop/site/pulls/12/merge",
+    "say": "Always allow exactly this: Merge pull request #12 in shop/site"
+  },
+  "previewShape": {
+    "rule": "allow: PUT /repos/{owner}/{repo}/pulls/{id:number}/merge",
+    "say": "Always allow: Merge pull request #(any id) in (any owner)/(any repo)"
+  },
+  "state": {
+    "gateOff": false,
+    "options": {
+      "oneTimeUnknown": false,
+      "waitMinutes": 10
+    },
+    "overrides": [
+      {
+        "active": false,
+        "createdUtc": "2026-01-02T03:04:05Z",
+        "effect": "allow",
+        "id": "id-5",
+        "rule": "GET /repos/{owner}/{repo}",
+        "say": "Read any repository",
+        "scope": "shape",
+        "service": "forge"
+      },
+      {
+        "active": true,
+        "createdUtc": "2026-01-02T03:04:05Z",
+        "effect": "deny",
+        "fromAsk": "agent 7 (claude) asked: Delete the repository shop/site",
+        "id": "id-6",
+        "rule": "DELETE /repos/{owner}/{repo}",
+        "scope": "shape",
+        "service": "forge"
+      }
+    ],
+    "services": [
+      {
+        "git": {
+          "host": "forge.example.test"
+        },
+        "http": {
+          "base": "https://forge.example.test/api/v3",
+          "tokenSet": true
+        },
+        "layer": "baseline",
+        "name": "forge",
+        "projects": [
+          "shop",
+          "docs"
+        ]
+      },
+      {
+        "cli": {
+          "loggedIn": false,
+          "program": "boards"
+        },
+        "layer": "baseline",
+        "name": "boards",
+        "projects": [
+          "shop"
+        ]
+      },
+      {
+        "layer": "baseline",
+        "name": "",
+        "problem": "`Bad`: a service name is lowercase letters, digits, `-` and `_`",
+        "projects": [
+          "broken"
+        ]
+      },
+      {
+        "http": {
+          "base": "https://mine.example.test",
+          "tokenSet": false
+        },
+        "layer": "personal",
+        "name": "mine",
+        "problem": "not approved with your key, so it is not used",
+        "projects": []
+      }
+    ]
+  }
+}

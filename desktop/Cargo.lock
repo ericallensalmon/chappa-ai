@@ -451,9 +451,11 @@ dependencies = [
  "sha2 0.10.9",
  "stack-core",
  "tempfile",
+ "term-core",
  "tiny_http",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

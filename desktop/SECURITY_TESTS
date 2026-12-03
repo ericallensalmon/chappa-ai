@@ -555,6 +555,15 @@ a_gated_broker_call_needs_the_key_while_the_gate_is_on
 a_plain_confirmation_approves_only_under_the_admin_policy
 an_always_allow_is_a_signed_grant_and_a_widened_one_counts_for_nothing
 an_agent_token_calls_the_broker_for_its_own_project_only
+# A timed-out CLI call ends everything it started (process group / job
+# object); the HTTP transport uses the app's own https proxy but never for
+# loopback; end to end, an agent's gated call waits for the person's keyed
+# decision and the token reaches only the service; the window commands
+# answer in the shapes the window reads (shared fixture).
+a_timed_out_cli_call_ends_everything_it_started
+a_request_uses_the_apps_https_proxy_except_for_no_proxy_hosts_and_loopback
+an_agent_call_waits_for_the_person_and_the_token_stays_with_the_broker
+the_window_commands_answer_in_the_shapes_the_window_reads
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
@@ -690,6 +699,14 @@ overrides are listed with when and from which ask, loosening ones stay marked, a
 the audit log filters by service and period and marks calls allowed by an override
 service names, rules and audit text from the broker are drawn as text
 the broker approval window and its scope step keep the fixed palette
+# Against the broker's real answers: a keyed approval goes through the gate's
+# prompt and is sent again; a refusal leaves the call waiting; the key prompt
+# says what a broker call or loosening is; an allow override that does not
+# count is not shown as allowing.
+an approval that needs the key rejects with the gate's request, the prompt answers it, and the decision is sent again
+a refusal from the broker is shown in the window and the call keeps waiting
+the key prompt for a broker call and for a loosening says what is being approved
+Settings ▸ Credentials draws the broker's state: where each service comes from, what does not count, and the options
 
 [node]
 gh missing gives an empty list and one clear error

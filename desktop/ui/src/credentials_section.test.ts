@@ -49,6 +49,7 @@ function override(over: Partial<ipc.BrokerOverrideDto> = {}): ipc.BrokerOverride
     scope: "shape",
     createdUtc: "2026-02-28T09:30:00Z",
     fromAsk: "Merge pull request #12",
+    active: true,
     ...over,
   };
 }
@@ -147,7 +148,13 @@ describe("Settings ▸ Credentials", () => {
     expect(ok("https://user:pw@api.example.test")).toMatch(/password/);
     expect(serviceProblem({ name: "svc" }, [])).toMatch(/base URL/);
     expect(serviceProblem({ name: "forge", http: { base: "https://a.test" } }, ["forge"])).toMatch(/already/);
-    expect(serviceProblem({ name: "svc", cli: { program: "/usr/bin/tool", login: [] } }, [])).toMatch(/path/);
+    expect(serviceProblem({ name: "svc", cli: { program: "bin/tool", login: [] } }, [])).toMatch(/path/);
+    // A full path is fine, as the broker takes one.
+    expect(serviceProblem({ name: "svc", cli: { program: "/usr/bin/tool", login: [] } }, [])).toBeNull();
+    expect(serviceProblem({ name: "svc", cli: { program: "C:\Tools\tool.exe", login: [] } }, [])).toBeNull();
+    // The broker's own name rule.
+    expect(serviceProblem({ name: "Svc", http: { base: "https://a.test" } }, [])).toMatch(/lowercase/);
+    expect(serviceProblem({ name: "s.v", http: { base: "https://a.test" } }, [])).toMatch(/lowercase/);
   });
 
   it("a refused personal service is not sent to the broker", async () => {
@@ -172,7 +179,7 @@ describe("Settings ▸ Credentials", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Always allow · forge");
     expect(rows[0].textContent).toContain("Merge any pull request in shop");
-    expect(rows[0].textContent).toContain("2026-02-28T09:30:00Z");
+    expect(rows[0].textContent).toContain("2026-02-28 09:30 UTC");
     expect(rows[0].textContent).toContain("Merge pull request #12");
     expect(rows[0].textContent).toContain("calls of this shape");
     expect(within(rows[0], "[data-role=brokerOverrideMark]").textContent).toContain(OVERRIDE_MARK);
@@ -247,7 +254,15 @@ describe("Settings ▸ Credentials", () => {
   it("service names, rules and audit text from the broker are drawn as text", async () => {
     const evil = '<img src=x onerror="alert(1)">';
     const state = fakeState({ overrides: [override({ rule: evil, say: evil, fromAsk: evil, service: evil })] });
-    state.services.push({ name: evil, layer: "personal", http: { base: evil, tokenSet: false }, cli: { program: evil, loggedIn: null } });
+    state.services.push({
+      name: evil,
+      layer: "personal",
+      http: { base: evil, tokenSet: false },
+      cli: { program: evil, loggedIn: null },
+      git: { host: evil },
+      projects: [evil],
+      problem: evil,
+    });
     const api = new FakeBroker(state);
     api.auditValue = [
       {
@@ -259,8 +274,9 @@ describe("Settings ▸ Credentials", () => {
         layer: "baseline",
         call: evil,
         outcome: evil,
-        status: evil,
-        bytes: null,
+        // Typed a number, but drawn as text whatever arrives.
+        status: evil as unknown as number,
+        bytes: 0,
       },
     ];
     const section = await mounted(api);

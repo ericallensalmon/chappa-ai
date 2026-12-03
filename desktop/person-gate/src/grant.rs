@@ -87,8 +87,8 @@ impl ActionKind {
             ActionKind::ToolArgs => "Let agents pass this tool more arguments",
             ActionKind::ChangeGate => "Change the security key gate",
             ActionKind::PersonMove => "Make a workflow move only a person may make",
-            ActionKind::BrokerCall => "Let a waiting service call through",
-            ActionKind::BrokerLoosen => "Let agents reach more through the credential broker",
+            ActionKind::BrokerCall => "Approve a call to an outside service",
+            ActionKind::BrokerLoosen => "Let agents reach more outside services without asking",
         }
     }
 }

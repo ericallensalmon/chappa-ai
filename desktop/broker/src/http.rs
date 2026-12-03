@@ -12,6 +12,12 @@
 //!   may ask again for the new path, which is then matched like any call.
 //! - The token is never in a reply: every occurrence of it in the response
 //!   is replaced before the reply leaves here, in case a service echoes it.
+//! - A proxy comes from the app's own environment, never the caller's:
+//!   `HTTPS_PROXY` (or `https_proxy`), an `http://` proxy reached with
+//!   CONNECT, so it sees the host but never the request or the token;
+//!   `NO_PROXY` (or `no_proxy`) names hosts that go direct. Loopback always
+//!   goes direct, so a plain-http request with its token never passes
+//!   through a proxy. Without `HTTPS_PROXY` the broker connects directly.
 
 use std::io::Read as _;
 use std::time::Duration;
@@ -96,6 +102,96 @@ pub fn request_url(base: &str, call: &Call) -> Result<Url, String> {
     Ok(url)
 }
 
+fn env_either(env: &dyn Fn(&str) -> Option<String>, upper: &str, lower: &str) -> Option<String> {
+    env(upper)
+        .or_else(|| env(lower))
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// Whether `NO_PROXY` text `list` names `url`'s host: `*`, a host, a
+/// domain (`example.com` and `.example.com` both cover its subdomains), each
+/// optionally with `:port`. Address ranges are not read.
+fn no_proxy_covers(list: &str, url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let port = url.port_or_known_default();
+    list.split([',', ' ', '\t'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .any(|entry| {
+            if entry == "*" {
+                return true;
+            }
+            let entry = entry.to_ascii_lowercase();
+            let (name, entry_port) = match entry.rsplit_once(':') {
+                Some((n, p)) if !n.contains(':') || n.ends_with(']') => {
+                    (n.to_owned(), p.parse::<u16>().ok())
+                }
+                _ => (entry.clone(), None),
+            };
+            if entry_port.is_some() && entry_port != port {
+                return false;
+            }
+            let name = name.trim_start_matches('[').trim_end_matches(']');
+            let name = name.trim_start_matches("*.").trim_start_matches('.');
+            !name.is_empty() && (host == name || host.ends_with(&format!(".{name}")))
+        })
+}
+
+/// The proxy a request to `url` goes through, read from `env` (the app's
+/// own environment): `None` to connect directly. An `HTTPS_PROXY` the
+/// broker cannot use is an error, not a silent direct connection.
+pub fn proxy_for(
+    url: &Url,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    // Loopback goes direct, always: it is the one place plain http (with
+    // the token in the clear) is allowed, and a proxy is another host.
+    let loopback = url.host().is_some_and(|h| is_loopback_host(&h));
+    if loopback || url.scheme() != "https" {
+        return Ok(None);
+    }
+    let Some(proxy) = env_either(env, "HTTPS_PROXY", "https_proxy") else {
+        return Ok(None);
+    };
+    if let Some(list) = env_either(env, "NO_PROXY", "no_proxy") {
+        if no_proxy_covers(&list, url) {
+            return Ok(None);
+        }
+    }
+    let with_scheme = if proxy.contains("://") {
+        proxy.clone()
+    } else {
+        format!("http://{proxy}")
+    };
+    let parsed = Url::parse(&with_scheme)
+        .map_err(|_| "HTTPS_PROXY is not a proxy address the broker can use".to_owned())?;
+    if parsed.scheme() != "http" || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(
+            "HTTPS_PROXY names a proxy the broker cannot use: only an http:// proxy (it tunnels https)"
+                .to_owned(),
+        );
+    }
+    Ok(Some(with_scheme))
+}
+
+/// `text` without the password of `proxy`, if it has one.
+fn without_proxy_secret(text: &str, proxy: Option<&str>) -> String {
+    let secret = proxy
+        .and_then(|p| Url::parse(p).ok())
+        .and_then(|u| u.password().map(str::to_owned));
+    match secret {
+        Some(s) => redact(text, &s),
+        None => text.to_owned(),
+    }
+}
+
 /// What came back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpReply {
@@ -165,11 +261,18 @@ pub fn send(def: &HttpDef, call: &Call, token: Option<&str>) -> Result<HttpReply
         .timeout
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(1, MAX_TIMEOUT_SECS);
-    let agent = ureq::AgentBuilder::new()
+    let proxy = proxy_for(&url, &|n| std::env::var(n).ok())?;
+    let mut builder = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(timeout))
-        .user_agent("credential-broker")
-        .build();
+        .user_agent("credential-broker");
+    if let Some(p) = &proxy {
+        let p = ureq::Proxy::new(p).map_err(|e| {
+            without_proxy_secret(&format!("the proxy in HTTPS_PROXY: {e}"), Some(p))
+        })?;
+        builder = builder.proxy(p);
+    }
+    let agent = builder.build();
     let mut req = agent
         .request(method, url.as_str())
         .set("Accept", "application/json");
@@ -185,7 +288,7 @@ pub fn send(def: &HttpDef, call: &Call, token: Option<&str>) -> Result<HttpReply
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(t)) => {
-            let why = t.to_string();
+            let why = without_proxy_secret(&t.to_string(), proxy.as_deref());
             return Err(match token {
                 Some(tok) => redact(&why, tok),
                 None => why,
@@ -258,6 +361,75 @@ mod tests {
         let c = Call::http("GET", "/@evil.example.com/x", None).unwrap();
         let u = request_url("https://h.example.com", &c).unwrap();
         assert_eq!(u.host_str(), Some("h.example.com"));
+    }
+
+    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |n| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    fn url(u: &str) -> Url {
+        Url::parse(u).unwrap()
+    }
+
+    /// The proxy is the app's `HTTPS_PROXY`; `NO_PROXY` hosts and loopback
+    /// go direct, so a loopback request (plain http, its token in the
+    /// clear) never passes through a proxy.
+    #[test]
+    fn a_request_uses_the_apps_https_proxy_except_for_no_proxy_hosts_and_loopback() {
+        let env = env_of(&[
+            ("HTTPS_PROXY", "http://proxy.corp.test:3128"),
+            ("HTTP_PROXY", "http://plain.corp.test:80"),
+            ("NO_PROXY", "localhost,.internal.test, git.corp.test:8443"),
+        ]);
+        let via = |u: &str| proxy_for(&url(u), &env).unwrap();
+        // Negative control: an ordinary https host goes through the proxy.
+        assert_eq!(
+            via("https://tracker.example.com/rest").as_deref(),
+            Some("http://proxy.corp.test:3128")
+        );
+        // Loopback, whatever the variables say.
+        assert_eq!(via("http://127.0.0.1:9000/x"), None);
+        assert_eq!(via("http://localhost:9000/x"), None);
+        assert_eq!(via("http://[::1]:9000/x"), None);
+        // NO_PROXY: a domain covers its subdomains; a port must match.
+        assert_eq!(via("https://a.internal.test/x"), None);
+        assert_eq!(via("https://git.corp.test:8443/x"), None);
+        assert!(via("https://git.corp.test/x").is_some());
+        assert!(via("https://notinternal.test/x").is_some());
+        // The lowercase spellings count; `*` covers everything.
+        let lower = env_of(&[("https_proxy", "proxy.corp.test:3128"), ("no_proxy", "*")]);
+        assert_eq!(
+            proxy_for(&url("https://x.example.com"), &lower).unwrap(),
+            None
+        );
+        let lower = env_of(&[("https_proxy", "proxy.corp.test:3128")]);
+        assert_eq!(
+            proxy_for(&url("https://x.example.com"), &lower)
+                .unwrap()
+                .as_deref(),
+            Some("http://proxy.corp.test:3128")
+        );
+        // Nothing set: direct.
+        assert_eq!(
+            proxy_for(&url("https://x.example.com"), &env_of(&[])).unwrap(),
+            None
+        );
+        // A proxy the broker cannot use is refused, not skipped silently.
+        let socks = env_of(&[("HTTPS_PROXY", "socks5://proxy.corp.test:1080")]);
+        assert!(proxy_for(&url("https://x.example.com"), &socks).is_err());
+        // A proxy's password never shows in an error.
+        assert_eq!(
+            without_proxy_secret(
+                "connect to http://u:hunter22@p.test failed",
+                Some("http://u:hunter22@p.test:3128")
+            ),
+            format!("connect to http://u:{REDACTED}@p.test failed")
+        );
     }
 
     #[test]

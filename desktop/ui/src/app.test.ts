@@ -5956,6 +5956,33 @@ describe("App adopted backend terminals", () => {
     panelDispose(app);
   });
 
+  it("a terminal the person asked for from Settings (a CLI login) comes to the front whichever arrives first, its broadcast or the answer", async () => {
+    const { api } = stubApi();
+    const root = document.createElement("div");
+    const app = new App({ root, api, confirm: async () => true });
+    await app.mount();
+    const activate = vi.spyOn(app, "activate");
+    const settingsOpen = (): boolean =>
+      (app as unknown as { settingsPane?: { isOpen(): boolean } }).settingsPane?.isOpen() ?? false;
+    app.openSettings("credentials");
+    expect(settingsOpen()).toBe(true);
+    // The answer first: settings close, the terminal shows once adopted.
+    app.showTerminalSoon(81);
+    expect(settingsOpen()).toBe(false);
+    expect(activate).not.toHaveBeenCalled();
+    drive(app).applyCreated({ term_id: 82, name: "other", kind: "terminal", project_id: null, agent_tool_id: null, parent_process_id: null });
+    expect(activate).not.toHaveBeenCalled();
+    drive(app).applyCreated({ term_id: 81, name: "log in: boards", kind: "terminal", project_id: null, agent_tool_id: null, parent_process_id: null });
+    expect(activate).toHaveBeenCalledWith(81);
+    // The broadcast first: shown at once.
+    activate.mockClear();
+    drive(app).applyCreated({ term_id: 83, name: "log in: forge", kind: "terminal", project_id: null, agent_tool_id: null, parent_process_id: null });
+    expect(activate).not.toHaveBeenCalled();
+    app.showTerminalSoon(83);
+    expect(activate).toHaveBeenCalledWith(83);
+    panelDispose(app);
+  });
+
   it("adopts a shell bound to the expanded project into that project's TERMINALS section, not the workspace rail", async () => {
     const { root, app } = mountedProject();
     await app.mount();

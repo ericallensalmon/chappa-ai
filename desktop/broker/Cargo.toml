@@ -32,6 +32,11 @@ keyring = { version = "3.6", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+# A timed-out call's program ends with everything it started: it runs in a
+# job object (the one the terminal's clean stop uses), created suspended and
+# resumed once inside it.
+term-core = { path = "../term-core" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }

@@ -193,6 +193,9 @@ export interface SettingsPaneOptions {
   /** The credential broker behind the Credentials tab. Defaults to the
    *  app's commands; tests inject a fake. */
   broker?: BrokerApi;
+  /** Shows a terminal the app just started (a CLI login from the
+   *  Credentials tab). */
+  showTerminal?: (id: number) => void;
 }
 
 interface ProfileRowRefs {
@@ -662,7 +665,7 @@ export class SettingsPane {
     this.panels.get("security")!.appendChild(this.security.element);
 
     // --- Credentials tab -------------------------------------------------------
-    this.credentials = new CredentialsSection({ api: opts.broker });
+    this.credentials = new CredentialsSection({ api: opts.broker, showTerminal: opts.showTerminal });
     this.panels.get("credentials")!.appendChild(this.credentials.element);
 
     // --- Timers tab ------------------------------------------------------------

@@ -275,10 +275,13 @@ describe("broker approval window", () => {
     expect(q("brokerAsk")).not.toBeNull();
     expect(q("brokerError")!.textContent).toBe("Not approved: the key prompt was cancelled.");
     expect(q<HTMLButtonElement>("brokerOnce")!.disabled).toBe(false);
-    api.decideAnswer = () => ({ error: "the call already timed out" });
+    api.decideAnswer = () => {
+      // The command rejects with the broker's text, as Tauri hands it on.
+      throw "that call is no longer waiting";
+    };
     click("brokerOnce");
     await FLUSH();
-    expect(q("brokerError")!.textContent).toBe("the call already timed out");
+    expect(q("brokerError")!.textContent).toBe("that call is no longer waiting");
     click("brokerLater");
     expect(await done).toBeNull();
   });
