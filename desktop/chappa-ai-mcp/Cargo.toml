@@ -9,6 +9,12 @@ rust-version = "1.77.2"
 name = "chappa-ai-mcp"
 path = "src/main.rs"
 
+# Scripts reach outside services through the app's credential broker with
+# it (`chappa-ai-mcp broker ...` is the same command).
+[[bin]]
+name = "broker"
+path = "src/bin/broker.rs"
+
 # Deliberately dependency-light: JSON-RPC over stdio and HTTP/1.1 to
 # localhost are both hand-rolled on std — no async runtime, no MCP SDK, no
 # HTTP client crate. Everything on the wire is `serde_json::Value`, so serde

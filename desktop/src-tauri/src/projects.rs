@@ -441,6 +441,63 @@ impl From<String> for ControlError {
     }
 }
 
+/// A project's `broker:` section as the credential broker may use it.
+#[derive(Debug, Clone)]
+pub struct BrokerSection {
+    pub id: u32,
+    pub name: String,
+    /// The section, when the file has one AND its content is the content
+    /// the person trusted; `None` otherwise (an untrusted section allows
+    /// nothing).
+    pub section: Option<serde_yaml::Value>,
+    /// The file has a section that is not trusted (yet).
+    pub untrusted: bool,
+}
+
+impl Projects {
+    /// Every project's `broker:` section (`only`: just that project), read
+    /// from its `chappa.yml` and used only when that exact content is the
+    /// trusted content: the stored trust record and, while the security key
+    /// gate is on, the person's signed grant for it. A file edited since it
+    /// was trusted gives no baseline until it is trusted again.
+    pub fn trusted_broker_sections(&self, only: Option<u32>) -> Vec<BrokerSection> {
+        let list: Vec<(u32, String, PathBuf)> = self
+            .store_access(|s| {
+                s.list()
+                    .iter()
+                    .filter(|p| only.is_none_or(|o| p.id == o))
+                    .map(|p| (p.id, p.name.clone(), p.path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (id, name, root) in list {
+            let Ok((yml, file_hash)) = ProjectYml::load_result_with_hash(&root) else {
+                continue;
+            };
+            let Some(section) = yml.broker.clone() else {
+                continue;
+            };
+            let hash = crate::stack_trust::project_trust_hash(
+                &file_hash,
+                &crate::stack_trust::stack_sources(&root, &yml.processes),
+                ScanConfigSource::of(&root, &yml).as_ref(),
+                &crate::stack_trust::command_scripts(&root, &yml.processes),
+            );
+            let trusted = self
+                .store_access(|s| trusted_content(s, id, &hash))
+                .unwrap_or(false);
+            out.push(BrokerSection {
+                id,
+                name,
+                section: trusted.then_some(section),
+                untrusted: !trusted,
+            });
+        }
+        out
+    }
+}
+
 impl Projects {
     /// Called once from setup: point the store at the app-config dir, keep the
     /// handle for events, and start the 500ms-alive ticker.
@@ -2128,6 +2185,11 @@ pub fn open_project(
         if let Some(r) = crate::stack_trust::content_refusal(&stacks, &scripts) {
             stack_lines.push(r);
         }
+        // The credential broker's baseline is part of the file: whoever
+        // trusts it lets agents reach those services, so it is shown.
+        if let Some(b) = &yml.broker {
+            stack_lines.extend(broker::policy::trust_lines(b));
+        }
         if let Some(s) = &scan {
             stack_lines.push(s.prompt_entry(stored.trusted_scan_config.as_deref()));
             if let Some(p) = s.problem() {
@@ -2495,6 +2557,9 @@ pub fn project_trust_prompt(
                 .and_then(|s| s.get(id))
                 .and_then(|p| p.trusted_scan_config.clone());
             commands.push(scan.prompt_entry(last.as_deref()));
+        }
+        if let Some(b) = &yml.broker {
+            commands.extend(broker::policy::trust_lines(b));
         }
     }
     Ok(TrustPromptDto {
@@ -3835,6 +3900,9 @@ fn reload_locked(
                 .and_then(|st| st.get(id))
                 .and_then(|p| p.trusted_scan_config.clone());
             others.push(s.prompt_entry(last.as_deref()));
+        }
+        if let Some(b) = &yml.broker {
+            others.extend(broker::policy::trust_lines(b));
         }
         trust_prompt_entries(&processes, &held_back, others)
     };

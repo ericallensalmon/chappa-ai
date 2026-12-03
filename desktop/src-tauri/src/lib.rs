@@ -10,6 +10,7 @@ pub mod app_menu;
 pub mod appearance;
 #[cfg(test)]
 mod branding_build;
+pub mod broker_app;
 pub mod caller;
 mod commands;
 pub mod control_http;
@@ -272,6 +273,25 @@ pub fn run() {
             // The durable row records over both stores + the run ledger,
             // AFTER the stores loaded (it reconciles runs a crash left open),
             // and the registry reports every run's end to it.
+            // The credential broker: baselines from the projects' trusted
+            // files, the person's layer in the gate storage, tokens in the
+            // OS keychain. The window is told when the waiting list changes
+            // (it raises the notification for a new ask itself) and
+            // decides.
+            {
+                let b = std::sync::Arc::new(broker_app::create(
+                    &config_dir,
+                    app.state::<Projects>().inner().clone(),
+                ));
+                let handle = app.handle().clone();
+                b.set_listener(Box::new(move |_| {
+                    use tauri::Emitter;
+                    let _ = handle.emit(broker_app::PENDING_EVENT, ());
+                }));
+                if let Err(err) = broker_app::install(b) {
+                    log::error!("[broker] {err}");
+                }
+            }
             let records = app.state::<Records>();
             records.init(
                 app.state::<Projects>().inner().clone(),
@@ -505,6 +525,18 @@ pub fn run() {
         touch_gate::gate_dismiss,
         touch_gate::gate_cancel,
         touch_gate::gate_close_window,
+        broker_app::broker_state,
+        broker_app::broker_pending,
+        broker_app::broker_preview_always,
+        broker_app::broker_decide,
+        broker_app::broker_set_token,
+        broker_app::broker_clear_token,
+        broker_app::broker_login,
+        broker_app::broker_add_service,
+        broker_app::broker_remove_service,
+        broker_app::broker_remove_override,
+        broker_app::broker_set_option,
+        broker_app::broker_audit,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -614,6 +646,18 @@ pub fn run() {
         touch_gate::gate_dismiss,
         touch_gate::gate_cancel,
         touch_gate::gate_close_window,
+        broker_app::broker_state,
+        broker_app::broker_pending,
+        broker_app::broker_preview_always,
+        broker_app::broker_decide,
+        broker_app::broker_set_token,
+        broker_app::broker_clear_token,
+        broker_app::broker_login,
+        broker_app::broker_add_service,
+        broker_app::broker_remove_service,
+        broker_app::broker_remove_override,
+        broker_app::broker_set_option,
+        broker_app::broker_audit,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

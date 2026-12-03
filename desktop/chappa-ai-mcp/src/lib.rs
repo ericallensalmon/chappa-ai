@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+pub mod broker_cli;
 pub mod http;
 pub mod identity;
 pub mod profile;
@@ -707,6 +708,37 @@ pub fn tools() -> Vec<Value> {
             "description": "Sweep every ENABLED docker_exec tool's distinct (container, user) pair for container processes carrying CHAPPA_AI_SPAWN_UUID that no LIVE chappa-ai row owns — orphans left by a hard app restart or a docker hiccup mid-close — and kill each orphan root through the normal close sequence (TERM, poll, KILL, verify), as the tool's user. Returns [{container, user, pid, uuid, verdict}], verdict = gone | still-present | container-down | unresolved. A down or unreachable container is skipped silently; processes without the marker and the app's live rows are never touched; `docker top` is never consulted.",
             "inputSchema": schema(json!({}), &[]),
             "annotations": annotations(false, false, true),
+        }),
+        json!({
+            "name": "list_broker_services",
+            "description": "The outside services this caller may reach through the app's credential broker: [{name, layer, http (base URL), cli (program), rules: [\"allow: ...\", \"gate: ...\", \"deny: ...\"]}]. An `allow` rule runs at once, a `gate` rule waits for the person, anything else is refused. Tokens and logins stay with the app; none is ever returned.",
+            "inputSchema": schema(json!({
+                "project": {"type": "integer", "minimum": 0, "description": "Project whose rules apply (the person's token only; an agent always gets its own project's)."},
+            }), &[]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "broker_call",
+            "description": "Call an outside service through the app's credential broker, which adds the credential and checks the call against the project's allowlist. CLI: `argv` = the arguments for the service's program (never a shell line; one array item per argument). HTTP: `method` + `path` (under the service's base, may carry `?query`) + optional JSON `body`. Answers {outcome: ran, exit/stdout/stderr or status/body, say, rule, layer}; {outcome: waiting, id, say, expiresSecs} when the person must approve (then call broker_call_result with the id); a refusal is an error naming the rule. `reason` is shown to the person as your own words.",
+            "inputSchema": schema(json!({
+                "service": {"type": "string", "description": "Service name from list_broker_services."},
+                "argv": {"type": "array", "items": {"type": "string"}, "description": "CLI arguments, one per item, without the program."},
+                "method": {"type": "string", "description": "HTTP method (GET, POST, PUT, PATCH, DELETE, HEAD)."},
+                "path": {"type": "string", "description": "HTTP path under the service's base, starting with /."},
+                "body": {"description": "HTTP body: JSON, or a string sent as it is."},
+                "reason": {"type": "string", "description": "Why you need this call, shown to the person (marked unverified)."},
+                "project": {"type": "integer", "minimum": 0, "description": "Project whose rules apply (the person's token only)."},
+            }), &["service"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "broker_call_result",
+            "description": "The answer to a broker call that was waiting for the person: still waiting, refused, expired, or (once approved) the call runs now and its result comes back, once. Only the caller that made the call gets it.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "The id broker_call answered with."},
+                "wait_ms": wait("How long to wait for the person's decision before answering", 0, 5000),
+            }), &["id"]),
+            "annotations": annotations(false, false, false),
         }),
     ]
     .into_iter()
@@ -1396,6 +1428,38 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
                 "POST",
                 &format!("/processes/{process_id}/session"),
                 Some(&json!({"session_id": session_id})),
+            )
+        }
+        "list_broker_services" => match opt_u64(args, "project")? {
+            Some(p) => client.request("GET", &format!("/broker/services?project={p}"), None),
+            None => client.request("GET", "/broker/services", None),
+        },
+        "broker_call" => {
+            if let Some(a) = args.get("argv") {
+                if !a.as_array().is_some_and(|a| a.iter().all(Value::is_string)) {
+                    return Err(ToolError::Invalid(
+                        "`argv` must be an array of strings".into(),
+                    ));
+                }
+            }
+            let body = pick(
+                args,
+                &[
+                    "service", "argv", "method", "path", "body", "reason", "project",
+                ],
+            );
+            client.request("POST", "/broker/call", Some(&body))
+        }
+        "broker_call_result" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::Invalid("`id` is required".into()))?;
+            let wait = opt_u64(args, "wait_ms")?.unwrap_or(0);
+            client.request(
+                "GET",
+                &format!("/broker/calls/{}?wait_ms={wait}", encode_segment(id)),
+                None,
             )
         }
         "set_summary" => {

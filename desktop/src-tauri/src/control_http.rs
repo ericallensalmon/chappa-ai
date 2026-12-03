@@ -153,6 +153,8 @@ pub struct ControlState {
     /// The sources, for the routes that ask a stack runner. The default
     /// holds none.
     pub sources: crate::sources::Sources,
+    /// The credential broker; `None` = the app's installed one.
+    pub broker: Option<Arc<broker::engine::Broker>>,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -458,6 +460,30 @@ pub const ROUTES: &[Route] = &[
         description: "Record that `slot` of a project's stack works on work item `item` (one with a workspace, started from the Work view), without bringing anything up: the stack runner's `bind`. Builds, scripts and the safety checks use the item's worktrees from then on; nothing is stopped, started or rebuilt, and the Environment shows the binding as made without Up, and by whom, until an up or an activation runs. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks. An agent token binds only in its own project (403 otherwise; it is a statement of what the agent works on, not a gate), recorded as the agent's row; the person's token binds anywhere, recorded as the person. Asks the stack runners the app launched for that project (404 when none runs); the runner refuses an item without a workspace (404), an item with no worktree for the stack's repos (409 missing-repos) and a running change of the instance (409 busy). Answers {message, source_id}. `chappa-stack bind --slot N --item KEY` calls this.",
         handler: stack_bind_route,
         access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "POST",
+        path: "/broker/call",
+        fields: &["service", "argv?", "method?", "path?", "body?", "reason?", "project?"],
+        description: "One call to an outside service through the credential broker: `argv` (the arguments of the service's CLI; the program is the service's, never run through a shell) or `method` + `path` (an HTTP request under the service's declared base; `body` is sent as JSON, a string as it is). The service's token is added by the app and never returned; a CLI runs in the broker's own login profile for it, with a cleared environment, a timeout and an output cap. Decided by the locked rules (calls that print or export a credential are always refused), the person's overrides, then the project's `broker:` rules in its trusted `chappa.yml`; a call no rule names is refused. Answers 200 {outcome: ran, transport, layer, rule, say, exit?, stdout?, stderr?, status?, contentType?, location?, body?, bytes, truncated, timedOut} (a redirect is returned, never followed), 403 {outcome: denied, rule, layer, say, message}, or 202 {outcome: waiting, id, say, expiresSecs} when a rule says the person decides: the call waits in the app's list (with a notification) and `GET /broker/calls/{id}` answers once decided. `reason` is shown to the person, marked as the agent's own unverified words. `project` picks the project whose rules apply (the person's token; without it only the person's own services); an agent token calls for its own project only (403 for another). For an agent on the host this is an allowlist and an audit trail, not a boundary: it could run the CLI itself.",
+        handler: crate::broker_app::route_call,
+        access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "GET",
+        path: "/broker/calls/{name}",
+        fields: &["wait_ms?"],
+        description: "The answer to a waiting broker call, for the caller that made it only (another caller gets 400 as if it did not exist): 202 {outcome: waiting, ...} while the person has not decided; once approved the call runs now and answers like `POST /broker/call`'s 200 (once: it is gone after); 403 {outcome: denied} when refused; 410 {outcome: expired} when nobody decided in time (10 minutes by default). `wait_ms` (at most 5000) waits that long for a decision before answering.",
+        handler: crate::broker_app::route_poll,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/broker/services",
+        fields: &["project?"],
+        description: "The broker services the caller may call: [{name, layer, http (base URL), cli (program), rules: [\"allow: ...\", ...]}] from the project's trusted `broker:` section and the person's own services. Never a token or a profile. An agent token lists its own project's (403 for another `project`).",
+        handler: crate::broker_app::route_services,
+        access: Access::Any,
     },
     Route {
         method: "GET",

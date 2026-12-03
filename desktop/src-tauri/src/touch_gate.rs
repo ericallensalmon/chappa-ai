@@ -180,6 +180,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::TrustSource
             | ActionKind::AckSecretScan
             | ActionKind::ToolArgs
+            | ActionKind::BrokerLoosen
     )
 }
 
