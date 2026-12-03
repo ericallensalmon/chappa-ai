@@ -221,7 +221,9 @@ sleep 300;
         use term_core::stop::exiting;
 
         let port_free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
-        for round in 0..20 {
+        let mut round = 0;
+        let mut retries = 0;
+        while round < 20 {
             let port = TcpListener::bind("127.0.0.1:0")
                 .unwrap()
                 .local_addr()
@@ -239,10 +241,22 @@ sleep 300;
                 .spawn()
                 .unwrap();
             let pid = child.id();
+            // The port was free a moment ago; another test may take it before
+            // the child binds, and then the child exits. Try another port.
             let deadline = Instant::now() + Duration::from_secs(20);
+            let mut died = None;
             while port_free(port) {
+                if let Some(status) = child.try_wait().unwrap() {
+                    died = Some(status);
+                    break;
+                }
                 assert!(Instant::now() < deadline, "the child never listened");
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(status) = died {
+                retries += 1;
+                assert!(retries < 10, "the child kept exiting before it listened: {status}");
+                continue;
             }
             // SAFETY: a plain kill(2) of this test's own child.
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
