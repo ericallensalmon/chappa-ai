@@ -607,7 +607,7 @@ describe("trustDialog", () => {
     list().scrollTop = 1700;
     list().dispatchEvent(new Event("scroll"));
     expect(okButton().disabled).toBe(false);
-    expect(okButton().style.opacity).toBe("1");
+    expect(okButton().style.opacity).toBe("");
     expect(okButton().style.cursor).toBe("pointer");
     expect(document.querySelector<HTMLElement>(".chappa-trust-hint")!.style.display).toBe("none");
     // Scrolling back up does not take it away again.

@@ -283,7 +283,7 @@ export function trustDialog(message: string, model: TrustModel, opts: TrustDialo
       shell.ok.disabled = !seenEnd;
       // Show the lock, not just enforce it: a button that looks live but
       // ignores clicks reads as broken.
-      shell.ok.style.opacity = seenEnd ? "1" : "0.45";
+      shell.ok.style.opacity = seenEnd ? "" : "0.45";
       shell.ok.style.cursor = seenEnd ? "pointer" : "not-allowed";
       hint.style.display = seenEnd ? "none" : "";
     };
