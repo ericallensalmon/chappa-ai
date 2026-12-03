@@ -216,7 +216,10 @@ fn take(sink: &Sink, until: Instant) -> (Vec<u8>, usize, bool) {
 /// created suspended, placed in a job object that kills what it holds when
 /// its last handle closes, and only then resumed: nothing it starts can run
 /// outside the job, and whatever is left when the call ends (a timeout, or
-/// a helper it left behind) ends with the job.
+/// a helper it left behind) ends with the job. A program that cannot be
+/// placed in a job is never resumed: it is killed while still suspended
+/// and the call is refused, since only its own process could be stopped at
+/// a timeout and whatever it started would outlive the call.
 struct Tree {
     #[cfg(windows)]
     job: Option<term_core::stop::job::Job>,
@@ -224,24 +227,39 @@ struct Tree {
 
 impl Tree {
     #[cfg(unix)]
-    fn contain(_child: &std::process::Child) -> Tree {
-        Tree {}
+    fn contain(_child: &mut std::process::Child) -> Result<Tree, String> {
+        Ok(Tree {})
     }
 
     #[cfg(windows)]
-    fn contain(child: &std::process::Child) -> Tree {
-        let job = term_core::stop::job::Job::kill_on_close()
-            .ok()
-            .filter(|job| win::assign(job, child));
-        // Resumed in every case: a program that could not be placed in a
-        // job still runs (its own process is killed at the timeout).
-        win::resume(child.id());
-        Tree { job }
+    fn contain(child: &mut std::process::Child) -> Result<Tree, String> {
+        Self::place(term_core::stop::job::Job::kill_on_close().ok(), child)
+    }
+
+    /// Put the suspended `child` in `job` and resume it, or (no job, or
+    /// the assignment fails) kill it unresumed and refuse.
+    #[cfg(windows)]
+    fn place(
+        job: Option<term_core::stop::job::Job>,
+        child: &mut std::process::Child,
+    ) -> Result<Tree, String> {
+        match job.filter(|job| win::assign(job, child)) {
+            Some(job) => {
+                win::resume(child.id());
+                Ok(Tree { job: Some(job) })
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("the program could not be placed in a job that ends everything it starts,                      so it was not run"
+                    .to_owned())
+            }
+        }
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn contain(_child: &std::process::Child) -> Tree {
-        Tree {}
+    fn contain(_child: &mut std::process::Child) -> Result<Tree, String> {
+        Ok(Tree {})
     }
 
     fn kill(&self, child: &mut std::process::Child) {
@@ -358,7 +376,7 @@ pub fn run(def: &CliDef, argv: &[String], profile: &Path) -> Result<CliReply, St
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{} did not start: {e}", def.program))?;
-    let tree = Tree::contain(&child);
+    let tree = Tree::contain(&mut child).map_err(|why| format!("{}: {why}", def.program))?;
     let out = drain(child.stdout.take().ok_or("no stdout")?, cap);
     let err = drain(child.stderr.take().ok_or("no stderr")?, cap);
     let start = Instant::now();
@@ -440,5 +458,31 @@ mod tests {
             assert!(batch_unsafe(bad).is_some(), "{bad}");
         }
         assert!(batch_unsafe("--id 12 (x) a=b").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_cannot_be_placed_in_its_job_never_runs() {
+        use std::os::windows::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let start = || {
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/C", &format!("echo x> \"{}\"", marker.display())]);
+            cmd.creation_flags(win::CREATE_NO_WINDOW | win::CREATE_SUSPENDED);
+            cmd.spawn().unwrap()
+        };
+        // No job to put it in: refused, killed before it ever ran.
+        let mut child = start();
+        assert!(Tree::place(None, &mut child).is_err());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!marker.exists(), "the program ran outside a job");
+        // Negative control: placed in a job, the same program runs.
+        let mut child = start();
+        let tree =
+            Tree::place(term_core::stop::job::Job::kill_on_close().ok(), &mut child).unwrap();
+        let _ = child.wait();
+        drop(tree);
+        assert!(marker.exists());
     }
 }
