@@ -460,6 +460,12 @@ impl Projects {
         // writes no file. A lasting chappa.yml that fails to parse logs here;
         // it surfaces in the UI on open, exactly as the load error.
         let mut store = ProjectStore::new(config_dir.join("projects.json"));
+        if let Some(why) = store.load_error() {
+            // The list is empty and nothing is written until the file
+            // reads again; the person must know why their projects are gone.
+            log::error!("the project list: {why}");
+            show_load_error(app, why.to_owned());
+        }
         match project_model::native::migrate(&mut store) {
             Ok(errors) => {
                 for (id, e) in errors {
@@ -3066,6 +3072,18 @@ pub fn set_project_secret_scan(
 /// "Never write while a load error is outstanding." The write-back re-checks
 /// by loading fresh; this is the early, cheaper refusal with the recorded
 /// reason.
+/// Tell the person the project list could not be read: it was left as it
+/// is (a copy kept beside it), and projects cannot be added or changed
+/// until it reads again.
+fn show_load_error(app: &AppHandle, why: String) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    app.dialog()
+        .message(why)
+        .title("The project list could not be read")
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
+}
+
 fn refuse_while_load_error(inner: &Inner, id: u32) -> Result<(), String> {
     let root = inner
         .store
