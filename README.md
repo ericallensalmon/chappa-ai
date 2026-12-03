@@ -326,9 +326,9 @@ write there. Give the account its own CLI login and git identity and reach
 the project through a group you grant; pushing stays with you.
 
 **Contained agents.** Settings ▸ Agents ▸ Runtime "Contained" starts each
-agent in a new rootless podman container (Linux hosts with podman; on
-Windows and macOS podman's containers live in a machine VM, and a launch
-there is refused for now). The container sees only the agent's worktree,
+agent in a new rootless podman container (Linux hosts with podman, and
+Windows with a rootless podman machine on WSL2, e.g. from Podman Desktop;
+macOS is refused for now). The container sees only the agent's worktree,
 read-write: not your home, the app's folders, other projects, cloud CLI
 folders (`~/.azure`, `~/.kube` and the like), and never a container-engine
 socket. Its only peer is a gateway container on an internal network with
@@ -345,9 +345,29 @@ service and git's credential helper are stand-ins that ask the broker (the
 helper never hands out a credential; git fetch and push through the broker
 are not there yet). The CLI's own login lives in a podman volume per tool
 (`chappa-login-<id>`), separate from your own CLI config: it holds a token
-for your model account, usable only through the model API. The gateway and
-the stand-ins are two static Linux programs (`chappa-gateway`, `broker`)
-the app looks for beside its own executable.
+for your model account, usable only through the model API. The gateway, the
+stand-ins and the MCP server inside are static Linux programs
+(`chappa-gateway`, `broker`, `chappa-ai-mcp`) that every bundle carries
+(`helpers/linux-x86_64/`), so an image needs no MCP server of its own; a
+development build looks for them in `target/x86_64-unknown-linux-musl/`.
+
+On Windows podman runs its containers in a machine VM, which the app's
+sockets cannot be mounted into. There the gateway reaches the app over one
+TCP connection per agent instead: the app listens only on the address the
+VM reaches it by (with WSL's default NAT networking, the host's address on
+the WSL virtual switch; with user-mode networking, loopback), every
+connection must carry a secret made for that session and given only to the
+gateway container, and the gateway serves the agent's two sockets itself
+from a volume only the two containers share. That is a little weaker than
+the Linux sockets (other programs in the podman machine can try that port;
+the secret is what stops them). The worktree is mounted through the
+machine's drive share, with the same rules on the Windows path (your
+profile folder, AppData, other projects and the cloud CLIs' folders are
+refused, however the path is spelled). Settings ▸ Agents shows podman's
+state (not installed, no machine, stopped with a Start button, or a rootful
+machine, which is refused) and the launch refuses with the same reason.
+Windows Firewall may ask once to let the app accept connections from the
+WSL network. WSL's mirrored networking is not supported yet.
 
 Building and deploying are meant to be stack jobs an agent asks for (the
 request itself is not offered to agents yet). Settings ▸ Agents ▸ "Stack

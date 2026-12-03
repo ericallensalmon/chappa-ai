@@ -44,12 +44,15 @@ import { settingsBlock, settingsRow, settingsSection } from "./settings_widgets"
 import {
   agentJobsPolicy,
   checkRunAsAccount,
+  containedEngineState,
   forgetRunAsPassword,
   setAgentJobsPolicy,
+  startPodmanMachine,
   storeRunAsPassword,
   type AccountReportDto,
   type AgentJobsPolicy,
   type AgentJobsPolicyDto,
+  type ContainedEngineStateDto,
 } from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
@@ -120,6 +123,27 @@ export const CONTAINED_HINT =
   "own CLI config: it holds a token for your model account, which the container can use only through the " +
   "model API.";
 
+/** The same on Windows: podman runs its containers in a machine VM. */
+export const CONTAINED_HINT_WINDOWS =
+  "Contained: each agent runs in a new rootless container in your podman machine (install Podman Desktop, or " +
+  "the podman CLI and `podman machine init`; WSL2 with its default networking). It sees only its own worktree, " +
+  "not your home, AppData, the app's folders or other projects, and no container engine. It reaches the app " +
+  "and the credential broker through sockets made for it, the stack only through a gateway (the instance's " +
+  "running ports), and the outside only at the hosts listed below (the model API, package registries). The " +
+  "gateway reaches the app over one connection per agent with a secret only it holds: other programs in the " +
+  "podman machine could try that port, so this is a little weaker than on Linux, where the app's sockets are " +
+  "mounted in. The CLI's own login is kept in a podman volume for this tool, separate from your own CLI " +
+  "config: it holds a token for your model account, which the container can use only through the model API.";
+
+/** Podman's state and starting its machine (Tauri by default). */
+export interface ContainedEngineApi {
+  state(): Promise<ContainedEngineStateDto>;
+  /** Starts the stopped machine the state names. */
+  start(): Promise<ContainedEngineStateDto>;
+}
+
+const tauriEngine: ContainedEngineApi = { state: containedEngineState, start: startPodmanMachine };
+
 /** Under "Run as" on Linux and macOS. */
 export const RUN_AS_HINT_UNIX =
   "Empty = the CLI runs as you. Name a local account to run it as that account instead: a separate, limited " +
@@ -179,6 +203,8 @@ export interface AgentsSectionOptions {
   windows?: boolean;
   /** The stack-jobs setting; tests pass a fake. */
   jobs?: AgentJobsApi;
+  /** Podman's state for contained tools; tests pass a fake. */
+  engine?: ContainedEngineApi;
 }
 
 /** What the modal edits: a tool draft plus what the paste box could not
@@ -210,6 +236,7 @@ export class AgentsSection {
   private modal: HTMLDivElement | null = null;
   private modalPicker: Segmented<"host" | "docker_exec" | "contained"> | null = null;
   private readonly accounts: RunAsApi;
+  private readonly engine: ContainedEngineApi;
   private readonly windows: boolean;
   /** The last check per "account\0program", for the list rows. */
   private readonly runAsChecks = new Map<string, AccountReportDto | string>();
@@ -219,6 +246,7 @@ export class AgentsSection {
     this.settings = opts.settings;
     this.modalContainer = opts.modalContainer ?? document.body;
     this.accounts = opts.accounts ?? tauriRunAs;
+    this.engine = opts.engine ?? tauriEngine;
     this.windows = opts.windows ?? detectHostOs() === "windows";
 
     this.element = document.createElement("div");
@@ -799,11 +827,50 @@ export class AgentsSection {
     const containedHint = document.createElement("div");
     containedHint.className = "chappa-agent-contained-hint";
     containedHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
-    containedHint.textContent = CONTAINED_HINT;
+    containedHint.textContent = this.windows ? CONTAINED_HINT_WINDOWS : CONTAINED_HINT;
+    // Podman's state, read when the contained rows first show (it runs
+    // podman), with a Start button for a stopped machine.
+    const engineLine = document.createElement("div");
+    engineLine.className = "chappa-agent-contained-state";
+    engineLine.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;white-space:normal;";
+    const engineText = document.createElement("span");
+    engineText.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);";
+    engineText.textContent = "Checking podman…";
+    const engineStart = document.createElement("button");
+    engineStart.type = "button";
+    engineStart.className = "chappa-agent-contained-start";
+    engineStart.textContent = "Start";
+    engineStart.style.cssText = SMALL_BTN_CSS;
+    engineStart.style.display = "none";
+    engineLine.append(engineText, engineStart);
+    const showEngine = (s: ContainedEngineStateDto): void => {
+      engineLine.dataset.state = s.state;
+      engineText.textContent = s.say;
+      engineStart.style.display = s.can_start ? "" : "none";
+      engineStart.textContent = s.machine ? `Start ${s.machine}` : "Start";
+      engineStart.disabled = false;
+    };
+    const engineFailed = (e: unknown): void => {
+      engineLine.dataset.state = "error";
+      engineText.textContent = `Podman's state could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      engineStart.style.display = "none";
+    };
+    let engineAsked = false;
+    const askEngine = (): void => {
+      if (engineAsked) return;
+      engineAsked = true;
+      this.engine.state().then(showEngine).catch(engineFailed);
+    };
+    engineStart.addEventListener("click", () => {
+      engineStart.disabled = true;
+      engineText.textContent = "Starting the podman machine…";
+      this.engine.start().then(showEngine).catch(engineFailed);
+    });
     const containedRows: HTMLDivElement[] = [];
     const showRuntimeRows = (kind: typeof runtimeKind): void => {
       for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
       for (const row of containedRows) row.style.display = kind === "contained" ? "" : "none";
+      if (kind === "contained") askEngine();
     };
     this.modalPicker = new Segmented<"host" | "docker_exec" | "contained">({
       label: "Runtime",
@@ -833,6 +900,7 @@ export class AgentsSection {
       field("Stack host", stackHostInput),
       field("Stack TLS root", tlsRootInput),
       field("", containedHint),
+      field("Podman", engineLine),
     );
     showRuntimeRows(runtimeKind);
 

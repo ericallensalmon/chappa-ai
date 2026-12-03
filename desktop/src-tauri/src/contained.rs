@@ -5,21 +5,27 @@
 //! This module puts a launch together and keeps it alive while the row
 //! runs:
 //!
-//! - two per-agent Unix sockets, mounted read-only into the container:
-//!   `control.sock` answers the control surface's routes and `broker.sock`
-//!   only the credential broker's. Each takes exactly one token, the
-//!   agent's own: the person's token and every other agent's are refused
-//!   there, so a socket handed to the wrong place is worth nothing;
+//! - the agent's two app endpoints: `control.sock` answers the control
+//!   surface's routes and `broker.sock` only the credential broker's. Each
+//!   takes exactly one token, the agent's own: the person's token and every
+//!   other agent's are refused there, so an endpoint handed to the wrong
+//!   place is worth nothing;
 //! - the gateway's app side, whose port list follows the stack runner's
 //!   list of running components (polled), and whose egress proxy reaches
 //!   only the tool's model API and package registry hosts;
-//! - the stand-in folder for the broker's declared services;
-//! - the network and the gateway container, removed with the agent's
+//! - the stand-in folder for the broker's declared services, with the MCP
+//!   server beside them;
+//! - the networks and the gateway container, removed with the agent's
 //!   container when the row ends.
 //!
-//! Linux hosts only in this version. On Windows and macOS podman runs its
-//! containers in a machine VM, and a Unix socket on the host cannot be
-//! mounted across into it; launches there are refused with that reason.
+//! Two transports ([`Transport`]). On Linux the endpoints are Unix sockets
+//! mounted into the containers. On Windows podman runs its containers in a
+//! machine VM (WSL2) that host sockets cannot be mounted into: the gateway
+//! container dials one per-agent TCP listener with a per-session secret,
+//! and serves the agent's two sockets itself from a volume only the two
+//! containers mount; the endpoints behind the link are loopback servers
+//! that still take only the agent's token. macOS stays refused: the same
+//! path has not been tested there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +33,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::agent_tools::{AgentTool, Runtime};
+use crate::caller::Caller;
+use crate::control_http::{self, ControlState};
 use crate::registry::{Registry, TermId};
 
 /// The container engine (rootless).
@@ -34,16 +42,22 @@ pub const ENGINE: &str = "podman";
 /// The gateway container's base image: small, it only hosts the mounted
 /// gateway program.
 pub const GATEWAY_IMAGE: &str = "docker.io/library/alpine:3.20";
-/// The gateway program, beside the app's executable (a static Linux build).
+/// The gateway program (a static Linux build).
 pub const GATEWAY_PROGRAM: &str = "chappa-gateway";
-/// The broker command, beside the app's executable (a static Linux build):
-/// copied into each agent's stand-in folder.
+/// The broker command (a static Linux build): copied into each agent's
+/// stand-in folder.
 pub const BROKER_PROGRAM: &str = "broker";
+/// The MCP server (a static Linux build): copied in beside the stand-ins.
+pub const MCP_PROGRAM: &str = "chappa-ai-mcp";
 /// How often the gateway's port list is brought up to date.
 pub const PORT_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a launch over the TCP link waits for the gateway to reach the
+/// app before it gives up.
+pub const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Cloud and engine CLI folders under the person's home that a worktree
-/// never holds or sits in (their credentials stay on the host).
+/// never holds or sits in (their credentials stay on the host). Podman's
+/// own folders hold its machine's keys.
 pub const CLOUD_DIRS: &[&str] = &[
     ".azure",
     ".kube",
@@ -52,6 +66,8 @@ pub const CLOUD_DIRS: &[&str] = &[
     ".docker",
     ".ssh",
     ".gnupg",
+    ".config/containers",
+    ".local/share/containers",
 ];
 
 // ---- tool settings ----------------------------------------------------------
@@ -100,9 +116,9 @@ pub fn validate_runtime(rt: &Runtime) -> Result<(), String> {
     Ok(())
 }
 
-// ---- the per-agent sockets --------------------------------------------------
+// ---- the per-agent endpoints ------------------------------------------------
 
-/// What one per-agent socket answers.
+/// What one per-agent endpoint answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocketScope {
     /// Every route the agent's token reaches.
@@ -111,7 +127,7 @@ pub enum SocketScope {
     Broker,
 }
 
-/// Whether a socket of `scope` takes a request for `path`.
+/// Whether an endpoint of `scope` takes a request for `path`.
 pub fn socket_allows(scope: SocketScope, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or("");
     match scope {
@@ -124,9 +140,9 @@ pub fn socket_allows(scope: SocketScope, path: &str) -> bool {
     }
 }
 
-/// Who a request on `owner`'s socket is: its agent grant when it presents
-/// exactly `owner`'s token, else nobody. The person's token is never taken
-/// on an agent's socket, nor another agent's.
+/// Who a request on `owner`'s endpoint is: its agent grant when it
+/// presents exactly `owner`'s token, else nobody. The person's token is
+/// never taken on an agent's endpoint, nor another agent's.
 pub fn socket_caller(
     registry: &Registry,
     owner: TermId,
@@ -141,129 +157,158 @@ pub fn socket_caller(
     })
 }
 
-#[cfg(unix)]
-pub use unix::{serve_socket, AgentSocket};
+const WORKERS: usize = 2;
+/// How soon a stopped endpoint's workers notice.
+const POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// A per-agent endpoint being served; dropping it stops it (and removes
+/// its socket file).
+pub struct AgentSocket {
+    stop: Arc<AtomicBool>,
+    path: Option<PathBuf>,
+    addr: Option<std::net::SocketAddr>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl AgentSocket {
+    /// The loopback address of an endpoint served over TCP.
+    pub fn addr(&self) -> Option<std::net::SocketAddr> {
+        self.addr
+    }
+}
+
+impl Drop for AgentSocket {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn serve_on(
+    server: tiny_http::Server,
+    state: ControlState,
+    owner: TermId,
+    scope: SocketScope,
+    path: Option<PathBuf>,
+    addr: Option<std::net::SocketAddr>,
+) -> AgentSocket {
+    let server = Arc::new(server);
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut workers = Vec::new();
+    for _ in 0..WORKERS {
+        let (server, state, stop) = (server.clone(), state.clone(), stop.clone());
+        workers.push(std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                if let Ok(Some(req)) = server.recv_timeout(POLL) {
+                    respond(&state, owner, scope, req);
+                }
+            }
+        }));
+    }
+    AgentSocket {
+        stop,
+        path,
+        addr,
+        workers,
+    }
+}
+
+/// Serve `state`'s control surface on a new Unix socket at `path` for the
+/// row `owner`, answering what `scope` allows.
 #[cfg(unix)]
-mod unix {
-    use super::*;
-    use crate::caller::Caller;
-    use crate::control_http::{self, ControlState};
+pub fn serve_socket(
+    state: ControlState,
+    path: &Path,
+    owner: TermId,
+    scope: SocketScope,
+) -> std::io::Result<AgentSocket> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::remove_file(path);
+    let server =
+        tiny_http::Server::http_unix(path).map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(serve_on(
+        server,
+        state,
+        owner,
+        scope,
+        Some(path.to_path_buf()),
+        None,
+    ))
+}
+
+/// Serve the same on a new loopback port (the endpoint behind the TCP
+/// link; the gateway joins the agent's socket connections to it).
+pub fn serve_loopback(
+    state: ControlState,
+    owner: TermId,
+    scope: SocketScope,
+) -> std::io::Result<AgentSocket> {
+    let server =
+        tiny_http::Server::http("127.0.0.1:0").map_err(|e| std::io::Error::other(e.to_string()))?;
+    let addr = server
+        .server_addr()
+        .to_ip()
+        .ok_or_else(|| std::io::Error::other("the loopback endpoint has no address"))?;
+    Ok(serve_on(server, state, owner, scope, None, Some(addr)))
+}
+
+fn respond(state: &ControlState, owner: TermId, scope: SocketScope, mut req: tiny_http::Request) {
     use std::io::Read as _;
-
-    const WORKERS: usize = 2;
-    /// How soon a stopped socket's workers notice.
-    const POLL: std::time::Duration = std::time::Duration::from_millis(200);
-
-    /// A per-agent socket being served; dropping it stops it and removes
-    /// the file.
-    pub struct AgentSocket {
-        stop: Arc<AtomicBool>,
-        path: PathBuf,
-        workers: Vec<std::thread::JoinHandle<()>>,
-    }
-
-    impl Drop for AgentSocket {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::SeqCst);
-            for w in self.workers.drain(..) {
-                let _ = w.join();
+    let method = req.method().as_str().to_owned();
+    let url = req.url().to_owned();
+    let path = url.split('?').next().unwrap_or("").to_owned();
+    let resp = if !socket_allows(scope, &path) {
+        control_http::json(
+            403,
+            serde_json::json!({"error": "this socket answers the credential broker's routes only"}),
+        )
+    } else if method == "GET" && path == control_http::IDENTITY_PATH {
+        control_http::dispatch_as(state, None, &method, &url, "")
+    } else {
+        let presented: Vec<String> = req
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Authorization"))
+            .map(|h| h.value.as_str().to_owned())
+            .collect();
+        match socket_caller(&state.registry, owner, &presented) {
+            Some(grant) => {
+                let mut buf = Vec::new();
+                let _ = req
+                    .as_reader()
+                    .take(control_http::MAX_BODY_BYTES)
+                    .read_to_end(&mut buf);
+                let body = String::from_utf8_lossy(&buf).into_owned();
+                let actor = grant.process_id.to_string();
+                control_http::dispatch_caller(
+                    state,
+                    &Caller::Agent(grant),
+                    Some(&actor),
+                    &method,
+                    &url,
+                    &body,
+                )
             }
-            let _ = std::fs::remove_file(&self.path);
+            None => control_http::json(
+                401,
+                serde_json::json!({"error": "unauthorized: this socket takes only its own agent's token"}),
+            ),
         }
-    }
-
-    /// Serve `state`'s control surface on a new socket at `path` for the
-    /// row `owner`, answering what `scope` allows.
-    pub fn serve_socket(
-        state: ControlState,
-        path: &Path,
-        owner: TermId,
-        scope: SocketScope,
-    ) -> std::io::Result<AgentSocket> {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::remove_file(path);
-        let server =
-            tiny_http::Server::http_unix(path).map_err(|e| std::io::Error::other(e.to_string()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        let server = Arc::new(server);
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut workers = Vec::new();
-        for _ in 0..WORKERS {
-            let (server, state, stop) = (server.clone(), state.clone(), stop.clone());
-            workers.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
-                    if let Ok(Some(req)) = server.recv_timeout(POLL) {
-                        respond(&state, owner, scope, req);
-                    }
-                }
-            }));
-        }
-        Ok(AgentSocket {
-            stop,
-            path: path.to_path_buf(),
-            workers,
-        })
-    }
-
-    fn respond(
-        state: &ControlState,
-        owner: TermId,
-        scope: SocketScope,
-        mut req: tiny_http::Request,
-    ) {
-        let method = req.method().as_str().to_owned();
-        let url = req.url().to_owned();
-        let path = url.split('?').next().unwrap_or("").to_owned();
-        let resp = if !socket_allows(scope, &path) {
-            control_http::json(
-                403,
-                serde_json::json!({"error": "this socket answers the credential broker's routes only"}),
-            )
-        } else if method == "GET" && path == control_http::IDENTITY_PATH {
-            control_http::dispatch_as(state, None, &method, &url, "")
-        } else {
-            let presented: Vec<String> = req
-                .headers()
-                .iter()
-                .filter(|h| h.field.equiv("Authorization"))
-                .map(|h| h.value.as_str().to_owned())
-                .collect();
-            match socket_caller(&state.registry, owner, &presented) {
-                Some(grant) => {
-                    let mut buf = Vec::new();
-                    let _ = req
-                        .as_reader()
-                        .take(control_http::MAX_BODY_BYTES)
-                        .read_to_end(&mut buf);
-                    let body = String::from_utf8_lossy(&buf).into_owned();
-                    let actor = grant.process_id.to_string();
-                    control_http::dispatch_caller(
-                        state,
-                        &Caller::Agent(grant),
-                        Some(&actor),
-                        &method,
-                        &url,
-                        &body,
-                    )
-                }
-                None => control_http::json(
-                    401,
-                    serde_json::json!({"error": "unauthorized: this socket takes only its own agent's token"}),
-                ),
-            }
-        };
-        let _ = req.respond(resp);
-    }
+    };
+    let _ = req.respond(resp);
 }
 
 // ---- sessions ---------------------------------------------------------------
 
 /// Everything one contained agent holds open on the host.
 pub struct Session {
-    #[cfg(unix)]
     sockets: Vec<AgentSocket>,
-    #[cfg(unix)]
     gateway: Option<Arc<contain::host::GatewayHost>>,
     feed_stop: Arc<AtomicBool>,
     engine: Arc<dyn contain::engine::Engine>,
@@ -274,11 +319,8 @@ pub struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.feed_stop.store(true, Ordering::SeqCst);
-        #[cfg(unix)]
-        {
-            self.sockets.clear();
-            self.gateway = None;
-        }
+        self.sockets.clear();
+        self.gateway = None;
         let (engine, plan, root) = (
             self.engine.clone(),
             self.plan.clone(),
@@ -311,7 +353,7 @@ impl Sessions {
         drop(old);
     }
 
-    /// End row `id`'s session (sockets, gateway, containers, network).
+    /// End row `id`'s session (endpoints, gateway, containers, networks).
     pub fn forget(&self, id: TermId) {
         let gone = self
             .inner
@@ -327,6 +369,159 @@ impl Sessions {
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&id)
     }
+}
+
+// ---- the engine and the helpers ---------------------------------------------
+
+/// How the gateway and the agent's endpoints reach the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// Unix sockets mounted from the host (Linux).
+    Sockets,
+    /// One TCP link per agent with a per-session secret (Windows: the
+    /// containers run in podman's machine VM). Weaker than the sockets: any
+    /// process in the VM can try the port, and the secret is the guard.
+    Tcp,
+}
+
+/// This host's transport.
+pub fn default_transport() -> Transport {
+    if cfg!(windows) {
+        Transport::Tcp
+    } else {
+        Transport::Sockets
+    }
+}
+
+fn engine_cli() -> contain::engine::Cli {
+    contain::engine::Cli::new(ENGINE)
+}
+
+/// Podman's state on this host: missing, and on Windows the machine's.
+pub fn engine_state() -> contain::machine::EngineState {
+    use contain::engine::Engine as _;
+    use contain::machine::{self, EngineState};
+    let cli = engine_cli();
+    if let Err(e) = cli.run(&["--version".into()]) {
+        return EngineState::Missing(e);
+    }
+    if !cfg!(windows) {
+        return EngineState::Ready(None);
+    }
+    let list = match cli
+        .run(&[
+            "machine".into(),
+            "list".into(),
+            "--format".into(),
+            "json".into(),
+        ])
+        .and_then(|t| machine::parse_list(&t))
+    {
+        Ok(l) => l,
+        Err(e) => return EngineState::Error(e),
+    };
+    let Some(mut m) = machine::pick(&list).cloned() else {
+        return if list.is_empty() {
+            EngineState::NoMachine
+        } else {
+            EngineState::Error(
+                "there are several podman machines and none is the default: pick one with \
+                 `podman system connection default`"
+                    .into(),
+            )
+        };
+    };
+    if m.running {
+        match cli
+            .run(&["machine".into(), "inspect".into(), m.name.clone()])
+            .and_then(|t| machine::apply_inspect(&mut m, &t))
+        {
+            Ok(()) => {}
+            Err(e) => return EngineState::Error(e),
+        }
+    }
+    machine::state_of(Some(&m))
+}
+
+/// The folder name of the helpers for this host's architecture (the
+/// machine VM runs the host's architecture).
+pub fn helper_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "linux-aarch64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
+fn helper_triple() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "aarch64-unknown-linux-musl"
+    } else {
+        "x86_64-unknown-linux-musl"
+    }
+}
+
+/// Where the static Linux helpers may be, in order: the bundle's
+/// resources (beside the executable on Windows, `../lib/<app>` in a Linux
+/// package, `../Resources` in a macOS app), then a development build's
+/// cross-compiled target folder, then (Linux) beside the executable, where
+/// static builds of the gateway and the broker may be put by hand (the MCP
+/// server there is the host's own build, never mounted).
+pub fn helper_dirs(exe: &Path, arch: &str, triple: &str, linux: bool) -> Vec<PathBuf> {
+    let exe_dir = exe.parent().unwrap_or(exe);
+    let up = exe_dir.parent().unwrap_or(exe_dir);
+    let mut dirs = vec![exe_dir.join("helpers").join(arch)];
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    for app in ["chappa-ai", stem] {
+        if !app.is_empty() {
+            let d = up.join("lib").join(app).join("helpers").join(arch);
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    dirs.extend([
+        up.join("Resources").join("helpers").join(arch),
+        up.join(triple).join("release"),
+        up.join(triple).join("debug"),
+    ]);
+    if linux {
+        dirs.push(exe_dir.to_path_buf());
+    }
+    dirs
+}
+
+/// The helpers a contained launch mounts in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Helpers {
+    pub gateway: PathBuf,
+    pub broker: PathBuf,
+    /// Shipped beside the others; an older build may lack it.
+    pub mcp: Option<PathBuf>,
+}
+
+/// The first of `dirs` holding the gateway and the broker. The MCP server
+/// is taken from the same folder unless it is the app's own (`exe_dir`).
+pub fn find_helpers(dirs: &[PathBuf], exe_dir: &Path) -> Result<Helpers, String> {
+    dirs.iter()
+        .find(|d| d.join(GATEWAY_PROGRAM).is_file() && d.join(BROKER_PROGRAM).is_file())
+        .map(|d| Helpers {
+            gateway: d.join(GATEWAY_PROGRAM),
+            broker: d.join(BROKER_PROGRAM),
+            mcp: Some(d.join(MCP_PROGRAM)).filter(|p| p.is_file() && d.as_path() != exe_dir),
+        })
+        .ok_or_else(|| {
+            let looked: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+            format!(
+                "{} the static Linux helpers ({GATEWAY_PROGRAM}, {BROKER_PROGRAM}) were not found; \
+                 looked in {}. A development build makes them with `cargo build --target {} -p \
+                 contain --bin {GATEWAY_PROGRAM} -p chappa-ai-mcp --bin {BROKER_PROGRAM} --bin \
+                 {MCP_PROGRAM}` (the target's standard library and a linker for it are needed)",
+                contain::plan::REFUSAL_LEAD,
+                looked.join(", "),
+                helper_triple()
+            )
+        })
 }
 
 // ---- a launch ---------------------------------------------------------------
@@ -347,12 +542,15 @@ pub struct Launch<'a> {
 
 /// The folders a contained agent's worktree keeps away from: the home
 /// (may hold the worktree, never be it), the app's folders, every other
-/// project, the cloud and engine CLIs' folders.
+/// project, the cloud and engine CLIs' folders, and `extra` (on Windows
+/// the person's app-data folders, which hold every program's settings).
 pub fn keep_list(
+    host: contain::plan::HostOs,
     home: Option<&Path>,
     app_folders: &[PathBuf],
     all_projects: &[PathBuf],
     own_project: &[PathBuf],
+    extra: &[PathBuf],
 ) -> Vec<contain::plan::Keep> {
     use contain::plan::Keep;
     let mut keep = Vec::new();
@@ -363,37 +561,116 @@ pub fn keep_list(
         }
     }
     keep.extend(app_folders.iter().cloned().map(Keep::Private));
+    keep.extend(extra.iter().cloned().map(Keep::Private));
+    // Compared as the host compares paths (case-blind on Windows).
+    let same = |a: &Path, b: &Path| match (
+        contain::plan::host_path(host, a),
+        contain::plan::host_path(host, b),
+    ) {
+        (Some(a), Some(b)) => a.drive == b.drive && a.key == b.key,
+        _ => contain::plan::lexical(a) == contain::plan::lexical(b),
+    };
     for p in all_projects {
-        if !own_project
-            .iter()
-            .any(|o| contain::plan::lexical(o) == contain::plan::lexical(p))
-        {
+        if !own_project.iter().any(|o| same(o, p)) {
             keep.push(Keep::Private(p.clone()));
         }
     }
     keep
 }
 
-/// Where a contained agent's host-side folders go: the runtime folder
-/// when the session has one (short paths: a Unix socket path is limited
-/// to about 100 bytes), else the temp folder. Owner-only either way.
-#[cfg(target_os = "linux")]
+/// Windows: the person's app-data folders a worktree never overlaps
+/// (`%APPDATA%`, `%LOCALAPPDATA%`, and the home's `AppData`, where cloud
+/// CLIs such as gcloud keep their credentials on Windows).
+pub fn windows_extra_keep(
+    home: Option<&Path>,
+    appdata: Option<&Path>,
+    local_appdata: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(h) = home {
+        out.push(h.join("AppData"));
+    }
+    out.extend(appdata.map(Path::to_path_buf));
+    out.extend(local_appdata.map(Path::to_path_buf));
+    out
+}
+
+/// Where a contained agent's host-side folders go. Linux: the runtime
+/// folder when the session has one (short paths: a Unix socket path is
+/// limited to about 100 bytes), else the temp folder. Windows: the
+/// person's local app-data folder. Owner-only either way.
+#[cfg(any(target_os = "linux", windows))]
 fn runtime_base() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+    } else {
+        std::env::var_os("XDG_RUNTIME_DIR")
+    };
+    let base = base
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(std::env::temp_dir)
-        .join("chappa-ai")
+        .join("chappa-ai");
+    if cfg!(windows) {
+        base.join("contained")
+    } else {
+        base
+    }
 }
 
-/// Put the launch together: refuse what may not run, start the sockets,
-/// the gateway and its network, and hand back the engine command line the
+/// Make `dir` (and the folders on the way) owner-only where the OS has
+/// modes; on Windows the per-user app-data folder's access applies.
+#[cfg(any(target_os = "linux", windows))]
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(parent) = dir.parent() {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Where the gateway reaches the app over the TCP link on this host.
+#[cfg(any(target_os = "linux", windows))]
+fn link_address(
+    machine: Option<&contain::machine::Machine>,
+) -> Result<contain::machine::ListenAt, String> {
+    use contain::engine::Engine as _;
+    use contain::machine;
+    match machine {
+        None => machine::linux_listen_at(machine::primary_address()),
+        Some(m) => {
+            let reach = machine::reach_of(m);
+            let gateway = if reach == machine::Reach::Nat {
+                engine_cli()
+                    .run(&[
+                        "machine".into(),
+                        "ssh".into(),
+                        m.name.clone(),
+                        "ip -4 route show default".into(),
+                    ])
+                    .ok()
+                    .and_then(|t| machine::default_gateway(&t))
+            } else {
+                None
+            };
+            machine::listen_at(reach, gateway)
+        }
+    }
+}
+
+/// Put the launch together: refuse what may not run, start the endpoints,
+/// the gateway and its networks, and hand back the engine command line the
 /// row's terminal runs (`podman run …`).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
-    use contain::plan::{self, REFUSAL_LEAD};
+    use contain::machine::EngineState;
+    use contain::plan::{self, HostOs, Link, REFUSAL_LEAD};
     use std::collections::BTreeSet;
-    use std::os::unix::fs::PermissionsExt;
     let Runtime::Contained {
         image,
         egress,
@@ -404,26 +681,33 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     else {
         return Err(format!("{REFUSAL_LEAD} not a contained tool"));
     };
-    let state = crate::control_http::socket_state().ok_or_else(|| {
+    let transport = default_transport();
+    // Windows: the machine must exist, run, and be rootless.
+    let machine = if cfg!(windows) {
+        match engine_state() {
+            EngineState::Ready(m) => m,
+            other => return Err(format!("{REFUSAL_LEAD} {}", other.say())),
+        }
+    } else {
+        None
+    };
+    let state = control_http::socket_state().ok_or_else(|| {
         format!("{REFUSAL_LEAD} the control surface is not serving, so the agent could not reach the app")
     })?;
-    let exe_dir = std::env::current_exe()
+    let exe = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
+        .filter(|e| e.parent().is_some())
         .ok_or_else(|| format!("{REFUSAL_LEAD} the app's own folder is not known"))?;
-    let gateway_bin = exe_dir.join(GATEWAY_PROGRAM);
-    let broker_bin = exe_dir.join(BROKER_PROGRAM);
-    for (what, p) in [
-        ("gateway program", &gateway_bin),
-        ("broker command", &broker_bin),
-    ] {
-        if !p.is_file() {
-            return Err(format!(
-                "{REFUSAL_LEAD} the {what} {} is not beside the app (a static Linux build of it is needed)",
-                p.display()
-            ));
-        }
-    }
+    let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let helpers = find_helpers(
+        &helper_dirs(
+            &exe,
+            helper_arch(),
+            helper_triple(),
+            cfg!(target_os = "linux"),
+        ),
+        &exe_dir,
+    )?;
     if let Some(root) = tls_root {
         let text = std::fs::read_to_string(root)
             .map_err(|e| format!("{REFUSAL_LEAD} the stack's TLS root {root}: {e}"))?;
@@ -443,28 +727,35 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         .map(|r| resolved(&r.path))
         .chain(l.projects.open_roots().iter().map(|p| resolved(p)))
         .collect();
-    let home = std::env::var_os("HOME").map(|h| resolved(Path::new(&h)));
+    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var_os(home_var).map(|h| resolved(Path::new(&h)));
     let app: Vec<PathBuf> = crate::run_as::app_folders(l.registry)
         .iter()
         .map(|p| resolved(p))
         .collect();
-    let keep = keep_list(home.as_deref(), &app, &all, &own);
+    let extra = if cfg!(windows) {
+        let var = |n: &str| std::env::var_os(n).map(|v| resolved(Path::new(&v)));
+        windows_extra_keep(
+            home.as_deref(),
+            var("APPDATA").as_deref(),
+            var("LOCALAPPDATA").as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+    let keep = keep_list(HostOs::this(), home.as_deref(), &app, &all, &own, &extra);
 
     let short = format!(
         "{}{}",
         l.id,
-        crate::control_http::random_hex(4).map_err(|e| e.to_string())?
+        control_http::random_hex(4).map_err(|e| e.to_string())?
     );
     let root = runtime_base().join(format!("c{short}"));
     let made = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(&root)?;
-        if let Some(parent) = root.parent() {
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-        }
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-        for d in ["sock", "bin"] {
-            std::fs::create_dir_all(root.join(d))?;
-            std::fs::set_permissions(root.join(d), std::fs::Permissions::from_mode(0o700))?;
+        make_private_dir(&root)?;
+        make_private_dir(&root.join("bin"))?;
+        if transport == Transport::Sockets {
+            make_private_dir(&root.join("sock"))?;
         }
         Ok(())
     })();
@@ -476,15 +767,103 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         let _ = std::fs::remove_dir_all(&root);
         why
     };
+
+    let mut reserved = BTreeSet::from([control_http::bind_port()]);
+    let bound = control_http::BOUND_PORT.load(Ordering::Relaxed);
+    if bound != 0 {
+        reserved.insert(bound);
+    }
+    let host_cfg = contain::host::HostConfig::new(root.join("gw"), egress.clone(), reserved);
+
+    // The endpoints and the gateway's app side, per transport.
+    let mut engine_env: Vec<(String, String)> = Vec::new();
+    let (sockets, gateway, link) = match transport {
+        Transport::Sockets => {
+            #[cfg(unix)]
+            {
+                let sock_dir = root.join("sock");
+                let sockets = vec![
+                    serve_socket(
+                        state.clone(),
+                        &sock_dir.join(plan::CONTROL_SOCKET_NAME),
+                        l.id,
+                        SocketScope::Control,
+                    ),
+                    serve_socket(
+                        state.clone(),
+                        &sock_dir.join(plan::BROKER_SOCKET_NAME),
+                        l.id,
+                        SocketScope::Broker,
+                    ),
+                ]
+                .into_iter()
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(|e| fail(format!("{REFUSAL_LEAD} the agent's sockets: {e}")))?;
+                let gateway = contain::host::GatewayHost::start(host_cfg)
+                    .map_err(|e| fail(format!("{REFUSAL_LEAD} the gateway's socket: {e}")))?;
+                let link = Link::Sockets {
+                    socket_dir: sock_dir,
+                    gateway_dir: root.join("gw"),
+                };
+                (sockets, gateway, link)
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(fail(format!(
+                    "{REFUSAL_LEAD} Unix sockets cannot be mounted on this host"
+                )));
+            }
+        }
+        Transport::Tcp => {
+            let sockets = vec![
+                serve_loopback(state.clone(), l.id, SocketScope::Control),
+                serve_loopback(state.clone(), l.id, SocketScope::Broker),
+            ]
+            .into_iter()
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| fail(format!("{REFUSAL_LEAD} the agent's endpoints: {e}")))?;
+            let at =
+                link_address(machine.as_ref()).map_err(|e| fail(format!("{REFUSAL_LEAD} {e}")))?;
+            let secret = control_http::random_hex(32).map_err(|e| fail(e.to_string()))?;
+            let gateway = contain::host::GatewayHost::start_tcp(
+                host_cfg,
+                contain::host::TcpLink {
+                    bind: at.bind,
+                    secret: secret.clone(),
+                    control: sockets[0].addr(),
+                    broker: sockets[1].addr(),
+                },
+            )
+            .map_err(|e| {
+                fail(format!(
+                    "{REFUSAL_LEAD} the app could not listen on {} for the gateway ({e}); with \
+                     WSL's mirrored networking the machine has no address of the host to reach \
+                     (the default NAT networking is what this version supports)",
+                    at.bind
+                ))
+            })?;
+            let port = gateway.addr().map(|a| a.port()).unwrap_or(0);
+            engine_env.push((plan::GATEWAY_SECRET_ENV.to_owned(), secret));
+            (
+                sockets,
+                gateway,
+                Link::Tcp {
+                    app: format!("{}:{port}", at.dial),
+                },
+            )
+        }
+    };
+    let gateway = Arc::new(gateway);
+
     let spec = plan::Spec {
         id: short.clone(),
         engine: ENGINE.into(),
+        host: HostOs::this(),
         image: image.clone(),
         gateway_image: GATEWAY_IMAGE.into(),
-        gateway_bin,
+        gateway_bin: helpers.gateway.clone(),
         worktree: resolved(l.worktree),
-        socket_dir: root.join("sock"),
-        gateway_dir: root.join("gw"),
+        link,
         standin_dir: root.join("bin"),
         login_volume: plan::login_volume(l.tool.id),
         stack_host: stack_host.clone(),
@@ -514,45 +893,30 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     for n in notes {
         log::warn!("[contained] {n}");
     }
-    contain::standins::write_dir(&spec.standin_dir, &broker_bin, &map)
-        .map_err(|e| fail(format!("{REFUSAL_LEAD} the stand-ins: {e}")))?;
-
-    let sockets = vec![
-        serve_socket(
-            state.clone(),
-            &spec.socket_dir.join("control.sock"),
-            l.id,
-            SocketScope::Control,
-        ),
-        serve_socket(
-            state.clone(),
-            &spec.socket_dir.join("broker.sock"),
-            l.id,
-            SocketScope::Broker,
-        ),
-    ]
-    .into_iter()
-    .collect::<std::io::Result<Vec<_>>>()
-    .map_err(|e| fail(format!("{REFUSAL_LEAD} the agent's sockets: {e}")))?;
-
-    let mut reserved = BTreeSet::from([crate::control_http::bind_port()]);
-    let bound = crate::control_http::BOUND_PORT.load(Ordering::Relaxed);
-    if bound != 0 {
-        reserved.insert(bound);
-    }
-    let gateway = contain::host::GatewayHost::start(contain::host::HostConfig::new(
-        spec.gateway_dir.clone(),
-        egress.clone(),
-        reserved,
-    ))
-    .map_err(|e| fail(format!("{REFUSAL_LEAD} the gateway's socket: {e}")))?;
-    let gateway = Arc::new(gateway);
+    contain::standins::write_dir(
+        &spec.standin_dir,
+        &helpers.broker,
+        helpers.mcp.as_deref(),
+        &map,
+    )
+    .map_err(|e| fail(format!("{REFUSAL_LEAD} the stand-ins: {e}")))?;
 
     let engine: Arc<dyn contain::engine::Engine> = Arc::new(contain::engine::Cli {
         program: ENGINE.into(),
+        env: engine_env,
     });
     contain::engine::start(engine.as_ref(), &the_plan)
         .map_err(|e| fail(format!("{REFUSAL_LEAD} {e}")))?;
+    if transport == Transport::Tcp && !gateway.wait_ready(LINK_WAIT) {
+        contain::engine::cleanup(engine.as_ref(), &the_plan);
+        let at = gateway.addr().map(|a| a.to_string()).unwrap_or_default();
+        return Err(fail(format!(
+            "{REFUSAL_LEAD} the gateway container did not reach the app at {at}; a firewall may \
+             block connections from the podman machine to the app (allow chappa-ai on the WSL \
+             network), and the gateway's own log says more: `podman logs {}`",
+            the_plan.gateway_name
+        )));
+    }
 
     // The gateway's list follows the stack runner's running components.
     let feed_stop = Arc::new(AtomicBool::new(false));
@@ -587,14 +951,78 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     Ok((command, args))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn launch(_l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     Err(format!(
-        "{} contained agents run on Linux hosts with rootless podman in this version: on \
-         Windows and macOS podman runs containers in a machine VM, and the agent's sockets \
-         cannot be mounted across into it yet",
+        "{} contained agents run on Linux hosts with rootless podman and on Windows with a \
+         rootless podman machine in this version; on this system the same path has not been \
+         tested yet",
         contain::plan::REFUSAL_LEAD
     ))
+}
+
+// ---- settings ---------------------------------------------------------------
+
+/// Settings ▸ Agents: podman's state for the Contained hint.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EngineStateDto {
+    /// `ready`, `missing`, `error`, `no-machine`, `stopped`, `starting`,
+    /// `rootful`, or `unsupported` (an OS contained launches refuse).
+    pub state: String,
+    pub say: String,
+    pub machine: Option<String>,
+    /// A machine the app can start.
+    pub can_start: bool,
+}
+
+fn dto(s: &contain::machine::EngineState) -> EngineStateDto {
+    use contain::machine::EngineState;
+    if !(cfg!(target_os = "linux") || cfg!(windows)) {
+        return EngineStateDto {
+            state: "unsupported".into(),
+            say: "Contained agents run on Linux and Windows hosts in this version.".into(),
+            machine: None,
+            can_start: false,
+        };
+    }
+    let machine = match s {
+        EngineState::Stopped(m) | EngineState::Starting(m) | EngineState::Rootful(m) => {
+            Some(m.clone())
+        }
+        EngineState::Ready(Some(m)) => Some(m.name.clone()),
+        _ => None,
+    };
+    EngineStateDto {
+        state: s.word().into(),
+        say: s.say(),
+        machine,
+        can_start: matches!(s, EngineState::Stopped(_)),
+    }
+}
+
+#[tauri::command]
+pub async fn contained_engine_state() -> Result<EngineStateDto, String> {
+    tauri::async_runtime::spawn_blocking(|| dto(&engine_state()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Start the stopped podman machine (Windows). Only the one the state
+/// names: nothing the page sends picks another.
+#[tauri::command]
+pub async fn start_podman_machine(window: tauri::Window) -> Result<EngineStateDto, String> {
+    crate::sources::main_window_only(&window)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        use contain::engine::Engine as _;
+        use contain::machine::EngineState;
+        let EngineState::Stopped(name) = engine_state() else {
+            return Ok(dto(&engine_state()));
+        };
+        engine_cli().run(&["machine".into(), "start".into(), name])?;
+        Ok(dto(&engine_state()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -623,6 +1051,7 @@ mod tests {
     fn the_keep_list_holds_every_other_project_and_the_cloud_folders() {
         use contain::plan::Keep;
         let keep = keep_list(
+            contain::plan::HostOs::Unix,
             Some(Path::new("/home/p")),
             &[PathBuf::from("/home/p/.config/chappa-ai")],
             &[
@@ -630,13 +1059,108 @@ mod tests {
                 PathBuf::from("/home/p/code/b"),
             ],
             &[PathBuf::from("/home/p/code/a")],
+            &[],
         );
         assert!(keep.contains(&Keep::Home("/home/p".into())));
         assert!(keep.contains(&Keep::Private("/home/p/.azure".into())));
         assert!(keep.contains(&Keep::Private("/home/p/.kube".into())));
+        assert!(keep.contains(&Keep::Private("/home/p/.local/share/containers".into())));
         assert!(keep.contains(&Keep::Private("/home/p/.config/chappa-ai".into())));
         assert!(keep.contains(&Keep::Private("/home/p/code/b".into())));
         assert!(!keep.contains(&Keep::Private("/home/p/code/a".into())));
+    }
+
+    /// The Windows keep list, checked by the plan's Windows path rules (run
+    /// on every OS: both are string functions).
+    #[test]
+    fn on_windows_the_app_data_folders_and_cloud_clis_are_kept_from_the_worktree() {
+        use contain::plan::{host_path, HostOs, Keep};
+        let home = Path::new(r"C:\Users\p");
+        let extra = windows_extra_keep(
+            Some(home),
+            Some(Path::new(r"C:\Users\p\AppData\Roaming")),
+            Some(Path::new(r"C:\Users\p\AppData\Local")),
+        );
+        let keep = keep_list(
+            HostOs::Windows,
+            Some(home),
+            &[PathBuf::from(
+                r"C:\Users\p\AppData\Roaming\com.chappa-ai.desktop",
+            )],
+            &[PathBuf::from(r"C:\code\a"), PathBuf::from(r"C:\code\b")],
+            &[PathBuf::from(r"c:\CODE\a")],
+            &extra,
+        );
+        let covers = |wt: &str| {
+            let w = host_path(HostOs::Windows, Path::new(wt)).unwrap();
+            keep.iter().any(|k| {
+                let (Keep::Home(p) | Keep::Private(p)) = k;
+                let kp = host_path(HostOs::Windows, p).unwrap();
+                matches!(k, Keep::Private(_)) && (w.within(&kp) || kp.within(&w))
+                    || matches!(k, Keep::Home(_)) && kp.within(&w)
+            })
+        };
+        for wt in [
+            r"C:\Users\p\.azure",
+            r"C:\Users\p\.kube\x",
+            r"C:\Users\p\.aws",
+            r"C:\Users\p\.config\gcloud",
+            r"C:\Users\p\AppData\Roaming\gcloud",
+            r"C:\Users\p\.local\share\containers\podman",
+            r"C:\Users\p",
+            r"C:\Users",
+            r"C:\code\b",
+        ] {
+            assert!(covers(wt), "{wt} is not kept");
+        }
+        // Negative control: the agent's own project (named another way)
+        // and an unrelated folder in the home are not.
+        assert!(!covers(r"C:\code\a"));
+        assert!(!covers(r"C:\Users\p\code\shop"));
+    }
+
+    #[test]
+    fn the_helpers_are_found_in_the_bundle_or_a_development_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_dir = dir.path().join("debug");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let exe = exe_dir.join("chappa-ai-desktop");
+        let dirs = helper_dirs(&exe, "linux-x86_64", "x86_64-unknown-linux-musl", true);
+        let err = find_helpers(&dirs, &exe_dir).unwrap_err();
+        assert!(err.contains("cargo build --target"), "{err}");
+        // Static builds put beside the app by hand: the gateway and the
+        // broker, never the app's own MCP server.
+        for p in [GATEWAY_PROGRAM, BROKER_PROGRAM, MCP_PROGRAM] {
+            std::fs::write(exe_dir.join(p), "x").unwrap();
+        }
+        let h = find_helpers(&dirs, &exe_dir).unwrap();
+        assert_eq!(h.gateway, exe_dir.join(GATEWAY_PROGRAM));
+        assert_eq!(h.mcp, None);
+        // A development build's cross-compiled folder comes before that.
+        let dev = dir.path().join("x86_64-unknown-linux-musl").join("debug");
+        std::fs::create_dir_all(&dev).unwrap();
+        for p in [GATEWAY_PROGRAM, BROKER_PROGRAM, MCP_PROGRAM] {
+            std::fs::write(dev.join(p), "x").unwrap();
+        }
+        let h = find_helpers(&dirs, &exe_dir).unwrap();
+        assert_eq!(h.gateway, dev.join(GATEWAY_PROGRAM));
+        assert_eq!(h.mcp, Some(dev.join(MCP_PROGRAM)));
+        // The bundle's resources come first (a package's lib folder too).
+        let pkg = dir
+            .path()
+            .join("lib")
+            .join("chappa-ai-desktop")
+            .join("helpers")
+            .join("linux-x86_64");
+        assert!(dirs.contains(&pkg));
+        let res = exe_dir.join("helpers").join("linux-x86_64");
+        std::fs::create_dir_all(&res).unwrap();
+        for p in [GATEWAY_PROGRAM, BROKER_PROGRAM, MCP_PROGRAM] {
+            std::fs::write(res.join(p), "x").unwrap();
+        }
+        let h = find_helpers(&dirs, &exe_dir).unwrap();
+        assert_eq!(h.broker, res.join(BROKER_PROGRAM));
+        assert_eq!(h.mcp, Some(res.join(MCP_PROGRAM)));
     }
 
     #[test]

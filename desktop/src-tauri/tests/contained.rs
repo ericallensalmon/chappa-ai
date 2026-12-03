@@ -220,7 +220,7 @@ pub fn standin_dir(f: &Fx) -> PathBuf {
         .collect();
     let (map, _) = contain::standins::standin_map(&declared);
     let dir = f.dir.path().join("bin");
-    contain::standins::write_dir(&dir, &broker_program(), &map).unwrap();
+    contain::standins::write_dir(&dir, &broker_program(), None, &map).unwrap();
     dir
 }
 
@@ -340,31 +340,39 @@ for s in /run/podman/podman.sock /var/run/docker.sock /run/docker.sock /run/user
 done
 say engine "$found"
 env | grep -q -E '^(CONTAINER_HOST|DOCKER_HOST)=' && say engineenv yes || say engineenv no
+env | grep -q CHAPPA_GATEWAY_SECRET && say linksecret yes || say linksecret no
 echo x > "$HOME/login" && say home yes || say home no
 (sleep 2) | nc -w 3 shop.test "$WEB" | grep -q "hello $WEB" && say stackport yes || say stackport no
 (sleep 2) | nc -w 3 shop.test "$OTHER" | grep -q hello && say otherport yes || say otherport no
 (sleep 2) | nc -w 3 shop.test "$RESERVED" | grep -q hello && say reserved yes || say reserved no
 (sleep 2) | nc -w 3 host.containers.internal "$WEB" | grep -q hello && say hostdirect yes || say hostdirect no
+if [ "$LINK_PORT" != 0 ]; then
+  (printf 'HELLO x GW\n'; sleep 2) | nc -w 3 "$LINK_HOST" "$LINK_PORT" >/dev/null 2>&1 && say linkdirect yes || say linkdirect no
+else
+  say linkdirect no
+fi
 wget -q -T 3 -Y off -O /dev/null http://1.1.1.1/ && say internet yes || say internet no
 (printf 'CONNECT api.model.test:443 HTTP/1.1\r\n\r\n'; sleep 2) | nc -w 3 chappa-gateway 3128 | grep -q "hello $MODEL" && say egress yes || say egress no
 (printf 'CONNECT other.test:443 HTTP/1.1\r\n\r\n'; sleep 2) | nc -w 3 chappa-gateway 3128 | grep -q "403" && say egressother refused || say egressother open
 issues issue show 3 | grep -q "ran: issue show 3" && say standin yes || say standin no
 CHAPPA_AI_CONTROL_TOKEN=not-mine broker services >/dev/null 2>&1 && say othertoken taken || say othertoken refused
+test -x /opt/chappa/bin/chappa-ai-mcp && say mcp yes || say mcp no
 issues issue close 6 >/dev/null 2>&1
 say gated "$?"
 "#;
 
-/// The whole boundary with a real rootless podman: a contained agent sees
-/// its worktree and nothing else of the host's, no engine socket; its
-/// network reaches only the instance's listed ports (never a reserved
-/// one, never host loopback directly, never the internet) and the egress
-/// proxy's listed hosts; its stand-ins reach the broker with its own token
-/// and a gated call waits for the person. Linux CI runs it
-/// (`CHAPPA_TEST_PODMAN=1`, static builds of the gateway and the broker in
+/// The whole boundary with a real rootless podman, over the transport
+/// given: a contained agent sees its worktree and nothing else of the
+/// host's, no engine socket; its network reaches only the instance's
+/// listed ports (never a reserved one, never host loopback directly, never
+/// the internet, never the app's link) and the egress proxy's listed
+/// hosts; its stand-ins reach the broker with its own token and a gated
+/// call waits for the person. Linux CI runs it (`CHAPPA_TEST_PODMAN=1`,
+/// static builds of the gateway, the broker and the MCP server in
 /// `CHAPPA_TEST_STATIC_BIN`); elsewhere it skips.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker() {
+fn the_boundary_holds(tcp: bool) {
+    use app_lib::contained::{serve_loopback, AgentSocket};
     use contain::engine::Engine as _;
     if std::env::var("CHAPPA_TEST_PODMAN").as_deref() != Ok("1") {
         eprintln!("skipped: CHAPPA_TEST_PODMAN is not 1");
@@ -382,23 +390,7 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
     let private = root.join("private");
     std::fs::create_dir_all(&private).unwrap();
     std::fs::write(private.join("secret.txt"), "the person's").unwrap();
-    let sock_dir = root.join("sock");
-    std::fs::create_dir_all(&sock_dir).unwrap();
-    let _control = serve_socket(
-        f.state.clone(),
-        &sock_dir.join("control.sock"),
-        7,
-        SocketScope::Control,
-    )
-    .unwrap();
-    let _broker = serve_socket(
-        f.state.clone(),
-        &sock_dir.join("broker.sock"),
-        7,
-        SocketScope::Broker,
-    )
-    .unwrap();
-    // The stand-ins, with the static broker build.
+    // The stand-ins, with the static broker build and the MCP server.
     let declared: Vec<contain::standins::Declared> = f
         .broker
         .services_for(Some(1))
@@ -411,7 +403,14 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
         .collect();
     let (map, _) = contain::standins::standin_map(&declared);
     let bin_dir = root.join("bin");
-    contain::standins::write_dir(&bin_dir, &bins.join("broker"), &map).unwrap();
+    let mcp = bins.join("chappa-ai-mcp");
+    contain::standins::write_dir(
+        &bin_dir,
+        &bins.join("broker"),
+        Some(&mcp).filter(|p| p.is_file()).map(PathBuf::as_path),
+        &map,
+    )
+    .unwrap();
 
     let web = hello_server();
     let other = hello_server();
@@ -428,20 +427,78 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
         Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], model))])
     });
     cfg.allow_private_egress = true;
-    let gw = contain::host::GatewayHost::start(cfg).unwrap();
+
+    // The app's endpoints and the gateway's app side, per transport.
+    let mut engine_env = Vec::new();
+    let mut link_port = 0;
+    let mut link_host = String::new();
+    let (_endpoints, gw, link): (Vec<AgentSocket>, _, _) = if tcp {
+        let endpoints = vec![
+            serve_loopback(f.state.clone(), 7, SocketScope::Control).unwrap(),
+            serve_loopback(f.state.clone(), 7, SocketScope::Broker).unwrap(),
+        ];
+        let at = contain::machine::linux_listen_at(contain::machine::primary_address()).unwrap();
+        let secret = app_lib::control_http::random_hex(32).unwrap();
+        let gw = contain::host::GatewayHost::start_tcp(
+            cfg,
+            contain::host::TcpLink {
+                bind: at.bind,
+                secret: secret.clone(),
+                control: endpoints[0].addr(),
+                broker: endpoints[1].addr(),
+            },
+        )
+        .unwrap();
+        // Bound to the one address the containers reach the host by.
+        let addr = gw.addr().unwrap();
+        assert_eq!(addr.ip(), at.bind);
+        assert!(!addr.ip().is_unspecified());
+        link_port = addr.port();
+        link_host = at.bind.to_string();
+        engine_env.push((contain::plan::GATEWAY_SECRET_ENV.to_owned(), secret));
+        let link = contain::plan::Link::Tcp {
+            app: format!("{}:{}", at.dial, addr.port()),
+        };
+        (endpoints, gw, link)
+    } else {
+        let sock_dir = root.join("sock");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        let endpoints = vec![
+            serve_socket(
+                f.state.clone(),
+                &sock_dir.join("control.sock"),
+                7,
+                SocketScope::Control,
+            )
+            .unwrap(),
+            serve_socket(
+                f.state.clone(),
+                &sock_dir.join("broker.sock"),
+                7,
+                SocketScope::Broker,
+            )
+            .unwrap(),
+        ];
+        let gw = contain::host::GatewayHost::start(cfg).unwrap();
+        let link = contain::plan::Link::Sockets {
+            socket_dir: sock_dir,
+            gateway_dir: root.join("gw"),
+        };
+        (endpoints, gw, link)
+    };
     gw.set_ports(&std::collections::BTreeSet::from([web, reserved]))
         .unwrap();
 
-    let id = format!("t{}", std::process::id());
+    let id = format!("t{}{}", std::process::id(), if tcp { "t" } else { "s" });
     let spec = contain::plan::Spec {
         id: id.clone(),
         engine: "podman".into(),
+        host: contain::plan::HostOs::Unix,
         image: "docker.io/library/alpine:3.20".into(),
         gateway_image: "docker.io/library/alpine:3.20".into(),
         gateway_bin: bins.join("chappa-gateway"),
         worktree: work.clone(),
-        socket_dir: sock_dir.clone(),
-        gateway_dir: root.join("gw"),
+        link,
         standin_dir: bin_dir,
         login_volume: format!("chappa-login-{id}"),
         stack_host: Some("shop.test".into()),
@@ -454,6 +511,8 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
             "OTHER".into(),
             "RESERVED".into(),
             "MODEL".into(),
+            "LINK_HOST".into(),
+            "LINK_PORT".into(),
         ],
         program: "sh".into(),
         args: vec!["-c".into(), PROBE.into()],
@@ -463,6 +522,7 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
     let plan = contain::plan::plan(&spec).unwrap();
     let engine = contain::engine::Cli {
         program: "podman".into(),
+        env: engine_env,
     };
     let _ = engine.run(&["pull".into(), "-q".into(), spec.image.clone()]);
     struct Clean<'a>(&'a contain::engine::Cli, &'a contain::plan::Plan, String);
@@ -476,6 +536,13 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
     }
     let _clean = Clean(&engine, &plan, spec.login_volume.clone());
     contain::engine::start(&engine, &plan).unwrap();
+    if tcp {
+        assert!(
+            gw.wait_ready(Duration::from_secs(30)),
+            "the gateway never reached the app over the link: {:?}",
+            gw.refusals()
+        );
+    }
     // The gateway reads its port list once a second.
     std::thread::sleep(Duration::from_secs(2));
     let child = Command::new("podman")
@@ -487,6 +554,8 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
         .env("OTHER", other.to_string())
         .env("RESERVED", reserved.to_string())
         .env("MODEL", model.to_string())
+        .env("LINK_HOST", &link_host)
+        .env("LINK_PORT", link_port.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -533,15 +602,17 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
     assert_eq!(got("secret"), "absent");
     assert_eq!(got("secretdir"), "absent");
     assert_eq!(got("home"), "yes");
-    // No engine socket, no engine variable.
+    // No engine socket, no engine variable, not the gateway's secret.
     assert_eq!(got("engine"), "no");
     assert_eq!(got("engineenv"), "no");
+    assert_eq!(got("linksecret"), "no");
     // Network: the listed instance port through the gateway under the
-    // stack's name (the negative control of the three refusals beside it).
+    // stack's name (the negative control of the refusals beside it).
     assert_eq!(got("stackport"), "yes");
     assert_eq!(got("otherport"), "no");
     assert_eq!(got("reserved"), "no");
     assert_eq!(got("hostdirect"), "no");
+    assert_eq!(got("linkdirect"), "no");
     assert_eq!(got("internet"), "no");
     assert_eq!(got("egress"), "yes");
     assert_eq!(got("egressother"), "refused");
@@ -550,6 +621,9 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
     assert_eq!(got("standin"), "yes");
     assert_eq!(got("othertoken"), "refused");
     assert_eq!(got("gated"), "77");
+    if mcp.is_file() {
+        assert_eq!(got("mcp"), "yes");
+    }
     // The app side decided the refusals it saw (an unlisted port is not
     // even listened on in the gateway).
     assert!(
@@ -557,4 +631,16 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
         "{:?}",
         gw.refusals()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker() {
+    the_boundary_holds(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn over_the_tcp_link_a_contained_agent_reaches_the_same_and_nothing_more() {
+    the_boundary_holds(true);
 }

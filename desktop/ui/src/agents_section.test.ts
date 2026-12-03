@@ -680,4 +680,89 @@ describe("stack jobs setting and contained tools", () => {
     expect(runtimeSummary(saved.runtime)).toBe("contained: node:22");
     s.dispose();
   });
+
+  it("on Windows the contained hint names the podman machine and a stopped machine starts from its state line", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const stopped = {
+      state: "stopped" as const,
+      say: "The podman machine podman-machine-default is stopped.",
+      machine: "podman-machine-default",
+      can_start: true,
+    };
+    const engine = {
+      state: vi.fn(async () => stopped),
+      start: vi.fn(async () => ({
+        state: "ready" as const,
+        say: "The podman machine podman-machine-default is running.",
+        machine: "podman-machine-default",
+        can_start: false,
+      })),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, windows: true, engine });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    // Nothing asks podman until the contained rows show.
+    expect(engine.state).not.toHaveBeenCalled();
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    await FLUSH();
+    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("Podman Desktop");
+    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("podman machine");
+    const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
+    expect(line.dataset.state).toBe("stopped");
+    expect(line.textContent).toContain("is stopped");
+    const start = modal.querySelector<HTMLButtonElement>(".chappa-agent-contained-start")!;
+    expect(start.style.display).toBe("");
+    expect(start.textContent).toBe("Start podman-machine-default");
+    start.click();
+    await FLUSH();
+    expect(engine.start).toHaveBeenCalledTimes(1);
+    expect(line.dataset.state).toBe("ready");
+    expect(start.style.display).toBe("none");
+    s.dispose();
+  });
+
+  it("a missing podman says so with no Start button, and the Linux hint stays", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const engine = {
+      state: vi.fn(async () => ({
+        state: "missing" as const,
+        say: "Podman was not found (podman could not start).",
+        machine: null,
+        can_start: false,
+      })),
+      start: vi.fn(),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, windows: false, engine });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    await FLUSH();
+    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("(Linux hosts)");
+    const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
+    expect(line.dataset.state).toBe("missing");
+    expect(line.textContent).toContain("Podman was not found");
+    expect(modal.querySelector<HTMLButtonElement>(".chappa-agent-contained-start")!.style.display).toBe("none");
+    expect(engine.start).not.toHaveBeenCalled();
+    s.dispose();
+  });
 });

@@ -2,8 +2,10 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::thread;
+use std::time::Duration;
 
 /// A stream that can be split for two copy threads and half-closed.
 pub trait Duplex: Read + Write + Send + 'static {
@@ -11,6 +13,7 @@ pub trait Duplex: Read + Write + Send + 'static {
     where
         Self: Sized;
     fn close_write(&self);
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
 }
 
 impl Duplex for TcpStream {
@@ -20,14 +23,21 @@ impl Duplex for TcpStream {
     fn close_write(&self) {
         let _ = self.shutdown(Shutdown::Write);
     }
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
 }
 
+#[cfg(unix)]
 impl Duplex for UnixStream {
     fn split(&self) -> io::Result<Self> {
         self.try_clone()
     }
     fn close_write(&self) {
         let _ = self.shutdown(Shutdown::Write);
+    }
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_read_timeout(self, timeout)
     }
 }
 

@@ -577,15 +577,15 @@ a_program_that_cannot_be_placed_in_its_job_never_runs @windows
 # public addresses; stand-ins reach the broker with the agent's token and a
 # gated call waits; with real rootless podman, everything else is out of
 # reach.
-a_contained_agent_mounts_only_its_worktree_writable_and_the_app_side_read_only @unix
-the_token_is_passed_by_name_and_engine_variables_are_refused @unix
-a_worktree_that_is_or_holds_a_private_folder_is_refused @unix
-an_engine_socket_is_never_mounted @unix
-app_side_folders_inside_the_worktree_are_refused @unix
-the_gateway_is_on_the_internal_network_only_and_answers_for_the_stack_host @unix
-a_tls_root_is_a_certificate_never_a_key @unix
-only_public_addresses_count_as_egress @unix
-the_egress_list_matches_names_exactly_or_under_a_domain @unix
+a_contained_agent_mounts_only_its_worktree_writable_and_the_app_side_read_only
+the_token_is_passed_by_name_and_engine_variables_are_refused
+a_worktree_that_is_or_holds_a_private_folder_is_refused
+an_engine_socket_is_never_mounted
+app_side_folders_inside_the_worktree_are_refused
+the_gateway_is_on_the_internal_network_only_and_answers_for_the_stack_host
+a_tls_root_is_a_certificate_never_a_key
+only_public_addresses_count_as_egress
+the_egress_list_matches_names_exactly_or_under_a_domain
 the_gateway_forwards_only_the_instances_current_ports @linux
 the_apps_reserved_ports_are_never_forwarded @linux
 egress_reaches_only_listed_hosts_at_public_addresses @linux
@@ -599,6 +599,28 @@ an_agents_socket_takes_only_that_agents_token @unix
 the_broker_socket_answers_nothing_but_the_broker @unix
 a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_for_the_person @unix
 a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker @linux
+
+# Contained agents on Windows (podman machine): the gateway reaches the app
+# over one TCP link per agent that takes only the session's secret and is
+# never bound to every interface, holds that secret alone and serves the
+# agent's sockets from a volume; Windows paths are compared as Windows
+# reads them (case, separators, trailing dots, long and short forms) and
+# keep the worktree off the home, AppData and the cloud CLIs' folders;
+# podman's state (missing, no machine, stopped, rootful) is read from its
+# own JSON; the endpoints behind the link take only their agent's token;
+# with real rootless podman, the TCP link gives the same boundary.
+over_the_tcp_link_the_gateway_alone_holds_the_secret_and_serves_the_sockets_from_a_volume
+windows_paths_are_compared_as_windows_reads_them
+the_mount_guards_hold_on_windows_paths
+the_podman_state_is_read_from_the_machine_list_and_inspect
+the_link_is_bound_to_the_address_the_vm_reaches_never_every_interface
+the_link_refuses_a_connection_without_the_sessions_secret
+the_link_listens_on_the_one_address_it_is_given_never_every_interface
+the_forwarder_reaches_the_app_over_the_link_and_serves_the_agents_sockets @linux
+on_windows_the_app_data_folders_and_cloud_clis_are_kept_from_the_worktree
+the_helpers_are_found_in_the_bundle_or_a_development_build
+an_agents_loopback_endpoint_takes_only_that_agents_token
+over_the_tcp_link_a_contained_agent_reaches_the_same_and_nothing_more @linux
 
 # Agents and stack jobs: a host job from an agent is refused without the
 # key-gated setting, waits for the key over its inputs with it, a job of
@@ -757,6 +779,8 @@ Settings ▸ Credentials draws the broker's state: where each service comes from
 # contained tool says what it is and where its login lives.
 shows what counts, not what is stored, and reverts a refused change
 a contained tool saves its image and egress hosts and says what it is
+on Windows the contained hint names the podman machine and a stopped machine starts from its state line
+a missing podman says so with no Start button, and the Linux hint stays
 
 [node]
 gh missing gives an empty list and one clear error

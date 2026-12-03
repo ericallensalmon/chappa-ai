@@ -1,9 +1,8 @@
 //! The app's side of a contained agent's gateway.
 //!
 //! The gateway container has no network of its own beyond the agent's
-//! internal one: each connection it accepts is handed to this side over
-//! one Unix socket (`gateway.sock` in the gateway folder), with a first
-//! line saying what it is for:
+//! internal one: each connection it accepts is handed to this side with a
+//! first line saying what it is for:
 //!
 //! - `PORT <n>`: a connection to the stack instance's published port `n`.
 //!   Allowed only while `n` is on the instance's current list (the app
@@ -18,22 +17,36 @@
 //!   address would otherwise reach the person's machine or network.
 //!
 //! The decision is made here, never in the container: the gateway program
-//! is only a forwarder, and the port list file it reads only tells it what
-//! to listen on.
+//! is only a forwarder.
+//!
+//! Two ways the gateway reaches this side:
+//!
+//! - **a Unix socket** (`gateway.sock` in the gateway folder, mounted into
+//!   the gateway container) on Linux hosts, where the containers run on
+//!   the same kernel as the app. The port list is a file beside it;
+//! - **one TCP listener per agent** ([`GatewayHost::start_tcp`]) where the
+//!   containers run in a VM (podman machine on Windows) and a host socket
+//!   cannot be mounted across. It is bound to the one address the VM
+//!   reaches the host on, never to every interface, and every connection
+//!   must open with `HELLO <secret> <channel>`: the per-session secret was
+//!   given only to the gateway container. That is weaker than the socket
+//!   (any process in the VM can try the port; the secret is the guard),
+//!   so the socket stays the Linux path. Channels: `GW` (then the lines
+//!   above), `PORTS` (the current list, one per line, then closed),
+//!   `CONTROL` and `BROKER` (joined to the agent's own control surface and
+//!   broker servers on the app's loopback; they still take only that
+//!   agent's token).
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::pipe::{join, read_line};
+use crate::pipe::{join, read_line, Duplex};
 
 /// The socket the gateway connects to, in the gateway folder.
 pub const GATEWAY_SOCKET: &str = "gateway.sock";
@@ -41,9 +54,53 @@ pub const GATEWAY_SOCKET: &str = "gateway.sock";
 pub const PORTS_FILE: &str = "ports";
 /// Connections open at once through one gateway.
 pub const MAX_CONNECTIONS: usize = 256;
+/// The first word of every connection over the TCP link.
+pub const HELLO: &str = "HELLO";
+/// The fewest characters a link secret may have.
+pub const MIN_SECRET_LEN: usize = 32;
 const POLL: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEAD: usize = 8192;
+
+/// What a connection over the TCP link is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// A gateway connection: `PORT n` or `PROXY` follows.
+    Gw,
+    /// The instance's current port list.
+    Ports,
+    /// The agent's control surface.
+    Control,
+    /// The agent's broker routes.
+    Broker,
+}
+
+impl Channel {
+    pub fn word(self) -> &'static str {
+        match self {
+            Channel::Gw => "GW",
+            Channel::Ports => "PORTS",
+            Channel::Control => "CONTROL",
+            Channel::Broker => "BROKER",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Channel> {
+        [
+            Channel::Gw,
+            Channel::Ports,
+            Channel::Control,
+            Channel::Broker,
+        ]
+        .into_iter()
+        .find(|c| c.word() == w)
+    }
+}
+
+/// The first line of a link connection.
+pub fn hello_line(secret: &str, channel: Channel) -> String {
+    format!("{HELLO} {secret} {}\n", channel.word())
+}
 
 /// How a name is resolved (tests point names at loopback servers).
 pub type Resolver = Arc<dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
@@ -56,7 +113,8 @@ pub fn system_resolver() -> Resolver {
 /// What the gateway may reach.
 #[derive(Clone)]
 pub struct HostConfig {
-    /// The gateway folder (created owner-only).
+    /// The gateway folder (created owner-only) for the socket link; unused
+    /// by the TCP link.
     pub dir: PathBuf,
     /// Hosts the proxy reaches: `name` exactly, or `*.domain` for names
     /// under `domain`.
@@ -83,20 +141,37 @@ impl HostConfig {
     }
 }
 
+/// The TCP link's settings.
+#[derive(Debug, Clone)]
+pub struct TcpLink {
+    /// The one address to listen on: where the VM reaches the host.
+    pub bind: IpAddr,
+    /// Given only to the gateway container; every connection opens with it.
+    pub secret: String,
+    /// The agent's control-surface server on the app's loopback.
+    pub control: Option<SocketAddr>,
+    /// The agent's broker-only server on the app's loopback.
+    pub broker: Option<SocketAddr>,
+}
+
 struct Shared {
     cfg: HostConfig,
+    link: Option<TcpLink>,
     ports: Mutex<BTreeSet<u16>>,
     stop: AtomicBool,
     open: AtomicUsize,
     refused: AtomicU64,
+    /// The gateway has asked for its port list over the link at least once.
+    ready: AtomicBool,
     /// The last refusals, newest last (for the row's facts and tests).
     log: Mutex<Vec<String>>,
 }
 
-/// A running app side; dropping it stops it and removes its socket.
+/// A running app side; dropping it stops it (and removes its socket).
 pub struct GatewayHost {
     shared: Arc<Shared>,
-    socket: PathBuf,
+    socket: Option<PathBuf>,
+    addr: Option<SocketAddr>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -144,9 +219,36 @@ pub fn host_allowed(allow: &[String], host: &str) -> bool {
     })
 }
 
+/// Whether two secrets are equal, in time that does not depend on where
+/// they differ.
+pub fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 impl GatewayHost {
+    fn shared(cfg: HostConfig, link: Option<TcpLink>) -> Arc<Shared> {
+        Arc::new(Shared {
+            cfg,
+            link,
+            ports: Mutex::new(BTreeSet::new()),
+            stop: AtomicBool::new(false),
+            open: AtomicUsize::new(0),
+            refused: AtomicU64::new(0),
+            ready: AtomicBool::new(false),
+            log: Mutex::new(Vec::new()),
+        })
+    }
+
     /// Create the gateway folder and start serving its socket.
+    #[cfg(unix)]
     pub fn start(cfg: HostConfig) -> io::Result<GatewayHost> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
         fs::create_dir_all(&cfg.dir)?;
         fs::set_permissions(&cfg.dir, fs::Permissions::from_mode(0o700))?;
         let socket = cfg.dir.join(GATEWAY_SOCKET);
@@ -154,26 +256,64 @@ impl GatewayHost {
         let listener = UnixListener::bind(&socket)?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
-        let shared = Arc::new(Shared {
-            cfg,
-            ports: Mutex::new(BTreeSet::new()),
-            stop: AtomicBool::new(false),
-            open: AtomicUsize::new(0),
-            refused: AtomicU64::new(0),
-            log: Mutex::new(Vec::new()),
-        });
+        let shared = Self::shared(cfg, None);
         write_ports(&shared.cfg.dir, &BTreeSet::new())?;
         let s = shared.clone();
-        let thread = thread::spawn(move || accept_loop(listener, s));
+        let thread = thread::spawn(move || {
+            accept_loop(
+                || {
+                    let (c, _) = listener.accept()?;
+                    c.set_nonblocking(false)?;
+                    Ok(c)
+                },
+                s,
+                serve,
+            )
+        });
         Ok(GatewayHost {
             shared,
-            socket,
+            socket: Some(socket),
+            addr: None,
+            thread: Some(thread),
+        })
+    }
+
+    /// Start the TCP link: one listener on `link.bind` (a free port), every
+    /// connection checked for the secret first. An unspecified address
+    /// (every interface) is refused: the link is bound to where the VM
+    /// reaches the host, nothing wider.
+    pub fn start_tcp(cfg: HostConfig, link: TcpLink) -> io::Result<GatewayHost> {
+        if link.bind.is_unspecified() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the gateway link is never bound to every interface",
+            ));
+        }
+        if link.secret.len() < MIN_SECRET_LEN
+            || !link.secret.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the gateway link's secret is too short or not plain",
+            ));
+        }
+        let listener = TcpListener::bind(SocketAddr::new(link.bind, 0))?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let shared = Self::shared(cfg, Some(link));
+        let s = shared.clone();
+        let thread =
+            thread::spawn(move || accept_loop(|| listener.accept().map(|(c, _)| c), s, serve_link));
+        Ok(GatewayHost {
+            shared,
+            socket: None,
+            addr: Some(addr),
             thread: Some(thread),
         })
     }
 
     /// The instance's published ports now. Reserved ports are dropped (and
-    /// noted); the gateway's list file is rewritten.
+    /// noted); with the socket link the gateway's list file is rewritten.
     pub fn set_ports(&self, ports: &BTreeSet<u16>) -> io::Result<()> {
         let allowed: BTreeSet<u16> = ports
             .difference(&self.shared.cfg.reserved)
@@ -185,7 +325,10 @@ impl GatewayHost {
             ));
         }
         *self.shared.ports.lock().unwrap_or_else(|e| e.into_inner()) = allowed.clone();
-        write_ports(&self.shared.cfg.dir, &allowed)
+        if self.socket.is_some() {
+            write_ports(&self.shared.cfg.dir, &allowed)?;
+        }
+        Ok(())
     }
 
     pub fn ports(&self) -> BTreeSet<u16> {
@@ -209,8 +352,28 @@ impl GatewayHost {
             .clone()
     }
 
-    pub fn socket(&self) -> &Path {
-        &self.socket
+    /// The socket link's path (`None` for the TCP link).
+    pub fn socket(&self) -> Option<&Path> {
+        self.socket.as_deref()
+    }
+
+    /// The TCP link's address (`None` for the socket link).
+    pub fn addr(&self) -> Option<SocketAddr> {
+        self.addr
+    }
+
+    /// Wait until the gateway has reached this side over the TCP link (it
+    /// asks for its port list first thing). False on a timeout: the
+    /// gateway could not reach the address, or did not know the secret.
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if self.shared.ready.load(Ordering::SeqCst) {
+                return true;
+            }
+            thread::sleep(POLL);
+        }
+        self.shared.ready.load(Ordering::SeqCst)
     }
 }
 
@@ -220,7 +383,9 @@ impl Drop for GatewayHost {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        let _ = fs::remove_file(&self.socket);
+        if let Some(socket) = &self.socket {
+            let _ = std::fs::remove_file(socket);
+        }
     }
 }
 
@@ -236,36 +401,108 @@ impl Shared {
     }
 }
 
+#[cfg(unix)]
 fn write_ports(dir: &Path, ports: &BTreeSet<u16>) -> io::Result<()> {
     let text: String = ports.iter().map(|p| format!("{p}\n")).collect();
     let tmp = dir.join(format!(".{PORTS_FILE}.tmp"));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, dir.join(PORTS_FILE))
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, dir.join(PORTS_FILE))
 }
 
-fn accept_loop(listener: UnixListener, shared: Arc<Shared>) {
+#[cfg(not(unix))]
+fn write_ports(_dir: &Path, _ports: &BTreeSet<u16>) -> io::Result<()> {
+    Ok(())
+}
+
+fn accept_loop<S, A, F>(mut accept: A, shared: Arc<Shared>, handle: F)
+where
+    S: Duplex,
+    A: FnMut() -> io::Result<S>,
+    F: Fn(S, &Shared) -> io::Result<()> + Send + Sync + Copy + 'static,
+{
     while !shared.stop.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((stream, _)) => {
+        match accept() {
+            Ok(stream) => {
                 if shared.open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                     shared.note("too many connections at once".into());
                     continue;
                 }
-                let _ = stream.set_nonblocking(false);
                 shared.open.fetch_add(1, Ordering::SeqCst);
                 let s = shared.clone();
                 thread::spawn(move || {
-                    let _ = serve(stream, &s);
+                    let _ = handle(stream, &s);
                     s.open.fetch_sub(1, Ordering::SeqCst);
                 });
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
             Err(_) => thread::sleep(POLL),
         }
     }
 }
 
-fn serve(mut stream: UnixStream, shared: &Shared) -> io::Result<()> {
+/// One connection over the TCP link: the secret first, then the channel.
+fn serve_link(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let _ = stream.set_nodelay(true);
+    Duplex::set_read_timeout(&stream, Some(CONNECT_TIMEOUT))?;
+    let Some(link) = &shared.link else {
+        return Ok(());
+    };
+    let line = match read_line(&mut stream, 256) {
+        Ok(l) => l,
+        Err(e) => {
+            shared.note(format!("link: no greeting ({e})"));
+            return Ok(());
+        }
+    };
+    let mut words = line.split(' ');
+    let (hello, secret, channel) = (words.next(), words.next(), words.next());
+    if hello != Some(HELLO)
+        || !secret.is_some_and(|s| same_secret(s, &link.secret))
+        || words.next().is_some()
+    {
+        return refuse_line(
+            &mut stream,
+            shared,
+            "link: a connection without the session's secret".into(),
+        );
+    }
+    let Some(channel) = channel.and_then(Channel::from_word) else {
+        return refuse_line(&mut stream, shared, "link: unknown channel".into());
+    };
+    match channel {
+        Channel::Gw => serve(stream, shared),
+        Channel::Ports => {
+            let text: String = shared
+                .ports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|p| format!("{p}\n"))
+                .collect();
+            shared.ready.store(true, Ordering::SeqCst);
+            stream.write_all(text.as_bytes())
+        }
+        Channel::Control | Channel::Broker => {
+            let target = if channel == Channel::Control {
+                link.control
+            } else {
+                link.broker
+            };
+            let Some(target) = target else {
+                return refuse_line(
+                    &mut stream,
+                    shared,
+                    format!("link: no {} server", channel.word()),
+                );
+            };
+            let up = TcpStream::connect_timeout(&target, CONNECT_TIMEOUT)?;
+            Duplex::set_read_timeout(&stream, None)?;
+            join(stream, up, &[])
+        }
+    }
+}
+
+fn serve<S: Duplex>(mut stream: S, shared: &Shared) -> io::Result<()> {
     stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
     let line = read_line(&mut stream, 64)?;
     if let Some(port) = line.strip_prefix("PORT ") {
@@ -281,13 +518,13 @@ fn serve(mut stream: UnixStream, shared: &Shared) -> io::Result<()> {
     refuse_line(&mut stream, shared, format!("unknown request {line:?}"))
 }
 
-fn refuse_line(stream: &mut UnixStream, shared: &Shared, why: String) -> io::Result<()> {
+fn refuse_line<S: Write>(stream: &mut S, shared: &Shared, why: String) -> io::Result<()> {
     let _ = stream.write_all(format!("NO {why}\n").as_bytes());
     shared.note(why);
     Ok(())
 }
 
-fn forward_port(mut stream: UnixStream, shared: &Shared, port: u16) -> io::Result<()> {
+fn forward_port<S: Duplex>(mut stream: S, shared: &Shared, port: u16) -> io::Result<()> {
     if shared.cfg.reserved.contains(&port) {
         return refuse_line(
             &mut stream,
@@ -317,8 +554,8 @@ fn forward_port(mut stream: UnixStream, shared: &Shared, port: u16) -> io::Resul
     join(stream, upstream, &[])
 }
 
-fn http_refusal(
-    stream: &mut UnixStream,
+fn http_refusal<S: Write>(
+    stream: &mut S,
     shared: &Shared,
     status: &str,
     why: String,
@@ -336,7 +573,7 @@ fn http_refusal(
 }
 
 /// Read an HTTP request head; the head and any bytes read past it.
-fn read_head(stream: &mut UnixStream) -> io::Result<(String, Vec<u8>)> {
+fn read_head<S: Read>(stream: &mut S) -> io::Result<(String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -366,7 +603,7 @@ fn split_target(target: &str) -> Option<(String, u16)> {
     Some((host.to_owned(), port.parse().ok()?))
 }
 
-fn proxy(mut stream: UnixStream, shared: &Shared) -> io::Result<()> {
+fn proxy<S: Duplex>(mut stream: S, shared: &Shared) -> io::Result<()> {
     let (head, rest) = match read_head(&mut stream) {
         Ok(x) => x,
         Err(e) => {
@@ -512,5 +749,13 @@ mod tests {
         assert_eq!(split_target("[::1]:443"), Some(("::1".into(), 443)));
         assert_eq!(split_target("a.b"), None);
         assert_eq!(split_target("a.b:x"), None);
+    }
+
+    #[test]
+    fn secrets_compare_whole() {
+        assert!(same_secret("abc", "abc"));
+        assert!(!same_secret("abc", "abd"));
+        assert!(!same_secret("abc", "ab"));
+        assert!(!same_secret("", "a"));
     }
 }

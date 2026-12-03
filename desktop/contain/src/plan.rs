@@ -8,8 +8,14 @@
 //! worktree (the agent could rewrite its own stand-ins on the host); no
 //! mount source may be a container-engine socket; variables that would
 //! point a client at an engine are refused. Values that are secret (the
-//! agent's token) are passed by name only (`-e NAME`), so they never appear
-//! on a command line that any local user can read.
+//! agent's token, the gateway's link secret) are passed by name only
+//! (`-e NAME`), so they never appear on a command line that any local user
+//! can read.
+//!
+//! Host paths are checked as the host spells them ([`HostOs`]): on Windows
+//! a drive path compared without regard to case, separators, trailing dots
+//! and spaces (all of which Windows ignores), and handed to the engine as
+//! the machine VM sees it (`C:\x` is `/mnt/c/x`).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -17,6 +23,10 @@ use std::path::{Component, Path, PathBuf};
 pub const WORK_DIR: &str = "/work";
 /// The per-agent app sockets (control surface, broker), read-only.
 pub const SOCKET_DIR: &str = "/run/chappa";
+/// The control socket's file name.
+pub const CONTROL_SOCKET_NAME: &str = "control.sock";
+/// The broker socket's file name.
+pub const BROKER_SOCKET_NAME: &str = "broker.sock";
 /// The control surface's socket inside the agent container.
 pub const CONTROL_SOCKET: &str = "/run/chappa/control.sock";
 /// The broker-only socket inside the agent container.
@@ -35,6 +45,8 @@ pub const GATEWAY_BIN: &str = "/opt/chappa/gateway";
 pub const GATEWAY_HOST: &str = "chappa-gateway";
 /// The gateway's egress proxy port.
 pub const PROXY_PORT: u16 = 3128;
+/// The gateway's link secret, passed to the gateway container by name.
+pub const GATEWAY_SECRET_ENV: &str = "CHAPPA_GATEWAY_SECRET";
 
 /// The control socket's variable, read by the MCP server and the broker
 /// command inside the container.
@@ -44,7 +56,8 @@ pub const BROKER_SOCKET_ENV: &str = "CHAPPA_AI_BROKER_SOCKET";
 
 /// Variables an agent's container never gets from its tool or request:
 /// each would point a client inside at a container engine (the engine is
-/// root-equivalent over the person's files) or at the person's own token.
+/// root-equivalent over the person's files), at the person's own token, or
+/// hand the agent the gateway's link secret.
 pub const REFUSED_ENV: &[&str] = &[
     "CONTAINER_HOST",
     "CONTAINER_CONNECTION",
@@ -55,11 +68,51 @@ pub const REFUSED_ENV: &[&str] = &[
     "CHAPPA_AI_CONTROL_TOKEN_FILE",
     "CHAPPA_AI_CONTROL_ENDPOINT_FILE",
     "CHAPPA_AI_CONTROL_URL",
+    GATEWAY_SECRET_ENV,
 ];
 
 /// File names that are container-engine API sockets. Mounting one hands
 /// the container the engine, and with it every file the person can read.
 pub const ENGINE_SOCKET_NAMES: &[&str] = &["docker.sock", "podman.sock", "containerd.sock"];
+
+/// How the host spells its paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOs {
+    /// `/`-rooted paths, compared exactly, mounted as written.
+    Unix,
+    /// Drive paths (`C:\…`), compared without regard to case, mounted
+    /// through the machine VM's drive share (`/mnt/c/…`).
+    Windows,
+}
+
+impl HostOs {
+    /// The host this build runs on.
+    pub fn this() -> HostOs {
+        if cfg!(windows) {
+            HostOs::Windows
+        } else {
+            HostOs::Unix
+        }
+    }
+}
+
+/// How the gateway reaches the app, and how the agent's sockets get into
+/// its container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// Linux hosts: the app's Unix sockets, mounted from the host. The
+    /// agent's sockets from `socket_dir`, the gateway's socket and port
+    /// list from `gateway_dir`.
+    Sockets {
+        socket_dir: PathBuf,
+        gateway_dir: PathBuf,
+    },
+    /// The containers run in a VM the host's sockets cannot be mounted
+    /// into: the gateway dials the app at `app` (`address:port` as the VM
+    /// reaches it) with the secret in [`GATEWAY_SECRET_ENV`], and serves the
+    /// agent's two sockets from a volume only the two containers mount.
+    Tcp { app: String },
+}
 
 /// A folder the worktree must keep away from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +133,8 @@ pub struct Spec {
     pub id: String,
     /// The engine program (`podman`).
     pub engine: String,
+    /// How the host spells the paths below.
+    pub host: HostOs,
     /// The agent CLI's image.
     pub image: String,
     /// The gateway's base image (small; the gateway program is mounted).
@@ -88,10 +143,8 @@ pub struct Spec {
     pub gateway_bin: PathBuf,
     /// The agent's worktree, the one folder it may write.
     pub worktree: PathBuf,
-    /// App side: the control and broker sockets.
-    pub socket_dir: PathBuf,
-    /// App side: the gateway's socket and its port list.
-    pub gateway_dir: PathBuf,
+    /// How the gateway and the agent's sockets reach the app.
+    pub link: Link,
     /// App side: the stand-ins.
     pub standin_dir: PathBuf,
     /// The tool's login volume (a named volume, never a host folder).
@@ -118,6 +171,9 @@ pub struct Plan {
     pub gateway_name: String,
     pub agent_name: String,
     pub create_network: Vec<String>,
+    /// The gateway's own way to the app (TCP link only): a network of its
+    /// own the agent is not on.
+    pub create_uplink: Option<Vec<String>>,
     pub start_gateway: Vec<String>,
     pub run_agent: Vec<String>,
     /// Run in order when the agent's row ends, whatever happened before.
@@ -152,9 +208,129 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
     lexical(inner).starts_with(lexical(outer))
 }
 
-fn overlaps(a: &Path, b: &Path) -> bool {
-    within(a, b) || within(b, a)
+// ---- host paths -------------------------------------------------------------
+
+/// An absolute host path taken apart: its components as written (for the
+/// mount) and as compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPath {
+    /// The drive letter, lowercase (Windows only).
+    pub drive: Option<char>,
+    /// The components, `.` dropped and `..` applied.
+    pub parts: Vec<String>,
+    /// The same, as compared (lowercase on Windows).
+    pub key: Vec<String>,
 }
+
+impl HostPath {
+    /// Whether `self` is `outer` or inside it.
+    pub fn within(&self, outer: &HostPath) -> bool {
+        self.drive == outer.drive && self.key.starts_with(&outer.key)
+    }
+
+    fn overlaps(&self, other: &HostPath) -> bool {
+        self.within(other) || other.within(self)
+    }
+
+    fn is_root(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
+/// Whether a Windows path component is a generated short name (`PROGRA~1`):
+/// another spelling of a folder that a check by name would not recognise.
+fn short_name(part: &str) -> bool {
+    part.char_indices().any(|(i, c)| {
+        c == '~'
+            && part[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(|d| d.is_ascii_digit())
+    })
+}
+
+/// `p` taken apart as `host` spells it; `None` when it is not an absolute
+/// path the checks can compare (relative, a network share, a device, a
+/// short name, a stream name).
+pub fn host_path(host: HostOs, p: &Path) -> Option<HostPath> {
+    let s = p.to_str()?;
+    if s.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let (drive, rest, sep): (Option<char>, &str, &[char]) = match host {
+        HostOs::Unix => (None, s.strip_prefix('/')?, &['/']),
+        HostOs::Windows => {
+            // `\\?\C:\…` is the long form of `C:\…`; any other `\\` path is
+            // a share or a device.
+            let s = s
+                .strip_prefix(r"\\?\")
+                .or_else(|| s.strip_prefix("//?/"))
+                .unwrap_or(s);
+            let mut chars = s.chars();
+            let letter = chars.next()?;
+            if !letter.is_ascii_alphabetic() || chars.next()? != ':' {
+                return None;
+            }
+            let rest = &s[2..];
+            let rest = rest.strip_prefix(['\\', '/'])?;
+            (Some(letter.to_ascii_lowercase()), rest, &['\\', '/'])
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for part in rest.split(sep) {
+        let part = match host {
+            // Windows drops trailing dots and spaces: `.azure.` is `.azure`.
+            HostOs::Windows if part != "." && part != ".." => part.trim_end_matches(['.', ' ']),
+            _ => part,
+        };
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => {
+                if host == HostOs::Windows
+                    && (p.contains([':', '*', '?', '"', '<', '>', '|']) || short_name(p))
+                {
+                    return None;
+                }
+                parts.push(p.to_owned());
+            }
+        }
+    }
+    let key = match host {
+        HostOs::Unix => parts.clone(),
+        HostOs::Windows => parts.iter().map(|p| p.to_lowercase()).collect(),
+    };
+    Some(HostPath { drive, parts, key })
+}
+
+/// How the engine is told to mount host path `p`: as written on a Unix
+/// host, through the machine VM's drive share on Windows. Refused when the
+/// spelling could be read as more than one path by the engine's `-v`
+/// syntax (a `:` or `,` in it).
+pub fn mount_source(host: HostOs, p: &Path) -> Result<String, String> {
+    let Some(hp) = host_path(host, p) else {
+        return refuse(format!(
+            "{} is not an absolute path that can be checked and mounted",
+            p.display()
+        ));
+    };
+    let joined = hp.parts.join("/");
+    let spelled = match hp.drive {
+        Some(d) => format!("/mnt/{d}/{joined}"),
+        None => format!("/{joined}"),
+    };
+    if spelled.contains([':', ',']) {
+        return refuse(format!(
+            "{} cannot be mounted: the engine would read its \":\" or \",\" as a separator",
+            p.display()
+        ));
+    }
+    Ok(spelled)
+}
+
+// ---- checks -----------------------------------------------------------------
 
 /// Why `id` cannot name the agent's containers.
 fn check_id(id: &str) -> Result<(), String> {
@@ -208,13 +384,31 @@ fn check_hostname(host: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `address:port` the gateway dials: an IPv4 address or a host name, and a
+/// port.
+fn check_app_addr(addr: &str) -> Result<(), String> {
+    let ok = addr
+        .rsplit_once(':')
+        .is_some_and(|(h, p)| p.parse::<u16>().is_ok_and(|p| p != 0) && check_hostname(h).is_ok());
+    if !ok {
+        return refuse(format!("\"{addr}\" is not an address:port for the gateway"));
+    }
+    Ok(())
+}
+
 /// Whether `path` is (or names) a container-engine socket.
 pub fn is_engine_socket(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| ENGINE_SOCKET_NAMES.contains(&n))
-        || path.components().any(|c| c.as_os_str() == "podman")
-            && path.components().any(|c| c.as_os_str() == "run")
+    let text = path.to_string_lossy().to_lowercase();
+    let parts: Vec<&str> = text.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let name = parts.last().copied().unwrap_or("");
+    ENGINE_SOCKET_NAMES.contains(&name)
+        || (name.ends_with(".sock")
+            && ["docker", "podman", "containerd"]
+                .iter()
+                .any(|e| name.contains(e)))
+        || parts.contains(&"podman") && parts.contains(&"run")
+        // Windows: the engines' named pipes.
+        || text.starts_with(r"\\.\pipe\") || text.starts_with("//./pipe/")
 }
 
 /// Why a variable name may not be passed into the container.
@@ -225,28 +419,48 @@ fn check_env_name(name: &str) -> Result<(), String> {
     if REFUSED_ENV.iter().any(|r| r.eq_ignore_ascii_case(name)) {
         return refuse(format!(
             "{name} is never passed into a contained agent: it would point a client inside \
-             at a container engine or at the app's own files"
+             at a container engine, at the app's own files, or at the gateway's secret"
         ));
     }
     Ok(())
 }
 
-/// Check what may be mounted, and where.
-fn check_mounts(spec: &Spec) -> Result<(), String> {
+/// The mount sources of `spec`, as the engine is to be told them.
+struct Sources {
+    worktree: String,
+    standin_dir: String,
+    gateway_bin: String,
+    tls_root: Option<String>,
+    /// Socket link only: the agent's sockets, the gateway's folder.
+    socket_dir: Option<String>,
+    gateway_dir: Option<String>,
+}
+
+/// Check what may be mounted, and where; the spelled mount sources.
+fn check_mounts(spec: &Spec) -> Result<Sources, String> {
+    let host = spec.host;
     let wt = &spec.worktree;
-    if !wt.is_absolute() {
+    let Some(wt_p) = host_path(host, wt) else {
         return refuse(format!(
-            "the worktree {} is not an absolute path",
+            "the worktree {} is not an absolute path that can be checked",
             wt.display()
         ));
-    }
-    if lexical(wt).parent().is_none() {
-        return refuse("the worktree may not be the root of the file system");
+    };
+    if wt_p.is_root() {
+        return refuse("the worktree may not be the root of a drive or the file system");
     }
     for keep in &spec.keep {
+        let (Keep::Home(p) | Keep::Private(p)) = keep;
+        // A folder that cannot be compared is not assumed to be elsewhere.
+        let Some(kp) = host_path(host, p) else {
+            return refuse(format!(
+                "{} cannot be compared with the worktree, so the worktree cannot be checked",
+                p.display()
+            ));
+        };
         match keep {
             Keep::Home(home) => {
-                if within(home, wt) {
+                if kp.within(&wt_p) {
                     return refuse(format!(
                         "the worktree {} is or holds the home folder {}",
                         wt.display(),
@@ -255,7 +469,7 @@ fn check_mounts(spec: &Spec) -> Result<(), String> {
                 }
             }
             Keep::Private(p) => {
-                if overlaps(wt, p) {
+                if wt_p.overlaps(&kp) {
                     return refuse(format!(
                         "the worktree {} overlaps {}, which a contained agent may not see",
                         wt.display(),
@@ -265,49 +479,76 @@ fn check_mounts(spec: &Spec) -> Result<(), String> {
             }
         }
     }
-    let app_side = [
-        ("socket folder", &spec.socket_dir),
-        ("gateway folder", &spec.gateway_dir),
+    let mut app_side: Vec<(&str, &PathBuf)> = vec![
         ("stand-in folder", &spec.standin_dir),
         ("gateway program", &spec.gateway_bin),
     ];
-    for (what, p) in app_side {
-        if !p.is_absolute() {
+    if let Link::Sockets {
+        socket_dir,
+        gateway_dir,
+    } = &spec.link
+    {
+        app_side.push(("socket folder", socket_dir));
+        app_side.push(("gateway folder", gateway_dir));
+    }
+    for (what, p) in &app_side {
+        let Some(pp) = host_path(host, p) else {
             return refuse(format!(
                 "the {what} {} is not an absolute path",
                 p.display()
             ));
-        }
-        if overlaps(p, wt) {
+        };
+        if pp.overlaps(&wt_p) {
             return refuse(format!(
                 "the {what} {} overlaps the worktree: the agent could change it",
                 p.display()
             ));
         }
     }
-    let mut sources: Vec<&Path> = vec![wt];
-    sources.extend(app_side.iter().map(|(_, p)| p.as_path()));
+    let mut all: Vec<&Path> = vec![wt];
+    all.extend(app_side.iter().map(|(_, p)| p.as_path()));
     if let Some(root) = &spec.tls_root {
-        if !root.is_absolute() {
+        if host_path(host, root).is_none() {
             return refuse(format!(
                 "the TLS root {} is not an absolute path",
                 root.display()
             ));
         }
-        sources.push(root);
+        all.push(root);
     }
-    if let Some(s) = sources.iter().find(|s| is_engine_socket(s)) {
+    if let Some(s) = all.iter().find(|s| is_engine_socket(s)) {
         return refuse(format!(
             "{} is a container-engine socket and is never mounted",
             s.display()
         ));
     }
-    Ok(())
+    let (socket_dir, gateway_dir) = match &spec.link {
+        Link::Sockets {
+            socket_dir,
+            gateway_dir,
+        } => (
+            Some(mount_source(host, socket_dir)?),
+            Some(mount_source(host, gateway_dir)?),
+        ),
+        Link::Tcp { .. } => (None, None),
+    };
+    Ok(Sources {
+        worktree: mount_source(host, wt)?,
+        standin_dir: mount_source(host, &spec.standin_dir)?,
+        gateway_bin: mount_source(host, &spec.gateway_bin)?,
+        tls_root: spec
+            .tls_root
+            .as_ref()
+            .map(|r| mount_source(host, r))
+            .transpose()?,
+        socket_dir,
+        gateway_dir,
+    })
 }
 
 /// A bind mount, spelled for the engine.
-fn bind(src: &Path, dst: &str, mode: &str) -> String {
-    format!("{}:{dst}:{mode}", src.display())
+fn bind(src: &str, dst: &str, mode: &str) -> String {
+    format!("{src}:{dst}:{mode}")
 }
 
 /// The options every container of a contained agent gets: no capabilities,
@@ -349,6 +590,11 @@ pub fn proxy_env(stack_host: Option<&str>) -> Vec<(String, String)> {
     ]
 }
 
+/// The volume the gateway serves the agent's sockets in (TCP link).
+pub fn socket_volume(id: &str) -> String {
+    format!("chappa-sock-{id}")
+}
+
 /// The plan for `spec`, or why it may not run.
 pub fn plan(spec: &Spec) -> Result<Plan, String> {
     check_id(&spec.id)?;
@@ -361,13 +607,18 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
     for name in &spec.env_names {
         check_env_name(name)?;
     }
-    check_mounts(spec)?;
+    if let Link::Tcp { app } = &spec.link {
+        check_app_addr(app)?;
+    }
+    let src = check_mounts(spec)?;
     if spec.program.trim().is_empty() {
         return refuse("the tool names no program");
     }
     let network = format!("chappa-agent-{}", spec.id);
+    let uplink = format!("chappa-up-{}", spec.id);
     let gateway_name = format!("chappa-gw-{}", spec.id);
     let agent_name = format!("chappa-agent-{}", spec.id);
+    let sock_volume = socket_volume(&spec.id);
     let label = format!("chappa-ai.agent={}", spec.id);
 
     let create_network = vec![
@@ -378,6 +629,15 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
         label.clone(),
         network.clone(),
     ];
+    let create_uplink = matches!(spec.link, Link::Tcp { .. }).then(|| {
+        vec![
+            "network".into(),
+            "create".into(),
+            "--label".into(),
+            label.clone(),
+            uplink.clone(),
+        ]
+    });
 
     let mut start_gateway: Vec<String> = vec![
         "run".into(),
@@ -389,9 +649,11 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
         label.clone(),
         "--network".into(),
         network.clone(),
-        "--network-alias".into(),
-        GATEWAY_HOST.into(),
     ];
+    if create_uplink.is_some() {
+        start_gateway.extend(["--network".into(), uplink.clone()]);
+    }
+    start_gateway.extend(["--network-alias".into(), GATEWAY_HOST.into()]);
     if let Some(h) = &spec.stack_host {
         start_gateway.push("--network-alias".into());
         start_gateway.push(h.clone());
@@ -403,17 +665,46 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
         // capability to bind them otherwise.
         "--sysctl=net.ipv4.ip_unprivileged_port_start=0".into(),
         "-v".into(),
-        bind(&spec.gateway_dir, GATEWAY_DIR, "ro"),
-        "-v".into(),
-        bind(&spec.gateway_bin, GATEWAY_BIN, "ro"),
+        bind(&src.gateway_bin, GATEWAY_BIN, "ro"),
+    ]);
+    let gateway_args: Vec<String> = match &spec.link {
+        Link::Sockets { .. } => {
+            start_gateway.extend([
+                "-v".into(),
+                bind(src.gateway_dir.as_deref().unwrap_or(""), GATEWAY_DIR, "ro"),
+            ]);
+            vec![
+                "--dir".into(),
+                GATEWAY_DIR.into(),
+                "--proxy-port".into(),
+                PROXY_PORT.to_string(),
+            ]
+        }
+        Link::Tcp { app } => {
+            start_gateway.extend([
+                "-v".into(),
+                // `U`: the volume belongs to the gateway's user (the
+                // agent's too), so it can make the sockets owner-only.
+                format!("{sock_volume}:{SOCKET_DIR}:U"),
+                "-e".into(),
+                GATEWAY_SECRET_ENV.into(),
+            ]);
+            vec![
+                "--app".into(),
+                app.clone(),
+                "--sockets".into(),
+                SOCKET_DIR.into(),
+                "--proxy-port".into(),
+                PROXY_PORT.to_string(),
+            ]
+        }
+    };
+    start_gateway.extend([
         "--entrypoint".into(),
         GATEWAY_BIN.into(),
         spec.gateway_image.clone(),
-        "--dir".into(),
-        GATEWAY_DIR.into(),
-        "--proxy-port".into(),
-        PROXY_PORT.to_string(),
     ]);
+    start_gateway.extend(gateway_args);
 
     let mut run_agent: Vec<String> = vec![
         "run".into(),
@@ -427,19 +718,23 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
         network.clone(),
     ];
     run_agent.extend(hardening());
+    let sockets = match &src.socket_dir {
+        Some(dir) => bind(dir, SOCKET_DIR, "ro"),
+        None => format!("{sock_volume}:{SOCKET_DIR}:ro"),
+    };
     run_agent.extend([
         "-v".into(),
-        bind(&spec.worktree, WORK_DIR, "rw"),
+        bind(&src.worktree, WORK_DIR, "rw"),
         "-v".into(),
-        bind(&spec.socket_dir, SOCKET_DIR, "ro"),
+        sockets,
         "-v".into(),
-        bind(&spec.standin_dir, STANDIN_DIR, "ro"),
+        bind(&src.standin_dir, STANDIN_DIR, "ro"),
         "-v".into(),
         // `U`: the volume belongs to the agent's id inside, so its CLI can
         // write its login there.
         format!("{}:{HOME_DIR}:U", spec.login_volume),
     ]);
-    if let Some(root) = &spec.tls_root {
+    if let Some(root) = &src.tls_root {
         run_agent.push("-v".into());
         run_agent.push(bind(root, TLS_ROOT, "ro"));
     }
@@ -481,7 +776,7 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
     run_agent.push(spec.program.clone());
     run_agent.extend(spec.args.iter().cloned());
 
-    let cleanup = vec![
+    let mut cleanup = vec![
         vec![
             "rm".into(),
             "-f".into(),
@@ -498,11 +793,16 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
         ],
         vec!["network".into(), "rm".into(), "-f".into(), network.clone()],
     ];
+    if create_uplink.is_some() {
+        cleanup.push(vec!["network".into(), "rm".into(), "-f".into(), uplink]);
+        cleanup.push(vec!["volume".into(), "rm".into(), "-f".into(), sock_volume]);
+    }
     Ok(Plan {
         network,
         gateway_name,
         agent_name,
         create_network,
+        create_uplink,
         start_gateway,
         run_agent,
         cleanup,
@@ -527,8 +827,7 @@ pub fn login_volume(tool_id: u32) -> String {
     format!("chappa-login-{tool_id}")
 }
 
-// The plans name Linux host paths: the launch is made on Linux hosts.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -536,12 +835,15 @@ mod tests {
         Spec {
             id: "a1b2c3".into(),
             engine: "podman".into(),
+            host: HostOs::Unix,
             image: "docker.io/library/node:22".into(),
             gateway_image: "docker.io/library/alpine:3.20".into(),
             gateway_bin: "/opt/app/chappa-gateway".into(),
             worktree: "/home/p/code/shop".into(),
-            socket_dir: "/run/user/1000/chappa/a1b2c3/sock".into(),
-            gateway_dir: "/run/user/1000/chappa/a1b2c3/gw".into(),
+            link: Link::Sockets {
+                socket_dir: "/run/user/1000/chappa/a1b2c3/sock".into(),
+                gateway_dir: "/run/user/1000/chappa/a1b2c3/gw".into(),
+            },
             standin_dir: "/run/user/1000/chappa/a1b2c3/bin".into(),
             login_volume: "chappa-login-4".into(),
             stack_host: Some("shop.local".into()),
@@ -556,6 +858,30 @@ mod tests {
                 Keep::Private("/home/p/code/other".into()),
                 Keep::Private("/home/p/.azure".into()),
             ],
+        }
+    }
+
+    /// The same agent on a Windows host, over the TCP link.
+    fn win_spec() -> Spec {
+        Spec {
+            host: HostOs::Windows,
+            gateway_bin: r"C:\Program Files\chappa-ai\helpers\linux-x86_64\chappa-gateway".into(),
+            worktree: r"C:\Users\p\code\shop".into(),
+            link: Link::Tcp {
+                app: "172.20.80.1:50123".into(),
+            },
+            standin_dir: r"C:\Users\p\AppData\Local\chappa-ai\contained\ca1b2c3\bin".into(),
+            keep: vec![
+                Keep::Home(r"C:\Users\p".into()),
+                Keep::Private(r"C:\Users\p\AppData".into()),
+                Keep::Private(r"C:\Users\p\AppData\Roaming".into()),
+                Keep::Private(r"C:\Users\p\AppData\Local".into()),
+                Keep::Private(r"C:\Users\p\code\other".into()),
+                Keep::Private(r"C:\Users\p\.azure".into()),
+                Keep::Private(r"C:\Users\p\.config\gcloud".into()),
+                Keep::Private(r"C:\Users\p\.local\share\containers".into()),
+            ],
+            ..spec()
         }
     }
 
@@ -595,6 +921,7 @@ mod tests {
             p.create_network[..3],
             ["network".to_owned(), "create".into(), "--internal".into()]
         );
+        assert_eq!(p.create_uplink, None);
         // The image comes after every option and the program after it.
         let image = p
             .run_agent
@@ -617,6 +944,7 @@ mod tests {
             "DOCKER_HOST",
             "CONTAINER_HOST",
             "chappa_ai_control_token_file",
+            "CHAPPA_GATEWAY_SECRET",
         ] {
             let mut s = spec();
             s.env_names.push(name.into());
@@ -671,8 +999,19 @@ mod tests {
         s.tls_root = Some("/var/run/docker.sock".into());
         assert!(plan(&s).unwrap_err().contains("container-engine socket"));
         let mut s = spec();
-        s.socket_dir = "/run/user/1000/podman".into();
+        s.link = Link::Sockets {
+            socket_dir: "/run/user/1000/podman".into(),
+            gateway_dir: "/run/user/1000/chappa/a1b2c3/gw".into(),
+        };
         assert!(plan(&s).is_err());
+        // Windows: the machine's API socket and the engines' pipes.
+        let mut s = win_spec();
+        s.tls_root = Some(
+            r"C:\Users\p\.local\share\containers\podman\machine\podman-machine-default-api.sock"
+                .into(),
+        );
+        assert!(plan(&s).unwrap_err().contains("container-engine socket"));
+        assert!(is_engine_socket(Path::new(r"\\.\pipe\docker_engine")));
         // Negative control: a certificate file mounts.
         let mut s = spec();
         s.tls_root = Some("/home/p/certs/root.pem".into());
@@ -693,8 +1032,15 @@ mod tests {
         s.standin_dir = "/home/p/code/shop/.bin".into();
         assert!(plan(&s).unwrap_err().contains("stand-in folder"));
         let mut s = spec();
-        s.socket_dir = "/home/p/code/shop/s".into();
+        s.link = Link::Sockets {
+            socket_dir: "/home/p/code/shop/s".into(),
+            gateway_dir: "/run/user/1000/chappa/a1b2c3/gw".into(),
+        };
         assert!(plan(&s).unwrap_err().contains("socket folder"));
+        // The same on Windows, spelled another way.
+        let mut s = win_spec();
+        s.standin_dir = r"c:/users/P/Code/Shop/.bin".into();
+        assert!(plan(&s).unwrap_err().contains("stand-in folder"));
     }
 
     #[test]
@@ -714,6 +1060,15 @@ mod tests {
         let mut s = spec();
         s.stack_host = Some("-x".into());
         assert!(plan(&s).is_err());
+        // A worktree whose name the engine would split into another mount.
+        let mut s = spec();
+        s.worktree = "/home/p/code/a:/home/p/.ssh".into();
+        assert!(plan(&s).is_err());
+        let mut s = win_spec();
+        s.link = Link::Tcp {
+            app: "--privileged:1".into(),
+        };
+        assert!(plan(&s).is_err());
     }
 
     #[test]
@@ -732,8 +1087,8 @@ mod tests {
         assert_eq!(
             mounts(g),
             vec![
+                "/opt/app/chappa-gateway:/opt/chappa/gateway:ro",
                 "/run/user/1000/chappa/a1b2c3/gw:/run/chappa-gw:ro",
-                "/opt/app/chappa-gateway:/opt/chappa/gateway:ro"
             ]
         );
         assert!(g.contains(&"--read-only".to_owned()));
@@ -763,5 +1118,153 @@ mod tests {
         assert!(check_tls_root(&format!("{cert}{}", key("PRIVATE"))).is_err());
         assert!(check_tls_root(&key("EC PRIVATE")).is_err());
         assert!(check_tls_root("hello").is_err());
+    }
+
+    #[test]
+    fn over_the_tcp_link_the_gateway_alone_holds_the_secret_and_serves_the_sockets_from_a_volume() {
+        let p = plan(&win_spec()).unwrap();
+        let g = &p.start_gateway;
+        // The gateway: the internal network and an uplink of its own.
+        let nets: Vec<&String> = g
+            .windows(2)
+            .filter(|w| w[0] == "--network")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(nets, vec!["chappa-agent-a1b2c3", "chappa-up-a1b2c3"]);
+        assert_eq!(
+            p.create_uplink.as_deref().unwrap()[..2],
+            ["network".to_owned(), "create".into()]
+        );
+        // The secret by name only, to the gateway only.
+        assert!(g
+            .windows(2)
+            .any(|w| w[0] == "-e" && w[1] == GATEWAY_SECRET_ENV));
+        assert!(!g.iter().any(|w| w.starts_with("CHAPPA_GATEWAY_SECRET=")));
+        assert!(!p.run_agent.iter().any(|w| w.contains(GATEWAY_SECRET_ENV)));
+        assert!(g.ends_with(&[
+            "--app".to_owned(),
+            "172.20.80.1:50123".into(),
+            "--sockets".into(),
+            "/run/chappa".into(),
+            "--proxy-port".into(),
+            "3128".into(),
+        ]));
+        assert_eq!(
+            mounts(g),
+            vec![
+                "/mnt/c/Program Files/chappa-ai/helpers/linux-x86_64/chappa-gateway:/opt/chappa/gateway:ro",
+                "chappa-sock-a1b2c3:/run/chappa:U",
+            ]
+        );
+        // The agent: the internal network only; the socket volume
+        // read-only; Windows paths through the machine's drive share.
+        assert_eq!(p.run_agent.iter().filter(|w| *w == "--network").count(), 1);
+        assert_eq!(
+            mounts(&p.run_agent),
+            vec![
+                "/mnt/c/Users/p/code/shop:/work:rw",
+                "chappa-sock-a1b2c3:/run/chappa:ro",
+                "/mnt/c/Users/p/AppData/Local/chappa-ai/contained/ca1b2c3/bin:/opt/chappa/bin:ro",
+                "chappa-login-4:/home/agent:U",
+            ]
+        );
+        // Everything is removed after: the uplink and the socket volume too.
+        assert!(p.cleanup.contains(&vec![
+            "network".to_owned(),
+            "rm".into(),
+            "-f".into(),
+            "chappa-up-a1b2c3".into()
+        ]));
+        assert!(p.cleanup.contains(&vec![
+            "volume".to_owned(),
+            "rm".into(),
+            "-f".into(),
+            "chappa-sock-a1b2c3".into()
+        ]));
+    }
+
+    #[test]
+    fn windows_paths_are_compared_as_windows_reads_them() {
+        let hp = |s: &str| host_path(HostOs::Windows, Path::new(s));
+        let a = hp(r"C:\Users\P\.Azure").unwrap();
+        for same in [
+            r"c:\users\p\.azure",
+            r"C:/Users/p/.azure",
+            r"\\?\C:\Users\p\.azure",
+            r"C:\Users\p\.azure.",
+            r"C:\Users\p\.azure  ",
+            r"C:\Users\p\code\..\.azure\.",
+        ] {
+            assert_eq!(hp(same).unwrap().key, a.key, "{same}");
+        }
+        // Another drive is elsewhere.
+        assert!(!hp(r"D:\Users\p\.azure").unwrap().within(&a));
+        // Not comparable: relative, drive-relative, a share, a device, a
+        // stream, a short name.
+        for no in [
+            r"Users\p",
+            r"C:Users\p",
+            r"\\server\share\p",
+            r"\\?\UNC\server\share",
+            r"\\.\pipe\x",
+            r"C:\Users\p\file.txt:secret",
+            r"C:\Users\PERSON~1\code",
+        ] {
+            assert_eq!(hp(no), None, "{no}");
+        }
+        assert_eq!(
+            mount_source(HostOs::Windows, Path::new(r"\\?\D:\Work\Shop")).unwrap(),
+            "/mnt/d/Work/Shop"
+        );
+    }
+
+    #[test]
+    fn the_mount_guards_hold_on_windows_paths() {
+        // The home, its parent, a drive root: refused.
+        for wt in [r"C:\Users\p", r"c:\users", r"C:\", r"D:\"] {
+            let mut s = win_spec();
+            s.worktree = wt.into();
+            assert!(plan(&s).is_err(), "{wt} was accepted");
+        }
+        // Inside or holding the app's data folders, a cloud CLI's config,
+        // podman's own machine keys, another project, however spelled.
+        for wt in [
+            r"C:\Users\p\AppData\Roaming\chappa-ai",
+            r"C:\Users\p\appdata\local\Temp\x",
+            r"C:\Users\P\.AZURE",
+            r"C:\Users\p\.azure.\sub",
+            r"C:\Users\p\.config",
+            r"C:/Users/p/.config/gcloud/configurations",
+            r"C:\Users\p\.local\share",
+            r"C:\Users\p\code\other\sub",
+            r"\\?\C:\Users\p\code",
+        ] {
+            let mut s = win_spec();
+            s.worktree = wt.into();
+            let err = plan(&s).unwrap_err();
+            assert!(err.contains("overlaps"), "{wt}: {err}");
+        }
+        // A worktree the checks cannot compare is refused, not let through.
+        for wt in [r"C:\Users\PERSON~1\code\shop", r"\\server\share\shop"] {
+            let mut s = win_spec();
+            s.worktree = wt.into();
+            assert!(plan(&s).is_err(), "{wt} was accepted");
+        }
+        // So is a keep folder the checks cannot compare.
+        let mut s = win_spec();
+        s.keep
+            .push(Keep::Private(r"C:\Users\PERSON~1\.kube".into()));
+        assert!(plan(&s).unwrap_err().contains("cannot be compared"));
+        // Negative controls: the worktree inside the home, a sibling of
+        // another project, another drive.
+        for wt in [
+            r"C:\Users\p\code\shop",
+            r"C:\Users\p\code\other-wt",
+            r"D:\work\shop",
+        ] {
+            let mut s = win_spec();
+            s.worktree = wt.into();
+            assert!(plan(&s).is_ok(), "{wt} was refused: {:?}", plan(&s));
+        }
     }
 }

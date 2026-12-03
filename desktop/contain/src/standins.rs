@@ -24,13 +24,15 @@ pub const MAP_FILE: &str = "standins.json";
 pub const BROKER: &str = "broker";
 /// Git's credential helper.
 pub const GIT_HELPER: &str = "git-credential-chappa";
+/// The app's MCP server, beside the stand-ins.
+pub const MCP_SERVER: &str = "chappa-ai-mcp";
 
 /// Command names a service's CLI program may not take over: shadowing them
 /// would route the shell, git or the agent's own runtime through the broker
 /// and break the container for everything else.
 pub const RESERVED_NAMES: &[&str] = &[
-    BROKER, GIT_HELPER, "sh", "bash", "dash", "zsh", "env", "git", "node", "npm", "npx", "python",
-    "python3", "pip", "ls", "cat", "curl", "wget",
+    BROKER, GIT_HELPER, MCP_SERVER, "sh", "bash", "dash", "zsh", "env", "git", "node", "npm",
+    "npx", "python", "python3", "pip", "ls", "cat", "curl", "wget",
 ];
 
 /// What one stand-in command is.
@@ -121,37 +123,50 @@ pub fn standin_map(services: &[Declared]) -> (BTreeMap<String, Standin>, Vec<Str
 }
 
 /// Fill `dir`: the broker program (copied in, so the folder is complete on
-/// its own), a link per stand-in to it, and the map file.
-#[cfg(unix)]
+/// its own), a link per stand-in to it, the MCP server when given (so an
+/// image needs none of its own), and the map file.
+///
+/// On a Unix host the stand-ins are symlinks and the programs owner-only.
+/// On Windows they are hard links (no privilege needed, and the machine
+/// VM's drive share shows them as plain files); the folder's access is the
+/// person's own app-data folder's.
 pub fn write_dir(
     dir: &Path,
     broker_bin: &Path,
+    mcp_bin: Option<&Path>,
     map: &BTreeMap<String, Standin>,
 ) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    let broker = dir.join(BROKER);
-    std::fs::copy(broker_bin, &broker)?;
-    std::fs::set_permissions(&broker, std::fs::Permissions::from_mode(0o500))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let copy_in = |from: &Path, name: &str| -> std::io::Result<()> {
+        let to = dir.join(name);
+        let _ = std::fs::remove_file(&to);
+        std::fs::copy(from, &to)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o500))?;
+        }
+        Ok(())
+    };
+    copy_in(broker_bin, BROKER)?;
+    if let Some(mcp) = mcp_bin {
+        copy_in(mcp, MCP_SERVER)?;
+    }
     for name in map.keys() {
         let link = dir.join(name);
         let _ = std::fs::remove_file(&link);
+        #[cfg(unix)]
         std::os::unix::fs::symlink(BROKER, &link)?;
+        #[cfg(not(unix))]
+        std::fs::hard_link(dir.join(BROKER), &link)?;
     }
     let text = serde_json::to_string_pretty(map).map_err(std::io::Error::other)?;
     std::fs::write(dir.join(MAP_FILE), text)
-}
-
-#[cfg(not(unix))]
-pub fn write_dir(
-    _dir: &Path,
-    _broker_bin: &Path,
-    _map: &BTreeMap<String, Standin>,
-) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "the stand-in folder is written on Linux hosts only in this version",
-    ))
 }
 
 #[cfg(test)]

@@ -2457,6 +2457,26 @@ export function setAgentJobsPolicy(policy: AgentJobsPolicy): Promise<AgentJobsPo
   return gatedCall("set_agent_jobs_policy", { policy });
 }
 
+/** Podman's state for contained tools (Settings ▸ Agents). */
+export interface ContainedEngineStateDto {
+  state: "ready" | "missing" | "error" | "no-machine" | "stopped" | "starting" | "rootful" | "unsupported";
+  /** One sentence for the person. */
+  say: string;
+  /** The podman machine (Windows), when there is one. */
+  machine: string | null;
+  /** A stopped machine the app can start. */
+  can_start: boolean;
+}
+
+export function containedEngineState(): Promise<ContainedEngineStateDto> {
+  return call("contained_engine_state");
+}
+
+/** Starts the stopped machine the state names; answers the new state. */
+export function startPodmanMachine(): Promise<ContainedEngineStateDto> {
+  return call("start_podman_machine");
+}
+
 export async function gatedCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await call<T>(cmd, args);

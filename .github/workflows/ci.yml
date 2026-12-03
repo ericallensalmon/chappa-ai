@@ -135,7 +135,7 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
           CARGO_TARGET_DIR: ${{ runner.temp }}/static-target
-        run: cargo build --release --target x86_64-unknown-linux-gnu -p contain --bin chappa-gateway -p chappa-ai-mcp --bin broker
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p contain --bin chappa-gateway -p chappa-ai-mcp --bin broker --bin chappa-ai-mcp
 
       - name: cargo test
         id: test
@@ -178,16 +178,66 @@ jobs:
         working-directory: desktop
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # The static Linux programs contained agents mount into their containers
+  # (the gateway, the broker command, the MCP server), built for musl so
+  # they run in any image. Every bundle carries them: on Windows and macOS
+  # the containers run in podman's Linux machine VM.
+  linux-helpers:
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      # blake3 compiles C and assembly for the target.
+      - name: Install the musl C toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build the helpers
+        working-directory: desktop
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/helpers-target
+        run: cargo build --release --target x86_64-unknown-linux-musl -p contain --bin chappa-gateway -p chappa-ai-mcp --bin broker --bin chappa-ai-mcp
+      - name: Check they are static and collect them
+        run: |
+          out="$RUNNER_TEMP/linux-helpers/linux-x86_64"
+          mkdir -p "$out"
+          for p in chappa-gateway broker chappa-ai-mcp; do
+            f="$RUNNER_TEMP/helpers-target/x86_64-unknown-linux-musl/release/$p"
+            file "$f" | tee /dev/stderr | grep -q 'statically linked\|static-pie linked'
+            cp "$f" "$out/"
+          done
+          "$out/chappa-ai-mcp" --help >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-helpers
+          path: ${{ runner.temp }}/linux-helpers
+          if-no-files-found: error
+          retention-days: 14
+
   # An unsigned macOS app and disk image, for trying a build on a Mac. Only
   # for main and manual runs: a release build is slow, and a pull request
   # gets its macOS coverage from the rust job.
   bundle-macos:
     if: ${{ github.event_name != 'pull_request' && github.event_name != 'schedule' }}
+    needs: linux-helpers
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Artifacts lose the executable bit; the containers exec these.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-helpers
+          path: ${{ runner.temp }}/linux-helpers
+      - run: chmod +x "$RUNNER_TEMP"/linux-helpers/*/*
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -215,16 +265,21 @@ jobs:
       # `npm run build` builds the chappa-ai-mcp server first and bundles it.
       - name: Build the app and the disk image
         working-directory: desktop
+        env:
+          CHAPPA_LINUX_HELPERS: ${{ runner.temp }}/linux-helpers
         run: npm run build -- --bundles app,dmg
 
       # Agents reach the app through chappa-ai-mcp, found beside the app's
       # executable: a bundle without it has no MCP server for them.
-      - name: Check the MCP server is in the app
+      - name: Check the MCP server and the contained-agent helpers are in the app
         working-directory: desktop/target/release/bundle/macos
         run: |
           mcp=chappa-ai.app/Contents/MacOS/chappa-ai-mcp
           test -x "$mcp"
           "$mcp" --help
+          for p in chappa-gateway broker chappa-ai-mcp; do
+            test -f "chappa-ai.app/Contents/Resources/helpers/linux-x86_64/$p"
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -233,10 +288,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The Windows and Linux bundles must carry chappa-ai-mcp too. Like
-  # bundle-macos, only for main and manual runs; nothing is uploaded.
+  # The Windows and Linux bundles must carry chappa-ai-mcp and the
+  # contained-agent helpers too. Like bundle-macos, only for main and manual
+  # runs; nothing is uploaded.
   bundle-check:
     if: ${{ github.event_name != 'pull_request' && github.event_name != 'schedule' }}
+    needs: linux-helpers
     strategy:
       fail-fast: false
       matrix:
@@ -269,8 +326,16 @@ jobs:
       - run: |
           npm ci --prefix desktop
           npm ci --prefix desktop/ui
+      # Artifacts lose the executable bit; the containers exec these.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-helpers
+          path: ${{ runner.temp }}/linux-helpers
+      - run: chmod +x "$RUNNER_TEMP"/linux-helpers/*/*
       - name: Build the bundle
         working-directory: desktop
+        env:
+          CHAPPA_LINUX_HELPERS: ${{ runner.temp }}/linux-helpers
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             npm run build -- --bundles nsis
@@ -283,9 +348,15 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             7z l nsis/*.exe | tee contents.txt
             grep -F chappa-ai-mcp.exe contents.txt
+            for p in chappa-gateway broker chappa-ai-mcp; do
+              grep -E "helpers[\\/]linux-x86_64[\\/]$p" contents.txt
+            done
           else
             dpkg-deb -c deb/*.deb | tee contents.txt
             grep -E 'usr/bin/chappa-ai-mcp$' contents.txt
+            for p in chappa-gateway broker chappa-ai-mcp; do
+              grep -E "usr/lib/[^/]+/helpers/linux-x86_64/$p\$" contents.txt | grep -E '^-rwx'
+            done
           fi
 
   fmt:

@@ -37,7 +37,7 @@ fn host(dir: &std::path::Path, reserved: &[u16]) -> GatewayHost {
 
 /// Ask the app's side for `PORT n`; the first line back.
 fn ask_port(h: &GatewayHost, port: u16) -> String {
-    let mut s = UnixStream::connect(h.socket()).unwrap();
+    let mut s = UnixStream::connect(h.socket().unwrap()).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     s.write_all(format!("PORT {port}\n").as_bytes()).unwrap();
     let mut out = String::new();
@@ -84,7 +84,7 @@ fn the_apps_reserved_ports_are_never_forwarded() {
 
 /// A CONNECT through the proxy; the whole answer.
 fn connect(h: &GatewayHost, target: &str, method: &str) -> String {
-    let mut s = UnixStream::connect(h.socket()).unwrap();
+    let mut s = UnixStream::connect(h.socket().unwrap()).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     s.write_all(format!("PROXY\n{method} {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
         .unwrap();
