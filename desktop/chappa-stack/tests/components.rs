@@ -401,8 +401,7 @@ fn a_component_outlives_the_stop_of_the_terminal_run_that_started_it() {
     assert!(!host.alive(&id));
 }
 
-/// Whether a process in this one's job (if any) may be created out of it:
-/// where an outer job forbids it, no component can leave a job here.
+/// Whether a process in this one's job (if any) may be created out of it.
 #[cfg(windows)]
 fn breakaway_possible() -> bool {
     use std::os::windows::process::CommandExt;
@@ -424,21 +423,35 @@ fn put_in_job(job: &term_core::stop::job::Job, child: &Child) {
     assert_ne!(ok, 0, "cannot put the terminal run in its job");
 }
 
+/// Whether process `pid` is in `job`.
+#[cfg(windows)]
+fn in_job(job: &term_core::stop::job::Job, pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked and closed; `result` is a local.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        assert!(!process.is_null(), "cannot open process {pid}");
+        let mut result = 0;
+        let ok = IsProcessInJob(process, job.raw(), &mut result);
+        CloseHandle(process);
+        ok != 0 && result != 0
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_component_survives_closing_the_job_of_the_command_that_started_it() {
     if !node_or_skip("the component outliving its command's job") {
         return;
     }
-    if !breakaway_possible() {
-        // On CI the runner allows it: the test must run there.
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "a job around this test forbids leaving it"
-        );
-        eprintln!("skipping: a job around this test forbids leaving it");
-        return;
-    }
+    // A job around this test that forbids leaving it (a CI runner's) does
+    // not decide this: the component only has to leave the command's job.
+    eprintln!(
+        "breakaway from this test's own job: {}",
+        breakaway_possible()
+    );
     let dir = tempfile::tempdir().unwrap();
     let mut s = starter(dir.path());
     let job = term_core::stop::job::Job::for_command().unwrap();
@@ -447,6 +460,11 @@ fn a_component_survives_closing_the_job_of_the_command_that_started_it() {
     let _cleanup = Cleanup(id.clone());
     let host = OsProcesses::default();
     assert!(host.alive(&id));
+    assert!(in_job(&job, s.child.id()), "the command is in its job");
+    assert!(
+        !in_job(&job, id.pid),
+        "the component did not leave the command's job"
+    );
     // The command's terminal closes: its job's last handle goes, and
     // everything still in the job dies.
     drop(job);
@@ -476,6 +494,10 @@ fn a_component_cannot_leave_a_job_that_forbids_it() {
     let _cleanup = Cleanup(id.clone());
     let host = OsProcesses::default();
     assert!(host.alive(&id));
+    assert!(
+        in_job(&job, id.pid),
+        "the component left a job that forbids it"
+    );
     drop(job);
     wait_until(
         "the command ended with its job",
