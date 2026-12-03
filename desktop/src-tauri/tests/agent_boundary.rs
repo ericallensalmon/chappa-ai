@@ -1118,7 +1118,12 @@ fn an_agent_token_cannot_hide_characters_in_env_values() {
     let w = World::new();
     let (id, token) = w.agent();
     let rows = w.registry.list_rows().len();
-    for value in ["lint\u{E0041}", "lint\u{202E}x", "lint\nNEXT=1", "a\u{2060}b"] {
+    for value in [
+        "lint\u{E0041}",
+        "lint\u{202E}x",
+        "lint\nNEXT=1",
+        "a\u{2060}b",
+    ] {
         let env = json!({ "TASK": value });
         let (status, body) = w.call(
             "POST",
