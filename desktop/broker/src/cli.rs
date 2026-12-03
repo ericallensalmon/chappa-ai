@@ -468,7 +468,9 @@ mod tests {
         let marker = dir.path().join("ran.txt");
         let start = || {
             let mut cmd = std::process::Command::new("cmd");
-            cmd.args(["/C", &format!("echo x> \"{}\"", marker.display())]);
+            // Passed as written: cmd reads its own quoting, not the C runtime's.
+            cmd.arg("/C")
+                .raw_arg(format!("echo x> \"{}\"", marker.display()));
             cmd.creation_flags(win::CREATE_NO_WINDOW | win::CREATE_SUSPENDED);
             cmd.spawn().unwrap()
         };

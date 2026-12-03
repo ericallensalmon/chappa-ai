@@ -372,7 +372,8 @@ export class AgentsSection {
     const note = hint("");
     note.className = "chappa-agent-jobs-note";
     let shown: AgentJobsPolicy = "container-only";
-    const apply = (dto: AgentJobsPolicyDto): void => {
+    const apply = (dto: AgentJobsPolicyDto | undefined): void => {
+      if (!dto) return;
       shown = dto.effective;
       select.value = dto.effective;
       select.disabled = false;

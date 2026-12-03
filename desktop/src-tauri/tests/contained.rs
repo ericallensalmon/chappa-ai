@@ -233,16 +233,28 @@ fn a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_fo
     // The CLI's own name, as a script inside the container would call it.
     let standin = bin.join("issues");
     let run = |args: &[&str], token: &str| {
-        Command::new(&standin)
-            .args(args)
-            .env_clear()
-            .env("CHAPPA_AI_BROKER_SOCKET", &sock)
-            .env("CHAPPA_AI_CONTROL_TOKEN", token)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
+        // The program was just copied in; while another test's child still
+        // holds a copy of the write handle across its fork, exec answers
+        // "text file busy" for a moment.
+        for _ in 0..50 {
+            match Command::new(&standin)
+                .args(args)
+                .env_clear()
+                .env("CHAPPA_AI_BROKER_SOCKET", &sock)
+                .env("CHAPPA_AI_CONTROL_TOKEN", token)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => return child,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("the stand-in stayed busy")
     };
     // An allowed call runs at once on the host's CLI.
     let out = run(&["issue", "show", "3"], &f.token)
