@@ -32,6 +32,13 @@ use serde::{Deserialize, Serialize};
 /// detached) still carries it, so the stop sweep and the stats find it.
 pub const SPAWN_MARKER_ENV: &str = "CHAPPA_AI_SPAWN_UUID";
 
+/// The variable a process started to outlive the run that started it (a
+/// stack's dev server) carries instead of [`SPAWN_MARKER_ENV`], holding an
+/// id of its own. A run's stop never reaches into such a tree, even where
+/// it still descends from the run (on Windows a process keeps its parent's
+/// id after the parent exits); only a stop looking for that id does.
+pub const DETACHED_MARKER_ENV: &str = "CHAPPA_AI_DETACHED_UUID";
+
 /// More processes than this and the graceful steps are skipped: signalling
 /// a fork storm one by one would only give it time to grow.
 pub const SWEEP_LIMIT: usize = 256;
@@ -199,14 +206,18 @@ pub struct ProcRow {
     pub start: u64,
     /// It carries the run's marker.
     pub marked: bool,
+    /// It carries a [`DETACHED_MARKER_ENV`] (whatever its value). Known
+    /// only when the table was read with environments.
+    pub detached: bool,
 }
 
 /// The processes of `rows` a run owns: the root (while it is still the
 /// process that was started), every process carrying the run's marker, and
 /// everything descending from either. A child that started before its
 /// parent is a reused pid wearing a dead process's number, so it and its
-/// subtree are left out. Never `own_pid` (this process) and never pid 0 or
-/// 1, whatever the table says.
+/// subtree are left out, and so is a detached tree the run started (one
+/// carrying [`DETACHED_MARKER_ENV`] and not the run's marker). Never
+/// `own_pid` (this process) and never pid 0 or 1, whatever the table says.
 pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> {
     let by_pid: HashMap<u32, &ProcRow> = rows.iter().map(|r| (r.pid, r)).collect();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -253,6 +264,9 @@ pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> 
             // Only excluded on proof: a start time that could not be read
             // (0) says nothing either way.
             if row.start != 0 && parent.start != 0 && row.start < parent.start {
+                continue;
+            }
+            if row.detached && !row.marked {
                 continue;
             }
             if foreign(pid) || !seen.insert(pid) {
@@ -431,6 +445,7 @@ pub fn process_table_marked_by(name: &str, marker: Option<&str>) -> Vec<ProcRow>
             marked: wanted
                 .as_deref()
                 .is_some_and(|w| p.environ().iter().any(|e| e.to_str() == Some(w))),
+            detached: marker.is_some() && carries_detached_marker(p),
         })
         .collect()
 }
@@ -508,6 +523,13 @@ pub fn exiting(pid: u32) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn exiting(_pid: u32) -> bool {
     false
+}
+
+fn carries_detached_marker(p: &sysinfo::Process) -> bool {
+    let prefix = format!("{DETACHED_MARKER_ENV}=");
+    p.environ()
+        .iter()
+        .any(|e| e.to_str().is_some_and(|e| e.starts_with(&prefix)))
 }
 
 fn gone(p: &sysinfo::Process) -> bool {
@@ -676,6 +698,7 @@ fn process_table_markers<'a>(
                     parent: p.parent().map(|parent| parent.as_u32()),
                     start: p.start_time(),
                     marked: false,
+                    detached: carries_detached_marker(p),
                 },
                 carried,
             )
@@ -843,6 +866,7 @@ mod tests {
             parent,
             start,
             marked: false,
+            detached: false,
         }
     }
 
@@ -1195,6 +1219,38 @@ mod tests {
         rows[5].marked = false;
         let got = owned(&rows, Some(found(100, 10)), 77);
         assert!(!got.iter().any(|p| p.pid == 400));
+    }
+
+    #[test]
+    fn a_detached_tree_the_run_started_is_not_the_runs() {
+        let rows = vec![
+            row(100, Some(1), 10),
+            // Started by the run to outlive it: its own tree.
+            ProcRow {
+                detached: true,
+                ..row(200, Some(100), 20)
+            },
+            ProcRow {
+                detached: true,
+                ..row(201, Some(200), 21)
+            },
+            row(300, Some(100), 30),
+        ];
+        let got = owned(&rows, Some(found(100, 10)), 77);
+        let pids: Vec<u32> = got.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![100, 300]);
+
+        // A stop looking for that tree's own marker reaches all of it.
+        let theirs: Vec<ProcRow> = rows
+            .iter()
+            .map(|r| ProcRow {
+                marked: r.detached,
+                ..r.clone()
+            })
+            .collect();
+        let got = owned(&theirs, Some(found(200, 20)), 77);
+        let pids: Vec<u32> = got.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![200, 201]);
     }
 
     #[test]

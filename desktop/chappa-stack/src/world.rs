@@ -1127,8 +1127,10 @@ fn find_on_path(program: &str) -> Option<PathBuf> {
 /// The variable every process of a process component's tree carries, with
 /// that component's own random id: how its stop finds every process it
 /// started, children whose parent already exited included, from any
-/// process and long after the job that started it is gone.
-pub const PROCESS_MARKER_ENV: &str = "CHAPPA_STACK_PROCESS";
+/// process and long after the job that started it is gone. It is the
+/// terminal's detached marker, so the stop of the terminal run that
+/// started the component never reaches into its tree.
+pub const PROCESS_MARKER_ENV: &str = term_core::stop::DETACHED_MARKER_ENV;
 
 /// Who a started process component is: its pid, and what makes that pid
 /// this process and not a later one that was given the same number.
