@@ -296,7 +296,7 @@ describe("SettingsPane — Sources tab", () => {
     const api = fakeApi({ sources: [source("a")], hiddenViews: [] });
     const pane = new SettingsPane({ store: harness.store, sources: new SourcesStore(api) });
     const labels = [...pane.element.querySelectorAll<HTMLButtonElement>(".chappa-settings-tab")].map((b) => b.textContent);
-    expect(labels).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Timers", "About"]);
+    expect(labels).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Credentials", "Timers", "About"]);
     pane.open("sources");
     await FLUSH();
     expect(pane.activeTab).toBe("sources");

@@ -100,6 +100,8 @@ import {
   waitsOnDraft,
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
+import { brokerAsks as appBrokerAsks, type BrokerAsks } from "./broker_asks";
+import { exactText } from "./broker_window";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
 import { ActivityBar, NAV_BAR_CSS, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
 
@@ -809,6 +811,10 @@ export class GlLru {
 
 export interface AppOptions {
   root: HTMLElement;
+  /** The credential broker's waiting calls: each new one becomes a
+   *  notification whose click opens its approval window. Defaults to the
+   *  app-wide list. */
+  brokerAsks?: BrokerAsks;
   api?: TerminalApi;
   /** The agent-tool registry behind New agent and the settings
    *  Agents section. Defaults to the app-wide store. */
@@ -1677,6 +1683,8 @@ export class App {
   /** The right-side center drawer, built lazily on first open. */
   private drawer: NotifyDrawer | null = null;
   private unsubscribeCenter: (() => void) | null = null;
+  private readonly brokerAsks: BrokerAsks;
+  private unsubscribeBroker: (() => void) | null = null;
   private readonly now: () => number;
   /** Unbinds for the shared capture-phase dismiss registrations (dismiss.ts
    *  — it replaced the four hand-rolled menu copies). */
@@ -2369,6 +2377,8 @@ export class App {
       projectLabel: (id) => this.projectLabel(id),
     });
     this.unsubscribeCenter = this.center.subscribe(() => this.updateBellBadge());
+    this.brokerAsks = opts.brokerAsks ?? appBrokerAsks;
+    this.unsubscribeBroker = this.brokerAsks.onNew((ask) => this.noteBrokerAsk(ask));
     // In-app modals, never the webview's native dialogs — those render the
     // origin ("localhost:5173 says") and ignore the app palette entirely.
     this.confirmClose =
@@ -3333,6 +3343,8 @@ export class App {
     this.drawer = null;
     this.unsubscribeCenter?.();
     this.unsubscribeCenter = null;
+    this.unsubscribeBroker?.();
+    this.unsubscribeBroker = null;
     for (const unbind of this.dismissUnbinds) unbind();
     this.dismissUnbinds.length = 0;
     window.removeEventListener("focus", this.onWindowFocus);
@@ -3866,6 +3878,12 @@ export class App {
    *  project (the entry stays readable in the center). */
   private focusCenterEntry(entry: CenterEntry): void {
     this.center.markRead(entry);
+    if (entry.brokerAsk !== undefined) {
+      // The person clicked the notification in this window: only now does
+      // the approval window open.
+      void this.brokerAsks.open(entry.brokerAsk);
+      return;
+    }
     if (entry.view !== undefined) {
       if (BUILT_VIEWS.includes(entry.view as RailView) && this.tabViews().includes(entry.view as RailView)) {
         this.openSourceView(entry.view as RailView);
@@ -7783,6 +7801,29 @@ export class App {
         else void this.api.osNotify(n.title, n.body);
       }
     }
+  }
+
+  /**
+   * A broker call started waiting for the person: a notification that says
+   * what (the sentence, the service, the exact call), through the same
+   * center, banner and OS-notification routing as the rest. It never opens
+   * the approval window: that waits for a click on the notification or the
+   * waiting list.
+   */
+  private noteBrokerAsk(ask: ipc.BrokerPendingDto): void {
+    const title = `Waiting for your approval: ${ask.say}`;
+    const body = `${ask.service}: ${exactText(ask.exact)}`;
+    const recorded = this.center.record({
+      termId: 0,
+      projectId: null,
+      processName: ask.actor.label,
+      kind: "notify",
+      title,
+      body,
+      brokerAsk: ask.id,
+    });
+    if (this.windowFocused) this.banners.show(recorded);
+    else void this.api.osNotify(title, body);
   }
 
   // --- ACTIVE section ---------------------------------------------

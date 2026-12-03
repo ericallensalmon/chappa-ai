@@ -622,6 +622,38 @@ the PR's page links the keys in its title, branch and why lines, as text otherwi
 header buttons: the manifest's declared ones, then the answer's stack-wide ones, in the page header only; a change confirms first
 two stacks offering the same header action each name their source on the button
 
+# The credential broker's approval window and Settings ▸ Credentials: a
+# waiting call is announced and opens only when the person acts on it in the
+# focused window; everything from the broker or the agent is text, the
+# agent's reason is marked unverified, the exact call is folded unless the
+# description is a guess, risky kinds carry the warning tone; under the
+# Unprotected policy approving is a plain confirm; "always" shows the scope
+# and the resulting rule before saving, and a loosening warns; tokens are
+# write-only; loosening overrides stay marked.
+shows the sentence and kind, service and layer, who asked, the agent's reason marked unverified, and the exact call folded
+the agent's reason is never shown as the description, and an ask without one shows no reason block
+a guessed description is marked as a guess and its exact call is unfolded
+delete, force, merge and admin calls carry the warning tone; ordinary calls do not
+nothing from the broker or the agent is drawn as markup
+the exact command shows each word's boundaries and control characters as glyphs
+under the administrator's Unprotected policy approving is a plain confirm with no key wording
+the approval window does not open while the app's window is not focused
+a stray Enter answers nothing: focus sits on the window, not a button
+Always allow asks the scope and shows the rule in plain words with the loosening warning before saving
+Always deny asks the scope too and saves a tightening without the loosening warning
+a slower preview for the other scope does not land under the chosen one
+a call that starts waiting is announced, never opened by itself, and opens from the waiting list
+the waiting list does not open the window while the app's window is not focused
+the window takes the gate's state: under the Unprotected policy it says nothing about a key
+a waiting broker call is announced with what it is and never opens its approval window by itself
+a token is write-only: the field is emptied when sent and the tab says only set or not set
+adding a personal service shows the loosening warning, names the key only while the gate is on, and adds nothing when cancelled
+a personal service reaches https only, plain http only on this computer, and never carries credentials in its URL
+overrides are listed with when and from which ask, loosening ones stay marked, and Revoke removes one in one click
+the audit log filters by service and period and marks calls allowed by an override
+service names, rules and audit text from the broker are drawn as text
+the broker approval window and its scope step keep the fixed palette
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up

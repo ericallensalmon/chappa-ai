@@ -18,6 +18,8 @@
 
 import * as ipc from "./ipc";
 import { SECURE_GATE } from "./security_palette";
+import { brokerAsks, type BrokerAsks } from "./broker_asks";
+import { actorText } from "./broker_window";
 
 // Fixed palette: this module draws security surfaces only (see
 // security_palette.ts for why no theme reaches them).
@@ -275,7 +277,12 @@ export class GateIndicators {
   /** The dismissed fingerprint where storage is unavailable. */
   private dismissed: string | null = null;
 
-  constructor(private readonly deps: TouchGateDeps = realDeps) {
+  /** The broker's waiting calls share the pill and the list: each opens
+   *  its own approval window when the person picks it. */
+  constructor(
+    private readonly deps: TouchGateDeps = realDeps,
+    private readonly broker: BrokerAsks | null = null,
+  ) {
     this.pill = el("button", `${PILL_CSS}right:16px;bottom:16px;display:none;`);
     this.pill.dataset.role = "gateWaiting";
     this.pill.addEventListener("click", () => void this.openList());
@@ -290,6 +297,15 @@ export class GateIndicators {
     );
     this.banner.dataset.role = "gateUnprotected";
     document.body.append(this.pill, this.windowPill, this.banner);
+    broker?.subscribe(() => this.paintPill());
+  }
+
+  /** Gate requests from outside the window plus broker calls. */
+  private paintPill(): void {
+    const n =
+      (this.status?.pending ?? []).filter((p) => p.waitsForApprove).length + (this.broker?.pending.length ?? 0);
+    this.pill.style.display = n ? "" : "none";
+    this.pill.textContent = waitingLabel(n);
   }
 
   private readDismissed(): string | null {
@@ -339,9 +355,7 @@ export class GateIndicators {
       });
       this.banner.appendChild(close);
     }
-    const waiting = status.pending.filter((p) => p.waitsForApprove);
-    this.pill.style.display = waiting.length ? "" : "none";
-    this.pill.textContent = waitingLabel(waiting.length);
+    this.paintPill();
     this.windowLeft = status.windowSecsLeft ?? 0;
     this.paintWindow();
     if (this.windowLeft > 0 && !this.tick) {
@@ -368,14 +382,21 @@ export class GateIndicators {
     const { box, close } = overlay();
     box.dataset.role = "gateList";
     box.appendChild(el("div", TITLE_CSS, "Waiting for your approval"));
-    box.appendChild(
-      el(
-        "p",
-        MUTED_CSS,
-        "These were asked for from outside this window. Nothing happens until you press Approve here and then " +
-          "touch your key. Approve only what you expected.",
-      ),
-    );
+    if (waiting.length) {
+      box.appendChild(
+        el(
+          "p",
+          MUTED_CSS,
+          "These were asked for from outside this window. Nothing happens until you press Approve here and then " +
+            "touch your key. Approve only what you expected.",
+        ),
+      );
+    }
+    if (this.broker?.pending.length) {
+      box.appendChild(
+        el("p", MUTED_CSS, "Calls to outside services, waiting for you. Review shows what each one would do."),
+      );
+    }
     for (const p of waiting) {
       const item = el("div", SECURE_GATE.item);
       item.dataset.role = "gatePending";
@@ -400,6 +421,23 @@ export class GateIndicators {
           .then(() => this.refresh());
       });
       row.append(dismiss, approve);
+      item.appendChild(row);
+      box.appendChild(item);
+    }
+    const broker = this.broker;
+    for (const a of broker?.pending ?? []) {
+      const item = el("div", SECURE_GATE.item);
+      item.dataset.role = "brokerPending";
+      item.appendChild(el("div", "font-weight:600;", a.say));
+      item.appendChild(el("div", MUTED_CSS, `${a.service} · ${a.kind} · asked by ${actorText(a.actor)}`));
+      const row = el("div", ROW_CSS);
+      const review = el("button", OK_CSS, "Review");
+      review.dataset.role = "brokerReview";
+      review.addEventListener("click", () => {
+        close();
+        void broker!.open(a.id);
+      });
+      row.appendChild(review);
       item.appendChild(row);
       box.appendChild(item);
     }
@@ -475,7 +513,7 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
  *  the indicators, and the first-launch setup. */
 export async function installTouchGate(): Promise<void> {
   if (!ipc.inTauri()) return;
-  const indicators = new GateIndicators();
+  const indicators = new GateIndicators(realDeps, brokerAsks);
   ipc.setTouchHandler(async (request) => {
     try {
       await askTouch(request);
@@ -485,6 +523,7 @@ export async function installTouchGate(): Promise<void> {
   });
   await ipc.onGateChanged(() => void indicators.refresh());
   await indicators.refresh();
+  void brokerAsks.start().catch(() => undefined);
   try {
     const status = await ipc.gateStatus();
     if (await offerSetup(status)) await indicators.refresh();

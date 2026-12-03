@@ -2482,3 +2482,178 @@ export function gateCloseWindow(): Promise<void> {
 export function onGateChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("gate://changed", () => handler());
 }
+
+// --- The credential broker -------------------------------------------------------
+//
+// Agents and scripts reach outside services only through the broker: it holds
+// the credentials (tokens in the OS keychain, CLI logins in a profile folder
+// of its own) and runs a call only when the policy allows it, or when the
+// person approves it. Everything below that comes from the broker or from the
+// asking agent is drawn as text.
+
+/** Which policy layer a service, a rule or a call's outcome comes from. */
+export type BrokerServiceLayer = "baseline" | "personal";
+export type BrokerCallLayer = "builtin" | "baseline" | "override" | "unknown";
+export type BrokerTransport = "http" | "cli";
+export type BrokerKind = "read" | "change" | "delete";
+export type BrokerEffect = "allow" | "gate" | "deny";
+/** "exact": this one call; "shape": calls of the same rule with its
+ *  captures as wildcards. */
+export type BrokerScope = "exact" | "shape";
+export type BrokerDecision = "deny" | "once" | "window" | "always-allow" | "always-deny";
+
+export interface BrokerServiceDto {
+  name: string;
+  layer: BrokerServiceLayer;
+  /** The token itself never crosses the wire: only whether one is stored. */
+  http?: { base: string; tokenSet: boolean };
+  /** `loggedIn` null: the broker cannot tell. */
+  cli?: { program: string; loggedIn: boolean | null };
+}
+
+export interface BrokerOverrideDto {
+  id: string;
+  service: string;
+  effect: BrokerEffect;
+  rule: string;
+  say?: string;
+  scope: BrokerScope;
+  createdUtc: string;
+  /** The ask it was made from ("always" in the approval window). */
+  fromAsk?: string;
+}
+
+export interface BrokerStateDto {
+  services: BrokerServiceDto[];
+  overrides: BrokerOverrideDto[];
+  options: { oneTimeUnknown: boolean };
+  /** An administrator turned the security-key gate off on this machine:
+   *  approvals are a plain confirmation. */
+  gateOff: boolean;
+}
+
+export interface BrokerActorDto {
+  kind: "person" | "agent";
+  label: string;
+  project?: string;
+}
+
+export type BrokerExactDto = { argv: string[] } | { method: string; path: string };
+
+/** A call waiting for the person. */
+export interface BrokerPendingDto {
+  id: string;
+  service: string;
+  transport: BrokerTransport;
+  kind: BrokerKind;
+  /** The plain sentence: the rule's `say:`, the app's catalog, or a guess. */
+  say: string;
+  /** Not in the policy: `say` is a best-effort reading. */
+  guess: boolean;
+  /** Delete, force, merge or admin: drawn with the warning tone. */
+  highlight: boolean;
+  layer: BrokerCallLayer;
+  actor: BrokerActorDto;
+  /** What the asking agent says about why. Unverified. */
+  agentReason?: string;
+  exact: BrokerExactDto;
+  ageSecs: number;
+  expiresSecs: number;
+}
+
+export interface BrokerPreviewDto {
+  rule: string;
+  say: string;
+}
+
+export type BrokerDecideResult = { ok: true } | { error: string };
+
+/** A personal service as Settings ▸ Credentials declares it. Rules come
+ *  later, from "always" answers or a service pack. */
+export interface BrokerServiceDef {
+  name: string;
+  http?: { base: string };
+  cli?: { program: string; login: string[] };
+}
+
+export interface BrokerAuditQuery {
+  /** RFC 3339 UTC: only entries at or after it. */
+  since?: string;
+  service?: string;
+  limit: number;
+}
+
+export interface BrokerAuditEntryDto {
+  utc: string;
+  actor: string;
+  service: string;
+  transport: BrokerTransport;
+  rule: string;
+  layer: BrokerCallLayer | "one-time";
+  call: string;
+  outcome: string;
+  status: string | number | null;
+  bytes: number | null;
+}
+
+export type BrokerOptionName = "oneTimeUnknown";
+
+export function brokerState(): Promise<BrokerStateDto> {
+  return call("broker_state");
+}
+
+export function brokerPending(): Promise<BrokerPendingDto[]> {
+  return call("broker_pending");
+}
+
+export function brokerPreviewAlways(id: string, scope: BrokerScope): Promise<BrokerPreviewDto> {
+  return call("broker_preview_always", { id, scope });
+}
+
+/** Gated: a decision that needs the person's key asks for it through the
+ *  gate (the person pressed the button in this window). */
+export function brokerDecide(id: string, decision: BrokerDecision, scope?: BrokerScope): Promise<BrokerDecideResult> {
+  return gatedCall("broker_decide", scope ? { id, decision, scope } : { id, decision });
+}
+
+export function brokerSetToken(service: string, token: string): Promise<void> {
+  return gatedCall("broker_set_token", { service, token });
+}
+
+export function brokerClearToken(service: string): Promise<void> {
+  return gatedCall("broker_clear_token", { service });
+}
+
+/** Opens a terminal pane running the service's CLI login with the broker's
+ *  own profile. */
+export function brokerLogin(service: string): Promise<void> {
+  return call("broker_login", { service });
+}
+
+export function brokerAddService(def: BrokerServiceDef): Promise<void> {
+  return gatedCall("broker_add_service", { def });
+}
+
+export function brokerRemoveService(name: string): Promise<void> {
+  return gatedCall("broker_remove_service", { name });
+}
+
+export function brokerRemoveOverride(id: string): Promise<void> {
+  return gatedCall("broker_remove_override", { id });
+}
+
+export function brokerSetOption(name: BrokerOptionName, value: boolean): Promise<void> {
+  return gatedCall("broker_set_option", { name, value });
+}
+
+export function brokerAudit(query: BrokerAuditQuery): Promise<BrokerAuditEntryDto[]> {
+  const args: Record<string, unknown> = { limit: query.limit };
+  if (query.since !== undefined) args.since = query.since;
+  if (query.service !== undefined) args.service = query.service;
+  return call("broker_audit", args);
+}
+
+/** `broker-pending-changed`: a call started or stopped waiting. */
+export function onBrokerPendingChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("broker-pending-changed", () => handler());
+}

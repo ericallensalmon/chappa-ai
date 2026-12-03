@@ -12,6 +12,8 @@ import { SourcesStore, type SourcesApi, type SourcesListing } from "./sources_st
 import { fixture as sourceFixture, pr as prItem, source as sourceRow } from "./sources/test-utils";
 import { readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab } from "./nav_bar";
 import type { Settings } from "./settings";
+import { BrokerAsks } from "./broker_asks";
+import { FakeBroker, fakeAsk, fakeState } from "./broker_fake";
 
 function makeEntry(id: number, over: Partial<RailEntry> = {}): RailEntry {
   return {
@@ -8469,6 +8471,51 @@ describe("App source views", () => {
     expect(center.entries.length).toBe(1);
     vd(app).focusCenterEntry(center.entries[0]);
     expect(page(root, "environment")?.classList.contains("active")).toBe(true);
+    panelDispose(app);
+    root.remove();
+  });
+});
+
+// --- credential broker asks ------------------------------------------
+
+describe("credential broker asks", () => {
+  it("a waiting broker call is announced with what it is and never opens its approval window by itself", async () => {
+    const { api, notified } = stubApi();
+    const broker = new FakeBroker(fakeState(), []);
+    const asks = new BrokerAsks(broker, () => true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false, brokerAsks: asks });
+    await app.mount();
+    const d = drive(app);
+
+    // Window not focused: an OS notification naming the call, no window.
+    d.windowFocused = false;
+    broker.pendingValue = [fakeAsk()];
+    await asks.start();
+    expect(notified).toEqual([
+      ["Waiting for your approval: Merge pull request #12", "forge: PUT /repos/shop/pulls/12/merge"],
+    ]);
+    expect(document.querySelector("[data-role=brokerAsk]")).toBeNull();
+
+    // Window focused: a banner instead, and still no window.
+    d.windowFocused = true;
+    broker.pendingValue = [fakeAsk(), fakeAsk({ id: "ask-2", say: "Delete branch old", exact: { argv: ["forge", "branch", "delete", "old"] } })];
+    broker.emitPendingChanged();
+    await FLUSH();
+    expect(notified).toHaveLength(1);
+    const banner = root.querySelector<HTMLElement>(".chappa-banner")!;
+    expect(banner.querySelector(".chappa-banner-title")!.textContent).toBe("Waiting for your approval: Delete branch old");
+    expect(document.querySelector("[data-role=brokerAsk]")).toBeNull();
+
+    // The person clicks the banner: now the approval window opens, for that call.
+    banner.click();
+    await FLUSH();
+    const box = document.querySelector<HTMLElement>("[data-role=brokerAsk]")!;
+    expect(box).not.toBeNull();
+    expect(box.querySelector("[data-role=brokerSay]")!.textContent).toContain("Delete branch old");
+    box.querySelector<HTMLButtonElement>("[data-role=brokerLater]")!.click();
+    await FLUSH();
     panelDispose(app);
     root.remove();
   });

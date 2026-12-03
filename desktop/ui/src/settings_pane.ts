@@ -11,7 +11,8 @@
 //
 // Tabs: Terminal (behavior, stopping programs, opening files, appearance, shell profiles),
 // Appearance (the app's theme, theme files and density), Agents (the tool
-// registry and the agent knobs), Timers (the idle-timer knobs), About (the
+// registry and the agent knobs), Credentials (the credential broker's
+// services, overrides and audit log), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
 // with content exist; the last tab used is remembered.
 //
@@ -33,6 +34,8 @@ import { isMac } from "./platform";
 import { AgentsSection } from "./agents_section";
 import { SourcesSection } from "./sources_section";
 import { SecuritySection } from "./security_section";
+import { CredentialsSection } from "./credentials_section";
+import type { BrokerApi } from "./broker_api";
 import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
@@ -78,6 +81,7 @@ export type SettingsTab =
   | "agents"
   | "sources"
   | "security"
+  | "credentials"
   | "timers"
   | "about";
 
@@ -91,6 +95,7 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "agents", label: "Agents" },
   { id: "sources", label: "Sources" },
   { id: "security", label: "Security" },
+  { id: "credentials", label: "Credentials" },
   { id: "timers", label: "Timers" },
   { id: "about", label: "About" },
 ];
@@ -185,6 +190,9 @@ export interface SettingsPaneOptions {
   /** The theme files and branding behind the Appearance and About tabs.
    *  Defaults to the app-wide catalogue; tests inject one. */
   themeCatalog?: ThemeCatalogStore;
+  /** The credential broker behind the Credentials tab. Defaults to the
+   *  app's commands; tests inject a fake. */
+  broker?: BrokerApi;
 }
 
 interface ProfileRowRefs {
@@ -246,6 +254,8 @@ export class SettingsPane {
   private readonly sources: SourcesSection;
   /** The Security tab: the pre-launch secret scan. */
   private readonly security: SecuritySection;
+  /** The Credentials tab: the credential broker. */
+  private readonly credentials: CredentialsSection;
   /** The Timers tab. */
   private readonly timers: TimersSection;
   /** The Projects tab, when the app lent its adapter. */
@@ -651,6 +661,10 @@ export class SettingsPane {
     this.security = new SecuritySection({ settings: this.store });
     this.panels.get("security")!.appendChild(this.security.element);
 
+    // --- Credentials tab -------------------------------------------------------
+    this.credentials = new CredentialsSection({ api: opts.broker });
+    this.panels.get("credentials")!.appendChild(this.credentials.element);
+
     // --- Timers tab ------------------------------------------------------------
     this.timers = new TimersSection({ settings: this.store });
     this.panels.get("timers")!.appendChild(this.timers.element);
@@ -749,6 +763,7 @@ export class SettingsPane {
     this.agents.activate();
     this.sources.activate();
     this.security.activate();
+    this.credentials.activate();
     this.timers.activate();
     this.themeSection.activate();
     this.wrap.style.display = "flex";
@@ -765,6 +780,7 @@ export class SettingsPane {
     this.agents.deactivate();
     this.sources.deactivate();
     this.security.deactivate();
+    this.credentials.deactivate();
     this.timers.deactivate();
     this.themeSection.deactivate();
     this.opts.onClose?.();
@@ -783,6 +799,11 @@ export class SettingsPane {
   /** The Security section (tests drive its controls through it). */
   get securitySection(): SecuritySection {
     return this.security;
+  }
+
+  /** The Credentials section (tests drive its controls through it). */
+  get credentialsSection(): CredentialsSection {
+    return this.credentials;
   }
 
   toggleOpen(): void {

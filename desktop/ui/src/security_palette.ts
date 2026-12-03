@@ -151,3 +151,53 @@ export function secureAccountSummaryCss(passed: boolean): string {
 export const SECURE_HELD_CHIP_CSS =
   `flex:none;color:${S.heldFg};font:10px ${MONO};border:1px solid ${S.heldBorder};` +
   "border-radius:3px;padding:0 3px;line-height:14px;white-space:nowrap;";
+
+/** The credential broker's approval window: the readable ask, its kind tag
+ *  (the warning tone for delete, force, merge and admin calls), the
+ *  unverified reason an agent gave, the folded exact call, the scope step of
+ *  "always" and its loosening warning. */
+export const SECURE_BROKER = Object.freeze({
+  box:
+    `min-width:320px;max-width:600px;width:100%;max-height:85vh;overflow-y:auto;box-sizing:border-box;` +
+    `background:${S.surface};border:1px solid ${S.border};border-radius:8px;box-shadow:0 8px 32px ${S.shadow};` +
+    `padding:18px 20px 14px;color:${S.text};font:13px ${SANS};line-height:1.5;outline:none;`,
+  /** The plain sentence, ordinary or highlighted. */
+  say: `margin:0 0 8px;font:600 15px ${SANS};color:${S.title};word-break:break-word;`,
+  sayWarn: `margin:0 0 8px;font:600 15px ${SANS};color:${S.warn};word-break:break-word;`,
+  tag:
+    `display:inline-block;margin:0 8px 0 0;padding:0 6px;border:1px solid ${S.accentBorder};border-radius:3px;` +
+    `background:${S.accentBg};color:${S.accent};font:11px ${MONO};line-height:16px;vertical-align:middle;`,
+  tagWarn:
+    `display:inline-block;margin:0 8px 0 0;padding:0 6px;border:1px solid ${S.warn};border-radius:3px;` +
+    `background:${S.unprotectedBg};color:${S.warn};font:11px ${MONO};line-height:16px;vertical-align:middle;`,
+  meta: `margin:0 0 6px;font:12px ${SANS};color:${S.muted};word-break:break-word;`,
+  line: `margin:0 0 8px;font:13px ${SANS};color:${S.text};word-break:break-word;`,
+  /** "The agent says (unverified)": its own colour and a border, so it never
+   *  reads like the app's own description. */
+  agentLabel: `margin:0 0 2px;font:italic 12px ${SANS};color:${S.notice};`,
+  agentText:
+    `margin:0 0 10px;padding:4px 8px;border-left:2px solid ${S.notice};white-space:pre-wrap;` +
+    `word-break:break-word;font:italic 12px ${SANS};color:${S.text};`,
+  guess: `margin:0 0 8px;font:12px ${SANS};color:${S.notice};`,
+  details: `margin:0 0 12px;font:12px ${SANS};color:${S.muted};`,
+  summary: `cursor:pointer;font:12px ${SANS};color:${S.muted};`,
+  exact:
+    `margin:6px 0 0;padding:6px 8px;white-space:pre-wrap;word-break:break-all;background:${S.sunken};` +
+    `border:1px solid ${S.border};border-radius:6px;font:12px ${MONO};color:${S.text};user-select:all;`,
+  warning:
+    `margin:0 0 10px;padding:6px 8px;border:1px solid ${S.warn};border-radius:6px;background:${S.unprotectedBg};` +
+    `font:12px ${SANS};color:${S.unprotectedFg};line-height:1.45;`,
+  hint: `margin:0 0 10px;font:12px ${SANS};color:${S.muted};`,
+  error: `margin:0 0 10px;font:12px ${SANS};color:${S.notice};word-break:break-word;`,
+  row: "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:6px;",
+  choice: `display:flex;align-items:center;gap:8px;margin:0 0 6px;font:13px ${SANS};color:${S.text};cursor:pointer;`,
+  back:
+    `flex:none;width:28px;height:28px;margin:0 6px 0 -6px;padding:0;border:0;border-radius:6px;background:none;` +
+    `color:${S.muted};font:600 17px ${SANS};line-height:1;cursor:pointer;`,
+  header: "display:flex;align-items:center;margin:0 0 8px;",
+  title: `font:600 14px ${SANS};color:${S.title};`,
+  preview:
+    `margin:0 0 10px;padding:6px 8px;border:1px solid ${S.border};border-radius:6px;background:${S.sunken};` +
+    `font:13px ${SANS};color:${S.text};word-break:break-word;`,
+  previewRule: `margin:4px 0 0;font:12px ${MONO};color:${S.muted};white-space:pre-wrap;word-break:break-all;`,
+});

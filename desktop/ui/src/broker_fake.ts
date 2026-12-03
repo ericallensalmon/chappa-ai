@@ -1,0 +1,157 @@
+// A credential broker in memory, for tests: it answers the same calls as
+// the app's broker, keeps what it was asked in `calls`, and lets a test
+// raise `broker-pending-changed` by hand. Never imported by the app.
+
+import type { BrokerApi } from "./broker_api";
+import type * as ipc from "./ipc";
+
+export interface FakeCall {
+  cmd: string;
+  args: unknown[];
+}
+
+export function fakeAsk(over: Partial<ipc.BrokerPendingDto> = {}): ipc.BrokerPendingDto {
+  return {
+    id: "ask-1",
+    service: "forge",
+    transport: "http",
+    kind: "change",
+    say: "Merge pull request #12",
+    guess: false,
+    highlight: true,
+    layer: "baseline",
+    actor: { kind: "agent", label: "agent 3 (claude)", project: "shop" },
+    agentReason: "The checks passed, so I am merging it.",
+    exact: { method: "PUT", path: "/repos/shop/pulls/12/merge" },
+    ageSecs: 4,
+    expiresSecs: 596,
+    ...over,
+  };
+}
+
+export function fakeState(over: Partial<ipc.BrokerStateDto> = {}): ipc.BrokerStateDto {
+  return {
+    services: [
+      { name: "forge", layer: "baseline", http: { base: "https://forge.example.test/api", tokenSet: true } },
+      { name: "boards", layer: "baseline", cli: { program: "boards", loggedIn: false } },
+    ],
+    overrides: [],
+    options: { oneTimeUnknown: false },
+    gateOff: false,
+    ...over,
+  };
+}
+
+export class FakeBroker implements BrokerApi {
+  calls: FakeCall[] = [];
+  stateValue: ipc.BrokerStateDto;
+  pendingValue: ipc.BrokerPendingDto[];
+  auditValue: ipc.BrokerAuditEntryDto[] = [];
+  minutes = 5;
+  /** What `decide` answers; a function may throw (a cancelled touch). */
+  decideAnswer: (id: string) => ipc.BrokerDecideResult = () => ({ ok: true });
+  previews: Record<ipc.BrokerScope, ipc.BrokerPreviewDto> = {
+    exact: { rule: "PUT /repos/shop/pulls/12/merge", say: "Merge pull request #12" },
+    shape: { rule: "PUT /repos/shop/pulls/{id:number}/merge", say: "Merge any pull request in shop" },
+  };
+  private handlers = new Set<() => void>();
+
+  constructor(state: ipc.BrokerStateDto = fakeState(), pending: ipc.BrokerPendingDto[] = []) {
+    this.stateValue = state;
+    this.pendingValue = pending;
+  }
+
+  /** Raise the pending-changed event, as the broker does when a call
+   *  starts or stops waiting. */
+  emitPendingChanged(): void {
+    for (const h of [...this.handlers]) h();
+  }
+
+  called(cmd: string): FakeCall[] {
+    return this.calls.filter((c) => c.cmd === cmd);
+  }
+
+  private log(cmd: string, ...args: unknown[]): void {
+    this.calls.push({ cmd, args });
+  }
+
+  async state(): Promise<ipc.BrokerStateDto> {
+    this.log("state");
+    return structuredClone(this.stateValue);
+  }
+
+  async pending(): Promise<ipc.BrokerPendingDto[]> {
+    this.log("pending");
+    return structuredClone(this.pendingValue);
+  }
+
+  async previewAlways(id: string, scope: ipc.BrokerScope): Promise<ipc.BrokerPreviewDto> {
+    this.log("previewAlways", id, scope);
+    return { ...this.previews[scope] };
+  }
+
+  async decide(id: string, decision: ipc.BrokerDecision, scope?: ipc.BrokerScope): Promise<ipc.BrokerDecideResult> {
+    this.log("decide", id, decision, scope);
+    const answer = this.decideAnswer(id);
+    if ("ok" in answer) this.pendingValue = this.pendingValue.filter((p) => p.id !== id);
+    return answer;
+  }
+
+  async setToken(service: string, token: string): Promise<void> {
+    this.log("setToken", service, token);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.http) s.http.tokenSet = true;
+  }
+
+  async clearToken(service: string): Promise<void> {
+    this.log("clearToken", service);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.http) s.http.tokenSet = false;
+  }
+
+  async login(service: string): Promise<void> {
+    this.log("login", service);
+  }
+
+  async addService(def: ipc.BrokerServiceDef): Promise<void> {
+    this.log("addService", def);
+    this.stateValue.services.push({
+      name: def.name,
+      layer: "personal",
+      ...(def.http ? { http: { base: def.http.base, tokenSet: false } } : {}),
+      ...(def.cli ? { cli: { program: def.cli.program, loggedIn: null } } : {}),
+    });
+  }
+
+  async removeService(name: string): Promise<void> {
+    this.log("removeService", name);
+    this.stateValue.services = this.stateValue.services.filter((s) => s.name !== name);
+  }
+
+  async removeOverride(id: string): Promise<void> {
+    this.log("removeOverride", id);
+    this.stateValue.overrides = this.stateValue.overrides.filter((o) => o.id !== id);
+  }
+
+  async setOption(name: ipc.BrokerOptionName, value: boolean): Promise<void> {
+    this.log("setOption", name, value);
+    this.stateValue.options[name] = value;
+  }
+
+  async audit(query: ipc.BrokerAuditQuery): Promise<ipc.BrokerAuditEntryDto[]> {
+    this.log("audit", query);
+    return this.auditValue
+      .filter((e) => (query.service ? e.service === query.service : true))
+      .filter((e) => (query.since ? e.utc >= query.since : true))
+      .slice(0, query.limit);
+  }
+
+  async onPendingChanged(handler: () => void): Promise<() => void> {
+    this.handlers.add(handler);
+    return () => this.handlers.delete(handler);
+  }
+
+  async windowMinutes(): Promise<number> {
+    return this.minutes;
+  }
+}
