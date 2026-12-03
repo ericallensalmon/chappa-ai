@@ -116,7 +116,9 @@ What the script has to provide:
   `state` is one of `up`, `starting`, `unhealthy`, `crashloop`,
   `stopped-problem`, `stopped-idle`, `oneshot-ok`, `oneshot-failed`,
   `not-deployed`. Links show only when they point at the stack's own host
-  name (or loopback when the stack has none), on any port.
+  name (or loopback when the stack has none), on any port. Facts and
+  alerts may also say how they read: see "Facts that say how they read"
+  below.
 - **A plan form** (optional): the `plan` argv is run with the verb
   appended (`… -Verb up`) and should print, without changing anything, what
   that verb would do; the first 20 lines become the confirm. Until it has
@@ -128,6 +130,66 @@ What the script has to provide:
 Saved states record a script component only as "not restorable beyond
 re-running `up`": resuming one runs its `up` script again, with the
 resumed item's worktrees in its environment.
+
+## Facts that say how they read
+
+A plain fact (`{"label", "value"}`) is information: all of a script's
+plain facts show as one section named after the component, under the
+Environment's Details. A fact may add, each optional:
+
+| field | values | what it does |
+|---|---|---|
+| `tone` | `ok`, `warn`, `bad`, `muted` | colours its row |
+| `severity` | `ok`, `warning`, `problem`, `info` | makes it a check that passes, a warning, a problem, or keeps it information; from `tone` when left out, else `info` |
+| `placement` | `header`, `details` | `header` puts an information fact on the header's identity line; `details` keeps it under Details |
+| `section` | a title, or `{"title", "meta": true}` | the section it shows in; `meta` says the section describes the scripts' own machinery, not the stack's health |
+
+A word outside these lists, or a value of another type, is ignored as if
+it were left out, so a script written for a newer version still shows.
+
+Facts naming the same `section` form one section, in the order first
+named; facts without one stay in the component's own section. A section
+that holds checks shows as **one status badge** ("Network: ok", "Network:
+1 problem") as loud as its worst check, and opens its rows, each with its
+own tone; while every check passes it folds into the header's "Healthy".
+A section of information only stays under Details.
+
+An alert may name the fact it restates with `"fact": "<label>"`. When that
+fact is a check at least as loud as the alert (a `bad` alert needs a
+`problem`, a `warn` one a `warning` or `problem`), the header counts the
+cause once, as the fact; the alert line still shows and says why. Naming a
+fact that passes, or none at all, leaves the alert a cause of its own.
+
+A script whose facts carry none of these fields shows exactly as before.
+
+For example, a network section of three checks where the bridge is down:
+
+```json
+{
+  "components": [{ "name": "api", "state": "up" }],
+  "facts": [
+    { "label": "Built from", "value": "main @ 1a2b3c4d", "placement": "header" },
+    { "label": "Hosts entry", "value": "app.localhost resolves to 127.0.0.1", "tone": "ok", "severity": "ok", "section": "Network" },
+    { "label": "Bridge", "value": "not running", "tone": "bad", "severity": "problem", "section": "Network" },
+    { "label": "VPN", "value": "connected", "tone": "ok", "severity": "ok", "section": "Network" }
+  ],
+  "alerts": [
+    { "tone": "bad", "text": "The bridge is not running: start it with bridge.ps1", "fact": "Bridge" }
+  ]
+}
+```
+
+The header reads "1 problem" with a "Network: 1 problem" badge beside it
+(Hosts entry, Bridge, VPN inside), "Built from main @ 1a2b3c4d" on the
+identity line and the alert line below. With the bridge running (`"value":
+"running", "tone": "ok", "severity": "ok"`, no alert) the section is
+"Network: ok" and the header reads "Healthy". An optional VPN that is off
+is information, not a failed check: `"value": "off", "tone": "muted"`
+(no `severity`) keeps it a row of the section without changing its
+verdict.
+
+This example's `status.js` reports one such section, "Ports", a check per
+service that the instance gave it a port.
 
 ## The relay for a stack no project defines
 

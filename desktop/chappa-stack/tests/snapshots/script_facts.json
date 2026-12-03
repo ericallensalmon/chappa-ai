@@ -1,0 +1,104 @@
+{
+  "alerts": [
+    {
+      "componentId": "core",
+      "kind": "fact",
+      "severity": "bad",
+      "text": "The bridge is not running"
+    },
+    {
+      "componentId": "core",
+      "severity": "warn",
+      "text": "Disk 91% full"
+    }
+  ],
+  "components": [
+    {
+      "group": "core",
+      "id": "core/api",
+      "state": "up"
+    }
+  ],
+  "facts": [
+    {
+      "id": "script-core",
+      "placement": "details",
+      "rows": [
+        {
+          "label": "Built from",
+          "placement": "header",
+          "severity": "info",
+          "value": "main @ 1a2b3c4d"
+        },
+        {
+          "label": "Note",
+          "severity": "info",
+          "value": "Nightly data restored"
+        }
+      ],
+      "severity": "info",
+      "title": "core"
+    },
+    {
+      "id": "script-core/1",
+      "rows": [
+        {
+          "label": "Hosts entry",
+          "severity": "ok",
+          "tone": "ok",
+          "value": "app.localhost resolves to 127.0.0.1"
+        },
+        {
+          "label": "Bridge",
+          "severity": "problem",
+          "tone": "bad",
+          "value": "not running"
+        },
+        {
+          "label": "VPN",
+          "severity": "ok",
+          "tone": "ok",
+          "value": "connected"
+        }
+      ],
+      "severity": "problem",
+      "status": {
+        "label": "Network",
+        "text": "1 problem",
+        "tone": "bad"
+      },
+      "title": "Network"
+    },
+    {
+      "id": "script-core/2",
+      "kind": "meta",
+      "placement": "details",
+      "rows": [
+        {
+          "label": "Wrapper",
+          "severity": "info",
+          "value": "stack.ps1 2.1"
+        }
+      ],
+      "severity": "info",
+      "title": "Runner"
+    },
+    {
+      "id": "script-core/3",
+      "rows": [
+        {
+          "label": "Cache",
+          "severity": "ok",
+          "value": "warm"
+        }
+      ],
+      "severity": "ok",
+      "status": {
+        "label": "Storage",
+        "text": "ok",
+        "tone": "ok"
+      },
+      "title": "Storage"
+    }
+  ]
+}

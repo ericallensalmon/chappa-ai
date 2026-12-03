@@ -519,6 +519,16 @@ bind_refuses_an_unknown_item_one_without_the_stacks_repos_and_a_busy_instance
 activating_after_a_bind_still_saves_and_releases_the_item_that_was_running
 a_binding_without_up_names_its_actor_until_an_up
 
+# A status script's marks can only make its report louder where it says
+# so, never hide a cause: an alert drops out of the verdict only when it
+# names a fact of the same report that is a check at least as loud as the
+# alert; unknown marks read as none, and a script that marks nothing keeps
+# the exact section it had.
+an_alert_restates_only_a_named_fact_at_least_as_loud_as_itself
+fact_marks_are_read_leniently_and_a_plain_fact_stays_plain
+a_status_script_that_marks_no_fact_keeps_its_one_section_as_it_was
+marked_facts_group_into_their_sections_and_a_section_of_checks_is_one_badge
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -621,6 +631,10 @@ builds the trust prompt from exactly what the hash covers
 the PR's page links the keys in its title, branch and why lines, as text otherwise
 header buttons: the manifest's declared ones, then the answer's stack-wide ones, in the page header only; a change confirms first
 two stacks offering the same header action each name their source on the button
+
+# A status script's alert leaves the verdict only with the runner's
+# restating mark; without it the alert counts as a cause of its own.
+without the restating mark the alert is a cause of its own
 
 [node]
 gh missing gives an empty list and one clear error

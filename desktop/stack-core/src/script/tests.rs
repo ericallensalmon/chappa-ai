@@ -525,6 +525,79 @@ fn status_json_table() {
     assert_eq!(s.components[0].detail.as_deref(), Some("a [31mb"));
 }
 
+#[test]
+fn fact_marks_are_read_leniently_and_a_plain_fact_stays_plain() {
+    let ok = |text: &str| parse_status(text, "stack").unwrap();
+    let s = ok(r#"{"components":[],"facts":[
+        {"label":"Built from","value":"main"},
+        {"label":"Bridge","value":"up","tone":"ok","severity":"ok","placement":"details","section":"Network"},
+        {"label":"VPN","value":"off","tone":"muted","section":{"title":"Network"}},
+        {"label":"Runner","value":"v2","placement":"header","section":{"title":"Runner","meta":true}},
+        {"label":"Odd","value":"x","tone":"purple","severity":"fatal","placement":"top","section":7},
+        {"label":"Typed","value":"y","tone":1,"severity":true,"placement":null,"section":{"meta":true}},
+        {"label":"Blank","value":"z","section":"  "}],
+      "alerts":[{"tone":"bad","text":"bridge down","fact":"Bridge"},{"tone":"warn","text":"w","fact":5}]}"#);
+    let f = &s.facts;
+    // A fact with no marks reads and serializes exactly as before.
+    assert!(!f[0].is_marked());
+    assert_eq!(
+        serde_json::to_string(&f[0]).unwrap(),
+        r#"{"label":"Built from","value":"main"}"#
+    );
+    assert_eq!(f[1].tone, Some(FactTone::Ok));
+    assert_eq!(f[1].severity, Some(FactSeverity::Ok));
+    assert_eq!(f[1].placement, Some(FactPlacement::Details));
+    assert_eq!(f[1].section.as_deref(), Some("Network"));
+    assert_eq!(f[2].section.as_deref(), Some("Network"));
+    assert_eq!(f[2].effective_severity(), FactSeverity::Info);
+    assert!(f[3].meta);
+    assert_eq!(f[3].placement, Some(FactPlacement::Header));
+    // Unknown words, other types and an empty or missing title are no mark;
+    // `meta` without a title says nothing.
+    for g in &f[4..] {
+        assert!(!g.is_marked(), "{g:?}");
+    }
+    // Severity from the tone when none is given.
+    let tone_only = ok(r#"{"components":[],"facts":[{"label":"a","value":"b","tone":"bad"}]}"#);
+    assert_eq!(
+        tone_only.facts[0].effective_severity(),
+        FactSeverity::Problem
+    );
+    assert_eq!(s.alerts[0].fact.as_deref(), Some("Bridge"));
+    assert_eq!(s.alerts[1].fact, None);
+    assert_eq!(
+        serde_json::to_string(&s.alerts[1]).unwrap(),
+        r#"{"tone":"warn","text":"w"}"#
+    );
+}
+
+#[test]
+fn an_alert_restates_only_a_named_fact_at_least_as_loud_as_itself() {
+    let s = parse_status(
+        r#"{"components":[],"facts":[
+        {"label":"Bridge","value":"down","severity":"problem"},
+        {"label":"VPN","value":"slow","tone":"warn"},
+        {"label":"Hosts","value":"ok","severity":"ok"}]}"#,
+        "stack",
+    )
+    .unwrap();
+    let alert = |tone, fact: Option<&str>| ReportedAlert {
+        tone,
+        text: "x".into(),
+        fact: fact.map(String::from),
+    };
+    assert!(alert(AlertTone::Bad, Some("Bridge")).restates(&s.facts));
+    assert!(alert(AlertTone::Warn, Some("Bridge")).restates(&s.facts));
+    assert!(alert(AlertTone::Warn, Some("VPN")).restates(&s.facts));
+    // A bad alert is not covered by a warning, nor any by a passing check,
+    // a missing fact or no name at all: it stays a cause of its own.
+    assert!(!alert(AlertTone::Bad, Some("VPN")).restates(&s.facts));
+    assert!(!alert(AlertTone::Warn, Some("Hosts")).restates(&s.facts));
+    assert!(!alert(AlertTone::Bad, Some("Nope")).restates(&s.facts));
+    assert!(!alert(AlertTone::Bad, None).restates(&s.facts));
+    assert!(!alert(AlertTone::Info, Some("Bridge")).restates(&s.facts));
+}
+
 fn run_of(component: &str) -> ScriptRun {
     ScriptRun {
         component: component.into(),

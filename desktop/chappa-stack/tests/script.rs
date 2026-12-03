@@ -5,8 +5,11 @@
 //! plan script (and when it fails, and without one), a confirm that moved
 //! refusing the call, a placeholder that needs an item refused before
 //! anything runs, real jobs with an exit code and with a timeout that
-//! stops the whole process tree, and a saved state that resumes a script
-//! component by running its `up` again.
+//! stops the whole process tree, a saved state that resumes a script
+//! component by running its `up` again, and the facts a status script
+//! reports: plain ones exactly as before, marked ones grouped into their
+//! sections with their severities (`tests/snapshots/script_facts.json`;
+//! `UPDATE_SNAPSHOTS=1` rewrites it).
 
 mod common;
 
@@ -207,6 +210,18 @@ fn the_example_stack_runs_status_up_stop_and_down_with_real_node() {
         .find(|s| s["id"] == "script-app")
         .expect("the status script's facts");
     assert_eq!(facts["rows"][0]["value"], "scripted-0");
+    // Its port checks, marked by the script, are one passing badge.
+    let ports = e["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["title"] == "Ports")
+        .expect("the script's Ports section");
+    assert_eq!(
+        ports["status"],
+        json!({ "label": "Ports", "text": "ok", "tone": "ok" })
+    );
+    assert_eq!(ports["rows"][0]["value"], "15000");
 
     // App stands for the whole stack: its verbs are the stack's, drawn
     // once, and the stack's own plans that would do the same are not
@@ -1221,4 +1236,226 @@ fn a_row_brought_up_on_its_own_is_wanted_running_while_the_rest_stays_stopped() 
     let e = look(&src, &f.world);
     assert_eq!(row(&e, "core/auth")["state"], "stopped-problem");
     assert_eq!(row(&e, "core/portal")["state"], "stopped-idle");
+}
+
+// ------------------------------------------------------- reported facts
+
+/// The sections a script component's status turned into.
+fn script_sections(env: &Value) -> Vec<Value> {
+    env["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["id"].as_str().is_some_and(|id| id.starts_with("script-")))
+        .cloned()
+        .collect()
+}
+
+/// The alerts a script component's status raised.
+fn script_alerts(env: &Value, component: &str) -> Vec<Value> {
+    env["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["componentId"] == component && a["kind"] != "state")
+        .cloned()
+        .collect()
+}
+
+const PLAIN_FACTS: &str = r#"{"components": [{"name": "api", "state": "up"}],
+    "facts": [{"label": "Built from", "value": "main @ 1a2b3c4d"}, {"label": "Workers", "value": 3}],
+    "alerts": [{"tone": "info", "text": "Nightly data restored"}, {"tone": "warn", "text": "Disk 91% full"}]}"#;
+
+#[test]
+fn a_status_script_that_marks_no_fact_keeps_its_one_section_as_it_was() {
+    let (p, f, src) = row_source(FakeCli::new().on(&["node", "status.js"], PLAIN_FACTS));
+    write_intent(&p, "running");
+    let e = look(&src, &f.world);
+    let want = json!([{
+        "id": "script-core",
+        "title": "core",
+        "severity": "info",
+        "placement": "details",
+        "rows": [
+            { "label": "Built from", "value": "main @ 1a2b3c4d" },
+            { "label": "Workers", "value": "3" },
+            { "label": "Note", "value": "Nightly data restored" },
+        ],
+    }]);
+    let got = Value::Array(script_sections(&e));
+    assert_eq!(got, want);
+    assert_eq!(
+        serde_json::to_string(&got).unwrap(),
+        serde_json::to_string(&want).unwrap()
+    );
+    assert_eq!(
+        script_alerts(&e, "core"),
+        [json!({ "text": "Disk 91% full", "severity": "warn", "componentId": "core" })]
+    );
+}
+
+/// A status script's report with marked facts: one unsectioned fact on the
+/// identity line, a Network section of three checks (`bridge` is the value
+/// of its Bridge row), a meta section and a section of one passing check,
+/// an alert that restates the Bridge fact when it fails, and one naming a
+/// passing check.
+fn marked_status(bridge: &str) -> String {
+    let running = bridge == "running";
+    let (tone, severity) = if running {
+        ("ok", "ok")
+    } else {
+        ("bad", "problem")
+    };
+    let alert = if running {
+        String::new()
+    } else {
+        r#"{"tone": "bad", "text": "The bridge is not running", "fact": "Bridge"},"#.to_string()
+    };
+    format!(
+        r#"{{"components": [{{"name": "api", "state": "up"}}],
+    "facts": [
+      {{"label": "Built from", "value": "main @ 1a2b3c4d", "placement": "header"}},
+      {{"label": "Hosts entry", "value": "app.localhost resolves to 127.0.0.1", "tone": "ok", "severity": "ok", "section": "Network"}},
+      {{"label": "Bridge", "value": "{bridge}", "tone": "{tone}", "severity": "{severity}", "section": "Network"}},
+      {{"label": "VPN", "value": "connected", "tone": "ok", "severity": "ok", "section": "Network"}},
+      {{"label": "Wrapper", "value": "stack.ps1 2.1", "section": {{"title": "Runner", "meta": true}}}},
+      {{"label": "Cache", "value": "warm", "severity": "ok", "section": "Storage"}}],
+    "alerts": [{alert}
+      {{"tone": "warn", "text": "Disk 91% full", "fact": "Cache"}},
+      {{"tone": "info", "text": "Nightly data restored"}}]}}"#
+    )
+}
+
+#[test]
+fn marked_facts_group_into_their_sections_and_a_section_of_checks_is_one_badge() {
+    // All three network checks pass: the section is one "ok" badge.
+    let (p, f, src) =
+        row_source(FakeCli::new().on(&["node", "status.js"], &marked_status("running")));
+    write_intent(&p, "running");
+    let e = look(&src, &f.world);
+    let s = script_sections(&e);
+    assert_eq!(
+        s.iter()
+            .map(|x| x["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "script-core",
+            "script-core/1",
+            "script-core/2",
+            "script-core/3"
+        ]
+    );
+    assert_eq!(s[1]["title"], "Network");
+    assert_eq!(
+        s[1]["status"],
+        json!({ "label": "Network", "text": "ok", "tone": "ok" })
+    );
+    assert_eq!(s[1]["severity"], "ok");
+    assert!(s[1].get("placement").is_none(), "{}", s[1]);
+    drop((p, f, src));
+
+    // One fails: the badge is as loud as its worst row, the rows keep
+    // their own tones, and the alert naming it restates it.
+    let (p, f, src) =
+        row_source(FakeCli::new().on(&["node", "status.js"], &marked_status("not running")));
+    write_intent(&p, "running");
+    let e = look(&src, &f.world);
+    let s = script_sections(&e);
+    // The script's own section: the unsectioned fact, on the identity
+    // line, and the info alert as a note.
+    assert_eq!(
+        s[0],
+        json!({
+            "id": "script-core",
+            "title": "core",
+            "severity": "info",
+            "placement": "details",
+            "rows": [
+                { "label": "Built from", "value": "main @ 1a2b3c4d", "severity": "info", "placement": "header" },
+                { "label": "Note", "value": "Nightly data restored", "severity": "info" },
+            ],
+        })
+    );
+    assert_eq!(
+        s[1],
+        json!({
+            "id": "script-core/1",
+            "title": "Network",
+            "status": { "label": "Network", "text": "1 problem", "tone": "bad" },
+            "severity": "problem",
+            "rows": [
+                { "label": "Hosts entry", "value": "app.localhost resolves to 127.0.0.1", "tone": "ok", "severity": "ok" },
+                { "label": "Bridge", "value": "not running", "tone": "bad", "severity": "problem" },
+                { "label": "VPN", "value": "connected", "tone": "ok", "severity": "ok" },
+            ],
+        })
+    );
+    assert_eq!(s[2]["kind"], "meta");
+    assert_eq!(s[2]["title"], "Runner");
+    assert!(s[2].get("status").is_none());
+    assert_eq!(
+        s[3]["status"],
+        json!({ "label": "Storage", "text": "ok", "tone": "ok" })
+    );
+    // The bad alert names a problem fact: counted once, as the fact. The
+    // warning names a passing check, so it is a cause of its own.
+    assert_eq!(
+        script_alerts(&e, "core"),
+        [
+            json!({ "text": "The bridge is not running", "severity": "bad", "componentId": "core", "kind": "fact" }),
+            json!({ "text": "Disk 91% full", "severity": "warn", "componentId": "core" }),
+        ]
+    );
+
+    // What the view reads: the components, these sections and alerts.
+    let snapshot = json!({
+        "components": e["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| json!({ "id": c["id"], "group": c["group"], "state": c["state"] }))
+            .collect::<Vec<_>>(),
+        "facts": s,
+        "alerts": script_alerts(&e, "core"),
+    });
+    let snap = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/script_facts.json");
+    let text = serde_json::to_string_pretty(&snapshot).unwrap() + "\n";
+    if std::env::var("UPDATE_SNAPSHOTS").as_deref() == Ok("1") {
+        fs::write(&snap, &text).unwrap();
+    }
+    let want = fs::read_to_string(&snap)
+        .expect("snapshot missing; run with UPDATE_SNAPSHOTS=1")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        text, want,
+        "the payload moved; rerun with UPDATE_SNAPSHOTS=1 and review the diff"
+    );
+}
+
+#[test]
+fn a_section_with_problems_and_warnings_says_both_and_reads_as_its_worst() {
+    let status = r#"{"components": [{"name": "api", "state": "up"}], "facts": [
+      {"label": "A", "value": "down", "severity": "problem", "section": "Checks"},
+      {"label": "B", "value": "slow", "tone": "warn", "section": "Checks"},
+      {"label": "C", "value": "off, optional", "tone": "muted", "section": "Checks"},
+      {"label": "D", "value": "fine", "severity": "ok", "section": "Checks"},
+      {"label": "E", "value": "two", "section": "Info only"}]}"#;
+    let (p, f, src) = row_source(FakeCli::new().on(&["node", "status.js"], status));
+    write_intent(&p, "running");
+    let e = look(&src, &f.world);
+    let s = script_sections(&e);
+    // No unsectioned fact and no note: the script's own section is absent.
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert_eq!(
+        s[0]["status"],
+        json!({ "label": "Checks", "text": "1 problem · 1 warning", "tone": "bad" })
+    );
+    assert_eq!(s[0]["severity"], "problem");
+    // The muted row is information inside the badge, not a check.
+    assert_eq!(s[0]["rows"][2]["severity"], "info");
+    assert_eq!(s[0]["rows"][1]["severity"], "warning");
+    // A section of information only stays under Details.
+    assert_eq!(s[1]["severity"], "info");
+    assert_eq!(s[1]["placement"], "details");
+    assert!(s[1].get("status").is_none());
 }

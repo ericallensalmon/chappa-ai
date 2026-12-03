@@ -99,7 +99,8 @@
 //! { "groups": [{"id": "core", "label": "Core"}, {"id": "apis", "label": "APIs"}],
 //!   "components": [ { "name": "api", "group": "apis", "state": "up", "since": "2026-11-15T09:00:00Z",
 //!                     "exitCode": 0, "detail": "…", "links": [{"label": "API", "url": "http://…"}] } ],
-//!   "facts":  [{"label": "Built from", "value": "main @ 1a2b3c4d"}],
+//!   "facts":  [{"label": "Built from", "value": "main @ 1a2b3c4d"},
+//!              {"label": "Bridge", "value": "up", "severity": "ok", "section": "Network"}],
 //!   "alerts": [{"tone": "warn", "text": "…"}] }
 //! ```
 //!
@@ -137,6 +138,28 @@
 //! script component's own group from the definition, else to a group
 //! named after the script component. A group id the definition also uses
 //! is the same group.
+//!
+//! **Facts and their marks.** A fact is `{label, value}`, and may also say
+//! how it reads (all optional; a value outside the listed words is
+//! ignored, as if left out):
+//!
+//! | field | values | meaning |
+//! |---|---|---|
+//! | `tone` | `ok`, `warn`, `bad`, `muted` | the colour of its row |
+//! | `severity` | `ok`, `warning`, `problem`, `info` | a check that passes, a warning, a problem, or plain information (from `tone` when left out) |
+//! | `placement` | `header`, `details` | where a quiet status header puts it: the identity line, or under Details |
+//! | `section` | a title, or `{title, meta?}` | the section it shows in; `meta: true` says the section describes the stack's machinery, not its health |
+//!
+//! Facts of one `section` form one section, in the order first named. A
+//! section with checks (`ok` / `warning` / `problem` rows) shows as one
+//! status badge ("Network: ok") opening its rows, as loud as its worst
+//! row. A script whose facts carry none of these marks keeps the one
+//! section of plain rows, as before.
+//!
+//! An alert may name the fact it restates, `"fact": "<label>"`; when that
+//! fact is a check at least as loud as the alert (`bad` needs a
+//! `problem`, `warn` a `warning` or `problem`), the alert is marked as
+//! restating it, so the stack's verdict counts the one cause once.
 //!
 //! **Where the verbs go.** A script's verbs act on everything it runs, so
 //! each is drawn once, not on every row: on the group header when every
@@ -852,10 +875,108 @@ pub struct ReportedGroup {
     pub label: String,
 }
 
+/// A fact row's colour, as a status script may give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FactTone {
+    Ok,
+    Warn,
+    Bad,
+    Muted,
+}
+
+impl FactTone {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FactTone::Ok => "ok",
+            FactTone::Warn => "warn",
+            FactTone::Bad => "bad",
+            FactTone::Muted => "muted",
+        }
+    }
+}
+
+/// How loud a fact is: plain information, a passing check, a warning or a
+/// problem (in that order, quietest first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FactSeverity {
+    Info,
+    Ok,
+    Warning,
+    Problem,
+}
+
+impl FactSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FactSeverity::Info => "info",
+            FactSeverity::Ok => "ok",
+            FactSeverity::Warning => "warning",
+            FactSeverity::Problem => "problem",
+        }
+    }
+
+    /// Whether it is a check (it passes or it does not), not information.
+    pub fn is_check(self) -> bool {
+        self != FactSeverity::Info
+    }
+}
+
+/// Where a quiet status header puts a fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FactPlacement {
+    Header,
+    Details,
+}
+
+impl FactPlacement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FactPlacement::Header => "header",
+            FactPlacement::Details => "details",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedFact {
     pub label: String,
     pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<FactTone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<FactSeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<FactPlacement>,
+    /// The title of the section it shows in; `None` = the script's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Its section describes the stack's machinery, not its health.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meta: bool,
+}
+
+impl ReportedFact {
+    /// Whether it carries any mark beyond its label and value.
+    pub fn is_marked(&self) -> bool {
+        self.tone.is_some()
+            || self.severity.is_some()
+            || self.placement.is_some()
+            || self.section.is_some()
+            || self.meta
+    }
+
+    /// How loud it is: its own severity, else its tone's, else information.
+    pub fn effective_severity(&self) -> FactSeverity {
+        self.severity.unwrap_or(match self.tone {
+            Some(FactTone::Ok) => FactSeverity::Ok,
+            Some(FactTone::Warn) => FactSeverity::Warning,
+            Some(FactTone::Bad) => FactSeverity::Problem,
+            Some(FactTone::Muted) | None => FactSeverity::Info,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -870,6 +991,37 @@ pub enum AlertTone {
 pub struct ReportedAlert {
     pub tone: AlertTone,
     pub text: String,
+    /// The label of the fact it restates, as the script named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact: Option<String>,
+}
+
+impl ReportedAlert {
+    pub fn new(tone: AlertTone, text: impl Into<String>) -> Self {
+        ReportedAlert {
+            tone,
+            text: text.into(),
+            fact: None,
+        }
+    }
+
+    /// Whether it only restates one of `facts`: it names a fact that is a
+    /// check at least as loud as itself, so counting that fact counts the
+    /// cause. A named fact that is fine, quieter, or missing does not
+    /// cover it, and the alert stays a cause of its own.
+    pub fn restates(&self, facts: &[ReportedFact]) -> bool {
+        let needed = match self.tone {
+            AlertTone::Bad => FactSeverity::Problem,
+            AlertTone::Warn => FactSeverity::Warning,
+            AlertTone::Info => return false,
+        };
+        let Some(label) = &self.fact else {
+            return false;
+        };
+        facts
+            .iter()
+            .any(|f| &f.label == label && f.effective_severity() >= needed)
+    }
 }
 
 /// One component as a status script reported it.
@@ -1186,9 +1338,48 @@ pub fn parse_status(stdout: &str, component: &str) -> Result<ScriptStatus, Strin
             None | Some(Value::Null) => String::new(),
             Some(_) => return Err(format!("{at}: `value` is not text")),
         };
+        // The marks are read leniently: a word this version does not know,
+        // or a value of another type, reads as no mark.
+        let word = |key: &str| match f.get(key) {
+            Some(Value::String(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        let tone = match word("tone") {
+            Some("ok") => Some(FactTone::Ok),
+            Some("warn") => Some(FactTone::Warn),
+            Some("bad") => Some(FactTone::Bad),
+            Some("muted") => Some(FactTone::Muted),
+            _ => None,
+        };
+        let severity = match word("severity") {
+            Some("ok") => Some(FactSeverity::Ok),
+            Some("warning") => Some(FactSeverity::Warning),
+            Some("problem") => Some(FactSeverity::Problem),
+            Some("info") => Some(FactSeverity::Info),
+            _ => None,
+        };
+        let placement = match word("placement") {
+            Some("header") => Some(FactPlacement::Header),
+            Some("details") => Some(FactPlacement::Details),
+            _ => None,
+        };
+        let (section, meta) = match f.get("section") {
+            Some(Value::String(t)) => (Some(t.as_str()), false),
+            Some(Value::Object(o)) => (
+                o.get("title").and_then(Value::as_str),
+                o.get("meta") == Some(&Value::Bool(true)),
+            ),
+            _ => (None, false),
+        };
+        let section = section.map(|t| clean_text(t, 60)).filter(|t| !t.is_empty());
         facts.push(ReportedFact {
             label: clean_text(&label, 60),
             value: clean_text(&value, TEXT_CAP),
+            tone,
+            severity,
+            placement,
+            meta: meta && section.is_some(),
+            section,
         });
     }
     let mut alerts = Vec::new();
@@ -1204,9 +1395,14 @@ pub fn parse_status(stdout: &str, component: &str) -> Result<ScriptStatus, Strin
             Some(_) => return Err(format!("{at}: `tone` is not warn, bad or info")),
         };
         let text = string_field(a, "text", &at)?.ok_or_else(|| format!("{at} has no `text`"))?;
+        let fact = match a.get("fact") {
+            Some(Value::String(l)) => Some(clean_text(l, 60)).filter(|l| !l.is_empty()),
+            _ => None,
+        };
         alerts.push(ReportedAlert {
             tone,
             text: clean_text(&text, TEXT_CAP),
+            fact,
         });
     }
     Ok(ScriptStatus {
@@ -1559,12 +1755,10 @@ pub fn view_with_rows(
                 assumed
             };
             let mut v = single(ViewFrom::Unreadable, state, reason.clone());
-            v.alerts.push(ReportedAlert {
-                tone: AlertTone::Bad,
-                text: format!(
-                    "{component}: {reason}; shown as {state} until its status script answers"
-                ),
-            });
+            v.alerts.push(ReportedAlert::new(
+                AlertTone::Bad,
+                format!("{component}: {reason}; shown as {state} until its status script answers"),
+            ));
             v
         }
         Some(ScriptReport::Status { status }) if status.components.is_empty() => {
