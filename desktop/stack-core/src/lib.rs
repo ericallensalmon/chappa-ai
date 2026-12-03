@@ -39,6 +39,8 @@
 //! | [`gate_store`] | the app-private, owner-only records that decide whether a gate opens (acknowledgements, verdicts, job plans, workflow state, the active binding), keyed by project and instance |
 //! | [`owner_only`] | files and folders only the current user can open: mode bits on Unix, a single access entry on Windows |
 //! | [`workdir`] | the work folder's own `.gitignore` and the sweep of stale scanner scratch |
+//! | [`component_jobs`] | a component's `jobs:` (build, run, test in a container): the settings, their defaults and caps, and the refusals (writable source, private mounts, shell strings) |
+//! | [`snapshot`] | the snapshot a job builds from: a worktree's commit and changes, read without following a link out, with the patch hash a job record keeps |
 //! | [`workflow`] | an item's local status flow: moves, human gates, pending approvals, rounds, history, the tracker mismatch, the status block the app shows |
 //!
 //! Engines are CLIs run argv-only through [`cli::EngineCli`]; a verb hands
@@ -71,6 +73,7 @@ pub mod approvals;
 pub mod checks;
 pub mod child_env;
 pub mod cli;
+pub mod component_jobs;
 pub mod compose;
 pub mod content_trust;
 pub mod credentials;
@@ -95,6 +98,7 @@ pub mod provenance;
 pub mod runner;
 pub mod safety;
 pub mod script;
+pub mod snapshot;
 pub mod states;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

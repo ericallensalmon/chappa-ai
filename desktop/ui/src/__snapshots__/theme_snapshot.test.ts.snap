@@ -1011,6 +1011,8 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "input[agentStaleAfterS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentReapOrphans] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
     "div.chappa-agent-jobs-note => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
+    "textarea => width: 100%; box-sizing: border-box; font: 11px ui-monospace, monospace;",
+    "div.chappa-job-mounts-note => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
     "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px;",
     "div[sourcesError] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); white-space: pre-wrap; display: none;",
     "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",

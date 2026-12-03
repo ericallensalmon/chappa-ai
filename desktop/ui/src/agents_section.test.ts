@@ -653,6 +653,29 @@ describe("stack jobs setting and contained tools", () => {
     expect(select.value).toBe("container-only");
   });
 
+  it("job folders show what counts and a refused change goes back to the saved list", async () => {
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const mounts = {
+      get: vi.fn(async () => ({ folders: ["/opt/sdk"], approved: false })),
+      set: vi.fn(async (_: string[]) => {
+        throw new Error("touch your security key");
+      }),
+    };
+    const el = new AgentsSection({ store, settings: settings.store, mounts });
+    await FLUSH();
+    const area = field<HTMLTextAreaElement>(el.element, "jobMounts");
+    expect(area.value).toBe("/opt/sdk");
+    expect(el.element.querySelector(".chappa-job-mounts-note")!.textContent).toContain("not approved");
+    area.value = "/opt/sdk\n\n  /opt/node  \n";
+    action(el.element, "saveJobMounts").click();
+    await FLUSH();
+    expect(mounts.set).toHaveBeenCalledWith(["/opt/sdk", "/opt/node"]);
+    expect(area.value).toBe("/opt/sdk");
+    expect(el.element.querySelector(".chappa-job-mounts-note")!.textContent).toContain("security key");
+  });
+
   it("a contained tool saves its image and egress hosts and says what it is", async () => {
     const { api, host, section: s } = await section([]);
     field<HTMLSelectElement>(host, "newAgentType").value = "claude";

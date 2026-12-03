@@ -9,6 +9,7 @@
 // asks whatever must be asked first.
 
 import type * as ipc from "../ipc";
+import type { StackJobsDeps } from "./stack_jobs_page";
 import { isBackKey, mountPageHeader, type PageHeader } from "../page_header";
 import { formatAgo } from "../record_pane";
 import { fieldsDialog } from "../dialog";
@@ -43,6 +44,8 @@ export interface SourceViewDeps {
   /** One line for the user: an action's outcome or a failure. */
   say(text: string, kind?: "info" | "error"): void;
   now(): number;
+  /** A stack's jobs (Environment only): absent where none are offered. */
+  jobs?: StackJobsDeps;
 }
 
 export const SOURCE_VIEW_CSS = `

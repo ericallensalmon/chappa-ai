@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 pub mod broker_cli;
 pub mod http;
 pub mod identity;
+pub mod job_cli;
 pub mod profile;
 pub mod session_hook;
 pub use identity::{identity_proof, Endpoint, ENDPOINT_FILE, IDENTITY_PATH};
@@ -805,6 +806,61 @@ pub fn tools() -> Vec<Value> {
             }), &["id"]),
             "annotations": annotations(false, false, false),
         }),
+        json!({
+            "name": "list_stack_jobs",
+            "description": "The stack jobs of your project: `definitions` (each component's build/run/test jobs from the trusted stack definition: engine, image, network, caps, and `refused` reasons when the definition asks for more than a job may have) and `jobs` (the jobs you asked for, newest first, with their status and queue position). Jobs run in containers the app starts; you never run build tools or product code on the host.",
+            "inputSchema": schema(json!({
+                "project": {"type": "integer", "minimum": 0, "description": "Project id (the person's token only; an agent always gets its own)."},
+            }), &[]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "run_stack_job",
+            "description": "Run one of a component's jobs (build, run, test …) in a container. The app takes the snapshot itself from YOUR worktree (its commit plus every uncommitted and untracked change; ignored files left out), loads it read-only, runs the job's steps under the definition's caps and network, and keeps the log, test reports and artifacts. Jobs of your stack instance wait in one queue. Answers {id, position, status: queued}; then poll get_stack_job and read get_stack_job_log / get_stack_job_file.",
+            "inputSchema": schema(json!({
+                "component": {"type": "string", "description": "Component name from list_stack_jobs."},
+                "job": {"type": "string", "description": "Job name (build, run, test, or a custom one)."},
+                "stack": {"type": "string", "description": "Stack name when the project has several."},
+                "slot": {"type": "integer", "minimum": 0, "description": "Slot (the person's token; an agent always runs its own instance)."},
+                "reason": {"type": "string", "description": "Why you run it, kept on the record as your own words."},
+                "project": {"type": "integer", "minimum": 0, "description": "Project id (the person's token only)."},
+            }), &["component", "job"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "get_stack_job",
+            "description": "One job's record: status (queued | running | done | failed | timed-out | cancelled | error | interrupted), queue position, the snapshot's commit and patch hash, the image and its digest, caps, network, each step's argv, exit and time, and the reports and artifacts brought back.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id from run_stack_job."},
+            }), &["id"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "get_stack_job_log",
+            "description": "A job's log from byte `offset` (at most 64 KB per call): {text, offset (pass it back for the next part), done}. Lines starting with `==` are the runner's own.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Where to start (default 0)."},
+            }), &["id"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "get_stack_job_file",
+            "description": "One test report or artifact a job brought back, by the path its record lists: {path, bytes, text} (or base64), at most 4 MB.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id."},
+                "path": {"type": "string", "description": "A path from the record's reports or artifacts."},
+            }), &["id", "path"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "cancel_stack_job",
+            "description": "Cancel a job you asked for: a waiting one leaves the queue, a running one is stopped with its container.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id."},
+            }), &["id"]),
+            "annotations": annotations(false, false, true),
+        }),
     ]
     .into_iter()
     .chain(coordination_tools())
@@ -1525,6 +1581,53 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
                 "GET",
                 &format!("/broker/calls/{}?wait_ms={wait}", encode_segment(id)),
                 None,
+            )
+        }
+        "list_stack_jobs" => match opt_u64(args, "project")? {
+            Some(p) => client.request("GET", &format!("/stack/jobs?project={p}"), None),
+            None => client.request("GET", "/stack/jobs", None),
+        },
+        "run_stack_job" => {
+            arg_str(args, "component")?;
+            arg_str(args, "job")?;
+            let body = pick(
+                args,
+                &["component", "job", "stack", "slot", "reason", "project"],
+            );
+            client.request("POST", "/stack/jobs", Some(&body))
+        }
+        "get_stack_job" => {
+            let id = arg_str(args, "id")?;
+            client.request("GET", &format!("/stack/jobs/{}", encode_segment(&id)), None)
+        }
+        "get_stack_job_log" => {
+            let id = arg_str(args, "id")?;
+            let offset = opt_u64(args, "offset")?.unwrap_or(0);
+            client.request(
+                "GET",
+                &format!("/stack/jobs/{}/log?offset={offset}", encode_segment(&id)),
+                None,
+            )
+        }
+        "get_stack_job_file" => {
+            let id = arg_str(args, "id")?;
+            let path = arg_str(args, "path")?;
+            client.request(
+                "GET",
+                &format!(
+                    "/stack/jobs/{}/file?path={}",
+                    encode_segment(&id),
+                    encode_segment(&path)
+                ),
+                None,
+            )
+        }
+        "cancel_stack_job" => {
+            let id = arg_str(args, "id")?;
+            client.request(
+                "POST",
+                &format!("/stack/jobs/{}/cancel", encode_segment(&id)),
+                Some(&json!({})),
             )
         }
         "set_summary" => {

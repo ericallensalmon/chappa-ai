@@ -26,13 +26,16 @@ pub const BROKER: &str = "broker";
 pub const GIT_HELPER: &str = "git-credential-chappa";
 /// The app's MCP server, beside the stand-ins.
 pub const MCP_SERVER: &str = "chappa-ai-mcp";
+/// The stack-job client (the same program, under its own name): builds
+/// and tests go to the app's container jobs, never the agent's own tools.
+pub const JOB_CLIENT: &str = "chappa-job";
 
 /// Command names a service's CLI program may not take over: shadowing them
 /// would route the shell, git or the agent's own runtime through the broker
 /// and break the container for everything else.
 pub const RESERVED_NAMES: &[&str] = &[
-    BROKER, GIT_HELPER, MCP_SERVER, "sh", "bash", "dash", "zsh", "env", "git", "node", "npm",
-    "npx", "python", "python3", "pip", "ls", "cat", "curl", "wget",
+    BROKER, GIT_HELPER, MCP_SERVER, JOB_CLIENT, "sh", "bash", "dash", "zsh", "env", "git", "node",
+    "npm", "npx", "python", "python3", "pip", "ls", "cat", "curl", "wget",
 ];
 
 /// What one stand-in command is.
@@ -157,7 +160,7 @@ pub fn write_dir(
     if let Some(mcp) = mcp_bin {
         copy_in(mcp, MCP_SERVER)?;
     }
-    for name in map.keys() {
+    for name in map.keys().map(String::as_str).chain([JOB_CLIENT]) {
         let link = dir.join(name);
         let _ = std::fs::remove_file(&link);
         #[cfg(unix)]

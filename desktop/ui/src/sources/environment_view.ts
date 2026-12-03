@@ -50,6 +50,7 @@ import { onDeclaredHost, paintLinkedText, type IssueLinkSource } from "./issue_l
 import { withPanels } from "./panel_view";
 import type { Tone } from "./prs_model";
 import { SectionsBlock, actionIds, fromChip, linkButton, paintBanners, type SectionsContext } from "./sections";
+import { StackJobsPage } from "./stack_jobs_page";
 import type { Section, Severity } from "./types";
 import { headerTargets, type LayoutSource } from "./view_layout";
 import { ActionsCell, ViewFrame, chipEl, openChecked, paintEmpty, placeAt, truncate, type SourceViewDeps, type Subpage } from "./view_common";
@@ -268,6 +269,8 @@ interface BlockRefs {
   identity: HTMLElement;
   checks: HTMLElement;
   details: HTMLElement;
+  /** Opens the stack's jobs (shown for a stack of a project). */
+  jobs: HTMLButtonElement;
   /** A Details section's actions, per section id, kept across repaints. */
   detailActions: Map<string, ActionsCell>;
   table: HTMLElement;
@@ -570,6 +573,11 @@ export class EnvironmentView {
       this.setNotDeployed(sourceId, !this.notDeployedShown(sourceId));
       this.paint();
     });
+    const jobs = smallButton("chappa-env-jobs-link", () => this.openJobs(sourceId));
+    jobs.textContent = "Jobs";
+    jobs.title = "Build, run and test jobs in containers, and their runs";
+    jobs.hidden = true;
+    titleline.appendChild(jobs);
     const verdict = smallButton("chappa-env-verdict", () => this.flip(this.checksOpen, sourceId));
     const qchips = el("span", "chappa-env-qchips");
     titleline.insertBefore(verdict, chips);
@@ -618,6 +626,7 @@ export class EnvironmentView {
       identity,
       checks,
       details,
+      jobs,
       detailActions: new Map(),
       table,
       groups,
@@ -679,6 +688,7 @@ export class EnvironmentView {
       hosts,
       this.input?.sources?.map((s) => [s.id, s.trusted, s.issueKeys ?? null]) ?? null,
     ]);
+    refs.jobs.hidden = this.projectOf(b.sourceId) === null;
     if (sig === refs.sig) return;
     refs.sig = sig;
     refs.source.textContent = b.title;
@@ -1304,6 +1314,21 @@ export class EnvironmentView {
     this.factsPage = page;
     this.frame.pushSubpage(page);
     page.update(b, this.versionOf(sourceId));
+  }
+
+  private projectOf(sourceId: string): number | null {
+    return this.deps.jobs?.projectOf(sourceId) ?? null;
+  }
+
+  private openJobs(sourceId: string): void {
+    const jobs = this.deps.jobs;
+    const project = this.projectOf(sourceId);
+    const b = this.input?.model.blocks.find((x) => x.sourceId === sourceId);
+    if (!jobs || project === null || !b) return;
+    this.closeMenu();
+    this.frame.clearSubpages();
+    const page = new StackJobsPage(jobs.api, project, sourceId, b.title, () => this.frame.popSubpage(), (text, kind) => this.deps.say(text, kind));
+    this.frame.pushSubpage(page);
   }
 
   private versionOf(sourceId: string): string {

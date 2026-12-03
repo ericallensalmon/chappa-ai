@@ -311,6 +311,11 @@ pub fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let name = program_name();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
+    // The stack-job client shares this program; it speaks over the
+    // agent's control socket, not the broker's.
+    if name == crate::job_cli::NAME {
+        crate::job_cli::main(args);
+    }
     match standin(name, &args, &standin_map()) {
         Ok(Standin::Broker) => {}
         Ok(Standin::Args(a)) => args = a,

@@ -561,6 +561,11 @@ pub fn definition_commands(
             for (k, v) in &c.env {
                 lines.push(format!("env {}", prompt_env(k, v)));
             }
+            for (job, def) in &c.jobs {
+                for l in job_lines(def) {
+                    lines.push(format!("job {}: {l}", visible(job)));
+                }
+            }
             if lines.is_empty() {
                 continue;
             }
@@ -836,6 +841,17 @@ pub fn definition_cards(
                     ));
                 }
             }
+            for (job, def) in &c.jobs {
+                let mut card = PromptCommand::setting(
+                    format!("stack/{stack_name}/{name}/jobs/{job}"),
+                    format!("job {job} (in a container, on a click or an agent's request)"),
+                );
+                card.runs = RunWhen::Click;
+                card.group = Some(group.clone());
+                card.details = job_lines(def);
+                card.env = def.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
+                out.push(card);
+            }
             if !details.is_empty() {
                 let mut card = PromptCommand::setting(
                     format!("stack/{stack_name}/{name}"),
@@ -850,6 +866,58 @@ pub fn definition_cards(
         }
     }
     out
+}
+
+/// What a component job runs and may touch, one line each, values shown
+/// exactly ([`visible`]).
+fn job_lines(def: &crate::component_jobs::JobDef) -> Vec<String> {
+    use crate::component_jobs::{SourceDef, StepDef};
+    let mut lines = vec![visible(&format!(
+        "{} {} image {}; network {}; memory {}; cpus {}; step limit {}",
+        def.engine.program(),
+        match def.os() {
+            crate::component_jobs::JobOs::Linux => "linux",
+            crate::component_jobs::JobOs::Windows => "windows",
+        },
+        def.image,
+        def.network.as_str(),
+        def.memory_mb
+            .map(|m| format!("{m} MB"))
+            .unwrap_or_else(|| "default".into()),
+        def.cpus
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "default".into()),
+        def.timeout.as_deref().unwrap_or("default"),
+    ))];
+    for s in &def.steps {
+        lines.push(match s {
+            StepDef::Argv(a) | StepDef::Full { argv: a, .. } => format!("step {}", prompt_argv(a)),
+            StepDef::Shell { shell, run, .. } => {
+                format!("step in {}: {}", visible(shell), prompt_line(run))
+            }
+            StepDef::Line(l) => format!("step (refused, a shell string) {}", prompt_line(l)),
+        });
+    }
+    if let Some(SourceDef::Full {
+        read_only: Some(false),
+        ..
+    }) = &def.source
+    {
+        lines.push("asks for a writable source (refused)".into());
+    }
+    for m in &def.mounts {
+        lines.push(visible(&format!(
+            "reads host folder {} at {}",
+            m.host, m.at
+        )));
+    }
+    for (name, at) in &def.caches {
+        lines.push(visible(&format!("cache {name} at {at}")));
+    }
+    for f in &def.feeds {
+        lines.push(visible(&format!("feed {f}")));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -952,6 +1020,64 @@ stacks:
             "        plan: [node, scripts/plan.js]\n        down: [node, scripts/down.js]\n",
         );
         assert_ne!(hash_of(&more, None), base);
+    }
+
+    /// A component job is part of what is trusted: any change to what it
+    /// runs or may touch is a new definition, and the prompt shows it.
+    #[test]
+    fn a_changed_component_job_asks_for_trust_again() {
+        let with_job = BASE.replace(
+            "        env: { API: \"http://localhost:{port:app}\" }
+",
+            "        env: { API: \"http://localhost:{port:app}\" }
+        jobs:
+          build:
+            image: docker.io/library/alpine:3.20
+            steps: [[make, all]]
+            network: none
+            memoryMb: 1024
+            artifacts: [\"bin/**\"]
+",
+        );
+        assert_ne!(with_job, BASE);
+        let base = hash_of(&with_job, None);
+        assert_ne!(base, hash_of(BASE, None), "adding a job");
+        for (from, to) in [
+            ("[[make, all]]", "[[make, evil]]"),
+            ("network: none", "network: internal"),
+            ("alpine:3.20", "alpine:3.21"),
+            ("memoryMb: 1024", "memoryMb: 4096"),
+            ("\"bin/**\"", "\"**\""),
+            (
+                "          build:
+",
+                "          test:
+",
+            ),
+        ] {
+            assert!(with_job.contains(from), "{from}");
+            assert_ne!(
+                hash_of(&with_job.replace(from, to), None),
+                base,
+                "{from} -> {to}"
+            );
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("chappa.yml"), &with_job).unwrap();
+        let t = definition_trust(tmp.path()).unwrap().unwrap();
+        let card = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/app/jobs/build")
+            .expect("a job card");
+        assert!(
+            card.details.iter().any(|d| d.contains("[make, all]")),
+            "{card:?}"
+        );
+        assert!(t
+            .commands
+            .iter()
+            .any(|c| c.contains("job build: step [make, all]")));
     }
 
     #[test]

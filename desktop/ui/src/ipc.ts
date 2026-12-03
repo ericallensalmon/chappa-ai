@@ -2594,6 +2594,103 @@ export function setAgentJobsPolicy(policy: AgentJobsPolicy): Promise<AgentJobsPo
   return gatedCall("set_agent_jobs_policy", { policy });
 }
 
+/** The host folders stack jobs may read (Settings ▸ Agents). Only a list
+ *  approved with the person's key counts. */
+export interface JobMountsDto {
+  folders: string[];
+  approved: boolean;
+}
+
+export function jobMounts(): Promise<JobMountsDto> {
+  return call("job_mounts");
+}
+
+/** Changing it asks for the security key (gate permitting). */
+export function setJobMounts(folders: string[]): Promise<JobMountsDto> {
+  return gatedCall("set_job_mounts", { folders });
+}
+
+/** One job a component declares, as the stack view lists it. */
+export interface StackJobDefDto {
+  stack: string;
+  component: string;
+  job: string;
+  engine: string;
+  os: string;
+  image: string;
+  pinned: boolean;
+  network: string;
+  memoryMb: number | null;
+  cpus: number | null;
+  steps: number;
+  /** Why it may not run, when the definition asks for too much. */
+  refused?: string[];
+}
+
+export interface StackJobFileDto {
+  path: string;
+  bytes: number;
+}
+
+/** One job's record. */
+export interface StackJobDto {
+  id: string;
+  projectId: number;
+  stack: string;
+  slot: number;
+  instance: string;
+  component: string;
+  job: string;
+  requester: { kind: "person" } | { kind: "agent"; processId: number; label?: string };
+  reason?: string;
+  status: string;
+  queuedUtc: string;
+  startedUtc?: string;
+  endedUtc?: string;
+  snapshot: { head?: string; patchHash: string; added: number; changed: number; deleted: number; files: number; bytes: number; notes?: string[] };
+  image: { name: string; pinned: boolean; id?: string; digests?: string[] };
+  engine: string;
+  os: string;
+  network: string;
+  caps: { memoryMb: number; cpus: number; pidsLimit: number; stepTimeoutsSecs: number[] };
+  steps: { argv: string[]; exit?: number; timedOut: boolean; cancelled: boolean; millis: number }[];
+  reports: StackJobFileDto[];
+  artifacts: StackJobFileDto[];
+  notes?: string[];
+  error?: string;
+  /** 0 = running now, 1 = next … (while it waits or runs). */
+  position?: number;
+}
+
+export interface StackJobsListDto {
+  project: number;
+  definitions: StackJobDefDto[];
+  jobs: StackJobDto[];
+  /** Why no job may run now (the definition is not trusted, …). */
+  refusal: string | null;
+}
+
+export function stackJobsList(project: number): Promise<StackJobsListDto> {
+  return call("stack_jobs_list", { project });
+}
+
+export function stackJobRun(args: { project: number; stack: string | null; slot: number | null; component: string; job: string; path: string | null }): Promise<{ id: string; position: number }> {
+  return call("stack_job_run", args);
+}
+
+export function stackJobLog(id: string, offset: number): Promise<{ text: string; offset: number; done: boolean }> {
+  return call("stack_job_log", { id, offset });
+}
+
+export function stackJobCancel(id: string): Promise<StackJobDto> {
+  return call("stack_job_cancel", { id });
+}
+
+/** The folder a job's reports and artifacts were brought back to. */
+export function stackJobFolder(id: string): Promise<string> {
+  return call("stack_job_folder", { id });
+}
+
 /** Podman's state for contained tools (Settings ▸ Agents). */
 export interface ContainedEngineStateDto {
   state: "ready" | "missing" | "error" | "no-machine" | "stopped" | "starting" | "rootful" | "unsupported";

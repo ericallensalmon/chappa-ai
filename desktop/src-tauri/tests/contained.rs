@@ -322,6 +322,124 @@ fn a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_fo
     assert!(f.cli.exists());
 }
 
+/// A job record as the app keeps it, asked for by agent row `pid`.
+fn job_record(id: &str, pid: u32) -> app_lib::stack_jobs::JobRecord {
+    use app_lib::stack_jobs::*;
+    JobRecord {
+        id: id.into(),
+        project_id: 1,
+        stack: "app".into(),
+        slot: 0,
+        instance: "app-0".into(),
+        component: "api".into(),
+        job: "build".into(),
+        requester: Requester::Agent {
+            process_id: pid,
+            label: None,
+        },
+        reason: None,
+        status: "done".into(),
+        queued_utc: "2026-01-01T00:00:00Z".into(),
+        started_utc: None,
+        ended_utc: None,
+        definition_hash: "h".into(),
+        snapshot: Default::default(),
+        image: Default::default(),
+        engine: "podman".into(),
+        os: "linux".into(),
+        network: "none".into(),
+        caps: Caps {
+            memory_mb: 512,
+            cpus: 1.0,
+            pids_limit: 4096,
+            step_timeouts_secs: vec![60],
+            snapshot_max_bytes: 1,
+            reports_max_bytes: 1,
+            artifacts_max_bytes: 1,
+        },
+        steps: vec![],
+        reports: vec![],
+        artifacts: vec![FileRecord {
+            path: "bin/app".into(),
+            bytes: 6,
+        }],
+        notes: vec![],
+        error: None,
+    }
+}
+
+/// Inside a contained agent, `chappa-job` speaks over the agent's control
+/// socket with its own token: it reads its own job and its artifact, and
+/// another agent's job answers as if it did not exist.
+#[test]
+fn the_job_client_reaches_only_its_own_agents_jobs_over_the_control_socket() {
+    let f = fx();
+    let store = f.dir.path().join("jobs");
+    for (id, pid) in [("jmine01", 7u32), ("jtheirs1", 8)] {
+        let dir = store.join(id);
+        std::fs::create_dir_all(dir.join("out/artifacts/bin")).unwrap();
+        std::fs::write(dir.join("out/artifacts/bin/app"), format!("app-{pid}")).unwrap();
+        std::fs::write(
+            dir.join("record.json"),
+            serde_json::to_string(&job_record(id, pid)).unwrap(),
+        )
+        .unwrap();
+    }
+    let mut state = f.state.clone();
+    state.stack_jobs = app_lib::stack_jobs::StackJobs::new(
+        Some(store.clone()),
+        app_lib::stack_jobs::real_runner(),
+    );
+    let sock = f.dir.path().join("control.sock");
+    let _sock = serve_socket(state, &sock, 7, SocketScope::Control).unwrap();
+    let bin = standin_dir(&f);
+    let client = bin.join(contain::standins::JOB_CLIENT);
+    assert!(
+        client.exists(),
+        "the stand-in folder carries the job client"
+    );
+    let run = |args: &[&str]| {
+        for _ in 0..50 {
+            match Command::new(&client)
+                .args(args)
+                .env_clear()
+                .env("CHAPPA_AI_CONTROL_SOCKET", &sock)
+                .env("CHAPPA_AI_CONTROL_TOKEN", &f.token)
+                .stdin(Stdio::null())
+                .output()
+            {
+                Ok(out) => return out,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("the job client stayed busy")
+    };
+    let out = run(&["status", "jmine01"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"jmine01\""));
+    let out = run(&["get", "jmine01", "bin/app"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "app-7");
+    // Another agent's job, its file: refused as unknown.
+    let out = run(&["status", "jtheirs1"]);
+    assert_eq!(
+        out.status.code(),
+        Some(77),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run(&["get", "jtheirs1", "bin/app"]);
+    assert_eq!(out.status.code(), Some(77));
+    assert!(out.stdout.is_empty());
+}
+
 /// A loopback server that answers every connection with `hello <port>`
 /// and closes.
 #[cfg(target_os = "linux")]

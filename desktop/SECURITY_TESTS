@@ -723,6 +723,48 @@ a_timed_out_call_returns_even_while_a_process_it_started_holds_its_output
 an_unreadable_project_list_is_kept_aside_and_never_overwritten
 a_project_list_saved_with_a_byte_order_mark_loads_and_saves
 
+# Stack jobs: a definition that asks for more than a job may have is
+# refused with the reason (a writable source, an engine socket, a
+# credential folder, the home, a shell string, limits out of range, a mount
+# not on the person's own list); a changed job asks for trust again.
+a_job_that_asks_for_a_writable_source_is_refused
+a_job_mount_of_an_engine_socket_a_credential_folder_or_the_home_is_refused
+a_shell_string_step_is_refused_unless_the_shell_is_named
+limits_and_names_outside_what_a_job_may_have_are_refused
+a_refused_job_is_a_definition_error_at_its_path
+a_changed_component_job_asks_for_trust_again
+an_extra_mount_must_be_on_the_list_and_never_private
+engine_variables_are_never_set_in_a_job
+a_stored_mount_list_counts_only_with_the_persons_grant
+# The snapshot is the app's: the commit plus every change (untracked files
+# included), never a link followed out of the worktree, git only in a
+# worktree of a known clone.
+a_snapshot_holds_the_commit_the_diff_and_untracked_files
+a_snapshot_never_follows_a_link_out_of_the_worktree @unix
+a_worktree_of_an_unknown_repository_is_not_read
+# A job's container: caps, a read-only source, no network or an internal
+# one; results come back only as plain files inside the app's folder.
+a_job_container_gets_its_caps_a_read_only_source_and_no_network
+an_internal_network_has_no_route_out
+a_windows_container_job_is_spelled_for_docker
+a_member_name_that_leaves_its_folder_is_refused
+results_come_back_as_plain_files_inside_the_apps_folder_within_the_caps
+a_linux_job_runs_from_its_snapshot_read_only_without_a_network_and_brings_results_back @linux
+a_step_past_its_limit_is_stopped_with_its_container @linux
+a_job_container_carries_its_caps_and_a_read_only_source @linux
+a_real_podman_job_builds_the_worktrees_snapshot_and_brings_its_results_back @linux
+# Who may run and read which job: an agent only its own project's, its own
+# instance's, from its own worktree, and reads back only its own jobs; one
+# queue per instance, in order; the record says what ran.
+an_agent_sees_only_the_jobs_it_asked_for
+an_agent_runs_only_its_own_instances_jobs_from_its_own_worktree
+an_agents_instance_is_the_slot_its_worktree_is_bound_to
+an_agent_cannot_read_another_jobs_record_log_or_artifacts @unix
+a_changed_job_definition_is_refused_until_trusted_again @unix
+jobs_of_one_instance_run_one_at_a_time_in_order @unix
+a_job_record_holds_its_snapshot_image_caps_steps_and_results @unix
+the_job_client_reaches_only_its_own_agents_jobs_over_the_control_socket @unix
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -914,6 +956,12 @@ warns when a source's name mixes look-alike scripts, and not otherwise
 # carries them, spaces or another scheme is refused rather than altered.
 copied text drops hidden characters and says how many; line breaks become spaces
 a link with hidden characters, spaces or another scheme is refused, never altered
+
+# Stack jobs in the app: a refused or untrusted job cannot be run from the
+# stack view, and the folders jobs may read show what counts.
+lists the declared jobs with where they run, and a refused one cannot run
+an untrusted definition runs nothing and says why
+job folders show what counts and a refused change goes back to the saved list
 
 [node]
 gh missing gives an empty list and one clear error

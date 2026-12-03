@@ -155,6 +155,9 @@ pub struct ControlState {
     pub sources: crate::sources::Sources,
     /// The credential broker; `None` = the app's installed one.
     pub broker: Option<Arc<broker::engine::Broker>>,
+    /// Stack jobs: their queues, runners and records. The default refuses
+    /// every job.
+    pub stack_jobs: crate::stack_jobs::StackJobs,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -460,6 +463,54 @@ pub const ROUTES: &[Route] = &[
         description: "Record that `slot` of a project's stack works on work item `item` (one with a workspace, started from the Work view), without bringing anything up: the stack runner's `bind`. Builds, scripts and the safety checks use the item's worktrees from then on; nothing is stopped, started or rebuilt, and the Environment shows the binding as made without Up, and by whom, until an up or an activation runs. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks. An agent token binds only in its own project (403 otherwise; it is a statement of what the agent works on, not a gate), recorded as the agent's row; the person's token binds anywhere, recorded as the person. Asks the stack runners the app launched for that project (404 when none runs); the runner refuses an item without a workspace (404), an item with no worktree for the stack's repos (409 missing-repos) and a running change of the instance (409 busy). Answers {message, source_id}. `chappa-stack bind --slot N --item KEY` calls this.",
         handler: stack_bind_route,
         access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs",
+        fields: &["project?"],
+        description: "Stack jobs. Answers {project, definitions: [{stack, component, job, engine, os, image, pinned, network, memoryMb, cpus, steps, refused?}], jobs: [record + position]}. `definitions` are the component `jobs:` of the project's trusted stack definition (empty while it is not trusted); `refused` lists why a job may not run. `jobs` are the caller's own: an agent sees only the jobs it (or an agent it started) asked for in its own project; the person sees all. An agent token lists only its own project (403 for another).",
+        handler: crate::stack_jobs::route_list,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/stack/jobs",
+        fields: &["component", "job", "stack?", "project?", "slot?", "path?", "reason?"],
+        description: "Run a stack job. A job is one of a component's `jobs:` (build, run, test …); the app takes a snapshot of the caller's worktree (its commit plus every change, untracked files included, ignored files left out, links never followed out of it, size-capped), loads it read-only into a fresh volume, runs the job's steps under its caps (memory, CPUs, a time limit per step), network (`none` or an internal network) and read-only extra folders from the person's own list, and brings the test reports and artifacts the definition names back to a folder of the app's. No credentials reach a job. Jobs of one stack instance wait in one queue and run one at a time. An agent token runs only its own project's jobs, only for its own instance (the slot its worktree is bound to; another `slot` is 403) and always from its own worktree (`path` is the person's only, 403); the definition must be the one the person trusted (409 otherwise, and for a job the definition refuses, with the reasons). Answers 202 {id, position, status: queued}; follow it with `GET /stack/jobs/{name}`. `reason` is kept on the record as the caller's own words.",
+        handler: crate::stack_jobs::route_run,
+        access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs/{name}",
+        fields: &[],
+        description: "A job's record. Answers {id, projectId, stack, slot, instance, component, job, requester, reason?, status (queued | running | done | failed | timed-out | cancelled | error | interrupted), queuedUtc, startedUtc?, endedUtc?, definitionHash, snapshot {head, patchHash, added, changed, deleted, files, bytes, notes}, image {name, pinned, id, digests}, engine, os, network, caps {memoryMb, cpus, pidsLimit, stepTimeoutsSecs, …}, steps [{argv, exit, timedOut, cancelled, millis}], reports [{path, bytes}], artifacts [{path, bytes}], notes, error?, position? (0 = running, 1 = next …)}. An agent reads only its own jobs (404 for any other, as if it did not exist).",
+        handler: crate::stack_jobs::route_get,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs/{name}/log",
+        fields: &["offset?"],
+        description: "Its log. From byte `offset` (default 0), at most 64 KB: {text, offset (where the next read starts), done (the job ended and nothing more will come)}. The job's own lines start with `==`; the rest is what its containers printed. Same reach as `GET /stack/jobs/{name}`.",
+        handler: crate::stack_jobs::route_log,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs/{name}/file",
+        fields: &["path"],
+        description: "Its file. A report or artifact, by its `path` as the record lists it: {path, bytes, text} (or `base64` for content that is not UTF-8), at most 4 MB (413 above). Same reach as `GET /stack/jobs/{name}`: an agent never reads another job's files.",
+        handler: crate::stack_jobs::route_file,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/stack/jobs/{name}/cancel",
+        fields: &[],
+        description: "Cancel it. A waiting one leaves its queue, a running one is stopped at once with its container. Answers the record. Same reach as `GET /stack/jobs/{name}`; 409 for a job that already ended.",
+        handler: crate::stack_jobs::route_cancel,
+        access: Access::Any,
     },
     Route {
         method: "POST",
@@ -1588,10 +1639,10 @@ fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
     json(200, out)
 }
 
-/// How large the default `GET /` reply may grow (8 KiB). It is the first
+/// How large the default `GET /` reply may grow (9 KiB). It is the first
 /// thing a client reads, so it stays small; the full descriptions are one
 /// query away. A test fails, naming the longest lines, when it outgrows this.
-pub const ROUTE_INDEX_BUDGET: usize = 8 * 1024;
+pub const ROUTE_INDEX_BUDGET: usize = 9 * 1024;
 
 /// The longest summary the default index shows, in characters.
 const SUMMARY_CHARS: usize = 90;

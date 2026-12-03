@@ -843,6 +843,176 @@
   {
     "annotations": {
       "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "The stack jobs of your project: `definitions` (each component's build/run/test jobs from the trusted stack definition: engine, image, network, caps, and `refused` reasons when the definition asks for more than a job may have) and `jobs` (the jobs you asked for, newest first, with their status and queue position). Jobs run in containers the app starts; you never run build tools or product code on the host.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "description": "Project id (the person's token only; an agent always gets its own).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_stack_jobs"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Run one of a component's jobs (build, run, test …) in a container. The app takes the snapshot itself from YOUR worktree (its commit plus every uncommitted and untracked change; ignored files left out), loads it read-only, runs the job's steps under the definition's caps and network, and keeps the log, test reports and artifacts. Jobs of your stack instance wait in one queue. Answers {id, position, status: queued}; then poll get_stack_job and read get_stack_job_log / get_stack_job_file.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "component": {
+          "description": "Component name from list_stack_jobs.",
+          "type": "string"
+        },
+        "job": {
+          "description": "Job name (build, run, test, or a custom one).",
+          "type": "string"
+        },
+        "project": {
+          "description": "Project id (the person's token only).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why you run it, kept on the record as your own words.",
+          "type": "string"
+        },
+        "slot": {
+          "description": "Slot (the person's token; an agent always runs its own instance).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stack": {
+          "description": "Stack name when the project has several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "component",
+        "job"
+      ],
+      "type": "object"
+    },
+    "name": "run_stack_job"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "One job's record: status (queued | running | done | failed | timed-out | cancelled | error | interrupted), queue position, the snapshot's commit and patch hash, the image and its digest, caps, network, each step's argv, exit and time, and the reports and artifacts brought back.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Job id from run_stack_job.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_stack_job"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "A job's log from byte `offset` (at most 64 KB per call): {text, offset (pass it back for the next part), done}. Lines starting with `==` are the runner's own.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Job id.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Where to start (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_stack_job_log"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "One test report or artifact a job brought back, by the path its record lists: {path, bytes, text} (or base64), at most 4 MB.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Job id.",
+          "type": "string"
+        },
+        "path": {
+          "description": "A path from the record's reports or artifacts.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "get_stack_job_file"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Cancel a job you asked for: a waiting one leaves the queue, a running one is stopped with its container.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Job id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "cancel_stack_job"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": false,
       "readOnlyHint": false

@@ -1,9 +1,9 @@
 //! Which stack jobs an agent may ask the app to run.
 //!
 //! Building and deploying are stack jobs (`rebuild <component>`, `restart`,
-//! `logs`, `test`), each declared to run in a **container** (the worktree
-//! and an output folder mounted, no secrets, limited network) or on the
-//! **host**. A host job builds agent-written code as the person: build
+//! `logs`, `test`), each declared to run in a **container** (a snapshot of
+//! the worktree loaded read-only, an output volume, no secrets, limited
+//! network; see [`crate::stack_jobs`]) or on the **host**. A host job builds agent-written code as the person: build
 //! scripts, build targets, Dockerfiles and test runners all run with the
 //! person's authority. So:
 //!

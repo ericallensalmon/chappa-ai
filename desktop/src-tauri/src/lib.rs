@@ -42,6 +42,7 @@ pub mod source_actions;
 pub mod sources;
 pub mod spawn_gate;
 pub mod stack_bind;
+pub mod stack_jobs;
 pub mod stack_trust;
 pub mod startup_questions;
 pub mod stats;
@@ -343,6 +344,7 @@ pub fn run() {
                     records: app.state::<Records>().inner().clone(),
                     workspace: app.state::<Workspace>().inner().clone(),
                     sources: app.state::<Sources>().inner().clone(),
+                    stack_jobs: stack_jobs::StackJobs::installed(&config_dir),
                     timers,
                     // The webview adoption broadcast rides this.
                     app: Some(app.handle().clone()),
@@ -483,6 +485,14 @@ pub fn run() {
         agent_tools::agent_tool_template,
         agent_jobs::agent_jobs_policy,
         agent_jobs::set_agent_jobs_policy,
+        stack_jobs::job_mounts,
+        stack_jobs::set_job_mounts,
+        stack_jobs::stack_jobs_list,
+        stack_jobs::stack_job_run,
+        stack_jobs::stack_job_get,
+        stack_jobs::stack_job_log,
+        stack_jobs::stack_job_cancel,
+        stack_jobs::stack_job_folder,
         contained::contained_engine_state,
         contained::start_podman_machine,
         run_as::check_run_as_account,
@@ -608,6 +618,14 @@ pub fn run() {
         agent_tools::agent_tool_template,
         agent_jobs::agent_jobs_policy,
         agent_jobs::set_agent_jobs_policy,
+        stack_jobs::job_mounts,
+        stack_jobs::set_job_mounts,
+        stack_jobs::stack_jobs_list,
+        stack_jobs::stack_job_run,
+        stack_jobs::stack_job_get,
+        stack_jobs::stack_job_log,
+        stack_jobs::stack_job_cancel,
+        stack_jobs::stack_job_folder,
         contained::contained_engine_state,
         contained::start_podman_machine,
         run_as::check_run_as_account,

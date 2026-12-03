@@ -183,6 +183,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::BrokerLoosen
             | ActionKind::AgentJobs
             | ActionKind::HostJob
+            | ActionKind::JobMounts
     )
 }
 

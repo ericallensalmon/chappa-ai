@@ -50,10 +50,12 @@ pub enum ActionKind {
     AgentJobs,
     /// One host job an agent asked for, over the hash of its inputs.
     HostJob,
+    /// Let stack jobs read these host folders (read-only).
+    JobMounts,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 12] = [
+    pub const ALL: [ActionKind; 13] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -66,6 +68,7 @@ impl ActionKind {
         ActionKind::BrokerLoosen,
         ActionKind::AgentJobs,
         ActionKind::HostJob,
+        ActionKind::JobMounts,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -82,6 +85,7 @@ impl ActionKind {
             ActionKind::BrokerLoosen => "broker-loosen",
             ActionKind::AgentJobs => "agent-jobs",
             ActionKind::HostJob => "host-job",
+            ActionKind::JobMounts => "job-mounts",
         }
     }
 
@@ -100,6 +104,7 @@ impl ActionKind {
             ActionKind::BrokerLoosen => "Let agents reach more outside services without asking",
             ActionKind::AgentJobs => "Change which stack jobs agents may ask for",
             ActionKind::HostJob => "Run a job an agent asked for on this computer",
+            ActionKind::JobMounts => "Change which host folders stack jobs may read",
         }
     }
 }

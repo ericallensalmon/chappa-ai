@@ -46,13 +46,16 @@ import {
   checkRunAsAccount,
   containedEngineState,
   forgetRunAsPassword,
+  jobMounts,
   setAgentJobsPolicy,
+  setJobMounts,
   startPodmanMachine,
   storeRunAsPassword,
   type AccountReportDto,
   type AgentJobsPolicy,
   type AgentJobsPolicyDto,
   type ContainedEngineStateDto,
+  type JobMountsDto,
 } from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
@@ -188,9 +191,25 @@ const tauriJobs: AgentJobsApi = { get: agentJobsPolicy, set: setAgentJobsPolicy 
 
 /** Under the stack-jobs setting. */
 export const JOBS_HINT =
-  "Building and deploying are stack jobs an agent asks the app to run. Container jobs run with the worktree " +
-  "mounted and no secrets; host jobs build agent-written code as you (build scripts, test runners), so each " +
-  "one asks for your security key over the job and its inputs. Changing this setting asks for your key too.";
+  "Building and deploying are stack jobs an agent asks the app to run. Container jobs run from a snapshot of " +
+  "the agent's worktree, read-only, with no secrets; host jobs build agent-written code as you (build scripts, " +
+  "test runners), so each one asks for your security key over the job and its inputs. Changing this setting " +
+  "asks for your key too.";
+
+/** The host folders jobs may read (Tauri by default). */
+export interface JobMountsApi {
+  get(): Promise<JobMountsDto>;
+  /** Asks for the security key when the gate is on. */
+  set(folders: string[]): Promise<JobMountsDto>;
+}
+
+const tauriMounts: JobMountsApi = { get: jobMounts, set: setJobMounts };
+
+/** Under the folders list. */
+export const MOUNTS_HINT =
+  "Host folders a stack job may mount, read-only (an SDK, a shared toolchain), one per line. A job's definition " +
+  "may name only folders inside these; your home itself, credential folders, the app's folders, projects and " +
+  "engine sockets are refused whatever is listed. Changing the list asks for your security key.";
 
 export interface AgentsSectionOptions {
   store: AgentToolsStore;
@@ -203,6 +222,8 @@ export interface AgentsSectionOptions {
   windows?: boolean;
   /** The stack-jobs setting; tests pass a fake. */
   jobs?: AgentJobsApi;
+  /** The folders jobs may read; tests pass a fake. */
+  mounts?: JobMountsApi;
   /** Podman's state for contained tools; tests pass a fake. */
   engine?: ContainedEngineApi;
 }
@@ -373,7 +394,7 @@ export class AgentsSection {
         "(orphans of a hard restart or a mid-close docker hiccup) and kill them — at app start and on the bridge probe.",
     );
 
-    this.element.appendChild(this.jobsSetting(opts.jobs ?? tauriJobs));
+    this.element.appendChild(this.jobsSetting(opts.jobs ?? tauriJobs, opts.mounts ?? tauriMounts));
 
     this.sync(this.store.get());
     this.syncSettings(this.settings.get());
@@ -382,7 +403,7 @@ export class AgentsSection {
   /** "Stack jobs agents may ask for": container jobs only, or host jobs
    *  each approved with the key. What counts is what the app reports back
    *  (a wider setting without the person's grant reads as the default). */
-  private jobsSetting(api: AgentJobsApi): HTMLElement {
+  private jobsSetting(api: AgentJobsApi, mounts: JobMountsApi): HTMLElement {
     const section = settingsSection("Stack jobs");
     const select = document.createElement("select");
     select.style.cssText = SELECT_CSS;
@@ -425,7 +446,56 @@ export class AgentsSection {
     });
     section.card.appendChild(settingsRow("Agents may ask for", select, JOBS_HINT));
     section.card.appendChild(note);
+    section.card.appendChild(this.mountsSetting(mounts));
     return section.element;
+  }
+
+  /** "Folders jobs may read": the person's list, saved with the key. What
+   *  is shown is what the app reports back. */
+  private mountsSetting(api: JobMountsApi): HTMLElement {
+    const box = document.createElement("div");
+    const area = document.createElement("textarea");
+    area.dataset.field = "jobMounts";
+    area.rows = 3;
+    area.spellcheck = false;
+    area.style.cssText = "width:100%;box-sizing:border-box;font:var(--ui-size-caption) var(--ui-font-mono);";
+    area.disabled = true;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = "Use these folders";
+    save.dataset.action = "saveJobMounts";
+    save.disabled = true;
+    const note = hint("");
+    note.className = "chappa-job-mounts-note";
+    let shown: string[] = [];
+    const apply = (dto: JobMountsDto | undefined): void => {
+      if (!dto) return;
+      shown = dto.folders;
+      area.value = dto.folders.join("\n");
+      area.disabled = false;
+      save.disabled = false;
+      note.textContent = dto.approved ? "" : "The stored list is not approved with your key, so jobs may read no host folder.";
+    };
+    save.addEventListener("click", () => {
+      const want = area.value
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "");
+      save.disabled = true;
+      api
+        .set(want)
+        .then(apply)
+        .catch((err: unknown) => {
+          area.value = shown.join("\n");
+          save.disabled = false;
+          note.textContent = String(err);
+        });
+    });
+    api.get().then(apply, () => {
+      note.textContent = "The list could not be read.";
+    });
+    box.append(settingsRow("Folders jobs may read", area, MOUNTS_HINT), save, note);
+    return box;
   }
 
   /** Called by the pane on open: re-load the registry and subscribe. */

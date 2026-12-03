@@ -1167,6 +1167,10 @@ pub struct ComponentDef {
     pub persistence: Option<PersistenceDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_safety: Option<ComponentDataSafetyDef>,
+    /// Build, run and test jobs in a container, by name (see
+    /// [`crate::component_jobs`]).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub jobs: IndexMap<String, crate::component_jobs::JobDef>,
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
 }
@@ -1210,6 +1214,7 @@ impl ComponentDef {
             data: None,
             persistence: None,
             data_safety: None,
+            jobs: IndexMap::new(),
             unknown: IndexMap::new(),
         }
     }
@@ -1780,6 +1785,9 @@ pub enum Rule {
     /// An argv word or env value that looks like a credential written in
     /// the (committed) file.
     InlineCredential,
+    /// A component job asks for more than a job may have (a writable
+    /// source, a private mount, a shell string, a limit out of range).
+    JobContainment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1828,6 +1836,7 @@ pub fn validate(doc: &StacksDocument, ctx: &ValidationContext<'_>) -> Vec<Diagno
     for (name, stack) in &doc.stacks {
         validate_stack(name, stack, ctx, &mut out);
         inline_credentials(name, stack, &mut out);
+        crate::component_jobs::validate(name, stack, &mut out);
     }
     out
 }

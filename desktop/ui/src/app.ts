@@ -78,6 +78,7 @@ import {
 } from "./record_pane";
 import { firstLine } from "./markdown";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
+import { tauriStackJobs, type StackJobsApi } from "./sources/stack_jobs_page";
 import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type SourcesStore } from "./sources_store";
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
@@ -952,6 +953,8 @@ export interface AppOptions {
   /** What the source views call: judged actions, running one, opening a
    *  checked link. Defaults to the Tauri commands. */
   sourceActions?: Pick<SourceViewDeps, "actions" | "run" | "openLink" | "panel">;
+  /** The stack-job commands; tests pass a fake. */
+  stackJobs?: StackJobsApi;
   /** What data safety holds back (blocks in force, agents inside them,
    *  held deliveries). Defaults to the Tauri command and its broadcast. */
   dataSafety?: DataSafetyApi;
@@ -1605,6 +1608,7 @@ export class App {
   /** The cached payloads the views read, kept current from the store. */
   private readonly viewsData: SourceViewsData;
   private readonly sourceActionsApi: Pick<SourceViewDeps, "actions" | "run" | "openLink" | "panel">;
+  private readonly stackJobsApi: StackJobsApi;
   /** The activity bar: a tab per view and one for the projects. */
   private readonly activityBar: ActivityBar;
   /** The project sidebar, shown while the Projects tab is selected. */
@@ -1769,6 +1773,7 @@ export class App {
     this.center = new NotifyCenter({ now: this.now });
     this.sources = opts.sources ?? sourcesStore;
     this.sourceActionsApi = opts.sourceActions ?? tauriSourceActions;
+    this.stackJobsApi = opts.stackJobs ?? tauriStackJobs;
     this.dataSafetyApi = opts.dataSafety ?? tauriDataSafety;
     this.viewsData = new SourceViewsData(this.sources, (change) => this.onSourceData(change));
     this.jobPanes = new JobPaneCloser({
@@ -7720,7 +7725,16 @@ export class App {
     }
     if (view === "environment") {
       if (!this.environmentView) {
-        this.environmentView = new EnvironmentView(deps);
+        this.environmentView = new EnvironmentView({
+          ...deps,
+          jobs: {
+            api: this.stackJobsApi,
+            projectOf: (id) => {
+              const origin = this.sources.byId(id)?.origin;
+              return origin?.kind === "launched" ? origin.project_id : null;
+            },
+          },
+        });
         mount(this.environmentView);
       }
       return this.environmentView;

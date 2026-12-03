@@ -18,6 +18,11 @@
 //!   CLI programs, an HTTP stand-in per service and a git credential
 //!   helper, all asking the broker with the agent's token ([`standins`]).
 //!
+//! Stack jobs run here too ([`job`], [`jobrun`], [`tarball`]): a
+//! component's build, run or test job in a container of its own, from a
+//! snapshot loaded read-only into a fresh volume, under its caps and
+//! network, with its reports and artifacts read back as plain files.
+//!
 //! On a Linux host the app's sockets are mounted in. Where podman runs its
 //! containers in a machine VM (Windows), the gateway reaches the app over
 //! one TCP link per agent and serves the agent's sockets itself
@@ -25,10 +30,13 @@
 
 pub mod engine;
 pub mod host;
+pub mod job;
+pub mod jobrun;
 pub mod machine;
 pub mod pipe;
 pub mod plan;
 pub mod standins;
+pub mod tarball;
 
 #[cfg(unix)]
 pub mod gateway;

@@ -369,12 +369,41 @@ machine, which is refused) and the launch refuses with the same reason.
 Windows Firewall may ask once to let the app accept connections from the
 WSL network. WSL's mirrored networking is not supported yet.
 
-Building and deploying are meant to be stack jobs an agent asks for (the
-request itself is not offered to agents yet). Settings ▸ Agents ▸ "Stack
-jobs" already decides whether agents may ask for host jobs at all
-("container jobs only", the default, or "host jobs, each with your key");
-changing it asks for your security key, and a hand-edited setting counts
-for nothing. A job of another project's instance is refused.
+Building, running and testing are stack jobs an agent asks the app for,
+so agent-written build scripts and test runners never run on your
+computer as you. A component declares its jobs in the stack definition
+(`jobs:` with `build`, `run`, `test` or names of its own): the engine
+(podman, or docker for Windows containers), the image, the steps as argument
+lists (a shell line only with the image's shell named), where the source
+and the output go, named caches, memory, CPUs and a time limit per step, the
+network (`none`, the default, or `internal`), extra host folders (read-only,
+and only inside folders you list in Settings ▸ Agents, which takes your
+security key; your home, credential folders, the app's folders, projects
+and engine sockets are refused whatever is listed), and which test reports
+and artifacts come back. A definition that asks for more is refused with
+the reason, and every job is part of the stack's trust: a changed job asks
+for trust again before it runs.
+
+An agent asks with `run_stack_job` (MCP), `POST /stack/jobs`, or the
+`chappa-job` command a contained agent finds on its path. The app takes the
+snapshot itself from the agent's own worktree (its commit plus every
+change, untracked files included, ignored files left out, links never
+followed out of it, size-capped), loads it read-only into a fresh volume,
+runs the steps, and keeps the log, the reports and the artifacts in a
+folder of its own with a record of what ran (the commit and patch hash, the
+image and its digest, the caps, the network, each step's exit and time).
+Jobs get no credentials. Jobs of one stack instance wait in one queue and
+run one at a time; an agent runs only its own project's jobs, for its own
+instance, and reads back only its own. The person runs, follows and
+cancels jobs from the stack's Jobs page in the Environment view. Package
+registries and private feeds (`network: registries`) are not offered yet:
+fill a cache first or use `internal`.
+
+Settings ▸ Agents ▸ "Stack jobs" decides whether agents may ask for host
+jobs at all ("container jobs only", the default, or "host jobs, each with
+your key"); changing it asks for your security key, and a hand-edited
+setting counts for nothing. A job of another project's instance is
+refused.
 
 One guard rail raises that bar for Claude Code tools: at each launch the
 app hands the CLI deny rules for the app's own folders and your other open

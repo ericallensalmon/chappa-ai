@@ -779,6 +779,59 @@ impl Projects {
         })
     }
 
+    /// The stack definitions a job of project `id` may run from, with
+    /// the hash each was trusted at: the folders its stack runner commands
+    /// serve (so the definition is part of the project's trust hash), and
+    /// only while the project's content on disk is what the person
+    /// trusted. Refused (with the reason) otherwise: a changed job asks for
+    /// trust again before it runs.
+    pub fn job_definitions(&self, id: u32) -> Result<Vec<(PathBuf, String)>, String> {
+        let root = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "projects state poisoned".to_owned())?;
+            inner
+                .store
+                .as_ref()
+                .and_then(|s| s.get(id))
+                .map(|p| p.path.clone())
+                .ok_or_else(|| format!("no project {id}"))?
+        };
+        let (yml, file_hash) = ProjectYml::load_with_trust_hash(&root)
+            .map_err(|e| format!("the project file does not load: {e}"))?;
+        let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
+        let served: Vec<(PathBuf, String)> = stacks
+            .iter()
+            .filter_map(|s| s.runnable_hash().map(|h| (s.folder.clone(), h)))
+            .collect();
+        if served.is_empty() {
+            return Err(
+                "no stack runner command of this project serves a stack definition, so its jobs are not under the project's trust"
+                    .to_owned(),
+            );
+        }
+        let hash = crate::stack_trust::project_trust_hash(
+            &file_hash,
+            &stacks,
+            ScanConfigSource::of(&root, &yml).as_ref(),
+            &crate::stack_trust::command_scripts(&root, &yml.processes),
+        );
+        let trusted = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|i| i.store.as_ref().map(|s| trusted_content(s, id, &hash)))
+            .unwrap_or(false);
+        if !trusted {
+            return Err(
+                "the project's stack definition is not the one you trusted; trust the project again before its jobs run"
+                    .to_owned(),
+            );
+        }
+        Ok(served)
+    }
+
     fn store<'a>(&'a self) -> Result<std::sync::MutexGuard<'a, Inner>, ControlError> {
         let inner = self
             .inner
