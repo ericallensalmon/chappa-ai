@@ -29,7 +29,7 @@
 
 import { mountPageHeader, type PageHeader } from "../page_header";
 import type { ActionTarget } from "./needs_you";
-import { paintLinkedText } from "./issue_links";
+import { paintLinkedText, type IssueLinkSource } from "./issue_links";
 import { withPanels } from "./panel_view";
 import { prId, type PrGroup, type PrRow, type PrsModel, type PrsTab } from "./prs_model";
 import { SectionsBlock, paintBanners } from "./sections";
@@ -829,7 +829,7 @@ class PrPage implements Subpage {
   private sig = "";
 
   constructor(
-    deps: SourceViewDeps,
+    private readonly deps: SourceViewDeps,
     private readonly view: PrsView,
     row: PrRow,
     onBack: () => void,
@@ -887,10 +887,18 @@ class PrPage implements Subpage {
       version: version(p.sourceId),
     });
     const items = input.workItems?.get(row.id) ?? [];
-    const sig = JSON.stringify([row, items]);
+    // Which keys link depends on the sources' trust and rules too.
+    const rules = input.sources?.map((s: IssueLinkSource) => [s.id, s.trusted, s.issueKeys ?? null]) ?? null;
+    const sig = JSON.stringify([row, items, rules]);
     if (sig === this.sig) return;
     this.sig = sig;
-    this.header.setTitle(`${row.number} ${row.title}`);
+    // The title, branch and why lines are the PR's own text: a key a
+    // trusted source declares is a link in them, as on the row.
+    const linked = (el: HTMLElement, text: string): HTMLElement => {
+      paintLinkedText(el, text, input.sources, this.deps);
+      return el;
+    };
+    linked(this.header.title, `${row.number} ${row.title}`);
     this.info.textContent = "";
     const grid = document.createElement("dl");
     grid.className = "chappa-dt-page-grid";
@@ -907,9 +915,9 @@ class PrPage implements Subpage {
     add("Repo", `${row.repo} (${prForgeLine(row)})`);
     add("Number", row.number);
     add("Author", row.author);
-    add("Branch", row.branch ?? "");
+    if (row.branch) add("Branch", [linked(document.createElement("span"), row.branch)]);
     add("Status", row.status.map(chipEl));
-    add("Why", row.why.join("\n"));
+    if (row.why.length) add("Why", [linked(document.createElement("span"), row.why.join("\n"))]);
     add("Votes", [row.votes.summary, row.votes.me].filter(Boolean).join("; "));
     add("Reviewers", row.reviewers.map((r) => `${r.name}${r.isGroup ? " (team)" : ""}: ${r.vote === "none" ? "no vote" : r.vote}${r.required ? ", required" : ""}`).join("\n"));
     add("Comments", row.comments ? `${row.comments.text}${row.comments.forMe ? `, ${row.comments.forMe} for me` : ""}` : "");

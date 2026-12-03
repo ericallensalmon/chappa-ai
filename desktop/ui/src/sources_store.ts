@@ -181,6 +181,10 @@ export function trustMessage(source: Source, trust: SourceTrust): string {
   if (trust.ownerUpdates) {
     lines.push("", "It is sent the rows of other sources' items it adds to, each time one changes.");
   }
+  if (trust.issueKeys) {
+    lines.push("", "Issue keys it turns into links, in any source's titles, branches and text:");
+    lines.push(`    keys like ${trust.issueKeys.pattern}`, `    open on ${trust.issueKeys.host}`);
+  }
   for (const entry of content.filter((e) => !isChange(e))) lines.push("", ...entry.split("\n"));
   lines.push("", `Trust covers exactly this: ${trust.hash.slice(0, 16)}…`, "A change to any of it asks again.");
   // Every value is the source's own text: a line break or control

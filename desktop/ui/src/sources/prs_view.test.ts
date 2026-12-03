@@ -483,6 +483,45 @@ describe("issue keys in PR titles and branches", () => {
       v.dispose();
     }
   });
+
+  /** The fixture with PR #5's why line naming a key. */
+  const withWhy = () => {
+    const prs = fixture("prs") as unknown as { items: Record<string, unknown>[] };
+    const five = prs.items.find((p) => p.number === "#5")!;
+    five.reasons = ["Reopens ABC-9 <b>later</b>"];
+    return [payload("fx", prs, { sourceLabel: "Fixture" })];
+  };
+  const openPage = (v: PrsView): HTMLElement => {
+    row(v, "github/owner/repo/#5").querySelector<HTMLElement>(".chappa-pr-c-votes")!.click();
+    return v.host.querySelector<HTMLElement>(".chappa-pr-page")!;
+  };
+
+  it("the PR's page links the keys in its title, branch and why lines, as text otherwise", () => {
+    const d = deps();
+    const v = new PrsView(d);
+    v.update(input(withWhy(), { sources: [tracker()] }));
+    const page = openPage(v);
+    const title = page.querySelector<HTMLElement>(".chappa-page-title")!;
+    expect(title.textContent).toBe("#5 Change 5, follows up ABC-77");
+    expect([...title.querySelectorAll<HTMLElement>(".chappa-issue-link")].map((l) => l.dataset.url)).toEqual(["https://registry.example/browse/ABC-77"]);
+    const field = (name: string) => page.querySelector<HTMLElement>(`.chappa-dt-page-grid dd[data-field="${name}"]`)!;
+    expect([...field("Branch").querySelectorAll<HTMLElement>(".chappa-issue-link")].map((l) => l.textContent)).toEqual(["ABC-3"]);
+    const why = field("Why");
+    expect(why.textContent).toBe("Reopens ABC-9 <b>later</b>");
+    expect(why.querySelector("b")).toBeNull();
+    const key = why.querySelector<HTMLElement>(".chappa-issue-link")!;
+    expect(key.textContent).toBe("ABC-9");
+    key.click();
+    expect(d.openLink).toHaveBeenCalledWith("fx", "https://registry.example/browse/ABC-9");
+    // The page stays open: a key opens the tracker, nothing else.
+    expect(v.host.querySelector(".chappa-pr-page")).toBe(page);
+    // Trust withdrawn: the same page draws them as plain text.
+    v.update(input(withWhy(), { sources: [tracker({ trusted: false })] }));
+    expect(page.querySelector(".chappa-issue-link")).toBeNull();
+    expect(title.textContent).toBe("#5 Change 5, follows up ABC-77");
+    expect(field("Why").textContent).toBe("Reopens ABC-9 <b>later</b>");
+    v.dispose();
+  });
 });
 
 describe("PrsView: the summary line and what a source declares about its page", () => {

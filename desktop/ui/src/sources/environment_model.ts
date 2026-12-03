@@ -178,6 +178,10 @@ export interface EnvAlert {
   /** It only restates a component's red state (`kind: "state"`): the
    *  problem banner says it, so the header does not draw it again. */
   state: boolean;
+  /** It restates a fact the source marks with a severity (`kind: "fact"`):
+   *  the quieter header's verdict counts that fact, not the alert too. The
+   *  line still shows, as it always did. */
+  fact: boolean;
 }
 
 export interface EnvRow {
@@ -392,6 +396,7 @@ function readAlerts(v: unknown): EnvAlert[] {
       severity: a.severity === "bad" ? ("bad" as const) : ("warn" as const),
       componentId: text(a.componentId) || null,
       state: a.kind === "state",
+      fact: a.kind === "fact",
     }));
 }
 
@@ -688,9 +693,10 @@ export function quietHeader(facts: Section[], summary: unknown, rows: EnvRow[], 
     if (list.length) details.push({ section: s, entries: list });
   }
   // An alert naming a component already in a red state adds nothing to
-  // the count; one that only restates a state never does.
+  // the count; one that only restates a state, or a fact counted above,
+  // never does.
   const red = new Set(rows.filter((r) => r.red).map((r) => r.id));
-  const extra = alerts.filter((a) => !a.state && !(a.componentId && red.has(a.componentId)));
+  const extra = alerts.filter((a) => !a.state && !a.fact && !(a.componentId && red.has(a.componentId)));
   const problems = red.size + entries.filter((e) => e.severity === "problem").length + extra.filter((a) => a.severity === "bad").length;
   const warnings = entries.filter((e) => e.severity === "warning").length + extra.filter((a) => a.severity === "warn").length;
   const okChecks = checks.filter((c) => c.severity === "ok").length;

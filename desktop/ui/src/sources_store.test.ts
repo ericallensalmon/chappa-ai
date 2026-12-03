@@ -131,6 +131,13 @@ describe("labels", () => {
     expect(offering).not.toContain("each time one changes");
     // Being sent other sources' rows is part of it too.
     expect(trustMessage(s, { ...s.trust!, ownerUpdates: true })).toContain("It is sent the rows of other sources' items it adds to, each time one changes.");
+    // Which text becomes a link, and the host it opens on, is part of it.
+    expect(text).not.toContain("Issue keys");
+    const keyed = trustMessage(s, {
+      ...s.trust!,
+      issueKeys: { pattern: "[A-Z]{2,5}-\\d{1,6}", url: "https://tracker.example/browse/{key}", host: "tracker.example" },
+    });
+    expect(keyed).toContain("Issue keys it turns into links, in any source's titles, branches and text:\n    keys like [A-Z]{2,5}-\\d{1,6}\n    open on tracker.example\n");
     // An any-port entry says what it covers.
     const anyPort = trustMessage(s, { ...s.trust!, linkHosts: ["dev.example.test:*", "localhost:*", "dev.example.test:14001"] });
     expect(anyPort).toContain("    any port on dev.example.test\n");

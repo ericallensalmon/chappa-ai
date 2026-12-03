@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   STATE_ORDER,
@@ -133,7 +136,7 @@ describe("environment model: blocks, groups, cells", () => {
     expect(byId.get("web")!.source!.text).toBe("source · main");
     expect(byId.get("db")!.probe).toMatchObject({ up: false, status: 503, text: "health down: 503 fails the health rule" });
     expect(byId.get("db")!.source).toMatchObject({ mode: "prebuilt", text: "prebuilt · registry.example/db:16" });
-    expect(byId.get("db")!.alerts).toEqual([{ text: "db is unhealthy", severity: "bad", componentId: "db", state: false }]);
+    expect(byId.get("db")!.alerts).toEqual([{ text: "db is unhealthy", severity: "bad", componentId: "db", state: false, fact: false }]);
     expect(byId.get("queue")!.details).toEqual(["7 restarts", "exit 1"]);
     expect(byId.get("migrate")!.oneshot).toBe(true);
     expect(byId.get("api")!.oneshot).toBe(false);
@@ -236,7 +239,7 @@ describe("environment model: lenient reads", () => {
     expect(rows(b).length).toBe(1);
     expect(m.freshness.errors).toEqual(["3 components could not be read"]);
     expect(b.header).toEqual([]);
-    expect(b.alerts).toEqual([{ text: "loud", severity: "warn", componentId: null, state: false }]);
+    expect(b.alerts).toEqual([{ text: "loud", severity: "warn", componentId: null, state: false, fact: false }]);
     expect(b.facts).toEqual([]);
     expect(b.banners).toEqual([]);
   });
@@ -474,6 +477,41 @@ describe("the quieter status header", () => {
       ["runner", ["Instance", "Slot", "Ports"]],
       ["network", ["VPN", "Bridge"]],
     ]);
+  });
+
+  it("the built-in stack runner's answer gets the quieter header", () => {
+    // The runner's own recorded answer (its snapshot test keeps it current).
+    const path = join(dirname(fileURLToPath(import.meta.url)), "../../../chappa-stack/tests/snapshots/environment.json");
+    const answer = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    const q = quietOf(buildEnvironmentModel([payload("stack", answer, { sourceLabel: "Stack" })]).blocks[0]);
+    // A one-off that ran counts as up; the failed one as down, and it is
+    // one of the four components the verdict counts as problems.
+    expect(q.counts.map((c) => c.text)).toEqual(["3 up", "1 starting", "4 down", "1 stopped"]);
+    expect(q.verdict).toMatchObject({ text: "4 problems", tone: "bad", problems: 4, warnings: 1 });
+    // Data not checked is the one thing beside it; healthy checks fold in.
+    expect(q.chips.map((e) => `${e.severity}:${e.label}`)).toEqual(["warning:Data"]);
+    expect(q.checks.map((e) => `${e.severity}:${e.label}`)).toEqual(["warning:Data", "ok:docker", "ok:Hosts entry"]);
+    expect(q.identity.map((e) => e.value)).toEqual(["dev.example.test", "ABC-1", "main"]);
+    expect(q.identity[0].link?.url).toBe("http://dev.example.test:15000");
+    expect(q.details.map((d) => [d.section.id, d.entries.map((e) => e.label)])).toEqual([
+      ["stack", ["Instance", "Slot", "Definition"]],
+      ["engines", ["docker"]],
+      ["hosts", ["Hosts entry"]],
+    ]);
+  });
+
+  it("an alert that restates a marked fact counts once, and its line still shows", () => {
+    const at = (kind?: string) =>
+      buildEnvironmentModel([
+        env([{ id: "a", group: "g", state: "up" }], {
+          facts: facts([{ label: "docker", value: "not reachable (no socket)", severity: "problem", placement: "details" }]),
+          alerts: [{ text: "docker is not reachable: no socket", severity: "bad", ...(kind ? { kind } : {}) }],
+        }),
+      ]).blocks[0];
+    expect(quietOf(at("fact")).verdict).toMatchObject({ text: "1 problem", problems: 1 });
+    expect(at("fact").alerts.map((a) => [a.text, a.fact, a.state])).toEqual([["docker is not reachable: no socket", true, false]]);
+    // Without the mark the alert is a cause of its own.
+    expect(quietOf(at()).verdict).toMatchObject({ text: "2 problems", problems: 2 });
   });
 
   it("a fact sent twice is said once", () => {

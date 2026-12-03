@@ -3,8 +3,8 @@
 // toned chips, one muted line of what the runner is (instance, slot, bound
 // item), its facts as toned chips that wrap with a badge per status the
 // source summarises (data safety, secret scan), one short banner naming the
-// components in a red state, its banners and alerts, and the stack-wide
-// actions) over a dense table: one line per component,
+// components in a red state, its banners and alerts) over a dense table: one
+// line per component,
 // grouped as the source groups them, each group folding away under a header
 // that says how many of its components are up and carries the group's own
 // actions. The app hands the page a plain model on every change and only
@@ -21,6 +21,9 @@
 // Components that are not deployed are hidden behind a toggle per stack;
 // shown, they sit dimmed in their own groups. The toggle and each group's
 // fold are remembered per stack.
+//
+// The stack-wide actions (and any a source's manifest declares for the
+// header) are buttons in the page header, as on the other source views.
 //
 // Banners are drawn by the shared section renderer with their actions
 // judged as the view's own; the facts' sections, with their actions, are on
@@ -46,6 +49,7 @@ import { withPanels } from "./panel_view";
 import type { Tone } from "./prs_model";
 import { SectionsBlock, actionIds, linkButton, paintBanners } from "./sections";
 import type { Section, Severity } from "./types";
+import { headerTargets, type LayoutSource } from "./view_layout";
 import { ActionsCell, ViewFrame, chipEl, openChecked, paintEmpty, placeAt, truncate, type SourceViewDeps, type Subpage } from "./view_common";
 
 export interface EnvironmentViewInput {
@@ -58,8 +62,9 @@ export interface EnvironmentViewInput {
   /** Bumped per source whenever its payload was re-read. */
   versions: Record<string, number>;
   /** The listed sources: the hosts each may link to (the identity line's
-   *  hostname is a link only on one of them) and their issue keys. */
-  sources?: readonly IssueLinkSource[];
+   *  hostname is a link only on one of them), their issue keys, and the
+   *  header actions their manifests declare for the view. */
+  sources?: readonly (IssueLinkSource & LayoutSource)[];
 }
 
 /** The table's columns, in order (the last, unlabelled, holds the row's
@@ -77,7 +82,6 @@ export const ENVIRONMENT_CSS = `
 .chappa-env-source{font:600 var(--ui-size-title) var(--ui-font-sans);color:var(--env-fg);}
 .chappa-env-chips{display:flex;flex-wrap:wrap;gap:4px;}
 .chappa-env-chips .chappa-sv-chip{font-size:var(--ui-size-caption);padding:1px 8px;}
-.chappa-env-stack-actions{margin-left:auto;}
 .chappa-env-meta{display:flex;align-items:baseline;gap:8px;min-width:0;font:var(--ui-size-caption) var(--ui-font-sans);color:var(--env-faint);}
 .chappa-env-meta[hidden]{display:none;}
 .chappa-env-meta-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -236,7 +240,6 @@ interface BlockRefs {
   el: HTMLElement;
   source: HTMLElement;
   chips: HTMLElement;
-  actions: ActionsCell;
   meta: HTMLElement;
   metaText: HTMLElement;
   metaToggle: HTMLButtonElement;
@@ -467,6 +470,16 @@ export class EnvironmentView {
     if (!input) return;
     const { model } = input;
     this.frame.paintStatus(model.freshness, model.needsUpdate, this.deps.now());
+    // The page header holds each shown stack's own buttons: what its
+    // manifest declares for the header, then what its answer offers the
+    // whole stack (its top-level `actions`; banner and section actions
+    // share the key and stay where they are drawn).
+    const header = headerTargets(
+      input.sources,
+      model.blocks.map((b) => ({ sourceId: b.sourceId, sourceLabel: b.sourceLabel, own: b.actionIds })),
+      "environment",
+    );
+    this.frame.paintHeaderActions(this.ui, header, header.map((t) => `${t.sourceId}:${input.versions[t.sourceId] ?? 0}`).join(","));
     const liveBlocks = new Set<string>();
     const liveGroups = new Set<string>();
     const liveRows = new Set<string>();
@@ -514,9 +527,7 @@ export class EnvironmentView {
     const titleline = el("div", "chappa-env-titleline");
     const source = el("span", "chappa-env-source");
     const chips = el("span", "chappa-env-chips");
-    const actions = new ActionsCell(this.ui);
-    actions.el.classList.add("chappa-env-stack-actions");
-    titleline.append(source, chips, actions.el);
+    titleline.append(source, chips);
     const meta = el("div", "chappa-env-meta");
     const metaTextEl = el("span", "chappa-env-meta-text");
     const metaToggle = document.createElement("button");
@@ -571,7 +582,6 @@ export class EnvironmentView {
       el: root,
       source,
       chips,
-      actions,
       meta,
       metaText: metaTextEl,
       metaToggle,
@@ -600,9 +610,9 @@ export class EnvironmentView {
 
   private paintBlock(refs: BlockRefs, b: EnvBlock, version: string): void {
     refs.block = b;
-    // The view's own target: the stack-wide actions and its banners' (no key).
+    // The view's own target (no key): its banners' and sections' actions.
+    // The stack-wide ones are the page header's (see `paint`).
     const own: ActionTarget = { sourceId: b.sourceId, sourceLabel: b.sourceLabel, view: "environment", key: null };
-    refs.actions.load(b.actionIds.length ? [own] : [], version, b.actionIds);
     paintBanners(refs.banners, this.ui, b.banners.map((banner) => ({ banner, ctx: { sourceId: b.sourceId, target: own, version } })));
     const quiet = b.quiet;
     const open = b.statuses.filter((s) => this.statusShown(b.sourceId, s, quiet !== null));

@@ -492,6 +492,11 @@ finding_keys_is_one_pass_on_hostile_text
 the_issue_url_must_open_on_a_declared_host_with_the_key_after_it
 issue_keys_are_checked_against_the_declared_hosts_when_the_manifest_is_read
 
+# What a source's issue keys turn into links, and where they open, is part
+# of what the person trusts: adding or changing them asks again, and a
+# source without them keeps the trust it had.
+issue_keys_are_part_of_what_trust_covers_and_a_source_without_them_keeps_its_hash
+
 # A view's header actions are its own actions and nothing more: judged,
 # confirmed and gated on the one action path, never a row's, never
 # shadowed by a payload action of the same id, and a header panel widens
@@ -593,6 +598,16 @@ no markup from a source reaches the page through a column label, a cell, a link 
 header buttons: the declared ids of the view's own actions, from Rust's verdicts; a change confirms before it runs
 header buttons of the shown source only, as the view's own; a change confirms before it runs
 primary row buttons: at most two, only those the row carries, disabled with the reason, never run on their own
+
+# The trust prompt names everything trust covers, issue keys included; a
+# PR's page links keys only for a trusted source and draws its text as
+# text; the Environment page header draws only a stack's declared and
+# stack-wide actions (not its banners'), a change confirms first, and two
+# stacks' same-named buttons each name their source.
+builds the trust prompt from exactly what the hash covers
+the PR's page links the keys in its title, branch and why lines, as text otherwise
+header buttons: the manifest's declared ones, then the answer's stack-wide ones, in the page header only; a change confirms first
+two stacks offering the same header action each name their source on the button
 
 [node]
 gh missing gives an empty list and one clear error

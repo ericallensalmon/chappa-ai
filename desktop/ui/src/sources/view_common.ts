@@ -483,6 +483,12 @@ export class ActionsCell {
           order.push(fresh);
         }
       }
+      // Two sources' buttons with the same label (two stacks' "Bring up"
+      // in one page header) each name their source, so a click is never a
+      // guess about which one runs.
+      const singles = order.map((item) => (Array.isArray(item) ? (item.length === 1 ? item[0] : null) : item));
+      const sourcesOf = new Map<string, Set<string>>();
+      for (const o of singles) if (o) sourcesOf.set(o.state.label, (sourcesOf.get(o.state.label) ?? new Set()).add(o.t.sourceId));
       for (const item of order) {
         if (Array.isArray(item) && item.length > 1) {
           this.el.appendChild(this.offerButton(item));
@@ -495,7 +501,8 @@ export class ActionsCell {
         btn.dataset.action = entry.action.id;
         btn.dataset.source = t.sourceId;
         if (t.owner) btn.dataset.owner = t.owner;
-        btn.textContent = state.asksFirst ? `${state.label}…` : state.label;
+        const label = (sourcesOf.get(state.label)?.size ?? 0) > 1 ? `${state.label} (${t.sourceLabel})` : state.label;
+        btn.textContent = state.asksFirst ? `${label}…` : label;
         btn.title = many ? `${state.title} (${t.sourceLabel})` : state.title;
         btn.disabled = state.disabled;
         btn.addEventListener("mousedown", (e) => e.preventDefault());

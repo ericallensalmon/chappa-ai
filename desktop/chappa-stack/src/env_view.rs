@@ -33,6 +33,17 @@
 //! other link: only the stack's own hostname (loopback names when it has
 //! none).
 //!
+//! Every fact row (or its section) says how loud it is, `severity` `ok` /
+//! `warning` / `problem` / `info`, and where the view's quieter header puts
+//! it, `placement` `header` / `details`: engines reachable or not, memory
+//! over budget, relay refusals and problems, the hosts entry and data safety
+//! are checks the verdict counts; the hostname (with the stack's browser
+//! link), the bound item and the channel are the identity line; instance,
+//! slot, ports, definition, scripts, engine details and relay listeners are
+//! `info` under Details. An alert that only restates such a fact carries
+//! `kind: fact`, so the verdict counts the cause once. Every older field is
+//! sent as it was: a view that reads none of these draws what it always did.
+//!
 //! `summary` is left out: the view counts the components itself, and a
 //! summary is only worth sending when it knows more than the rows do.
 
@@ -492,6 +503,8 @@ fn script_facts(inp: &EnvInputs<'_>) -> Vec<Value> {
         out.push(json!({
             "id": format!("script-{}", r.status.id),
             "title": label,
+            "severity": "info",
+            "placement": "details",
             "rows": rows,
         }));
     }
@@ -635,6 +648,49 @@ fn toned_row(label: &str, value: impl Into<String>, tone: &str) -> Value {
     json!({ "label": label, "value": value.into(), "tone": tone })
 }
 
+/// `row` with how loud it is (`ok` / `warning` / `problem` / `info`) and,
+/// when given, where the view's quieter header puts it (`header` /
+/// `details`). A view that reads neither draws the row as before.
+fn marked(mut row: Value, severity: &str, placement: Option<&str>) -> Value {
+    row["severity"] = severity.into();
+    if let Some(p) = placement {
+        row["placement"] = p.into();
+    }
+    row
+}
+
+/// The severity a section tone reads as.
+fn tone_severity(tone: &str) -> &'static str {
+    match tone {
+        "ok" => "ok",
+        "warn" => "warning",
+        "bad" => "problem",
+        _ => "info",
+    }
+}
+
+/// Whether a reachable engine runs another OS mode than its group needs.
+fn wrong_os(inp: &EnvInputs<'_>, name: &str, f: &EngineFacts) -> bool {
+    matches!(
+        (inp.loaded.stack.os_for_engine(name), f.os),
+        (Some(needed), Some(actual)) if needed != actual
+    )
+}
+
+/// The browser link the stack's hostname opens: the first `url` output a
+/// component reports on that host (any port), else none.
+fn hostname_link(inp: &EnvInputs<'_>, hostname: &str) -> Option<String> {
+    inp.reports
+        .iter()
+        .flat_map(|r| r.links.iter())
+        .find(|(key, url)| {
+            *key == "url"
+                && is_own_link(inp.loaded, url)
+                && authority(url).is_some_and(|a| host_of(&a).eq_ignore_ascii_case(hostname))
+        })
+        .map(|(_, url)| url.clone())
+}
+
 /// `1 component`, `56 components`.
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
@@ -667,14 +723,27 @@ fn facts(inp: &EnvInputs<'_>) -> Vec<Value> {
             block_start + u32::from(stack.slots.port_stride).max(1) - 1
         ),
     ));
+    // The hostname (opening the stack in the browser), the bound item and
+    // the channel are the one identity line of the quieter header; the
+    // rest of this section is under its Details.
     if let Some(h) = &stack.hostname {
-        rows.push(row("Hostname", h.clone()));
+        let mut r = marked(row("Hostname", h.clone()), "info", Some("header"));
+        if let Some(url) = hostname_link(inp, h) {
+            r["links"] = json!([{ "label": h, "url": url }]);
+        }
+        rows.push(r);
     }
-    rows.push(row(
-        "Bound item",
-        inp.obs.intent.item.clone().unwrap_or_else(|| "none".into()),
+    let bound = inp.obs.intent.item.clone();
+    rows.push(marked(
+        row("Bound item", bound.clone().unwrap_or_else(|| "none".into())),
+        "info",
+        bound.is_some().then_some("header"),
     ));
-    rows.push(row("Channel", inp.channel.to_string()));
+    rows.push(marked(
+        row("Channel", inp.channel.to_string()),
+        "info",
+        Some("header"),
+    ));
     let file = loaded
         .file
         .strip_prefix(&loaded.dir)
@@ -688,6 +757,8 @@ fn facts(inp: &EnvInputs<'_>) -> Vec<Value> {
         "id": "stack",
         "kind": "meta",
         "title": format!("Stack {} · slot {}", loaded.stack_name, inp.inst.slot),
+        "severity": "info",
+        "placement": "details",
         "rows": rows,
     }));
 
@@ -698,6 +769,13 @@ fn facts(inp: &EnvInputs<'_>) -> Vec<Value> {
             None => None,
             Some(f) if !f.reachable => Some("bad"),
             Some(_) => Some("ok"),
+        };
+        // Reachable is a check the verdict counts; one that runs the wrong
+        // OS mode is a problem too (its alert says which).
+        let severity = match f {
+            None => "info",
+            Some(f) if !f.reachable || wrong_os(inp, name, f) => "problem",
+            Some(_) => "ok",
         };
         let value = match f {
             None => "checking…".to_string(),
@@ -727,10 +805,14 @@ fn facts(inp: &EnvInputs<'_>) -> Vec<Value> {
                 }
             }
         };
-        engine_rows.push(match tone {
-            Some(t) => toned_row(name, value, t),
-            None => row(name, value),
-        });
+        engine_rows.push(marked(
+            match tone {
+                Some(t) => toned_row(name, value, t),
+                None => row(name, value),
+            },
+            severity,
+            None,
+        ));
     }
     for (name, needed) in &memory {
         if *needed == 0 {
@@ -752,16 +834,39 @@ fn facts(inp: &EnvInputs<'_>) -> Vec<Value> {
         };
         let label = format!("Memory on {name}");
         engine_rows.push(match budget {
-            Some(b) if u64::from(*needed) > b => toned_row(&label, value, "warn"),
-            _ => row(&label, value),
+            Some(b) if u64::from(*needed) > b => {
+                marked(toned_row(&label, value, "warn"), "warning", None)
+            }
+            _ => marked(row(&label, value), "info", None),
         });
     }
     if !engine_rows.is_empty() {
-        sections.push(json!({ "id": "engines", "title": "Engines", "rows": engine_rows }));
+        sections.push(json!({
+            "id": "engines",
+            "title": "Engines",
+            "placement": "details",
+            "rows": engine_rows,
+        }));
     }
 
     if let Some(relay) = &inp.relay {
         sections.push(relay_section(relay, "none (nothing is running)"));
+    }
+
+    // Whether the hostname resolves here: a check, folded so a view that
+    // reads no severity keeps it out of its facts line.
+    if let Some(h) = &inp.hosts {
+        sections.push(json!({
+            "id": "hosts",
+            "title": "Hosts entry",
+            "collapsed": true,
+            "placement": "details",
+            "rows": [marked(
+                row("Hosts entry", h.reason()),
+                if h.ok() { "ok" } else { "warning" },
+                None,
+            )],
+        }));
     }
 
     sections.extend(script_facts(inp));
@@ -872,6 +977,7 @@ fn data_safety_facts(s: &InstanceSafety) -> Value {
         "id": "data-safety",
         "title": "Data safety",
         "status": { "label": "Data", "text": state_words(s.state), "tone": tone },
+        "severity": tone_severity(tone),
         "rows": rows,
     });
     if !actions.is_empty() {
@@ -933,6 +1039,7 @@ pub fn relay_section(relay: &RelayState, idle: &str) -> Value {
             .any(|g| g.engine == key.0 && g.gateway == key.1 && g.refused > 0)
         {
             r["badges"] = json!([badge("refused", "warn", None)]);
+            r = marked(r, "warning", None);
         }
         rows.push(r);
         seen.push(key);
@@ -945,12 +1052,19 @@ pub fn relay_section(relay: &RelayState, idle: &str) -> Value {
             "label": p.engine,
             "value": p.text,
             "badges": [badge("problem", "bad", None)],
+            "severity": "problem",
         }));
     }
     if rows.is_empty() {
         rows.push(row("Listeners", idle));
     }
-    json!({ "id": "relay", "title": "Relay", "rows": rows })
+    json!({
+        "id": "relay",
+        "title": "Relay",
+        "severity": "info",
+        "placement": "details",
+        "rows": rows,
+    })
 }
 
 /// The alerts of the relay's problems.
@@ -958,7 +1072,7 @@ pub fn relay_alerts(relay: &RelayState) -> Vec<Value> {
     relay
         .problems
         .iter()
-        .map(|p| json!({ "text": p.text, "severity": "bad" }))
+        .map(|p| json!({ "text": p.text, "severity": "bad", "kind": "fact" }))
         .collect()
 }
 
@@ -973,9 +1087,14 @@ fn data_safety_alerts(s: &InstanceSafety) -> Vec<Value> {
         let effect = data_safety::policy_effect(c.policy)
             .map(|e| format!(" — {e}"))
             .unwrap_or_default();
-        out.push(
-            json!({ "text": format!("{text}{effect}"), "severity": severity, "componentId": c.id }),
-        );
+        // The Data status says it once for the verdict; each line still
+        // names its component.
+        out.push(json!({
+            "text": format!("{text}{effect}"),
+            "severity": severity,
+            "componentId": c.id,
+            "kind": "fact",
+        }));
     }
     out
 }
@@ -1081,16 +1200,20 @@ fn alerts(inp: &EnvInputs<'_>, components: &[Value]) -> Vec<Value> {
     }
     for (name, f) in &inp.facts {
         let Some(f) = f else { continue };
+        // `kind: fact`: the engine's own fact row is the problem the
+        // verdict counts; this line says why.
         if !f.reachable {
             out.push(json!({
                 "text": format!("{name} is not reachable: {}", f.reason.clone().unwrap_or_default()),
                 "severity": "bad",
+                "kind": "fact",
             }));
         } else if let (Some(needed), Some(actual)) = (inp.loaded.stack.os_for_engine(name), f.os) {
             if needed != actual {
                 out.push(json!({
                     "text": format!("{name} runs {actual} containers; its group needs {needed} containers"),
                     "severity": "bad",
+                    "kind": "fact",
                 }));
             }
         }
@@ -1100,7 +1223,7 @@ fn alerts(inp: &EnvInputs<'_>, components: &[Value]) -> Vec<Value> {
     }
     if let Some(h) = &inp.hosts {
         if !h.ok() {
-            out.push(json!({ "text": h.reason(), "severity": "warn" }));
+            out.push(json!({ "text": h.reason(), "severity": "warn", "kind": "fact" }));
         }
     }
     // An engine already reported unreachable explains its own failed

@@ -217,8 +217,10 @@ short sequence of parts that matches in one pass:
 
 A key must not run on into a letter or digit on either side (`ABC-1` is not
 found inside `XABC-12`). A pattern or URL outside these rules makes the
-manifest unusable, with the reason. The entry is not part of what the
-person trusts: it can only point at hosts they already approved.
+manifest unusable, with the reason. The entry is part of what the person
+trusts: the trust prompt shows the pattern and the host its links open on,
+and a source that adds, changes or drops it is asked about again. A source
+without one keeps the trust it had.
 
 Every list response is `{ "freshness": {...}, "items": [...] }` plus
 view-specific fields (`banners`, or for the environment `groups`,
@@ -364,8 +366,12 @@ to the default rather than making the manifest unusable.
   that is not a valid action, or repeats an id, is left out. Use ids no
   action of the answer uses: the header's wins. At most 8. They are not
   part of what the user trusts (a list answer can carry the same
-  actions), so changing them does not ask for trust again. The Work and
-  PRs pages draw them today.
+  actions), so changing them does not ask for trust again. The Work, PRs
+  and Environment pages draw them. On Environment the page header also
+  holds the actions an answer offers the whole stack (its top-level
+  `actions`), after the declared ones; a banner's or a section's actions
+  stay on it. When two stacks shown together offer a button with the same
+  label, each names its stack.
 - **`layout: "table"`** with **`columns`** (Work and PRs): the page draws
   these columns instead of its built-in ones, still grouped as before
   (status groups, PR buckets), each group in the table's order. Columns
@@ -692,6 +698,10 @@ The view draws it as a header over a dense table:
     severity reads its tone (`ok` / `warn` / `bad`, else `info`); rows of
     a folded section and `more` rows default to Details. The same label
     and value sent twice show once.
+  - an alert with `kind: "fact"` restates a fact the source marks with a
+    severity (an engine that cannot be reached, a hosts entry that is
+    wrong): its line still shows, and the verdict counts the fact, not the
+    alert again.
 
   A stack that sends no `severity` keeps the header above, unchanged.
 - **Problem rows**: components in a red state are listed in ONE short

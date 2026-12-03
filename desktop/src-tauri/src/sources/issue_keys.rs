@@ -286,6 +286,20 @@ pub fn check_issue_keys(
     })
 }
 
+impl IssueKeys {
+    /// The `host[:port]` its links open on, lowercased, as the trust
+    /// dialog names it. A checked template always has one; the whole URL
+    /// stands in for it otherwise.
+    pub fn url_host(&self) -> String {
+        self.url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+            .filter(|a| !a.is_empty())
+            .unwrap_or(&self.url)
+            .to_ascii_lowercase()
+    }
+}
+
 /// `localhost` or a loopback IP literal, with or without a port.
 fn is_local_literal(host: &str) -> bool {
     let bare = if let Some(rest) = host.strip_prefix('[') {

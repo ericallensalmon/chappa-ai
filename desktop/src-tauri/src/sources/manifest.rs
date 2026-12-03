@@ -737,12 +737,26 @@ pub struct TrustSummary {
     /// It is sent the rows of other sources' items it adds to, whenever one
     /// changes.
     pub owner_updates: bool,
+    /// What in other rows' text it turns into links, and where they open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_keys: Option<IssueKeysSummary>,
     /// For a launched source: what it runs, by content (its files changed
     /// since it was last trusted first, then every covered file), one
     /// dialog entry each. Empty for an attached source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub content: Vec<String>,
     pub hash: String,
+}
+
+/// What the trust dialog says about a source's issue keys: the pattern
+/// that finds them and the host their links open on (the full template
+/// too, for the record).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueKeysSummary {
+    pub pattern: String,
+    pub url: String,
+    pub host: String,
 }
 
 /// What the trust dialog says about one item action, and what the webview
@@ -843,7 +857,8 @@ fn sorted_item_actions(manifest: &Manifest) -> Vec<&ItemAction> {
 /// `{"id":…,"linkHosts":[sorted],"roots":[sorted],"views":[sorted keys]}`
 /// with exactly those keys in that order and no whitespace, plus
 /// `"itemActions":[…sorted by id]` after `views` when the source offers
-/// any, then `"ownerUpdates":"<path>"` when it asks to be sent owner rows
+/// any, then `"ownerUpdates":"<path>"` when it asks to be sent owner rows,
+/// then `"issueKeys":{"pattern":…,"url":…}` when it links issue keys
 /// (each left out otherwise, so a source without them keeps the hash it was
 /// trusted under). Built by hand rather than through a map so the key order
 /// cannot depend on how `serde_json` was compiled.
@@ -883,14 +898,25 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         ),
         None => String::new(),
     };
+    // Which text becomes a link and where it opens is something the user
+    // approves: a source that adds or changes it is asked about again.
+    let issue_keys = match &manifest.issue_keys {
+        Some(keys) => format!(
+            ",\"issueKeys\":{{\"pattern\":{},\"url\":{}}}",
+            Value::String(keys.pattern.clone()),
+            Value::String(keys.url.clone())
+        ),
+        None => String::new(),
+    };
     format!(
-        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}}}",
+        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}}}",
         Value::String(manifest.id.clone()),
         list(&hosts),
         list(&roots),
         list(&view_names),
         item_actions,
-        owner_updates
+        owner_updates,
+        issue_keys
     )
 }
 
@@ -935,6 +961,11 @@ pub fn trust_summary(manifest: &Manifest) -> TrustSummary {
             })
             .collect(),
         owner_updates: manifest.owner_updates.is_some(),
+        issue_keys: manifest.issue_keys.as_ref().map(|k| IssueKeysSummary {
+            pattern: k.pattern.clone(),
+            url: k.url.clone(),
+            host: k.url_host(),
+        }),
         content: Vec::new(),
         hash: trust_hash(manifest),
     }
@@ -1439,7 +1470,9 @@ mod tests {
 
     #[test]
     fn the_trust_hash_covers_id_hosts_roots_and_view_names_in_canonical_form() {
-        let m = fixture();
+        let mut m = fixture();
+        // Issue keys have their own test; this one is about the base form.
+        m.issue_keys = None;
         assert_eq!(
             canonical_trust_json(&m),
             r#"{"id":"fixture","linkHosts":["dev.example.test","registry.example"],"roots":["/srv/example"],"views":["attention","environment","prs","work"]}"#
@@ -1525,11 +1558,92 @@ mod tests {
                 other => panic!("{bad} must refuse the manifest, got {other:?}"),
             }
         }
-        // Its host is already among the trusted ones, so adding or changing
-        // it does not ask for trust again.
+    }
+
+    /// Which text becomes a link and where it opens is approved like the
+    /// hosts are: adding, changing or dropping `issueKeys` asks again, and
+    /// the dialog names the pattern and the host. A source that declares
+    /// none keeps exactly the canonical form (so the hash) it had before
+    /// issue keys existed.
+    #[test]
+    fn issue_keys_are_part_of_what_trust_covers_and_a_source_without_them_keeps_its_hash() {
+        let m = fixture();
         let mut plain = m.clone();
         plain.issue_keys = None;
-        assert_eq!(trust_hash(&plain), trust_hash(&m));
+        assert_eq!(
+            canonical_trust_json(&plain),
+            r#"{"id":"fixture","linkHosts":["dev.example.test","registry.example"],"roots":["/srv/example"],"views":["attention","environment","prs","work"]}"#
+        );
+        assert_eq!(
+            trust_hash(&plain),
+            project_model::hash::content_hash(canonical_trust_json(&plain).as_bytes())
+        );
+        assert!(trust_summary(&plain).issue_keys.is_none());
+        assert!(
+            serde_json::to_value(trust_summary(&plain))
+                .unwrap()
+                .get("issueKeys")
+                .is_none(),
+            "a source without issue keys sends the dialog nothing new"
+        );
+
+        assert!(
+            canonical_trust_json(&m).ends_with(
+                r#","views":["attention","environment","prs","work"],"issueKeys":{"pattern":"[A-Z]{2,5}-[0-9]{1,6}","url":"https://registry.example/browse/{key}"}}"#
+            ),
+            "{}",
+            canonical_trust_json(&m)
+        );
+        let hash = trust_hash(&m);
+        assert_ne!(hash, trust_hash(&plain), "adding them asks again");
+        let with = |entry: Value| {
+            let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+            v["issueKeys"] = entry;
+            trust_hash(&parse_manifest(&v).unwrap())
+        };
+        assert_eq!(
+            with(
+                json!({"url": "https://registry.example/browse/{key}", "pattern": "[A-Z]{2,5}-[0-9]{1,6}"})
+            ),
+            hash,
+            "the same entry in another key order is no change"
+        );
+        assert_ne!(
+            with(
+                json!({"pattern": "[A-Z]{2,9}-[0-9]{1,6}", "url": "https://registry.example/browse/{key}"})
+            ),
+            hash,
+            "a wider pattern asks again"
+        );
+        assert_ne!(
+            with(
+                json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://registry.example/issues/{key}"})
+            ),
+            hash,
+            "another URL asks again"
+        );
+        assert_ne!(
+            with(
+                json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://dev.example.test/browse/{key}"})
+            ),
+            hash,
+            "another declared host asks again"
+        );
+
+        let summary = trust_summary(&m);
+        assert_eq!(summary.hash, hash);
+        assert_eq!(
+            summary.issue_keys,
+            Some(IssueKeysSummary {
+                pattern: "[A-Z]{2,5}-[0-9]{1,6}".into(),
+                url: "https://registry.example/browse/{key}".into(),
+                host: "registry.example".into(),
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap()["issueKeys"],
+            json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://registry.example/browse/{key}", "host": "registry.example"})
+        );
     }
 
     /// The overlay fixture's manifest: a second source that adds to the

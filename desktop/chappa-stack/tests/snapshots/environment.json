@@ -176,6 +176,7 @@
     },
     {
       "componentId": "db",
+      "kind": "fact",
       "severity": "warn",
       "text": "db keeps data and has no data-safety check"
     }
@@ -798,6 +799,7 @@
     {
       "id": "stack",
       "kind": "meta",
+      "placement": "details",
       "rows": [
         {
           "label": "Instance",
@@ -809,14 +811,26 @@
         },
         {
           "label": "Hostname",
+          "links": [
+            {
+              "label": "dev.example.test",
+              "url": "http://dev.example.test:15000"
+            }
+          ],
+          "placement": "header",
+          "severity": "info",
           "value": "dev.example.test"
         },
         {
           "label": "Bound item",
+          "placement": "header",
+          "severity": "info",
           "value": "ABC-1"
         },
         {
           "label": "Channel",
+          "placement": "header",
+          "severity": "info",
           "value": "main"
         },
         {
@@ -824,18 +838,34 @@
           "value": "chappa.yml"
         }
       ],
+      "severity": "info",
       "title": "Stack env · slot 0"
     },
     {
       "id": "engines",
+      "placement": "details",
       "rows": [
         {
           "label": "docker",
+          "severity": "ok",
           "tone": "ok",
           "value": "v29.0.0 · linux containers · 16.0 GB total"
         }
       ],
       "title": "Engines"
+    },
+    {
+      "collapsed": true,
+      "id": "hosts",
+      "placement": "details",
+      "rows": [
+        {
+          "label": "Hosts entry",
+          "severity": "ok",
+          "value": "dev.example.test resolves to loopback"
+        }
+      ],
+      "title": "Hosts entry"
     },
     {
       "id": "data-safety",
@@ -861,6 +891,7 @@
           "value": "not checked · keeps data; no check declared"
         }
       ],
+      "severity": "warning",
       "status": {
         "label": "Data",
         "text": "not checked",

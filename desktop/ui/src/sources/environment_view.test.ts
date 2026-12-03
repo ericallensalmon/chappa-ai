@@ -229,7 +229,7 @@ describe("EnvironmentView", () => {
     const keys = actions.mock.calls.map((c) => (c as unknown[])[2]);
     expect(keys.filter((k) => k === null).length).toBe(2);
     expect(keys.filter((k) => k !== null)).toEqual(["data", "jobs"]);
-    expect([...v.host.querySelectorAll<HTMLElement>(".chappa-env-stack-actions .chappa-sv-action")].map((b) => b.dataset.action)).toEqual(["up"]);
+    expect([...v.host.querySelectorAll<HTMLElement>(".chappa-sv-header-actions .chappa-sv-action")].map((b) => b.dataset.action)).toEqual(["up"]);
     expect([...v.host.querySelectorAll<HTMLElement>('.chappa-env-group[data-group="data"] .chappa-env-group-actions .chappa-sv-action')].map((b) => b.dataset.action)).toEqual([
       "app:up",
     ]);
@@ -265,7 +265,7 @@ describe("EnvironmentView", () => {
     document.body.appendChild(v.host);
     v.update(input([fx(withActions())]));
     await FLUSH();
-    v.host.querySelector<HTMLButtonElement>('.chappa-env-stack-actions .chappa-sv-action[data-action="up"]')!.click();
+    v.host.querySelector<HTMLButtonElement>('.chappa-sv-header-actions .chappa-sv-action[data-action="up"]')!.click();
     await FLUSH();
     const dialog = document.querySelector<HTMLElement>(".chappa-dialog")!;
     expect(dialog.querySelector(".chappa-dialog-message")?.textContent).toBe("Pull api; start api, db.");
@@ -279,6 +279,86 @@ describe("EnvironmentView", () => {
     await FLUSH();
     expect(d.run).toHaveBeenCalledWith("fx", "environment", null, "up", true, null, undefined, { selection: "picked", pick: ["group:data"] });
     v.host.remove();
+    v.dispose();
+  });
+
+  it("header buttons: the manifest's declared ones, then the answer's stack-wide ones, in the page header only; a change confirms first", async () => {
+    // Rust lists the view's own actions: the declared header ones first,
+    // then the answer's, then a banner's (same key, drawn on its banner).
+    const actions = vi.fn(async (_s: string, _v: string, key: string | null): Promise<ipc.SourceActionDto[]> =>
+      key === null
+        ? [
+            endpoint({ id: "resync", label: "Sync now" }),
+            endpoint({ id: "up", label: "Bring up", mutates: true, confirm: "Bring the stack up?" }),
+            endpoint({ id: "check-images", label: "Check again" }),
+          ]
+        : [],
+    );
+    const d = deps({ actions });
+    const v = new EnvironmentView(d);
+    document.body.appendChild(v.host);
+    const declaring = { id: "fx", label: "Fixture", trusted: true, views: [{ name: "environment", headerActions: ["resync"], layout: null }] } as unknown as ipc.SourceDto;
+    v.update(input([fx(withActions())], { sources: [declaring] }));
+    await FLUSH();
+    const header = v.host.querySelector(".chappa-sv-header .chappa-sv-header-actions")!;
+    expect([...header.querySelectorAll<HTMLElement>(".chappa-sv-action")].map((b) => [b.dataset.action, b.textContent])).toEqual([
+      ["resync", "Sync now"],
+      ["up", "Bring up"],
+    ]);
+    // Nothing of the old per-stack cell remains, and the banner's action
+    // is not drawn in the header.
+    expect(v.host.querySelector(".chappa-env-stack-actions")).toBeNull();
+    expect(v.host.querySelector(".chappa-env-block .chappa-sv-header-actions")).toBeNull();
+    header.querySelector<HTMLButtonElement>('[data-action="resync"]')!.click();
+    await FLUSH();
+    expect(d.run).toHaveBeenLastCalledWith("fx", "environment", null, "resync", false, null);
+    (d.run as ReturnType<typeof vi.fn>).mockClear();
+    header.querySelector<HTMLButtonElement>('[data-action="up"]')!.click();
+    await FLUSH();
+    expect(document.querySelector(".chappa-dialog")?.textContent).toContain("Bring the stack up?");
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+    await FLUSH();
+    expect(d.run).not.toHaveBeenCalled();
+    v.host.remove();
+    v.dispose();
+  });
+
+  it("a stack without header actions draws none, and a source that declares none keeps the answer's buttons", async () => {
+    const actions = vi.fn(async (_s: string, _v: string, key: string | null): Promise<ipc.SourceActionDto[]> =>
+      key === null ? [endpoint({ id: "up", label: "Bring up" }), endpoint({ id: "check-images", label: "Check again" })] : [],
+    );
+    const v = new EnvironmentView(deps({ actions }));
+    const none = body();
+    delete none.actions;
+    v.update(input([fx(none)]));
+    await FLUSH();
+    // An answer that offers no stack-wide action: no header cell.
+    expect(v.host.querySelector(".chappa-sv-header-actions")).toBeNull();
+    expect(actions.mock.calls.filter((c) => (c as unknown[])[2] === null).length).toBe(1); // its banner's
+    v.update(input([fx(withActions())], { versions: { fx: 2 } }));
+    await FLUSH();
+    expect([...v.host.querySelectorAll<HTMLElement>(".chappa-sv-header-actions .chappa-sv-action")].map((b) => b.dataset.action)).toEqual(["up"]);
+    // The answer stops offering it: the header empties.
+    v.update(input([fx(none)], { versions: { fx: 3 } }));
+    await FLUSH();
+    expect(v.host.querySelector(".chappa-sv-header-actions .chappa-sv-action")).toBeNull();
+    v.dispose();
+  });
+
+  it("two stacks offering the same header action each name their source on the button", async () => {
+    const actions = vi.fn(async (): Promise<ipc.SourceActionDto[]> => [endpoint({ id: "up", label: "Bring up" })]);
+    const d = deps({ actions });
+    const v = new EnvironmentView(d);
+    v.update(input([fx(withActions()), fx(withActions(), "two", "Second")], { servedBy: ["Fixture", "Second"], versions: { fx: 1, two: 1 } }));
+    await FLUSH();
+    const buttons = [...v.host.querySelectorAll<HTMLButtonElement>(".chappa-sv-header-actions .chappa-sv-action")];
+    expect(buttons.map((b) => [b.dataset.source, b.textContent])).toEqual([
+      ["fx", "Bring up (Fixture)"],
+      ["two", "Bring up (Second)"],
+    ]);
+    buttons[1].click();
+    await FLUSH();
+    expect(d.run).toHaveBeenLastCalledWith("two", "environment", null, "up", false, null);
     v.dispose();
   });
 

@@ -95,16 +95,19 @@ export function primaryOf(sources: readonly LayoutSource[] | undefined, sourceId
 }
 
 /** The view header's action targets: each shown source whose view declares
- *  header actions, asked for its own (`key` null), only those ids. */
+ *  header actions, asked for its own (`key` null), only those ids. A shown
+ *  entry's `own` ids (the actions its answer offers the whole view, as an
+ *  Environment answer's top-level `actions`) join them after the declared
+ *  ones. */
 export function headerTargets(
   sources: readonly LayoutSource[] | undefined,
-  shown: readonly { sourceId: string; sourceLabel: string }[],
+  shown: readonly { sourceId: string; sourceLabel: string; own?: readonly string[] }[],
   view: string,
 ): (ActionTarget & { only: string[] })[] {
   const out: (ActionTarget & { only: string[] })[] = [];
   for (const p of shown) {
     if (out.some((t) => t.sourceId === p.sourceId)) continue;
-    const only = ids(viewInfo(sources, p.sourceId, view)?.headerActions, Infinity);
+    const only = ids([...ids(viewInfo(sources, p.sourceId, view)?.headerActions, Infinity), ...(p.own ?? [])], Infinity);
     if (only.length) out.push({ sourceId: p.sourceId, sourceLabel: p.sourceLabel, view, key: null, only });
   }
   return out;

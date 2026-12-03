@@ -416,7 +416,9 @@ fn one_answer_holds_all_nine_states_and_every_cell() {
         .collect();
     assert_eq!(state_alerts, ["search", "worker", "mailer", "seed"]);
     let db_alert = env["alerts"].as_array().unwrap().last().unwrap();
-    assert!(db_alert.get("kind").is_none(), "{db_alert}");
+    // It restates the Data status (the verdict counts that once); its line
+    // still names the component.
+    assert_eq!(db_alert["kind"], "fact", "{db_alert}");
     assert_eq!(db_alert["severity"], "warn");
     assert_eq!(
         db_alert["text"],
@@ -487,6 +489,54 @@ fn one_answer_holds_all_nine_states_and_every_cell() {
     assert_eq!(env["facts"][1]["rows"][0]["tone"], "ok");
     // banners: the definition's one warning (db has no data-safety check)
     assert_eq!(env["banners"][0]["id"], "definition-warnings");
+
+    // The quieter header's marks, on top of the fields above (which a view
+    // that reads no severity keeps drawing as it did).
+    let stack = &env["facts"][0];
+    assert_eq!(
+        (&stack["severity"], &stack["placement"]),
+        (&serde_json::json!("info"), &serde_json::json!("details"))
+    );
+    let mark = |label: &str| -> (Value, Value) {
+        let r = stack["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["label"] == label)
+            .unwrap_or_else(|| panic!("no {label} row"));
+        (r["severity"].clone(), r["placement"].clone())
+    };
+    // The identity line: the hostname, the bound item, the channel.
+    for label in ["Hostname", "Bound item", "Channel"] {
+        assert_eq!(
+            mark(label),
+            (Value::from("info"), Value::from("header")),
+            "{label}"
+        );
+    }
+    // The rest of the runner's facts take the section's default: Details.
+    for label in ["Instance", "Slot", "Definition"] {
+        assert_eq!(mark(label), (Value::Null, Value::Null), "{label}");
+    }
+    let host = stack["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["label"] == "Hostname")
+        .unwrap();
+    assert_eq!(host["value"], "dev.example.test");
+    let link = host["links"][0]["url"].as_str().unwrap();
+    assert!(link.starts_with("http://dev.example.test:"), "{link}");
+    // A reachable engine is an ok check, under Details.
+    assert_eq!(env["facts"][1]["placement"], "details");
+    assert_eq!(env["facts"][1]["rows"][0]["severity"], "ok");
+    // Data not checked yet is a warning beside the verdict.
+    assert_eq!(safety["severity"], "warning");
+    assert!(safety.get("placement").is_none());
+    // One-off jobs keep their states: the view counts a run that succeeded
+    // as up and a failed one as down (and a problem).
+    assert_eq!(states["migrate"], "oneshot-ok");
+    assert_eq!(states["seed"], "oneshot-failed");
 
     mask(&mut env);
     scrub(&mut env, &p.dir);

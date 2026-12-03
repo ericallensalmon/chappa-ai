@@ -680,7 +680,6 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-env-source{font:600 14px system-ui,sans-serif;color:var(--env-fg);}
 .chappa-env-chips{display:flex;flex-wrap:wrap;gap:4px;}
 .chappa-env-chips .chappa-sv-chip{font-size:11px;padding:1px 8px;}
-.chappa-env-stack-actions{margin-left:auto;}
 .chappa-env-meta{display:flex;align-items:baseline;gap:8px;min-width:0;font:11px system-ui,sans-serif;color:var(--env-faint);}
 .chappa-env-meta[hidden]{display:none;}
 .chappa-env-meta-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
