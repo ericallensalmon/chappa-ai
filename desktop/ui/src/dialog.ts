@@ -281,6 +281,10 @@ export function trustDialog(message: string, model: TrustModel, opts: TrustDialo
     const check = (): void => {
       if (!seenEnd && list.scrollTop + list.clientHeight >= list.scrollHeight - 2) seenEnd = true;
       shell.ok.disabled = !seenEnd;
+      // Show the lock, not just enforce it: a button that looks live but
+      // ignores clicks reads as broken.
+      shell.ok.style.opacity = seenEnd ? "1" : "0.45";
+      shell.ok.style.cursor = seenEnd ? "pointer" : "not-allowed";
       hint.style.display = seenEnd ? "none" : "";
     };
     list.append(...renderTrustPrompt(model, { cap: opts.lineCap ?? TRUST_LINE_CAP, onExpand: check }));
@@ -288,6 +292,8 @@ export function trustDialog(message: string, model: TrustModel, opts: TrustDialo
     shell.box.insertBefore(list, shell.buttons);
     shell.box.insertBefore(hint, shell.buttons);
     shell.ok.disabled = true;
+    shell.ok.style.opacity = "0.45";
+    shell.ok.style.cursor = "not-allowed";
 
     mount<boolean>(
       shell,

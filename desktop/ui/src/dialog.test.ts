@@ -594,6 +594,9 @@ describe("trustDialog", () => {
     size(list(), 2000, 300, 0);
     await tick();
     expect(okButton().disabled).toBe(true);
+    // It also looks locked, not just refuses clicks.
+    expect(okButton().style.opacity).toBe("0.45");
+    expect(okButton().style.cursor).toBe("not-allowed");
     expect(document.querySelector<HTMLElement>(".chappa-trust-hint")!.style.display).toBe("");
     // A click on the disabled Run does not answer.
     okButton().click();
@@ -604,6 +607,8 @@ describe("trustDialog", () => {
     list().scrollTop = 1700;
     list().dispatchEvent(new Event("scroll"));
     expect(okButton().disabled).toBe(false);
+    expect(okButton().style.opacity).toBe("1");
+    expect(okButton().style.cursor).toBe("pointer");
     expect(document.querySelector<HTMLElement>(".chappa-trust-hint")!.style.display).toBe("none");
     // Scrolling back up does not take it away again.
     list().scrollTop = 0;
