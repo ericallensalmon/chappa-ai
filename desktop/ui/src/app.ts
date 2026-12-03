@@ -431,9 +431,14 @@ export interface RailEntry {
    *  `kind` discriminant plus
    *  its own payload field below, exactly mirroring `process` — never a second
    *  association smuggled onto `process`. */
-  kind?: "shell" | "process" | "project-shell" | "agent";
+  kind?: "shell" | "process" | "project-shell" | "agent" | "workspace-command";
   /** For process entries: which project process this panel belongs to. */
   process?: { projectId: number; name: string };
+  /** For "workspace-command" entries: the workspace command this pane runs.
+   *  Its row is the command's card in the workspace COMMANDS section — never
+   *  a TERMINALS row, however the entry was learned (started here, announced
+   *  after a restart, or found by the mount reconcile). */
+  workspaceCommand?: { name: string };
   /** For "agent" entries: the spawn's agent block — model tag,
    *  runtime, the probe's container state and the bridge field. Renders in
    *  the workspace rail with a model tag and (docker) a container dot; a
@@ -2693,6 +2698,9 @@ export class App {
     // A spawn this window made itself (a shell from the ＋) learns its record
     // only from this broadcast: bind it, so closing the row leaves the record.
     const own = this.seen.has(p.term_id) ? this.entries.get(p.term_id) : undefined;
+    // A command's own pane needs nothing from its announcement: the card
+    // (not a record row) is its surface.
+    if (own && p.kind === "process") return;
     if (own && p.record_id && !own.recordId) {
       this.entries.set(p.term_id, { ...own, recordId: p.record_id });
       this.bindRecord(p.record_id, p.term_id, {
@@ -2832,7 +2840,8 @@ export class App {
    *   - agent bound to the EXPANDED project → that project's AGENTS section;
    *   - agent unbound → workspace agents;
    *   - plain terminal → workspace TERMINALS;
-   *   - process → NO rail row (it renders as its project's command card) —
+   *   - process → NO rail row (it renders as its project's command card, or
+   *     with no project as the workspace command's card) —
    *     the id is still remembered so a later broadcast/reconcile does not
    *     re-adopt it.
    *  The row uses the shared anatomy + close ×; no panel yet (placeholder),
@@ -2907,6 +2916,10 @@ export class App {
           runAs: f.run_as ?? null,
         },
       };
+    } else if (f.kind === "process" && f.project_id === null) {
+      // A workspace command (a restart's announcement, or a run the mount
+      // reconcile found): its card in COMMANDS is its row.
+      entry = { ...entry, kind: "workspace-command", workspaceCommand: { name: f.name } };
     } else if (f.kind === "process") {
       entry = {
         ...entry,
@@ -3073,7 +3086,6 @@ export class App {
     for (const state of this.openProjects.values()) {
       for (const row of state.processRows.values()) {
         const isActive = row.termId === id;
-        row.el?.classList.toggle("active", isActive);
         if (isActive && (row.bell || row.activity)) {
           row.bell = false;
           row.activity = false;
@@ -3276,6 +3288,10 @@ export class App {
     }
     entry.panel.dispose(closeViaPanel);
     this.entries.delete(id);
+    // The id is free again: a command restarted by the backend comes back
+    // under the same id, and its announcement must adopt it onto the
+    // command's row (a `seen` id is never adopted).
+    this.seen.delete(id);
     this.lru.release(id);
     // The row is gone, so its last sample is too — a recycled term id
     // must never inherit the previous terminal's `N%`.
@@ -4032,7 +4048,9 @@ export class App {
     // AGENTS section — the expanded project's or the workspace's.
     let count = 0;
     for (const [id, entry] of this.entries) {
-      if (entry.kind === "process" || entry.kind === "project-shell" || entry.agent) continue;
+      if (entry.kind === "process" || entry.kind === "workspace-command" || entry.kind === "project-shell" || entry.agent) {
+        continue;
+      }
       count += 1;
       this.railList.appendChild(this.buildTerminalRow(id, entry));
     }
@@ -4055,6 +4073,32 @@ export class App {
     this.renderActiveSection();
     // The strip follows the shown entry's status the same way.
     this.renderFrozenStrip();
+    this.syncCommandSelection();
+  }
+
+  /** Whether a command card's pane is the one on screen: its live pane is
+   *  the active entry, or its record card is the pane in front. */
+  private commandShown(termId: number | null, isPaneTarget: boolean): boolean {
+    if (this.paneFor !== null) return isPaneTarget;
+    return termId !== null && termId === this.activeId;
+  }
+
+  /** Mark exactly the command card whose pane is on screen, in every
+   *  COMMANDS section (each open project's and the workspace's), and clear
+   *  the rest. Every way the pane changes (a click, the keyboard, a
+   *  TERMINALS or ACTIVE row, a notification, a page) ends here. */
+  private syncCommandSelection(): void {
+    const target = this.paneFor;
+    for (const s of this.openProjects.values()) {
+      for (const r of s.processRows.values()) {
+        const isTarget = target?.kind === "command" && target.projectId === r.projectId && target.name === r.name;
+        r.el?.classList.toggle("active", this.commandShown(r.termId, isTarget));
+      }
+    }
+    for (const r of this.wsCmds.values()) {
+      const isTarget = target?.kind === "workspace-command" && target.name === r.name;
+      r.el?.classList.toggle("active", this.commandShown(r.termId, isTarget));
+    }
   }
 
   /** Records of `kind` with no terminal attached in this window: the
@@ -5676,17 +5720,6 @@ export class App {
     const seq = ++this.paneSeq;
     pane.show(built.view);
     pane.setActive(true);
-    for (const s of this.openProjects.values()) {
-      for (const r of s.processRows.values()) {
-        r.el?.classList.toggle(
-          "active",
-          target.kind === "command" && r.projectId === target.projectId && r.name === target.name,
-        );
-      }
-    }
-    for (const r of this.wsCmds.values()) {
-      r.el?.classList.toggle("active", target.kind === "workspace-command" && r.name === target.name);
-    }
     this.renderRail();
     if (built.recordId) void this.loadPaneRun(target, built.recordId, seq);
   }
@@ -6140,7 +6173,7 @@ export class App {
     // Live rows without a record (an ephemeral agent): live facts only.
     const wsTerms = new Set([...this.wsCmds.values()].map((r) => r.termId));
     for (const [id, entry] of this.entries) {
-      if (entry.recordId || entry.kind === "process" || wsTerms.has(id)) continue;
+      if (entry.recordId || entry.kind === "process" || entry.kind === "workspace-command" || wsTerms.has(id)) continue;
       place(entry.agent?.projectId ?? entry.projectShell?.projectId ?? null, {
         key: `term:${id}`,
         kind: entry.agent ? "agent" : "terminal",
@@ -6555,8 +6588,9 @@ export class App {
     }
   }
 
-  /** Register a started command's panel as a PLAIN workspace rail entry (the
-   *  "same rule as plain shells" for notifications — no project attribution). */
+  /** Register a started command's panel as the workspace command's entry: no
+   *  project attribution (notifications follow the plain-shell rule), and no
+   *  TERMINALS row — the command's card is its only row. */
   private registerWorkspacePanel(row: WorkspaceCommandRow, termId: number): void {
     if (!row.panel || !row.host) return;
     this.seen.add(termId);
@@ -6573,6 +6607,8 @@ export class App {
       activity: false,
       bell: false,
       attention: null,
+      kind: "workspace-command",
+      workspaceCommand: { name: row.name },
     });
     this.lruAcquire(termId);
     this.activate(termId);
@@ -6584,6 +6620,13 @@ export class App {
   private disposeWorkspacePanel(row: WorkspaceCommandRow): void {
     if (row.termId !== null) {
       const wasActive = this.activeId === row.termId;
+      // A run adopted after a backend restart has a pane of its own (not
+      // the row's): it goes with the row's.
+      const live = this.entries.get(row.termId);
+      if (live && live.panel !== row.panel) {
+        live.panel.dispose(false);
+        live.host.remove();
+      }
       this.entries.delete(row.termId);
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
@@ -6824,8 +6867,6 @@ export class App {
     });
     el.addEventListener("contextmenu", (e) => this.showWsCmdMenu(e, row.name));
 
-    el.classList.toggle("active", row.termId !== null && row.termId === this.activeId);
-
     row.el = el;
     row.pill = pill;
     row.startBtn = startBtn;
@@ -6850,7 +6891,10 @@ export class App {
       row.stopBtn.title = stopping ? "Force stop" : "Stop";
     }
     if (row.restartBtn) row.restartBtn.disabled = false;
-    row.el.classList.toggle("active", row.termId !== null && row.termId === this.activeId);
+    row.el.classList.toggle(
+      "active",
+      this.commandShown(row.termId, this.paneFor?.kind === "workspace-command" && this.paneFor.name === row.name),
+    );
   }
 
   /** The state the S/A/P chords (and the trust gate's Run) target: the given
@@ -6932,6 +6976,13 @@ export class App {
   private disposeProcessPanel(row: ProcessRow): void {
     if (row.termId !== null) {
       const wasActive = this.activeId === row.termId;
+      // A run adopted after a backend restart has a pane of its own (not
+      // the row's): it goes with the row's.
+      const live = this.entries.get(row.termId);
+      if (live && live.panel !== row.panel) {
+        live.panel.dispose(false);
+        live.host.remove();
+      }
       this.entries.delete(row.termId);
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
@@ -7491,10 +7542,7 @@ export class App {
       entry.panel.setActive(false);
       entry.host.classList.remove("active");
     }
-    for (const s of this.openProjects.values()) {
-      for (const r of s.processRows.values()) r.el?.classList.remove("active");
-    }
-    for (const r of this.wsCmds.values()) r.el?.classList.remove("active");
+    this.syncCommandSelection();
   }
 
   private sourcePage(view: RailView): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
@@ -8220,7 +8268,13 @@ export class App {
     // STILL the active pane rebuilds this card, and activate() only toggles
     // rows that existed when it ran — without this the accent silently
     // dropped until the next activation/status event.
-    el.classList.toggle("active", row.termId !== null && row.termId === this.activeId);
+    el.classList.toggle(
+      "active",
+      this.commandShown(
+        row.termId,
+        this.paneFor?.kind === "command" && this.paneFor.projectId === row.projectId && this.paneFor.name === row.name,
+      ),
+    );
 
     row.el = el;
     row.pill = pill;

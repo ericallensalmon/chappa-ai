@@ -57,8 +57,8 @@ use term_core::stop::StopControl;
 use crate::coordination::Coordination;
 use crate::records::RunLedger;
 use crate::registry::{
-    actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CreatedEvent, ExitHandler,
-    GracefulStop, RecordBinding, Registry, TermId,
+    actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CommandOwner, CreatedEvent,
+    ExitHandler, GracefulStop, RecordBinding, Registry, TermId,
 };
 use crate::roots::{Root, RootKind};
 use crate::scan_config::ScanConfigSource;
@@ -1169,25 +1169,18 @@ fn spawn_process(
         proc.generation,
     );
     let record_id = record.as_ref().map(|r| r.record_id.clone());
-    let created = match proc.term_id {
-        Some(id) => registry.respawn_terminal(
-            id,
-            cfg,
-            Arc::new(ChannelSink::new(channel, app.clone())),
-            Some(app.clone()),
-            name.to_owned(),
-            Some(on_exit),
-            record,
-        ),
-        None => registry.create_terminal_with_exit(
-            cfg,
-            Arc::new(ChannelSink::new(channel, app.clone())),
-            Some(app.clone()),
-            name.to_owned(),
-            Some(on_exit),
-            record,
-        ),
-    };
+    // The entry is this project's command from birth (never a plain
+    // terminal, not even for the moment before a later attribution).
+    let created = registry.start_command(
+        CommandOwner::Project(project_id),
+        proc.term_id,
+        cfg,
+        Arc::new(ChannelSink::new(channel, app.clone())),
+        Some(app.clone()),
+        name.to_owned(),
+        Some(on_exit),
+        record,
+    );
     let term_id = match created {
         Ok(term_id) => term_id,
         Err(e) => {
@@ -1203,9 +1196,6 @@ fn spawn_process(
         // the identity check; the registry row is just "starting" meanwhile.
         sources.launched(&root, name, term_id);
     }
-    // The control snapshot (and timer name resolution) know
-    // which project owns this terminal.
-    registry.set_project(term_id, Some(project_id));
     // A command: a stop gives it the grace period to clean up.
     registry.set_graceful_stop(term_id);
     // Every successful project-process create — first spawn AND

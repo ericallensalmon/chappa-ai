@@ -5872,7 +5872,7 @@ describe("App workspace commands", () => {
       root.querySelector(".chappa-workspace-cmds .chappa-status-pill")?.textContent,
     ).toBe("starting");
 
-    // The command's terminal lands as a workspace rail entry (plain shell).
+    // The command's terminal lands as the command's entry (its card is its row).
     const anyApp = app as unknown as { entries: Map<number, RailEntry> };
     expect(anyApp.entries.has(42)).toBe(true);
 
@@ -8484,6 +8484,130 @@ describe("App source views", () => {
     expect(center.entries.length).toBe(1);
     vd(app).focusCenterEntry(center.entries[0]);
     expect(page(root, "environment")?.classList.contains("active")).toBe(true);
+    panelDispose(app);
+    root.remove();
+  });
+});
+
+// --- a command's pane is its card: never a TERMINALS row, and exactly the
+// card whose pane is on screen reads selected -------------------------
+
+describe("App command panes and the selected card", () => {
+  type Driver = {
+    applyCreated: (p: ipc.TerminalCreatedEvent) => void;
+    dropEntry: (id: number, closeViaPanel?: boolean) => void;
+    entries: Map<number, RailEntry>;
+    activate: (id: number) => void;
+    cycle: (dir: 1 | -1) => void;
+  };
+  const drive = (app: App): Driver => app as unknown as Driver;
+  const terminalRows = (root: HTMLElement): number =>
+    root.querySelectorAll(".chappa-rail-list .chappa-rail-item").length;
+  const wsCard = (root: HTMLElement, name: string): HTMLElement =>
+    [...root.querySelectorAll<HTMLElement>(".chappa-workspace-cmd-list .chappa-process-row")].find(
+      (el) => el.querySelector(".chappa-process-name")?.textContent === name,
+    )!;
+  const selectedWsCards = (root: HTMLElement): string[] =>
+    [...root.querySelectorAll<HTMLElement>(".chappa-workspace-cmd-list .chappa-process-row.active")].map(
+      (el) => el.querySelector(".chappa-process-name")?.textContent ?? "",
+    );
+  const ids: Record<string, number> = { alpha: 42, beta: 43, gamma: 44 };
+
+  /** Three workspace commands: alpha and beta auto-start (ids 42, 43),
+   *  gamma stays stopped. */
+  async function threeCommands(): Promise<{ api: TerminalApi; root: HTMLElement; app: App }> {
+    const { api } = stubApi();
+    vi.mocked(api.listWorkspaceCommands).mockResolvedValue([
+      wsCmdDto("alpha", "node alpha.mjs", { autoStart: true }),
+      wsCmdDto("beta", "node beta.mjs", { autoStart: true }),
+      wsCmdDto("gamma", "node gamma.mjs"),
+    ]);
+    vi.mocked(api.startWorkspaceCommand).mockImplementation(async (name: string) => ids[name]);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false });
+    await app.mount();
+    await FLUSH();
+    return { api, root, app };
+  }
+
+  it("a running workspace command shows as its card only, never as a TERMINALS row", async () => {
+    const { root, app } = await threeCommands();
+    expect(drive(app).entries.get(42)?.kind).toBe("workspace-command");
+    expect(drive(app).entries.get(43)?.kind).toBe("workspace-command");
+    expect(terminalRows(root)).toBe(0);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a workspace command the backend restarted comes back onto its card, with its live pane, not as a terminal", async () => {
+    const { api, root, app } = await threeCommands();
+    // auto_restart: the backend closes the old run's terminal and starts the
+    // new run under the same id, announcing it.
+    drive(app).dropEntry(42, false);
+    drive(app).applyCreated({
+      term_id: 42,
+      name: "alpha",
+      kind: "process",
+      project_id: null,
+      agent_tool_id: null,
+      parent_process_id: null,
+    });
+    expect(drive(app).entries.get(42)?.kind).toBe("workspace-command");
+    expect(terminalRows(root)).toBe(0);
+    // The card opens the live run (attached), not the stored record card.
+    wsCard(root, "alpha").click();
+    await FLUSH();
+    expect(api.attachTerminal).toHaveBeenCalledWith(42, expect.anything());
+    expect(selectedWsCards(root)).toEqual(["alpha"]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the mount reconcile files a running workspace command under its card, not under TERMINALS", async () => {
+    const { api } = stubApi();
+    vi.mocked(api.listWorkspaceCommands).mockResolvedValue([
+      wsCmdDto("alpha", "node alpha.mjs", { status: "running", termId: 42 }),
+    ]);
+    vi.mocked(api.listTerminals).mockResolvedValue([
+      { id: 42, name: "alpha", status: "running", exit_code: null, cols: 80, rows: 24, seq: 1, kind: "process", project_id: null, agent_tool_id: null },
+    ]);
+    const root = document.createElement("div");
+    const app = new App({ root, api, confirm: async () => false });
+    await app.mount();
+    await FLUSH();
+    expect(drive(app).entries.get(42)?.kind).toBe("workspace-command");
+    expect(terminalRows(root)).toBe(0);
+    panelDispose(app);
+  });
+
+  it("marks exactly the card whose pane is on screen, however the pane changed", async () => {
+    const { root, app } = await threeCommands();
+    // A click on a card.
+    wsCard(root, "beta").click();
+    expect(selectedWsCards(root)).toEqual(["beta"]);
+    wsCard(root, "alpha").click();
+    expect(selectedWsCards(root)).toEqual(["alpha"]);
+    // A stopped command's card fronts its record card: only it is selected.
+    wsCard(root, "gamma").click();
+    expect(selectedWsCards(root)).toEqual(["gamma"]);
+    // Then a click on the card above it brings that live pane back.
+    wsCard(root, "beta").click();
+    expect(selectedWsCards(root)).toEqual(["beta"]);
+    // The keyboard (pane cycling) and a notification (which activates the
+    // terminal directly) move the selection with the pane.
+    drive(app).cycle(-1);
+    expect(selectedWsCards(root)).toEqual(["alpha"]);
+    drive(app).activate(43);
+    expect(selectedWsCards(root)).toEqual(["beta"]);
+    // A plain terminal (its TERMINALS row) on screen: no card is selected.
+    await app.newShell();
+    await FLUSH();
+    expect(selectedWsCards(root)).toEqual([]);
+    root.querySelector<HTMLElement>(".chappa-rail-list .chappa-rail-item")!.click();
+    expect(selectedWsCards(root)).toEqual([]);
+    drive(app).activate(42);
+    expect(selectedWsCards(root)).toEqual(["alpha"]);
     panelDispose(app);
     root.remove();
   });
