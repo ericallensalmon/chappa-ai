@@ -1110,6 +1110,30 @@ fn an_agent_token_cannot_reach_around_the_allowlist_by_env_or_a_terminal() {
     w.registry.close(id as u32);
 }
 
+/// An env value an agent sends must read as what it is: a hidden character
+/// or a line break would hand the spawn more than anyone reading the request
+/// sees. On an agent and on a terminal alike.
+#[test]
+fn an_agent_token_cannot_hide_characters_in_env_values() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let rows = w.registry.list_rows().len();
+    for value in ["lint\u{E0041}", "lint\u{202E}x", "lint\nNEXT=1", "a\u{2060}b"] {
+        let env = json!({ "TASK": value });
+        let (status, body) = w.call(
+            "POST",
+            "/agents",
+            &token,
+            json!({"agent_tool_id": w.tool_id, "ephemeral": true, "env": env}),
+        );
+        assert!(status >= 400, "agent {value:?}: {body}");
+        let (status, body) = w.spawn_terminal(&token, json!({ "env": env }));
+        assert_eq!(status, 400, "terminal {value:?}: {body}");
+    }
+    assert_eq!(w.registry.list_rows().len(), rows, "no row was created");
+    w.registry.close(id as u32);
+}
+
 /// A terminal printing its run marker.
 #[cfg(windows)]
 fn marker_printer() -> (String, Vec<String>) {

@@ -2098,6 +2098,14 @@ pub fn spawn_agent_with(
         {
             return Err(why);
         }
+        // Values too: a hidden character or line break would hand the agent
+        // more than anyone reading the request sees.
+        let values: std::collections::BTreeMap<String, String> = req
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        crate::sources::actions::check_env_values(&values)?;
         match req.project_id {
             Some(asked) if Some(asked) != grant.project_id => {
                 return Err(crate::spawn_gate::other_project_refusal(

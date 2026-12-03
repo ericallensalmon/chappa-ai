@@ -1768,6 +1768,11 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
         if let Err(why) = crate::sources::actions::validate_env(&names) {
             return json(400, json!({ "error": why }));
         }
+        // Values too: a hidden character or line break would hand the program
+        // more than anyone reading the request sees.
+        if let Err(why) = crate::sources::actions::check_env_values(&names) {
+            return json(400, json!({ "error": why }));
+        }
         if let Some(why) = env
             .iter()
             .find_map(|(k, _)| crate::boundary::agent_env_refusal(k))
