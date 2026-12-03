@@ -1,0 +1,27 @@
+{
+  "title": "Endpoint health (prod)",
+  "freshness": { "asOf": "2026-01-15T10:00:00Z", "refreshing": false },
+  "sections": [
+    {
+      "id": "endpoints",
+      "title": "Endpoints",
+      "columns": [
+        { "key": "p99", "label": "p99", "kind": "metric", "sortable": true },
+        { "key": "errors", "label": "Errors", "align": "right" }
+      ],
+      "rows": [
+        {
+          "label": "/api/search", "value": "p99 214 ms, 0.1% errors",
+          "cells": { "p99": { "metric": { "value": 214, "target": 300, "better": "lower", "format": "duration-ms" } }, "errors": "0.1%" }
+        },
+        {
+          "label": "/api/export", "value": "p99 1.4 s, 2.4% errors",
+          "cells": { "p99": { "metric": { "value": 1420, "target": 2000, "better": "lower", "format": "duration-ms" } }, "errors": { "text": "2.4%", "tone": "warn" } }
+        }
+      ]
+    }
+  ],
+  "actions": [
+    { "kind": "endpoint", "id": "recheck-endpoints", "label": "Check again", "mutates": false }
+  ]
+}

@@ -35,8 +35,10 @@ import type { ActionTarget } from "./needs_you";
 import {
   PROBLEMS_SHOWN,
   groupCountText,
+  type EnvAdded,
   type EnvAlert,
   type EnvBlock,
+  type EnvFrom,
   type EnvGroup,
   type EnvRow,
   type EnvStatus,
@@ -47,7 +49,7 @@ import {
 import { onDeclaredHost, paintLinkedText, type IssueLinkSource } from "./issue_links";
 import { withPanels } from "./panel_view";
 import type { Tone } from "./prs_model";
-import { SectionsBlock, actionIds, linkButton, paintBanners } from "./sections";
+import { SectionsBlock, actionIds, fromChip, linkButton, paintBanners, type SectionsContext } from "./sections";
 import type { Section, Severity } from "./types";
 import { headerTargets, type LayoutSource } from "./view_layout";
 import { ActionsCell, ViewFrame, chipEl, openChecked, paintEmpty, placeAt, truncate, type SourceViewDeps, type Subpage } from "./view_common";
@@ -80,6 +82,8 @@ export const ENVIRONMENT_CSS = `
 .chappa-env-head{display:flex;flex-direction:column;gap:3px;margin:2px 0 6px;}
 .chappa-env-titleline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
 .chappa-env-source{font:600 var(--ui-size-title) var(--ui-font-sans);color:var(--env-fg);}
+.chappa-env-note{font:var(--ui-size-caption) var(--ui-font-sans);color:var(--env-faint);}
+.chappa-env-note:empty{display:none;}
 .chappa-env-chips{display:flex;flex-wrap:wrap;gap:4px;}
 .chappa-env-chips .chappa-sv-chip{font-size:var(--ui-size-caption);padding:1px 8px;}
 .chappa-env-meta{display:flex;align-items:baseline;gap:8px;min-width:0;font:var(--ui-size-caption) var(--ui-font-sans);color:var(--env-faint);}
@@ -246,6 +250,12 @@ interface BlockRefs {
   facts: HTMLElement;
   /** The status sections opened from their badges. */
   statusDetails: SectionsBlock;
+  /** Those another source added, one block per adding source (their
+   *  actions are that source's). */
+  addedStatus: HTMLElement;
+  addedStatusBlocks: Map<string, SectionsBlock>;
+  /** "adds to …, which is not here". */
+  note: HTMLElement;
   problems: HTMLElement;
   wait: HTMLElement;
   banners: HTMLElement;
@@ -474,9 +484,14 @@ export class EnvironmentView {
     // manifest declares for the header, then what its answer offers the
     // whole stack (its top-level `actions`; banner and section actions
     // share the key and stay where they are drawn).
+    // A source that adds to a stack brings its own buttons, asked of it
+    // alone, after the stack's.
     const header = headerTargets(
       input.sources,
-      model.blocks.map((b) => ({ sourceId: b.sourceId, sourceLabel: b.sourceLabel, own: b.actionIds })),
+      model.blocks.flatMap((b) => [
+        { sourceId: b.sourceId, sourceLabel: b.sourceLabel, own: b.actionIds },
+        ...b.added.map((a) => ({ sourceId: a.sourceId, sourceLabel: a.sourceLabel, own: a.actionIds })),
+      ]),
       "environment",
     );
     this.frame.paintHeaderActions(this.ui, header, header.map((t) => `${t.sourceId}:${input.versions[t.sourceId] ?? 0}`).join(","));
@@ -564,7 +579,9 @@ export class EnvironmentView {
     const checks = el("div", "chappa-env-checks");
     checks.setAttribute("role", "list");
     const details = el("div", "chappa-env-qdetails");
-    head.append(titleline, meta, counts, identity, facts, checks, details, statusDetails.el, wait, problems, banners, alerts, toggle);
+    const note = el("div", "chappa-env-note");
+    const addedStatus = el("div", "chappa-env-status-details chappa-env-added-status");
+    head.append(titleline, meta, note, counts, identity, facts, checks, details, statusDetails.el, addedStatus, wait, problems, banners, alerts, toggle);
     const table = el("div", "chappa-env-table");
     table.setAttribute("role", "table");
     const cols = el("div", "chappa-env-cols chappa-env-grid");
@@ -587,6 +604,9 @@ export class EnvironmentView {
       metaToggle,
       facts,
       statusDetails,
+      addedStatus,
+      addedStatusBlocks: new Map(),
+      note,
       problems,
       wait,
       banners,
@@ -613,13 +633,20 @@ export class EnvironmentView {
     // The view's own target (no key): its banners' and sections' actions.
     // The stack-wide ones are the page header's (see `paint`).
     const own: ActionTarget = { sourceId: b.sourceId, sourceLabel: b.sourceLabel, view: "environment", key: null };
-    paintBanners(refs.banners, this.ui, b.banners.map((banner) => ({ banner, ctx: { sourceId: b.sourceId, target: own, version } })));
+    // What another source added is drawn after the stack's own, labelled,
+    // its actions judged and run through that source alone.
+    paintBanners(refs.banners, this.ui, [
+      ...b.banners.map((banner) => ({ banner, ctx: { sourceId: b.sourceId, target: own, version } })),
+      ...b.added.flatMap((a) => a.banners.map((banner) => ({ banner, ctx: this.addedCtx(a) }))),
+    ]);
     const quiet = b.quiet;
     const open = b.statuses.filter((s) => this.statusShown(b.sourceId, s, quiet !== null));
     refs.statusDetails.update(
       open.map((s) => s.section),
       { sourceId: b.sourceId, target: own, version },
     );
+    const addedOpen = b.added.flatMap((a) => a.statuses.filter((s) => this.statusShown(a.sourceId, s, quiet !== null)));
+    this.paintAddedStatus(refs, b, addedOpen);
     const shown = this.notDeployedShown(b.sourceId);
     const metaOpen = this.metaOpen.has(b.sourceId);
     const problemsOpen = this.problemsOpen.has(b.sourceId);
@@ -629,6 +656,10 @@ export class EnvironmentView {
     const hosts = this.hostsOf(b.sourceId);
     const sig = JSON.stringify([
       b.sourceLabel,
+      b.title,
+      b.note,
+      b.added.map((a) => [a.sourceId, a.sourceLabel, a.factsLine, a.statuses.map((s) => [s.id, s.text, s.tone, s.title]), a.alerts, a.facts.length]),
+      addedOpen.map((s) => [s.from?.sourceId, s.id]),
       b.hasData,
       b.chips,
       b.factsLine,
@@ -650,7 +681,11 @@ export class EnvironmentView {
     ]);
     if (sig === refs.sig) return;
     refs.sig = sig;
-    refs.source.textContent = b.sourceLabel;
+    refs.source.textContent = b.title;
+    refs.source.title = b.title === b.sourceLabel ? "" : `Served by ${b.sourceLabel}`;
+    refs.note.textContent = b.note ?? "";
+    const alerts = [...b.alerts.filter((a) => !a.state), ...b.added.flatMap((a) => a.alerts)];
+    const hasFacts = b.facts.length > 0 || b.added.some((a) => a.facts.length > 0);
     // The quieter header takes the place of the count chips, the facts
     // line, the meta line and the not-deployed checkbox.
     refs.verdict.hidden = quiet === null;
@@ -664,13 +699,10 @@ export class EnvironmentView {
     if (quiet) {
       refs.meta.hidden = true;
       refs.toggle.hidden = true;
-      this.paintQuiet(refs, b, quiet, { shown, checksOpen, detailsOpen, open });
+      this.paintQuiet(refs, b, quiet, { shown, checksOpen, detailsOpen, open: [...open, ...addedOpen], hasFacts });
       refs.wait.textContent = b.hasData ? "" : `Waiting for the first answer from ${b.sourceLabel}.`;
       this.paintProblems(refs.problems, b, problemsOpen);
-      paintAlerts(
-        refs.alerts,
-        b.alerts.filter((a) => !a.state),
-      );
+      paintAlerts(refs.alerts, alerts);
       return;
     }
     refs.chips.textContent = "";
@@ -686,16 +718,22 @@ export class EnvironmentView {
     refs.metaToggle.setAttribute("aria-expanded", String(metaOpen));
     refs.facts.textContent = "";
     for (const s of b.statuses) refs.facts.appendChild(this.statusEl(b.sourceId, s, open.includes(s)));
-    for (const f of b.factsLine) {
+    for (const a of b.added) for (const s of a.statuses) refs.facts.appendChild(this.statusEl(a.sourceId, s, addedOpen.includes(s)));
+    for (const f of [...b.factsLine, ...b.added.flatMap((a) => a.factsLine)]) {
       const pair = el("span", "chappa-env-fact");
       if (f.tone) pair.dataset.tone = f.tone;
       const label = document.createElement("b");
       label.textContent = `${f.label}:`;
       pair.append(label, f.value);
       pair.title = `${f.section}: ${f.label} ${f.value}`;
+      if (f.from) {
+        pair.dataset.from = f.from.sourceId;
+        pair.appendChild(fromChip(f.from.sourceLabel));
+        pair.title += `\nfrom ${f.from.sourceLabel}`;
+      }
       refs.facts.appendChild(pair);
     }
-    if (b.facts.length) {
+    if (hasFacts) {
       const more = document.createElement("button");
       more.type = "button";
       more.className = "chappa-env-details-link";
@@ -706,13 +744,42 @@ export class EnvironmentView {
     }
     refs.wait.textContent = b.hasData ? "" : `Waiting for the first answer from ${b.sourceLabel}.`;
     this.paintProblems(refs.problems, b, problemsOpen);
-    paintAlerts(
-      refs.alerts,
-      b.alerts.filter((a) => !a.state),
-    );
+    paintAlerts(refs.alerts, alerts);
     refs.toggle.hidden = b.notDeployed === 0;
     refs.toggle.textContent = notDeployedToggleText(b.notDeployed);
     refs.toggle.setAttribute("aria-pressed", String(shown));
+  }
+
+  /** How the parts `a` added are drawn: as its own, labelled. */
+  private addedCtx(a: EnvAdded): SectionsContext {
+    return {
+      sourceId: a.sourceId,
+      target: { sourceId: a.sourceId, sourceLabel: a.sourceLabel, view: "environment", key: null },
+      version: this.versionOf(a.sourceId),
+      from: a.sourceLabel,
+    };
+  }
+
+  /** The status sections other sources added that are open: one block per
+   *  adding source, after the stack's own. */
+  private paintAddedStatus(refs: BlockRefs, b: EnvBlock, open: EnvStatus[]): void {
+    const live = new Set<string>();
+    let i = 0;
+    for (const a of b.added) {
+      const sections = open.filter((s) => s.from?.sourceId === a.sourceId).map((s) => s.section);
+      if (!sections.length) continue;
+      live.add(a.sourceId);
+      let block = refs.addedStatusBlocks.get(a.sourceId);
+      if (!block) {
+        block = new SectionsBlock(this.ui);
+        block.el.dataset.from = a.sourceId;
+        refs.addedStatusBlocks.set(a.sourceId, block);
+      }
+      block.update(sections, this.addedCtx(a));
+      placeAt(refs.addedStatus, block.el, i++);
+    }
+    truncate(refs.addedStatus, i);
+    for (const k of [...refs.addedStatusBlocks.keys()]) if (!live.has(k)) refs.addedStatusBlocks.delete(k);
   }
 
   private statusKey(sourceId: string, s: EnvStatus): string {
@@ -740,15 +807,18 @@ export class EnvironmentView {
 
   /** Each Details section's own actions, judged as the view's (no key). */
   private loadDetailActions(refs: BlockRefs, quiet: QuietHeader, own: ActionTarget, version: string): void {
-    for (const { section } of quiet.details) {
+    for (const { section, from } of quiet.details) {
       const ids = actionIds(section.actions);
       if (!ids.length) continue;
-      let cell = refs.detailActions.get(section.id);
+      const key = detailKey(section, from);
+      let cell = refs.detailActions.get(key);
       if (!cell) {
         cell = new ActionsCell(this.ui);
-        refs.detailActions.set(section.id, cell);
+        refs.detailActions.set(key, cell);
       }
-      cell.load([own], version, ids);
+      // A section another source added: its actions are that source's.
+      if (from) cell.load([{ sourceId: from.sourceId, sourceLabel: from.sourceLabel, view: "environment", key: null }], this.versionOf(from.sourceId), ids);
+      else cell.load([own], version, ids);
     }
   }
 
@@ -759,11 +829,13 @@ export class EnvironmentView {
     refs: BlockRefs,
     b: EnvBlock,
     q: QuietHeader,
-    st: { shown: boolean; checksOpen: boolean; detailsOpen: boolean; open: EnvStatus[] },
+    st: { shown: boolean; checksOpen: boolean; detailsOpen: boolean; open: EnvStatus[]; hasFacts: boolean },
   ): void {
     const sourceId = b.sourceId;
-    // An entry's badge is its own copy of the section's: match by id.
-    const isOpen = (s: EnvStatus): boolean => st.open.some((o) => o.id === s.id);
+    // An entry's badge is its own copy of the section's: match by id and
+    // by the source that sent it.
+    const isOpen = (s: EnvStatus): boolean => st.open.some((o) => o.id === s.id && o.from?.sourceId === s.from?.sourceId);
+    const statusSource = (s: EnvStatus): string => s.from?.sourceId ?? sourceId;
     refs.verdict.textContent = q.verdict.text;
     refs.verdict.dataset.tone = q.verdict.tone;
     refs.verdict.title = `${q.verdict.title}\n${st.checksOpen ? "Hide" : "Show"} the checks`;
@@ -772,7 +844,7 @@ export class EnvironmentView {
     refs.qchips.textContent = "";
     for (const e of q.chips) {
       if (e.status) {
-        refs.qchips.appendChild(this.statusEl(sourceId, e.status, isOpen(e.status), SEVERITY_TONE[e.severity]));
+        refs.qchips.appendChild(this.statusEl(statusSource(e.status), e.status, isOpen(e.status), SEVERITY_TONE[e.severity]));
         continue;
       }
       const chip = el("span", "chappa-env-fact chappa-env-qchip");
@@ -782,6 +854,11 @@ export class EnvironmentView {
       label.textContent = `${e.label}:`;
       chip.append(label, e.value);
       chip.title = `${e.section}: ${e.label} ${e.value}`;
+      if (e.from) {
+        chip.dataset.from = e.from.sourceId;
+        chip.appendChild(fromChip(e.from.sourceLabel));
+        chip.title += `\nfrom ${e.from.sourceLabel}`;
+      }
       refs.qchips.appendChild(chip);
     }
     for (const c of b.jobs) if (c.tone !== "ok") refs.qchips.appendChild(chipEl(c));
@@ -813,7 +890,7 @@ export class EnvironmentView {
       nd.setAttribute("aria-pressed", String(st.shown));
       refs.counts.appendChild(nd);
     }
-    if (q.details.length || b.facts.length) {
+    if (q.details.length || st.hasFacts) {
       sep();
       const more = smallButton("chappa-env-details-toggle", () => this.flip(this.detailsOpen, sourceId));
       more.textContent = `Details ${st.detailsOpen ? "▴" : "▾"}`;
@@ -852,7 +929,9 @@ export class EnvironmentView {
     refs.checks.textContent = "";
     if (st.checksOpen) {
       for (const e of q.checks) {
-        const line = e.status ? smallButton("chappa-env-check", () => this.toggleStatus(sourceId, e.status!, isOpen(e.status!))) : el("div", "chappa-env-check");
+        const line = e.status
+          ? smallButton("chappa-env-check", () => this.toggleStatus(statusSource(e.status!), e.status!, isOpen(e.status!)))
+          : el("div", "chappa-env-check");
         line.setAttribute("role", "listitem");
         line.dataset.tone = SEVERITY_TONE[e.severity];
         line.dataset.entry = e.id;
@@ -862,6 +941,10 @@ export class EnvironmentView {
         label.textContent = e.value ? `${e.label}: ${e.value}` : e.label;
         line.append(mark, label);
         line.title = e.section;
+        if (e.from) {
+          line.dataset.from = e.from.sourceId;
+          line.appendChild(fromChip(e.from.sourceLabel));
+        }
         refs.checks.appendChild(line);
       }
       if (!q.checks.length) {
@@ -873,26 +956,30 @@ export class EnvironmentView {
 
     refs.details.textContent = "";
     if (st.detailsOpen) {
-      for (const { section, entries } of q.details) {
+      for (const { section, entries, from } of q.details) {
         const title = el("div", "chappa-env-qdetails-title");
         title.textContent = section.title;
+        if (from) title.appendChild(fromChip(from.sourceLabel));
         const grid = document.createElement("dl");
         grid.className = "chappa-env-page-grid";
         grid.dataset.section = section.id;
+        if (from) grid.dataset.from = from.sourceId;
+        // A link opens through the source that sent it.
+        const linkSource = from?.sourceId ?? sourceId;
         for (const e of entries) {
           const dt = document.createElement("dt");
           dt.textContent = e.label;
           const dd = document.createElement("dd");
           dd.dataset.entry = e.id;
-          if (e.link) dd.appendChild(linkButton(this.deps, sourceId, { label: e.value || e.link.label, url: e.link.url }));
+          if (e.link) dd.appendChild(linkButton(this.deps, linkSource, { label: e.value || e.link.label, url: e.link.url }));
           else paintLinkedText(dd, e.value, this.input?.sources, this.deps);
           grid.append(dt, dd);
         }
         refs.details.append(title, grid);
-        const cell = refs.detailActions.get(section.id);
+        const cell = refs.detailActions.get(detailKey(section, from));
         if (cell && actionIds(section.actions).length) refs.details.appendChild(cell.el);
       }
-      if (b.facts.length) {
+      if (st.hasFacts) {
         const all = smallButton("chappa-env-details-link", () => this.openFacts(sourceId));
         all.textContent = "Every fact, with its actions";
         refs.details.appendChild(all);
@@ -1213,7 +1300,7 @@ export class EnvironmentView {
     const b = this.input?.model.blocks.find((x) => x.sourceId === sourceId);
     if (!b) return;
     this.frame.clearSubpages();
-    const page = new FactsPage(this.ui, b, () => this.frame.popSubpage());
+    const page = new FactsPage(this.ui, b, () => this.frame.popSubpage(), (id) => this.versionOf(id));
     this.factsPage = page;
     this.frame.pushSubpage(page);
     page.update(b, this.versionOf(sourceId));
@@ -1352,16 +1439,25 @@ class FactsPage implements Subpage {
   private missing = false;
   private readonly header: PageHeader;
   private readonly sections: SectionsBlock;
+  private readonly body: HTMLElement;
+  /** The sections other sources added, one block per adding source, after
+   *  the stack's own. */
+  private readonly added = new Map<string, SectionsBlock>();
 
-  constructor(deps: SourceViewDeps, b: EnvBlock, onBack: () => void) {
+  constructor(
+    private readonly deps: SourceViewDeps,
+    b: EnvBlock,
+    onBack: () => void,
+    private readonly versionOf: (sourceId: string) => string,
+  ) {
     this.sourceId = b.sourceId;
     this.el = el("div", "chappa-env-page chappa-env-facts-page");
     const head = el("div", "chappa-sv-header");
-    this.header = mountPageHeader(head, { title: `${b.sourceLabel}: details`, backTo: "Environment", onBack });
-    const body = el("div", "chappa-sv-body chappa-env-page-body");
+    this.header = mountPageHeader(head, { title: `${b.title}: details`, backTo: "Environment", onBack });
+    this.body = el("div", "chappa-sv-body chappa-env-page-body");
     this.sections = new SectionsBlock(deps);
-    body.appendChild(this.sections.el);
-    this.el.append(head, body);
+    this.body.appendChild(this.sections.el);
+    this.el.append(head, this.body);
   }
 
   get title(): string {
@@ -1385,6 +1481,27 @@ class FactsPage implements Subpage {
     const sections: Section[] = b?.facts ?? [];
     const target: ActionTarget | null = b ? { sourceId: b.sourceId, sourceLabel: b.sourceLabel, view: "environment", key: null } : null;
     this.sections.update(sections, { sourceId: this.sourceId, target, version });
+    const live = new Set<string>();
+    let i = 1;
+    for (const a of b?.added ?? []) {
+      if (!a.facts.length) continue;
+      live.add(a.sourceId);
+      let block = this.added.get(a.sourceId);
+      if (!block) {
+        block = new SectionsBlock(this.deps);
+        block.el.dataset.from = a.sourceId;
+        this.added.set(a.sourceId, block);
+      }
+      block.update(a.facts, {
+        sourceId: a.sourceId,
+        target: { sourceId: a.sourceId, sourceLabel: a.sourceLabel, view: "environment", key: null },
+        version: this.versionOf(a.sourceId),
+        from: a.sourceLabel,
+      });
+      placeAt(this.body, block.el, i++);
+    }
+    truncate(this.body, i);
+    for (const k of [...this.added.keys()]) if (!live.has(k)) this.added.delete(k);
   }
 }
 
@@ -1395,6 +1512,14 @@ function paintAlerts(parent: HTMLElement, alerts: EnvAlert[]): void {
     e.dataset.severity = a.severity;
     if (a.componentId) e.dataset.component = a.componentId;
     e.textContent = a.text;
+    if (a.from) {
+      e.dataset.from = a.from.sourceId;
+      e.appendChild(fromChip(a.from.sourceLabel));
+    }
     parent.appendChild(e);
   }
 }
+
+/** A Details section's actions cell, kept per source and section id (two
+ *  sources may name a section alike). */
+const detailKey = (section: Section, from: EnvFrom | null): string => `${from?.sourceId ?? ""}\u001f${section.id}`;

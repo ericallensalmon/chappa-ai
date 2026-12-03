@@ -21,6 +21,12 @@ export function overlayFixture(name: "work" | "manifest"): Record<string, unknow
   return JSON.parse(readFileSync(`${DATA_DIR}-overlay/${name}.json`, "utf8"));
 }
 
+/** A payload of the fixture source whose Environment answer adds to the
+ *  first one's stack (`data-health/`). */
+export function healthFixture(name: "environment" | "manifest" | "panel-endpoint-health"): Record<string, unknown> {
+  return JSON.parse(readFileSync(`${DATA_DIR}-health/${name}.json`, "utf8"));
+}
+
 /** One source's payload as the data layer hands it over. */
 export function payload(sourceId: string, body: unknown, over: Partial<ViewPayload> = {}): ViewPayload {
   return { sourceId, sourceLabel: sourceId, payload: body, freshness: { asOf: null, refreshing: false, errors: [] }, ...over };

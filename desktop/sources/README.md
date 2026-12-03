@@ -731,6 +731,68 @@ A stack-wide Up can be a picker: an endpoint action whose `inputs` are a
 `multi` of groups and components. The picked values arrive in `params`;
 the source checks them against its own definition before it acts.
 
+### Adding to another source's stack
+
+A source that watches a stack it does not run (endpoint health, an SLO
+monitor) can add to that stack's entry instead of standing as a stack of
+its own in the picker. Its Environment answer names the stack with
+`adds`, the same idea as a work item's `ref`:
+
+```json
+{
+  "freshness": { "asOf": "2026-01-15T10:00:00Z" },
+  "adds": { "source": "stack:app", "instance": "app/0" },
+  "title": "Endpoint health",
+  "components": [],
+  "facts": [
+    { "id": "endpoint-health", "title": "Endpoint health (prod)",
+      "rows": [ { "label": "/api/export", "value": "2.4% errors", "severity": "warning" } ],
+      "actions": [ { "kind": "panel", "id": "endpoint-health", "label": "Endpoint health",
+                     "endpoint": "/api/panel/endpoint-health" } ] }
+  ],
+  "banners": [ { "id": "error-budget", "tone": "warn", "title": "40% of the error budget is spent" } ],
+  "actions": [ { "kind": "endpoint", "id": "recheck-endpoints", "label": "Check endpoints", "mutates": false } ]
+}
+```
+
+- `adds.source` is the manifest `source.id` of the source that serves
+  the stack (the stack runner's is `stack:<stack name>`). `adds.instance`
+  is optional: it picks one instance (`<stack>/<slot>`, as the stack's
+  `dataSafety.instance` names it) when several run under one id; without
+  it the answer joins the first such stack in the Settings order.
+- What joins: the answer's `facts` (and `sections`, read as more facts),
+  `banners`, `alerts` and its stack-wide `actions`. They come after the
+  stack's own, each section, banner, alert and header chip with a small
+  "from <your label>" chip. Under the quieter header the verdict counts
+  your `warning` / `problem` entries and alerts like the stack's own, and
+  your entries are among its checks; your `info` entries placed in the
+  `header` go to Details instead (the identity line is the stack's).
+  Charts and tables stay on the Details page, as always. Your stack-wide
+  actions are buttons of yours in the page header.
+- What stays yours: every action you send, panels included, is judged
+  and run through your source (`key: null`, view `environment`), never
+  the stack's; a panel path is fetched only from the source whose answer
+  names it. Links open only to hosts your manifest declares.
+- What you cannot touch: the stack's components, facts, identity line,
+  header and buttons. Only your own parts are added. Components in an
+  answer that joins a stack are not shown (a notice says how many);
+  `summary`, `groups`, `job` and the rest are ignored there. Whether the
+  stack gets the quieter header is decided by its own facts.
+- Only a trusted source adds, and only to another trusted source: the
+  target cannot be your own source (or your own manifest id), nor an
+  answer that itself adds to a stack.
+- When the stack is not here (no source with that id is set up, it is
+  not trusted, or no answer of it serves the named instance), your answer
+  stands as its own entry, named by its `title` (else your label), with a
+  muted line "adds to stack:app (app/0), which is not here".
+- `title` alone (without `adds`) names your own entry in the picker and
+  over the page.
+
+An answer without `adds` or `title` is drawn exactly as before. Run the
+fixture a second time with `--data desktop/sources/fixture/data-health`
+to see an "Endpoint health" source add a health section, a banner, a
+panel and a header button to the fixture's stack.
+
 ## Data safety on the Environment view
 
 A source that runs databases can say whether their data is known to be

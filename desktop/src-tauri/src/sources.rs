@@ -4943,6 +4943,110 @@ mod tests {
         );
     }
 
+    /// A trusted source serving the Environment view under manifest id
+    /// `manifest_id`, its cached answer `payload`.
+    fn put_env_source(sources: &Sources, key: &str, manifest_id: &str, payload: Value) -> String {
+        let manifest = json!({"contract": 1, "source": {"id": manifest_id, "label": key, "version": "1"},
+                              "views": {"environment": {"list": "/api/env"}}, "actions": "/api/actions"});
+        let mut state = fresh_state(
+            key,
+            Origin::Attached {
+                addr: "127.0.0.1:1".into(),
+                token_file: PathBuf::from("t"),
+                warning: None,
+            },
+        );
+        state.trusted = true;
+        state.status = SourceStatus::Up;
+        state.manifest = Some(parse_manifest(&manifest).unwrap());
+        state.views.insert(
+            ENVIRONMENT_VIEW.into(),
+            ViewState {
+                endpoint: Endpoint::named_in_payload("/api/env").unwrap(),
+                poll: Duration::from_secs(120),
+                payload: Some(payload),
+                as_of_ms: None,
+                next_due_ms: 0,
+                refreshing: false,
+                failures: 0,
+                last_error: None,
+            },
+        );
+        let id = state.id.clone();
+        sources.lock().sources.insert(key.into(), state);
+        id
+    }
+
+    /// An Environment answer that adds to another source's stack keeps its
+    /// actions and panels its own: the stack's source can neither fetch the
+    /// adding source's panel nor run its actions, and the other way round,
+    /// whatever the page draws them next to.
+    #[test]
+    fn an_added_environment_part_runs_and_fetches_through_its_own_source_only() {
+        let sources = Sources::default();
+        let stack = put_env_source(
+            &sources,
+            "stack",
+            "stack:app",
+            json!({"components": [], "actions": [
+                {"kind": "endpoint", "id": "bring-up", "label": "Bring up", "mutates": false},
+                {"kind": "panel", "id": "jobs", "label": "Jobs", "endpoint": "/api/panel/jobs"}]}),
+        );
+        let health = put_env_source(
+            &sources,
+            "health",
+            "health",
+            json!({"adds": {"source": "stack:app"}, "components": [],
+                   "facts": [{"id": "endpoint-health", "title": "Endpoint health", "rows": [],
+                              "actions": [{"kind": "panel", "id": "endpoint-health", "label": "Endpoint health",
+                                           "endpoint": "/api/panel/endpoint-health"}]}],
+                   "actions": [{"kind": "endpoint", "id": "recheck-endpoints", "label": "Check", "mutates": false}]}),
+        );
+        {
+            let inner = sources.lock();
+            assert!(inner.sources["health"].names_panel("/api/panel/endpoint-health"));
+            assert!(
+                !inner.sources["stack"].names_panel("/api/panel/endpoint-health"),
+                "the stack's source cannot fetch the adding source's panel"
+            );
+            assert!(inner.sources["stack"].names_panel("/api/panel/jobs"));
+            assert!(
+                !inner.sources["health"].names_panel("/api/panel/jobs"),
+                "nor the adding source the stack's"
+            );
+            // A page cached under the other source's name answers nothing.
+            let view = format!("{PANEL_VIEW_PREFIX}/api/panel/endpoint-health");
+            assert!(Sources::cached_payload(&inner.sources["stack"], &view)
+                .unwrap_err()
+                .contains("names no panel"));
+        }
+        // The view's own actions (`key: null`) are each source's alone.
+        let ids = |id: &str| -> Vec<String> {
+            let mut ids: Vec<String> = sources
+                .actions(id, ENVIRONMENT_VIEW, None, &[], &[])
+                .unwrap()
+                .iter()
+                .map(|a| a.action.id().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&health), ["endpoint-health", "recheck-endpoints"]);
+        assert_eq!(ids(&stack), ["bring-up", "jobs"]);
+        assert!(sources
+            .action_for_call(&stack, ENVIRONMENT_VIEW, None, "recheck-endpoints")
+            .is_err());
+        assert!(sources
+            .action_for_call(&stack, ENVIRONMENT_VIEW, None, "endpoint-health")
+            .is_err());
+        assert!(sources
+            .action_for_call(&health, ENVIRONMENT_VIEW, None, "bring-up")
+            .is_err());
+        assert!(sources
+            .action_for_call(&health, ENVIRONMENT_VIEW, None, "recheck-endpoints")
+            .is_ok());
+    }
+
     /// Launch the `source:` command `command` of `project` as projects.rs
     /// does (fresh address and token, the launch folder set); the worker is
     /// not started. Answers its trust key.
