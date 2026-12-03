@@ -83,7 +83,7 @@ exports[`built-in Dark draws what the literal colours drew > dialogs 1`] = `
     "div.chappa-trust-hint => margin: 0px 0px 10px; font: 11px system-ui, sans-serif; color: rgb(139, 148, 158);",
     "div => display: flex; justify-content: flex-end; gap: 8px;",
     "button.chappa-dialog-cancel => border-radius: 6px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(38, 42, 49);",
-    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: pointer; padding: 5px 14px; border: 1px solid rgb(47, 92, 143);",
+    "button.chappa-dialog-ok => border-radius: 6px; background: rgb(29, 35, 43); color: rgb(94, 166, 255); font: 13px system-ui, sans-serif; cursor: not-allowed; padding: 5px 14px; opacity: 0.45; border: 1px solid rgb(47, 92, 143);",
   ],
 }
 `;
