@@ -9,7 +9,9 @@
 // over a muted line (repo or project, and what the badge does not already
 // say), and at its end the reason as one small badge. Clicking it opens
 // what it is about (the terminal, the item in its view, the link); its
-// actions sit in a "⋯" menu, asked for only when the menu opens.
+// actions sit in a "⋯" menu, asked for only when the menu opens. A row from
+// a source copies its key or number, title or link from its copy button or
+// a right-click (`copy_menu.ts`).
 //
 // Built like the dashboard: repainted from a plain model, rows keyed by id,
 // only changed rows touched. A `panel` action opens the source's drill-in
@@ -17,6 +19,7 @@
 // arrow comes back here).
 
 import type { NeedsYouModel, NeedsYouRow, NeedsYouSection, Opens } from "./needs_you";
+import { CopyMenu, type CopyRow } from "./copy_menu";
 import { withPanels } from "./panel_view";
 import {
   RowMenu,
@@ -65,6 +68,7 @@ interface RowRefs {
   title: HTMLButtonElement;
   detail: HTMLElement;
   badge: HTMLElement;
+  copy: HTMLButtonElement;
   more: HTMLButtonElement;
   sig: string;
   row: NeedsYouRow | null;
@@ -79,7 +83,7 @@ export const NEEDS_YOU_EMPTY =
 export const needsFoldKey = (sectionId: string): string => `needs-group:${sectionId}`;
 
 const CSS = `
-.chappa-source-view[data-view="attention"] .chappa-dt{--dt-cols:72px minmax(0,1fr) auto 28px;}
+.chappa-source-view[data-view="attention"] .chappa-dt{--dt-cols:72px minmax(0,1fr) auto 52px;}
 .chappa-needs-section .chappa-dt-group-label{text-transform:uppercase;letter-spacing:.05em;font-size:var(--ui-size-caption);}
 .chappa-needs-row .chappa-dt-main{-webkit-line-clamp:2;}
 .chappa-needs-badge{flex-direction:row;justify-content:flex-end;}
@@ -118,6 +122,7 @@ export class NeedsYouView {
   private readonly rows = new Map<string, RowRefs>();
   private readonly list: HTMLElement;
   private readonly menu: RowMenu;
+  private readonly copy: CopyMenu;
   private input: NeedsYouViewInput | null = null;
   /** The deps every part of the page uses: panels stack over this view. */
   private readonly ui: NeedsYouViewDeps;
@@ -127,6 +132,7 @@ export class NeedsYouView {
     this.frame = new ViewFrame("Needs you", "attention", () => deps.onClose());
     this.ui = withPanels(() => this.frame, deps);
     this.menu = new RowMenu(this.frame.host, this.ui);
+    this.copy = new CopyMenu(this.frame.host, this.ui);
     this.list = div("chappa-dt");
     this.list.setAttribute("role", "table");
     this.frame.content.appendChild(this.list);
@@ -157,7 +163,10 @@ export class NeedsYouView {
   }
 
   setActive(active: boolean): void {
-    if (!active) this.menu.close();
+    if (!active) {
+      this.menu.close();
+      this.copy.close();
+    }
     this.frame.setActive(active);
   }
 
@@ -173,6 +182,7 @@ export class NeedsYouView {
 
   dispose(): void {
     this.menu.dispose();
+    this.copy.dispose();
     this.frame.dispose();
   }
 
@@ -217,6 +227,7 @@ export class NeedsYouView {
     for (const id of [...this.rows.keys()]) if (!live.has(id)) this.rows.delete(id);
     for (const id of [...this.sections.keys()]) if (!model.sections.some((s) => s.id === id)) this.sections.delete(id);
     if (this.menu.key !== null && !live.has(this.menu.key)) this.menu.close();
+    if (this.copy.key !== null && !live.has(this.copy.key)) this.copy.close();
     this.frame.empty.textContent = model.sections.length === 0 ? NEEDS_YOU_EMPTY : "";
   }
 
@@ -274,8 +285,11 @@ export class NeedsYouView {
     const r = {} as RowRefs;
     const more = RowMenu.button((btn) => this.toggleMenu(r, btn));
     more.classList.add("chappa-needs-more");
-    cell("chappa-dt-acts").appendChild(more);
-    Object.assign(r, { el, lead, title, detail, badge, more, sig: "", row: null });
+    const copyOf = (): CopyRow | null => (r.row?.copy ? { key: r.row.id, data: r.row.copy } : null);
+    const copy = this.copy.button(copyOf);
+    this.copy.bindRow(el, copyOf);
+    cell("chappa-dt-acts").append(copy, more);
+    Object.assign(r, { el, lead, title, detail, badge, copy, more, sig: "", row: null });
     title.addEventListener("mousedown", (e) => e.preventDefault());
     el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, title)) this.open(r.row);
@@ -315,6 +329,7 @@ export class NeedsYouView {
   private paintRow(r: RowRefs, row: NeedsYouRow, versions: Record<string, number>): void {
     r.row = row;
     this.menu.refresh(row.id, row.actions, versionOf(row, versions));
+    CopyMenu.paintButton(r.copy, row.copy ?? { id: null, title: null, url: null });
     const sig = JSON.stringify([row.title, row.lead, row.detail, row.badge, row.tone, row.opens, row.kind, row.actions.length, !!row.local]);
     if (sig === r.sig) return;
     r.sig = sig;

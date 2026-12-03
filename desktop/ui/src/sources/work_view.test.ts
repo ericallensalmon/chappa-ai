@@ -106,7 +106,7 @@ describe("WorkView", () => {
     expect(r.querySelector(".chappa-work-c-from .chappa-dt-sub")?.textContent).toBe("33 min");
     // Nothing is asked of Rust until the menu opens; inline is only Open.
     expect(d.actions).not.toHaveBeenCalled();
-    expect([...r.querySelectorAll(".chappa-dt-acts button")].map((b) => b.textContent)).toEqual(["Open", "⋯"]);
+    expect([...r.querySelectorAll(".chappa-dt-acts button")].map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Open", "Copy", "⋯"]);
     const menu = await menuOf(v, "ABC-1");
     expect(d.actions).toHaveBeenCalledWith("fx", "work", "ABC-1");
     // The section's open-docs is not the item's own action, and `approve`
@@ -752,6 +752,71 @@ describe("WorkView: what a source declares about its page", () => {
     // The order picked stays across a poll.
     v.update(input({ payloads: [payload("fx", body, { sourceLabel: "Fixture" })], sources: [declaring({ layout })], versions: { fx: 2 } }));
     expect(order()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
+    v.dispose();
+  });
+});
+
+describe("WorkView: copying a row", () => {
+  const formats = (v: WorkView): string[] => [...v.host.querySelectorAll<HTMLElement>(".chappa-copy-item")].map((i) => i.dataset.format!);
+  const rightClick = (el: Element): void => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const capture = () => {
+    const clips: string[] = [];
+    const board = { writeText: vi.fn(async (t: string) => void clips.push(t)) };
+    Object.defineProperty(navigator, "clipboard", { value: board, configurable: true });
+    return clips;
+  };
+  afterEach(() => void delete (navigator as { clipboard?: unknown }).clipboard);
+
+  it("a right-click or the copy button offers the key, key + title, link and titled link; only what the item has", async () => {
+    const clips = capture();
+    const d = deps();
+    const v = new WorkView(d);
+    v.update(input());
+    assigned(v).click();
+    const r = row(v, "ABC-1");
+    rightClick(r.querySelector(".chappa-dt-main")!);
+    expect(formats(v)).toEqual(["id-title", "id", "link", "rich"]);
+    v.host.querySelector<HTMLButtonElement>('.chappa-copy-item[data-format="id-title"]')!.click();
+    await FLUSH();
+    expect(clips).toEqual(["ABC-1 Add a health route to api"]);
+    expect(d.said).toEqual(["Copied ABC-1 Add a health route to api"]);
+    // ABC-2 has no link; the untitled item copies its key alone.
+    row(v, "ABC-2").querySelector<HTMLButtonElement>(".chappa-dt-copy")!.click();
+    expect(formats(v)).toEqual(["id-title", "id"]);
+    rightClick(row(v, "owner/repo#2"));
+    expect(formats(v)).toEqual(["id"]);
+    // The row's own click still opens its detail; the copy button does not.
+    expect(detail(v).dataset.id).toBeUndefined();
+    v.dispose();
+  });
+
+  it("Ctrl+C on a focused row copies its key and title, Ctrl+Shift+C its link", async () => {
+    const clips = capture();
+    const v = new WorkView(deps());
+    document.body.appendChild(v.host);
+    v.update(input());
+    const r = row(v, "ABC-1");
+    r.focus();
+    expect(document.activeElement).toBe(r);
+    r.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true }));
+    r.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await FLUSH();
+    expect(clips).toEqual(["ABC-1 Add a health route to api", "https://registry.example/tracker/ABC-1"]);
+    v.dispose();
+  });
+
+  it("a table layout's rows copy the same way, and a poll that drops the row closes its menu", () => {
+    const layout = { table: true, columns: [{ key: "key", label: "Key" }, { key: "title", label: "Title" }], sort: null, primary: [] };
+    const s = source("fx", ["work"], { label: "Fixture", manifestId: "fixture" });
+    s.views[0] = { ...s.views[0], layout } as (typeof s.views)[0];
+    const v = new WorkView(deps());
+    v.update(input({ sources: [s] }));
+    rightClick(row(v, "ABC-1"));
+    expect(formats(v)).toEqual(["id-title", "id", "link", "rich"]);
+    const body = fixture("work");
+    body.items = body.items.filter((i) => i.key !== "ABC-1");
+    v.update(input({ sources: [s], payloads: [payload("fx", body, { sourceLabel: "Fixture" })], versions: { fx: 2 } }));
+    expect(v.host.querySelector(".chappa-copy-menu")).toBeNull();
     v.dispose();
   });
 });

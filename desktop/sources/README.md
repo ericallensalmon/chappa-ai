@@ -404,6 +404,17 @@ Under each pull request's title the PRs page shows who opened it with
 `sourceBranch → targetBranch`, and on the next line the `reasons` no chip
 already says; each stays one line, the whole text in its tooltip.
 
+A row of Work, PRs and Needs you can be copied (a right-click, its copy
+button, or Ctrl+C / Ctrl+Shift+C with the row focused; Cmd on macOS):
+its ID, its ID and title, its `url`, or a titled link. No field is
+needed for it: the ID is a work item's `key`, a PR's `repo#number` (a
+`number` that starts with its own mark, `#12` or `!12`, keeps it), and
+an attention item's `id`; the link is the item's `url` (an attention
+item's `opens.url`), copied only when it is http or https. Characters
+that do not show as themselves are left out of a copied ID or title (the
+confirmation says how many); a link carrying them, or spaces, is not
+copied, and the app says why.
+
 ## One item, several sources
 
 A work item lives in a tracker, its pull requests on a forge, and its

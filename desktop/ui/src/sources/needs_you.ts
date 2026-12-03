@@ -29,6 +29,7 @@
 import { attentionText, type CardAttention } from "../dashboard";
 import type * as ipc from "../ipc";
 import { environmentNews } from "./environment_model";
+import { prCopyId, type CopyData } from "./copy_menu";
 import {
   itemsOf,
   oneLine,
@@ -103,6 +104,10 @@ export interface NeedsYouRow {
   opens: Opens;
   /** An app-side action (not a source's), drawn as one button. */
   local?: { label: string; run: () => void };
+  /** What the row's copy menu offers: the item's key (a work item), its
+   *  `repo#number` (a PR) or its `id` (an attention item), its title and
+   *  its link. Absent: nothing to copy (terminals). */
+  copy?: CopyData;
 }
 
 export interface NeedsYouSection {
@@ -297,6 +302,7 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
           ? [{ sourceId: p.sourceId, sourceLabel: p.sourceLabel, view: "work", key: w.key }]
           : [],
         opens: w.url ? { url: w.url } : null,
+        copy: { id: w.key, title: w.name || null, url: w.url },
       });
     }
   }
@@ -351,6 +357,7 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
       // The PRs view shows it with its reasons and chips; that view is in
       // the rail whenever a PR row is here (a hidden view feeds no rows).
       opens: { view: "prs", key: r.primary.key },
+      copy: { id: prCopyId(r.repo, r.number), title: r.title, url: r.url || null },
     });
     const rows = [...yes.map((r) => prRow(r, false)), ...folded.map((r) => prRow(r, true))];
     sections.push({ id: "prs", title: "Pull requests", rows, empty: "No pull request is waiting on you." });
@@ -381,6 +388,7 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
             ? [{ sourceId: p.sourceId, sourceLabel: p.sourceLabel, view: "attention", key: id }]
             : [],
         opens: readOpens(a.opens),
+        copy: { id, title, url: str(obj(a.opens)?.url) },
       };
       const at = groups.get(group);
       if (at) at.push(row);

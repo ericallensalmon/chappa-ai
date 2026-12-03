@@ -666,6 +666,12 @@ an adding source cannot change the stack's components, facts, identity line or b
 its buttons, Details actions and panel are asked of and run through the adding source only
 the Details page lists the stack's sections, then the added ones labelled and run through their source
 
+# A row copied from the source pages carries only what it shows: hidden
+# characters are dropped from an ID or title (and counted), and a link that
+# carries them, spaces or another scheme is refused rather than altered.
+copied text drops hidden characters and says how many; line breaks become spaces
+a link with hidden characters, spaces or another scheme is refused, never altered
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up

@@ -4,8 +4,10 @@
 // aligned table (key, title, tracker status, the local workflow's status,
 // branches and PRs, reporter and age); cells wrap rather than truncate, a
 // group's header is one compact line whose fold is remembered, and a row's
-// only inline control is "Open" (its link) beside a "⋯" menu with every
-// action Rust judged for it, asked for when the menu opens. Clicking a row
+// only inline controls are "Open" (its link), a copy button and a "⋯" menu
+// with every action Rust judged for it, asked for when the menu opens. A
+// right-click on a row, or its copy button, copies its key, title or link
+// (`copy_menu.ts`). Clicking a row
 // opens its detail beside the list on a wide window (the table keeps its
 // key, title and status columns), or in place of the list on a
 // narrow one: every field, the item's actions, its local workflow block and
@@ -65,6 +67,7 @@ import {
   writeFold,
   type SourceViewDeps,
 } from "./view_common";
+import { CopyMenu, type CopyData, type CopyRow } from "./copy_menu";
 import { workItemActionTargets, type ItemActionTarget, type KeyMatchRule, type MergeSource } from "./work_merge";
 import type { ReadCell, SortState } from "./table";
 import type { SectionTone } from "./types";
@@ -143,8 +146,8 @@ export const WORK_VIEW_CSS = `
   .chappa-source-view.detail-open .chappa-sv-banners,.chappa-source-view.detail-open .chappa-sv-errors,
   .chappa-source-view.detail-open .chappa-sv-notices,.chappa-source-view.detail-open .chappa-work-banners{display:none;}
 }
-.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) var(--dt-acts-w,74px);}
-.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) var(--dt-acts-w,74px);}
+.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) var(--dt-acts-w,98px);}
+.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) var(--dt-acts-w,98px);}
 .chappa-work-split.has-detail .chappa-work-c-flow,.chappa-work-split.has-detail .chappa-work-c-branch,.chappa-work-split.has-detail .chappa-work-c-from{display:none;}
 .chappa-work-keyline{display:flex;align-items:center;gap:5px;}
 .chappa-work-key{font:600 var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-secondary);}
@@ -274,6 +277,7 @@ interface RowRefs {
   from: HTMLElement;
   age: HTMLElement;
   open: HTMLButtonElement;
+  copy: HTMLButtonElement;
   more: HTMLButtonElement;
   /** The row's primary actions, beside Open. */
   primary: ActionsCell;
@@ -285,13 +289,14 @@ interface RowRefs {
 interface LayoutRowRefs {
   lr: LayoutRow;
   open: HTMLButtonElement;
+  copy: HTMLButtonElement;
   more: HTMLButtonElement;
   primary: ActionsCell;
   row: WorkRow | null;
 }
 
 /** The width of the actions column while rows carry primary actions. */
-export const PRIMARY_ACTS_WIDTH = "minmax(150px,250px)";
+export const PRIMARY_ACTS_WIDTH = "minmax(174px,274px)";
 
 const SECTION_TONES: Record<string, SectionTone | undefined> = { ok: "ok", warn: "warn", bad: "bad", muted: "muted" };
 
@@ -378,6 +383,7 @@ export class WorkView {
   private sort: SortState | null | undefined = undefined;
   private readonly body: HTMLElement;
   private readonly menu: RowMenu;
+  private readonly copy: CopyMenu;
   /** The filters, kept for the session: null = the default. */
   private readonly filter: WorkFilter = { assignedOnly: null, text: "" };
   private selected: string | null = null;
@@ -442,6 +448,7 @@ export class WorkView {
     this.table.append(this.listHead, this.body);
     this.list.appendChild(this.table);
     this.menu = new RowMenu(this.frame.host, this.ui);
+    this.copy = new CopyMenu(this.frame.host, this.ui);
     this.detail = new WorkDetail(this.ui, () => this.select(null));
     this.split.append(this.list, this.detail.el);
     this.frame.content.append(this.bannersEl, this.split);
@@ -484,7 +491,10 @@ export class WorkView {
   }
 
   setActive(active: boolean): void {
-    if (!active) this.menu.close();
+    if (!active) {
+      this.menu.close();
+      this.copy.close();
+    }
     this.frame.setActive(active);
   }
 
@@ -537,11 +547,13 @@ export class WorkView {
 
   dispose(): void {
     this.menu.dispose();
+    this.copy.dispose();
     this.frame.dispose();
   }
 
   private select(id: string | null): void {
     this.menu.close();
+    this.copy.close();
     this.selected = id;
     if (id === null) this.focused = null;
     this.paint();
@@ -600,6 +612,7 @@ export class WorkView {
     truncate(this.body, model.groups.length);
     this.table.hidden = model.groups.length === 0;
     if (this.menu.key !== null && !model.groups.some((g) => g.rows.some((r) => r.id === this.menu.key))) this.menu.close();
+    if (this.copy.key !== null && !model.groups.some((g) => g.rows.some((r) => r.id === this.copy.key))) this.copy.close();
     const live = new Set(model.all.map((r) => r.id));
     for (const id of [...this.rows.keys()]) if (!live.has(id)) this.rows.delete(id);
     for (const id of [...this.lrows.keys()]) if (!live.has(id)) this.lrows.delete(id);
@@ -642,6 +655,7 @@ export class WorkView {
     if (columnsChanged) {
       this.sort = undefined;
       this.menu.close();
+      this.copy.close();
       this.rows.clear();
       this.lrows.clear();
       for (const g of this.groups.values()) g.rows.textContent = "";
@@ -650,7 +664,7 @@ export class WorkView {
     else this.table.style.removeProperty("--dt-acts-w");
     if (layout.table) {
       this.table.dataset.layout = "table";
-      const acts = "var(--dt-acts-w,74px)";
+      const acts = "var(--dt-acts-w,98px)";
       this.table.style.setProperty("--lt-cols", gridColumns(layout.columns, acts));
       this.table.style.setProperty("--lt-cols-narrow", gridColumns(layout.columns.slice(0, NARROW_COLUMNS), acts));
     } else {
@@ -693,7 +707,10 @@ export class WorkView {
       if (r.row?.url) openChecked(this.deps, r.row.sourceId, r.row.url);
     });
     r.more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
-    lr.acts.append(r.primary.el, r.open, r.more);
+    const copyOf = (): CopyRow | null => (r.row ? { key: r.row.id, data: workCopyData(r.row) } : null);
+    r.copy = this.copy.button(copyOf);
+    this.copy.bindRow(lr.el, copyOf);
+    lr.acts.append(r.primary.el, r.open, r.copy, r.more);
     lr.el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, lr.title)) this.select(this.selected === r.row.id ? null : r.row.id);
     });
@@ -717,6 +734,7 @@ export class WorkView {
     paintLayoutRow(r.lr, this.layout.columns, this.cellsOf(row), row.hasTitle ? row.title : row.key, [], cellLink(this.ui, row.sourceId));
     r.open.hidden = !row.url;
     r.open.title = row.url ? `Open ${row.url}` : "";
+    CopyMenu.paintButton(r.copy, workCopyData(row));
   }
 
   private folded(g: WorkGroup): boolean {
@@ -813,10 +831,13 @@ export class WorkView {
       if (r.row?.url) openChecked(this.deps, r.row.sourceId, r.row.url);
     });
     const more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
+    const copyOf = (): CopyRow | null => (r.row ? { key: r.row.id, data: workCopyData(r.row) } : null);
+    const copy = this.copy.button(copyOf);
+    this.copy.bindRow(el, copyOf);
     const primary = new ActionsCell(this.ui);
     primary.el.classList.add("chappa-dt-primary");
-    acts.append(primary.el, open, more);
-    Object.assign(r, { el, dot, key, active, title, meta, chips, status, flow, flowFrom, branches, prs, from, age, open, more, primary, sig: "", row: null });
+    acts.append(primary.el, open, copy, more);
+    Object.assign(r, { el, dot, key, active, title, meta, chips, status, flow, flowFrom, branches, prs, from, age, open, copy, more, primary, sig: "", row: null });
     el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, title)) this.select(this.selected === r.row.id ? null : r.row.id);
     });
@@ -882,7 +903,14 @@ export class WorkView {
     r.age.title = row.lastTouchedUtc ? `touched ${new Date(row.lastTouchedUtc).toLocaleString()}` : row.created ? `created ${new Date(row.created).toLocaleString()}` : "";
     r.open.hidden = !row.url;
     r.open.title = row.url ? `Open ${row.url}` : "";
+    CopyMenu.paintButton(r.copy, workCopyData(row));
   }
+}
+
+/** What a Work row copies: its key as the ID, its title (none when the
+ *  item has no title of its own) and its link. */
+export function workCopyData(row: WorkRow): CopyData {
+  return { id: row.key, title: row.hasTitle ? row.title : null, url: row.url ?? null };
 }
 
 /** Every source a target's actions are asked of. */
