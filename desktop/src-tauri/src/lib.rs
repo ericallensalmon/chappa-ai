@@ -37,6 +37,7 @@ pub mod settings;
 pub mod source_actions;
 pub mod sources;
 pub mod spawn_gate;
+pub mod stack_bind;
 pub mod stack_trust;
 pub mod startup_questions;
 pub mod stats;
@@ -317,6 +318,7 @@ pub fn run() {
                     coordination: app.state::<Coordination>().inner().clone(),
                     records: app.state::<Records>().inner().clone(),
                     workspace: app.state::<Workspace>().inner().clone(),
+                    sources: app.state::<Sources>().inner().clone(),
                     timers,
                     // The webview adoption broadcast rides this.
                     app: Some(app.handle().clone()),

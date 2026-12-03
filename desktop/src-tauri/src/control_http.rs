@@ -150,6 +150,9 @@ pub struct ControlState {
     pub records: Records,
     /// The workspace commands (app-only and the workspace file's).
     pub workspace: Workspace,
+    /// The sources, for the routes that ask a stack runner. The default
+    /// holds none.
+    pub sources: crate::sources::Sources,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -265,6 +268,9 @@ pub enum Access {
     Project,
     /// `{project}` must be the agent's own project.
     OwnProject,
+    /// The project the call names (in its body, or the agent's own when it
+    /// names none) must be the agent's own; the handler checks it.
+    OwnProjectBody,
     /// The person only: an agent token is refused (403).
     Person,
 }
@@ -278,6 +284,7 @@ impl Access {
             Access::SubtreeRecord => "person; agent: own subtree's records",
             Access::Project => "person; agent: project-level read",
             Access::OwnProject => "person; agent: own project",
+            Access::OwnProjectBody => "person; agent: own project (checked by the route)",
             Access::Person => "person only",
         }
     }
@@ -443,6 +450,14 @@ pub const ROUTES: &[Route] = &[
         description: "Stored projects: [{id, name, path, icon, open, processes}]; processes are populated only for open projects.",
         handler: list_projects,
         access: Access::Project,
+    },
+    Route {
+        method: "POST",
+        path: crate::stack_bind::PATH,
+        fields: &["slot", "item", "project?", "path?", "stack?"],
+        description: "Record that `slot` of a project's stack works on work item `item` (one with a workspace, started from the Work view), without bringing anything up: the stack runner's `bind`. Builds, scripts and the safety checks use the item's worktrees from then on; nothing is stopped, started or rebuilt, and the Environment shows the binding as made without Up, and by whom, until an up or an activation runs. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks. An agent token binds only in its own project (403 otherwise; it is a statement of what the agent works on, not a gate), recorded as the agent's row; the person's token binds anywhere, recorded as the person. Asks the stack runners the app launched for that project (404 when none runs); the runner refuses an item without a workspace (404), an item with no worktree for the stack's repos (409 missing-repos) and a running change of the instance (409 busy). Answers {message, source_id}. `chappa-stack bind --slot N --item KEY` calls this.",
+        handler: stack_bind_route,
+        access: Access::OwnProjectBody,
     },
     Route {
         method: "GET",
@@ -1416,7 +1431,8 @@ fn authorize(
 ) -> Result<(), String> {
     let me = grant.process_id;
     match access {
-        Access::Any | Access::Project => Ok(()),
+        // The project is in the body: the route checks it itself.
+        Access::Any | Access::Project | Access::OwnProjectBody => Ok(()),
         Access::Person => Err(
             "forbidden: this route is the person's; an agent token does not reach it".to_owned(),
         ),
@@ -2649,6 +2665,109 @@ fn spawn_agent(state: &ControlState, params: &Params, _: &str, body: &str) -> Re
 fn reap_orphans(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp {
     let results = crate::agents::reap_orphans(&state.registry, &state.agent_tools, None, None);
     json(200, json!({ "results": results }))
+}
+
+#[derive(Debug, Deserialize)]
+struct StackBindBody {
+    slot: u32,
+    item: String,
+    project: Option<u32>,
+    path: Option<String>,
+    stack: Option<String>,
+}
+
+/// `POST /stack/bind`: see [`crate::stack_bind`].
+fn stack_bind_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    use crate::stack_bind;
+    let req: StackBindBody = match serde_json::from_str(body) {
+        Ok(b) => b,
+        Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+    };
+    if req.item.trim().is_empty() {
+        return json(400, json!({"error": "`item` is empty"}));
+    }
+    let projects: Vec<(u32, PathBuf)> = match state.projects.control_list() {
+        Ok(list) => list
+            .into_iter()
+            .map(|p| (p.id, PathBuf::from(p.path)))
+            .collect(),
+        Err(err) => return json(500, json!({"error": err.to_string()})),
+    };
+    let project_id = match stack_bind::resolve_project(
+        &projects,
+        req.project,
+        req.path.as_deref().map(Path::new),
+        &params.caller,
+    ) {
+        Ok(id) => id,
+        Err((status, message)) => return json(status, json!({"error": message})),
+    };
+    let row_name = params
+        .caller
+        .grant()
+        .and_then(|g| state.registry.name_of(g.process_id));
+    let actor = match stack_bind::authorize(&params.caller, project_id, row_name) {
+        Ok(a) => a,
+        Err((status, message)) => return json(status, json!({"error": message})),
+    };
+    let Some((_, root)) = projects.iter().find(|(id, _)| *id == project_id) else {
+        return json(404, json!({"error": format!("no project {project_id}")}));
+    };
+    let runners =
+        stack_bind::runners_of(&state.sources.trusted_infos(), root, req.stack.as_deref());
+    if runners.is_empty() {
+        return json(
+            404,
+            json!({"error": "no stack runner of this project is running and trusted; start the project's stack source first"}),
+        );
+    }
+    let call = stack_bind::action_body(req.slot, req.item.trim());
+    for id in &runners {
+        let reply = match state.sources.call_endpoint(id, &call, &actor) {
+            Ok(r) => r,
+            Err(err) => {
+                return json(
+                    502,
+                    json!({"error": format!("the stack runner could not be asked: {err}")}),
+                )
+            }
+        };
+        if stack_bind::is_other_slot(reply.status, &reply.body) {
+            continue;
+        }
+        log::info!(
+            "[stack] bind slot {} to {} in project {project_id} by {}: {}",
+            req.slot,
+            req.item.trim(),
+            actor.header_value(),
+            reply.status
+        );
+        if reply.status == 200 {
+            state.sources.refresh_soon(id);
+            return json(
+                200,
+                json!({"message": reply.body["message"], "source_id": id}),
+            );
+        }
+        // The runner's own refusal, as it gave it (a 5xx is passed on as a
+        // gateway failure: its details stay in the runner's log).
+        let status = if reply.status >= 500 {
+            502
+        } else {
+            reply.status
+        };
+        return json(
+            status,
+            json!({
+                "error": reply.body["kind"].as_str().unwrap_or("refused"),
+                "message": reply.body["message"],
+            }),
+        );
+    }
+    json(
+        404,
+        json!({"error": format!("no running stack runner of this project serves slot {}", req.slot)}),
+    )
 }
 
 fn list_projects(state: &ControlState, _: &Params, _: &str, _: &str) -> Resp {

@@ -4,7 +4,9 @@
 //!
 //! Start work from a tracker's row, Add repo (an existing branch on origin
 //! or a new one from the base), Activate (the plan binds only the item's
-//! repos; activating another item rebinds), drift after the branch moves,
+//! repos; activating another item rebinds), Bind without Up (records the
+//! item and who asked, runs nothing, and refuses an unknown item, one without
+//! the stack's repos and a busy instance), drift after the branch moves,
 //! Archive (refused while dirty or unpushed) and Restore, the overlay
 //! payload (pinned as `tests/snapshots/work.json`; `UPDATE_SNAPSHOTS=1`
 //! rewrites it), the manifest's `itemActions`, the shared-checkout guard,
@@ -1337,4 +1339,358 @@ fn a_worktree_pointed_at_a_git_folder_of_its_own_runs_nothing_and_shows_an_error
     ws.refresh();
     let again = ws.row("ABC-1").to_string();
     assert!(!again.contains("git failed"), "{again}");
+}
+
+/// A Work view call of `bind` on `key`, as `actor`.
+fn bind_as(src: &Source, key: &str, params: Value, actor: Option<&str>) -> (u16, Value) {
+    post_as(
+        src,
+        "/api/actions",
+        &json!({ "id": "bind", "target": { "view": "work", "key": key }, "params": params, "confirmed": true }),
+        true,
+        actor,
+    )
+}
+
+/// The calls that would change what runs.
+fn changing_calls(ws: &Ws) -> usize {
+    ws.f.cli.with(|c| {
+        [
+            &["compose", "up"][..],
+            &["compose", "stop"],
+            &["compose", "rm"],
+            &["compose", "restart"],
+            &["build"],
+        ]
+        .iter()
+        .map(|w| c.calls_matching(w).len())
+        .sum()
+    })
+}
+
+/// The Environment's "Bound item" row.
+fn bound_item_row(src: &Source) -> Value {
+    let (_, env) = get(src, "/api/environment");
+    env["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["rows"].as_array().cloned().unwrap_or_default())
+        .find(|r| r["label"] == "Bound item")
+        .unwrap_or_else(|| panic!("no Bound item row: {env}"))
+}
+
+#[test]
+fn bind_records_the_item_and_who_asked_and_runs_nothing() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    ws.refresh();
+    let row = ws.row("ABC-1");
+    let offered = action(&row, "bind").expect("bind is offered");
+    assert_eq!(offered["label"], "Bind to slot 0 without Up");
+    assert_eq!(offered["mutates"], true);
+    assert!(
+        offered["confirm"]
+            .as_str()
+            .unwrap()
+            .starts_with("Record slot 0 as working on ABC-1 (api) without bringing anything up"),
+        "{offered}"
+    );
+    let before = changing_calls(&ws);
+    let (status, body) = bind_as(&ws.src, "ABC-1", json!({}), Some("agent:7 (worker)"));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.get("jobId").is_none(), "no job: {body}");
+    assert_eq!(
+        changing_calls(&ws),
+        before,
+        "nothing stopped, started or built"
+    );
+    let slot = ActiveRecord::load(&gate(&ws.p.dir))
+        .unwrap()
+        .get(0)
+        .cloned()
+        .unwrap();
+    assert_eq!(slot.item, "ABC-1");
+    assert_eq!(slot.instance, "app-0");
+    assert_eq!(slot.without_up_by.as_deref(), Some("agent:7 (worker)"));
+    assert!(
+        !ws.p.work().join("active.json").exists(),
+        "never written to the work folder"
+    );
+    // What was last brought up stays what the intent record names.
+    let intent = stack_core::intent::IntentRecord::load(&ws.p.work(), "app-0").unwrap();
+    assert!(intent.and_then(|i| i.item).is_none());
+
+    // The identity line says it; the overlay says it and still offers
+    // Activate, and no longer offers bind.
+    let bound = bound_item_row(&ws.src);
+    assert_eq!(
+        bound["value"],
+        "ABC-1 · bound by agent:7 (worker) without Up"
+    );
+    assert_eq!(bound["severity"], "info");
+    assert_eq!(bound["placement"], "header");
+    ws.refresh();
+    let row = ws.row("ABC-1");
+    assert_eq!(row["active"], false);
+    assert!(row["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["text"] == "bound in slot 0 by agent:7 (worker) without Up"));
+    assert!(action(&row, "bind").is_none());
+    let activate = action(&row, "activate")
+        .expect("activate still offered")
+        .clone();
+    assert!(
+        action(&row, "activate-no-save").is_none(),
+        "nothing was brought up from another item, so there is nothing to save"
+    );
+
+    // Binding it again changes nothing.
+    let (status, body) = bind_as(&ws.src, "ABC-1", json!({}), Some("human:someone"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        ActiveRecord::load(&gate(&ws.p.dir))
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .without_up_by
+            .as_deref(),
+        Some("agent:7 (worker)")
+    );
+
+    // An activation runs from it: an ordinary binding from then on.
+    let (status, body) = act(
+        &ws.src,
+        "activate",
+        Some("ABC-1"),
+        activate["params"].clone(),
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let slot = ActiveRecord::load(&gate(&ws.p.dir))
+        .unwrap()
+        .get(0)
+        .cloned()
+        .unwrap();
+    assert_eq!(slot.item, "ABC-1");
+    assert!(slot.without_up_by.is_none());
+    assert_eq!(bound_item_row(&ws.src)["value"], "ABC-1");
+    ws.refresh();
+    assert_eq!(ws.row("ABC-1")["active"], true);
+}
+
+#[test]
+fn an_up_after_a_bind_builds_from_the_item_and_clears_without_up() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    // The item has no web worktree: web may run from the shared clone.
+    fs::write(ws.p.dir.join("shared-checkouts-allow.txt"), "web\n").unwrap();
+    let (status, body) = bind_as(&ws.src, "ABC-1", json!({}), Some("human:someone"));
+    assert_eq!(status, 200, "{body}");
+    let (_, env) = get(&ws.src, "/api/environment");
+    let up = env["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "up")
+        .unwrap_or_else(|| panic!("no up: {env}"))
+        .clone();
+    let (status, body) = post(
+        &ws.src,
+        "/api/actions",
+        &json!({ "id": "up", "target": { "view": "environment", "key": null },
+                 "params": up["params"], "confirmed": true }),
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let slot = ActiveRecord::load(&gate(&ws.p.dir))
+        .unwrap()
+        .get(0)
+        .cloned()
+        .unwrap();
+    assert_eq!(slot.item, "ABC-1");
+    assert!(slot.without_up_by.is_none(), "{log}");
+    let intent = stack_core::intent::IntentRecord::load(&ws.p.work(), "app-0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(intent.item.as_deref(), Some("ABC-1"));
+    assert_eq!(bound_item_row(&ws.src)["value"], "ABC-1");
+}
+
+/// The refusals, each leaving the slot's record as it was: an item with no
+/// workspace, an item with no worktree for the stack's repos, a worktree
+/// gone from disk, another slot's call, an unconfirmed call, and any bind
+/// while a change of the instance is pending.
+#[test]
+fn bind_refuses_an_unknown_item_one_without_the_stacks_repos_and_a_busy_instance() {
+    let Some(ws) = setup() else { return };
+    let dir = started(&ws);
+    let unchanged = |ws: &Ws| {
+        assert!(
+            ActiveRecord::load(&gate(&ws.p.dir))
+                .unwrap()
+                .get(0)
+                .is_none(),
+            "the slot's record is unchanged"
+        );
+    };
+    let (status, body) = bind_as(&ws.src, "NOPE-9", json!({}), Some("agent:7"));
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (404, Some("unknown-target")),
+        "{body}"
+    );
+    unchanged(&ws);
+
+    // An item with no worktree for any repo of the stack.
+    let (_, body) = post(
+        &ws.src,
+        "/api/actions",
+        &start_body("ABC-2", "Other thing", json!([]), doing(), true),
+        true,
+    );
+    ws.run(&body);
+    let (status, body) = bind_as(&ws.src, "ABC-2", json!({}), Some("agent:7"));
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("missing-repos")),
+        "{body}"
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("no worktree for any repo of stack app"),
+        "{body}"
+    );
+    unchanged(&ws);
+    ws.refresh();
+    assert!(
+        action(&ws.row("ABC-2"), "bind").is_none(),
+        "not offered either"
+    );
+
+    // Another slot's call; an unconfirmed one.
+    let (status, body) = bind_as(&ws.src, "ABC-1", json!({ "slot": 1 }), Some("agent:7"));
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("other-slot")),
+        "{body}"
+    );
+    let (status, body) = post_as(
+        &ws.src,
+        "/api/actions",
+        &json!({ "id": "bind", "target": { "view": "work", "key": "ABC-1" }, "params": {} }),
+        true,
+        Some("agent:7"),
+    );
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("confirmation-required")),
+        "{body}"
+    );
+    unchanged(&ws);
+
+    // A change of the instance pending: busy. (A pending job counts only
+    // while it is young by the real clock.)
+    let real = stack_core::compose::parse_utc(&stack_core::intent::utc_now()).unwrap();
+    ws.clock.advance(Duration::from_secs(
+        real.saturating_sub(chappa_stack::world::Clock::now_secs(&*ws.clock)),
+    ));
+    ws.refresh();
+    let activate = action(&ws.row("ABC-1"), "activate").unwrap().clone();
+    let (status, body) = act(
+        &ws.src,
+        "activate",
+        Some("ABC-1"),
+        activate["params"].clone(),
+    );
+    assert_eq!(status, 202, "{body}");
+    let (status, refusal) = bind_as(&ws.src, "ABC-1", json!({ "slot": 0 }), Some("agent:7"));
+    assert_eq!(
+        (status, refusal["kind"].as_str()),
+        (409, Some("busy")),
+        "{refusal}"
+    );
+    unchanged(&ws);
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+
+    // A worktree gone from disk.
+    let mut active = ActiveRecord::load(&gate(&ws.p.dir)).unwrap();
+    active.clear(0);
+    active.save(&gate(&ws.p.dir)).unwrap();
+    let rec = ItemRecord::load(&dir).unwrap().unwrap();
+    fs::remove_dir_all(dir.join(&rec.repos["api"].path)).unwrap();
+    let (status, body) = bind_as(&ws.src, "ABC-1", json!({}), Some("agent:7"));
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("missing-repos")),
+        "{body}"
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("worktree is missing for api"),
+        "{body}"
+    );
+    unchanged(&ws);
+}
+
+/// After a bind, the item the slot was last brought up from is still what
+/// an activation releases and saves first: binding never skips that save.
+#[test]
+fn activating_after_a_bind_still_saves_and_releases_the_item_that_was_running() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    ws.refresh();
+    let activate = action(&ws.row("ABC-1"), "activate").unwrap().clone();
+    let (_, body) = act(
+        &ws.src,
+        "activate",
+        Some("ABC-1"),
+        activate["params"].clone(),
+    );
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let (_, body) = post(
+        &ws.src,
+        "/api/actions",
+        &start_body("ABC-2", "Other thing", json!([]), doing(), true),
+        true,
+    );
+    ws.run(&body);
+    ws.refresh();
+    let add = action(&ws.row("ABC-2"), "add-repo:web").unwrap().clone();
+    let (_, body) = act(
+        &ws.src,
+        "add-repo:web",
+        Some("ABC-2"),
+        add["params"].clone(),
+    );
+    ws.run(&body);
+    let (status, body) = bind_as(&ws.src, "ABC-2", json!({}), Some("agent:7"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        bound_item_row(&ws.src)["value"],
+        "ABC-2 · bound by agent:7 without Up · running from ABC-1"
+    );
+    ws.refresh();
+    let row = ws.row("ABC-2");
+    let activate = action(&row, "activate").unwrap();
+    let confirm = activate["confirm"].as_str().unwrap();
+    assert!(
+        confirm.starts_with("Saves the stack state of ABC-1 first (if that fails, nothing else runs). Bind slot 0 to ABC-2: run web from task/ABC-2-other-thing, api back to prebuilt; others unchanged. "),
+        "{confirm}"
+    );
+    assert!(
+        action(&row, "activate-no-save").is_some(),
+        "the twin that skips the save"
+    );
 }

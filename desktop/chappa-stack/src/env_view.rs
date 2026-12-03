@@ -14,7 +14,7 @@
 //! | `badges` | staleness (`newer prebuilt`, `behind 2` …), "no data-safety check" on an unscanned persistent component, the data-safety state of a checked one, the mode |
 //! | `actions` | the component's verbs, its data-safety check, its `logs` terminal, its links |
 //! | `alerts` | red components with their cause (`kind: state`: the view lists them in one short banner), engines that cannot be reached or run the wrong OS mode, relay failures, the hostname check, data that is not clean (`bad`) or not checked (`warn` under `unscanned: warn`) |
-//! | `facts` | the stack (instance, slot, port block, bound item, channel, who reports a script's rows; `kind: meta`: it describes the runner, not the stack's health), engines and versions (rows toned `ok` / `bad`), the memory budget, relay listeners, which peers each gateway serves and how many it refused, the relay's Windows Firewall state (added by the server, with the remove-rule action), data safety (state, policy, last scan, marker, rules hash, acknowledgement, each component, with the check and acknowledge actions; its `status` is the one badge the header shows) |
+//! | `facts` | the stack (instance, slot, port block, bound item (with who bound it while it is bound without Up), channel, who reports a script's rows; `kind: meta`: it describes the runner, not the stack's health), engines and versions (rows toned `ok` / `bad`), the memory budget, relay listeners, which peers each gateway serves and how many it refused, the relay's Windows Firewall state (added by the server, with the remove-rule action), data safety (state, policy, last scan, marker, rules hash, acknowledgement, each component, with the check and acknowledge actions; its `status` is the one badge the header shows) |
 //! | `freshness.notices` | how many reported links were left out, once for the whole view |
 //! | `banners` | definition warnings or errors; the hosts-file fix; the relay's Windows Firewall findings (added by the server, see [`crate::relay_firewall`]); agents blocked by data safety (with the acknowledge action); a slot binding read from an older version's work-folder file |
 //! | `dataSafety` | the instance's data-safety block the app enforces on (see [`crate::data_safety`]) |
@@ -733,9 +733,27 @@ fn facts(inp: &EnvInputs<'_>) -> Vec<Value> {
         }
         rows.push(r);
     }
-    let bound = inp.obs.intent.item.clone();
+    // A binding recorded without an up says so, and by whom, on the identity
+    // line until an up or an activation runs from it: what runs may still
+    // be built from the item the slot was last brought up from. It is the
+    // normal state of someone bringing the stack up piece by piece, not a
+    // fault, so it is information, not a warning the verdict would count.
+    let (bound, value) = match (&loaded.binding.item, &loaded.binding.without_up_by) {
+        (Some(item), Some(by)) => {
+            let mut text = format!("{item} · bound by {by} without Up");
+            match inp.obs.intent.item.as_deref() {
+                Some(up) if up != item => text.push_str(&format!(" · running from {up}")),
+                _ => {}
+            }
+            (Some(item.clone()), text)
+        }
+        _ => {
+            let b = inp.obs.intent.item.clone();
+            (b.clone(), b.unwrap_or_else(|| "none".into()))
+        }
+    };
     rows.push(marked(
-        row("Bound item", bound.clone().unwrap_or_else(|| "none".into())),
+        row("Bound item", value),
         "info",
         bound.is_some().then_some("header"),
     ));

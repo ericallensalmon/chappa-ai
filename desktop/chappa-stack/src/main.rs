@@ -1,4 +1,4 @@
-//! `chappa-stack serve | relay | run-job <id> | follow <file> | follow-command`; see the library
+//! `chappa-stack serve | relay | run-job <id> | bind | follow <file> | follow-command`; see the library
 //! docs for what each does.
 
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -27,6 +27,7 @@ const USAGE: &str = "usage:
   chappa-stack run-job <job id> [--project <dir>] [--gitleaks-config <file>]
                      [--project-gitleaks-config <file> --project-gitleaks-config-hash <hash>|none]
                      [--state-dir <dir>]
+  chappa-stack bind --slot <n> --item <key> [--project <dir>] [--stack <name>]
   chappa-stack follow <file> [--hide-generated <work dir>]
   chappa-stack follow-command --hide-generated <work dir> -- <command…>
 
@@ -73,6 +74,19 @@ on every port of --ports (single ports and ranges, comma separated, e.g.
 14000,14010-14020; both flags repeat) and forwards to the same port on
 loopback. Its Environment view is the Relay section, with the Windows
 Firewall check and its actions.
+
+bind: record that a slot of a project's stack works on a work item (one with
+a workspace, started from the Work view), without bringing anything up:
+builds, scripts and the safety checks use the item's worktrees from then on,
+and the Environment shows the binding as made without Up, and by whom, until
+an up or an activation runs. Nothing is stopped, started or rebuilt. It asks
+the running app, which forwards it to the project's stack runner: with an
+agent's own token (CHAPPA_AI_CONTROL_TOKEN and CHAPPA_AI_CONTROL_URL, set for
+every agent the app starts) for the agent's own project only, else with the
+person's token. The project is --project, else the agent's project
+(CHAPPA_AI_PROJECT_ID), else the project holding the working folder. Refused:
+an item without a workspace, an item with no worktree for the stack's repos,
+and while a change of the instance is running.
 
 follow and follow-command show a component's output for its `logs` terminal,
 with every value generated for an instance (`{secret:<name>}`) as ••••.";
@@ -131,6 +145,7 @@ fn main() -> ExitCode {
         "serve" => serve(&mut args, launch),
         "relay" => relay(&mut args, launch),
         "run-job" => run_job(&mut args),
+        "bind" => bind(&mut args),
         "follow" => follow(&mut args),
         "follow-command" => follow_command(&mut args),
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
@@ -428,6 +443,57 @@ fn run_job(args: &mut Args) -> Result<u8, String> {
     let mut stdout = std::io::stdout();
     let code = chappa_stack::runjob::run_job_with(&world, &dir, &id, &mut stdout, interrupts);
     Ok(code.clamp(0, 255) as u8)
+}
+
+/// The app's control route `bind` calls.
+const BIND_ROUTE: &str = "/stack/bind";
+
+/// `bind --slot <n> --item <key> [--project <dir>] [--stack <name>]`: ask
+/// the app to bind the slot to the item. 0 bound, 1 refused, 2 unusable
+/// arguments or no app to ask.
+fn bind(args: &mut Args) -> Result<u8, String> {
+    let slot: u32 = args
+        .take("--slot")?
+        .ok_or("bind needs --slot <n>")?
+        .parse()
+        .map_err(|_| "--slot is not a number".to_string())?;
+    let item = args.take("--item")?.ok_or("bind needs --item <key>")?;
+    let project = args.take("--project")?;
+    let stack = args.take("--stack")?;
+    args.done()?;
+    let mut body = serde_json::json!({ "slot": slot, "item": item });
+    if let Some(s) = stack {
+        body["stack"] = s.into();
+    }
+    let agent_project = std::env::var("CHAPPA_AI_PROJECT_ID")
+        .ok()
+        .and_then(|p| p.trim().parse::<u64>().ok());
+    match (project, agent_project) {
+        (Some(dir), _) => body["path"] = absolute_text(&PathBuf::from(dir))?.into(),
+        (None, Some(id)) => body["project"] = id.into(),
+        (None, None) => {
+            let cwd = std::env::current_dir().map_err(|e| format!("no working folder: {e}"))?;
+            body["path"] = absolute_text(&cwd)?.into();
+        }
+    }
+    let client = chappa_ai_mcp::Client::from_env();
+    match client.request("POST", BIND_ROUTE, Some(&body)) {
+        Ok(reply) => {
+            println!("{}", reply["message"].as_str().unwrap_or("bound").trim());
+            Ok(0)
+        }
+        Err(chappa_ai_mcp::ToolError::Http { status, message }) => {
+            eprintln!("chappa-stack: not bound ({status}): {message}");
+            Ok(1)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn absolute_text(path: &std::path::Path) -> Result<String, String> {
+    std::path::absolute(path)
+        .map(|p| p.display().to_string())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Print a file and keep printing what is appended, like `tail -f`, for a

@@ -14,6 +14,7 @@
 //! | `start-work` | manifest `itemActions`, on other sources' Work rows | creates `.work/<KEY>/item.json` from the row it was sent, then (a job) a worktree for every repo the item already has a PR branch in; never creates a branch |
 //! | `add-repo:<repo>` | overlay, per definition repo the item lacks | a job: checks out the naming pattern's branch when origin has it, else creates it from the repo's base; the confirm says which, and the job refuses if origin changed in between |
 //! | `activate` | overlay, when not active in this slot | binds the slot to the item: a planned job that builds or runs each component whose repo the item has from its worktree |
+//! | `bind` | overlay, when the slot is not bound to the item and it has a worktree for a repo of the stack | records the slot as working on the item, with who asked, and runs nothing (see [`crate::bind`]); the overlay then shows "bound … without Up" and still offers Activate |
 //! | `terminal:<repo>` | overlay, per worktree | a terminal in the worktree |
 //! | `switch-branch:<repo>` | overlay, while that worktree's HEAD is detached | a terminal running `git switch <branch>` in it (the worktree also carries a `warn` badge until HEAD is on a branch) |
 //! | `archive` | overlay | refused while a worktree is dirty or has unpushed commits (listed); else a job removes the worktrees and moves the folder to `_archive/` |
@@ -778,10 +779,7 @@ pub fn activation(
     rec: &ItemRecord,
 ) -> (Change, String) {
     let bind = bind_targets(runner, obs, rec);
-    let previous = loaded
-        .binding
-        .item
-        .as_deref()
+    let previous = last_up_item(loaded, obs)
         .filter(|p| *p != rec.key)
         .and_then(|p| {
             ItemRecord::load(&ItemRecord::dir(&loaded.work_dir(), p))
@@ -820,6 +818,21 @@ pub fn activation(
     )
 }
 
+/// The item the slot's components were last brought up from: the bound
+/// one, or, while the binding was recorded without an up (`bind`), the one
+/// the intent record still names. An activation releases and saves that
+/// one, not the item merely recorded since.
+pub fn last_up_item<'a>(loaded: &'a Loaded, obs: &'a Observation) -> Option<&'a str> {
+    if loaded.binding.without_up_by.is_some() {
+        obs.intent
+            .item
+            .as_deref()
+            .filter(|i| !crate::reviews::is_review_binding(i))
+    } else {
+        crate::states::bound_item(loaded)
+    }
+}
+
 /// [`activation`] with the automatic save of the item the slot leaves (a
 /// rebind), or, with `no_save`, the confirm saying it is not saved.
 pub fn activation_saving(
@@ -830,7 +843,7 @@ pub fn activation_saving(
     no_save: bool,
 ) -> (Change, String, Option<crate::states::SaveSpec>) {
     let (change, head) = activation(loaded, runner, obs, rec);
-    match crate::states::bound_item(loaded).filter(|p| *p != rec.key) {
+    match last_up_item(loaded, obs).filter(|p| *p != rec.key) {
         Some(prev) if no_save => (
             change,
             format!("{head} Without saving the stack state of {prev} first."),
@@ -1571,6 +1584,8 @@ pub struct WorkInputs<'a, 'r> {
     pub obs: Option<&'a Observation>,
     pub facts: &'a WorkFacts,
     pub now_utc: &'a str,
+    /// The change of the instance running now, if any (actions only).
+    pub busy: Option<String>,
 }
 
 fn badge(text: impl Into<String>, tone: &str) -> Value {
@@ -1657,7 +1672,13 @@ fn detached_text(f: &RepoFacts, r: &ItemRepo) -> Option<String> {
 /// The overlay entry of one item.
 pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value {
     let loaded = inp.loaded;
-    let active = loaded.binding.item.as_deref() == Some(rec.key.as_str());
+    let bound = loaded.binding.item.as_deref() == Some(rec.key.as_str());
+    // Bound without an up: the slot works on the item, but nothing was
+    // built from it yet, so Activate is still offered.
+    let without_up = bound
+        .then_some(loaded.binding.without_up_by.as_deref())
+        .flatten();
+    let active = bound && without_up.is_none();
     let facts = inp.facts.items.get(&rec.key);
     let repos = loaded.stack.repos();
     let mut branches = Vec::new();
@@ -1680,7 +1701,12 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
             }
         }
     }
-    if active {
+    if let Some(by) = without_up {
+        badges.push(badge(
+            format!("bound in slot {} by {by} without Up", loaded.slot),
+            "info",
+        ));
+    } else if active {
         badges.push(badge(format!("active in slot {}", loaded.slot), "ok"));
     } else {
         badges.push(badge("not active", "muted"));
@@ -1745,7 +1771,12 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
         if let Some(obs) = inp.obs {
             for no_save in [false, true] {
                 let (change, head, save) = activation_saving(loaded, inp.runner, obs, rec, no_save);
-                if no_save && save.is_none() && crate::states::bound_item(loaded).is_none() {
+                if no_save
+                    && save.is_none()
+                    && last_up_item(loaded, obs)
+                        .filter(|p| *p != rec.key)
+                        .is_none()
+                {
                     break;
                 }
                 if let Ok(plan) = inp.runner.plan(obs, &change) {
@@ -1772,6 +1803,15 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
                 }
             }
         }
+    }
+    if !bound && crate::bind::missing_repos(loaded, dir, rec).is_none() {
+        actions.push(endpoint(
+            crate::bind::BIND_ID,
+            &format!("Bind to slot {} without Up", loaded.slot),
+            true,
+            Some(crate::bind::confirm(loaded, rec)),
+            json!({}),
+        ));
     }
     for repo in repos.keys().filter(|r| !rec.repos.contains_key(*r)) {
         if let Some(c) = planned_checkout(loaded, inp.facts, rec, repo) {
@@ -2095,6 +2135,19 @@ pub fn accept(
             },
         );
     }
+    // A bind asked for a slot by number (the app's control route asks every
+    // runner of the project) is answered only by the runner serving it.
+    if id == crate::bind::BIND_ID {
+        if let Some(slot) = params.get("slot").and_then(Value::as_u64) {
+            if slot != u64::from(inp.loaded.slot) {
+                return refused(
+                    409,
+                    crate::bind::OTHER_SLOT,
+                    format!("this runner serves slot {}, not {slot}", inp.loaded.slot),
+                );
+            }
+        }
+    }
     // The rest act on one item: the row's key, or a banner's `params.item`.
     let source = target.get("source").and_then(Value::as_str);
     let found = match (
@@ -2127,6 +2180,17 @@ pub fn accept(
             person,
         );
     }
+    if id == crate::bind::BIND_ID {
+        return crate::bind::accept(
+            inp.loaded,
+            &dir,
+            &rec,
+            &stack_core::workflow::clean_actor(actor),
+            confirmed,
+            inp.busy.as_deref(),
+            inp.now_utc,
+        );
+    }
     if id == crate::seeds::SET_SEEDS_ID {
         return crate::seeds::accept(inp.loaded, &dir, &mut rec, &params, confirmed, inp.now_utc);
     }
@@ -2152,7 +2216,9 @@ pub fn accept(
         let Some(obs) = inp.obs else {
             return refused(409, "observe", "cannot look at the stack now");
         };
-        if inp.loaded.binding.item.as_deref() == Some(rec.key.as_str()) {
+        if inp.loaded.binding.item.as_deref() == Some(rec.key.as_str())
+            && inp.loaded.binding.without_up_by.is_none()
+        {
             return refused(
                 409,
                 "not-offered",
@@ -2163,7 +2229,11 @@ pub fn accept(
             );
         }
         let no_save = id == activate_no_save;
-        if no_save && crate::states::bound_item(inp.loaded).is_none() {
+        if no_save
+            && last_up_item(inp.loaded, obs)
+                .filter(|p| *p != rec.key)
+                .is_none()
+        {
             return refused(
                 409,
                 "not-offered",

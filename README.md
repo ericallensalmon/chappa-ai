@@ -175,6 +175,17 @@ asking first with the plan as the question.
 - **Work items and review workspaces.** Starting work on an item creates
   its worktrees under `.work/<KEY>/`; a pull request can be checked out
   with its own environment for review.
+- **Bind without Up.** Activate binds a slot to a work item and rebuilds
+  what builds from its repos. Someone bringing the stack up piece by
+  piece can instead record only the binding: **Bind to slot N without
+  Up** on the item's Work row, or `chappa-stack bind --slot N --item KEY`
+  from a terminal or an agent's script. Builds, scripts and the safety
+  checks use the item's worktrees from then on and nothing is stopped,
+  started or rebuilt; the Environment shows "bound by <who> without Up"
+  until an up or an activation runs. An agent may bind only in its own
+  project (it states what the agent works on; it opens no gate). Refused
+  for an item without a workspace, one with no worktree for the stack's
+  repos, and while a change of the instance is running.
 - **Saved states.** What each component runs, and a snapshot of its data,
   saved per work item and resumed later.
 - **Data-safety checks** on components that keep data (see the

@@ -246,7 +246,10 @@ To see a finding, add the test card number `4111 1111 1111 1111` to the
 
 A component in `source` or `dev` mode builds from the worktree of the
 active work item (Start work on a tracker's Work row creates
-`.work/<KEY>/`, Activate binds a slot to it). Building straight from a
+`.work/<KEY>/`, Activate binds a slot to it and rebuilds what builds
+from its repos; **Bind to slot 0 without Up**, or
+`chappa-stack bind --slot 0 --item <KEY>` with the app running, records
+only the binding and runs nothing). Building straight from a
 shared clone such as `../web` is refused unless the clone is listed in
 `shared-checkouts-allow.txt`, so a stack never quietly builds whatever
 branch a clone happens to be on. The example has no work items, so it

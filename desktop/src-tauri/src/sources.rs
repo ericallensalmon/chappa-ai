@@ -2489,6 +2489,17 @@ impl Sources {
         Self::trusted_state(&inner, source_id).map(Self::info_of)
     }
 
+    /// Every trusted source, as the runner knows it.
+    pub fn trusted_infos(&self) -> Vec<SourceInfo> {
+        let inner = self.lock();
+        inner
+            .sources
+            .values()
+            .filter(|s| s.trusted && s.manifest.is_some())
+            .map(Self::info_of)
+            .collect()
+    }
+
     /// The extra roots of every trusted source: `(registry id, path)`.
     pub fn trusted_roots(&self) -> Vec<(String, String)> {
         let inner = self.lock();

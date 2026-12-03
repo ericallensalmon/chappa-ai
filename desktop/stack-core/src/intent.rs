@@ -201,6 +201,12 @@ pub struct ActiveSlot {
     pub item: String,
     pub instance: String,
     pub since_utc: String,
+    /// Who recorded the binding without bringing anything up from it
+    /// ([`ActiveRecord::set_without_up`]); `None` once an activation or an
+    /// up has run from it. While set, what runs may still be built from
+    /// whatever the slot ran before, and the Environment says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_up_by: Option<String>,
 }
 
 impl ActiveRecord {
@@ -252,6 +258,7 @@ impl ActiveRecord {
         self.slots.get(&slot.to_string())
     }
 
+    /// The binding an activation records: what runs is built from it.
     pub fn set(&mut self, slot: u32, item: &str, instance: &str, now_utc: &str) {
         self.slots.insert(
             slot.to_string(),
@@ -259,8 +266,42 @@ impl ActiveRecord {
                 item: item.to_string(),
                 instance: instance.to_string(),
                 since_utc: now_utc.to_string(),
+                without_up_by: None,
             },
         );
+    }
+
+    /// The binding `actor` records without running anything: the slot
+    /// works on `item` from now on, but nothing was rebuilt from it yet.
+    pub fn set_without_up(
+        &mut self,
+        slot: u32,
+        item: &str,
+        instance: &str,
+        now_utc: &str,
+        actor: &str,
+    ) {
+        self.slots.insert(
+            slot.to_string(),
+            ActiveSlot {
+                item: item.to_string(),
+                instance: instance.to_string(),
+                since_utc: now_utc.to_string(),
+                without_up_by: Some(actor.to_string()),
+            },
+        );
+    }
+
+    /// An up ran from `slot`'s binding: it is no longer "without up".
+    /// Whether anything changed.
+    pub fn mark_up(&mut self, slot: u32) -> bool {
+        match self.slots.get_mut(&slot.to_string()) {
+            Some(s) if s.without_up_by.is_some() => {
+                s.without_up_by = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn clear(&mut self, slot: u32) -> Option<ActiveSlot> {
@@ -488,6 +529,35 @@ mod tests {
         assert!(b.clear(1).is_some());
         assert!(b.clear(1).is_none());
         assert!(b.get(1).is_none());
+    }
+
+    /// A binding recorded without an up names who recorded it until an
+    /// activation replaces it or an up marks it; a record written before
+    /// the field existed reads as an ordinary binding.
+    #[test]
+    fn a_binding_without_up_names_its_actor_until_an_up() {
+        let mut a = ActiveRecord::default();
+        a.set_without_up(0, "KEY-1", "app-0", NOW, "agent:7");
+        assert_eq!(a.get(0).unwrap().without_up_by.as_deref(), Some("agent:7"));
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(json["slots"]["0"]["withoutUpBy"], "agent:7");
+        assert!(a.mark_up(0));
+        assert!(!a.mark_up(0), "already marked");
+        assert!(!a.mark_up(3), "no such slot");
+        assert!(a.get(0).unwrap().without_up_by.is_none());
+        let json = serde_json::to_value(&a).unwrap();
+        assert!(json["slots"]["0"].get("withoutUpBy").is_none());
+        a.set_without_up(0, "KEY-1", "app-0", NOW, "human:me");
+        a.set(0, "KEY-1", "app-0", NOW);
+        assert!(
+            a.get(0).unwrap().without_up_by.is_none(),
+            "activation clears it"
+        );
+        let old: ActiveRecord = serde_json::from_str(
+            r#"{"slots":{"0":{"item":"K","instance":"app-0","sinceUtc":"t"}}}"#,
+        )
+        .unwrap();
+        assert!(old.get(0).unwrap().without_up_by.is_none());
     }
 
     /// The work-folder file of an older version is read only while the

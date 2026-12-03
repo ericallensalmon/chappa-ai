@@ -506,6 +506,19 @@ header_actions_are_the_views_own_and_offered_before_its_first_answer
 a_payload_action_cannot_take_the_id_of_a_header_action
 a_header_panel_adds_its_path_to_the_panels_that_may_be_fetched
 
+# Recording which work item a slot works on, without an up: an agent only
+# in its own project (the person anywhere), stored in the app's own
+# storage with who asked and never in the work folder; the runner refuses
+# an unknown item, one without the stack's repos, another slot's call and
+# a busy instance; an activation after it still saves and releases what
+# was running.
+an_agent_token_cannot_bind_a_work_item_in_another_project
+an_agent_may_bind_only_in_its_own_project
+bind_records_the_item_and_who_asked_and_runs_nothing
+bind_refuses_an_unknown_item_one_without_the_stacks_repos_and_a_busy_instance
+activating_after_a_bind_still_saves_and_releases_the_item_that_was_running
+a_binding_without_up_names_its_actor_until_an_up
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot

@@ -66,7 +66,10 @@
 //!
 //! An activation (a plan that binds a work item) builds from the item it
 //! activates: the runner is bound to that item's worktrees before the plan
-//! is applied, and the active-item record is written as the first step. A workspace
+//! is applied, and the active-item record is written as the first step. An
+//! up of a slot whose binding was recorded without one (`bind`) likewise
+//! writes the record first, no longer "without up", and its intent record
+//! names the item. A workspace
 //! job (Start work, Add repo, Archive, Restore) is a git change to an item
 //! folder; see [`crate::workspaces`].
 
@@ -526,6 +529,15 @@ fn execute(
         }) => (Some(item.clone()), resume.is_none_or(|r| r.bind)),
         _ => (None, false),
     };
+    // An up from a binding recorded without one (`bind`) builds from that
+    // item, and from then on the binding is an ordinary one: the intent
+    // record names the item, and the active record forgets "without up".
+    let ups_binding: Option<String> = match planned.as_ref().map(|p| p.0.verb()) {
+        Some(Verb::Up) if binds.is_none() && loaded.binding.without_up_by.is_some() => {
+            loaded.binding.item.clone()
+        }
+        _ => None,
+    };
     if let Some(item) = &binds {
         loaded.bind_item(Some(item));
         // Activating an item points agents and builds at its worktrees:
@@ -562,6 +574,9 @@ fn execute(
                 if let Some(item) = &binds {
                     obs.intent.item = Some(item.clone());
                 }
+            }
+            if let Some(item) = &ups_binding {
+                obs.intent.item = Some(item.clone());
             }
             for note in &obs.notes {
                 out.say(&format!("note: {note}"));
@@ -661,6 +676,14 @@ fn execute(
                     ActiveRecord::load(&gate).map_err(|e| (EXIT_REFUSED, e.to_string()))?;
                 active.set(rec.slot, item, &inst.id, &now);
                 steps.insert(0, active.save_step(&gate));
+            }
+            if ups_binding.is_some() {
+                let gate = loaded.gate().map_err(|e| (EXIT_REFUSED, e))?;
+                let mut active =
+                    ActiveRecord::load(&gate).map_err(|e| (EXIT_REFUSED, e.to_string()))?;
+                if active.mark_up(rec.slot) {
+                    steps.insert(0, active.save_step(&gate));
+                }
             }
             the_plan = Some(plan);
             steps

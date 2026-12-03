@@ -15,7 +15,9 @@
 //! | `POST /api/jobs/{id}` | bearer | the pane's exit report, recorded; `200 {}` |
 //!
 //! `X-Chappa-Actor` on an actions call names who acted (an acknowledgement
-//! records it). A work item's local status moves record it too, and their
+//! records it, and so does a `bind`: the Work view's "bind without Up",
+//! which records the item a slot works on and runs nothing, see
+//! [`crate::bind`]). A work item's local status moves record it too, and their
 //! human gates read it: only an actor starting `human:` counts as a person
 //! (see [`crate::local_status`]).
 //!
@@ -932,6 +934,7 @@ impl Source {
             },
             facts: &facts,
             now_utc: &now,
+            busy: None,
         };
         let list = workspaces::work_list(&inputs);
         (200, self.read_only_unless_trusted(&loaded, list))
@@ -1035,6 +1038,7 @@ impl Source {
             obs: obs.as_ref(),
             facts: &facts,
             now_utc: &now,
+            busy: self.busy(&loaded),
         };
         let id = body.get("id").and_then(Value::as_str).unwrap_or("");
         let accepted = if reviews::handles(id) {
@@ -1074,6 +1078,15 @@ impl Source {
             };
             workspaces::accept(&self.world, &inputs, body, caller.actor.as_deref(), &person)
         };
+        if id == crate::bind::BIND_ID && matches!(accepted, Accepted::Done(_)) {
+            // The newly bound worktrees are scanned on the next pass, now
+            // rather than at the next scheduled one.
+            *self
+                .last_secret_tick
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            self.background.invalidate_facts();
+        }
         self.work.invalidate();
         match accepted {
             Accepted::Done(message) => (200, json!({ "message": message })),
@@ -2005,6 +2018,7 @@ fn stays_live(id: &str) -> bool {
 /// folder, which run alongside.
 fn changes_instance(id: &str) -> bool {
     id == workspaces::ACTIVATE_ID
+        || id == crate::bind::BIND_ID
         || id.starts_with(workspaces::REBUILD_PREFIX)
         || id == reviews::REVIEW_ENV_UP_ID
         || id.starts_with(reviews::UP_PREFIX)

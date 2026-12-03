@@ -125,6 +125,10 @@ pub struct Binding {
     /// as such, and the safety blocks cover the whole project rather than
     /// only the folders it names.
     pub from_work_folder: bool,
+    /// Who recorded the binding without an up from it (`bind`), until an
+    /// activation or an up runs: what runs may still be built from what
+    /// the slot ran before.
+    pub without_up_by: Option<String>,
 }
 
 impl Binding {
@@ -139,6 +143,7 @@ impl Binding {
                 worktrees: crate::reviews::worktrees_of(work_dir, item),
                 branches: IndexMap::new(),
                 from_work_folder: false,
+                without_up_by: None,
             };
         }
         let dir = ItemRecord::dir(work_dir, item);
@@ -160,6 +165,7 @@ impl Binding {
             worktrees,
             branches,
             from_work_folder: false,
+            without_up_by: None,
         }
     }
 }
@@ -230,10 +236,15 @@ impl Loaded {
             .and_then(|g| {
                 ActiveRecord::load_or_legacy(&g, &loaded.work_dir()).map_err(|e| e.to_string())
             })
-            .map(|(a, legacy)| (a.get(slot).map(|s| s.item.clone()), legacy))
+            .map(|(a, legacy)| (a.get(slot).cloned(), legacy))
             .unwrap_or((None, false));
-        loaded.bind_item(active.as_deref());
+        loaded.bind_item(active.as_ref().map(|s| s.item.as_str()));
         loaded.binding.from_work_folder = legacy && active.is_some();
+        // A work-folder file of an older version is not believed about who
+        // bound it either.
+        if !legacy {
+            loaded.binding.without_up_by = active.and_then(|s| s.without_up_by);
+        }
         Ok(loaded)
     }
 
