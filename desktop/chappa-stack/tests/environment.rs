@@ -243,7 +243,7 @@ fn one_answer_holds_all_nine_states_and_every_cell() {
     table.processes.insert(
         "web".into(),
         ProcessEntry {
-            pid: 4321,
+            id: FakeProcs::id(4321),
             argv: vec!["npm".into(), "run".into(), "dev".into()],
             cwd: p.dir.join("../web"),
             log: chappa_stack::procs::log_path(&p.work(), "env-0", "web"),

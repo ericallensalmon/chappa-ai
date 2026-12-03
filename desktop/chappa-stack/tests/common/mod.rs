@@ -5,7 +5,7 @@
 
 pub mod person;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,7 +15,9 @@ use std::time::Duration;
 use chappa_stack::identity::Token;
 use chappa_stack::project::ProjectConfig;
 use chappa_stack::server::Source;
-use chappa_stack::world::{CliSteps, Locked, ProcessHost, SystemClock, ThreadSpawner, World};
+use chappa_stack::world::{
+    CliSteps, Locked, ProcessHost, ProcessId, SystemClock, ThreadSpawner, World,
+};
 use serde_json::Value;
 use stack_core::checks::FakePorts;
 use stack_core::cli::{CliRunner, FakeCli};
@@ -106,41 +108,68 @@ impl GitFacts for FakeGit {
     }
 }
 
-/// Processes that "run" until stopped: spawn hands out pids, `alive` says
-/// whether a pid was spawned and not stopped or killed by the test.
+/// Processes that "run" until stopped: spawn hands out pids (each with the
+/// start time [`FAKE_START`]), `alive` says whether a pid is still held by
+/// the process that was started (the same start time), not stopped or
+/// killed by the test.
 #[derive(Default)]
 pub struct FakeProcs {
     next: AtomicU32,
-    pub alive: Mutex<BTreeSet<u32>>,
+    /// pid → the start time of the process holding it now.
+    pub alive: Mutex<BTreeMap<u32, u64>>,
     pub spawned: Mutex<Vec<RunBlock>>,
     pub stopped: Mutex<Vec<u32>>,
 }
+
+/// The start time every fake process is given.
+pub const FAKE_START: u64 = 1_000;
 
 impl FakeProcs {
     pub fn kill(&self, pid: u32) {
         self.alive.lock().unwrap().remove(&pid);
     }
+    /// A process started by the stack runs as `pid`.
     pub fn set_alive(&self, pid: u32) {
-        self.alive.lock().unwrap().insert(pid);
+        self.alive.lock().unwrap().insert(pid, FAKE_START);
+    }
+    /// The stack's process `pid` is gone and an unrelated one, started at
+    /// `start`, was given its number.
+    pub fn reuse(&self, pid: u32, start: u64) {
+        self.alive.lock().unwrap().insert(pid, start);
+    }
+    /// The identity a process the stack started as `pid` was recorded with.
+    pub fn id(pid: u32) -> ProcessId {
+        ProcessId {
+            pid,
+            start: Some(FAKE_START),
+            marker: Some(format!("marker-{pid}")),
+        }
     }
 }
 
 impl ProcessHost for FakeProcs {
-    fn spawn(&self, run: &RunBlock, log: &Path) -> Result<u32, String> {
+    fn spawn(&self, run: &RunBlock, log: &Path) -> Result<ProcessId, String> {
         let pid = 4000 + self.next.fetch_add(1, Ordering::SeqCst);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(log, "listening\n").unwrap();
-        self.alive.lock().unwrap().insert(pid);
+        self.set_alive(pid);
         self.spawned.lock().unwrap().push(run.clone());
-        Ok(pid)
+        Ok(FakeProcs::id(pid))
     }
-    fn alive(&self, pid: u32) -> bool {
-        self.alive.lock().unwrap().contains(&pid)
+    fn alive(&self, id: &ProcessId) -> bool {
+        id.start.is_some() && self.alive.lock().unwrap().get(&id.pid) == id.start.as_ref()
     }
-    fn stop(&self, pid: u32, _grace: Duration) -> Result<(), String> {
-        self.alive.lock().unwrap().remove(&pid);
-        self.stopped.lock().unwrap().push(pid);
+    /// Ends the process only while it is the one recorded; the stop is
+    /// recorded either way.
+    fn stop(&self, id: &ProcessId, _grace: Duration) -> Result<(), String> {
+        if self.alive(id) {
+            self.alive.lock().unwrap().remove(&id.pid);
+        }
+        self.stopped.lock().unwrap().push(id.pid);
         Ok(())
+    }
+    fn pid_alive(&self, pid: u32) -> bool {
+        self.alive.lock().unwrap().contains_key(&pid)
     }
 }
 
@@ -398,6 +427,23 @@ pub fn scrub(v: &mut Value, dir: &Path) {
 }
 
 /// Wait (up to 10 s) until `f` holds.
+/// Whether `node` runs here. On CI it must: a missing tool there would turn
+/// the tests that need it into silent passes.
+pub fn node_or_skip(what: &str) -> bool {
+    let ok = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "node is not on PATH, which {what} needs"
+        );
+        eprintln!("skipping {what}: node is not on PATH");
+    }
+    ok
+}
+
 pub fn eventually(mut f: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {

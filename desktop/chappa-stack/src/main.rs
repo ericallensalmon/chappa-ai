@@ -148,6 +148,7 @@ fn main() -> ExitCode {
         "bind" => bind(&mut args),
         "follow" => follow(&mut args),
         "follow-command" => follow_command(&mut args),
+        chappa_stack::world::CONSOLE_BREAK_VERB => console_break(&mut args),
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     };
     match result {
@@ -157,6 +158,19 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `console-break <pid>`: not for people. A stop of a process component
+/// runs it to deliver the component's graceful stop on Windows (see
+/// [`chappa_stack::world::console_break`]).
+fn console_break(args: &mut Args) -> Result<u8, String> {
+    let pid = match args.rest.as_slice() {
+        [pid] => pid
+            .parse::<u32>()
+            .map_err(|_| format!("`{pid}` is not a process id"))?,
+        _ => return Err("console-break takes one process id".into()),
+    };
+    Ok(chappa_stack::world::console_break(pid))
 }
 
 fn project_dir(args: &mut Args) -> Result<PathBuf, String> {

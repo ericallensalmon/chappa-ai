@@ -406,6 +406,13 @@ fn wait_gone(
 /// process whose environment cannot be read (another user's) is never
 /// flagged: it can only be owned by ancestry.
 pub fn process_table(marker: Option<&str>) -> Vec<ProcRow> {
+    process_table_marked_by(SPAWN_MARKER_ENV, marker)
+}
+
+/// [`process_table`] with the rows whose environment holds `name=marker`
+/// flagged: for a tree that carries a marker of its own under another name
+/// (a process started to outlive the terminal that started it).
+pub fn process_table_marked_by(name: &str, marker: Option<&str>) -> Vec<ProcRow> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut kind = ProcessRefreshKind::nothing().without_tasks();
     if marker.is_some() {
@@ -413,7 +420,7 @@ pub fn process_table(marker: Option<&str>) -> Vec<ProcRow> {
     }
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    let wanted = marker.map(|m| format!("{SPAWN_MARKER_ENV}={m}"));
+    let wanted = marker.map(|m| format!("{name}={m}"));
     sys.processes()
         .iter()
         .filter(|(_, p)| !gone(p))
@@ -682,6 +689,12 @@ fn process_table_markers<'a>(
 /// holds when its last handle closes ([`crate::actor::TermHandle::end_tree_on_close`]);
 /// a shell's or an agent's does not, so closing one leaves a program it
 /// launched (an editor) running, as a terminal window does.
+///
+/// A command's job lets a process that asks for it at creation leave the
+/// job ([`Job::for_command`]): a stack's dev server, started by a command to
+/// outlive it, is started that way and so survives the command's restart or
+/// close; everything else the command starts stays in the job and dies
+/// with it.
 #[cfg(windows)]
 pub mod job {
     use std::io;
@@ -690,7 +703,7 @@ pub mod job {
     use windows_sys::Win32::System::JobObjects::{
         CreateJobObjectW, IsProcessInJob, JobObjectBasicProcessIdList,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
@@ -724,14 +737,33 @@ pub mod job {
             Ok(job)
         }
 
+        /// A new, empty command job: what it holds dies when its last
+        /// handle closes, except a process created with
+        /// `CREATE_BREAKAWAY_FROM_JOB`, which leaves it.
+        pub fn for_command() -> io::Result<Job> {
+            let job = Job::new()?;
+            job.set_command_limits()?;
+            Ok(job)
+        }
+
         /// From now on, what the job holds dies when its last handle
-        /// closes, however the holder lets go of it.
+        /// closes, however the holder lets go of it. Nothing may leave it.
         pub fn set_kill_on_close(&self) -> io::Result<()> {
+            self.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        }
+
+        /// A command's limits: [`Job::set_kill_on_close`], but a process
+        /// created to break away from the job may (see [`Job::for_command`]).
+        pub fn set_command_limits(&self) -> io::Result<()> {
+            self.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+        }
+
+        fn set_limits(&self, flags: u32) -> io::Result<()> {
             // SAFETY: a live job handle and a limit structure of the size
             // given.
             unsafe {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                info.BasicLimitInformation.LimitFlags = flags;
                 if SetInformationJobObject(
                     self.0,
                     JobObjectExtendedLimitInformation,

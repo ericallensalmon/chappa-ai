@@ -806,10 +806,14 @@ impl TermHandle {
     /// terminal lets go of it). For commands; a shell or an agent keeps the
     /// default, under which a program it launched outlives it. Nothing to
     /// do on Unix, where a run's processes are found by their marker.
+    ///
+    /// A process the command starts to outlive it (a stack's dev server)
+    /// may still leave the job when it is created; see
+    /// [`stop::job::Job::for_command`].
     pub fn end_tree_on_close(&self) {
         #[cfg(windows)]
         if let Some(job) = &self.stop.job {
-            if let Err(e) = job.set_kill_on_close() {
+            if let Err(e) = job.set_command_limits() {
                 log::warn!("a command's job will not end its processes on close: {e}");
             }
         }
