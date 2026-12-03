@@ -1305,8 +1305,8 @@ impl term_core::stop::StopOps for ComponentOps {
             }
         }
         #[cfg(windows)]
-        if let Some(breaker) = &self.breaker {
-            if self.root_alive() {
+        if self.root_alive() {
+            if let Some(breaker) = &self.breaker {
                 send_console_break(breaker, self.root.pid);
             }
         }
