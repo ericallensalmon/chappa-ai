@@ -494,6 +494,9 @@ export interface ProcessRow {
   /** RAW per-process notification-level override; null = inherit the
    *  project default. Raw so a garbage value degrades via resolveLevel. */
   notificationLevel: string | null;
+  /** The command's `notify:` (null = the app's setting); see
+   *  {@link App.commandNotice}. Optional so rows built elsewhere still type. */
+  notify?: ipc.ActivityNotice | null;
   /** The command's durable record and its stored last run (the stopped
    *  pane's last-run line and tail). */
   recordId: string | null;
@@ -591,6 +594,8 @@ export interface WorkspaceCommandRow {
   group?: "app" | "file";
   /** False while it may not start (a workspace file not trusted yet). */
   runnable?: boolean;
+  /** The command's `notify:` (null = the app's setting). */
+  notify?: ipc.ActivityNotice | null;
   panel: TerminalPanel | null;
   host: HTMLElement | null;
   /** DOM refs for in-place status updates (the section is not rebuilt per
@@ -670,8 +675,9 @@ type PagePrev = { termId: number } | { pane: PaneTarget } | { view: RailView; pr
 export type Attention = null | "badge" | "agent-waiting";
 
 /**
- * One ACTIVE-section row: a running/starting project process, or a
- * live terminal currently carrying an unacknowledged badge. Deliberately a
+ * One ACTIVE-section row: a running/starting command (a project's, or a
+ * workspace command with `projectId` null), or a live terminal currently
+ * carrying an unacknowledged badge or hidden output. Deliberately a
  * plain data record, derived from the row state on every repaint (the
  * dashboard reads the same row state, records included).
  */
@@ -684,8 +690,9 @@ export interface ActiveRow {
   /** The terminal a click activates (null: a process whose panel is gone —
    *  its stopped pane fronts instead, via activateProcess). */
   termId: number | null;
-  /** For process rows: the processRows key (click re-resolves by
-   *  (projectId, processName), never by a captured object). */
+  /** For process rows: the command's name (click re-resolves by
+   *  (projectId, processName) — or, for a workspace command, by name —
+   *  never by a captured object). */
   processName: string | null;
   status: RailStatus;
   attention: Attention;
@@ -721,11 +728,37 @@ export function isWaiting(entry: Pick<RailEntry, "attention" | "programStatus" |
   return isLive(entry.status) && (entry.attention === "agent-waiting" || entry.programStatus === "blocked");
 }
 
-/** An ACTIVE row's stable key, the dashboard's card-key shape: a process
- *  by project and name (its terminal changes across restarts), a terminal
- *  by its id. */
+/** An ACTIVE row's stable key, the dashboard's card-key shape: a project
+ *  command by project and name (its terminal changes across restarts), a
+ *  workspace command by name, a terminal by its id. */
 export function activeRowKey(row: Pick<ActiveRow, "kind" | "projectId" | "processName" | "termId">): string {
-  return row.kind === "process" ? `cmd:${row.projectId}:${row.processName}` : `term:${row.termId}`;
+  if (row.kind === "terminal") return `term:${row.termId}`;
+  return row.projectId === null ? `ws:${row.processName}` : `cmd:${row.projectId}:${row.processName}`;
+}
+
+/** A terminal title that is only a program's path (what a console reports
+ *  while a program runs with no title of its own): it says where the
+ *  program lives, not what the terminal is, so the row's name is shown
+ *  instead. A title with words around the path (`C:\work - vim`) stays. */
+export function isProgramPathTitle(title: string): boolean {
+  const t = title.trim();
+  if (t.includes(" - ")) return false;
+  return /^(?:[A-Za-z]:[\\/]|\\\\)[^<>"|?*\r\n]*$/.test(t) || /^\/\S*$/.test(t);
+}
+
+/** What hidden output of a command earns a notice: its own `notify:`, else
+ *  the app's setting for all commands. */
+export function commandNotice(
+  own: ipc.ActivityNotice | null | undefined,
+  fallback: ipc.ActivityNotice,
+): ipc.ActivityNotice {
+  return own ?? fallback;
+}
+
+/** An exit a command did not mean: `failed`, or an exit with a non-zero
+ *  code. A stop the person asked for reads `stopped` and is not one. */
+export function isErrorExit(status: RailStatus, exitCode: number | null): boolean {
+  return status === "failed" || (status === "exited" && exitCode !== null && exitCode !== 0);
 }
 
 export function railReducer(entry: RailEntry, action: RailAction): RailEntry {
@@ -1165,12 +1198,18 @@ const APP_CSS = `
 /* ACTIVE section: running processes + badged live terminals across
    ALL open projects, the first section of the workspace block. The header
    stays when there are no rows (it carries the dashboard button).
-   Attention rows (undismissed bell/notify badge) sort first and carry the
-   accent ring. */
+   Attention rows (undismissed bell/notify badge) keep their place and carry
+   the accent ring; the header counts them. */
 .chappa-active-section{padding:0 8px 4px;}
 .chappa-active-label{flex:1 1 auto;}
 .chappa-active-count{flex:none;color:var(--ui-text-faint);}
-.chappa-active-row{position:relative;display:flex;align-items:center;gap:var(--ui-row-gap);width:100%;padding:var(--ui-row-pad-y) 8px;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-active-need{flex:none;border:0;border-radius:var(--ui-radius-sm);background:none;color:var(--ui-warn);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:0 4px;}
+.chappa-active-need:hover{background:var(--ui-bg-hover);}
+.chappa-active-need[hidden]{display:none;}
+/* A set space: the list is --chappa-active-rows rows tall whatever runs and
+   scrolls inside, so rows starting and stopping never move what is below. */
+.chappa-active-list{--chappa-active-row-h:calc(var(--ui-size-body) * 1.4 + 2 * var(--ui-row-pad-y));height:calc(var(--chappa-active-rows, 5) * var(--chappa-active-row-h));overflow-y:auto;overscroll-behavior:contain;}
+.chappa-active-row{position:relative;display:flex;align-items:center;gap:var(--ui-row-gap);width:100%;height:var(--chappa-active-row-h);box-sizing:border-box;padding:var(--ui-row-pad-y) 8px;border:0;border-radius:var(--ui-radius-md);background:none;color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);text-align:left;cursor:pointer;}
 .chappa-active-row:hover{background:var(--ui-bg-hover);}
 .chappa-active-row.attention{box-shadow:inset 0 0 0 1px var(--ui-accent);}
 .chappa-active-attention{flex:none;color:var(--ui-warn);font-size:var(--ui-size-caption);line-height:1;}
@@ -1537,6 +1576,9 @@ export class App {
    *  button); the list is just empty. */
   private readonly activeSection: HTMLElement;
   private readonly activeCount: HTMLElement;
+  /** "N need you": hidden with nobody waiting; pressed, it brings the
+   *  first waiting row into view and fronts it. */
+  private readonly activeNeedBtn: HTMLButtonElement;
   private readonly activeList: HTMLElement;
   /** What the ACTIVE section last rendered (the projectTermsSig precedent):
    *  the render hooks fire on every rail/process repaint, and most events
@@ -1790,6 +1832,17 @@ export class App {
     this.activeCount = document.createElement("span");
     this.activeCount.className = "chappa-active-count";
     this.activeCount.textContent = "0";
+    this.activeNeedBtn = document.createElement("button");
+    this.activeNeedBtn.type = "button";
+    this.activeNeedBtn.className = "chappa-active-need";
+    this.activeNeedBtn.title = "Show the first row that needs you";
+    this.activeNeedBtn.hidden = true;
+    this.activeNeedBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    this.activeNeedBtn.addEventListener("click", (e) => {
+      // The header toggles the section; this press must not collapse it.
+      e.stopPropagation();
+      this.jumpToNeedingRow();
+    });
     // The dashboard entry: the header-line square button every section
     // header uses for its action, with a grid glyph.
     this.dashboardBtn = document.createElement("button");
@@ -1800,9 +1853,10 @@ export class App {
     this.dashboardBtn.append(gridIcon());
     this.dashboardBtn.addEventListener("mousedown", (e) => e.preventDefault());
     this.dashboardBtn.addEventListener("click", () => this.toggleDashboard());
-    activeHeader.append(activeLabel, this.activeCount, this.dashboardBtn);
+    activeHeader.append(activeLabel, this.activeNeedBtn, this.activeCount, this.dashboardBtn);
     this.activeList = document.createElement("div");
     this.activeList.className = "chappa-active-list";
+    this.applyActiveRows(this.settings.get().activeRows);
     this.activeSection.append(activeHeader, this.activeList);
     makeCollapsibleSection({
       header: activeHeader,
@@ -2603,10 +2657,12 @@ export class App {
   private async startSettings(): Promise<void> {
     const s = await this.settings.load();
     this.fontSig = fontSignature(s);
+    this.applyActiveRows(s.activeRows);
     this.unsubscribeSettings = this.settings.subscribe((next) => this.onSettingsChanged(next));
   }
 
   private onSettingsChanged(s: Settings): void {
+    this.applyActiveRows(s.activeRows);
     const sig = fontSignature(s);
     if (sig === this.fontSig) return;
     this.fontSig = sig;
@@ -3651,6 +3707,7 @@ export class App {
       existing.favorite = dto.favorite ?? false;
       existing.disableAutoRename = dto.disableAutoRename ?? false;
       existing.notificationLevel = dto.notificationLevel;
+      existing.notify = dto.notify ?? null;
       existing.status = dto.status as RailStatus;
       existing.exitCode = dto.exitCode;
       existing.recordId = dto.recordId ?? existing.recordId;
@@ -3697,6 +3754,7 @@ export class App {
       panel: null,
       host: null,
       notificationLevel: p.notificationLevel,
+      notify: p.notify ?? null,
       recordId: p.recordId ?? null,
       lastRun: p.lastRun ?? null,
       stopping: p.stopping ?? false,
@@ -3739,6 +3797,18 @@ export class App {
       this.finishProcessStop(row);
       return;
     }
+    // Noticing prompts only, its output marked nothing while it ran: an
+    // exit it did not mean is the notice, unless its pane is on screen.
+    if (
+      isErrorExit(row.status, row.exitCode) &&
+      !row.activity &&
+      this.commandNotice(row.notify) === "prompts" &&
+      !this.commandShown(row.termId, this.paneFor?.kind === "command" && this.paneFor.projectId === row.projectId && this.paneFor.name === row.name)
+    ) {
+      row.activity = true;
+      this.updateProcessBadges(row);
+      this.aggregateBadge(row.projectId, "activity");
+    }
     this.processRowChanged(row);
   }
 
@@ -3755,6 +3825,10 @@ export class App {
   private applyActivity(p: ipc.TerminalEventDto): void {
     const entry = this.entries.get(p.term_id);
     if (!entry || p.term_id === this.activeId) return;
+    // A command noticing prompts only: its output alone marks nothing (a
+    // server's log lines are not news); bells, notifications, `blocked` and
+    // an error exit still do, on their own paths.
+    if (this.noticesPromptsOnly(entry)) return;
     // Same split as badgeEntry: process terminals have no rail row — the card
     // is their only badge surface, and the rail rebuild would change nothing.
     if (entry.kind === "process") {
@@ -3768,6 +3842,20 @@ export class App {
       this.aggregateBadge(entry.projectShell.projectId, "activity");
     }
     this.renderRail();
+  }
+
+  /** Whether `entry` is a command (a project's or the workspace's) whose
+   *  notice mode is `prompts`. Agents and plain terminals always notice
+   *  output. */
+  private noticesPromptsOnly(entry: RailEntry): boolean {
+    if (entry.kind === "process" && entry.process) {
+      const row = this.rowFor(entry.process.projectId, entry.process.name);
+      return this.commandNotice(row?.notify) === "prompts";
+    }
+    if (entry.kind === "workspace-command" && entry.workspaceCommand) {
+      return this.commandNotice(this.wsCmds.get(entry.workspaceCommand.name)?.notify) === "prompts";
+    }
+    return false;
   }
 
   /** `term://stats` — one terminal's process-tree cost. Not a
@@ -6808,6 +6896,8 @@ export class App {
   /** Render the COMMANDS rows (guarded by wsCmdsSig — most events change
    *  nothing a row shows). */
   private renderWorkspaceCmds(): void {
+    // A command that came or went is an ACTIVE change too.
+    this.renderActiveSection();
     const rows = [...this.wsCmds.values()];
     const count = rows.length;
     if (this.wsCmdCount.textContent !== String(count)) {
@@ -6878,8 +6968,9 @@ export class App {
 
   /** In-place status refresh for one command row. */
   private updateWorkspaceRow(row: WorkspaceCommandRow): void {
-    // Every workspace-command change lands here; its dashboard card too.
-    this.renderDashboard();
+    // Every workspace-command change lands here; its dashboard card and its
+    // ACTIVE row too (activeSig makes a no-change pass free).
+    this.renderActiveSection();
     if (!row.el || !row.pill) return;
     const stopping = row.stopping === true;
     row.pill.textContent = stopping ? "Stopping…" : row.status;
@@ -7857,14 +7948,17 @@ export class App {
   // guard makes the no-visible-change case free.
 
   /**
-   * The current ACTIVE rows, across ALL open projects, in stable derivation
-   * order — open projects in open order (each project's running processes in
-   * chappa.yml order), then badged live terminals in entries order — with
-   * attention rows stably partitioned to the TOP.
+   * The current ACTIVE rows, across ALL open projects, in a stable order —
+   * open projects in open order (each project's running commands in
+   * chappa.yml order), then the running workspace commands, then badged or
+   * active live terminals in entries order.
    *
-   * A process terminal never yields a separate terminal row: its process is
-   * running (or its child is dead), so the process row is its one surface and
-   * carries its card badge as attention.
+   * Attention never re-sorts: a row that starts wanting the user stays where
+   * it is (moving it would move whatever is under the pointer); the ring and
+   * the header's "need you" count say so instead.
+   *
+   * A command's terminal never yields a separate terminal row: its command
+   * row is its one surface and carries the terminal's badge as attention.
    */
   private collectActiveRows(): ActiveRow[] {
     const live = (s: RailStatus): boolean => s === "starting" || s === "running";
@@ -7884,8 +7978,26 @@ export class App {
         });
       }
     }
+    // Workspace commands: named by the command, like a project's. Their
+    // badges live on the terminal entry (they have no card badge of their
+    // own), so the row reads them from there.
+    for (const row of this.wsCmds.values()) {
+      if (!live(row.status)) continue;
+      const entry = row.termId !== null ? this.entries.get(row.termId) : undefined;
+      rows.push({
+        kind: "process",
+        projectId: null,
+        name: row.name,
+        termId: row.termId,
+        processName: row.name,
+        status: row.status,
+        attention: entry && isWaiting(entry) ? "agent-waiting" : entry?.bell ? "badge" : null,
+        activity: entry?.activity ?? false,
+      });
+    }
     for (const [id, entry] of this.entries) {
-      if (entry.kind === "process") continue; // the process row above is its surface
+      // A command's row above is its surface.
+      if (entry.kind === "process" || entry.kind === "workspace-command") continue;
       if (!live(entry.status)) continue;
       // A bridge fault is attention at the `badge` tier (the
       // reserved `agent-waiting` slot is the typed awaiting-input).
@@ -7898,7 +8010,7 @@ export class App {
       rows.push({
         kind: "terminal",
         projectId: this.centerAttribution(entry).projectId,
-        name: this.entryLabel(entry),
+        name: this.activeTerminalName(entry),
         termId: id,
         processName: null,
         status: entry.status,
@@ -7906,15 +8018,38 @@ export class App {
         activity: entry.activity,
       });
     }
-    // The sort rule: attention rows to the TOP, each partition keeping the
-    // stable derivation order above. The typed
-    // "agent-waiting" tier sorts ABOVE the heuristic "badge" tier — an agent
-    // that has SAID it wants input outranks a terminal that merely rang.
-    return [
-      ...rows.filter((r) => r.attention === "agent-waiting"),
-      ...rows.filter((r) => r.attention === "badge"),
-      ...rows.filter((r) => r.attention === null),
-    ];
+    return rows;
+  }
+
+  /** A terminal row's name: its title, unless the title is only a
+   *  program's path, then the entry's own name. */
+  private activeTerminalName(entry: RailEntry): string {
+    const title = entry.title?.trim();
+    return title && !isProgramPathTitle(title) ? title : entry.name;
+  }
+
+  /** The notice mode in force for a command (its own, else the setting). */
+  private commandNotice(own: ipc.ActivityNotice | null | undefined): ipc.ActivityNotice {
+    return commandNotice(own, this.settings.get().commandActivityNotice);
+  }
+
+  /** Give the ACTIVE list its fixed room: `rows` rows tall whatever runs,
+   *  so rows coming and going never move the sections below it. */
+  private applyActiveRows(rows: number): void {
+    this.activeList.style.setProperty("--chappa-active-rows", String(rows));
+  }
+
+  /** The header's "need you" press: scroll the first row that wants the
+   *  user into view and front it. */
+  private jumpToNeedingRow(): void {
+    const row = this.collectActiveRows().find((r) => r.attention !== null);
+    if (!row) return;
+    const key = activeRowKey(row);
+    const el = [...this.activeList.querySelectorAll<HTMLElement>(".chappa-active-row")].find(
+      (e) => e.dataset.key === key,
+    );
+    el?.scrollIntoView?.({ block: "nearest" });
+    this.activateActiveRow(row);
   }
 
   /** Rebuild the ACTIVE section behind the activeSig guard (the
@@ -7951,11 +8086,18 @@ export class App {
       .join("\u001e");
     if (sig === this.activeSig) return;
     this.activeSig = sig;
+    // Rebuilt in place: the list keeps its scroll position (and its fixed
+    // height), so a row arriving does not jump what is on screen.
+    const scroll = this.activeList.scrollTop;
     this.activeList.textContent = "";
     this.activeCount.textContent = String(rows.length);
+    const needing = rows.filter((r) => r.attention !== null).length;
+    this.activeNeedBtn.hidden = needing === 0;
+    this.activeNeedBtn.textContent = `${needing} need you`;
     for (const row of rows) {
       this.activeList.appendChild(this.buildActiveRow(row, multi));
     }
+    this.activeList.scrollTop = scroll;
   }
 
   /** A project's display name (tag text / fallbacks). */
@@ -7975,6 +8117,7 @@ export class App {
     const el = document.createElement("button");
     el.className = "chappa-active-row";
     el.dataset.kind = row.kind;
+    el.dataset.key = activeRowKey(row);
     if (row.projectId !== null) el.dataset.projectId = String(row.projectId);
     if (row.attention !== null) el.classList.add("attention");
     el.title = row.name;
@@ -8027,6 +8170,9 @@ export class App {
       // Re-resolved by (projectId, name) — a captured termId could predate a
       // respawn (the keying rule).
       this.activateProcess(row.projectId, row.processName);
+    } else if (row.kind === "process" && row.processName !== null) {
+      // A workspace command, re-resolved by name: the dashboard card's jump.
+      this.dashboardJump(activeRowKey(row));
     } else if (row.termId !== null && this.entries.has(row.termId)) {
       this.activate(row.termId);
     }
@@ -9235,6 +9381,7 @@ function formFromRow(row: ProcessRow): CommandForm {
     autoRestart: row.autoRestart,
     restartWhenChanged: [...row.restartWhenChanged],
     env: Object.entries(row.env),
+    notify: row.notify ?? null,
     ...(row.masked?.length ? { masked: [...row.masked] } : {}),
   };
 }
@@ -9251,6 +9398,7 @@ function defFromForm(form: CommandForm): ipc.ProcessDefDto {
     autoRestart: form.autoRestart,
     restartWhenChanged: form.restartWhenChanged,
     env: form.env.map(([k, v]) => [k, v]),
+    ...(form.notify !== undefined ? { notify: form.notify } : {}),
   };
 }
 
@@ -9272,6 +9420,7 @@ function wsRowFromDto(dto: ipc.WorkspaceCommandDto): WorkspaceCommandRow {
     lastRun: dto.lastRun ?? null,
     group: dto.group ?? "app",
     runnable: dto.runnable ?? true,
+    notify: dto.notify ?? null,
     panel: null,
     host: null,
     el: null,
@@ -9328,6 +9477,7 @@ function wsFormFromRow(row: WorkspaceCommandRow): CommandForm {
     autoRestart: row.autoRestart,
     restartWhenChanged: [...row.restartWhenChanged],
     env: Object.entries(row.env),
+    notify: row.notify ?? null,
     ...(row.masked?.length ? { masked: [...row.masked] } : {}),
   };
 }

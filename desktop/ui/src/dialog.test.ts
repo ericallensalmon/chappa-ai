@@ -401,6 +401,7 @@ const setValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string): vo
 };
 
 const INITIAL: CommandForm = {
+  notify: "output",
   name: "dev server",
   command: "npm run dev",
   workingDir: "web",
@@ -425,8 +426,11 @@ describe("commandDialog", () => {
     expect(q<HTMLTextAreaElement>(".chappa-cmd-globs").value).toBe("src/**/*.ts\nvite.config.ts");
     const keys = [...document.querySelectorAll<HTMLInputElement>(".chappa-cmd-env-key")];
     expect(keys.map((k) => k.value)).toEqual(["PORT", "DEBUG"]);
+    expect(q<HTMLSelectElement>(".chappa-cmd-notify").value).toBe("output");
 
     setValue(q(".chappa-cmd-name"), "  dev server 2  ");
+    // Back to the app's setting: the answer carries null (the key goes).
+    q<HTMLSelectElement>(".chappa-cmd-notify").value = "";
     setValue(q(".chappa-cmd-workdir"), "  ");
     q<HTMLInputElement>(".chappa-cmd-autostart").click();
     setValue(q(".chappa-cmd-globs"), "\n src/**/*.ts \n\n");
@@ -450,6 +454,7 @@ describe("commandDialog", () => {
         ["DEBUG", "1"],
         ["NEW", "x y"],
       ],
+      notify: null,
     });
   });
 
@@ -473,7 +478,18 @@ describe("commandDialog", () => {
       autoRestart: false,
       restartWhenChanged: [],
       env: [],
+      notify: null,
     });
+  });
+
+  it("offers the activity notice: the app's setting, prompts or any output, answered as picked", async () => {
+    const p = commandDialog({ ...INITIAL, notify: null });
+    const picker = q<HTMLSelectElement>(".chappa-cmd-notify");
+    expect([...picker.options].map((o) => o.value)).toEqual(["", "prompts", "output"]);
+    expect(picker.value).toBe("");
+    picker.value = "prompts";
+    okButton().click();
+    expect((await p)?.notify).toBe("prompts");
   });
 
   it("Enter inside the glob textarea is a newline, not a submit; Escape cancels", async () => {

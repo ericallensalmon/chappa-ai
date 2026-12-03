@@ -569,6 +569,13 @@ env_values_must_be_one_line_of_visible_text
 a_source_name_with_an_invisible_character_is_refused
 sources_whose_labels_look_alike_are_shown_apart
 a_mixed_script_label_shows_its_manifest_id
+# A command's `notify:` is display only and stays out of the trust hash,
+# but leaving it out never hides anything else: a `notify:` line that is
+# part of a command, a stack or the top level, or that comes with any other
+# change, still asks again.
+notify_lines_stay_out_of_the_trust_hash
+a_notify_edit_never_hides_another_change_from_the_trust_hash
+editing_a_commands_notify_outside_the_app_keeps_the_project_trusted
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings

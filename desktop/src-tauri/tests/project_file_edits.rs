@@ -30,6 +30,7 @@ fn dto(name: &str, command: &str) -> ProcessDefDto {
         auto_restart: false,
         restart_when_changed: Vec::new(),
         env: Vec::new(),
+        notify: None,
     }
 }
 
@@ -161,6 +162,64 @@ fn an_in_app_edit_of_trusted_content_stays_trusted() {
         .save_process_definition(id, Some("web"), dto("web", "npm start"))
         .unwrap();
     assert_eq!(on_disk(&root).processes["web"].command, "npm start");
+    assert!(disk_trusted(&projects, id, &root));
+}
+
+/// A command's `notify:` decides only what the sidebar marks, so editing it
+/// in another editor never asks for trust again: added, changed and
+/// removed, the file stays trusted. A runnable change made with it is still
+/// untrusted.
+#[test]
+fn editing_a_commands_notify_outside_the_app_keeps_the_project_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::new(dir.path().join("projects.json"));
+    let (id, root) = project(dir.path(), "app", &mut store, true);
+    let projects = Projects::with_store(store);
+    assert!(disk_trusted(&projects, id, &root));
+    for notify in ["output", "prompts"] {
+        let edited = ORIGINAL.replace(
+            "    auto_start: false\n",
+            &format!("    auto_start: false\n    notify: {notify}\n"),
+        );
+        std::fs::write(root.join(CHAPPA_YML_NAME), &edited).unwrap();
+        assert!(disk_trusted(&projects, id, &root), "notify: {notify}");
+    }
+    std::fs::write(root.join(CHAPPA_YML_NAME), ORIGINAL).unwrap();
+    assert!(disk_trusted(&projects, id, &root));
+
+    let with_change = ORIGINAL
+        .replace(
+            "    auto_start: false\n",
+            "    auto_start: false\n    notify: output\n",
+        )
+        .replace("npm run dev", "npm run dev -- --host 0.0.0.0");
+    std::fs::write(root.join(CHAPPA_YML_NAME), with_change).unwrap();
+    assert!(!disk_trusted(&projects, id, &root));
+}
+
+/// The editor's `notify` lands in the file as written, `null` takes the
+/// key out again, and the app's own edit of trusted content stays trusted.
+#[test]
+fn the_editor_writes_and_clears_a_commands_notify() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::new(dir.path().join("projects.json"));
+    let (id, root) = project(dir.path(), "app", &mut store, true);
+    let projects = Projects::with_store(store);
+
+    let mut quiet = dto("web", "npm run dev");
+    quiet.notify = Some(project_model::yml::ActivityNotice::Output);
+    projects
+        .save_process_definition(id, Some("web"), quiet)
+        .unwrap();
+    let text = std::fs::read_to_string(root.join(CHAPPA_YML_NAME)).unwrap();
+    assert!(text.contains("notify: output"), "{text}");
+    assert!(disk_trusted(&projects, id, &root));
+
+    projects
+        .save_process_definition(id, Some("web"), dto("web", "npm run dev"))
+        .unwrap();
+    let text = std::fs::read_to_string(root.join(CHAPPA_YML_NAME)).unwrap();
+    assert!(!text.contains("notify"), "{text}");
     assert!(disk_trusted(&projects, id, &root));
 }
 

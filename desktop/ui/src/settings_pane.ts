@@ -39,12 +39,14 @@ import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type SourcesStore } from "./sources_store";
 import { StopGraceSection } from "./stop_grace_section";
-import type { AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
+import type { ActivityNotice, AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
 import type { ThemeCatalogStore } from "./appearance";
 import { openLogFolder } from "./ipc";
 import {
+  ACTIVE_ROW_CHOICES,
+  ACTIVITY_NOTICES,
   AT_LAUNCH_MODES,
   BUILTIN_EXEC_PROFILES,
   CLIPBOARD_WRITES_MODES,
@@ -139,6 +141,14 @@ function safeStorage(): Storage | null {
   }
 }
 
+/** The picker choice closest to a stored row count (a hand-edited value
+ *  shows as its neighbour; the store keeps the exact number). */
+function nearestActiveRows(n: number): number {
+  let best: number = ACTIVE_ROW_CHOICES[0];
+  for (const c of ACTIVE_ROW_CHOICES) if (Math.abs(c - n) < Math.abs(best - n)) best = c;
+  return best;
+}
+
 function isTab(value: unknown): value is SettingsTab {
   return TABS.some((t) => t.id === value);
 }
@@ -218,6 +228,10 @@ export class SettingsPane {
   private readonly clipboardWritesPicker: Segmented<ClipboardWritesMode>;
   private readonly themePicker: Segmented<ThemeChoice>;
   private readonly densityPicker: Segmented<Density>;
+  /** Appearance ▸ Sidebar: how many rows the ACTIVE list has room for. */
+  private readonly activeRowsPicker: Segmented<number>;
+  /** Terminal ▸ Notifications: what hidden command output earns a notice. */
+  private readonly commandNoticePicker: Segmented<ActivityNotice>;
   /** Appearance ▸ Theme file: the theme files, preview, errors, import. */
   private readonly themeSection: ThemeSection;
   private readonly brandingCard: BrandingCard;
@@ -454,6 +468,24 @@ export class SettingsPane {
       ),
     );
 
+    const notifications = settingsSection("Notifications");
+    this.commandNoticePicker = new Segmented<ActivityNotice>({
+      label: "Command activity notice",
+      options: ACTIVITY_NOTICES.map((m) => ({ value: m, label: m === "prompts" ? "Prompts" : "Any output" })),
+      value: "prompts",
+      onChange: (m) => void this.store.update({ commandActivityNotice: m }),
+    });
+    this.commandNoticePicker.element.dataset.setting = "commandActivityNotice";
+    notifications.card.appendChild(
+      settingsRow(
+        "Command activity notice",
+        this.commandNoticePicker.element,
+        "What a command's hidden pane must do to be marked in the sidebar. Prompts: a bell, a " +
+          "notification, a blocked report or an exit with an error. Any output: every line it prints. " +
+          "A command's own notify: in chappa.yml (or its editor) wins. Agents and terminals always mark output.",
+      ),
+    );
+
     const opening = settingsSection(
       "Opening files",
       `${isMac() ? "Cmd+click" : "Ctrl+click"} a file path in terminal or agent output to open it at the line it names. ` +
@@ -566,6 +598,23 @@ export class SettingsPane {
       settingsRow("Density", this.densityPicker.element, "Compact fits more rows in the sidebar and the tables."),
     );
     this.panels.get("appearance")!.appendChild(look.element);
+    const sidebar = settingsSection("Sidebar");
+    this.activeRowsPicker = new Segmented<number>({
+      label: "Active rows",
+      options: ACTIVE_ROW_CHOICES.map((n) => ({ value: n, label: String(n) })),
+      value: 5,
+      onChange: (n) => void this.store.update({ activeRows: n }),
+    });
+    this.activeRowsPicker.element.dataset.setting = "activeRows";
+    sidebar.card.appendChild(
+      settingsRow(
+        "Active rows",
+        this.activeRowsPicker.element,
+        "The ACTIVE list keeps room for this many rows and scrolls past them, so the sections under it " +
+          "stay where they are while things start and stop.",
+      ),
+    );
+    this.panels.get("appearance")!.appendChild(sidebar.element);
     this.themeSection = new ThemeSection({ settings: this.store, catalog: opts.themeCatalog });
     this.panels.get("appearance")!.appendChild(this.themeSection.element);
 
@@ -610,6 +659,7 @@ export class SettingsPane {
     terminal.append(
       startup.element,
       behavior.element,
+      notifications.element,
       this.stopGrace.element,
       opening.element,
       appearance.element,
@@ -796,6 +846,8 @@ export class SettingsPane {
     this.clipboardWritesPicker.dispose();
     this.themePicker.dispose();
     this.densityPicker.dispose();
+    this.activeRowsPicker.dispose();
+    this.commandNoticePicker.dispose();
     this.atLaunchPicker.dispose();
     this.lineHeightPicker.dispose();
     this.agents.dispose();
@@ -824,6 +876,8 @@ export class SettingsPane {
     this.clipboardWritesPicker.setValue(s.clipboardWrites);
     this.themePicker.setValue(s.theme);
     this.densityPicker.setValue(s.density);
+    this.activeRowsPicker.setValue(nearestActiveRows(s.activeRows));
+    this.commandNoticePicker.setValue(s.commandActivityNotice);
     this.themeSection.sync(s);
     this.atLaunchPicker.setValue(s.atLaunch);
     // An off-ladder stored value (hand-edited config; Rust round-trips those)
