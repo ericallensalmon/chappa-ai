@@ -46,6 +46,46 @@ under `needs`; it is part of the trust and shown in the prompt:
   folder (and the installed packages its script reaches), like a source in
   another language: any change there asks again.
 
+### A smaller trust folder
+
+In a large repository the whole folder can be over the cap (20,000 files
+or 64 MiB, without `node_modules` and `.git`), and any edit anywhere in it
+asks again. Declare `root:`, a folder inside the project or workspace
+folder that holds the source's script, to tie the trust to that folder
+instead:
+
+```yaml
+processes:
+  status-source:
+    command: [node, tools/status/index.mjs]
+    source:
+      root: tools/status
+      needs: [child_process]
+```
+
+- Held by its whole folder (another language, `child_process`, `addons`,
+  a shell line): every file in `tools/status` is part of the trust, with
+  the same caps and skips, and for Node the files its script imports from
+  elsewhere in the project and the installed packages it reaches. An edit
+  elsewhere in the project no longer asks; an edit there does, also while
+  it runs. Programs it starts from outside the folder are not covered by
+  the trust, and the prompt says so.
+- Held by Node: it may read only inside `tools/status` (not the whole
+  project), and what its script loads from outside the folder is listed
+  as not covered and refused when it loads, so its installed packages must
+  be in the folder's own `node_modules`. `fs_write:` paths stay relative
+  to the project or workspace folder.
+- `root` is checked before anything starts: it must be written relative
+  to the project or workspace folder, without `..`, reach no link or
+  junction on the way down, stay inside the folder by its real path, and
+  hold the script (for a program run directly, the program). Otherwise the
+  source is refused with the reason; it is never widened to the whole
+  folder.
+- It is part of the trust, so adding or changing it asks again. The trust
+  prompt names it ("trusted by the folder tools/status"), and so does the
+  source's row in Settings ▸ Sources. Over the cap, the reason names the
+  folder in use and, without `root:`, suggests declaring one.
+
 The app starts it like any other command (and the usual trust prompt for
 the project applies). Before it spawns, it picks a free loopback port and
 a random 32-byte token and passes both in the environment:

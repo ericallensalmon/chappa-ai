@@ -342,15 +342,18 @@ pub fn source_trust_hash(manifest_hash: &str, content: Option<&LaunchContent>) -
         None => manifest_hash.to_owned(),
         Some(c) => {
             let needs: Vec<String> = c.needs.iter().map(guard::Need::text).collect();
-            project_model::hash::content_hash(
-                format!(
-                    "chappa source trust v3\0{manifest_hash}\0{}\0{}\0{}",
-                    c.set.digest(),
-                    c.hold.tag(),
-                    needs.join("\0")
-                )
-                .as_bytes(),
-            )
+            let mut text = format!(
+                "chappa source trust v3\0{manifest_hash}\0{}\0{}\0{}",
+                c.set.digest(),
+                c.hold.tag(),
+                needs.join("\0")
+            );
+            // A declared trust folder is part of what is trusted; without
+            // one the hash is the one earlier trusts were given.
+            if let Some(f) = &c.folder {
+                text.push_str(&format!("\0root\0{}", f.rel));
+            }
+            project_model::hash::content_hash(text.as_bytes())
         }
     }
 }
@@ -369,25 +372,36 @@ pub fn source_trust_hash(manifest_hash: &str, content: Option<&LaunchContent>) -
 /// the installed packages its script reaches. The folders, command
 /// words and declared needs are kept so the trust answer can read the same
 /// files again and refuse when they moved on since the launch.
+///
+/// A declared trust folder (`root:`, see [`guard::trust_folder`]) narrows
+/// both: trusted by its whole folder, the set covers that folder instead of
+/// the project's (for Node, with the files its script imports from
+/// elsewhere in the project and the installed packages it reaches);
+/// enforced by Node, the source reads only inside that folder, and what its
+/// script loads from outside it is listed as not covered and refused when
+/// it loads.
 #[derive(Debug, Clone)]
 pub struct LaunchContent {
     root: PathBuf,
     cwd: PathBuf,
     words: Vec<String>,
     needs: Vec<guard::Need>,
+    /// The declared trust folder, checked.
+    pub folder: Option<guard::TrustFolder>,
     pub hold: guard::Hold,
     pub set: ContentSet,
 }
 
 /// The launch of a source as the person wrote it: its words, whether they
 /// run without a shell in between (a list, or a shell line holding nothing
-/// for a shell), its declared needs, and whether it is the app's stack
-/// runner.
+/// for a shell), its declared needs, its declared trust folder (`root:`),
+/// and whether it is the app's stack runner.
 #[derive(Debug, Clone)]
 pub struct SourceCommand {
     pub words: Vec<String>,
     pub direct: bool,
     pub needs: Vec<String>,
+    pub root: Option<String>,
     pub runner: bool,
 }
 
@@ -407,6 +421,13 @@ impl SourceCommand {
                 .map(|s| s.needs())
                 .transpose()?
                 .unwrap_or_default(),
+            root: def
+                .source
+                .as_ref()
+                .map(|s| s.root())
+                .transpose()
+                .map_err(|e| format!("source root: {e}"))?
+                .flatten(),
             runner: crate::stack_trust::is_stack_runner(def),
         })
     }
@@ -417,25 +438,42 @@ impl SourceCommand {
             words: words.to_vec(),
             direct: true,
             needs: needs.iter().map(|s| s.to_string()).collect(),
+            root: None,
             runner: false,
         }
+    }
+
+    /// The same launch with `root:` declared.
+    pub fn with_root(mut self, root: &str) -> SourceCommand {
+        self.root = Some(root.to_owned());
+        self
     }
 }
 
 impl LaunchContent {
     /// Read what `command` runs from `cwd`, for a source of the project or
     /// workspace folder `root`, and decide how it is held. An unknown or
-    /// malformed declared need is an error: nothing is started.
+    /// malformed declared need, or a declared trust folder that does not
+    /// check out, is an error: nothing is started.
     pub fn read(root: &Path, cwd: &Path, command: &SourceCommand) -> Result<LaunchContent, String> {
         let needs = guard::parse_needs(&command.needs).map_err(|e| format!("source needs: {e}"))?;
         let words = command.words.clone();
-        let hold = decide_hold(root, cwd, &words, command, &needs);
-        let set = launch_content_set(root, cwd, &words, &hold);
+        let folder = match &command.root {
+            None => None,
+            Some(written) => Some(
+                guard::trust_folder(root, written, script_file(cwd, &words).as_deref())
+                    .map_err(|e| format!("source root: {e}; nothing was started"))?,
+            ),
+        };
+        let scope = folder.as_ref().map_or(root, |f| f.path.as_path());
+        let hold = decide_hold(scope, cwd, &words, command, &needs);
+        let set = launch_content_set(root, folder.as_ref(), cwd, &words, &hold);
         Ok(LaunchContent {
             root: root.to_path_buf(),
             cwd: cwd.to_path_buf(),
             words,
             needs,
+            folder,
             hold,
             set,
         })
@@ -443,7 +481,49 @@ impl LaunchContent {
 
     /// The same files read again now.
     fn reread(&self) -> ContentSet {
-        launch_content_set(&self.root, &self.cwd, &self.words, &self.hold)
+        launch_content_set(
+            &self.root,
+            self.folder.as_ref(),
+            &self.cwd,
+            &self.words,
+            &self.hold,
+        )
+    }
+
+    /// Why this content cannot be trusted, if it cannot. For a source held
+    /// by its whole folder, the folder in use is named, and when that is
+    /// the whole project folder the way to narrow it is too.
+    pub fn refusal(&self) -> Option<String> {
+        let why = self.set.refusal()?;
+        if !self.hold.is_whole_folder() {
+            return Some(why.to_owned());
+        }
+        Some(match &self.folder {
+            Some(f) => format!("{why}, in its folder {}", f.rel),
+            None => format!(
+                "{why}, in its whole folder {}; declare `root:` in its `source:` options to \
+                 trust it by a smaller folder that holds its script",
+                guard::plain_path(&self.root)
+            ),
+        })
+    }
+
+    /// The folder its trust is tied to, as Settings shows it on the source's
+    /// row: the declared one, or the whole folder for a source held by it.
+    pub fn folder_line(&self) -> Option<String> {
+        match (&self.hold, &self.folder) {
+            (guard::Hold::WholeFolder { .. }, Some(f)) => {
+                Some(format!("Trusted by the folder {}", f.rel))
+            }
+            (guard::Hold::WholeFolder { .. }, None) => Some(format!(
+                "Trusted by its whole folder, {}",
+                guard::plain_path(&self.root)
+            )),
+            (guard::Hold::Enforced(_), Some(f)) => {
+                Some(format!("Held by Node to the folder {}", f.rel))
+            }
+            _ => None,
+        }
     }
 
     /// The command line and extra environment this source is launched
@@ -461,7 +541,7 @@ impl LaunchContent {
     ) -> Result<guard::GuardedCommand, String> {
         match &self.hold {
             guard::Hold::Enforced(plan) => {
-                if let Some(why) = self.set.refusal() {
+                if let Some(why) = self.refusal() {
                     return Err(format!("This source cannot be trusted: {why}."));
                 }
                 // A native add-on is never on the list, wherever it lies: the
@@ -514,8 +594,12 @@ impl LaunchContent {
                         may.join(" and ")
                     )
                 };
+                let to = match &self.folder {
+                    Some(f) => format!(", to the folder {}", f.rel),
+                    None => String::new(),
+                };
                 format!(
-                    "How it is held: enforced by Node {}.\n    It can read only inside {}.\n    \
+                    "How it is held: enforced by Node {}{to}.\n    It can read only inside {}.\n    \
                      It loads only the files listed below as they are now, the installed packages \
                      it reaches included: a module that is not listed, or changed since, is \
                      refused when it loads.\n    {may}\n    {declared}",
@@ -523,13 +607,38 @@ impl LaunchContent {
                     reads.join(" and ")
                 )
             }
-            guard::Hold::WholeFolder { why } => format!(
-                "How it is held: trusted by its whole folder, {}.\n    The app cannot hold it to \
-                 the files it was trusted with: {why}.\n    So every file in that folder is part \
-                 of the trust (not .git or .work, and of node_modules only the installed \
-                 packages its script reaches), and any change there asks again.\n    {declared}",
-                guard::plain_path(&self.root)
-            ),
+            guard::Hold::WholeFolder { why } => {
+                let (by, also) = match &self.folder {
+                    Some(f) => (
+                        format!(
+                            "trusted by the folder {} ({})",
+                            f.rel,
+                            guard::plain_path(&f.path)
+                        ),
+                        ", and for Node the files its script imports from elsewhere in the \
+                         project folder; a change anywhere else in the project does not ask",
+                    ),
+                    None => (
+                        format!(
+                            "trusted by its whole folder, {}",
+                            guard::plain_path(&self.root)
+                        ),
+                        "",
+                    ),
+                };
+                let over = match self.refusal() {
+                    Some(r) => format!("\n    It cannot be trusted: {r}."),
+                    None => String::new(),
+                };
+                format!(
+                    "How it is held: {by}.\n    The app cannot hold it to the files it was \
+                     trusted with: {why}.\n    So every file in that folder is part of the trust \
+                     (not .git or .work, and of node_modules only the installed packages its \
+                     script reaches){also}, and any change there asks again.\n    Programs it \
+                     starts from outside this folder are not covered by this trust.{over}\n    \
+                     {declared}"
+                )
+            }
             guard::Hold::Runner => format!(
                 "How it is held: it is the app's stack runner; what it runs on its own is held \
                  by its stack definition's trust.\n    {declared}"
@@ -658,8 +767,29 @@ fn decide_hold(
     })
 }
 
+/// The file a source's command runs, for checking that a declared trust
+/// folder holds it: its script argument, else its program when the command
+/// names that by a path (a script run directly).
+fn script_file(cwd: &Path, words: &[String]) -> Option<PathBuf> {
+    if let Some((_, p)) = script_of(cwd, words) {
+        return Some(p);
+    }
+    let program = words.first()?.trim_matches(['"', '\'']);
+    let named = Path::new(program);
+    if named.components().count() > 1 || named.is_absolute() {
+        return resolve_launch_program(cwd, program);
+    }
+    None
+}
+
 /// See [`LaunchContent`].
-fn launch_content_set(root: &Path, cwd: &Path, words: &[String], hold: &guard::Hold) -> ContentSet {
+fn launch_content_set(
+    root: &Path,
+    folder: Option<&guard::TrustFolder>,
+    cwd: &Path,
+    words: &[String],
+    hold: &guard::Hold,
+) -> ContentSet {
     let mut set = ContentSet::new();
     let Some(program) = words.first().map(|w| w.trim_matches(['"', '\''])) else {
         return set;
@@ -669,6 +799,20 @@ fn launch_content_set(root: &Path, cwd: &Path, words: &[String], hold: &guard::H
         None => set.insert_state(&format!("program {program}"), FileState::Missing),
     }
     let script = script_of(cwd, words).map(|(_, p)| p);
+    if let (Some(f), true) = (folder, hold.is_whole_folder()) {
+        // Only the declared folder, which holds the script (checked when it
+        // was read); for Node, what its script imports from elsewhere in
+        // the project and the installed packages it reaches are covered by
+        // their bytes too, so code it loads from outside the folder still
+        // asks again when it changes.
+        let prefix = format!("{}{}", f.path.display(), std::path::MAIN_SEPARATOR);
+        set.add_folder(&prefix, &f.path);
+        let node = resolve_launch_program(cwd, program).is_some_and(|p| guard::is_node(&p));
+        if let (true, Some(p)) = (node, script.as_deref()) {
+            set.add_script_imports(root, p, &prefix, &f.path);
+        }
+        return set;
+    }
     if hold.is_whole_folder() {
         let prefix = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
         set.add_folder(&prefix, root);
@@ -691,14 +835,53 @@ fn launch_content_set(root: &Path, cwd: &Path, words: &[String], hold: &guard::H
         }
         return set;
     }
+    // Enforced: a declared folder bounds what is followed as it bounds
+    // what the source may read.
+    let scope = folder.map_or(root, |f| f.path.as_path());
     if let Some(p) = script {
         if let Some(dir) = p.parent() {
             let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
             set.add_tree(&prefix, dir);
-            set.add_script_imports(root, &p, &prefix, dir);
+            set.add_script_imports(scope, &p, &prefix, dir);
         }
     }
     set
+}
+
+/// What a whole-folder source's watch looks at, relative to its project or
+/// workspace folder: everything, or with a declared trust folder that
+/// folder and each covered file outside it (what its script imports from
+/// elsewhere; the installed packages it reaches are added by the watch).
+/// A change anywhere else in the project is not part of its trust, so it
+/// does not even re-read.
+fn watched_patterns(content: &LaunchContent) -> Vec<String> {
+    use project_model::watcher::escape_glob;
+    let Some(folder) = &content.folder else {
+        return vec!["**".to_owned()];
+    };
+    let glob_of = |rel: &Path| {
+        rel.components()
+            .map(|c| escape_glob(&c.as_os_str().to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let mut out = vec![format!("{}/**", glob_of(Path::new(&folder.rel)))];
+    let Ok(root_real) = std::fs::canonicalize(&content.root) else {
+        return out;
+    };
+    for (path, _) in content.set.covered_files() {
+        if path.starts_with(&folder.real) {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(&root_real) else {
+            continue;
+        };
+        if rel.components().any(|c| c.as_os_str() == "node_modules") {
+            continue;
+        }
+        out.push(glob_of(rel));
+    }
+    out
 }
 
 /// Why a whole-folder source stopped being trusted while it ran.
@@ -1112,7 +1295,7 @@ impl Sources {
                 .packages()
                 .flat_map(|(_, p)| p.dirs.iter().cloned())
                 .collect();
-            (content.root.clone(), packages)
+            (content.root.clone(), watched_patterns(&content), packages)
         });
         let generation = {
             let mut inner = self.lock();
@@ -1124,8 +1307,8 @@ impl Sources {
             state.folder_watch = None;
             state.generation
         };
-        if let Some((root, packages)) = whole {
-            self.watch_folder(key, generation, root, &packages);
+        if let Some((root, patterns, packages)) = whole {
+            self.watch_folder(key, generation, root, &patterns, &packages);
         }
     }
 
@@ -1140,7 +1323,8 @@ impl Sources {
 
     /// Just before a `source:` command spawns: read what it runs, decide how
     /// it is held (see [`guard`]), turn `spec` into the guarded launch, and
-    /// keep what it runs for its trust. An error (a malformed `needs`, the
+    /// keep what it runs for its trust. An error (a malformed `needs`, a
+    /// declared `root:` that does not check out, the
     /// guard's files not writable, content over the caps for an enforced
     /// source) starts nothing.
     pub fn guard_launch(
@@ -1171,8 +1355,17 @@ impl Sources {
     /// relaunched and its new content reviewed. Only a change of what the
     /// trust covers counts: a file under `node_modules` only in one of the
     /// installed packages it reaches (`packages`, each folder as found and by
-    /// its real path), so an install elsewhere there re-reads nothing.
-    fn watch_folder(&self, key: String, generation: u64, root: PathBuf, packages: &[PathBuf]) {
+    /// its real path), so an install elsewhere there re-reads nothing; and
+    /// for a declared trust folder only what `patterns` names (see
+    /// [`watched_patterns`]).
+    fn watch_folder(
+        &self,
+        key: String,
+        generation: u64,
+        root: PathBuf,
+        patterns: &[String],
+        packages: &[PathBuf],
+    ) {
         use project_model::watcher::{escape_glob, ChangeMatcher, RestartWatcher};
         let root_real = std::fs::canonicalize(&root).ok();
         let reached: Vec<String> = packages
@@ -1190,7 +1383,9 @@ impl Sources {
                 format!("{}/**", parts.join("/"))
             })
             .collect();
-        let matcher = ChangeMatcher::new(root.clone(), &["**".to_owned()])
+        let mut patterns = patterns.to_vec();
+        patterns.extend(reached.iter().cloned());
+        let matcher = ChangeMatcher::new(root.clone(), &patterns)
             .skipping(&["**/node_modules/**".to_owned()], &reached);
         let (watcher, rx) = match RestartWatcher::start(root, matcher) {
             Ok(w) => w,
@@ -1520,7 +1715,7 @@ impl Sources {
             // over its cap is refused, and so are files that moved on
             // since the launch (the trust would cover what is not running).
             if let Some(content) = &inner.sources[&key].launch_content {
-                if let Some(why) = content.set.refusal() {
+                if let Some(why) = content.refusal() {
                     return Err(format!("This source cannot be trusted: {why}."));
                 }
                 if content.reread() != content.set {
@@ -3301,6 +3496,10 @@ pub struct SourceDto {
     pub jobs: Vec<JobRecord>,
     /// Whether its work item keys join pull requests that mention them.
     pub key_match: KeyMatch,
+    /// For a launched source, the folder its trust is tied to, as one line
+    /// ("Trusted by the folder tools/status"); `None` when that is not a
+    /// folder (an attached source, one held by Node to its own files).
+    pub trust_folder: Option<String>,
 }
 
 /// One job a source started with a 202 reply: polled (`run: false`) or
@@ -3429,6 +3628,10 @@ fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
             .unwrap_or_default(),
         jobs: state.jobs.clone(),
         key_match: store.map(|s| s.key_match(&state.key)).unwrap_or_default(),
+        trust_folder: state
+            .launch_content
+            .as_ref()
+            .and_then(LaunchContent::folder_line),
     }
 }
 

@@ -136,8 +136,9 @@ impl Default for ProcessDef {
     }
 }
 
-/// The options under a command's `source:` key. No option is modelled yet;
-/// every key is carried through write-back untouched so a file written for
+/// The options under a command's `source:` key, read on demand
+/// ([`SourceOptions::needs`], [`SourceOptions::root`]); every key is
+/// carried through write-back untouched so a file written for
 /// a newer version keeps its options. An empty map is the common spelling
 /// (`source: {}`) and means "this command is a source, defaults for all".
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -162,6 +163,26 @@ impl SourceOptions {
                 })
                 .collect(),
             Some(_) => Err("`needs` must be a list".to_owned()),
+        }
+    }
+
+    /// The `root:` folder as written: a path inside the project or
+    /// workspace folder, holding the source's script, that the source's
+    /// trust covers instead of the whole folder (the app checks where it
+    /// leads before anything starts). A `root` that is not text is an
+    /// error, never ignored: a source quietly trusted by a wider folder than
+    /// written would be asked about the wrong thing.
+    ///
+    /// ```yaml
+    /// source:
+    ///   root: tools/status
+    ///   needs: [child_process]
+    /// ```
+    pub fn root(&self) -> Result<Option<String>, String> {
+        match self.options.get("root") {
+            None | Some(YamlValue::Null) => Ok(None),
+            Some(YamlValue::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err("`root` must be a path, written as text".to_owned()),
         }
     }
 }
@@ -1333,5 +1354,41 @@ processes:
             ..ProcessDef::default()
         };
         assert!(yml.add_process(dir.path(), "slow", too_long).is_err());
+    }
+
+    /// A source's `root:` reads as written, absent and null read as unset,
+    /// and anything but text is an error rather than the whole folder.
+    #[test]
+    fn a_source_root_is_read_as_text_or_refused() {
+        let yml = ProjectYml::from_str(
+            "processes:
+  narrow:
+    command: [node, tools/status/index.mjs]
+    source:
+      root: tools/status
+  plain:
+    command: x
+    source: {}
+  null:
+    command: x
+    source:
+      root:
+  list:
+    command: x
+    source:
+      root: [a, b]
+",
+        )
+        .unwrap();
+        let root = |name: &str| yml.processes[name].source.as_ref().unwrap().root();
+        assert_eq!(root("narrow").unwrap().as_deref(), Some("tools/status"));
+        assert_eq!(root("plain").unwrap(), None);
+        assert_eq!(root("null").unwrap(), None);
+        assert!(root("list").unwrap_err().contains("`root`"));
+        let again = ProjectYml::from_str(&yml.to_yaml_string().unwrap()).unwrap();
+        assert_eq!(
+            again.processes["narrow"].source,
+            yml.processes["narrow"].source
+        );
     }
 }

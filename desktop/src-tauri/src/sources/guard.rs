@@ -21,6 +21,10 @@
 //!   declares it starts programs or loads add-ons) is trusted by every file
 //!   of its project or workspace folder, so any change there asks again.
 //!
+//! A source may declare a smaller trust folder (`root:`, checked by
+//! [`trust_folder`]): a whole-folder trust then covers that folder instead,
+//! and an enforced source may read only inside it.
+//!
 //! The app's own stack runner is the one exception ([`Hold::Runner`]): what
 //! it runs on its own is held by its stack definition's trust, by content.
 
@@ -120,6 +124,119 @@ fn parse_need(word: &str) -> Result<Need, String> {
         "unknown need `{word}`: a source can declare child_process, worker, addons \
          or fs_write:<path inside the folder>"
     ))
+}
+
+/// A source's declared trust folder (`root:` in its `source:` options),
+/// checked: what a whole-folder trust covers instead of the whole project or
+/// workspace folder, and the only folder an enforced source may read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustFolder {
+    /// As shown: the path under the project or workspace folder, `/`
+    /// separated, without `.` parts or a trailing separator.
+    pub rel: String,
+    /// The folder joined onto the project or workspace folder as given
+    /// (the spelling the folder walk and the watcher see).
+    pub path: PathBuf,
+    /// The folder by its real path.
+    pub real: PathBuf,
+}
+
+/// Check a declared `root:` (`written`) against the project or workspace
+/// folder `base` and the source's script (`script`, the file its command
+/// runs). The folder must lie inside `base` with no `..`, no absolute or
+/// drive path, and no link or junction anywhere on the way down (a link
+/// can point out now or later, and a trust folder reached through one would
+/// cover files that are not where the definition says); by its real path it
+/// must still be inside `base`; and the script, by its real path, must be
+/// inside it. Anything that cannot be checked is refused with the reason,
+/// never widened to the whole folder.
+pub fn trust_folder(
+    base: &Path,
+    written: &str,
+    script: Option<&Path>,
+) -> Result<TrustFolder, String> {
+    let shown = written.trim();
+    let text = shown.replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if text.is_empty() {
+        return Err("`root` is empty; leave it out to trust the whole folder".to_owned());
+    }
+    if text.starts_with('/') || text.contains(':') || Path::new(text).is_absolute() {
+        return Err(format!(
+            "`root: {shown}` must be a folder inside the project folder, written relative to it"
+        ));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err(format!(
+                    "`root: {shown}` leads out of the project folder through `..`"
+                ))
+            }
+            name => parts.push(name),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!(
+            "`root: {shown}` names the project folder itself; leave it out to trust the whole folder"
+        ));
+    }
+    let rel = parts.join("/");
+    let mut path = base.to_path_buf();
+    for part in &parts {
+        path.push(part);
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|_| format!("`root: {rel}` does not exist in the project folder"))?;
+        if is_link(&meta) {
+            return Err(format!(
+                "`root: {rel}` goes through a link ({}); name the folder itself",
+                plain_path(&path)
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!("`root: {rel}` is not a folder"));
+        }
+    }
+    let base_real = std::fs::canonicalize(base)
+        .map_err(|e| format!("`root: {rel}` cannot be checked: the project folder: {e}"))?;
+    let real = std::fs::canonicalize(&path)
+        .map_err(|e| format!("`root: {rel}` cannot be checked: {e}"))?;
+    if real == base_real || !real.starts_with(&base_real) {
+        return Err(format!(
+            "`root: {rel}` leads out of the project folder (to {})",
+            plain_path(&real)
+        ));
+    }
+    let Some(script) = script else {
+        return Err(format!(
+            "`root: {rel}` must hold the source's script, and its command names no script file"
+        ));
+    };
+    let script_real = std::fs::canonicalize(script)
+        .map_err(|e| format!("`root: {rel}` cannot be checked: its script: {e}"))?;
+    if !script_real.starts_with(&real) {
+        return Err(format!(
+            "`root: {rel}` does not hold the source's script ({})",
+            plain_path(&script_real)
+        ));
+    }
+    Ok(TrustFolder { rel, path, real })
+}
+
+/// A link of any kind: a symbolic link, or on Windows any reparse point (a
+/// junction, a mount point), whatever the standard check calls it.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
 }
 
 /// How a launched source is held (see the module docs).

@@ -1326,3 +1326,468 @@ fn a_whole_folder_node_source_asks_again_only_for_the_packages_it_reaches() {
     assert!(!sources.is_content_trusted(&project, "fixture-source"));
     sources.shutdown();
 }
+
+/// A project holding a source in `tools/status` (its script, a data file),
+/// a notes file elsewhere in the project, and `tools/other`, a folder
+/// beside it.
+fn narrow_project(dir: &Path) -> PathBuf {
+    let project = dir.join("project");
+    write_all(
+        &project,
+        &[
+            ("tools/status/feed.py", "print('hi')\n"),
+            ("tools/status/data.txt", "one\n"),
+            ("tools/other/x.txt", "x\n"),
+            ("docs/notes.md", "notes\n"),
+        ],
+    );
+    project
+}
+
+/// A declared trust folder narrows a whole-folder trust to that folder: an
+/// edit outside it keeps the trust, an edit inside it asks again. Without
+/// `root:` the whole project folder is the trust, as before.
+#[test]
+fn a_declared_trust_folder_asks_again_only_for_edits_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = narrow_project(dir.path());
+    let command = SourceCommand::argv(&words(&["python3", "tools/status/feed.py"]), &[]);
+    let narrow = command.clone().with_root("tools/status");
+    let hash = |c: &SourceCommand| {
+        let content = LaunchContent::read(&project, &project, c).unwrap();
+        source_trust_hash("manifest", Some(&content))
+    };
+    let content = LaunchContent::read(&project, &project, &narrow).unwrap();
+    assert!(content.hold.is_whole_folder());
+    assert_eq!(content.folder.as_ref().unwrap().rel, "tools/status");
+    assert!(content
+        .set
+        .entries()
+        .all(|(k, _)| k.starts_with("program ") || k.contains("status")));
+    let trusted = hash(&narrow);
+    let whole = hash(&command);
+
+    // Outside the folder: the narrowed trust stands, the whole one asks.
+    std::fs::write(project.join("docs/notes.md"), "notes\nmore\n").unwrap();
+    std::fs::write(project.join("tools/other/x.txt"), "y\n").unwrap();
+    std::fs::write(project.join("new.txt"), "x\n").unwrap();
+    assert_eq!(hash(&narrow), trusted, "an edit outside the folder");
+    assert_ne!(hash(&command), whole, "without root, the whole folder");
+
+    // Inside it: asks again.
+    std::fs::write(project.join("tools/status/data.txt"), "two\n").unwrap();
+    assert_ne!(hash(&narrow), trusted, "an edit inside the folder");
+    std::fs::write(project.join("tools/status/data.txt"), "one\n").unwrap();
+    assert_eq!(hash(&narrow), trusted);
+    std::fs::write(project.join("tools/status/added.txt"), "x\n").unwrap();
+    assert_ne!(hash(&narrow), trusted, "a file added inside the folder");
+}
+
+/// The declared folder is part of the trust: changing or adding it is a
+/// different trust, and a definition without one keeps the hash it had.
+#[test]
+fn changing_the_declared_trust_folder_asks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = narrow_project(dir.path());
+    let command = SourceCommand::argv(&words(&["python3", "tools/status/feed.py"]), &[]);
+    let hash = |c: &SourceCommand| {
+        source_trust_hash(
+            "manifest",
+            Some(&LaunchContent::read(&project, &project, c).unwrap()),
+        )
+    };
+    let none = hash(&command);
+    let status = hash(&command.clone().with_root("tools/status"));
+    let tools = hash(&command.clone().with_root("tools"));
+    assert_ne!(none, status);
+    assert_ne!(none, tools);
+    assert_ne!(status, tools);
+    // Spelt differently, the same folder: the same trust.
+    assert_eq!(hash(&command.clone().with_root("./tools/status/")), status);
+
+    // Two folders covering exactly the same files (`only` holds nothing
+    // but `status`): the declared folder alone tells them apart.
+    let single = dir.path().join("single");
+    write_all(&single, &[("only/status/feed.py", "print('hi')\n")]);
+    let command = SourceCommand::argv(&words(&["python3", "only/status/feed.py"]), &[]);
+    let read = |root: &str| {
+        LaunchContent::read(&single, &single, &command.clone().with_root(root)).unwrap()
+    };
+    let (outer, inner) = (read("only"), read("only/status"));
+    // A key joins the folder and the path under it with `/` past the
+    // folder, so only where that is the separator are the sets identical.
+    if cfg!(unix) {
+        assert_eq!(outer.set.digest(), inner.set.digest());
+    }
+    assert_ne!(
+        source_trust_hash("manifest", Some(&outer)),
+        source_trust_hash("manifest", Some(&inner))
+    );
+    let command = SourceCommand::argv(&words(&["python3", "tools/status/feed.py"]), &[]);
+
+    // Without root, the hash is exactly the one earlier versions gave.
+    let content = LaunchContent::read(&project, &project, &command).unwrap();
+    assert!(content.folder.is_none());
+    let expected = project_model::hash::content_hash(
+        format!(
+            "chappa source trust v3\0manifest\0{}\0{}\0",
+            content.set.digest(),
+            content.hold.tag(),
+        )
+        .as_bytes(),
+    );
+    assert_eq!(none, expected);
+}
+
+/// A declared trust folder that leaves the project (by `..`, an absolute
+/// or drive path), does not exist, or does not hold the source's script is
+/// refused with its reason, and nothing starts; the folder is never quietly
+/// widened to the whole project.
+#[test]
+fn a_trust_folder_outside_the_project_or_without_the_script_is_refused() {
+    use app_lib::sources::guard::trust_folder;
+    let dir = tempfile::tempdir().unwrap();
+    let project = narrow_project(dir.path());
+    std::fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+    let script = project.join("tools/status/feed.py");
+    let refused = |root: &str| trust_folder(&project, root, Some(&script)).unwrap_err();
+
+    assert!(refused("../elsewhere").contains("through `..`"));
+    assert!(refused("tools/../../elsewhere").contains("through `..`"));
+    assert!(refused("tools/status/../..").contains("through `..`"));
+    assert!(refused(&dir.path().join("elsewhere").display().to_string())
+        .contains("written relative to it"));
+    assert!(refused("/etc").contains("written relative to it"));
+    assert!(refused("C:/Windows").contains("written relative to it"));
+    assert!(refused("C:status").contains("written relative to it"));
+    assert!(refused("").contains("empty"));
+    assert!(refused(".").contains("the project folder itself"));
+    assert!(refused("tools/missing").contains("does not exist"));
+    assert!(refused("tools/status/feed.py").contains("is not a folder"));
+    assert!(refused("tools/other").contains("does not hold the source's script"));
+    assert!(trust_folder(&project, "tools/status", None)
+        .unwrap_err()
+        .contains("names no script file"));
+    let ok = trust_folder(&project, "tools\\status", Some(&script)).unwrap();
+    assert_eq!(ok.rel, "tools/status");
+    assert!(trust_folder(&project, "tools", Some(&script)).is_ok());
+
+    // Through the launch: refused with the reason, nothing read.
+    let command = SourceCommand::argv(&words(&["python3", "tools/status/feed.py"]), &[]);
+    let err = LaunchContent::read(
+        &project,
+        &project,
+        &command.clone().with_root("../elsewhere"),
+    )
+    .unwrap_err();
+    assert!(err.contains("source root:"), "{err}");
+    assert!(err.contains("nothing was started"), "{err}");
+    let sources = started(&dir.path().join("config"));
+    sources
+        .prepare_launch(1, &project, "narrow", false)
+        .unwrap();
+    let mut spec = PtySpec {
+        command: "python3".to_owned(),
+        args: vec!["tools/status/feed.py".to_owned()],
+        cwd: Some(project.clone()),
+        env: Vec::new(),
+        cols: 80,
+        rows: 24,
+        handoff: None,
+        run_as: None,
+    };
+    let err = sources
+        .guard_launch(
+            &project,
+            "narrow",
+            &project,
+            &command.with_root("tools/other"),
+            &mut spec,
+        )
+        .unwrap_err();
+    assert!(err.contains("does not hold the source's script"), "{err}");
+    sources.shutdown();
+}
+
+/// A link on the way to the declared folder is refused, wherever it
+/// points: one out of the project, and one that stays inside it; and a
+/// script linked in from outside is not in the folder.
+#[cfg(unix)]
+#[test]
+fn a_trust_folder_reached_through_a_link_is_refused() {
+    use app_lib::sources::guard::trust_folder;
+    let dir = tempfile::tempdir().unwrap();
+    let project = narrow_project(dir.path());
+    let outside = dir.path().join("outside");
+    write_all(&outside, &[("feed.py", "print('x')\n")]);
+    std::os::unix::fs::symlink(&outside, project.join("out")).unwrap();
+    std::os::unix::fs::symlink(project.join("tools"), project.join("alias")).unwrap();
+    let err = trust_folder(&project, "out", Some(&outside.join("feed.py"))).unwrap_err();
+    assert!(err.contains("goes through a link"), "{err}");
+    let script = project.join("alias/status/feed.py");
+    let err = trust_folder(&project, "alias/status", Some(&script)).unwrap_err();
+    assert!(err.contains("goes through a link"), "{err}");
+    std::os::unix::fs::symlink(
+        outside.join("feed.py"),
+        project.join("tools/status/linked.py"),
+    )
+    .unwrap();
+    let err = trust_folder(
+        &project,
+        "tools/status",
+        Some(&project.join("tools/status/linked.py")),
+    )
+    .unwrap_err();
+    assert!(err.contains("does not hold the source's script"), "{err}");
+}
+
+/// On Windows a junction is a link too: a declared folder reached through
+/// one is refused.
+#[cfg(windows)]
+#[test]
+fn a_trust_folder_reached_through_a_junction_is_refused() {
+    use app_lib::sources::guard::trust_folder;
+    let dir = tempfile::tempdir().unwrap();
+    let project = narrow_project(dir.path());
+    let outside = dir.path().join("outside");
+    write_all(&outside, &[("feed.py", "print('x')\n")]);
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(project.join("out"))
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let err = trust_folder(&project, "out", Some(&project.join("out/feed.py"))).unwrap_err();
+    assert!(err.contains("goes through a link"), "{err}");
+}
+
+/// Over the cap, the reason names the folder in use, and suggests `root:`
+/// when the whole project folder is the trust; a declared folder that
+/// leaves the large file out is trusted.
+#[test]
+fn over_the_cap_the_reason_names_the_folder_and_suggests_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = narrow_project(dir.path());
+    let big = std::fs::File::create(project.join("docs/big.bin")).unwrap();
+    big.set_len(stack_core::content_trust::BYTES_CAP + 1)
+        .unwrap();
+    drop(big);
+    let command = SourceCommand::argv(&words(&["python3", "tools/status/feed.py"]), &[]);
+
+    let whole = LaunchContent::read(&project, &project, &command).unwrap();
+    let why = whole.refusal().expect("over the cap");
+    assert!(why.contains("over the cap"), "{why}");
+    assert!(why.contains(&project.display().to_string()), "{why}");
+    assert!(why.contains("declare `root:`"), "{why}");
+    assert!(whole.hold_entry().contains("declare `root:`"));
+
+    let narrow = LaunchContent::read(
+        &project,
+        &project,
+        &command.clone().with_root("tools/status"),
+    )
+    .unwrap();
+    assert!(narrow.refusal().is_none());
+
+    let docs_script = SourceCommand::argv(&words(&["python3", "docs/notes.md"]), &[]);
+    let in_docs = LaunchContent::read(&project, &project, &docs_script.with_root("docs")).unwrap();
+    let why = in_docs.refusal().expect("over the cap in its folder");
+    assert!(why.contains("in its folder docs"), "{why}");
+    assert!(!why.contains("declare `root:`"), "{why}");
+}
+
+/// The prompt names the declared folder; a source that can start programs
+/// is told that programs from outside the folder are not covered, and an
+/// enforced one is not (it cannot start any).
+#[test]
+fn the_prompt_names_the_trust_folder_and_what_it_does_not_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, _) = probe_project(dir.path());
+    let read = |needs: &[&str]| {
+        LaunchContent::read(
+            &project,
+            &project,
+            &SourceCommand::argv(&probe_words(&project, &[]), needs).with_root("src"),
+        )
+        .unwrap()
+    };
+    let starts = read(&["child_process"]);
+    let entry = starts.hold_entry();
+    assert!(entry.contains("trusted by the folder src"), "{entry}");
+    assert!(
+        entry
+            .contains("Programs it starts from outside this folder are not covered by this trust."),
+        "{entry}"
+    );
+    assert_eq!(
+        starts.folder_line().as_deref(),
+        Some("Trusted by the folder src")
+    );
+    if !node_on_path() || !enforced_here(&project) {
+        return;
+    }
+    let held = read(&[]);
+    let entry = held.hold_entry();
+    assert!(matches!(held.hold, Hold::Enforced(_)), "{entry}");
+    assert!(entry.contains("to the folder src"), "{entry}");
+    assert!(!entry.contains("Programs it starts"), "{entry}");
+    assert_eq!(
+        held.folder_line().as_deref(),
+        Some("Held by Node to the folder src")
+    );
+}
+
+/// An enforced source with a declared folder reads only inside that folder:
+/// a file elsewhere in the project, readable without `root:`, is refused.
+#[test]
+fn an_enforced_source_with_a_trust_folder_reads_only_inside_it() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, _) = probe_project(dir.path());
+    if !enforced_here(&project) {
+        return;
+    }
+    let sources = started(&dir.path().join("config"));
+    let launch = |check: &[&str], root: Option<&str>| {
+        sources.prepare_launch(1, &project, "probe", false).unwrap();
+        let words = probe_words(&project, check);
+        let mut spec = PtySpec {
+            command: words[0].clone(),
+            args: words[1..].to_vec(),
+            cwd: Some(project.clone()),
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+            handoff: None,
+            run_as: None,
+        };
+        let mut command = SourceCommand::argv(&words, &[]);
+        if let Some(r) = root {
+            command = command.with_root(r);
+        }
+        sources
+            .guard_launch(&project, "probe", &project, &command, &mut spec)
+            .unwrap();
+        spec
+    };
+    let elsewhere = project.join("elsewhere/x.mjs").display().to_string();
+    let inside = project.join("src/data.txt").display().to_string();
+    let r = result_of(&launch(&["read", &elsewhere], None));
+    assert!(r.starts_with("ok"), "without root: {r}");
+    let r = result_of(&launch(&["read", &elsewhere], Some("src")));
+    assert!(r.starts_with("denied ERR_ACCESS_DENIED"), "with root: {r}");
+    assert_eq!(
+        result_of(&launch(&["read", &inside], Some("src"))),
+        "ok inside"
+    );
+    sources.shutdown();
+}
+
+/// Launch the fixture as [`launch_fixture`] does, with `root:` declared.
+fn launch_fixture_in(
+    sources: &Sources,
+    project: &Path,
+    script: &Path,
+    needs: &[&str],
+    root: &str,
+    term: u32,
+) -> Reaper {
+    let launch = sources
+        .prepare_launch(7, project, "fixture-source", false)
+        .unwrap();
+    let words = vec!["node".to_owned(), script.display().to_string()];
+    let mut spec = PtySpec {
+        command: "node".to_owned(),
+        args: vec![script.display().to_string()],
+        cwd: Some(project.to_path_buf()),
+        env: launch.env(),
+        cols: 80,
+        rows: 24,
+        handoff: None,
+        run_as: None,
+    };
+    sources
+        .guard_launch(
+            project,
+            "fixture-source",
+            project,
+            &SourceCommand::argv(&words, needs).with_root(root),
+            &mut spec,
+        )
+        .unwrap();
+    let mut c = command_of(&spec);
+    c.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = c.spawn().expect("spawn the fixture source");
+    sources.launched(project, "fixture-source", term);
+    Reaper(child)
+}
+
+/// While it runs, a source trusted by its declared folder stays trusted
+/// through an edit elsewhere in the project, and stops being trusted at
+/// once when a module its script imports from outside the folder changes.
+/// Settings shows the folder on its row.
+#[test]
+fn a_running_source_with_a_trust_folder_asks_again_only_for_what_it_covers() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    stack_core::gate_store::install_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let script = fixture_in(&project);
+    write_all(&project, &[("docs/notes.txt", "one\n")]);
+    let sources = started(&dir.path().join("config"));
+    let _child = launch_fixture_in(
+        &sources,
+        &project,
+        &script,
+        &["child_process"],
+        "sources/fixture",
+        1,
+    );
+    let (id, trust) = wait_for("needs review", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
+    });
+    let listed = trust.content.join("\n");
+    assert!(
+        listed.contains("trusted by the folder sources/fixture"),
+        "{listed}"
+    );
+    assert!(listed.contains("identity.mjs"), "{listed}");
+    assert!(!listed.contains("notes.txt"), "{listed}");
+    let row = sources.listing().sources[0].clone();
+    assert_eq!(
+        row.trust_folder.as_deref(),
+        Some("Trusted by the folder sources/fixture")
+    );
+    sources.trust_answer(&id, true, &trust.hash).unwrap();
+    wait_for("up and trusted", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::Up && s.trusted).then_some(())
+    });
+
+    // Outside the folder, not imported: still trusted.
+    std::fs::write(project.join("docs/notes.txt"), "one\ntwo\n").unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let s = sources.listing().sources[0].clone();
+    assert!(s.trusted && s.status == SourceStatus::Up, "{s:?}");
+    assert!(sources.is_content_trusted(&project, "fixture-source"));
+
+    // A module it imports from outside the folder: untrusted at once.
+    let lib = project.join("sources/lib/identity.mjs");
+    let text = std::fs::read_to_string(&lib).unwrap();
+    std::fs::write(&lib, format!("{text}\n// edited\n")).unwrap();
+    wait_for("no longer trusted", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (!s.trusted && s.status == SourceStatus::NeedsReview).then_some(())
+    });
+    assert!(!sources.is_content_trusted(&project, "fixture-source"));
+    sources.shutdown();
+}

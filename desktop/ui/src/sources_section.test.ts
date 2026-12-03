@@ -118,6 +118,17 @@ describe("SourcesSection", () => {
     section.dispose();
   });
 
+  it("names the folder a source's trust covers on its row", async () => {
+    const { section } = await mount({
+      sources: [source("narrow", { trustFolder: "Trusted by the folder tools/status" }), source("plain")],
+      hiddenViews: [],
+    });
+    const [narrow, plain] = rows(section);
+    expect(narrow.querySelector('[data-role="trustFolder"]')?.textContent).toBe("Trusted by the folder tools/status");
+    expect(plain.querySelector('[data-role="trustFolder"]')).toBeNull();
+    section.dispose();
+  });
+
   it("says how to add one when there are none", async () => {
     const { section } = await mount({ sources: [], hiddenViews: [] });
     expect(section.element.textContent).toContain("source: {}");
@@ -129,7 +140,7 @@ describe("SourcesSection", () => {
     const text = section.element.textContent ?? "";
     expect(text).toContain("can only read and load what you trusted");
     expect(text).toContain("the installed packages it reaches included, so an install that changes one asks again");
-    expect(text).toContain("trusted by its whole folder, so any change there asks again");
+    expect(text).toContain("trusted by its whole folder, or by the smaller folder its source: root names, so any change there asks again");
     section.dispose();
   });
 
