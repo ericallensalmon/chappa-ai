@@ -672,7 +672,7 @@ fn a_source_whose_script_changed_since_trusted_relaunches_into_review() {
 
     let child = launch_script(&sources, &project, &script, 1);
     let (id, trust) = review(&sources);
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     assert!(listed.contains("covered by content"), "{listed}");
     assert!(
         listed.contains("index.mjs") && listed.contains("program "),
@@ -703,15 +703,14 @@ fn a_source_whose_script_changed_since_trusted_relaunches_into_review() {
     let _child = launch_script(&sources, &project, &script, 3);
     let (_, again) = review(&sources);
     assert_ne!(again.hash, trust.hash);
+    assert_eq!(again.files[0].what, "The files it runs");
+    assert_eq!(again.files[0].changes.len(), 1, "{:?}", again.files);
     assert!(
-        again.content[0].starts_with("The files it runs changed since trusted (1 file):"),
+        again.files[0].changes[0]
+            .text
+            .ends_with("index.mjs: changed (+1 −0 lines)"),
         "{:?}",
-        again.content
-    );
-    assert!(
-        again.content[0].contains("index.mjs: changed (+1 −0 lines)"),
-        "{:?}",
-        again.content
+        again.files
     );
     assert!(!sources.is_content_trusted(&project, "fixture-source"));
     let s = &sources.listing().sources[0];
@@ -757,7 +756,7 @@ fn a_source_whose_imported_helper_changed_since_trusted_relaunches_into_review()
 
     let child = launch_script(&sources, &project, &script, 1);
     let (id, trust) = review(&sources);
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     assert!(listed.contains("identity.mjs"), "{listed}");
     assert!(!listed.contains("not covered"), "{listed}");
     sources.trust_answer(&id, true, &trust.hash).unwrap();
@@ -776,15 +775,18 @@ fn a_source_whose_imported_helper_changed_since_trusted_relaunches_into_review()
     let _child = launch_script(&sources, &project, &script, 3);
     let (_, again) = review(&sources);
     assert_ne!(again.hash, trust.hash);
-    assert!(
-        again.content[0].starts_with("The files it runs changed since trusted (1 file):"),
+    // The changed file comes first, with the lines it gained.
+    assert_eq!(
+        again.files[0].what, "The files it runs",
         "{:?}",
-        again.content
+        again.files
     );
     assert!(
-        again.content[0].contains("identity.mjs: changed (+1 −0 lines)"),
+        again.files[0].changes[0]
+            .text
+            .ends_with("identity.mjs: changed (+1 −0 lines)"),
         "{:?}",
-        again.content
+        again.files
     );
     assert!(!sources.is_content_trusted(&project, "fixture-source"));
     sources.shutdown();

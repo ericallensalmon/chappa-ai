@@ -12,15 +12,15 @@
 // control that caused them. The trust dialog is the shared confirm dialog
 // with the same multi-line list shape the project trust prompt uses.
 
-import { confirmDialog } from "./dialog";
+import { trustDialog } from "./dialog";
 import { DEFAULT_KEY_PATTERN, keyPatternError } from "./sources/work_merge";
+import { visibleText } from "./visible";
 import {
   RAIL_VIEWS,
   VIEW_LABELS,
   isRailView,
   originLabel,
   statusLabel,
-  trustMessage,
   type RailView,
   type Source,
   type SourcesListing,
@@ -206,13 +206,13 @@ export class SourcesSection {
   async review(source: Source): Promise<void> {
     const trust = source.trust;
     if (!trust) return;
-    const ok = await confirmDialog(trustMessage(source, trust), {
-      okLabel: "Trust",
-      cancelLabel: "Not now",
-      // Like every trust prompt: a stray Enter answers "Not now".
-      safeDefault: true,
-      container: this.modalContainer,
-    });
+    // Like every trust prompt: a stray Enter answers "Not now", and Trust
+    // waits until the list has been scrolled to its end.
+    const ok = await trustDialog(
+      `Trust the source "${visibleText(trust.label)}"? Trusting covers everything listed below; a change to any of it asks again.`,
+      { kind: "source", source, trust },
+      { okLabel: "Trust", cancelLabel: "Not now", container: this.modalContainer },
+    );
     try {
       await this.store.answerTrust(source.id, ok, trust.hash);
       this.showError("");

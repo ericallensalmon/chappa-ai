@@ -1,8 +1,16 @@
 // The Environment view's model: one block per trusted source serving the
-// view (each source is its own stack, so nothing merges across sources),
-// its components grouped, every state mapped to one tone, and the level of
-// the rail's alert dot. Pure (no DOM, no ipc): the page, the rail, Needs you
-// and the notification rules all read it, and the tests feed it the fixture.
+// view (each source is its own stack), its components grouped, every state
+// mapped to one tone, and the level of the rail's alert dot. Pure (no DOM,
+// no ipc): the page, the rail, Needs you and the notification rules all read
+// it, and the tests feed it the fixture.
+//
+// One thing joins across sources: an answer with `adds: {source, instance?}`
+// (a health check, a monitor) adds its own facts, banners, alerts and
+// stack-wide actions to the stack that source serves, instead of standing as
+// a stack of its own. What it adds stays its own: labelled with its source,
+// its actions judged and run through it alone, and it never touches the
+// stack's components, facts, identity line or buttons. When that stack is
+// not here, the answer stands alone and says what it adds to.
 //
 // What decides a component's colour is its state alone, never its exit code:
 // a source tracks whether the component is WANTED running (desired state)
@@ -139,6 +147,36 @@ export interface FactPair {
   /** The chip's colour: the row's `tone`, else that of a `bad` / `warn`
    *  badge on it; null reads neutral. */
   tone: Tone | null;
+  /** Set when another source added it to this stack. */
+  from?: EnvFrom;
+}
+
+/** The source that added a part to another source's stack. */
+export interface EnvFrom {
+  sourceId: string;
+  sourceLabel: string;
+}
+
+/** What an answer's `adds` names: the manifest id of the stack's source
+ *  and, optionally, which of its instances (`<stack>/<slot>`). */
+export interface EnvAdds {
+  source: string;
+  instance: string | null;
+}
+
+/** What one source adds to another source's stack: its own parts only. */
+export interface EnvAdded extends EnvFrom {
+  /** Its `facts` (then its `sections`), drawn after the stack's own. */
+  facts: Section[];
+  banners: Banner[];
+  /** Its alerts, about the stack as a whole (never one of its components). */
+  alerts: EnvAlert[];
+  /** Its stack-wide actions: buttons of its own in the page header. */
+  actionIds: string[];
+  /** Its facts line and status badges, for a stack without the quieter
+   *  header (a `meta` section never joins the stack's meta line). */
+  factsLine: FactPair[];
+  statuses: EnvStatus[];
 }
 
 /** A section the source marked with a `status`: one badge in the header
@@ -152,6 +190,8 @@ export interface EnvStatus {
   /** The section's title, for the tooltip. */
   title: string;
   section: Section;
+  /** Set when another source added it. */
+  from?: EnvFrom;
 }
 
 /** A component in a red state, as the one problem banner lists it. */
@@ -182,6 +222,8 @@ export interface EnvAlert {
    *  the quieter header's verdict counts that fact, not the alert too. The
    *  line still shows, as it always did. */
   fact: boolean;
+  /** Set when another source added it. */
+  from?: EnvFrom;
 }
 
 export interface EnvRow {
@@ -266,6 +308,13 @@ export interface EnvBlock {
   /** Set when the source marks its facts with `severity`: the quieter
    *  header replaces the count chips, the facts line and the meta line. */
   quiet: QuietHeader | null;
+  /** The stack's name: the answer's `title`, else the source's label. */
+  title: string;
+  /** A muted line under the name: an answer that adds to a stack that is
+   *  not here says so. */
+  note: string | null;
+  /** What other sources add to this stack, in the Settings order. */
+  added: EnvAdded[];
 }
 
 /** One status entry of the quieter header: a fact row, or a `status`
@@ -286,6 +335,8 @@ export interface EnvEntry {
   link: Link | null;
   /** Set for a `status` section's badge: it opens the section's rows. */
   status: EnvStatus | null;
+  /** Set when another source added it. */
+  from: EnvFrom | null;
 }
 
 /** One count of the quieter header ("3 up"). */
@@ -320,8 +371,9 @@ export interface QuietHeader {
   checks: EnvEntry[];
   /** `info` entries placed in the header: hostname, bound item, channel. */
   identity: EnvEntry[];
-  /** What Details lists, by section (its actions go with it). */
-  details: { section: Section; entries: EnvEntry[] }[];
+  /** What Details lists, by section (its actions go with it, run through
+   *  `from` when another source added the section). */
+  details: { section: Section; entries: EnvEntry[]; from: EnvFrom | null }[];
 }
 
 export type AlertLevel = "bad" | "warn" | null;
@@ -604,14 +656,18 @@ export function marksSeverity(facts: Section[]): boolean {
  *  page only. Without a severity a row reads its tone (its own, else its
  *  loudest badge's), and with neither it is `info`. A section's `severity`
  *  and `placement` are its rows' defaults; the rows of a folded section
- *  and `more` rows default to Details. */
-export function envEntries(facts: Section[]): EnvEntry[] {
+ *  and `more` rows default to Details. Entries another source added
+ *  (`from`) carry it, their ids prefixed with its id so they never meet
+ *  the stack's own. */
+export function envEntries(facts: Section[], from: EnvFrom | null = null): EnvEntry[] {
   const out: EnvEntry[] = [];
+  const pre = from ? `${from.sourceId}:` : "";
   for (const s of facts) {
     if (s.kind === "timeseries" || s.columns) continue;
     if (s.status) {
+      const badge = statusBadges([s])[0] ?? null;
       out.push({
-        id: `${s.id}|status`,
+        id: `${pre}${s.id}|status`,
         label: s.status.label,
         value: s.status.text,
         severity: s.severity ?? TONE_SEVERITY[s.status.tone],
@@ -619,7 +675,8 @@ export function envEntries(facts: Section[]): EnvEntry[] {
         sectionId: s.id,
         section: s.title,
         link: null,
-        status: statusBadges([s])[0] ?? null,
+        status: badge && from ? { ...badge, from } : badge,
+        from,
       });
       continue;
     }
@@ -627,7 +684,7 @@ export function envEntries(facts: Section[]): EnvEntry[] {
     rows.forEach(({ r, more }, i) => {
       const tone = factTone(r);
       out.push({
-        id: `${s.id}|${i}`,
+        id: `${pre}${s.id}|${i}`,
         label: oneLine(r.label),
         value: oneLine(r.value ?? ""),
         severity: r.severity ?? s.severity ?? (tone ? TONE_SEVERITY[tone] : "info"),
@@ -636,6 +693,7 @@ export function envEntries(facts: Section[]): EnvEntry[] {
         section: s.title,
         link: r.links?.[0] ?? null,
         status: null,
+        from,
       });
     });
   }
@@ -672,31 +730,52 @@ export function quietCounts(summary: unknown, rows: EnvRow[]): EnvCount[] {
 }
 
 /** The quieter header of a stack whose facts carry a severity, else null. */
-export function quietHeader(facts: Section[], summary: unknown, rows: EnvRow[], alerts: EnvAlert[]): QuietHeader | null {
+export function quietHeader(facts: Section[], summary: unknown, rows: EnvRow[], alerts: EnvAlert[], added: EnvAdded[] = []): QuietHeader | null {
+  // Only the stack's own facts decide which header it has: another source
+  // adding to it never changes how the stack's own facts are drawn.
   if (!marksSeverity(facts)) return null;
   // One entry per label and value: a fact the source sends twice (the same
-  // count in two sections) is said once.
+  // count in two sections) is said once. Sources are apart: an added entry
+  // never hides one of the stack's, nor the other way round.
   const seen = new Set<string>();
-  const entries = envEntries(facts).filter((e) => {
-    const k = `${e.label}\u001f${e.value}`;
+  const once = (e: EnvEntry): boolean => {
+    const k = `${e.from?.sourceId ?? ""}\u001f${e.label}\u001f${e.value}`;
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
-  });
+  };
+  // An added entry never joins the identity line: that line is the
+  // stack's own (its hostname, its bound item), so one placed in the header
+  // goes to Details instead.
+  const addedEntries = added.flatMap((a) =>
+    envEntries(a.facts, { sourceId: a.sourceId, sourceLabel: a.sourceLabel }).map((e) =>
+      e.severity === "info" && e.placement === "header" ? { ...e, placement: "details" as const } : e,
+    ),
+  );
+  const entries = [...envEntries(facts), ...addedEntries].filter(once);
   const checks = entries.filter((e) => e.severity !== "info").sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
   const chips = checks.filter((e) => (e.severity === "problem" || e.severity === "warning") && e.placement !== "details");
   const identity = entries.filter((e) => e.severity === "info" && e.placement === "header");
   const inDetails = (e: EnvEntry): boolean => e.placement === "details" || (e.severity === "info" && e.placement !== "header");
   const details: QuietHeader["details"] = [];
-  for (const s of facts) {
-    const list = entries.filter((e) => e.sectionId === s.id && inDetails(e));
-    if (list.length) details.push({ section: s, entries: list });
+  const parts: { facts: Section[]; from: EnvFrom | null }[] = [
+    { facts, from: null },
+    ...added.map((a) => ({ facts: a.facts, from: { sourceId: a.sourceId, sourceLabel: a.sourceLabel } })),
+  ];
+  for (const part of parts) {
+    for (const s of part.facts) {
+      const list = entries.filter((e) => e.sectionId === s.id && (e.from?.sourceId ?? null) === (part.from?.sourceId ?? null) && inDetails(e));
+      if (list.length) details.push({ section: s, entries: list, from: part.from });
+    }
   }
+  // An added alert is about the stack as a whole: it counts like one of
+  // the stack's own alerts that names no component.
+  const allAlerts = [...alerts, ...added.flatMap((a) => a.alerts)];
   // An alert naming a component already in a red state adds nothing to
   // the count; one that only restates a state, or a fact counted above,
   // never does.
   const red = new Set(rows.filter((r) => r.red).map((r) => r.id));
-  const extra = alerts.filter((a) => !a.state && !a.fact && !(a.componentId && red.has(a.componentId)));
+  const extra = allAlerts.filter((a) => !a.state && !a.fact && !(a.componentId && red.has(a.componentId)));
   const problems = red.size + entries.filter((e) => e.severity === "problem").length + extra.filter((a) => a.severity === "bad").length;
   const warnings = entries.filter((e) => e.severity === "warning").length + extra.filter((a) => a.severity === "warn").length;
   const okChecks = checks.filter((c) => c.severity === "ok").length;
@@ -748,13 +827,116 @@ export function groupCountText(rows: EnvRow[]): string {
   return `(${deployed.filter((r) => r.state === "up").length}/${deployed.length} up)`;
 }
 
-function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
+/** A listed source as the joining of Environment answers needs it. */
+export interface EnvSourceInfo {
+  id: string;
+  label: string;
+  trusted: boolean;
+  manifestId: string | null;
+}
+
+/** An answer's `adds`, read leniently: null without a `source` id. */
+export function readAdds(body: unknown): EnvAdds | null {
+  const a = obj(obj(body)?.adds);
+  const source = text(a?.source);
+  if (!a || !source) return null;
+  return { source, instance: text(a.instance) || null };
+}
+
+/** The instance a stack's answer serves (`<stack>/<slot>`), as its data
+ *  safety block names it; null when it names none. */
+export function instanceOf(body: unknown): string | null {
+  return text(obj(obj(body)?.dataSafety)?.instance) || null;
+}
+
+/** How the Environment answers stand: which ones join another source's
+ *  stack, and each entry's name. */
+export interface EnvJoins {
+  /** Adding source id → the source id of the stack it joins. */
+  into: Map<string, string>;
+  /** Per entry that stands alone: its name (the answer's `title`, else
+   *  the source's label). */
+  title: Map<string, string>;
+  /** Per answer that adds to a stack that is not here: what it says. */
+  missing: Map<string, string>;
+}
+
+/**
+ * Which answers join which stack. An answer with `adds` joins the first
+ * answer (in the order given, the Settings order) that:
+ *  - comes from another source, listed and trusted, whose manifest id is
+ *    `adds.source` and is not the adding source's own;
+ *  - does not itself add to a stack (no chains);
+ *  - when `adds.instance` is set, serves that instance.
+ * The adding source must be listed and trusted too. Without the listing
+ * (`sources` absent) nothing joins: there is nothing to check trust by.
+ */
+export function environmentJoins(payloads: readonly ViewPayload[], sources: readonly EnvSourceInfo[] | undefined): EnvJoins {
+  const into = new Map<string, string>();
+  const title = new Map<string, string>();
+  const missing = new Map<string, string>();
+  const info = (id: string): EnvSourceInfo | undefined => sources?.find((s) => s.id === id);
+  const usable = payloads.filter((p) => !wrongContract(p.payload));
+  for (const p of usable) {
+    const adds = readAdds(p.payload);
+    if (!adds) continue;
+    const me = info(p.sourceId);
+    const target =
+      me?.trusted && adds.source !== (me.manifestId ?? me.id)
+        ? usable.find((t) => {
+            if (t.sourceId === p.sourceId || readAdds(t.payload)) return false;
+            const s = info(t.sourceId);
+            if (!s?.trusted || (s.manifestId ?? s.id) !== adds.source) return false;
+            return adds.instance === null || instanceOf(t.payload) === adds.instance;
+          })
+        : undefined;
+    if (target) into.set(p.sourceId, target.sourceId);
+    else missing.set(p.sourceId, `adds to ${adds.source}${adds.instance ? ` (${adds.instance})` : ""}, which is not here`);
+  }
+  for (const p of usable) {
+    if (into.has(p.sourceId)) continue;
+    title.set(p.sourceId, text(obj(p.payload)?.title) || p.sourceLabel);
+  }
+  return { into, title, missing };
+}
+
+/** The answers shown when the page is narrowed to the stack `pick`: its
+ *  own and those that join it. */
+export function environmentPayloadsFor(payloads: ViewPayload[], pick: string | null, joins: EnvJoins): ViewPayload[] {
+  // null or "*": every stack (the selector's "All").
+  if (pick === null || pick === "*") return payloads;
+  return payloads.filter((p) => p.sourceId === pick || joins.into.get(p.sourceId) === pick);
+}
+
+/** What `p`'s answer adds to another source's stack. */
+function addedOf(p: ViewPayload): EnvAdded {
+  const body = obj(p.payload) ?? {};
+  const from: EnvFrom = { sourceId: p.sourceId, sourceLabel: p.sourceLabel };
+  // `sections` reads as more facts: a source written for other views may
+  // send its parts under that name.
+  const facts = [...readSections(body.facts), ...readSections(body.sections)].filter((s, i, all) => all.findIndex((x) => x.id === s.id) === i);
+  const own = facts.filter((s) => s.kind !== "meta");
+  return {
+    ...from,
+    facts,
+    banners: readBanners(body.banners),
+    alerts: readAlerts(body.alerts).map((a) => ({ ...a, componentId: null, state: false, from })),
+    actionIds: actionIdsOf(body.actions),
+    factsLine: factsLine(own).map((f) => ({ ...f, from })),
+    statuses: statusBadges(own).map((s) => ({ ...s, from })),
+  };
+}
+
+function block(p: ViewPayload, added: EnvAdded[] = [], title = p.sourceLabel, note: string | null = null): { block: EnvBlock; skipped: number } {
   const body = obj(p.payload);
   if (!body) {
     return {
       block: {
         sourceId: p.sourceId,
         sourceLabel: p.sourceLabel,
+        title,
+        note,
+        added,
         hasData: false,
         header: [],
         chips: [],
@@ -812,6 +994,9 @@ function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
     block: {
       sourceId: p.sourceId,
       sourceLabel: p.sourceLabel,
+      title,
+      note,
+      added,
       hasData: true,
       header: headerCounts(body.summary, rows),
       chips: [...headerChips(body.summary, rows), ...jobs],
@@ -826,7 +1011,7 @@ function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
       facts,
       banners: readBanners(body.banners),
       jobs,
-      quiet: quietHeader(facts, body.summary, rows, alerts),
+      quiet: quietHeader(facts, body.summary, rows, alerts, added),
     },
     skipped,
   };
@@ -838,8 +1023,14 @@ export function worse(a: AlertLevel, b: AlertLevel): AlertLevel {
   return a ?? b;
 }
 
-/** Build the page's model from every trusted source serving the view. */
-export function buildEnvironmentModel(payloads: ViewPayload[], needsUpdate: NeedsUpdate[] = []): EnvironmentModel {
+/** Build the page's model from every trusted source serving the view.
+ *  `sources` (the listing) lets an answer with `adds` join its stack;
+ *  without it every answer stands alone. */
+export function buildEnvironmentModel(
+  payloads: ViewPayload[],
+  needsUpdate: NeedsUpdate[] = [],
+  sources?: readonly EnvSourceInfo[],
+): EnvironmentModel {
   const stale: NeedsUpdate[] = [...needsUpdate];
   const usable: ViewPayload[] = [];
   for (const p of payloads) {
@@ -853,8 +1044,18 @@ export function buildEnvironmentModel(payloads: ViewPayload[], needsUpdate: Need
   const blocks: EnvBlock[] = [];
   let level: AlertLevel = null;
   const red: EnvRow[] = [];
+  const joins = environmentJoins(usable, sources);
   for (const p of usable) {
-    const { block: b, skipped } = block(p);
+    if (joins.into.has(p.sourceId)) {
+      // Components are the stack's alone: an answer that adds to it shows
+      // none of its own, and says so rather than dropping them unseen.
+      const n = list(obj(p.payload)?.components).length;
+      if (n > 0) freshness.errors.push(`${p.sourceLabel}: ${plural(n, "component")} not shown, as it adds to another stack`);
+      continue;
+    }
+    const added = usable.filter((a) => joins.into.get(a.sourceId) === p.sourceId).map(addedOf);
+    const { block: b, skipped } = block(p, added, joins.title.get(p.sourceId) ?? p.sourceLabel, joins.missing.get(p.sourceId) ?? null);
+    for (const a of added) for (const al of a.alerts) level = worse(level, al.severity);
     if (skipped > 0) {
       const line = `${plural(skipped, "component")} could not be read`;
       freshness.errors.push(usable.length > 1 ? `${p.sourceLabel}: ${line}` : line);

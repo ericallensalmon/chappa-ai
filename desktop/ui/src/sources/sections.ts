@@ -194,6 +194,7 @@ export const SECTIONS_CSS = `
 .chappa-banner[data-tone="bad"]{border-color:var(--ui-bad-border);background:var(--ui-bad-bg);color:var(--ui-bad-fg);}
 .chappa-banner-title{font-weight:600;}
 .chappa-banner-line{opacity:0.9;}
+.chappa-from{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid var(--ui-divider);border-radius:9px;line-height:15px;font:400 var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);white-space:nowrap;vertical-align:baseline;}
 `;
 
 let stylesInjected = false;
@@ -218,6 +219,19 @@ export interface SectionsContext {
   version: string;
   /** Why the actions cannot run here (no target). */
   reason?: string;
+  /** Set when the parts belong to another source than the page they are
+   *  drawn on (one that adds to a stack): its label, shown as a small
+   *  "from <label>" chip on each section and banner. */
+  from?: string;
+}
+
+/** The "from <label>" chip of a part another source added. */
+export function fromChip(label: string): HTMLElement {
+  const el = document.createElement("span");
+  el.className = "chappa-from";
+  el.textContent = `from ${label}`;
+  el.title = `Added by ${label}; its actions run through ${label}`;
+  return el;
 }
 
 /** Actions drawn without a verdict to run them: disabled, with why. */
@@ -354,12 +368,13 @@ export class SectionsBlock {
     const own = actionIds(s.actions);
     if (ctx.target && own.length) refs.actions.load([ctx.target], ctx.version, own);
     const sort = s.columns ? this.sortOf(s) : null;
-    const sig = JSON.stringify([s, collapsed, open, sort, ctx.sourceId, ctx.target === null, ctx.reason]);
+    const sig = JSON.stringify([s, collapsed, open, sort, ctx.sourceId, ctx.target === null, ctx.reason, ctx.from]);
     if (sig === refs.sig) return;
     refs.sig = sig;
     refs.el.classList.toggle("collapsed", collapsed);
     refs.head.textContent = `${collapsed ? "▸" : "▾"} ${s.title}`;
     refs.head.setAttribute("aria-expanded", String(!collapsed));
+    if (ctx.from) refs.head.appendChild(fromChip(ctx.from));
     // The chart stays in the page while the rest is rebuilt, so focus and
     // the crosshair are not lost on a re-poll.
     if (s.chart) {
@@ -487,6 +502,7 @@ export function bannerEl(deps: SourceViewDeps, b: Banner, ctx: SectionsContext):
   const title = document.createElement("div");
   title.className = "chappa-banner-title";
   title.textContent = b.title;
+  if (ctx.from) title.appendChild(fromChip(ctx.from));
   el.appendChild(title);
   for (const line of b.lines ?? []) {
     const l = document.createElement("div");

@@ -142,7 +142,10 @@ pub fn socket_allows(scope: SocketScope, path: &str) -> bool {
 
 /// Who a request on `owner`'s endpoint is: its agent grant when it
 /// presents exactly `owner`'s token, else nobody. The person's token is
-/// never taken on an agent's endpoint, nor another agent's.
+/// never taken on an agent's endpoint, nor another agent's, nor a token
+/// minted without the contained boundary: whatever arrives here comes from
+/// inside the container and must be answered as such (no terminal or tool
+/// on the host; see [`crate::boundary`]).
 pub fn socket_caller(
     registry: &Registry,
     owner: TermId,
@@ -153,7 +156,7 @@ pub fn socket_caller(
         registry
             .tokens()
             .lookup(presented)
-            .filter(|g| g.process_id == owner)
+            .filter(|g| g.process_id == owner && g.boundary.is_contained())
     })
 }
 

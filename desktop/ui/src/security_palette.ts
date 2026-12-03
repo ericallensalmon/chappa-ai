@@ -86,6 +86,45 @@ export const SECURE_DIALOG = Object.freeze({
     `font:12px ${MONO};`,
 });
 
+/** The parts of a trust prompt's list: section headings, the summary line,
+ *  command cards (a warning edge on one worth a second look), the command
+ *  read for a person (script prominent, interpreter boilerplate muted,
+ *  placeholders as chips), flags, folds and the "what changed" lines. Long
+ *  values wrap rather than widen the dialog. */
+export const SECURE_TRUST = Object.freeze({
+  heading: `margin:10px 8px 4px;font:600 12px ${SANS};color:${S.title};`,
+  headingWarn: `margin:10px 8px 4px;font:600 12px ${SANS};color:${S.warn};`,
+  note: `margin:0 8px 4px;font:11px ${SANS};color:${S.muted};line-height:1.45;white-space:normal;`,
+  entry:
+    `padding:6px 8px;border-bottom:1px solid ${S.divider};border-left:3px solid transparent;` +
+    `white-space:normal;overflow-wrap:anywhere;font:12px ${SANS};line-height:1.5;color:${S.text};`,
+  entryWarn:
+    `padding:6px 8px;border-bottom:1px solid ${S.divider};border-left:3px solid ${S.warn};` +
+    `white-space:normal;overflow-wrap:anywhere;font:12px ${SANS};line-height:1.5;color:${S.text};`,
+  summary: `font:600 12px ${SANS};color:${S.title};line-height:1.5;`,
+  title: `font:12px ${SANS};color:${S.text};margin:0 0 2px;`,
+  name: `font:600 12px ${MONO};color:${S.title};`,
+  muted: `font:11px ${SANS};color:${S.muted};`,
+  description: `font:italic 11px ${SANS};color:${S.muted};white-space:pre-wrap;`,
+  command: `font:12px ${MONO};color:${S.text};overflow-wrap:anywhere;line-height:1.6;`,
+  kind: `font:11px ${SANS};color:${S.muted};`,
+  main: `font:600 12px ${MONO};color:${S.accent};`,
+  boilerplate: `font:11px ${MONO};color:${S.muted};white-space:pre-wrap;word-break:break-all;`,
+  code: `font:11px ${MONO};color:${S.text};white-space:pre-wrap;word-break:break-all;`,
+  detail: `font:11px ${SANS};color:${S.text};white-space:pre-wrap;overflow-wrap:anywhere;`,
+  chip:
+    `display:inline-block;padding:0 4px;margin:0 1px;border:1px solid ${S.accentBorder};border-radius:3px;` +
+    `background:${S.accentBg};color:${S.accent};font:11px ${MONO};line-height:16px;`,
+  flag: `font:11px ${SANS};color:${S.warn};white-space:pre-wrap;overflow-wrap:anywhere;`,
+  added: `font:11px ${MONO};color:${S.ok};white-space:pre-wrap;word-break:break-all;`,
+  removed: `font:11px ${MONO};color:${S.notice};white-space:pre-wrap;word-break:break-all;`,
+  changed: `font:11px ${MONO};color:${S.warn};white-space:pre-wrap;word-break:break-all;`,
+  foldToggle:
+    `display:block;border:none;background:none;padding:2px 0;margin:2px 0 0;color:${S.accent};cursor:pointer;` +
+    `font:11px ${SANS};text-align:left;`,
+  foldBody: `margin:2px 0 0 12px;`,
+});
+
 /** The security-key prompt, waiting list, countdown pill and banner. */
 export const SECURE_GATE = Object.freeze({
   backdrop:

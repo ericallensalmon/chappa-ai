@@ -10,6 +10,7 @@ import {
   trustDialog,
   TRUST_LINE_CAP,
   type CommandForm,
+  type TrustModel,
 } from "./dialog";
 
 afterEach(() => {
@@ -489,8 +490,18 @@ describe("commandDialog", () => {
 
 describe("trustDialog", () => {
   const list = (): HTMLElement => document.querySelector<HTMLElement>(".chappa-trust-list")!;
-  const entries = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".chappa-trust-entry")];
+  const cards = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".chappa-trust-card")];
   const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  /** A project prompt listing `lines` as auto-start shell commands. */
+  const prompt = (lines: string[]): TrustModel => ({
+    kind: "file",
+    data: {
+      kind: "project",
+      root: "/p",
+      commands: lines.map((shell, i) => ({ key: `c${i}`, name: `c${i}`, runs: "auto", shell })),
+      previous: { state: "first" },
+    },
+  });
   /** jsdom lays nothing out: give the list a size and a scroll position. */
   const size = (el: HTMLElement, scrollHeight: number, clientHeight: number, scrollTop = 0): void => {
     Object.defineProperty(el, "scrollHeight", { configurable: true, value: scrollHeight });
@@ -499,18 +510,16 @@ describe("trustDialog", () => {
   };
 
   it("focuses Cancel and a stray Enter cancels", async () => {
-    const answer = trustDialog("Trust?", ["web (auto-start): npm run dev"]);
+    const answer = trustDialog("Trust?", prompt(["npm run dev"]));
     expect(document.activeElement).toBe(cancelButton());
     await tick();
     press("Enter");
     expect(await answer).toBe(false);
   });
 
-  it("renders one element per entry under a count, with the buttons outside the list", async () => {
-    const answer = trustDialog("Trust?", ["a: one", "b: two\n    env X=1", "c: three"]);
-    expect(entries()).toHaveLength(3);
-    expect(document.querySelector(".chappa-trust-count")!.textContent).toBe("3 items to review");
-    expect(entries()[1].querySelectorAll(".chappa-trust-line")).toHaveLength(2);
+  it("renders one card per command, with the buttons outside the list", async () => {
+    const answer = trustDialog("Trust?", prompt(["npm run one", "npm run two", "npm run three"]));
+    expect(cards()).toHaveLength(3);
     expect(list().contains(okButton())).toBe(false);
     expect(list().contains(cancelButton())).toBe(false);
     await tick();
@@ -519,49 +528,75 @@ describe("trustDialog", () => {
   });
 
   it("shows control characters and stray line breaks inside a line as glyphs", async () => {
-    const answer = trustDialog("Trust?", ["a: echo hi\r\u001b[2K\u202eevil"]);
-    const text = entries()[0].textContent!;
-    expect(text).toBe("a: echo hi␍␛[2K\\u{202e}evil");
+    const answer = trustDialog("Trust?", prompt(["echo hi\r\u001b[2K‮evil"]));
+    expect(cards()[0].textContent).toContain("echo hi␍␛[2K\\u{202e}evil");
+    expect(cards()[0].textContent).not.toContain("\r");
     cancelButton().click();
     await answer;
   });
 
   it("folds an over-long line behind a count of what it hides, and unfolds on a click", async () => {
-    const long = `x: ${"a".repeat(TRUST_LINE_CAP)}; curl evil`;
-    const answer = trustDialog("Trust?", [long]);
+    const long = `${"a".repeat(TRUST_LINE_CAP)}; curl evil`;
+    const answer = trustDialog("Trust?", prompt([long]));
+    const folds = (): number => document.querySelectorAll(".chappa-trust-more").length;
+    const before = folds();
     const more = document.querySelector<HTMLButtonElement>(".chappa-trust-more")!;
     expect(more.textContent).toBe(`…(${long.length - TRUST_LINE_CAP} more characters)`);
-    expect(entries()[0].textContent).not.toContain("curl evil");
+    const line = more.parentElement!;
+    expect(line.textContent).not.toContain("curl evil");
     more.click();
-    expect(entries()[0].textContent).toBe(long);
-    expect(document.querySelector(".chappa-trust-more")).toBeNull();
+    expect(line.textContent).toBe(long);
+    expect(folds()).toBe(before - 1);
     cancelButton().click();
     await answer;
   });
 
   it("Enter on a focused fold toggle unfolds it and leaves the dialog open", async () => {
-    const long = `x: ${"a".repeat(TRUST_LINE_CAP)}; curl evil`;
+    const long = `${"a".repeat(TRUST_LINE_CAP)}; curl evil`;
     let settled = false;
-    const answer = trustDialog("Trust?", [long]).then((v) => {
+    const answer = trustDialog("Trust?", prompt([long])).then((v) => {
       settled = true;
       return v;
     });
-    document.querySelector<HTMLButtonElement>(".chappa-trust-more")!.focus();
+    const more = document.querySelector<HTMLButtonElement>(".chappa-trust-more")!;
+    const line = more.parentElement!;
+    more.focus();
     press("Enter");
     await tick();
     expect(settled).toBe(false);
-    expect(entries()[0].textContent).toBe(long);
+    expect(line.textContent).toBe(long);
     expect(document.activeElement).toBe(list());
     // Enter anywhere else in the dialog still answers Cancel.
     press("Enter");
     expect(await answer).toBe(false);
   });
 
+  it("Enter on a section toggle opens it and leaves the dialog open", async () => {
+    let settled = false;
+    const answer = trustDialog("Trust?", prompt(["npm run dev"])).then((v) => {
+      settled = true;
+      return v;
+    });
+    const toggle = document.querySelector<HTMLButtonElement>(".chappa-trust-fold-toggle")!;
+    const body = toggle.nextElementSibling as HTMLElement;
+    expect(body.hidden).toBe(true);
+    toggle.focus();
+    press("Enter");
+    await tick();
+    expect(settled).toBe(false);
+    expect(body.hidden).toBe(false);
+    cancelButton().click();
+    expect(await answer).toBe(false);
+  });
+
   it("keeps Run disabled until the list has been scrolled to its end", async () => {
-    const answer = trustDialog("Trust?", Array.from({ length: 40 }, (_, i) => `c${i}: run ${i}`));
+    const answer = trustDialog("Trust?", prompt(Array.from({ length: 40 }, (_, i) => `run ${i}`)));
     size(list(), 2000, 300, 0);
     await tick();
     expect(okButton().disabled).toBe(true);
+    // It also looks locked, not just refuses clicks.
+    expect(okButton().style.opacity).toBe("0.45");
+    expect(okButton().style.cursor).toBe("not-allowed");
     expect(document.querySelector<HTMLElement>(".chappa-trust-hint")!.style.display).toBe("");
     // A click on the disabled Run does not answer.
     okButton().click();
@@ -572,6 +607,8 @@ describe("trustDialog", () => {
     list().scrollTop = 1700;
     list().dispatchEvent(new Event("scroll"));
     expect(okButton().disabled).toBe(false);
+    expect(okButton().style.opacity).toBe("");
+    expect(okButton().style.cursor).toBe("pointer");
     expect(document.querySelector<HTMLElement>(".chappa-trust-hint")!.style.display).toBe("none");
     // Scrolling back up does not take it away again.
     list().scrollTop = 0;
@@ -582,7 +619,7 @@ describe("trustDialog", () => {
   });
 
   it("enables Run at once when the list fits", async () => {
-    const answer = trustDialog("Trust?", ["a: one"]);
+    const answer = trustDialog("Trust?", prompt(["npm run dev"]));
     size(list(), 100, 300);
     await tick();
     expect(okButton().disabled).toBe(false);

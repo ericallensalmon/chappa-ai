@@ -119,7 +119,22 @@ describe("built-in Dark draws what the literal colours drew", { timeout: 30_000 
     };
     void confirmDialog("Close the running terminal?", { okLabel: "Close" });
     grab("confirm");
-    void trustDialog("Run these commands?", ["npm run dev", "cargo build"], {});
+    void trustDialog(
+      "Run these commands?",
+      {
+        kind: "file",
+        data: {
+          kind: "project",
+          root: "/p",
+          commands: [
+            { key: "a", name: "a", runs: "auto", shell: "npm run dev" },
+            { key: "b", name: "b", runs: "click", shell: "cargo build" },
+          ],
+          previous: { state: "first" },
+        },
+      },
+      {},
+    );
     grab("trust");
     void promptDialog("Name", { value: "x" });
     grab("prompt");

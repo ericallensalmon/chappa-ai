@@ -49,6 +49,9 @@ pub struct AgentGrant {
     pub tool: Option<u32>,
     /// Unix ms when it was minted.
     pub created_ms: u64,
+    /// Where the row runs, and so where everything this token spawns must
+    /// run (see [`crate::boundary`]).
+    pub boundary: crate::boundary::Boundary,
 }
 
 /// The caller of one request.
@@ -147,6 +150,7 @@ mod tests {
             parent_process_id: None,
             tool: Some(3),
             created_ms: 1,
+            boundary: Default::default(),
         }
     }
 

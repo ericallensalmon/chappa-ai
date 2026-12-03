@@ -106,6 +106,17 @@ pub fn fx() -> Fx {
                 parent_process_id: None,
                 tool: Some(1),
                 created_ms: 0,
+                boundary: app_lib::boundary::Boundary::Contained {
+                    tool: 1,
+                    runtime: app_lib::agent_tools::Runtime::Contained {
+                        image: "img".into(),
+                        egress: Vec::new(),
+                        stack_host: None,
+                        tls_root: None,
+                        tty: true,
+                    },
+                    worktree: std::path::PathBuf::from("/work"),
+                },
             })
             .unwrap()
     };
@@ -643,4 +654,222 @@ fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and
 #[test]
 fn over_the_tcp_link_a_contained_agent_reaches_the_same_and_nothing_more() {
     the_boundary_holds(true);
+}
+
+/// What the contained agent asks the app through its MCP server, one
+/// `name=<reply>` line per call.
+#[cfg(target_os = "linux")]
+const ASK_APP: &str = r#"
+M=/opt/chappa/bin/chappa-ai-mcp
+call() { printf '%s\n' "$2" | "$M" 2>&1 | tr -d '\n'; echo; }
+rpc() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "$1" "$2"; }
+echo "whoami=$(call x "$(rpc whoami '{}')")"
+echo "terminal=$(call x "$(rpc spawn_terminal '{}')")"
+echo "shell=$(call x "$(rpc spawn_terminal '{"command":"sh","args":["-c","id"]}')")"
+echo "hosttool=$(call x "$(rpc spawn_agent "{\"agent_tool_id\":$HOST_TOOL}")")"
+echo "othertool=$(call x "$(rpc spawn_agent "{\"agent_tool_id\":$OTHER_TOOL}")")"
+echo "own=$(call x "$(rpc spawn_agent "{\"agent_tool_id\":$OWN_TOOL}")")"
+"#;
+
+/// A real contained agent asks the app, through its own control socket,
+/// to start things outside its container: a terminal on the host (any
+/// command), a host tool, another contained tool. Every one is refused with
+/// a reason naming the boundary and no row is created on the host. Its own
+/// tool passes the boundary (and is refused here by the launch gate, the
+/// worktree being in no open project). The negative control is the same socket answering its
+/// who-am-I, which says it is contained. Linux CI runs it with real
+/// rootless podman (`CHAPPA_TEST_PODMAN=1`, static builds in
+/// `CHAPPA_TEST_STATIC_BIN`); elsewhere it skips.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
+    use app_lib::agent_tools::{AgentTool, AgentToolsState, Runtime, ToolType};
+    use app_lib::boundary::{Boundary, REFUSAL_LEAD};
+    use contain::engine::Engine as _;
+    if std::env::var("CHAPPA_TEST_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: CHAPPA_TEST_PODMAN is not 1");
+        return;
+    }
+    let bins =
+        PathBuf::from(std::env::var("CHAPPA_TEST_STATIC_BIN").expect("CHAPPA_TEST_STATIC_BIN"));
+    let mcp = bins.join("chappa-ai-mcp");
+    assert!(mcp.is_file(), "no static MCP server at {}", mcp.display());
+    let f = fx();
+    let root = f.dir.path();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let tool = |name: &str, program: &str, runtime: Runtime| AgentTool {
+        id: 0,
+        name: name.into(),
+        tool_type: ToolType::Custom,
+        program: program.into(),
+        args: Vec::new(),
+        model: None,
+        runtime,
+        env: Default::default(),
+        enabled: true,
+        max_busy: None,
+        transport: Default::default(),
+        resume_argv: Vec::new(),
+        prompt_argv: Vec::new(),
+        session_capture: Default::default(),
+        hooks_opt_out: false,
+        agent_args_allowed: Vec::new(),
+        agent_args_any: false,
+        run_as: None,
+    };
+    let contained = |image: &str| Runtime::Contained {
+        image: image.into(),
+        egress: Vec::new(),
+        stack_host: None,
+        tls_root: None,
+        tty: false,
+    };
+    let tools = AgentToolsState::with_path(root.join("agent_tools.json"));
+    let own = tools
+        .upsert(tool(
+            "own",
+            "sh",
+            contained("docker.io/library/alpine:3.20"),
+        ))
+        .unwrap();
+    let other = tools
+        .upsert(tool(
+            "other",
+            "sh",
+            contained("docker.io/library/busybox:1.36"),
+        ))
+        .unwrap();
+    let host = tools.upsert(tool("host", "sh", Runtime::Host)).unwrap();
+    let state = app_lib::control_http::ControlState {
+        agent_tools: tools,
+        ..f.state.clone()
+    };
+    // The agent's own token, as its launch mints it.
+    let token = state
+        .registry
+        .tokens()
+        .mint(AgentGrant {
+            process_id: 7,
+            project_id: None,
+            parent_process_id: None,
+            tool: Some(own.id),
+            created_ms: 0,
+            boundary: Boundary::of_tool(&own, None, Some(&work)),
+        })
+        .unwrap();
+
+    let sock_dir = root.join("sock");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    let _endpoints = [
+        serve_socket(
+            state.clone(),
+            &sock_dir.join("control.sock"),
+            7,
+            SocketScope::Control,
+        )
+        .unwrap(),
+        serve_socket(
+            state.clone(),
+            &sock_dir.join("broker.sock"),
+            7,
+            SocketScope::Broker,
+        )
+        .unwrap(),
+    ];
+    let bin_dir = root.join("bin");
+    let (map, _) = contain::standins::standin_map(&[]);
+    contain::standins::write_dir(&bin_dir, &bins.join("broker"), Some(&mcp), &map).unwrap();
+    let cfg = contain::host::HostConfig::new(
+        root.join("gw"),
+        Vec::new(),
+        std::collections::BTreeSet::new(),
+    );
+    let _gw = contain::host::GatewayHost::start(cfg).unwrap();
+    let id = format!("b{}", std::process::id());
+    let spec = contain::plan::Spec {
+        id: id.clone(),
+        engine: "podman".into(),
+        host: contain::plan::HostOs::Unix,
+        image: "docker.io/library/alpine:3.20".into(),
+        gateway_image: "docker.io/library/alpine:3.20".into(),
+        gateway_bin: bins.join("chappa-gateway"),
+        worktree: work.clone(),
+        link: contain::plan::Link::Sockets {
+            socket_dir: sock_dir,
+            gateway_dir: root.join("gw"),
+        },
+        standin_dir: bin_dir,
+        login_volume: format!("chappa-login-{id}"),
+        stack_host: None,
+        tls_root: None,
+        env_names: vec![
+            "CHAPPA_AI_CONTROL_TOKEN".into(),
+            "HOST_TOOL".into(),
+            "OTHER_TOOL".into(),
+            "OWN_TOOL".into(),
+        ],
+        program: "sh".into(),
+        args: vec!["-c".into(), ASK_APP.into()],
+        tty: false,
+        keep: Vec::new(),
+    };
+    let plan = contain::plan::plan(&spec).unwrap();
+    let engine = contain::engine::Cli {
+        program: "podman".into(),
+        env: Vec::new(),
+    };
+    let _ = engine.run(&["pull".into(), "-q".into(), spec.image.clone()]);
+    struct Clean<'a>(&'a contain::engine::Cli, &'a contain::plan::Plan, String);
+    impl Drop for Clean<'_> {
+        fn drop(&mut self) {
+            contain::engine::cleanup(self.0, self.1);
+            let _ = self
+                .0
+                .run(&["volume".into(), "rm".into(), "-f".into(), self.2.clone()]);
+        }
+    }
+    let _clean = Clean(&engine, &plan, spec.login_volume.clone());
+    contain::engine::start(&engine, &plan).unwrap();
+    let out = Command::new("podman")
+        .args(&plan.run_agent)
+        .env("CHAPPA_AI_CONTROL_TOKEN", &token)
+        .env("HOST_TOOL", host.id.to_string())
+        .env("OTHER_TOOL", other.id.to_string())
+        .env("OWN_TOOL", own.id.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let got = |k: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k}=")))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {k} in:\n{text}\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+            .to_owned()
+    };
+    // The negative control: the socket answers, and says where it runs.
+    let who = got("whoami");
+    assert!(
+        who.contains("\"isError\":false") && who.contains("contained"),
+        "{who}"
+    );
+    for refused in ["terminal", "shell", "hosttool", "othertool"] {
+        let reply = got(refused);
+        assert!(reply.contains(REFUSAL_LEAD), "{refused}: {reply}");
+    }
+    let own_reply = got("own");
+    assert!(
+        own_reply.contains("\"isError\":true") && !own_reply.contains(REFUSAL_LEAD),
+        "its own tool passes the boundary: {own_reply}"
+    );
+    assert!(
+        state.registry.list_rows().is_empty(),
+        "nothing was started on the host"
+    );
 }

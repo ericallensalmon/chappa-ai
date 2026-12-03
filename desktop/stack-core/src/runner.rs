@@ -395,12 +395,12 @@ impl<'a> StackRunner<'a> {
         if let Some(took) = slow {
             let secs = took.as_secs();
             view.slow_secs = Some(secs);
-            view.alerts.push(ReportedAlert {
-                tone: AlertTone::Warn,
-                text: format!(
+            view.alerts.push(ReportedAlert::new(
+                AlertTone::Warn,
+                format!(
                     "{component}: status is slow; a script of this stack has been running for {secs} s, so the last known state is shown"
                 ),
-            });
+            ));
         }
         view
     }

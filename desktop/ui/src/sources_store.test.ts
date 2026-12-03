@@ -6,7 +6,6 @@ import {
   originLabel,
   servedBy,
   statusLabel,
-  trustMessage,
   unservedText,
   visibleViews,
   type Source,
@@ -91,83 +90,6 @@ describe("labels", () => {
     expect(originLabel(source("x", { origin: { kind: "attached", addr: "127.0.0.1:7000", token_file: "/t" } }))).toBe(
       "attached · 127.0.0.1:7000",
     );
-  });
-
-  it("builds the trust prompt from exactly what the hash covers", () => {
-    const s = source("github", {
-      label: "GitHub",
-      trust: {
-        id: "github",
-        label: "GitHub",
-        linkHosts: ["github.com", "gist.github.com"],
-        roots: ["/srv/worktrees"],
-        views: ["prs", "work"],
-        hash: "abcdef0123456789" + "0".repeat(48),
-      },
-    });
-    const text = trustMessage(s, s.trust!);
-    expect(text).toContain('Trust source "GitHub" (github)?');
-    expect(text).toContain("github-cmd · app");
-    expect(text).toContain("    PRs");
-    expect(text).toContain("    Work");
-    expect(text).toContain("    github.com");
-    expect(text).toContain("    gist.github.com");
-    expect(text).toContain("    /srv/worktrees");
-    expect(text).toContain("abcdef0123456789…");
-    // Empty lists say so rather than vanishing: an approval of "nothing"
-    // must read as that.
-    expect(text).not.toContain("other sources' items");
-    // What it offers on other sources' rows is part of what is trusted.
-    const offering = trustMessage(s, {
-      ...s.trust!,
-      itemActions: [
-        { id: "start-work", label: "Start work", view: "work", sources: ["tracker"], mutates: true, confirm: "Create {key}?" },
-        { id: "later", label: "Review later", view: "prs", sources: ["*"], mutates: false, confirm: null },
-      ],
-    });
-    expect(offering).toContain("Actions it offers on other sources' items:");
-    expect(offering).toContain("    Start work (changes something, asks first) on Work rows of tracker");
-    expect(offering).toContain("    Review later (read only) on PRs rows of every other source");
-    expect(offering).not.toContain("each time one changes");
-    // Being sent other sources' rows is part of it too.
-    expect(trustMessage(s, { ...s.trust!, ownerUpdates: true })).toContain("It is sent the rows of other sources' items it adds to, each time one changes.");
-    // Which text becomes a link, and the host it opens on, is part of it.
-    expect(text).not.toContain("Issue keys");
-    const keyed = trustMessage(s, {
-      ...s.trust!,
-      issueKeys: { pattern: "[A-Z]{2,5}-\\d{1,6}", url: "https://tracker.example/browse/{key}", host: "tracker.example" },
-    });
-    expect(keyed).toContain("Issue keys it turns into links, in any source's titles, branches and text:\n    keys like [A-Z]{2,5}-\\d{1,6}\n    open on tracker.example\n");
-    // An any-port entry says what it covers.
-    const anyPort = trustMessage(s, { ...s.trust!, linkHosts: ["dev.example.test:*", "localhost:*", "dev.example.test:14001"] });
-    expect(anyPort).toContain("    any port on dev.example.test\n");
-    expect(anyPort).toContain("    any port on localhost\n");
-    expect(anyPort).toContain("    dev.example.test:14001\n");
-    expect(anyPort).not.toContain(":*");
-    const bare = trustMessage(s, { ...s.trust!, linkHosts: [], roots: [], views: [] });
-    expect(bare.match(/\(none\)/g)).toHaveLength(3);
-    // A line break in the source's own text cannot fake a line.
-    const forged = trustMessage(s, { ...s.trust!, roots: ["/srv\nHosts its links may open:\n    (none)"] });
-    expect(forged).toContain("    /srv␊Hosts its links may open:␊    (none)");
-  });
-
-  it("lists the files a source runs, the ones changed since trusted before everything else", () => {
-    const s = source("fixture");
-    const content = [
-      "The files it runs changed since trusted (1 file):\n    /src/fixture/index.mjs: changed (+1 −0 lines)",
-      "The files it runs covered by content (2 files; a change to any asks again):\n    /src/fixture/index.mjs\n    program /usr/bin/node",
-    ];
-    const lines = trustMessage(s, { ...s.trust!, content }).split("\n");
-    const changed = lines.indexOf("The files it runs changed since trusted (1 file):");
-    const views = lines.indexOf("Views it serves:");
-    const covered = lines.indexOf("The files it runs covered by content (2 files; a change to any asks again):");
-    expect(changed).toBeGreaterThan(0);
-    expect(changed).toBeLessThan(views);
-    expect(lines[changed + 1]).toBe("    /src/fixture/index.mjs: changed (+1 −0 lines)");
-    expect(covered).toBeGreaterThan(views);
-    expect(lines.slice(covered + 1, covered + 3)).toEqual(["    /src/fixture/index.mjs", "    program /usr/bin/node"]);
-    // Without content (an attached source) nothing is added.
-    expect(trustMessage(s, s.trust!)).not.toContain("files it runs");
   });
 });
 

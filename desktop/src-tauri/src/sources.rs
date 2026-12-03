@@ -407,6 +407,42 @@ pub struct LaunchContent {
     pub set: ContentSet,
 }
 
+/// How a launched source is held, for the trust prompt: `node` (Node's
+/// permission model holds it to what is listed), `folder` (trusted by every
+/// file of a folder) or `runner` (the app's stack runner, held by its stack
+/// definition's trust).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldSummary {
+    pub kind: String,
+    /// What goes into the trust hash about it, with the trust folder: kept
+    /// to say when the way it is held changed.
+    pub tag: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
+    /// `node`: the only folders it may read.
+    pub reads: Vec<String>,
+    /// The folders it declares it writes in (`fs_write:`).
+    pub writes: Vec<String>,
+    /// It declares it starts worker threads.
+    pub workers: bool,
+    /// The declared trust folder (`root:`), relative to the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The project or workspace folder.
+    pub whole_folder: String,
+    /// `folder`: why Node cannot hold it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Its declared needs, as written.
+    pub needs: Vec<String>,
+    /// Why it cannot be trusted at all, if it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// The whole explanation as one text, for the exact details.
+    pub exact: String,
+}
+
 /// The launch of a source as the person wrote it: its words, whether they
 /// run without a shell in between (a list, or a shell line holding nothing
 /// for a shell), its declared needs, its declared trust folder (`root:`),
@@ -578,6 +614,48 @@ impl LaunchContent {
                 vec![("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())],
             )),
             guard::Hold::Runner => Ok((program, args, Vec::new())),
+        }
+    }
+
+    /// How this source is held, as data the trust prompt words for a
+    /// person ([`HoldSummary`]); `exact` is [`Self::hold_entry`].
+    pub fn hold_summary(&self) -> HoldSummary {
+        let needs: Vec<String> = self.needs.iter().map(guard::Need::text).collect();
+        let writes: Vec<String> = self
+            .needs
+            .iter()
+            .filter_map(|n| match n {
+                guard::Need::FsWrite(rel) => Some(rel.clone()),
+                _ => None,
+            })
+            .collect();
+        let (kind, node_version, reads, why) = match &self.hold {
+            guard::Hold::Enforced(plan) => (
+                "node",
+                Some(plan.version.clone()),
+                plan.reads.iter().map(|p| guard::plain_path(p)).collect(),
+                None,
+            ),
+            guard::Hold::WholeFolder { why } => ("folder", None, Vec::new(), Some(why.clone())),
+            guard::Hold::Runner => ("runner", None, Vec::new(), None),
+        };
+        let mut tag = self.hold.tag();
+        if let Some(f) = &self.folder {
+            tag.push_str(&format!(" root {}", f.rel));
+        }
+        HoldSummary {
+            kind: kind.to_owned(),
+            tag,
+            node_version,
+            reads,
+            writes,
+            workers: self.needs.contains(&guard::Need::Worker),
+            folder: self.folder.as_ref().map(|f| f.rel.clone()),
+            whole_folder: guard::plain_path(&self.root),
+            why,
+            needs,
+            refusal: self.refusal(),
+            exact: self.hold_entry(),
         }
     }
 
@@ -933,9 +1011,15 @@ fn program_state(path: &Path) -> FileState {
 /// manifest declares, the files it runs (changed ones first, against what
 /// was kept when it was last trusted; count and list), and `hash`, the one
 /// [`SourceState::trust_hash_of`] gave.
-fn summary_of(state: &SourceState, manifest: &Manifest, hash: String) -> TrustSummary {
+fn summary_of(
+    state: &SourceState,
+    manifest: &Manifest,
+    hash: String,
+    previous: crate::trust_prompt::Previous<manifest::SourceContent>,
+) -> TrustSummary {
     let mut summary = trust_summary(manifest);
     summary.hash = hash;
+    summary.previous = previous;
     if let Some(c) = &state.launch_content {
         let kept = match &state.origin {
             Origin::Launched { project_path, .. } => stack_core::gate_store::for_dir(project_path)
@@ -950,14 +1034,12 @@ fn summary_of(state: &SourceState, manifest: &Manifest, hash: String) -> TrustSu
                 }),
             Origin::Attached { .. } => None,
         };
-        let mut entries = c.set.prompt_entries("The files it runs", kept.as_ref());
-        // Changed files stay first; how it is held comes right after them.
-        let at = entries
-            .iter()
-            .position(|e| !stack_core::content_trust::is_change_entry(e))
-            .unwrap_or(entries.len());
-        entries.insert(at, c.hold_entry());
-        summary.content = entries;
+        summary.files = c
+            .set
+            .summary("The files it runs", true, kept.as_ref())
+            .into_iter()
+            .collect();
+        summary.hold = Some(c.hold_summary());
     }
     summary
 }
@@ -1753,7 +1835,16 @@ impl Sources {
                 // prompts it showed before do not count as shown.
                 store.forget_prompts(&key)?;
             }
-            store.mark_trusted(&key, hash)?;
+            let content = inner.sources[&key]
+                .trust
+                .as_ref()
+                .map(manifest::SourceContent::of)
+                .and_then(|c| serde_json::to_value(c).ok());
+            let store = inner
+                .store
+                .as_mut()
+                .ok_or_else(|| "sources store not initialized".to_owned())?;
+            store.mark_trusted_with(&key, hash, content)?;
             let state = inner.sources.get_mut(&key).expect("looked up above");
             if let (Some(content), Origin::Launched { project_path, .. }) =
                 (&state.launch_content, &state.origin)
@@ -2031,6 +2122,18 @@ impl Sources {
                     .store
                     .as_ref()
                     .is_some_and(|s| s.is_trusted(key, &hash));
+            // What was trusted for it last, to say what changed.
+            let previous = inner
+                .store
+                .as_ref()
+                .map(|s| {
+                    crate::trust_prompt::Previous::of(
+                        s.has_trust(key),
+                        s.kept_content(key)
+                            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                    )
+                })
+                .unwrap_or(crate::trust_prompt::Previous::First);
             let Some(state) = inner.sources.get_mut(key) else {
                 return RunEnd::Cancelled;
             };
@@ -2068,7 +2171,7 @@ impl Sources {
                 );
             }
             state.views = views;
-            state.trust = Some(summary_of(state, &manifest, hash));
+            state.trust = Some(summary_of(state, &manifest, hash, previous));
             state.manifest = Some(manifest);
             state.trusted = trusted;
             state.last_error = folder_changed.then(folder_changed_text);
@@ -4978,6 +5081,110 @@ mod tests {
             !inner.sources["t"].names_panel("/api/panel/board"),
             "only the source whose header names it"
         );
+    }
+
+    /// A trusted source serving the Environment view under manifest id
+    /// `manifest_id`, its cached answer `payload`.
+    fn put_env_source(sources: &Sources, key: &str, manifest_id: &str, payload: Value) -> String {
+        let manifest = json!({"contract": 1, "source": {"id": manifest_id, "label": key, "version": "1"},
+                              "views": {"environment": {"list": "/api/env"}}, "actions": "/api/actions"});
+        let mut state = fresh_state(
+            key,
+            Origin::Attached {
+                addr: "127.0.0.1:1".into(),
+                token_file: PathBuf::from("t"),
+                warning: None,
+            },
+        );
+        state.trusted = true;
+        state.status = SourceStatus::Up;
+        state.manifest = Some(parse_manifest(&manifest).unwrap());
+        state.views.insert(
+            ENVIRONMENT_VIEW.into(),
+            ViewState {
+                endpoint: Endpoint::named_in_payload("/api/env").unwrap(),
+                poll: Duration::from_secs(120),
+                payload: Some(payload),
+                as_of_ms: None,
+                next_due_ms: 0,
+                refreshing: false,
+                failures: 0,
+                last_error: None,
+            },
+        );
+        let id = state.id.clone();
+        sources.lock().sources.insert(key.into(), state);
+        id
+    }
+
+    /// An Environment answer that adds to another source's stack keeps its
+    /// actions and panels its own: the stack's source can neither fetch the
+    /// adding source's panel nor run its actions, and the other way round,
+    /// whatever the page draws them next to.
+    #[test]
+    fn an_added_environment_part_runs_and_fetches_through_its_own_source_only() {
+        let sources = Sources::default();
+        let stack = put_env_source(
+            &sources,
+            "stack",
+            "stack:app",
+            json!({"components": [], "actions": [
+                {"kind": "endpoint", "id": "bring-up", "label": "Bring up", "mutates": false},
+                {"kind": "panel", "id": "jobs", "label": "Jobs", "endpoint": "/api/panel/jobs"}]}),
+        );
+        let health = put_env_source(
+            &sources,
+            "health",
+            "health",
+            json!({"adds": {"source": "stack:app"}, "components": [],
+                   "facts": [{"id": "endpoint-health", "title": "Endpoint health", "rows": [],
+                              "actions": [{"kind": "panel", "id": "endpoint-health", "label": "Endpoint health",
+                                           "endpoint": "/api/panel/endpoint-health"}]}],
+                   "actions": [{"kind": "endpoint", "id": "recheck-endpoints", "label": "Check", "mutates": false}]}),
+        );
+        {
+            let inner = sources.lock();
+            assert!(inner.sources["health"].names_panel("/api/panel/endpoint-health"));
+            assert!(
+                !inner.sources["stack"].names_panel("/api/panel/endpoint-health"),
+                "the stack's source cannot fetch the adding source's panel"
+            );
+            assert!(inner.sources["stack"].names_panel("/api/panel/jobs"));
+            assert!(
+                !inner.sources["health"].names_panel("/api/panel/jobs"),
+                "nor the adding source the stack's"
+            );
+            // A page cached under the other source's name answers nothing.
+            let view = format!("{PANEL_VIEW_PREFIX}/api/panel/endpoint-health");
+            assert!(Sources::cached_payload(&inner.sources["stack"], &view)
+                .unwrap_err()
+                .contains("names no panel"));
+        }
+        // The view's own actions (`key: null`) are each source's alone.
+        let ids = |id: &str| -> Vec<String> {
+            let mut ids: Vec<String> = sources
+                .actions(id, ENVIRONMENT_VIEW, None, &[], &[])
+                .unwrap()
+                .iter()
+                .map(|a| a.action.id().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&health), ["endpoint-health", "recheck-endpoints"]);
+        assert_eq!(ids(&stack), ["bring-up", "jobs"]);
+        assert!(sources
+            .action_for_call(&stack, ENVIRONMENT_VIEW, None, "recheck-endpoints")
+            .is_err());
+        assert!(sources
+            .action_for_call(&stack, ENVIRONMENT_VIEW, None, "endpoint-health")
+            .is_err());
+        assert!(sources
+            .action_for_call(&health, ENVIRONMENT_VIEW, None, "bring-up")
+            .is_err());
+        assert!(sources
+            .action_for_call(&health, ENVIRONMENT_VIEW, None, "recheck-endpoints")
+            .is_ok());
     }
 
     /// Launch the `source:` command `command` of `project` as projects.rs

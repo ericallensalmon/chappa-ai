@@ -1187,6 +1187,156 @@ impl ContentSet {
         }
         out
     }
+
+    /// [`Self::prompt_entries`] as data a structured prompt draws: the
+    /// changed files (against `trusted`, packages grouped), every covered
+    /// file outside a package with its state, a row per package, and why
+    /// the set cannot be trusted. Texts are raw (the renderer makes
+    /// control characters visible). `None` when it covers nothing.
+    pub fn summary(
+        &self,
+        what: &str,
+        part_of_trust: bool,
+        trusted: Option<&ContentManifest>,
+    ) -> Option<FilesSummary> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut out = FilesSummary {
+            what: what.to_owned(),
+            part_of_trust,
+            total: self.entries.len(),
+            changes: Vec::new(),
+            files: Vec::new(),
+            packages: Vec::new(),
+            refusal: self.refusal.clone(),
+        };
+        let mut changed_packages: BTreeSet<String> = BTreeSet::new();
+        if let Some(t) = trusted.filter(|t| t.digest() != self.digest()) {
+            let changes = self.changes_since(t);
+            let mut labels: BTreeMap<&str, &str> = t
+                .packages
+                .iter()
+                .map(|(p, l)| (p.as_str(), l.as_str()))
+                .collect();
+            for (p, info) in &self.packages {
+                labels.insert(p, &info.label);
+            }
+            let mut by_package: BTreeMap<(&str, &str), Vec<&FileChange>> = BTreeMap::new();
+            let mut loose = Vec::new();
+            for c in &changes {
+                match package_prefix(labels.keys().copied(), &c.path) {
+                    Some(p) => by_package.entry((labels[p], p)).or_default().push(c),
+                    None => loose.push(c),
+                }
+            }
+            for ((label, prefix), list) in &by_package {
+                changed_packages.insert((*prefix).to_owned());
+                let mut lines: Vec<String> = list
+                    .iter()
+                    .take(PACKAGE_CHANGES_SHOWN)
+                    .map(|c| {
+                        let mut inside = (*c).clone();
+                        inside.path = c.path[prefix.len()..].to_owned();
+                        inside.describe()
+                    })
+                    .collect();
+                if list.len() > PACKAGE_CHANGES_SHOWN {
+                    lines.push(format!("… and {} more", list.len() - PACKAGE_CHANGES_SHOWN));
+                }
+                out.changes.push(ChangedFiles {
+                    text: format!("package {label}: {} changed", plural(list.len(), "file")),
+                    files: lines,
+                });
+            }
+            for c in loose {
+                out.changes.push(ChangedFiles {
+                    text: c.describe(),
+                    files: Vec::new(),
+                });
+            }
+        }
+        for (key, state) in &self.entries {
+            let in_package =
+                package_prefix(self.packages.keys().map(String::as_str), key).is_some();
+            if in_package && matches!(state, FileState::File { .. }) {
+                continue;
+            }
+            let note = match state {
+                FileState::File { .. } => String::new(),
+                FileState::Missing => " (missing)".to_owned(),
+                FileState::Outside { .. } => " (leads outside the folder: not covered)".to_owned(),
+                FileState::NotCovered { reason } => format!(" (not covered: {reason})"),
+            };
+            out.files.push(format!("{key}{note}"));
+        }
+        let mut rows: Vec<(bool, &str, &PackageInfo)> = self
+            .packages
+            .iter()
+            .map(|(p, info)| (!changed_packages.contains(p), info.label.as_str(), info))
+            .collect();
+        rows.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        for (unchanged, _, info) in rows {
+            out.packages.push(format!(
+                "package {} — {}, {}{}",
+                info.label,
+                plural(info.files, "file"),
+                size_text(info.bytes),
+                if unchanged { "" } else { " (changed)" }
+            ));
+        }
+        Some(out)
+    }
+}
+
+/// One group of covered files as a structured trust prompt shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesSummary {
+    /// Whose files they are ("Files the commands run").
+    pub what: String,
+    /// Part of what is trusted (a change asks again), or only listed (the
+    /// files clicked buttons run: a confirm says when one changed).
+    pub part_of_trust: bool,
+    /// How many paths it covers.
+    pub total: usize,
+    /// What changed since it was last trusted, changed packages first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ChangedFiles>,
+    /// The covered paths outside installed packages, each with its state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// One row per installed package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+    /// Why this set cannot be trusted, if it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+/// One "changed since trusted" row: a file (`scripts/up.js: changed (+1
+/// −0 lines)`), or a package with its changed files under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFiles {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+impl FilesSummary {
+    /// Paths listed for information only, outside the trust.
+    pub fn listed(what: &str, files: Vec<String>) -> FilesSummary {
+        FilesSummary {
+            what: what.to_owned(),
+            part_of_trust: false,
+            total: files.len(),
+            changes: Vec::new(),
+            files,
+            packages: Vec::new(),
+            refusal: None,
+        }
+    }
 }
 
 /// The longest of `prefixes` that `key` starts with: the package a file

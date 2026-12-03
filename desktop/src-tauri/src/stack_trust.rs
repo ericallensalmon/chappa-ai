@@ -16,9 +16,9 @@
 //! What is stored is the hash, keyed like every other project trust record,
 //! never the command list (see [`project_trust_hash`]).
 //!
-//! The same trust covers what runs without a click by its bytes: the files
-//! the auto-start commands name inside the project ([`command_scripts`]),
-//! and through the definition hash the files a runner runs on its own. A
+//! The same trust covers what the commands run by its bytes: the files
+//! every command names inside the project ([`command_scripts`]), and
+//! through the definition hash the files a runner runs on its own. A
 //! copy of what was trusted (file hashes and salted line hashes, never the
 //! text) is kept in the app-private store ([`keep_trusted_content`]) so the
 //! next prompt can list the changed files first with the lines added and
@@ -154,7 +154,7 @@ pub fn stack_sources<'a>(
 /// command runs a stack, names a gitleaks config or runs a project file at
 /// launch (so those trust records stay valid), else a hash over it, each
 /// stack runner's definition hash (with the files the runner runs on its
-/// own), the gitleaks config, and the files the auto-start commands run
+/// own), the gitleaks config, and the files the commands run
 /// ([`command_scripts`]). Only this hash is ever stored.
 pub fn project_trust_hash(
     file_hash: &str,
@@ -174,26 +174,25 @@ pub fn project_trust_hash(
     if let Some(c) = scan_config {
         text.push_str(&format!("\0secretScan.config\0{}", c.hash_part()));
     }
-    // What an auto-start command runs is its file as much as its line: a
-    // changed script is new content and asks again before the next launch.
+    // What a command runs is its file as much as its line: a changed
+    // script is new content and asks again before the next start.
     if !scripts.is_empty() {
         text.push_str(&format!("\0scripts\0{}", scripts.digest()));
     }
     project_model::hash::content_hash(text.as_bytes())
 }
 
-/// The files the commands that start without a click (`auto_start`) name
-/// in their command lines, read against each command's working folder and
-/// kept only inside `root` (see [`stack_core::content_trust`]).
+/// The files the commands name in their command lines, read against each
+/// command's working folder and kept only inside `root` (see
+/// [`stack_core::content_trust`]). Every command, not only those that start
+/// without a click: a Start clicked after a script changed would otherwise
+/// run bytes nobody trusted, since the row shows only the command line.
 pub fn command_scripts<'a>(
     root: &Path,
     processes: impl IntoIterator<Item = (&'a String, &'a ProcessDef)>,
 ) -> ContentSet {
     let mut set = ContentSet::new();
     for (_, def) in processes {
-        if !def.auto_start {
-            continue;
-        }
         let cwd = def
             .resolve_working_dir(root)
             .ok()
@@ -216,7 +215,7 @@ pub fn trust_hash_on_disk(root: &Path) -> Option<String> {
     ))
 }
 
-/// The record name of the auto-start commands' files as trusted, kept in
+/// The record name of the commands' files as trusted, kept in
 /// the app-private store under the folder they belong to (a project root,
 /// or the workspace file's folder under its own name).
 pub const SCRIPTS_RECORD: &str = "command-content-trust";
@@ -264,16 +263,6 @@ pub fn trusted_scripts(folder: &Path, record: &str) -> Option<ContentManifest> {
         .flatten()
 }
 
-/// The trust prompt's entries for the commands' files: changed ones first
-/// (against what was kept when it was last trusted), then every covered
-/// file.
-pub fn scripts_prompt(folder: &Path, record: &str, scripts: &ContentSet) -> Vec<String> {
-    scripts.prompt_entries(
-        "Files the auto-start commands run",
-        trusted_scripts(folder, record).as_ref(),
-    )
-}
-
 /// Why this content cannot be trusted at all: a covered set over its cap
 /// (or unreadable). Refused with the reason rather than trusted without
 /// the files.
@@ -284,47 +273,9 @@ pub fn content_refusal(stacks: &[StackSource], scripts: &ContentSet) -> Option<S
     });
     scripts
         .refusal()
-        .map(|r| format!("the auto-start commands' files: {r}"))
+        .map(|r| format!("the commands' files: {r}"))
         .or(stack_refusal)
         .map(|r| format!("This content cannot be trusted: {r}."))
-}
-
-/// The trust prompt's entries for the stack definitions: one header per
-/// runner, then what each component can run, exactly as written (see
-/// [`stack_core::trust::visible`]: nothing masked, line breaks and control
-/// characters inside a value shown as glyphs), then the files it runs (the
-/// ones it runs on its own changed first).
-pub fn prompt_lines(stacks: &[StackSource]) -> Vec<String> {
-    use stack_core::trust::visible;
-    let mut out = Vec::new();
-    for s in stacks {
-        match &s.definition {
-            Ok(Some(t)) => {
-                out.push(format!(
-                    "`{}` runs the stack definition in {} (every command below runs without asking again)",
-                    visible(&s.name),
-                    visible(&t.file.display().to_string())
-                ));
-                out.extend(t.commands.iter().cloned());
-                let baseline = stack_core::trust::load_baseline(&s.folder);
-                out.extend(stack_core::trust::content_prompt(t, baseline.as_ref()));
-            }
-            Ok(None) => out.push(format!(
-                "`{}` serves {}, which defines no stack",
-                visible(&s.name),
-                visible(&s.folder.display().to_string())
-            )),
-            // Nothing in a definition that does not load runs, so its
-            // error text may keep a credential masked.
-            Err(e) => out.push(format!(
-                "`{}` serves {}, whose stack definition does not load ({}); nothing in it will run",
-                visible(&s.name),
-                visible(&s.folder.display().to_string()),
-                visible(&stack_core::credentials::mask_text(e))
-            )),
-        }
-    }
-    out
 }
 
 /// `def` with the trusted definition hash appended to its command line
@@ -544,13 +495,13 @@ mod tests {
         );
     }
 
-    /// What an auto-start command runs is in the project's trust by its
-    /// bytes: one line appended to its script changes the hash the trust
-    /// was recorded under (so the next open asks and nothing starts), the
-    /// same bytes again give the trusted hash back, and a script only a
-    /// click runs is not part of it.
+    /// What a command runs is in the project's trust by its bytes: one
+    /// line appended to its script changes the hash the trust was recorded
+    /// under (so the next open asks and nothing starts), the same bytes
+    /// again give the trusted hash back, and a script only a click runs is
+    /// covered the same way.
     #[test]
-    fn an_auto_start_commands_script_is_in_the_project_trust_by_its_bytes() {
+    fn every_commands_script_is_in_the_project_trust_by_its_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("scripts")).unwrap();
@@ -564,7 +515,7 @@ mod tests {
         let yml = ProjectYml::load_result(root).unwrap();
         let scripts = command_scripts(root, &yml.processes);
         let covered: Vec<&str> = scripts.entries().map(|(k, _)| k).collect();
-        assert_eq!(covered, ["scripts/serve.mjs"]);
+        assert_eq!(covered, ["scripts/manual.mjs", "scripts/serve.mjs"]);
         let trusted = trust_hash_on_disk(root).unwrap();
         let file_hash = project_model::hash::file_content_hash(&root.join("chappa.yml")).unwrap();
         assert_ne!(trusted, file_hash, "the script is part of the trust");
@@ -577,20 +528,18 @@ mod tests {
         std::fs::write(root.join("scripts/serve.mjs"), &original).unwrap();
         assert_eq!(trust_hash_on_disk(root).unwrap(), trusted);
 
+        // A script only a click runs, changed after the trust: the trust
+        // no longer covers what the click would run.
         std::fs::write(root.join("scripts/manual.mjs"), "console.log('other')\n").unwrap();
-        assert_eq!(
+        assert_ne!(
             trust_hash_on_disk(root).unwrap(),
             trusted,
-            "a command started by a click is not covered by content"
+            "a command started by a click is covered by content too"
         );
         // The prompt lists what it covers.
-        let prompt = scripts
-            .prompt_entries("Files the auto-start commands run", None)
-            .join("\n");
-        assert!(
-            prompt.contains("(1 file;") && prompt.contains("scripts/serve.mjs"),
-            "{prompt}"
-        );
+        let listed = scripts.summary("x", true, None).unwrap();
+        assert_eq!(listed.total, 2);
+        assert_eq!(listed.files, ["scripts/manual.mjs", "scripts/serve.mjs"]);
     }
 
     /// Content over the cap cannot be trusted at all: the reason is given
@@ -618,18 +567,29 @@ mod tests {
         let yml = ProjectYml::load_result(root).unwrap();
         let stacks = stack_sources(root, &yml.processes);
         assert_eq!(stacks.len(), 1);
-        let lines = prompt_lines(&stacks).join("\n");
-        assert!(lines.contains("up: [node, scripts/up.js]"), "{lines}");
-        assert!(
-            lines.contains("status: [node, scripts/status.js]"),
-            "{lines}"
+        let cards = crate::trust_prompt::stack_parts(&stacks).0;
+        let card = |key: &str| {
+            cards
+                .iter()
+                .find(|c| c.key == key)
+                .unwrap_or_else(|| panic!("{key} in {cards:?}"))
+        };
+        let up = card("stack/stack/app/web/up");
+        assert_eq!(up.argv.as_deref().unwrap(), ["node", "scripts/up.js"]);
+        assert_eq!(up.runs, stack_core::trust::RunWhen::Click);
+        let status = card("stack/stack/app/web/status");
+        assert_eq!(
+            status.argv.as_deref().unwrap(),
+            ["node", "scripts/status.js"]
         );
+        assert_eq!(status.runs, stack_core::trust::RunWhen::Unattended);
         // Trusting covers the exact text, so the prompt shows it, flagged.
-        assert!(
-            lines.contains(&format!("DB_PASSWORD={pw}  ⚠ looks like")),
-            "{lines}"
+        let env = &up.env[0];
+        assert_eq!(
+            (env.name.as_str(), env.value.as_str()),
+            ("DB_PASSWORD", pw.as_str())
         );
-        assert!(!lines.contains(stack_core::credentials::MASK), "{lines}");
+        assert!(env.credential.is_some());
         let hash = stacks[0].runnable_hash().unwrap();
         let launched = with_trusted_definition(&yml.processes["stack"], Some(&hash));
         match &launched.command {

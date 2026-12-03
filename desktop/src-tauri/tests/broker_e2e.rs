@@ -146,6 +146,7 @@ fn agent() -> Caller {
         parent_process_id: None,
         tool: None,
         created_ms: 0,
+        boundary: Default::default(),
     })
 }
 

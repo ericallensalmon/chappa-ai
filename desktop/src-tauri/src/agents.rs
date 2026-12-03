@@ -2091,6 +2091,14 @@ pub fn spawn_agent_with(
         if let Some(why) = tool.agent_args_refusal(&req.extra_args) {
             return Err(why);
         }
+        // Nor may it reach around that allowlist through the environment.
+        if let Some(why) = req
+            .env
+            .keys()
+            .find_map(|name| crate::boundary::agent_env_refusal(name))
+        {
+            return Err(why);
+        }
         match req.project_id {
             Some(asked) if Some(asked) != grant.project_id => {
                 return Err(crate::spawn_gate::other_project_refusal(
@@ -2117,6 +2125,21 @@ pub fn spawn_agent_with(
         ),
         None => None,
     };
+    // An agent's spawn runs inside the spawning agent's boundary: as its
+    // account (whatever the tool says, unless the tool names another one,
+    // which is refused), in its container, or not at all. Decided before
+    // anything else about the spawn, so the refusal names the boundary.
+    let account = match caller.grant() {
+        Some(grant) => grant.boundary.agent_account(&tool)?,
+        None => tool.run_as.clone(),
+    };
+    // A contained agent's spawn starts in its own worktree unless it names
+    // a folder inside it (checked once the gate has resolved the folder).
+    if let Some(folder) = caller.grant().and_then(|g| g.boundary.default_folder()) {
+        if req.working_dir.is_none() {
+            req.working_dir = Some(folder.display().to_string());
+        }
+    }
     crate::sources::actions::validate_env(
         &req.env
             .iter()
@@ -2147,6 +2170,12 @@ pub fn spawn_agent_with(
         },
     )?;
     let cwd: Option<PathBuf> = pass.cwd().map(Path::to_path_buf);
+    if let Some(why) = caller
+        .grant()
+        .and_then(|g| g.boundary.folder_refusal(cwd.as_deref()))
+    {
+        return Err(why);
+    }
     // A tool that runs as another account starts only while that account
     // is a separate limited user: checked again at every launch, since its
     // groups or the folders' permissions can change after Settings showed
@@ -2160,7 +2189,7 @@ pub fn spawn_agent_with(
             contain::plan::REFUSAL_LEAD
         ));
     }
-    let run_as = match &tool.run_as {
+    let run_as = match &account {
         // A hand-edited store can pair the two; the container decides its
         // user, so nothing would run as the account.
         Some(_) if tool.runtime.is_contained() => {
@@ -2224,6 +2253,7 @@ pub fn spawn_agent_with(
         parent_process_id: caller.grant().map(|g| g.process_id),
         tool: Some(tool.id),
         created_ms: now,
+        boundary: crate::boundary::Boundary::of_tool(&tool, account.as_deref(), cwd.as_deref()),
     })?;
     let mut token_guard = TokenGuard {
         registry: ctx.registry,
@@ -2470,7 +2500,7 @@ pub fn spawn_agent_with(
         bridge: Bridge::Ok,
         transport: tool.transport,
         awaiting_input: false,
-        run_as: tool.run_as.clone(),
+        run_as: account.clone(),
     };
     // The durable half, BEFORE the terminal: the record (new, or the one
     // being started again) and its fresh run, so the registry binding names
@@ -2747,7 +2777,7 @@ pub fn spawn_agent_with(
                 kind: "agent",
                 project_id: req.project_id,
                 agent_tool_id: Some(tool.id),
-                run_as: tool.run_as.clone(),
+                run_as: account.clone(),
                 parent_process_id,
                 record_id: record_id.clone(),
                 last_run: ctx.registry.run_head(id),

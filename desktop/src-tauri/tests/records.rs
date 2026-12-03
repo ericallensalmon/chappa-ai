@@ -1195,3 +1195,62 @@ fn record_routes_answer_history_start_and_remove() {
     assert!(w.records.list(&w.registry).is_empty());
     let _ = &w.workspace;
 }
+
+/// A terminal record starts as the person, so an agent that runs as another
+/// account or in a container cannot start one: refused, nothing spawned.
+/// A caller on the host may.
+#[test]
+fn a_bounded_agent_cannot_start_a_terminal_record_as_the_person() {
+    let w = world();
+    w.records
+        .add_terminal_record(Scope::Workspace, terminal_record("t-bounded"))
+        .unwrap();
+    let agent = |boundary| {
+        app_lib::caller::Caller::Agent(app_lib::caller::AgentGrant {
+            process_id: 900,
+            project_id: None,
+            parent_process_id: None,
+            tool: Some(1),
+            created_ms: 0,
+            boundary,
+        })
+    };
+    let deps = |caller| StartDeps {
+        registry: &w.registry,
+        tools: &w.tools,
+        settings: &w.settings,
+        app: None,
+        caller,
+    };
+    for boundary in [
+        app_lib::boundary::Boundary::RunAs {
+            account: "agent-a".into(),
+        },
+        app_lib::boundary::Boundary::Container {
+            container: "work".into(),
+            user: None,
+        },
+    ] {
+        let err = w
+            .records
+            .start(deps(agent(boundary)), "t-bounded", None, 0)
+            .unwrap_err();
+        assert_eq!(err.status(), 409);
+        assert!(
+            err.message().starts_with(app_lib::boundary::REFUSAL_LEAD),
+            "{}",
+            err.message()
+        );
+        assert!(w.registry.term_of_record("t-bounded").is_none());
+    }
+    let started = w
+        .records
+        .start(
+            deps(agent(app_lib::boundary::Boundary::Host)),
+            "t-bounded",
+            None,
+            0,
+        )
+        .unwrap();
+    w.registry.close(started.term_id.unwrap());
+}

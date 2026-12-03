@@ -49,7 +49,7 @@ function stubApi(): { api: TerminalApi; onFrame: (() => ((buf: ArrayBuffer) => v
     openProject: vi.fn(async () => ({
       project: { id: 1, name: "p", path: "/p", icon: null, notificationLevel: null },
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [],
     })),

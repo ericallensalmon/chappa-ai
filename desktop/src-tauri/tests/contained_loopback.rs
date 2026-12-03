@@ -47,6 +47,17 @@ fn an_agents_loopback_endpoint_takes_only_that_agents_token() {
                 parent_process_id: None,
                 tool: Some(1),
                 created_ms: 0,
+                boundary: app_lib::boundary::Boundary::Contained {
+                    tool: 1,
+                    runtime: app_lib::agent_tools::Runtime::Contained {
+                        image: "img".into(),
+                        egress: Vec::new(),
+                        stack_host: None,
+                        tls_root: None,
+                        tty: true,
+                    },
+                    worktree: std::path::PathBuf::from("/work"),
+                },
             })
             .unwrap()
     };
@@ -72,4 +83,54 @@ fn an_agents_loopback_endpoint_takes_only_that_agents_token() {
     // The row ends: its token is revoked and refused from then on.
     state.registry.tokens().revoke(7);
     assert_eq!(ask(addr, "/whoami", Some(&token)).0, 401);
+}
+
+/// A request on a contained agent's endpoint is answered as coming from
+/// inside its container: a token for the same row minted without the
+/// contained boundary (one that could start terminals on the host) is not
+/// taken there; the contained one is, and is told it is contained.
+#[test]
+fn an_agents_endpoint_takes_no_token_without_the_contained_boundary() {
+    let state = ControlState::default();
+    let control = serve_loopback(state.clone(), 7, SocketScope::Control).unwrap();
+    let addr = control.addr().unwrap();
+    let host = state
+        .registry
+        .tokens()
+        .mint(AgentGrant {
+            process_id: 7,
+            project_id: Some(1),
+            parent_process_id: None,
+            tool: Some(1),
+            created_ms: 0,
+            boundary: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(ask(addr, "/whoami", Some(&host)).0, 401);
+    let contained = state
+        .registry
+        .tokens()
+        .mint(AgentGrant {
+            process_id: 7,
+            project_id: Some(1),
+            parent_process_id: None,
+            tool: Some(1),
+            created_ms: 0,
+            boundary: app_lib::boundary::Boundary::Contained {
+                tool: 1,
+                runtime: app_lib::agent_tools::Runtime::Contained {
+                    image: "img".into(),
+                    egress: Vec::new(),
+                    stack_host: None,
+                    tls_root: None,
+                    tty: true,
+                },
+                worktree: std::path::PathBuf::from("/work"),
+            },
+        })
+        .unwrap();
+    let (status, body) = ask(addr, "/whoami", Some(&contained));
+    assert_eq!(status, 200, "{body}");
+    let who: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(who["boundary"]["kind"], "contained", "{who}");
 }

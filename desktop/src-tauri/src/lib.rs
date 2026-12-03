@@ -9,6 +9,7 @@ pub mod agents;
 pub mod app_log;
 pub mod app_menu;
 pub mod appearance;
+pub mod boundary;
 #[cfg(test)]
 mod branding_build;
 pub mod broker_app;
@@ -49,6 +50,7 @@ pub mod submission;
 pub mod timers;
 pub mod timers_http;
 pub mod touch_gate;
+pub mod trust_prompt;
 pub mod typed_text;
 pub mod workspace;
 pub mod workspace_file;

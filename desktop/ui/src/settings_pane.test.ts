@@ -497,6 +497,18 @@ describe("SettingsPane — tabs", () => {
     pane.dispose();
   });
 
+  it("the selected tab is highlighted: no inline colour on a tab hides the stylesheet's selected state", async () => {
+    const { pane } = await makePane();
+    for (const t of tabs(pane)) {
+      expect(t.style.background).toBe("");
+      expect(t.style.backgroundColor).toBe("");
+      expect(t.style.color).toBe("");
+    }
+    const sheet = [...document.querySelectorAll("style")].map((s) => s.textContent ?? "").join("\n");
+    expect(sheet).toMatch(/\.chappa-settings-tab\[aria-selected="true"\]\{[^}]*background:var\(--ui-bg-selected\)[^}]*box-shadow:inset 0 -2px 0 var\(--ui-accent\)/);
+    pane.dispose();
+  });
+
   it("Left/Right (and Home/End) move between tabs and focus the moved-to tab", async () => {
     localStorage.removeItem(TAB_KEY);
     const { pane } = await makePane();

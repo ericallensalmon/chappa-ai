@@ -36,4 +36,21 @@ const components = s.SERVICES.map((name) => {
 const facts = [{ label: "Instance", value: s.instance() }];
 const api = s.worktree("api");
 facts.push({ label: "api built from", value: api || "the shared checkout" });
-console.log(JSON.stringify({ groups, components, facts, alerts: [] }));
+// Facts may say how they read: these are checks (`severity`), shown
+// together as one "Ports" badge, as loud as the worst of them. A service
+// the instance gave no port is a problem; the alert names the fact it
+// restates, so the stack's verdict counts that one cause once.
+const alerts = [];
+for (const name of s.SERVICES) {
+  const port = s.port(name);
+  const given = port !== "?";
+  facts.push({
+    label: `${name} port`,
+    value: given ? String(port) : "not given (its port variable is unset)",
+    tone: given ? "ok" : "bad",
+    severity: given ? "ok" : "problem",
+    section: "Ports",
+  });
+  if (!given) alerts.push({ tone: "bad", text: `${name} has no port to listen on`, fact: `${name} port` });
+}
+console.log(JSON.stringify({ groups, components, facts, alerts }));

@@ -259,6 +259,7 @@ fn agent_caller(project: u32) -> Caller {
         parent_process_id: None,
         tool: None,
         created_ms: 0,
+        boundary: Default::default(),
     })
 }
 
@@ -333,6 +334,7 @@ fn an_agent_token_calls_the_broker_for_its_own_project_only() {
         parent_process_id: None,
         tool: None,
         created_ms: 0,
+        boundary: Default::default(),
     });
     let (status, _) = status_and_body(control_http::dispatch_caller(
         &state,

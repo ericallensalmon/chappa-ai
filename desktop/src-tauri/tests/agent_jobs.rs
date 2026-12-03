@@ -62,6 +62,7 @@ fn changing_the_agent_jobs_setting_needs_the_key_and_a_hand_written_one_counts_f
         parent_process_id: None,
         tool: Some(1),
         created_ms: 0,
+        boundary: Default::default(),
     });
     let ask = JobAsk {
         project_id: 1,

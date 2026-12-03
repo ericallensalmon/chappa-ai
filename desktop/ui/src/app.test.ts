@@ -11,6 +11,21 @@ import { promptDialog, type CommandForm } from "./dialog";
 import { SourcesStore, type SourcesApi, type SourcesListing } from "./sources_store";
 import { fixture as sourceFixture, pr as prItem, source as sourceRow } from "./sources/test-utils";
 import { readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab } from "./nav_bar";
+
+/** A trust prompt listing `lines` as auto-start shell commands. */
+function promptOf(lines: string[]): ipc.TrustPromptData {
+  return {
+    kind: "project",
+    root: "/p",
+    commands: lines.map((shell, i) => ({ key: `c${i}`, name: `c${i}`, runs: "auto", shell })),
+    previous: { state: "first" },
+  };
+}
+
+/** The command lines a trust prompt lists. */
+function shellLines(prompt: ipc.TrustPromptData): string[] {
+  return prompt.commands.map((c) => c.shell ?? "");
+}
 import type { Settings } from "./settings";
 import { BrokerAsks } from "./broker_asks";
 import { FakeBroker, fakeAsk, fakeState } from "./broker_fake";
@@ -161,7 +176,7 @@ function stubApi(): {
     openProject: vi.fn(async () => ({
       project: { id: 1, name: "p", path: "/p", icon: null, notificationLevel: null },
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [],
     })),
@@ -717,7 +732,7 @@ function projectApi(over: {
   const openResult = over.openResult ?? {
     project: projects[0],
     trustPending: false,
-    trustCommands: [],
+    trustPrompt: null,
     trustHash: "h",
     processes: [
       {
@@ -1026,7 +1041,7 @@ describe("App projects", () => {
       openResult: {
         project: { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
         trustPending: true,
-        trustCommands: ["py app/summarize.py"],
+        trustPrompt: promptOf(["py app/summarize.py"]),
         trustHash: "h",
         processes: [
           { name: "s", command: "py app/summarize.py", status: "stopped", autoStart: true, autoRestart: false, restartWhenChanged: [], termId: null, exitCode: null, notificationLevel: null, workingDir: null, env: {}, favorite: false, disableAutoRename: false },
@@ -1051,7 +1066,7 @@ describe("App projects", () => {
       openResult: {
         project: { id: 1, name: "bare", path: "/p/bare", icon: null, notificationLevel: null },
         trustPending: true,
-        trustCommands: [],
+        trustPrompt: null,
         trustHash: "h",
         processes: [],
       },
@@ -1062,7 +1077,7 @@ describe("App projects", () => {
       api,
       confirm: async () => false,
       confirmProjectTrust: async (commands) => {
-        shown.push(commands);
+        shown.push(shellLines(commands));
         return true;
       },
     });
@@ -1081,7 +1096,7 @@ describe("App projects", () => {
       openResult: {
         project: { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
         trustPending: true,
-        trustCommands: ["py app/summarize.py", "py app/design_sync.py"],
+        trustPrompt: promptOf(["py app/summarize.py", "py app/design_sync.py"]),
         trustHash: "h",
         processes: [
           { name: "import + summarize on open", command: "py app/summarize.py", status: "stopped", autoStart: true, autoRestart: false, restartWhenChanged: [], termId: null, exitCode: null, notificationLevel: null, workingDir: null, env: {}, favorite: false, disableAutoRename: false },
@@ -1095,7 +1110,7 @@ describe("App projects", () => {
       api,
       confirm: async () => false,
       confirmProjectTrust: async (commands) => {
-        shown.push(commands);
+        shown.push(shellLines(commands));
         return true;
       },
     });
@@ -1117,7 +1132,7 @@ describe("App projects", () => {
       openResult: {
         project: { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
         trustPending: true,
-        trustCommands: ["py app/summarize.py"],
+        trustPrompt: promptOf(["py app/summarize.py"]),
         trustHash: "h",
         processes: [
           { name: "s", command: "py app/summarize.py", status: "stopped", autoStart: true, autoRestart: false, restartWhenChanged: [], termId: null, exitCode: null, notificationLevel: null, workingDir: null, env: {}, favorite: false, disableAutoRename: false },
@@ -1146,7 +1161,7 @@ describe("App projects", () => {
       started.push(name);
       return 77;
     });
-    api.projectTrustPrompt = vi.fn(async () => ({ hash: "h-loaded", commands: ["every command"] }));
+    api.projectTrustPrompt = vi.fn(async () => ({ hash: "h-loaded", prompt: promptOf(["every command"]) }));
     api.confirmProjectTrust = vi.fn(async (id: number, run: boolean, hash?: string) => {
       calls.confirmTrust.push([id, run]);
       expect(hash).toBe("h-loaded");
@@ -1160,7 +1175,7 @@ describe("App projects", () => {
       api,
       confirm: async () => false,
       confirmProjectTrust: async (commands) => {
-        asked.push(commands);
+        asked.push(shellLines(commands));
         return answer;
       },
     });
@@ -2020,7 +2035,7 @@ describe("App add-project flow", () => {
   const untrustedOpen = (): ipc.OpenProjectResult => ({
     project: { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
     trustPending: true,
-    trustCommands: ["py app/summarize.py"],
+    trustPrompt: promptOf(["py app/summarize.py"]),
     trustHash: "h",
     processes: [
       { name: "s", command: "py app/summarize.py", status: "stopped", autoStart: true, autoRestart: false, restartWhenChanged: [], termId: null, exitCode: null, notificationLevel: null, workingDir: null, env: {}, favorite: false, disableAutoRename: false },
@@ -2039,7 +2054,7 @@ describe("App add-project flow", () => {
       settings: stubSettings({ atLaunch }).store,
       confirm: async () => false,
       confirmProjectTrust: async (commands) => {
-        asked.push(commands);
+        asked.push(shellLines(commands));
         return true;
       },
     });
@@ -2802,7 +2817,7 @@ async function projectTerminals(
     return {
       project: projects.find((p) => p.id === id)!,
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [TERM_COMMAND],
     };
@@ -3095,7 +3110,7 @@ async function multiProject(opts: {
     return {
       project: projects.find((p) => p.id === id)!,
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: opts.processes ?? COLLIDING_PROCESSES,
     };
@@ -4280,7 +4295,7 @@ describe("App chappa.yml write-back — the full command menu", () => {
       openResult: {
         project,
         trustPending: false,
-        trustCommands: [],
+        trustPrompt: null,
         trustHash: "",
         folderUnavailable: why,
         processes: [row],
@@ -4325,7 +4340,7 @@ describe("App chappa.yml write-back — the full command menu", () => {
     const openResult = {
       project,
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "",
       folderUnavailable: why,
       processes: [row],
@@ -4471,7 +4486,7 @@ describe("App chappa.yml write-back — the full command menu", () => {
       api,
       confirm: async () => false,
       confirmProjectTrust: async (commands) => {
-        asked.push(commands);
+        asked.push(shellLines(commands));
         return true;
       },
     });
@@ -4484,7 +4499,7 @@ describe("App chappa.yml write-back — the full command menu", () => {
       project_id: 1,
       error: null,
       trust_pending: true,
-      trust_commands: ["py app/tui.py --evil"],
+      trust_prompt: promptOf(["py app/tui.py --evil"]),
     });
     await FLUSH();
     expect(asked).toEqual([["py app/tui.py --evil"]]);
@@ -4967,7 +4982,7 @@ describe("App agents", () => {
     api.openProject = vi.fn(async (id: number) => ({
       project: projects.find((p) => p.id === id)!,
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [TERM_COMMAND],
     }));
@@ -5300,7 +5315,7 @@ describe("App project AGENTS section", () => {
     api.openProject = vi.fn(async (id: number) => ({
       project: PROJECTS.find((p) => p.id === id)!,
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [],
     }));
@@ -5932,7 +5947,7 @@ describe("App adopted backend terminals", () => {
     (api.openProject as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
       project: PROJ,
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [],
     }));
@@ -6223,7 +6238,7 @@ describe("App subagent nesting", () => {
     (api.openProject as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
       project: { id: 1, name: "p1", path: "/p/p1", icon: null, notificationLevel: null },
       trustPending: false,
-      trustCommands: [],
+      trustPrompt: null,
       trustHash: "h",
       processes: [],
     }));
@@ -6550,7 +6565,7 @@ describe("App record rows and the record pane", () => {
       vi.mocked(api.openProject).mockResolvedValue({
         project: PROJ,
         trustPending: false,
-        trustCommands: [],
+        trustPrompt: null,
         trustHash: "h",
         processes: [],
       });

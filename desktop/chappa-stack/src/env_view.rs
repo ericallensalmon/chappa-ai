@@ -44,6 +44,13 @@
 //! `kind: fact`, so the verdict counts the cause once. Every older field is
 //! sent as it was: a view that reads none of these draws what it always did.
 //!
+//! A status script marks its own facts the same way (see
+//! [`stack_core::script`], "Facts and their marks"): its marked facts become
+//! one section per `section` it names, a section of checks one status badge
+//! as loud as its worst row, and an alert naming a fact at least as loud as
+//! itself `kind: fact`. A script that marks nothing keeps its one `info`
+//! section of plain rows.
+//!
 //! `summary` is left out: the view counts the components itself, and a
 //! summary is only worth sending when it knows more than the rows do.
 
@@ -473,40 +480,145 @@ fn script_rows(inp: &EnvInputs<'_>, r: &ComponentReport, view: &ScriptView) -> (
     (out, dropped_total)
 }
 
-/// A section per script component whose status reports facts or `info`
-/// alerts.
+/// The sections a script component's status reports: its facts and `info`
+/// alerts. Facts with no marks are one `info` section under Details, named
+/// after the component, exactly as scripts that predate the marks expect;
+/// marked facts form one section per `section` they name (see
+/// [`script_sections`]).
 fn script_facts(inp: &EnvInputs<'_>) -> Vec<Value> {
     let mut out = Vec::new();
     for r in inp.reports {
         let Some(view) = &r.script else { continue };
+        let notes = view.alerts.iter().filter(|a| a.tone == AlertTone::Info);
+        let label = || {
+            inp.loaded
+                .stack
+                .components
+                .get(&r.status.id)
+                .and_then(|d| d.label.clone())
+                .unwrap_or_else(|| r.status.id.clone())
+        };
+        if view.facts.iter().any(script::ReportedFact::is_marked) {
+            let notes: Vec<Value> = notes
+                .map(|a| marked(row("Note", a.text.clone()), "info", None))
+                .collect();
+            out.extend(script_sections(&r.status.id, &label(), &view.facts, notes));
+            continue;
+        }
         let mut rows: Vec<Value> = view
             .facts
             .iter()
             .map(|f| row(&f.label, f.value.clone()))
             .collect();
-        rows.extend(
-            view.alerts
-                .iter()
-                .filter(|a| a.tone == AlertTone::Info)
-                .map(|a| row("Note", a.text.clone())),
-        );
+        rows.extend(notes.map(|a| row("Note", a.text.clone())));
         if rows.is_empty() {
             continue;
         }
-        let label = inp
-            .loaded
-            .stack
-            .components
-            .get(&r.status.id)
-            .and_then(|d| d.label.clone())
-            .unwrap_or_else(|| r.status.id.clone());
         out.push(json!({
             "id": format!("script-{}", r.status.id),
-            "title": label,
+            "title": label(),
             "severity": "info",
             "placement": "details",
             "rows": rows,
         }));
+    }
+    out
+}
+
+/// A script's marked facts as sections, one per `section` title in the
+/// order first named; facts without one (and the `notes`) go to the
+/// script's own section, titled `label`. Every row keeps its tone and says
+/// its severity (its own, else its tone's, else `info`), so no row borrows
+/// a severity from its section. A section holding checks is one status
+/// badge ("Network: ok") as loud as its worst check, its rows what the
+/// badge opens; a section of information only, or one marked `meta`, is
+/// `info` under Details like the runner's own.
+fn script_sections(
+    component: &str,
+    label: &str,
+    facts: &[script::ReportedFact],
+    notes: Vec<Value>,
+) -> Vec<Value> {
+    #[derive(Default)]
+    struct Group {
+        meta: bool,
+        rows: Vec<Value>,
+        checks: Vec<script::FactSeverity>,
+    }
+    // By title; `None` is the script's own section.
+    let mut groups: IndexMap<Option<&str>, Group> = IndexMap::new();
+    for f in facts {
+        let g = groups.entry(f.section.as_deref()).or_default();
+        g.meta |= f.meta;
+        let severity = f.effective_severity();
+        let mut r = match f.tone {
+            Some(t) => toned_row(&f.label, f.value.clone(), t.as_str()),
+            None => row(&f.label, f.value.clone()),
+        };
+        r = marked(r, severity.as_str(), f.placement.map(|p| p.as_str()));
+        g.rows.push(r);
+        if severity.is_check() {
+            g.checks.push(severity);
+        }
+    }
+    if !notes.is_empty() {
+        groups.entry(None).or_default().rows.extend(notes);
+    }
+    let mut out = Vec::new();
+    let mut named = 0;
+    for (title, Group { meta, rows, checks }) in groups {
+        // `/` never occurs in a component name, so these ids cannot meet
+        // another component's.
+        let id = match title {
+            None => format!("script-{component}"),
+            Some(_) => {
+                named += 1;
+                format!("script-{component}/{named}")
+            }
+        };
+        let title = title.unwrap_or(label);
+        let worst = checks.iter().copied().max();
+        let section = match worst {
+            Some(worst) if !meta => {
+                let count = |s| checks.iter().filter(|&&c| c == s).count();
+                let (problems, warnings) = (
+                    count(script::FactSeverity::Problem),
+                    count(script::FactSeverity::Warning),
+                );
+                let text = match (problems, warnings) {
+                    (0, 0) => "ok".to_string(),
+                    (0, w) => plural(w, "warning"),
+                    (p, 0) => plural(p, "problem"),
+                    (p, w) => format!("{} · {}", plural(p, "problem"), plural(w, "warning")),
+                };
+                let tone = match worst {
+                    script::FactSeverity::Problem => "bad",
+                    script::FactSeverity::Warning => "warn",
+                    _ => "ok",
+                };
+                json!({
+                    "id": id,
+                    "title": title,
+                    "status": { "label": title, "text": text, "tone": tone },
+                    "severity": worst.as_str(),
+                    "rows": rows,
+                })
+            }
+            _ => {
+                let mut s = json!({
+                    "id": id,
+                    "title": title,
+                    "severity": "info",
+                    "placement": "details",
+                    "rows": rows,
+                });
+                if meta {
+                    s["kind"] = "meta".into();
+                }
+                s
+            }
+        };
+        out.push(section);
     }
     out
 }
@@ -1213,7 +1325,14 @@ fn alerts(inp: &EnvInputs<'_>, components: &[Value]) -> Vec<Value> {
                 AlertTone::Warn => "warn",
                 AlertTone::Info => continue,
             };
-            out.push(json!({ "text": a.text, "severity": severity, "componentId": r.status.id }));
+            let mut alert =
+                json!({ "text": a.text, "severity": severity, "componentId": r.status.id });
+            // `kind: fact`: it names a marked fact of the same report that
+            // is the problem the verdict counts; this line says why.
+            if a.restates(&view.facts) {
+                alert["kind"] = "fact".into();
+            }
+            out.push(alert);
         }
     }
     for (name, f) in &inp.facts {

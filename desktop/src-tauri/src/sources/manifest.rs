@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use project_model::link_hosts::{any_port_host, check_any_port_host};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::actions::{parse_action, NoteRule, SourceAction};
@@ -745,18 +745,107 @@ pub struct TrustSummary {
     /// What in other rows' text it turns into links, and where they open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_keys: Option<IssueKeysSummary>,
-    /// For a launched source: what it runs, by content (its files changed
-    /// since it was last trusted first, then every covered file), one
-    /// dialog entry each. Empty for an attached source.
+    /// The actions its views' page headers offer, in view order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub content: Vec<String>,
+    pub actions: Vec<ActionSummary>,
+    /// For a launched source: the files it runs, by content (changed ones
+    /// first against what was kept when it was last trusted). Empty for an
+    /// attached source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<stack_core::content_trust::FilesSummary>,
+    /// For a launched source: how it is held to what is trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<super::HoldSummary>,
+    /// What was trusted for it last, for the list of what changed.
+    pub previous: crate::trust_prompt::Previous<SourceContent>,
     pub hash: String,
+}
+
+impl TrustSummary {
+    /// How it is held and the files it runs, as plain text (the exact
+    /// details a prompt folds away, and what logs and tests read).
+    pub fn content_text(&self) -> String {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(h) = &self.hold {
+            out.push(h.exact.clone());
+        }
+        for f in &self.files {
+            for c in &f.changes {
+                out.push(format!("{} changed since trusted: {}", f.what, c.text));
+                out.extend(c.files.iter().map(|l| format!("    {l}")));
+            }
+            out.push(format!(
+                "{} covered by content ({} {}; a change to any asks again):",
+                f.what,
+                f.total,
+                if f.total == 1 { "file" } else { "files" }
+            ));
+            out.extend(f.files.iter().map(|l| format!("    {l}")));
+            out.extend(f.packages.iter().map(|l| format!("    {l}")));
+            if let Some(r) = &f.refusal {
+                out.push(format!("{} cannot be trusted: {r}", f.what));
+            }
+        }
+        out.join("\n")
+    }
+}
+
+/// What is kept of a source's trust prompt when it is trusted, to say what
+/// changed at the next one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceContent {
+    pub label: String,
+    pub views: Vec<String>,
+    pub link_hosts: Vec<String>,
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub actions: Vec<ActionSummary>,
+    #[serde(default)]
+    pub item_actions: Vec<ItemActionSummary>,
+    #[serde(default)]
+    pub owner_updates: bool,
+    #[serde(default)]
+    pub issue_keys: Option<IssueKeysSummary>,
+    /// How it was held ([`super::guard::Hold::tag`]), with its trust folder.
+    #[serde(default)]
+    pub hold: Option<String>,
+}
+
+impl SourceContent {
+    pub fn of(t: &TrustSummary) -> SourceContent {
+        SourceContent {
+            label: t.label.clone(),
+            views: t.views.clone(),
+            link_hosts: t.link_hosts.clone(),
+            roots: t.roots.clone(),
+            actions: t.actions.clone(),
+            item_actions: t.item_actions.clone(),
+            owner_updates: t.owner_updates,
+            issue_keys: t.issue_keys.clone(),
+            hold: t.hold.as_ref().map(|h| h.tag.clone()),
+        }
+    }
+}
+
+/// One action a view's page header offers, as the trust prompt lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionSummary {
+    pub id: String,
+    pub label: String,
+    pub view: String,
+    /// `agent`, `terminal`, `endpoint`, `link` or `panel`.
+    pub kind: String,
+    pub mutates: bool,
+    #[serde(default)]
+    pub confirm: Option<String>,
 }
 
 /// What the trust dialog says about a source's issue keys: the pattern
 /// that finds them and the host their links open on (the full template
 /// too, for the record).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueKeysSummary {
     pub pattern: String,
@@ -766,7 +855,7 @@ pub struct IssueKeysSummary {
 
 /// What the trust dialog says about one item action, and what the webview
 /// needs to know which rows to ask about.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemActionSummary {
     pub id: String,
@@ -984,7 +1073,34 @@ pub fn trust_summary(manifest: &Manifest) -> TrustSummary {
             url: k.url.clone(),
             host: k.url_host(),
         }),
-        content: Vec::new(),
+        actions: manifest
+            .views
+            .iter()
+            .flat_map(|(view, v)| {
+                v.header_actions.iter().map(move |a| {
+                    let (kind, mutates, confirm) = match a {
+                        SourceAction::Agent { .. } => ("agent", false, None),
+                        SourceAction::Terminal { .. } => ("terminal", false, None),
+                        SourceAction::Endpoint {
+                            mutates, confirm, ..
+                        } => ("endpoint", *mutates, confirm.clone()),
+                        SourceAction::Link { .. } => ("link", false, None),
+                        SourceAction::Panel { .. } => ("panel", false, None),
+                    };
+                    ActionSummary {
+                        id: a.id().to_owned(),
+                        label: a.label().to_owned(),
+                        view: view.clone(),
+                        kind: kind.to_owned(),
+                        mutates,
+                        confirm,
+                    }
+                })
+            })
+            .collect(),
+        files: Vec::new(),
+        hold: None,
+        previous: crate::trust_prompt::Previous::First,
         hash: trust_hash(manifest),
     }
 }
