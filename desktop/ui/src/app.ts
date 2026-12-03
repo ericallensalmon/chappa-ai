@@ -87,7 +87,7 @@ import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
 import { WorkView } from "./sources/work_view";
-import { buildEnvironmentModel, type EnvironmentModel } from "./sources/environment_model";
+import { buildEnvironmentModel, environmentJoins, environmentPayloadsFor, type EnvJoins, type EnvironmentModel } from "./sources/environment_model";
 import { EnvironmentView } from "./sources/environment_view";
 import {
   EMPTY_DATA_SAFETY,
@@ -7340,15 +7340,24 @@ export class App {
     const listing = this.viewsData.current;
     const names = view === "attention" ? ["work", "prs", "attention"].filter((v) => !this.viewsData.hidden(v)) : [view];
     const withRows = view === "environment" ? null : this.sourcesWithRows(view);
+    // A source that adds to a stack shown here is part of that stack, not a
+    // stack of its own; a stack is named by its answer's title.
+    const joins = view === "environment" ? this.environmentJoins() : null;
     const seen = new Set<string>();
     const out: PickerOption[] = [];
     for (const s of listing.sources) {
       if (!s.trusted || seen.has(s.id) || !s.views.some((v) => names.includes(v.name))) continue;
       if (withRows && !withRows.has(s.id)) continue;
+      if (joins?.into.has(s.id)) continue;
       seen.add(s.id);
-      out.push({ id: s.id, label: s.label });
+      out.push({ id: s.id, label: joins?.title.get(s.id) ?? s.label });
     }
     return out;
+  }
+
+  /** Which Environment answers join another source's stack. */
+  private environmentJoins(): EnvJoins {
+    return environmentJoins(this.viewsData.payloadsFor("environment"), this.viewsData.current.sources);
   }
 
   /** The sources that put at least one row into a view: Work's merged rows
@@ -7622,7 +7631,7 @@ export class App {
 
   /** The Environment model, rebuilt only after an environment payload moved. */
   private currentEnvironmentModel(): EnvironmentModel {
-    this.environmentModel ??= buildEnvironmentModel(this.viewsData.payloadsFor("environment"), this.viewsData.needsUpdate());
+    this.environmentModel ??= buildEnvironmentModel(this.viewsData.payloadsFor("environment"), this.viewsData.needsUpdate(), this.viewsData.current.sources);
     return this.environmentModel;
   }
 
@@ -7632,8 +7641,9 @@ export class App {
     const pick = this.viewPick("environment");
     if (isAll(pick) || this.pickerOptions("environment").length < 2) return this.currentEnvironmentModel();
     if (this.environmentPickModel?.pick !== pick) {
-      const payloads = filterPayloads(this.viewsData.payloadsFor("environment"), pick);
-      this.environmentPickModel = { pick: pick!, model: buildEnvironmentModel(payloads, this.viewsData.needsUpdate()) };
+      // The picked stack's answer and the answers that add to it.
+      const payloads = environmentPayloadsFor(this.viewsData.payloadsFor("environment"), pick, this.environmentJoins());
+      this.environmentPickModel = { pick: pick!, model: buildEnvironmentModel(payloads, this.viewsData.needsUpdate(), this.viewsData.current.sources) };
     }
     return this.environmentPickModel.model;
   }

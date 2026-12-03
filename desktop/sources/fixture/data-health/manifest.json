@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "source": { "id": "health", "label": "Endpoint health", "version": "0.1.0" },
+  "views": {
+    "environment": { "list": "/api/env", "pollSeconds": 120 }
+  },
+  "actions": "/api/actions",
+  "jobs": "/api/jobs/{id}",
+  "linkHosts": ["registry.example"]
+}

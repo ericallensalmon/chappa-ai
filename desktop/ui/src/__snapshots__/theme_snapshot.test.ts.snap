@@ -677,7 +677,8 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-banner[data-tone="warn"]{border-color:#5c4813;background:#1d1708;color:#f0d68a;}
 .chappa-banner[data-tone="bad"]{border-color:#5c1f1c;background:#1f0d0c;color:#f5b3ae;}
 .chappa-banner-title{font-weight:600;}
-.chappa-banner-line{opacity:0.9;}",
+.chappa-banner-line{opacity:0.9;}
+.chappa-from{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid #22252a;border-radius:9px;line-height:15px;font:400 11px system-ui,sans-serif;color:#8b949e;white-space:nowrap;vertical-align:baseline;}",
   ".chappa-settings-row + .chappa-settings-row,
 .chappa-settings-block + .chappa-settings-row,
 .chappa-settings-row + .chappa-settings-block,
@@ -696,6 +697,8 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-env-head{display:flex;flex-direction:column;gap:3px;margin:2px 0 6px;}
 .chappa-env-titleline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
 .chappa-env-source{font:600 14px system-ui,sans-serif;color:var(--env-fg);}
+.chappa-env-note{font:11px system-ui,sans-serif;color:var(--env-faint);}
+.chappa-env-note:empty{display:none;}
 .chappa-env-chips{display:flex;flex-wrap:wrap;gap:4px;}
 .chappa-env-chips .chappa-sv-chip{font-size:11px;padding:1px 8px;}
 .chappa-env-meta{display:flex;align-items:baseline;gap:8px;min-width:0;font:11px system-ui,sans-serif;color:var(--env-faint);}

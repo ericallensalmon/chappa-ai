@@ -26,6 +26,11 @@
 // app posts the first source's rows to its `ownerUpdates` path when they
 // change; `CHAPPA_FIXTURE_OWNER_LOG=<file>` appends each body there as one
 // JSON line (for tests).
+//
+// `--data desktop/sources/fixture/data-health` runs "Endpoint health", an
+// Environment answer that adds to the first one's stack (`adds: {source:
+// "fixture"}`): a health section with a panel, a banner and a header
+// button, shown on the fixture's stack rather than as a stack of its own.
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";

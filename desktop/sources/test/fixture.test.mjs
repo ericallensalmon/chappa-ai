@@ -387,3 +387,26 @@ test("the data-safety mode serves the block until a person acknowledges it", asy
     assert.equal((await ds.call("/api/env")).body.dataSafety.blocksAgents, true);
   } finally { ds.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+const healthDir = fileURLToPath(new URL("../fixture/data-health/", import.meta.url));
+
+test("the health data runs a source whose Environment answer adds to the first one's stack", async () => {
+  const hs = await start(["--data", healthDir]);
+  try {
+    const manifest = (await hs.call("/chappa/v1/manifest")).body;
+    assert.equal(manifest.source.id, "health");
+    assert.deepEqual(Object.keys(manifest.views), ["environment"]);
+    const env = (await hs.call("/api/env")).body;
+    // It names the fixture's stack, and brings only parts of its own.
+    const fixtureId = JSON.parse(readFileSync(join(dataDir, "manifest.json"), "utf8")).source.id;
+    assert.deepEqual(env.adds, { source: fixtureId });
+    assert.deepEqual(env.components, []);
+    const panel = env.facts[0].actions.find((a) => a.kind === "panel");
+    assert.equal(panel.endpoint, "/api/panel/endpoint-health");
+    const page = await hs.call(panel.endpoint);
+    assert.equal(page.status, 200);
+    assert.equal(page.body.title, "Endpoint health (prod)");
+    const r = await hs.call("/api/actions", { method: "POST", body: { id: env.actions[0].id, target: { view: "environment", key: null } } });
+    assert.equal(r.status, 200);
+  } finally { hs.stop(); }
+});

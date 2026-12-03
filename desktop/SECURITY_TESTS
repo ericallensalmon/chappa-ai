@@ -509,6 +509,11 @@ header_actions_are_the_views_own_and_offered_before_its_first_answer
 a_payload_action_cannot_take_the_id_of_a_header_action
 a_header_panel_adds_its_path_to_the_panels_that_may_be_fetched
 
+# An Environment answer that adds to another source's stack keeps its
+# actions and panels its own: neither source can fetch the other's panel
+# path or run the other's actions.
+an_added_environment_part_runs_and_fetches_through_its_own_source_only
+
 # Recording which work item a slot works on, without an up: an agent only
 # in its own project (the person anywhere), stored in the app's own
 # storage with who asked and never in the work folder; the runner refuses
@@ -651,6 +656,15 @@ flags a program or script outside the project, and not one inside or on PATH
 flags values that look like credentials, and not ordinary ones
 project, workspace and source prompts all draw the structured list
 Enter on a section toggle opens it and leaves the dialog open
+
+# A source that adds to another source's stack: only a trusted one, never
+# to itself or through another adding answer; it cannot change the stack's
+# components, facts, identity line or buttons; and its buttons, Details
+# actions and panels are asked of and run through it alone.
+only a trusted source adds, never to itself, never through another adding answer, never without the listing
+an adding source cannot change the stack's components, facts, identity line or buttons
+its buttons, Details actions and panel are asked of and run through the adding source only
+the Details page lists the stack's sections, then the added ones labelled and run through their source
 
 [node]
 gh missing gives an empty list and one clear error

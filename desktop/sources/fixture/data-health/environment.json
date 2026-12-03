@@ -1,0 +1,31 @@
+{
+  "freshness": { "asOf": "2026-01-15T10:00:00Z", "refreshing": false, "nextUtc": "2026-01-15T10:02:00Z" },
+  "adds": { "source": "fixture" },
+  "title": "Endpoint health",
+  "components": [],
+  "actions": [
+    { "kind": "endpoint", "id": "recheck-endpoints", "label": "Check endpoints", "mutates": false }
+  ],
+  "facts": [
+    {
+      "id": "endpoint-health",
+      "title": "Endpoint health (prod)",
+      "rows": [
+        { "label": "/api/search", "value": "p99 214 ms, 0.1% errors", "severity": "ok" },
+        { "label": "/api/export", "value": "2.4% errors over the last hour", "severity": "warning" },
+        { "label": "Checked from", "value": "two regions", "severity": "info" }
+      ],
+      "actions": [
+        { "kind": "panel", "id": "endpoint-health", "label": "Endpoint health", "endpoint": "/api/panel/endpoint-health" }
+      ]
+    }
+  ],
+  "banners": [
+    {
+      "id": "error-budget",
+      "tone": "warn",
+      "title": "40% of this week's error budget is spent",
+      "lines": ["/api/export is the main contributor"]
+    }
+  ]
+}
