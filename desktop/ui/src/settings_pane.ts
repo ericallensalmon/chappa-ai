@@ -111,7 +111,7 @@ const HEADER_CSS = "flex:none;padding:12px 32px 0;border-bottom:1px solid var(--
 const TITLE_ROW_CSS = "display:flex;align-items:center;gap:8px;margin-left:-6px;padding:0 0 8px;";
 const TABS_CSS = "display:flex;gap:4px;padding:0 0 10px;overflow-x:auto;";
 const TAB_CSS =
-  "flex:none;border:0;background:none;color:var(--ui-text-muted);font:var(--ui-size-body) var(--ui-font-sans);" +
+  "flex:none;border:0;font:var(--ui-size-body) var(--ui-font-sans);" +
   "padding:6px 12px;border-radius:var(--ui-radius-md);cursor:pointer;";
 /** Full-width content: no centred max-width column, so the header spans the
  *  window and the sections use the whole screen. */

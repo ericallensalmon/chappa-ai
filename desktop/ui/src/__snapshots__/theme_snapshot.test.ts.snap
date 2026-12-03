@@ -667,8 +667,10 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-settings-row + .chappa-settings-block,
 .chappa-settings-block + .chappa-settings-block{border-top:1px solid #1c1f24;}
 .chappa-settings-close:hover{color:#d6d8dc;}
+/* Colours live here, not inline, so the selected state can win. */
+.chappa-settings-tab{background:none;color:#8b949e;}
 .chappa-settings-tab:hover{color:#d6d8dc;}
-.chappa-settings-tab[aria-selected="true"]{background:#24272e;color:#e6e8ec;}
+.chappa-settings-tab[aria-selected="true"]{background:#1d232b;color:#e6e8ec;box-shadow:inset 0 -2px 0 #5ea6ff;}
 .chappa-settings-tab:focus-visible{outline:1px solid #5ea6ff;outline-offset:1px;}",
   ".chappa-source-view[data-view="environment"]{
   --env-fg:#e6e8ec;--env-muted:#8b949e;--env-faint:#6b7280;--env-line:#22252a;--env-head-bg:#151820;
@@ -882,7 +884,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-settings-header => flex: 0 0 auto; padding: 12px 32px 0px; border-bottom: 1px solid rgb(28, 31, 36);",
     "div.chappa-settings-title-row => display: flex; align-items: center; gap: 8px; margin-left: -6px; padding: 0px 0px 8px;",
     "div.chappa-settings-tabs => display: flex; gap: 4px; padding: 0px 0px 10px; overflow-x: auto;",
-    "button.chappa-settings-tab => flex: 0 0 auto; color: rgb(139, 148, 158); font: 13px system-ui, sans-serif; padding: 6px 12px; border-radius: 6px; cursor: pointer; border: 0px;",
+    "button.chappa-settings-tab => flex: 0 0 auto; font: 13px system-ui, sans-serif; padding: 6px 12px; border-radius: 6px; cursor: pointer; border: 0px;",
     "div.chappa-settings-column => flex: 1 1 auto; min-height: 0px; overflow-y: auto; width: 100%; padding: 6px 32px 64px; box-sizing: border-box;",
     "div.chappa-settings-section => padding: 18px 0px 4px;",
     "div.chappa-settings-section-label => font: 600 12px system-ui, sans-serif; color: rgb(173, 179, 189); letter-spacing: 0.06em; text-transform: uppercase; padding-bottom: 2px;",
