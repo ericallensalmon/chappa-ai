@@ -50,6 +50,7 @@ export const SOURCE_VIEW_CSS = `
 .chappa-panel-host.chappa-source-view.active{display:flex;flex-direction:column;outline:none;background:var(--ui-bg);}
 .chappa-sv-header{flex:none;display:flex;align-items:center;gap:10px;padding:8px 20px 8px 14px;border-bottom:1px solid var(--ui-border-subtle);min-width:0;}
 .chappa-sv-header > .chappa-sv-header-slot{margin-left:4px;}
+.chappa-sv-header > .chappa-sv-header-actions{flex:none;flex-wrap:nowrap;margin-left:4px;}
 .chappa-source-view.covered > .chappa-sv-header,.chappa-source-view.covered > .chappa-sv-body{display:none;}
 .chappa-sv-subpage{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
 .chappa-sv-subpage.under{display:none;}
@@ -125,6 +126,8 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-dt-mono{font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-secondary);}
 .chappa-dt-num{font:600 var(--ui-size-small) var(--ui-font-mono);color:var(--ui-accent);}
 .chappa-dt-acts{flex-direction:row;align-items:center;justify-content:flex-end;gap:4px;}
+.chappa-dt-primary{flex-wrap:nowrap;min-width:0;}
+.chappa-dt-primary .chappa-sv-action{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-dt-open{visibility:hidden;}
 .chappa-dt-row:hover .chappa-dt-open,.chappa-dt-row:focus-within .chappa-dt-open{visibility:visible;}
 .chappa-dt-more{border:1px solid transparent;border-radius:var(--ui-radius-sm);background:none;color:var(--ui-text-muted);font:var(--ui-size-title) var(--ui-font-sans);line-height:1;padding:1px 5px;cursor:pointer;}
@@ -253,6 +256,8 @@ export class ViewFrame {
   readonly picker: HTMLElement;
   private sig = "";
   private readonly pages: Subpage[] = [];
+  /** The header's action buttons, made on first use. */
+  private headerCell: ActionsCell | null = null;
   /** A level inside the view itself (a work item's detail) that Escape
    *  closes before the view; answers whether it closed one. */
   private innerBack: (() => boolean) | null = null;
@@ -303,6 +308,19 @@ export class ViewFrame {
     fillLines(this.banners, "chappa-sv-banner", needsUpdate.map(needsUpdateText));
     fillLines(this.errors, "chappa-sv-error", f.errors);
     fillLines(this.notices, "chappa-sv-notice", f.notices);
+  }
+
+  /** The view's header buttons: the actions each shown source declares
+   *  for the view's header (asked for as the view's own, `key` null, only
+   *  those ids), judged by Rust and run like every other action. */
+  paintHeaderActions(deps: SourceViewDeps, targets: (ActionTarget & { only: readonly string[] })[], version: string): void {
+    if (!this.headerCell) {
+      if (targets.length === 0) return;
+      this.headerCell = new ActionsCell(deps);
+      this.headerCell.el.classList.add("chappa-sv-header-actions");
+      this.fresh.before(this.headerCell.el);
+    }
+    this.headerCell.load(targets, version);
   }
 
   /** A view leaving the screen keeps the pages drilled into from it: its

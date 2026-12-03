@@ -483,6 +483,15 @@ theme_files_are_listed_capped_and_never_interpreted
 an_imported_theme_gets_a_safe_new_file_name
 theme_name_keeps_only_names_the_app_can_mean
 
+# A view's header actions are its own actions and nothing more: judged,
+# confirmed and gated on the one action path, never a row's, never
+# shadowed by a payload action of the same id, and a header panel widens
+# the fetchable panel paths only for the source that declares it.
+header_actions_are_judged_confirmed_gated_and_called_as_the_views_own
+header_actions_are_the_views_own_and_offered_before_its_first_answer
+a_payload_action_cannot_take_the_id_of_a_header_action
+a_header_panel_adds_its_path_to_the_panels_that_may_be_fetched
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -555,6 +564,14 @@ a theme file can set the chart palette, frame, band opacity and height; out-of-g
 no HTML gets in through a table's columns, cells, links or metrics
 a cell's link opens only through the checked opener, with the section's source
 names the folder a source's trust covers on its row
+
+# A source's page shape is data: column labels, cells and summary lines are
+# text; header and row buttons come only from Rust's verdicts, a change
+# confirms first, and a row draws at most two primary actions it carries.
+no markup from a source reaches the page through a column label, a cell, a link label or a summary line
+header buttons: the declared ids of the view's own actions, from Rust's verdicts; a change confirms before it runs
+header buttons of the shown source only, as the view's own; a change confirms before it runs
+primary row buttons: at most two, only those the row carries, disabled with the reason, never run on their own
 
 [node]
 gh missing gives an empty list and one clear error

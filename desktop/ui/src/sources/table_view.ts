@@ -162,23 +162,32 @@ function dataCell(row: SectionRow, col: TableColumn, align: string, link: TableO
   td.dataset.align = align;
   if (col.width) td.dataset.width = col.width;
   const cell = row.cells?.[col.key] as ReadCell | undefined;
-  if (!cell) return td;
+  if (cell) fillCell(td, cell, col, row.label, link);
+  return td;
+}
+
+/**
+ * Draw one read cell into `el` (a table cell, or a view row's cell): a
+ * metric, a link through the caller's checked-link factory, a chip, or
+ * text with its tone. `rowName` starts a metric's spoken sentence. Every
+ * string goes in as text.
+ */
+export function fillCell(el: HTMLElement, cell: ReadCell, col: TableColumn, rowName: string, link: (l: Link) => HTMLElement): void {
   const metric = cellMetric(cell, col);
   if (metric) {
-    td.appendChild(metricEl(metric, `${row.label} ${col.label}`.trim(), cell.tone));
-    return td;
+    el.appendChild(metricEl(metric, `${rowName} ${col.label}`.trim(), cell.tone));
+    return;
   }
   const textOf = cellText(cell, col);
   if (cell.link) {
-    td.appendChild(link(cell.text !== undefined ? { label: cell.text, url: cell.link.url } : cell.link));
+    el.appendChild(link(cell.text !== undefined ? { label: cell.text, url: cell.link.url } : cell.link));
   } else if (col.kind === "chip") {
-    td.appendChild(chipEl({ text: textOf, tone: (cell.tone ?? "info") as Tone }));
+    el.appendChild(chipEl({ text: textOf, tone: (cell.tone ?? "info") as Tone }));
   } else {
-    td.textContent = textOf;
-    if (cell.tone) td.dataset.tone = cell.tone;
+    el.textContent = textOf;
+    if (cell.tone) el.dataset.tone = cell.tone;
   }
-  td.title = textOf;
-  return td;
+  el.title = textOf;
 }
 
 const SORT_WORD = { asc: "ascending", desc: "descending" } as const;

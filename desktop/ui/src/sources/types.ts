@@ -91,6 +91,9 @@ export interface WorkItem {
   branches?: { forge: string; repo: string; branch: string }[];
   /** Shown at the top of the item's panel and as a dot on its row. */
   banners?: Banner[];
+  /** Extra cells for a view laid out as a table, by column key; a cell
+   *  here takes the place of the item field of the same name. */
+  cells?: Record<string, Cell>;
 }
 
 export interface WorkListResponse {
@@ -198,6 +201,9 @@ export interface Pr {
    *  the row. Their actions belong to the PR. */
   sections?: Section[];
   actions?: Action[];
+  /** Extra cells for a view laid out as a table, by column key; a cell
+   *  here takes the place of the PR field of the same name. */
+  cells?: Record<string, Cell>;
 }
 
 export interface PrListResponse {
@@ -413,7 +419,8 @@ export interface TableColumn {
   label: string;
   /** Default: right for numbers and metrics, else left. */
   align?: "left" | "right" | "center";
-  kind?: "text" | "number" | "metric" | "date" | "link" | "chip";
+  /** `user` is a person's name, drawn as text. */
+  kind?: "text" | "number" | "metric" | "date" | "link" | "chip" | "user";
   width?: "auto" | "narrow" | "wide";
   sortable?: boolean;
 }
@@ -540,6 +547,22 @@ export interface ViewEndpoint {
   item?: string;
   /** Clamped by the app to 15..3600. */
   pollSeconds?: number;
+  /** Buttons in the view's page header: the view's own actions (called
+   *  with `target.key` = null), judged and confirmed like every other. At
+   *  most 8; an entry that does not parse, or repeats an id, is left out. */
+  headerActions?: Action[];
+  /** Work and PRs: `"table"` draws `columns` instead of the built-in list.
+   *  A column's `key` names an item field (`key`, `title`, `status`,
+   *  `author`, `created`, …) or one of the item's own `cells`. */
+  layout?: "list" | "table";
+  /** At most 12; `width`, `align`, `kind` and `sortable` as for a table
+   *  section. Unknown values fall back to the defaults. */
+  columns?: TableColumn[];
+  /** The table's starting order, on one of its columns. */
+  sort?: { key: string; dir: "asc" | "desc" };
+  /** Work and PRs: up to two item action ids drawn as buttons on every
+   *  row that offers them (not only in the item's page). */
+  primary?: string[];
 }
 
 /** `GET /chappa/v1/manifest`. Every view is optional; the app calls only the paths named here. */

@@ -160,6 +160,30 @@ test("the checks page serves a table of metrics beside the chart: worse, better,
   }
 });
 
+test("the views declare header actions the actions route serves, a table of columns the PRs fill, and primary ids their rows carry", async () => {
+  const m = (await src.call("/chappa/v1/manifest")).body;
+  for (const view of ["work", "prs"]) {
+    const header = m.views[view].headerActions;
+    assert.ok(header.length > 0, view);
+    for (const a of header) {
+      if (a.kind === "link") assert.ok(m.linkHosts.includes(new URL(a.url).host), `${a.id} links to a declared host`);
+      if (a.kind !== "endpoint") continue;
+      if (a.mutates) assert.ok(a.confirm, `${a.id} asks first`);
+      const r = await src.call("/api/actions", { method: "POST", body: { id: a.id, target: { view, key: null }, ...(a.mutates ? { confirmed: true } : {}) } });
+      assert.equal(r.status, 200, a.id);
+    }
+  }
+  const { layout, columns, primary } = m.views.prs;
+  assert.equal(layout, "table");
+  const prs = (await src.call("/api/prs")).body.items;
+  for (const c of columns.filter((c) => !["repo", "number", "title", "author", "status", "lastTouchedUtc"].includes(c.key))) {
+    assert.ok(prs.some((p) => p.cells?.[c.key] !== undefined), `some PR fills ${c.key}`);
+  }
+  assert.ok(primary.length <= 2 && prs.some((p) => (p.actions ?? []).some((a) => primary.includes(a.id))), "a PR carries a primary action");
+  const work = (await src.call("/api/work")).body.items;
+  assert.ok(m.views.work.primary.length <= 2 && work.some((i) => (i.actions ?? []).some((a) => m.views.work.primary.includes(a.id))), "an item carries a primary action");
+});
+
 test("data covers every PR bucket, all nine states and a pending approval", async () => {
   const buckets = (await src.call("/api/prs")).body.items.map((p) => `${p.role}/${p.bucket}`).sort();
   assert.deepEqual(buckets, [

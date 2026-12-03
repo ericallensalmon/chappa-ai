@@ -19,6 +19,13 @@
 // the source's drill-in page over the view. A PR joined to work items
 // carries a chip per item key that opens the item in Work, and the actions
 // other sources offer on PR rows sit with the PR's own.
+//
+// Under each title, one line says who opened the PR and `branch → target`,
+// and one says why it is where it is; both stay one line, cut with an
+// ellipsis, the whole text on hover. A source may also shape the page
+// (`view_layout.ts`): buttons in its header, a table of the columns it
+// declares in place of the built-in one, and up to two PR actions drawn
+// on every row beside Open, each judged by Rust and run like any other.
 
 import { mountPageHeader, type PageHeader } from "../page_header";
 import type { ActionTarget } from "./needs_you";
@@ -26,6 +33,30 @@ import { withPanels } from "./panel_view";
 import { prId, type PrGroup, type PrRow, type PrsModel, type PrsTab } from "./prs_model";
 import { SectionsBlock, paintBanners } from "./sections";
 import { prItemActionTargets, type JoinHow, type MergeSource } from "./work_merge";
+import type { ReadCell, SortState } from "./table";
+import type { SectionTone } from "./types";
+import {
+  LIST_LAYOUT,
+  NARROW_COLUMNS,
+  injectViewLayoutStyles,
+  cellLink,
+  dateCell,
+  gridColumns,
+  headerTargets,
+  layoutHead,
+  layoutRow,
+  linkCell,
+  nextSort,
+  offeredPrimary,
+  paintLayoutRow,
+  primaryOf,
+  rowCells,
+  shownLayout,
+  sortByCells,
+  textCell,
+  type LayoutRow,
+  type ViewLayout,
+} from "./view_layout";
 import {
   ActionsCell,
   RowMenu,
@@ -72,8 +103,12 @@ export interface PrsViewInput {
   versions: Record<string, number>;
   /** Per PR id: the work items it joined (the row's item-key chips). */
   workItems?: ReadonlyMap<string, readonly WorkItemLink[]>;
-  /** The listed sources: the item actions they offer on PR rows. */
+  /** The listed sources: the item actions they offer on PR rows, and what
+   *  each declares about the view (header actions, layout, primary). */
   sources?: readonly MergeSource[];
+  /** The sources whose PRs are shown (the picked one, or every one serving
+   *  the view): whose header actions and table layout apply. */
+  shown?: readonly { sourceId: string; sourceLabel: string }[];
 }
 
 type WorkItemLink = { rowId: string; key: string; title: string; how: JoinHow };
@@ -102,6 +137,53 @@ export function prByLine(row: PrRow): string {
   return [row.author, row.branch].filter(Boolean).join(" | ");
 }
 
+/** The line under that: why the PR is where it is. */
+export function prWhyLine(row: PrRow): string {
+  return row.why.join(" · ");
+}
+
+const SECTION_TONES: Record<string, SectionTone | undefined> = { ok: "ok", warn: "warn", bad: "bad", muted: "muted" };
+
+/**
+ * The fields of a PR row a table column can name by key. The PR's own
+ * `cells` come first (see `rowCells`); these fill the rest.
+ */
+export function prBuiltinCells(row: PrRow, items: readonly { key: string }[] = []): Record<string, ReadCell | null> {
+  const status = row.status[0];
+  return {
+    repo: textCell(row.repo),
+    forge: textCell(row.forge),
+    project: textCell(row.project),
+    number: textCell(row.number),
+    title: textCell(row.title),
+    author: textCell(row.author),
+    branch: textCell(row.branch),
+    sourceBranch: textCell(row.sourceBranch),
+    state: textCell(row.state),
+    status: status ? textCell(row.status.map((c) => c.text).join(", "), SECTION_TONES[status.tone]) : null,
+    votes: textCell(row.votes.summary, SECTION_TONES[row.votes.tone]),
+    comments: textCell(row.comments?.text),
+    why: textCell(prWhyLine(row)),
+    items: textCell(items.map((i) => i.key).join(", ")),
+    lastTouchedUtc: dateCell(row.ageUtc),
+    age: dateCell(row.ageUtc),
+    url: linkCell(row.url),
+    source: textCell(row.origins.map((o) => o.sourceLabel).join(", ")),
+  };
+}
+
+/** The targets of a PR's primary buttons: each source that served it,
+ *  only the primary ids its PRs view declares that its row carries. */
+export function prPrimaryTargets(row: PrRow, sources: readonly MergeSource[] | undefined): (ActionTarget & { only: readonly string[] })[] {
+  return row.origins
+    .map((o) => ({ o, only: offeredPrimary(primaryOf(sources, o.sourceId, "prs"), o.actionIds) }))
+    .filter(({ only }) => only.length > 0)
+    .map(({ o, only }) => ({ sourceId: o.sourceId, sourceLabel: o.sourceLabel, view: "prs", key: o.key, only }));
+}
+
+/** The width of the actions column while rows carry primary actions. */
+const PRIMARY_ACTS_WIDTH = "minmax(150px,250px)";
+
 interface GroupRefs {
   el: HTMLElement;
   head: ReturnType<typeof groupHead>;
@@ -125,7 +207,18 @@ interface RowRefs {
   age: HTMLElement;
   open: HTMLButtonElement;
   more: HTMLButtonElement;
+  /** The row's primary actions, beside Open. */
+  primary: ActionsCell;
   sig: string;
+  row: PrRow | null;
+}
+
+/** A row of a source-declared table layout. */
+interface LayoutRowRefs {
+  lr: LayoutRow;
+  open: HTMLButtonElement;
+  more: HTMLButtonElement;
+  primary: ActionsCell;
   row: PrRow | null;
 }
 
@@ -181,7 +274,8 @@ export const prGroupFoldKey = (tab: PrsTab, groupId: string): string => `prs-gro
 
 const CSS = `
 .chappa-pr-banners:empty{display:none;}
-.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px 74px;}
+.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px var(--dt-acts-w,74px);}
+.chappa-pr-by,.chappa-pr-why{max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-pr-item{cursor:pointer;background:none;}
 .chappa-pr-item:hover{border-color:var(--ui-accent);}
 .chappa-pr-item:disabled{cursor:default;}
@@ -201,6 +295,7 @@ function injectStyles(): void {
   const el = document.createElement("style");
   el.textContent = CSS;
   document.head.appendChild(el);
+  injectViewLayoutStyles();
 }
 
 const div = (cls: string): HTMLElement => {
@@ -215,8 +310,16 @@ export class PrsView {
   private tab: PrsTab = "mine";
   private readonly groups = new Map<string, GroupRefs>();
   private readonly rows = new Map<string, RowRefs>();
+  /** Rows of a source-declared table layout (kept apart from the list's). */
+  private readonly lrows = new Map<string, LayoutRowRefs>();
   private readonly bannersEl: HTMLElement;
   private readonly table: HTMLElement;
+  /** The built-in column header (the list layout's). */
+  private readonly listHead: HTMLElement;
+  private layout: ViewLayout = LIST_LAYOUT;
+  private layoutSig = "";
+  /** The order picked from a sortable header; undefined = the layout's own. */
+  private sort: SortState | null | undefined = undefined;
   private readonly body: HTMLElement;
   private readonly menu: RowMenu;
   private input: PrsViewInput | null = null;
@@ -254,7 +357,8 @@ export class PrsView {
     this.table = div("chappa-dt");
     this.table.setAttribute("role", "table");
     this.body = div("chappa-dt-body");
-    this.table.append(columnsHead(PR_COLUMNS), this.body);
+    this.listHead = columnsHead(PR_COLUMNS);
+    this.table.append(this.listHead, this.body);
     this.frame.content.appendChild(this.table);
   }
 
@@ -318,7 +422,7 @@ export class PrsView {
       this.tab = tab;
       this.focused = row.id;
       this.paint();
-      this.rows.get(row.id)?.el.scrollIntoView?.({ block: "center" });
+      (this.layout.table ? this.lrows.get(row.id)?.lr.el : this.rows.get(row.id)?.el)?.scrollIntoView?.({ block: "center" });
       return true;
     }
     return false;
@@ -352,6 +456,10 @@ export class PrsView {
     const { model } = input;
     this.frame.paintStatus(model.freshness, model.needsUpdate, this.deps.now());
     const version = (sourceId: string): string => `${sourceId}:${input.versions[sourceId] ?? 0}`;
+    const shown = input.shown ?? [];
+    const header = headerTargets(input.sources, shown, "prs");
+    this.frame.paintHeaderActions(this.ui, header, versionOf(header, input.versions));
+    this.applyLayout(input);
     paintBanners(
       this.bannersEl,
       this.ui,
@@ -366,14 +474,22 @@ export class PrsView {
       this.tabs[id].setAttribute("aria-selected", String(id === this.tab));
     }
     const groups = model[this.tab];
+    const table = this.layout.table;
     groups.forEach((g, i) => {
       const refs = this.groupRefs(this.tab, g);
       this.paintGroup(refs, g);
       placeAt(this.body, refs.el, i);
-      g.rows.forEach((row, j) => {
-        const r = this.rowRefs(row.id);
-        this.paintRow(r, row, input);
-        placeAt(refs.rows, r.el, j);
+      const rows = table ? sortByCells(g.rows, this.layout.columns, this.currentSort(), (r) => ({ label: r.title, cells: this.cellsOf(r, input) })) : g.rows;
+      rows.forEach((row, j) => {
+        if (table) {
+          const r = this.layoutRefs(row.id);
+          this.paintLayout(r, row, input);
+          placeAt(refs.rows, r.lr.el, j);
+        } else {
+          const r = this.rowRefs(row.id);
+          this.paintRow(r, row, input);
+          placeAt(refs.rows, r.el, j);
+        }
       });
       truncate(refs.rows, g.rows.length);
     });
@@ -382,6 +498,7 @@ export class PrsView {
     // Rows of the other tabs stay cached; only rows gone from every tab are dropped.
     const all = new Set([...model.mine, ...model.reviewing, ...model.all].flatMap((g) => g.rows.map((r) => r.id)));
     for (const id of [...this.rows.keys()]) if (!all.has(id)) this.rows.delete(id);
+    for (const id of [...this.lrows.keys()]) if (!all.has(id)) this.lrows.delete(id);
     for (const key of [...this.groups.keys()]) {
       const [tab, id] = key.split("\u001f");
       if (!model[tab as PrsTab].some((g) => g.id === id)) this.groups.delete(key);
@@ -389,11 +506,101 @@ export class PrsView {
     if (this.menu.key !== null && !groups.some((g) => g.rows.some((r) => r.id === this.menu.key))) this.menu.close();
     if (this.focused !== null && !all.has(this.focused)) this.focused = null;
     for (const [id, r] of this.rows) r.el.classList.toggle("focused", id === this.focused);
+    for (const [id, r] of this.lrows) r.lr.el.classList.toggle("focused", id === this.focused);
     paintEmpty(
       this.frame.empty,
       groups.length === 0 ? prsEmptyText(input, this.tab) : "",
       input.servedBy.length === 0 ? this.deps.openSourcesSettings : undefined,
     );
+  }
+
+  /** Take the layout the shown sources declare: a change of columns (or
+   *  of layout) starts the rows over and goes back to the declared order. */
+  private applyLayout(input: PrsViewInput): void {
+    const shown = (input.shown ?? []).map((s) => s.sourceId);
+    const layout = shownLayout(input.sources, shown, "prs");
+    const anyPrimary = shown.some((id) => primaryOf(input.sources, id, "prs").length > 0);
+    const sig = JSON.stringify([layout, anyPrimary]);
+    if (sig === this.layoutSig) return;
+    this.layoutSig = sig;
+    const columnsChanged = JSON.stringify(layout) !== JSON.stringify(this.layout);
+    this.layout = layout;
+    if (columnsChanged) {
+      this.sort = undefined;
+      this.menu.close();
+      this.rows.clear();
+      this.lrows.clear();
+      for (const g of this.groups.values()) g.rows.textContent = "";
+    }
+    if (anyPrimary) this.table.style.setProperty("--dt-acts-w", PRIMARY_ACTS_WIDTH);
+    else this.table.style.removeProperty("--dt-acts-w");
+    if (layout.table) {
+      this.table.dataset.layout = "table";
+      const acts = "var(--dt-acts-w,74px)";
+      this.table.style.setProperty("--lt-cols", gridColumns(layout.columns, acts));
+      this.table.style.setProperty("--lt-cols-narrow", gridColumns(layout.columns.slice(0, NARROW_COLUMNS), acts));
+    } else {
+      delete this.table.dataset.layout;
+      this.table.style.removeProperty("--lt-cols");
+      this.table.style.removeProperty("--lt-cols-narrow");
+    }
+    this.paintHead();
+  }
+
+  private currentSort(): SortState | null {
+    return this.sort === undefined ? this.layout.sort : this.sort;
+  }
+
+  /** The column header: the built-in one, or the declared columns. */
+  private paintHead(): void {
+    const head = this.layout.table
+      ? layoutHead(this.layout.columns, this.currentSort(), (key) => {
+          this.sort = nextSort(this.currentSort(), key);
+          this.paintHead();
+          this.paint();
+        })
+      : this.listHead;
+    if (this.table.firstElementChild !== head) this.table.replaceChild(head, this.table.firstElementChild!);
+  }
+
+  private cellsOf(row: PrRow, input: PrsViewInput): Record<string, ReadCell> {
+    return rowCells(this.layout.columns, prBuiltinCells(row, input.workItems?.get(row.id) ?? []), row.cells);
+  }
+
+  private layoutRefs(id: string): LayoutRowRefs {
+    let refs = this.lrows.get(id);
+    if (refs) return refs;
+    const lr = layoutRow("chappa-pr-row");
+    lr.el.dataset.id = id;
+    const r = { lr, row: null } as LayoutRowRefs;
+    r.primary = new ActionsCell(this.ui);
+    r.primary.el.classList.add("chappa-dt-primary");
+    r.open = openButton("", () => {
+      if (r.row?.url) openChecked(this.deps, r.row.primary.sourceId, r.row.url);
+    });
+    r.more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
+    lr.acts.append(r.primary.el, r.open, r.more);
+    lr.el.addEventListener("click", (e) => {
+      if (r.row && rowClickOpens(e, lr.title)) this.openPage(r.row.id);
+    });
+    refs = r;
+    this.lrows.set(id, refs);
+    return refs;
+  }
+
+  private paintLayout(r: LayoutRowRefs, row: PrRow, input: PrsViewInput): void {
+    r.row = row;
+    if (this.menu.key === row.id) {
+      const targets = prAllTargets(row, input.sources, false);
+      this.menu.refresh(row.id, targets, versionOf(targets, input.versions));
+    }
+    const primary = prPrimaryTargets(row, input.sources);
+    r.primary.load(primary, versionOf(primary, input.versions));
+    r.lr.el.dataset.bucket = row.bucket;
+    const sub = [prByLine(row), prWhyLine(row)].filter((l) => l !== "");
+    paintLayoutRow(r.lr, this.layout.columns, this.cellsOf(row, input), row.title, sub, cellLink(this.ui, row.primary.sourceId));
+    r.open.hidden = !row.url;
+    r.open.title = row.url ? `Open ${row.url}` : "";
   }
 
   private folded(tab: PrsTab, g: PrGroup): boolean {
@@ -477,9 +684,11 @@ export class PrsView {
     const open = openButton("", () => {
       if (r.row?.url) openChecked(this.deps, r.row.primary.sourceId, r.row.url);
     });
-    const more = RowMenu.button((btn) => this.toggleMenu(r, btn));
-    acts.append(open, more);
-    Object.assign(r, { el, repo, forge, number, title, by, why, status, votes, me, comments, items, age, open, more, sig: "", row: null });
+    const more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
+    const primary = new ActionsCell(this.ui);
+    primary.el.classList.add("chappa-dt-primary");
+    acts.append(primary.el, open, more);
+    Object.assign(r, { el, repo, forge, number, title, by, why, status, votes, me, comments, items, age, open, more, primary, sig: "", row: null });
     el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, title)) this.openPage(r.row.id);
     });
@@ -487,8 +696,7 @@ export class PrsView {
     return r;
   }
 
-  private toggleMenu(r: RowRefs, btn: HTMLButtonElement): void {
-    const row = r.row;
+  private toggleMenuOf(row: PrRow | null, btn: HTMLButtonElement): void {
     const input = this.input;
     if (!row || !input) return;
     const targets = prAllTargets(row, input.sources, false);
@@ -502,6 +710,8 @@ export class PrsView {
       const targets = prAllTargets(row, input.sources, false);
       this.menu.refresh(row.id, targets, versionOf(targets, input.versions));
     }
+    const primary = prPrimaryTargets(row, input.sources);
+    r.primary.load(primary, versionOf(primary, input.versions));
     const items = input.workItems?.get(row.id) ?? [];
     const age = shortAge(row.ageUtc, this.deps.now());
     const sig = JSON.stringify([row.title, row.url, row.repo, row.forge, row.project, row.number, row.author, row.branch, row.why, row.status, row.votes, row.comments, row.bucket, items, age]);
@@ -513,8 +723,12 @@ export class PrsView {
     r.number.textContent = row.number;
     r.title.textContent = row.title;
     r.title.title = row.title;
-    r.by.textContent = prByLine(row);
-    r.why.textContent = row.why.join(" · ");
+    const byLine = prByLine(row);
+    const whyLine = prWhyLine(row);
+    r.by.textContent = byLine;
+    r.by.title = byLine;
+    r.why.textContent = whyLine;
+    r.why.title = whyLine;
     r.status.textContent = "";
     for (const c of row.status) r.status.appendChild(chipEl(c));
     r.votes.textContent = row.votes.summary;

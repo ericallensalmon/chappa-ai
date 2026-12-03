@@ -112,6 +112,8 @@ export interface PrRow {
   primary: PrOrigin;
   /** Every source that served the row, the primary first. */
   origins: PrOrigin[];
+  /** The primary source's `cells` for a table layout, as sent. */
+  cells?: unknown;
 }
 
 /** What the VOTES column says. */
@@ -378,6 +380,7 @@ export function readPr(raw: unknown): Pr | null {
     badges: readBadges(p.badges),
     sections: readSections(p.sections),
     actions: list(p.actions) as Pr["actions"],
+    ...(obj(p.cells) ? { cells: p.cells as Pr["cells"] } : {}),
   };
 }
 
@@ -667,6 +670,7 @@ function toRow(id: string, pr: Pr, primary: PrOrigin, origins: PrOrigin[]): PrRo
     sections: pr.sections ?? [],
     primary,
     origins,
+    ...(pr.cells ? { cells: pr.cells } : {}),
   };
 }
 

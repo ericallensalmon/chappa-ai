@@ -70,6 +70,7 @@
         "needsMe": 1
       },
       "mergeable": "conflicts",
+      "cells": { "size": 120 },
       "workKeys": [
         "ABC-1"
       ],
@@ -114,6 +115,7 @@
         "Still a draft"
       ],
       "mergeable": "unknown",
+      "cells": { "size": 34 },
       "sections": [
         {
           "id": "checks",

@@ -598,3 +598,160 @@ describe("WorkView with an item fed by two sources", () => {
     v.dispose();
   });
 });
+
+describe("WorkView: what a source declares about its page", () => {
+  /** The fixture source in the listing, its Work view declaring `look`. */
+  const declaring = (look: { headerActions?: string[]; layout?: unknown }): ipc.SourceDto => {
+    const s = source("fx", ["work"], { label: "Fixture", manifestId: "fixture" });
+    s.views[0] = { ...s.views[0], ...look } as (typeof s.views)[0];
+    return s;
+  };
+  const showAll = (v: WorkView) => {
+    if (assigned(v).getAttribute("aria-pressed") === "true") assigned(v).click();
+  };
+  const actionsOf = (el: Element | null) =>
+    [...(el?.querySelectorAll<HTMLButtonElement>(".chappa-sv-action") ?? [])].map((b) => [b.dataset.action, b.textContent, b.disabled, b.title]);
+  const HEADER: ipc.SourceActionDto[] = [
+    { action: { kind: "endpoint", id: "resync-work", label: "Sync now", mutates: false, confirm: null, params: null, note: null }, verdict: ok, needsPrompt: false },
+    { action: { kind: "endpoint", id: "archive-done", label: "Archive done", mutates: true, confirm: "Archive every done item?", params: null, note: null }, verdict: ok, needsPrompt: false },
+    { action: { kind: "link", id: "open-board", label: "Board", url: "https://registry.example/tracker" }, verdict: { ...ok, enabled: false, reason: "registry.example is not trusted" }, needsPrompt: false },
+    // The view's banner action: the same `key` null, not a header id.
+    { action: { kind: "endpoint", id: "banner-only", label: "Banner", mutates: false, confirm: null, params: null, note: null }, verdict: ok, needsPrompt: false },
+  ];
+  const headerDeps = (over: Partial<WorkViewDeps> = {}) =>
+    deps({ actions: vi.fn(async (_s: string, _v: string, key: string | null) => (key === null ? HEADER : key === "ABC-1" ? ABC1_ACTIONS : [])), ...over });
+
+  it("an old manifest draws the page as before: the built-in columns, no header buttons, no row buttons", async () => {
+    const d = deps();
+    const v = new WorkView(d);
+    v.update(input({ sources: [source("fx", ["work"], { label: "Fixture", manifestId: "fixture" })] }));
+    await FLUSH();
+    expect([...v.host.querySelectorAll(".chappa-dt-cols > *")].map((c) => c.textContent)).toEqual(WORK_COLUMNS);
+    expect(v.host.querySelector(".chappa-sv-header-actions")).toBeNull();
+    expect(v.host.querySelector(".chappa-dt[data-layout]")).toBeNull();
+    expect([...v.host.querySelectorAll(".chappa-dt-primary")].every((p) => p.childElementCount === 0)).toBe(true);
+    expect(v.host.querySelector<HTMLElement>(".chappa-dt")!.style.getPropertyValue("--dt-acts-w")).toBe("");
+    // Nothing is asked of Rust until a menu or the detail opens.
+    expect(d.actions).not.toHaveBeenCalled();
+    v.dispose();
+  });
+
+  it("header buttons: the declared ids of the view's own actions, from Rust's verdicts; a change confirms before it runs", async () => {
+    const d = headerDeps();
+    const v = new WorkView(d);
+    document.body.appendChild(v.host);
+    v.update(input({ sources: [declaring({ headerActions: ["resync-work", "archive-done", "open-board"] })] }));
+    await FLUSH();
+    expect(d.actions).toHaveBeenCalledWith("fx", "work", null);
+    const header = v.host.querySelector(".chappa-sv-header .chappa-sv-header-actions");
+    expect(actionsOf(header)).toEqual([
+      ["resync-work", "Sync now", false, "Ask the source to do this"],
+      ["archive-done", "Archive done", false, "Changes something; asks first"],
+      ["open-board", "Board", true, "registry.example is not trusted"],
+    ]);
+    // A plain one runs at once, as the view's own.
+    header!.querySelector<HTMLButtonElement>('[data-action="resync-work"]')!.click();
+    await FLUSH();
+    expect(d.run).toHaveBeenLastCalledWith("fx", "work", null, "resync-work", false, null);
+    // A change asks first; cancelled, nothing runs.
+    (d.run as ReturnType<typeof vi.fn>).mockClear();
+    header!.querySelector<HTMLButtonElement>('[data-action="archive-done"]')!.click();
+    await FLUSH();
+    expect(document.querySelector(".chappa-dialog")?.textContent).toContain("Archive every done item?");
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+    await FLUSH();
+    expect(d.run).not.toHaveBeenCalled();
+    header!.querySelector<HTMLButtonElement>('[data-action="archive-done"]')!.click();
+    await FLUSH();
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    expect(d.run).toHaveBeenCalledWith("fx", "work", null, "archive-done", true, null);
+    v.dispose();
+  });
+
+  it("primary row buttons: at most two, only those the row carries, disabled with the reason, never run on their own", async () => {
+    const d = deps();
+    const v = new WorkView(d);
+    v.update(input({ sources: [declaring({ layout: { table: false, columns: [], sort: null, primary: ["terminal-here", "approve", "ping"] } })] }));
+    await FLUSH();
+    showAll(v);
+    await FLUSH();
+    expect(actionsOf(row(v, "ABC-1").querySelector(".chappa-dt-primary"))).toEqual([
+      ["terminal-here", "Terminal here", true, "/srv/example/abc-1 is not inside an open project"],
+      ["approve", "Approve", false, "Changes something; asks first"],
+    ]);
+    // Asked for the rows that carry one, and only those ids drawn.
+    expect(d.actions).toHaveBeenCalledWith("fx", "work", "ABC-1");
+    expect(d.actions).not.toHaveBeenCalledWith("fx", "work", "ABC-2");
+    expect(row(v, "ABC-2").querySelector(".chappa-dt-primary")!.childElementCount).toBe(0);
+    expect(v.host.querySelector<HTMLElement>(".chappa-dt")!.style.getPropertyValue("--dt-acts-w")).not.toBe("");
+    expect(d.run).not.toHaveBeenCalled();
+    // A click runs it (and does not open the row).
+    row(v, "ABC-1").querySelector<HTMLButtonElement>('.chappa-dt-primary [data-action="approve"]')!.click();
+    await FLUSH();
+    expect(detail(v).dataset.id).toBeUndefined();
+    v.dispose();
+  });
+
+  it("a table layout: the declared columns and cells, sortable headers cycling the order, rows still opening the detail", async () => {
+    const layout = {
+      table: true,
+      columns: [
+        { key: "key", label: "Key", sortable: true },
+        { key: "title", label: "Title", width: "wide" },
+        { key: "points", label: "Points", kind: "number", sortable: true },
+        { key: "reporter", label: "From", kind: "user" },
+      ],
+      sort: { key: "points", dir: "desc" },
+      primary: [],
+    };
+    const body = fixture("work");
+    body.items[0].cells = { points: 3 };
+    body.items[1].cells = { points: 8, reporter: "<b>Someone</b>" };
+    const v = new WorkView(deps());
+    v.update(input({ payloads: [payload("fx", body, { sourceLabel: "Fixture" })], sources: [declaring({ layout })] }));
+    showAll(v);
+    const table = v.host.querySelector<HTMLElement>(".chappa-dt")!;
+    expect(table.dataset.layout).toBe("table");
+    expect(table.style.getPropertyValue("--lt-cols")).toContain("minmax(200px,3fr)");
+    const heads = () => [...v.host.querySelectorAll<HTMLElement>(".chappa-lt-cols [role=columnheader]")];
+    expect(heads().map((h) => [h.textContent, h.getAttribute("aria-sort")])).toEqual([
+      ["Key", "none"],
+      ["Title", null],
+      ["Points▼", "descending"],
+      ["From", null],
+    ]);
+    const r1 = row(v, "ABC-1");
+    expect([...r1.querySelectorAll<HTMLElement>(".chappa-lt-cell")].map((c) => c.textContent)).toEqual(["ABC-1", "Add a health route to api", "3", "Sam"]);
+    expect(row(v, "ABC-2").querySelector('[data-col="reporter"]')?.textContent).toBe("<b>Someone</b>");
+    expect(row(v, "ABC-2").querySelector("b")).toBeNull();
+    // The title is the row's button: a click (or Enter on it) opens the detail.
+    const title = r1.querySelector<HTMLButtonElement>('[data-col="title"] .chappa-sv-title')!;
+    title.click();
+    await FLUSH();
+    expect(detail(v).dataset.id).toBe("fx|ABC-1");
+    expect(table.style.getPropertyValue("--lt-cols-narrow").split(" minmax").length).toBe(3);
+    v.dispose();
+  });
+
+  it("a table's rows sort within their group: the declared order first, then a header cycles up, down and as sent", () => {
+    const layout = { table: true, columns: [{ key: "key", label: "Key", sortable: true }, { key: "points", label: "Points", kind: "number", sortable: true }], sort: { key: "points", dir: "desc" }, primary: [] };
+    const item = (key: string, points: number | null) => ({ key, title: key, status: { label: "To do", category: "todo" }, ...(points === null ? {} : { cells: { points } }) });
+    const body = { freshness: { asOf: "2026-01-15T10:00:00Z" }, items: [item("T-2", 5), item("T-1", null), item("T-3", 9), item("T-4", 1)] };
+    const v = new WorkView(deps());
+    v.update(input({ payloads: [payload("fx", body, { sourceLabel: "Fixture" })], sources: [declaring({ layout })] }));
+    const order = () => [...v.host.querySelectorAll<HTMLElement>(".chappa-work-row")].map((r) => r.dataset.key);
+    const head = (i: number) => v.host.querySelectorAll<HTMLElement>(".chappa-lt-cols [role=columnheader]")[i];
+    expect(order()).toEqual(["T-3", "T-2", "T-4", "T-1"]);
+    head(1).querySelector("button")!.click();
+    expect([head(1).getAttribute("aria-sort"), order()]).toEqual(["none", ["T-2", "T-1", "T-3", "T-4"]]);
+    head(1).querySelector("button")!.click();
+    expect([head(1).getAttribute("aria-sort"), order()]).toEqual(["ascending", ["T-4", "T-2", "T-3", "T-1"]]);
+    head(0).querySelector("button")!.click();
+    expect([head(0).getAttribute("aria-sort"), head(1).getAttribute("aria-sort"), order()]).toEqual(["ascending", "none", ["T-1", "T-2", "T-3", "T-4"]]);
+    // The order picked stays across a poll.
+    v.update(input({ payloads: [payload("fx", body, { sourceLabel: "Fixture" })], sources: [declaring({ layout })], versions: { fx: 2 } }));
+    expect(order()).toEqual(["T-1", "T-2", "T-3", "T-4"]);
+    v.dispose();
+  });
+});
