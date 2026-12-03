@@ -483,6 +483,15 @@ theme_files_are_listed_capped_and_never_interpreted
 an_imported_theme_gets_a_safe_new_file_name
 theme_name_keeps_only_names_the_app_can_mean
 
+# A source's issue keys: the pattern is a small grammar with no way to
+# backtrack, and the URL a key opens is on a host the source declared,
+# https or this machine, with the key after the host; a bad one refuses
+# the manifest.
+issue_key_patterns_outside_the_grammar_are_refused
+finding_keys_is_one_pass_on_hostile_text
+the_issue_url_must_open_on_a_declared_host_with_the_key_after_it
+issue_keys_are_checked_against_the_declared_hosts_when_the_manifest_is_read
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -555,6 +564,18 @@ a theme file can set the chart palette, frame, band opacity and height; out-of-g
 no HTML gets in through a table's columns, cells, links or metrics
 a cell's link opens only through the checked opener, with the section's source
 names the folder a source's trust covers on its row
+
+# Issue keys and the Environment header are data: keys link only for a
+# trusted source and a declared host, the pattern never reaches RegExp, a
+# stack's hostname is a link only on a declared host, and nothing a
+# source sends is drawn as HTML.
+issue key patterns outside the grammar are refused
+finding keys is one pass on hostile text
+issue key links only for a declared host and a trusted source; plain text otherwise
+draws text as text, keys as links through the checked opener, and nothing as HTML
+an untrusted source's keys, or keys with no rule, stay plain text
+the hostname is a link only on a host the source declared
+everything a source sends in the header stays text
 
 [node]
 gh missing gives an empty list and one clear error

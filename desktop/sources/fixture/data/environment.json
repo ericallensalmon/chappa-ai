@@ -103,6 +103,42 @@
         { "label": "Memory", "value": "6.1 GiB free" }
       ],
       "more": { "label": "Show disks", "rows": [{ "label": "Disk", "value": "40 GiB free" }] }
+    },
+    {
+      "id": "runner",
+      "title": "Runner",
+      "kind": "meta",
+      "severity": "info",
+      "rows": [
+        { "label": "Hostname", "value": "dev.example.test", "placement": "header", "links": [{ "label": "dev.example.test", "url": "https://dev.example.test/" }] },
+        { "label": "Bound item", "value": "ABC-1", "placement": "header" },
+        { "label": "Channel", "value": "nightly", "placement": "header" },
+        { "label": "Instance", "value": "env-0" },
+        { "label": "Slot", "value": "0 of 2" },
+        { "label": "Ports", "value": "14000-14099" }
+      ]
+    },
+    {
+      "id": "checks",
+      "title": "Checks",
+      "rows": [
+        { "label": "Engine", "value": "running", "severity": "ok" },
+        { "label": "Hosts entry", "value": "present", "severity": "ok" },
+        { "label": "Endpoints", "value": "1 of 3 answer", "severity": "warning" },
+        { "label": "Definition", "value": "changed since bring-up", "severity": "problem" },
+        { "label": "Engine", "value": "running", "severity": "ok" }
+      ]
+    },
+    {
+      "id": "network",
+      "title": "Network",
+      "severity": "info",
+      "placement": "details",
+      "rows": [
+        { "label": "VPN", "value": "off (optional)" },
+        { "label": "Bridge", "value": "chappa-env-0" }
+      ],
+      "actions": [{ "kind": "endpoint", "id": "vpn-connect", "label": "Connect", "mutates": false }]
     }
   ],
   "alerts": [

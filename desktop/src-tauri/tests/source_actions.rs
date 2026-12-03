@@ -653,11 +653,11 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
         .sources
         .actions(sid, "environment", None, &deps.tools.list(), &roots)
         .unwrap();
-    // The stack-wide actions are the view's own too; a group's are under
-    // the group's id.
+    // The stack-wide actions are the view's own too (as are its banners'
+    // and facts'); a group's are under the group's id.
     assert_eq!(
         env_own.iter().map(|a| a.action.id()).collect::<Vec<_>>(),
-        ["bring-up", "check-images"]
+        ["bring-up", "check-images", "vpn-connect"]
     );
     let jobs = deps
         .sources

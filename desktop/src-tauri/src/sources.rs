@@ -49,11 +49,14 @@ pub mod actions;
 pub mod client;
 pub mod guard;
 pub mod identity;
+pub mod issue_keys;
 pub mod links;
 pub mod manifest;
 pub mod owner_updates;
 pub mod store;
 pub mod verdicts;
+
+use issue_keys::IssueKeys;
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
@@ -3500,6 +3503,10 @@ pub struct SourceDto {
     /// ("Trusted by the folder tools/status"); `None` when that is not a
     /// folder (an attached source, one held by Node to its own files).
     pub trust_folder: Option<String>,
+    /// The manifest's checked `issueKeys`: keys of this source found in
+    /// other rows' text link to its tracker (the webview applies it only
+    /// while the source is trusted).
+    pub issue_keys: Option<IssueKeys>,
 }
 
 /// One job a source started with a 202 reply: polled (`run: false`) or
@@ -3632,6 +3639,7 @@ fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
             .launch_content
             .as_ref()
             .and_then(LaunchContent::folder_line),
+        issue_keys: state.manifest.as_ref().and_then(|m| m.issue_keys.clone()),
     }
 }
 

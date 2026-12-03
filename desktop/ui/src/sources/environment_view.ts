@@ -39,10 +39,13 @@ import {
   type EnvStatus,
   type EnvironmentModel,
   type FactPair,
+  type QuietHeader,
 } from "./environment_model";
+import { onDeclaredHost, paintLinkedText, type IssueLinkSource } from "./issue_links";
 import { withPanels } from "./panel_view";
-import { SectionsBlock, paintBanners } from "./sections";
-import type { Section } from "./types";
+import type { Tone } from "./prs_model";
+import { SectionsBlock, actionIds, linkButton, paintBanners } from "./sections";
+import type { Section, Severity } from "./types";
 import { ActionsCell, ViewFrame, chipEl, openChecked, paintEmpty, placeAt, truncate, type SourceViewDeps, type Subpage } from "./view_common";
 
 export interface EnvironmentViewInput {
@@ -54,6 +57,9 @@ export interface EnvironmentViewInput {
   unserved?: string;
   /** Bumped per source whenever its payload was re-read. */
   versions: Record<string, number>;
+  /** The listed sources: the hosts each may link to (the identity line's
+   *  hostname is a link only on one of them) and their issue keys. */
+  sources?: readonly IssueLinkSource[];
 }
 
 /** The table's columns, in order (the last, unlabelled, holds the row's
@@ -158,6 +164,33 @@ export const ENVIRONMENT_CSS = `
 .chappa-env-page-links{display:flex;flex-wrap:wrap;gap:6px;}
 .chappa-env-page-links .chappa-env-link{font-size:var(--ui-size-small);}
 .chappa-env-gone{font:var(--ui-size-small) var(--ui-font-sans);color:var(--env-warn);}
+.chappa-env-verdict{border:1px solid var(--env-faint);border-radius:10px;background:none;padding:0 9px;line-height:18px;color:var(--env-muted);font:600 var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;}
+.chappa-env-verdict[data-tone="ok"]{border-color:var(--env-ok);color:var(--env-ok);}
+.chappa-env-verdict[data-tone="warn"]{border-color:var(--env-warn);color:var(--env-warn);}
+.chappa-env-verdict[data-tone="bad"]{border-color:var(--env-bad);color:var(--env-bad);}
+.chappa-env-verdict[aria-expanded="true"]{background:var(--env-head-bg);}
+.chappa-env-qchips{display:flex;flex-wrap:wrap;gap:3px 4px;align-items:center;font:var(--ui-size-caption) var(--ui-font-sans);}
+.chappa-env-qchips:empty{display:none;}
+.chappa-env-counts{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;font:var(--ui-size-caption) var(--ui-font-sans);color:var(--env-muted);}
+.chappa-env-count[data-tone="bad"]{color:var(--env-bad);}
+.chappa-env-count[data-tone="warn"]{color:var(--env-warn);}
+.chappa-env-sep{opacity:.6;}
+.chappa-env-nd,.chappa-env-details-toggle{border:0;background:none;padding:0;color:var(--env-link);font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;}
+.chappa-env-nd:hover,.chappa-env-details-toggle:hover{text-decoration:underline;}
+.chappa-env-identity{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;min-width:0;font:var(--ui-size-caption) var(--ui-font-sans);color:var(--env-faint);}
+.chappa-env-identity:empty{display:none;}
+.chappa-env-host{border:0;background:none;padding:0;color:var(--env-link);font:var(--ui-size-caption) var(--ui-font-mono);cursor:pointer;}
+.chappa-env-host:hover{text-decoration:underline;}
+.chappa-env-checks,.chappa-env-qdetails{display:flex;flex-direction:column;gap:6px;padding:6px 8px;border:1px solid var(--env-line);border-radius:5px;font:var(--ui-size-small) var(--ui-font-sans);}
+.chappa-env-check{display:flex;align-items:baseline;gap:6px;border:0;background:none;padding:0;color:var(--env-fg);font:inherit;text-align:left;}
+button.chappa-env-check{cursor:pointer;}
+.chappa-env-check-mark{flex:none;width:12px;font-weight:600;color:var(--env-muted);}
+.chappa-env-check[data-tone="ok"] .chappa-env-check-mark{color:var(--env-ok);}
+.chappa-env-check[data-tone="warn"] .chappa-env-check-mark{color:var(--env-warn);}
+.chappa-env-check[data-tone="bad"] .chappa-env-check-mark{color:var(--env-bad);}
+.chappa-env-qdetails-title{font-weight:600;color:var(--env-muted);}
+.chappa-env-qdetails .chappa-env-page-grid{gap:2px 14px;}
+.chappa-env-qdetails .chappa-sv-actions:empty{display:none;}
 `;
 
 let stylesInjected = false;
@@ -215,10 +248,27 @@ interface BlockRefs {
   banners: HTMLElement;
   alerts: HTMLElement;
   toggle: HTMLButtonElement;
+  /** The quieter header's parts (hidden for a source without severities). */
+  verdict: HTMLButtonElement;
+  qchips: HTMLElement;
+  counts: HTMLElement;
+  identity: HTMLElement;
+  checks: HTMLElement;
+  details: HTMLElement;
+  /** A Details section's actions, per section id, kept across repaints. */
+  detailActions: Map<string, ActionsCell>;
   table: HTMLElement;
   groups: HTMLElement;
   sig: string;
   block: EnvBlock | null;
+}
+
+const SEVERITY_TONE: Record<Severity, Tone> = { ok: "ok", warning: "warn", problem: "bad", info: "muted" };
+const SEVERITY_MARK: Record<Severity, string> = { ok: "✓", warning: "!", problem: "✗", info: "·" };
+
+/** The quieter header's not-deployed count, which is its toggle. */
+export function notDeployedCountText(n: number, shown: boolean): string {
+  return `${n} not deployed ${shown ? "▾" : "▸"}`;
 }
 
 interface GroupRefs {
@@ -254,6 +304,16 @@ const el = (tag: string, cls: string): HTMLElement => {
   return e;
 };
 
+/** A text button of the header; pressing it leaves focus where it was. */
+function smallButton(cls: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = cls;
+  b.addEventListener("mousedown", (e) => e.preventDefault());
+  b.addEventListener("click", onClick);
+  return b;
+}
+
 const rowTarget = (row: EnvRow): ActionTarget => ({ sourceId: row.sourceId, sourceLabel: row.sourceLabel, view: "environment", key: row.id });
 
 /** A row's own actions: its `actions` (a section's are on its page). */
@@ -274,6 +334,9 @@ export class EnvironmentView {
   private readonly metaOpen = new Set<string>();
   /** Sources whose problem banner lists every row. */
   private readonly problemsOpen = new Set<string>();
+  /** Sources whose verdict shows its checks, and whose Details are open. */
+  private readonly checksOpen = new Set<string>();
+  private readonly detailsOpen = new Set<string>();
   private input: EnvironmentViewInput | null = null;
   /** A focus asked for before the row exists (the first answer pending). */
   private pendingFocus: { id: string; sourceId?: string } | null = null;
@@ -481,7 +544,16 @@ export class EnvironmentView {
       this.setNotDeployed(sourceId, !this.notDeployedShown(sourceId));
       this.paint();
     });
-    head.append(titleline, meta, facts, statusDetails.el, wait, problems, banners, alerts, toggle);
+    const verdict = smallButton("chappa-env-verdict", () => this.flip(this.checksOpen, sourceId));
+    const qchips = el("span", "chappa-env-qchips");
+    titleline.insertBefore(verdict, chips);
+    titleline.insertBefore(qchips, chips);
+    const counts = el("div", "chappa-env-counts");
+    const identity = el("div", "chappa-env-identity");
+    const checks = el("div", "chappa-env-checks");
+    checks.setAttribute("role", "list");
+    const details = el("div", "chappa-env-qdetails");
+    head.append(titleline, meta, counts, identity, facts, checks, details, statusDetails.el, wait, problems, banners, alerts, toggle);
     const table = el("div", "chappa-env-table");
     table.setAttribute("role", "table");
     const cols = el("div", "chappa-env-cols chappa-env-grid");
@@ -510,6 +582,13 @@ export class EnvironmentView {
       banners,
       alerts,
       toggle,
+      verdict,
+      qchips,
+      counts,
+      identity,
+      checks,
+      details,
+      detailActions: new Map(),
       table,
       groups,
       sig: "",
@@ -525,7 +604,8 @@ export class EnvironmentView {
     const own: ActionTarget = { sourceId: b.sourceId, sourceLabel: b.sourceLabel, view: "environment", key: null };
     refs.actions.load(b.actionIds.length ? [own] : [], version, b.actionIds);
     paintBanners(refs.banners, this.ui, b.banners.map((banner) => ({ banner, ctx: { sourceId: b.sourceId, target: own, version } })));
-    const open = b.statuses.filter((s) => this.statusShown(b.sourceId, s));
+    const quiet = b.quiet;
+    const open = b.statuses.filter((s) => this.statusShown(b.sourceId, s, quiet !== null));
     refs.statusDetails.update(
       open.map((s) => s.section),
       { sourceId: b.sourceId, target: own, version },
@@ -533,6 +613,10 @@ export class EnvironmentView {
     const shown = this.notDeployedShown(b.sourceId);
     const metaOpen = this.metaOpen.has(b.sourceId);
     const problemsOpen = this.problemsOpen.has(b.sourceId);
+    const checksOpen = this.checksOpen.has(b.sourceId);
+    const detailsOpen = this.detailsOpen.has(b.sourceId);
+    if (quiet && detailsOpen) this.loadDetailActions(refs, quiet, own, version);
+    const hosts = this.hostsOf(b.sourceId);
     const sig = JSON.stringify([
       b.sourceLabel,
       b.hasData,
@@ -548,10 +632,37 @@ export class EnvironmentView {
       shown,
       metaOpen,
       problemsOpen,
+      quiet,
+      checksOpen,
+      detailsOpen,
+      hosts,
+      this.input?.sources?.map((s) => [s.id, s.trusted, s.issueKeys ?? null]) ?? null,
     ]);
     if (sig === refs.sig) return;
     refs.sig = sig;
     refs.source.textContent = b.sourceLabel;
+    // The quieter header takes the place of the count chips, the facts
+    // line, the meta line and the not-deployed checkbox.
+    refs.verdict.hidden = quiet === null;
+    refs.qchips.hidden = quiet === null;
+    refs.counts.hidden = quiet === null;
+    refs.identity.hidden = quiet === null;
+    refs.checks.hidden = quiet === null || !checksOpen;
+    refs.details.hidden = quiet === null || !detailsOpen;
+    refs.chips.hidden = quiet !== null;
+    refs.facts.hidden = quiet !== null;
+    if (quiet) {
+      refs.meta.hidden = true;
+      refs.toggle.hidden = true;
+      this.paintQuiet(refs, b, quiet, { shown, checksOpen, detailsOpen, open });
+      refs.wait.textContent = b.hasData ? "" : `Waiting for the first answer from ${b.sourceLabel}.`;
+      this.paintProblems(refs.problems, b, problemsOpen);
+      paintAlerts(
+        refs.alerts,
+        b.alerts.filter((a) => !a.state),
+      );
+      return;
+    }
     refs.chips.textContent = "";
     for (const c of b.chips) refs.chips.appendChild(chipEl(c));
     const meta = metaText(b.meta);
@@ -599,25 +710,200 @@ export class EnvironmentView {
   }
 
   /** Whether a status section shows its rows: as the user left it, else
-   *  open exactly when something is not ok. */
-  private statusShown(sourceId: string, s: EnvStatus): boolean {
-    return this.statusOpen.get(this.statusKey(sourceId, s)) ?? s.tone !== "ok";
+   *  open exactly when something is not ok. Under the quieter header they
+   *  start closed: its chip already says what is wrong. */
+  private statusShown(sourceId: string, s: EnvStatus, quiet = false): boolean {
+    return this.statusOpen.get(this.statusKey(sourceId, s)) ?? (!quiet && s.tone !== "ok");
   }
 
-  private statusEl(sourceId: string, s: EnvStatus, open: boolean): HTMLButtonElement {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chappa-env-status";
+  private flip(set: Set<string>, sourceId: string): void {
+    if (set.has(sourceId)) set.delete(sourceId);
+    else set.add(sourceId);
+    this.paint();
+  }
+
+  /** The hosts a source may link to, as its trusted manifest declares them. */
+  private hostsOf(sourceId: string): readonly string[] {
+    const s = this.input?.sources?.find((x) => x.id === sourceId);
+    return s?.trusted ? (s.trust?.linkHosts ?? []) : [];
+  }
+
+  /** Each Details section's own actions, judged as the view's (no key). */
+  private loadDetailActions(refs: BlockRefs, quiet: QuietHeader, own: ActionTarget, version: string): void {
+    for (const { section } of quiet.details) {
+      const ids = actionIds(section.actions);
+      if (!ids.length) continue;
+      let cell = refs.detailActions.get(section.id);
+      if (!cell) {
+        cell = new ActionsCell(this.ui);
+        refs.detailActions.set(section.id, cell);
+      }
+      cell.load([own], version, ids);
+    }
+  }
+
+  /** The quieter header: verdict and the entries that are not ok beside
+   *  it, the counts once as text (the not-deployed count is its toggle),
+   *  one identity line, and the checks and Details it opens. */
+  private paintQuiet(
+    refs: BlockRefs,
+    b: EnvBlock,
+    q: QuietHeader,
+    st: { shown: boolean; checksOpen: boolean; detailsOpen: boolean; open: EnvStatus[] },
+  ): void {
+    const sourceId = b.sourceId;
+    // An entry's badge is its own copy of the section's: match by id.
+    const isOpen = (s: EnvStatus): boolean => st.open.some((o) => o.id === s.id);
+    refs.verdict.textContent = q.verdict.text;
+    refs.verdict.dataset.tone = q.verdict.tone;
+    refs.verdict.title = `${q.verdict.title}\n${st.checksOpen ? "Hide" : "Show"} the checks`;
+    refs.verdict.setAttribute("aria-expanded", String(st.checksOpen));
+
+    refs.qchips.textContent = "";
+    for (const e of q.chips) {
+      if (e.status) {
+        refs.qchips.appendChild(this.statusEl(sourceId, e.status, isOpen(e.status), SEVERITY_TONE[e.severity]));
+        continue;
+      }
+      const chip = el("span", "chappa-env-fact chappa-env-qchip");
+      chip.dataset.tone = SEVERITY_TONE[e.severity];
+      chip.dataset.entry = e.id;
+      const label = document.createElement("b");
+      label.textContent = `${e.label}:`;
+      chip.append(label, e.value);
+      chip.title = `${e.section}: ${e.label} ${e.value}`;
+      refs.qchips.appendChild(chip);
+    }
+    for (const c of b.jobs) if (c.tone !== "ok") refs.qchips.appendChild(chipEl(c));
+
+    refs.counts.textContent = "";
+    const sep = (): void => {
+      if (!refs.counts.firstChild) return;
+      const s = el("span", "chappa-env-sep");
+      s.textContent = "·";
+      refs.counts.appendChild(s);
+    };
+    for (const c of q.counts) {
+      sep();
+      const span = el("span", "chappa-env-count");
+      span.dataset.count = c.key;
+      span.dataset.tone = c.tone;
+      span.textContent = c.text;
+      span.title = c.title;
+      refs.counts.appendChild(span);
+    }
+    if (b.notDeployed > 0) {
+      sep();
+      const nd = smallButton("chappa-env-nd", () => {
+        this.setNotDeployed(sourceId, !this.notDeployedShown(sourceId));
+        this.paint();
+      });
+      nd.textContent = notDeployedCountText(b.notDeployed, st.shown);
+      nd.title = `${st.shown ? "Hide" : "Show"} the components that are not deployed`;
+      nd.setAttribute("aria-pressed", String(st.shown));
+      refs.counts.appendChild(nd);
+    }
+    if (q.details.length || b.facts.length) {
+      sep();
+      const more = smallButton("chappa-env-details-toggle", () => this.flip(this.detailsOpen, sourceId));
+      more.textContent = `Details ${st.detailsOpen ? "▴" : "▾"}`;
+      more.title = "Instance, ports, definition and the rest of what the stack reports";
+      more.setAttribute("aria-expanded", String(st.detailsOpen));
+      refs.counts.appendChild(more);
+    }
+
+    refs.identity.textContent = "";
+    const hosts = this.hostsOf(sourceId);
+    for (const e of q.identity) {
+      if (refs.identity.firstChild) {
+        const s = el("span", "chappa-env-sep");
+        s.textContent = "·";
+        refs.identity.appendChild(s);
+      }
+      const text = e.value || e.label;
+      // The hostname opens the stack in the browser, and only on a host
+      // the source declared: anything else is plain text.
+      if (e.link && onDeclaredHost(e.link.url, hosts)) {
+        const url = e.link.url;
+        const a = smallButton("chappa-env-host", () => openChecked(this.deps, sourceId, url));
+        a.dataset.url = url;
+        a.textContent = text;
+        a.title = `${e.label}: open ${url} in the browser`;
+        refs.identity.appendChild(a);
+        continue;
+      }
+      const span = el("span", "chappa-env-ident");
+      span.dataset.entry = e.id;
+      span.title = e.label;
+      paintLinkedText(span, text, this.input?.sources, this.deps);
+      refs.identity.appendChild(span);
+    }
+
+    refs.checks.textContent = "";
+    if (st.checksOpen) {
+      for (const e of q.checks) {
+        const line = e.status ? smallButton("chappa-env-check", () => this.toggleStatus(sourceId, e.status!, isOpen(e.status!))) : el("div", "chappa-env-check");
+        line.setAttribute("role", "listitem");
+        line.dataset.tone = SEVERITY_TONE[e.severity];
+        line.dataset.entry = e.id;
+        const mark = el("span", "chappa-env-check-mark");
+        mark.textContent = SEVERITY_MARK[e.severity];
+        const label = el("span", "chappa-env-check-text");
+        label.textContent = e.value ? `${e.label}: ${e.value}` : e.label;
+        line.append(mark, label);
+        line.title = e.section;
+        refs.checks.appendChild(line);
+      }
+      if (!q.checks.length) {
+        const none = el("div", "chappa-env-check");
+        none.textContent = b.problems.length ? "No other checks reported." : "No checks reported; every component is as wanted.";
+        refs.checks.appendChild(none);
+      }
+    }
+
+    refs.details.textContent = "";
+    if (st.detailsOpen) {
+      for (const { section, entries } of q.details) {
+        const title = el("div", "chappa-env-qdetails-title");
+        title.textContent = section.title;
+        const grid = document.createElement("dl");
+        grid.className = "chappa-env-page-grid";
+        grid.dataset.section = section.id;
+        for (const e of entries) {
+          const dt = document.createElement("dt");
+          dt.textContent = e.label;
+          const dd = document.createElement("dd");
+          dd.dataset.entry = e.id;
+          if (e.link) dd.appendChild(linkButton(this.deps, sourceId, { label: e.value || e.link.label, url: e.link.url }));
+          else paintLinkedText(dd, e.value, this.input?.sources, this.deps);
+          grid.append(dt, dd);
+        }
+        refs.details.append(title, grid);
+        const cell = refs.detailActions.get(section.id);
+        if (cell && actionIds(section.actions).length) refs.details.appendChild(cell.el);
+      }
+      if (b.facts.length) {
+        const all = smallButton("chappa-env-details-link", () => this.openFacts(sourceId));
+        all.textContent = "Every fact, with its actions";
+        refs.details.appendChild(all);
+      }
+    }
+  }
+
+  private toggleStatus(sourceId: string, s: EnvStatus, open: boolean): void {
+    this.statusOpen.set(this.statusKey(sourceId, s), !open);
+    this.paint();
+  }
+
+  /** A status badge; `tone` overrides the section's own (a source's
+   *  `severity` decides it under the quieter header). */
+  private statusEl(sourceId: string, s: EnvStatus, open: boolean, tone: Tone = s.tone): HTMLButtonElement {
+    const b = smallButton("chappa-env-status", () => this.toggleStatus(sourceId, s, open));
     b.dataset.status = s.id;
-    b.dataset.tone = s.tone;
+    b.dataset.tone = tone;
     b.textContent = s.text;
     b.title = `${s.title}: ${open ? "hide" : "show"} the details`;
     b.setAttribute("aria-expanded", String(open));
-    b.addEventListener("mousedown", (e) => e.preventDefault());
-    b.addEventListener("click", () => {
-      this.statusOpen.set(this.statusKey(sourceId, s), !open);
-      this.paint();
-    });
     return b;
   }
 

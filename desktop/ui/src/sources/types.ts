@@ -425,6 +425,15 @@ export type Cell =
   | number
   | { text?: string; value?: number; unit?: string; tone?: SectionTone; link?: Link; metric?: Metric; sort?: string | number };
 
+/** How an Environment status entry reads: `ok` folds into the header's
+ *  verdict, `warning` / `problem` show beside it (and raise it), `info` is
+ *  context, listed under Details. */
+export type Severity = "ok" | "warning" | "problem" | "info";
+
+/** Where an Environment status entry is drawn: in the header (a chip, or
+ *  for `info` the identity line), or only under Details. */
+export type Placement = "header" | "details";
+
 /** One row of a section. */
 export interface SectionRow {
   label: string;
@@ -438,6 +447,10 @@ export interface SectionRow {
   /** Drawn in place of `value` (send `value` too, as a summary for app
    *  versions that do not draw metrics). */
   metric?: Metric;
+  /** In an Environment fact: what the entry says about the stack. A
+   *  stack whose facts carry any `severity` gets the quieter header. */
+  severity?: Severity;
+  placement?: Placement;
 }
 
 /** A titled block of label/value rows. */
@@ -455,6 +468,10 @@ export interface Section {
   /** Set: the Environment header shows the section as one badge
    *  ("Data: clean ✓") opening its rows. */
   status?: { label: string; text: string; tone: SectionTone };
+  /** In an Environment fact: the severity of its `status` badge and the
+   *  default of its rows'; `placement` likewise. */
+  severity?: Severity;
+  placement?: Placement;
   /** Set: the rows are drawn as a table with these columns (cells by key);
    *  the Environment header leaves the section out, its details page
    *  shows it. */
@@ -571,6 +588,12 @@ export interface Manifest {
    *  needs `confirm`, where `{key}`, `{title}` and `{source}` are filled by
    *  the app). Part of what the user trusts. */
   itemActions?: (Extract<Action, { kind: "endpoint" }> & { on: { view: "work" | "prs"; sources: string[] | "*" } })[];
+  /** This source's tracker keys, linked wherever the app draws a PR's
+   *  title or branch. `pattern` is the small key grammar (letters, digits,
+   *  `-_#!`, `\d`, `[A-Z0-9_]` sets, `{n}` / `{n,m}` counts up to 32);
+   *  `url` holds `{key}` once, after a host from `linkHosts`. A bad entry
+   *  makes the manifest unusable. */
+  issueKeys?: { pattern: string; url: string };
 }
 
 /** One input of an endpoint action: a choice, several choices, one line of

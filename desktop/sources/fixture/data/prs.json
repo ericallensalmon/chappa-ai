@@ -186,7 +186,7 @@
       "repo": "owner/repo",
       "number": "#5",
       "url": "https://registry.example/owner/repo/pull/5",
-      "title": "Change 5",
+      "title": "Change 5, follows up ABC-77",
       "sourceBranch": "feature/ABC-3-queue",
       "author": {
         "id": "u-alex",

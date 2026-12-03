@@ -35,6 +35,7 @@ import type * as ipc from "../ipc";
 import { mountPageHeader } from "../page_header";
 import { blockedBanner, markDataSafety } from "./data_safety";
 import { formatAgo } from "../record_pane";
+import { paintLinkedText } from "./issue_links";
 import { LocalStatusBlock } from "./local_status";
 import type { ActionTarget } from "./needs_you";
 import { withPanels, type PanelPage } from "./panel_view";
@@ -638,7 +639,7 @@ export class WorkView {
     else delete r.el.dataset.accent;
     r.active.hidden = !row.active;
     r.key.textContent = row.key;
-    r.title.textContent = row.hasTitle ? row.title : "(no title)";
+    paintLinkedText(r.title, row.hasTitle ? row.title : "(no title)", input.sources, this.deps);
     r.title.title = row.title;
     r.meta.textContent = meta;
     r.meta.title = meta;

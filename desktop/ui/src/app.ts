@@ -7662,6 +7662,7 @@ export class App {
         servedBy: servedBy(this.viewsData.current, "environment").map((s) => s.label),
         unserved: unservedText(this.viewsData.current, "environment", "an environment"),
         versions: this.viewsData.versions(),
+        sources: this.viewsData.current.sources,
       });
     }
     if (this.prsView?.active) {

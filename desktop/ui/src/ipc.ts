@@ -2014,6 +2014,17 @@ export interface SourceDto {
    *  ("Trusted by the folder tools/status"). Absent or null when that is
    *  not a folder, and from listings of older builds. */
   trustFolder?: string | null;
+  /** The manifest's checked `issueKeys`: where this source's keys found in
+   *  other rows' text link. Absent or null when it declares none, and from
+   *  listings of older builds. */
+  issueKeys?: SourceIssueKeysDto | null;
+}
+
+/** A source's issue-key rule: a pattern in the small key grammar and the
+ *  URL a key opens (one `{key}`, on one of the source's link hosts). */
+export interface SourceIssueKeysDto {
+  pattern: string;
+  url: string;
 }
 
 export type SourcePromptPolicy = "first_time" | "always";

@@ -17,7 +17,7 @@ import type { ActionTarget } from "./needs_you";
 import { oneLine, readBadges, type Chip, type Tone } from "./prs_model";
 import { nextSort, readCells, readColumns, readSort, ROWS_MAX, type SortState } from "./table";
 import { metricEl, tableEl } from "./table_view";
-import type { Action, Banner, Link, Section, SectionRow, SectionTone } from "./types";
+import type { Action, Banner, Link, Placement, Section, SectionRow, SectionTone, Severity } from "./types";
 import { ActionsCell, chipEl, openChecked, type SourceViewDeps } from "./view_common";
 
 type Row = SectionRow;
@@ -36,6 +36,21 @@ const SECTION_TONES: ReadonlySet<string> = new Set(["ok", "warn", "bad", "muted"
 
 /** A section or row tone as sent, or null when it is not one. */
 const sectionTone = (v: unknown): SectionTone | null => (typeof v === "string" && SECTION_TONES.has(v) ? (v as SectionTone) : null);
+
+const SEVERITIES: ReadonlySet<string> = new Set(["ok", "warning", "problem", "info"]);
+const PLACEMENTS: ReadonlySet<string> = new Set(["header", "details"]);
+
+/** An Environment entry's `severity` / `placement` as sent; anything else
+ *  reads as absent. */
+const severityOf = (v: unknown): Severity | null => (typeof v === "string" && SEVERITIES.has(v) ? (v as Severity) : null);
+const placementOf = (v: unknown): Placement | null => (typeof v === "string" && PLACEMENTS.has(v) ? (v as Placement) : null);
+
+/** The `severity` and `placement` fields, only those that read. */
+const marks = (v: Record<string, unknown>): { severity?: Severity; placement?: Placement } => {
+  const severity = severityOf(v.severity);
+  const placement = placementOf(v.placement);
+  return { ...(severity ? { severity } : {}), ...(placement ? { placement } : {}) };
+};
 
 // ---- reading --------------------------------------------------------------
 
@@ -67,6 +82,7 @@ function readRows(v: unknown, keys: readonly string[] | null = null): Row[] {
         ...(tone ? { tone } : {}),
         ...(metric ? { metric } : {}),
         ...(Object.keys(cells).length ? { cells } : {}),
+        ...marks(r),
       };
     });
 }
@@ -117,6 +133,7 @@ export function readSection(v: unknown): Section | null {
     ...(more && text(more.label) && moreRows.length ? { more: { label: text(more.label)!, rows: moreRows } } : {}),
     ...(actions.length ? { actions } : {}),
     ...(notices.length ? { notices } : {}),
+    ...marks(s),
   };
 }
 

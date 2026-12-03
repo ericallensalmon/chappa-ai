@@ -140,15 +140,22 @@ describe("environment model: blocks, groups, cells", () => {
     expect(m.blocks[0].alerts.length).toBe(3);
     // Facts and banners are read by the shared section reader: `more` stays
     // folded behind its label, a banner keeps its actions (the view's own).
-    expect(m.blocks[0].facts).toEqual([
-      {
-        id: "runtimes",
-        title: "Runtimes",
-        collapsed: false,
-        rows: [{ label: "Node", value: "22" }, { label: "Memory", value: "6.1 GiB free" }],
-        more: { label: "Show disks", rows: [{ label: "Disk", value: "40 GiB free" }] },
-      },
+    expect(m.blocks[0].facts[0]).toEqual({
+      id: "runtimes",
+      title: "Runtimes",
+      collapsed: false,
+      rows: [{ label: "Node", value: "22" }, { label: "Memory", value: "6.1 GiB free" }],
+      more: { label: "Show disks", rows: [{ label: "Disk", value: "40 GiB free" }] },
+    });
+    // `severity` and `placement` are read where they are sent.
+    expect(m.blocks[0].facts.map((s) => [s.id, s.severity ?? null, s.placement ?? null])).toEqual([
+      ["runtimes", null, null],
+      ["runner", "info", null],
+      ["checks", null, null],
+      ["network", "info", "details"],
     ]);
+    expect(m.blocks[0].facts[1].rows[0]).toMatchObject({ label: "Hostname", placement: "header" });
+    expect(m.blocks[0].facts[2].rows.map((r) => r.severity)).toEqual(["ok", "ok", "warning", "problem", "ok"]);
     expect(m.blocks[0].banners).toEqual([
       {
         id: "stale-images",
@@ -445,5 +452,111 @@ describe("the stack's jobs in the header", () => {
     expect(jobChips({ last: { label: "s", status: "interrupted" } })[0].tone).toBe("bad");
     // While one runs, the last one is not shown.
     expect(jobChips({ active: { label: "a", status: "running" }, last: { label: "b", status: "done" } }).length).toBe(1);
+  });
+});
+
+describe("the quieter status header", () => {
+  const quietOf = (b: EnvBlock) => b.quiet!;
+  const facts = (rows: Record<string, unknown>[], extra: Record<string, unknown>[] = []) => [{ id: "checks", title: "Checks", rows }, ...extra];
+
+  it("the fixture: one verdict, the counts once, only what is not ok beside it, the identity line, the rest under Details", () => {
+    const q = quietOf(buildEnvironmentModel([fx()]).blocks[0]);
+    // Four components down, one failing check; the alert on db restates a
+    // red component, the other two are warnings with the failing endpoint.
+    expect(q.verdict).toMatchObject({ text: "5 problems", tone: "bad", problems: 5, warnings: 3 });
+    expect(q.counts.map((c) => c.text)).toEqual(["2 up", "1 starting", "4 down", "1 stopped"]);
+    expect(q.chips.map((e) => `${e.severity}:${e.label}`)).toEqual(["problem:Definition", "warning:Endpoints"]);
+    expect(q.checks.map((e) => `${e.severity}:${e.label}`)).toEqual(["problem:Definition", "warning:Endpoints", "ok:Engine", "ok:Hosts entry"]);
+    expect(q.identity.map((e) => e.value)).toEqual(["dev.example.test", "ABC-1", "nightly"]);
+    expect(q.identity[0].link).toEqual({ label: "dev.example.test", url: "https://dev.example.test/" });
+    expect(q.details.map((d) => [d.section.id, d.entries.map((e) => e.label)])).toEqual([
+      ["runtimes", ["Node", "Memory", "Disk"]],
+      ["runner", ["Instance", "Slot", "Ports"]],
+      ["network", ["VPN", "Bridge"]],
+    ]);
+  });
+
+  it("a fact sent twice is said once", () => {
+    const b = buildEnvironmentModel([
+      env([{ id: "a", group: "g", state: "up" }], {
+        facts: facts([
+          { label: "Engine", value: "running", severity: "ok" },
+          { label: "Engine", value: "running", severity: "ok" },
+          { label: "Disk", value: "90%", severity: "warning" },
+        ], [{ id: "more", title: "More", rows: [{ label: "Disk", value: "90%", severity: "warning" }] }]),
+      }),
+    ]).blocks[0];
+    expect(quietOf(b).checks.map((e) => e.label)).toEqual(["Disk", "Engine"]);
+    expect(quietOf(b).chips.length).toBe(1);
+    expect(quietOf(b).verdict).toMatchObject({ text: "1 warning", tone: "warn" });
+  });
+
+  it("ok checks fold into the verdict; a failing one shows beside it and raises it", () => {
+    const at = (engine: string) =>
+      buildEnvironmentModel([env([{ id: "a", group: "g", state: "up" }], { facts: facts([{ label: "Engine", value: engine, severity: engine === "running" ? "ok" : "problem" }]) })]).blocks[0];
+    const healthy = quietOf(at("running"));
+    expect(healthy.verdict).toMatchObject({ text: "Healthy", tone: "ok" });
+    expect(healthy.chips).toEqual([]);
+    expect(healthy.checks.map((e) => e.label)).toEqual(["Engine"]);
+    const failing = quietOf(at("stopped"));
+    expect(failing.verdict).toMatchObject({ text: "1 problem", tone: "bad" });
+    expect(failing.chips.map((e) => `${e.label}: ${e.value}`)).toEqual(["Engine: stopped"]);
+    // Placed under Details, it still counts but does not shout.
+    const quietFail = buildEnvironmentModel([
+      env([], { facts: facts([{ label: "Engine", value: "stopped", severity: "problem", placement: "details" }]) }),
+    ]).blocks[0].quiet!;
+    expect(quietFail.chips).toEqual([]);
+    expect(quietFail.verdict.problems).toBe(1);
+    expect(quietFail.details[0].entries.map((e) => e.label)).toEqual(["Engine"]);
+  });
+
+  it("a one-off job counts as up when it ran, as down when it failed, and a failed one turns the verdict to a problem", () => {
+    const at = (state: string) =>
+      buildEnvironmentModel([
+        env(
+          [
+            { id: "api", group: "g", state: "up" },
+            { id: "seed", group: "g", kind: "oneshot", state },
+          ],
+          { facts: facts([{ label: "Engine", value: "running", severity: "ok" }]) },
+        ),
+      ]).blocks[0].quiet!;
+    expect(at("oneshot-ok").counts.map((c) => c.text)).toEqual(["2 up"]);
+    expect(at("oneshot-ok").verdict.text).toBe("Healthy");
+    expect(at("oneshot-failed").counts.map((c) => c.text)).toEqual(["1 up", "1 down"]);
+    expect(at("oneshot-failed").verdict).toMatchObject({ text: "1 problem", tone: "bad" });
+  });
+
+  it("info entries go under Details unless placed in the header; a status section is one entry by its tone", () => {
+    const q = buildEnvironmentModel([
+      env([], {
+        facts: [
+          { id: "about", title: "About", kind: "meta", rows: [{ label: "Channel", value: "beta", severity: "info", placement: "header" }, { label: "Slot", value: "1" }] },
+          { id: "data", title: "Data", severity: "info", status: { label: "Data", text: "dirty", tone: "bad" }, rows: [{ label: "Tables", value: "3" }] },
+          { id: "scan", title: "Scan", status: { label: "Scan", text: "clean", tone: "ok" }, rows: [{ label: "Files", value: "12" }] },
+        ],
+      }),
+    ]).blocks[0].quiet!;
+    expect(q.identity.map((e) => e.value)).toEqual(["beta"]);
+    // The section's own severity wins over its badge's tone.
+    expect(q.details.map((d) => [d.section.id, d.entries.map((e) => e.label)])).toEqual([
+      ["about", ["Slot"]],
+      ["data", ["Data"]],
+    ]);
+    expect(q.checks.map((e) => `${e.severity}:${e.label}`)).toEqual(["ok:Scan"]);
+    expect(q.checks[0].status?.text).toBe("Scan: clean ✓");
+  });
+
+  it("a source that sends no severity keeps the header it had", () => {
+    const old = (over: Record<string, unknown> = {}) =>
+      buildEnvironmentModel([fx({ facts: (fixture("environment") as unknown as { facts: Record<string, unknown>[] }).facts.slice(0, 1), ...over })]).blocks[0];
+    const b = old();
+    expect(b.quiet).toBeNull();
+    expect(b.chips.map((c) => c.text)).toEqual([
+      "1 up", "1 starting", "1 unhealthy", "1 in a crash loop", "1 deployed but not running", "1 stopped", "1 ran ok", "1 failed", "1 not deployed", "endpoints 1/3",
+    ]);
+    expect(b.factsLine.map((f) => f.label)).toEqual(["Node", "Memory"]);
+    // A tone alone does not switch it; an unknown severity reads as none.
+    expect(old({ facts: [{ id: "x", title: "X", rows: [{ label: "Engine", value: "down", tone: "bad", severity: "dire" }] }] }).quiet).toBeNull();
   });
 });

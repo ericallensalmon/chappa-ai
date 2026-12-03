@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::actions::{parse_action, NoteRule, SourceAction};
 use super::identity::MANIFEST_PATH;
+use super::issue_keys::{check_issue_keys, IssueKeys};
 
 /// The one contract version this build speaks. Changes within it are
 /// additive; a breaking change would move to `/chappa/v2`.
@@ -130,6 +131,9 @@ pub struct Manifest {
     /// one changes (`{source, key, item}`), so it sees a tracker's status
     /// move without waiting for the next action.
     pub owner_updates: Option<Endpoint>,
+    /// Where this source's keys link from other rows' text: a pattern that
+    /// finds them and the URL each opens, on one of `link_hosts`.
+    pub issue_keys: Option<IssueKeys>,
 }
 
 /// One `itemActions` entry: always an `endpoint` action (an agent or a
@@ -299,11 +303,39 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
         workflows: optional("workflows")?,
         actions: optional("actions")?,
         jobs: optional("jobs")?,
-        link_hosts,
         roots,
         item_actions: parse_item_actions(obj.get("itemActions"))?,
         owner_updates: optional("ownerUpdates")?,
+        issue_keys: parse_issue_keys(obj.get("issueKeys"), &link_hosts)?,
+        link_hosts,
     })
+}
+
+/// `issueKeys: {pattern, url}`. A bad one refuses the manifest, as a bad
+/// path does: a pattern outside the safe grammar or a URL off the declared
+/// hosts is never half-used.
+fn parse_issue_keys(
+    value: Option<&Value>,
+    link_hosts: &[String],
+) -> Result<Option<IssueKeys>, ManifestError> {
+    let entry = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(entry)) => entry,
+        Some(_) => {
+            return Err(ManifestError::Invalid(
+                "`issueKeys` must be an object with `pattern` and `url`".into(),
+            ))
+        }
+    };
+    let field = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| ManifestError::Invalid(format!("`issueKeys.{key}` must be a string")))
+    };
+    check_issue_keys(field("pattern")?, field("url")?, link_hosts)
+        .map(Some)
+        .map_err(|why| ManifestError::Invalid(format!("issueKeys {why}")))
 }
 
 /// A root must name one folder whatever the app's working directory is:
@@ -1060,6 +1092,50 @@ mod tests {
         assert_eq!(summary.link_hosts, ["dev.example.test", "registry.example"]);
         assert_eq!(summary.views, ["attention", "environment", "prs", "work"]);
         assert!(summary.item_actions.is_empty());
+    }
+
+    #[test]
+    fn issue_keys_are_checked_against_the_declared_hosts_when_the_manifest_is_read() {
+        let m = fixture();
+        let keys = m.issue_keys.as_ref().unwrap();
+        assert_eq!(keys.pattern, "[A-Z]{2,5}-[0-9]{1,6}");
+        assert_eq!(keys.url, "https://registry.example/browse/{key}");
+        let with = |entry: Value| {
+            let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+            v["issueKeys"] = entry;
+            parse_manifest(&v)
+        };
+        assert!(with(Value::Null).unwrap().issue_keys.is_none());
+        for (bad, why) in [
+            (
+                json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://tracker.other.example/browse/{key}"}),
+                "not one of the hosts",
+            ),
+            (
+                json!({"pattern": "(a+)+$", "url": "https://registry.example/browse/{key}"}),
+                "pattern",
+            ),
+            (
+                json!({"pattern": "[A-Z]+-[0-9]+", "url": "https://registry.example/browse/{key}"}),
+                "pattern",
+            ),
+            (
+                json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://{key}.registry.example/"}),
+                "after the host",
+            ),
+            (json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}"}), "issueKeys.url"),
+            (json!("[A-Z]{2,5}-[0-9]{1,6}"), "must be an object"),
+        ] {
+            match with(bad.clone()) {
+                Err(ManifestError::Invalid(msg)) => assert!(msg.contains(why), "{bad}: {msg}"),
+                other => panic!("{bad} must refuse the manifest, got {other:?}"),
+            }
+        }
+        // Its host is already among the trusted ones, so adding or changing
+        // it does not ask for trust again.
+        let mut plain = m.clone();
+        plain.issue_keys = None;
+        assert_eq!(trust_hash(&plain), trust_hash(&m));
     }
 
     /// The overlay fixture's manifest: a second source that adds to the

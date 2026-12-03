@@ -11,5 +11,6 @@
   "actions": "/api/actions",
   "jobs": "/api/jobs/{id}",
   "linkHosts": ["registry.example", "dev.example.test"],
-  "roots": ["/srv/example"]
+  "roots": ["/srv/example"],
+  "issueKeys": { "pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://registry.example/browse/{key}" }
 }

@@ -15,7 +15,7 @@
 // "unknown", and unknown fields are ignored.
 
 import { readBanners, readSections } from "./sections";
-import type { Banner, ComponentState, Section } from "./types";
+import type { Banner, ComponentState, Link, Placement, Section, Severity } from "./types";
 import {
   oneLine,
   readBadges,
@@ -257,6 +257,67 @@ export interface EnvBlock {
   facts: Section[];
   /** The view-level banners; their actions are the view's own (no key). */
   banners: Banner[];
+  /** The stack's job chips (also at the end of `chips`). */
+  jobs: Chip[];
+  /** Set when the source marks its facts with `severity`: the quieter
+   *  header replaces the count chips, the facts line and the meta line. */
+  quiet: QuietHeader | null;
+}
+
+/** One status entry of the quieter header: a fact row, or a `status`
+ *  section's badge. */
+export interface EnvEntry {
+  /** Stable within the stack: `<section id>|<row number>`, or
+   *  `<section id>|status` for a badge. */
+  id: string;
+  label: string;
+  value: string;
+  severity: Severity;
+  /** As the source placed it (the row's, else its section's), or null. */
+  placement: Placement | null;
+  sectionId: string;
+  /** The section's title, for the tooltip. */
+  section: string;
+  /** The row's first link: the identity line draws the value as it. */
+  link: Link | null;
+  /** Set for a `status` section's badge: it opens the section's rows. */
+  status: EnvStatus | null;
+}
+
+/** One count of the quieter header ("3 up"). */
+export interface EnvCount {
+  key: "up" | "starting" | "down" | "stopped";
+  n: number;
+  text: string;
+  tone: Tone;
+  title: string;
+}
+
+/** The one pill that sums the stack up. */
+export interface EnvVerdict {
+  text: string;
+  tone: Tone;
+  title: string;
+  problems: number;
+  warnings: number;
+}
+
+/** The quieter status header: one verdict, the counts once as text, only
+ *  what is not ok beside the verdict, one identity line, the rest under
+ *  Details. */
+export interface QuietHeader {
+  verdict: EnvVerdict;
+  /** Non-zero only, in this order: up, starting, down, stopped. */
+  counts: EnvCount[];
+  /** `warning` / `problem` entries placed in the header, worst first. */
+  chips: EnvEntry[];
+  /** Every `ok` / `warning` / `problem` entry, worst first: what the
+   *  verdict opens. */
+  checks: EnvEntry[];
+  /** `info` entries placed in the header: hostname, bound item, channel. */
+  identity: EnvEntry[];
+  /** What Details lists, by section (its actions go with it). */
+  details: { section: Section; entries: EnvEntry[] }[];
 }
 
 export type AlertLevel = "bad" | "warn" | null;
@@ -519,6 +580,137 @@ export function metaLine(facts: Section[]): FactPair[] {
 
 const STATUS_MARK: Record<Tone, string> = { ok: "✓", info: "", muted: "", warn: "!", bad: "✗" };
 
+/** A section tone read as a severity, for entries sent without one. */
+const TONE_SEVERITY: Record<Tone, Severity> = { ok: "ok", warn: "warning", bad: "problem", muted: "info", info: "info" };
+
+const SEVERITY_RANK: Record<Severity, number> = { problem: 0, warning: 1, ok: 2, info: 3 };
+
+/** Whether the source marks any fact with a `severity`: only then is the
+ *  header the quieter one, so a source that does not is drawn as before. */
+export function marksSeverity(facts: Section[]): boolean {
+  return facts.some(
+    (s) => s.severity !== undefined || s.rows.some((r) => r.severity !== undefined) || (s.more?.rows ?? []).some((r) => r.severity !== undefined),
+  );
+}
+
+/** The status entries of the facts, in order: one per `status` section
+ *  (its rows are what its badge opens) and one per row of every other
+ *  section, `more` rows included. Charts and tables are on the details
+ *  page only. Without a severity a row reads its tone (its own, else its
+ *  loudest badge's), and with neither it is `info`. A section's `severity`
+ *  and `placement` are its rows' defaults; the rows of a folded section
+ *  and `more` rows default to Details. */
+export function envEntries(facts: Section[]): EnvEntry[] {
+  const out: EnvEntry[] = [];
+  for (const s of facts) {
+    if (s.kind === "timeseries" || s.columns) continue;
+    if (s.status) {
+      out.push({
+        id: `${s.id}|status`,
+        label: s.status.label,
+        value: s.status.text,
+        severity: s.severity ?? TONE_SEVERITY[s.status.tone],
+        placement: s.placement ?? null,
+        sectionId: s.id,
+        section: s.title,
+        link: null,
+        status: statusBadges([s])[0] ?? null,
+      });
+      continue;
+    }
+    const rows = [...s.rows.map((r) => ({ r, more: false })), ...(s.more?.rows ?? []).map((r) => ({ r, more: true }))];
+    rows.forEach(({ r, more }, i) => {
+      const tone = factTone(r);
+      out.push({
+        id: `${s.id}|${i}`,
+        label: oneLine(r.label),
+        value: oneLine(r.value ?? ""),
+        severity: r.severity ?? s.severity ?? (tone ? TONE_SEVERITY[tone] : "info"),
+        placement: r.placement ?? s.placement ?? (more || s.collapsed ? "details" : null),
+        sectionId: s.id,
+        section: s.title,
+        link: r.links?.[0] ?? null,
+        status: null,
+      });
+    });
+  }
+  return out;
+}
+
+/** The quieter header's counts: a one-off job is not counted apart (a
+ *  successful run is up, a failed one down), and "down" is every red
+ *  state. From the source's `summary` when it sent one, else counted. */
+export function quietCounts(summary: unknown, rows: EnvRow[]): EnvCount[] {
+  const s = obj(summary);
+  const per = new Map<string, number>();
+  if (s) {
+    for (const state of STATE_ORDER) {
+      const k = num(s[state]);
+      if (k !== null && k > 0) per.set(state, Math.floor(k));
+    }
+  } else {
+    for (const r of rows) per.set(r.state, (per.get(r.state) ?? 0) + 1);
+  }
+  const sum = (states: ComponentState[]): number => states.reduce((k, st) => k + (per.get(st) ?? 0), 0);
+  const all: Omit<EnvCount, "text">[] = [
+    { key: "up", n: sum(["up", "oneshot-ok"]), tone: "ok", title: "Running, or a one-off job that ran to exit 0" },
+    { key: "starting", n: sum(["starting"]), tone: "warn", title: STATES.starting.title },
+    {
+      key: "down",
+      n: sum(["unhealthy", "crashloop", "stopped-problem", "oneshot-failed"]),
+      tone: "bad",
+      title: "Unhealthy, in a crash loop, deployed but not running, or a one-off job that failed",
+    },
+    { key: "stopped", n: sum(["stopped-idle"]), tone: "muted", title: STATES["stopped-idle"].title },
+  ];
+  return all.filter((c) => c.n > 0).map((c) => ({ ...c, text: `${c.n} ${c.key}` }));
+}
+
+/** The quieter header of a stack whose facts carry a severity, else null. */
+export function quietHeader(facts: Section[], summary: unknown, rows: EnvRow[], alerts: EnvAlert[]): QuietHeader | null {
+  if (!marksSeverity(facts)) return null;
+  // One entry per label and value: a fact the source sends twice (the same
+  // count in two sections) is said once.
+  const seen = new Set<string>();
+  const entries = envEntries(facts).filter((e) => {
+    const k = `${e.label}\u001f${e.value}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  const checks = entries.filter((e) => e.severity !== "info").sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const chips = checks.filter((e) => (e.severity === "problem" || e.severity === "warning") && e.placement !== "details");
+  const identity = entries.filter((e) => e.severity === "info" && e.placement === "header");
+  const inDetails = (e: EnvEntry): boolean => e.placement === "details" || (e.severity === "info" && e.placement !== "header");
+  const details: QuietHeader["details"] = [];
+  for (const s of facts) {
+    const list = entries.filter((e) => e.sectionId === s.id && inDetails(e));
+    if (list.length) details.push({ section: s, entries: list });
+  }
+  // An alert naming a component already in a red state adds nothing to
+  // the count; one that only restates a state never does.
+  const red = new Set(rows.filter((r) => r.red).map((r) => r.id));
+  const extra = alerts.filter((a) => !a.state && !(a.componentId && red.has(a.componentId)));
+  const problems = red.size + entries.filter((e) => e.severity === "problem").length + extra.filter((a) => a.severity === "bad").length;
+  const warnings = entries.filter((e) => e.severity === "warning").length + extra.filter((a) => a.severity === "warn").length;
+  const okChecks = checks.filter((c) => c.severity === "ok").length;
+  const title = [
+    red.size ? `${plural(red.size, "component")} down` : "",
+    problems > red.size ? plural(problems - red.size, "other problem") : "",
+    warnings ? plural(warnings, "warning") : "",
+    checks.length ? `${okChecks} of ${checks.length} checks ok` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const verdict: EnvVerdict =
+    problems > 0
+      ? { text: plural(problems, "problem"), tone: "bad", title, problems, warnings }
+      : warnings > 0
+        ? { text: plural(warnings, "warning"), tone: "warn", title, problems, warnings }
+        : { text: "Healthy", tone: "ok", title: title || "Nothing needs attention", problems, warnings };
+  return { verdict, counts: quietCounts(summary, rows), chips, checks, identity, details };
+}
+
 /** The `status` sections as header badges ("Data: clean ✓"); a chart or
  *  table section is never one (it is drawn on the details page). */
 export function statusBadges(facts: Section[]): EnvStatus[] {
@@ -570,6 +762,8 @@ function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
         alerts: [],
         facts: [],
         banners: [],
+        jobs: [],
+        quiet: null,
       },
       skipped: 0,
     };
@@ -603,6 +797,7 @@ function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
   for (const r of rows) (byId.get(r.group) ?? other).rows.push(r);
   if (other.rows.length) groups.push(other);
   const facts = readSections(body.facts);
+  const jobs = jobChips(body.job);
   const problems: EnvProblem[] = groups
     .flatMap((g) => g.rows)
     .filter((r) => r.red)
@@ -613,7 +808,7 @@ function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
       sourceLabel: p.sourceLabel,
       hasData: true,
       header: headerCounts(body.summary, rows),
-      chips: [...headerChips(body.summary, rows), ...jobChips(body.job)],
+      chips: [...headerChips(body.summary, rows), ...jobs],
       actionIds: actionIdsOf(body.actions),
       factsLine: factsLine(facts),
       meta: metaLine(facts),
@@ -624,6 +819,8 @@ function block(p: ViewPayload): { block: EnvBlock; skipped: number } {
       alerts,
       facts,
       banners: readBanners(body.banners),
+      jobs,
+      quiet: quietHeader(facts, body.summary, rows, alerts),
     },
     skipped,
   };

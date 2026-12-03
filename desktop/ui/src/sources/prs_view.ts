@@ -22,6 +22,7 @@
 
 import { mountPageHeader, type PageHeader } from "../page_header";
 import type { ActionTarget } from "./needs_you";
+import { paintLinkedText } from "./issue_links";
 import { withPanels } from "./panel_view";
 import { prId, type PrGroup, type PrRow, type PrsModel, type PrsTab } from "./prs_model";
 import { SectionsBlock, paintBanners } from "./sections";
@@ -511,9 +512,9 @@ export class PrsView {
     r.repo.textContent = row.repo;
     r.forge.textContent = prForgeLine(row);
     r.number.textContent = row.number;
-    r.title.textContent = row.title;
+    paintLinkedText(r.title, row.title, input.sources, this.deps);
     r.title.title = row.title;
-    r.by.textContent = prByLine(row);
+    paintLinkedText(r.by, prByLine(row), input.sources, this.deps);
     r.why.textContent = row.why.join(" · ");
     r.status.textContent = "";
     for (const c of row.status) r.status.appendChild(chipEl(c));

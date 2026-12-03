@@ -34,7 +34,15 @@ function deps(over: Partial<SourceViewDeps> = {}): SourceViewDeps & { said: stri
 }
 
 type Body = Record<string, unknown> & { components: Record<string, unknown>[]; groups: Record<string, unknown>[] };
-const body = (): Body => fixture("environment") as unknown as Body;
+/** The fixture as a source that sends no `severity` sends it: only its
+ *  first fact section (the others mark severities), so the header is the
+ *  one such a source always had. */
+const body = (): Body => {
+  const b = fixture("environment") as unknown as Body & { facts: unknown[] };
+  return { ...b, facts: b.facts.slice(0, 1) };
+};
+/** The whole fixture: its facts carry severities and placements. */
+const quietBody = (): Body => fixture("environment") as unknown as Body;
 const fx = (b: unknown = body(), id = "fx", label = "Fixture") => payload(id, b, { sourceLabel: label });
 function input(payloads = [fx()], over: Partial<EnvironmentViewInput> = {}): EnvironmentViewInput {
   return { model: buildEnvironmentModel(payloads), servedBy: ["Fixture"], versions: { fx: 1 }, ...over };
@@ -603,6 +611,170 @@ describe("EnvironmentView header", () => {
     ];
     v.update(input([fx(header({ alerts }))]));
     expect([...v.host.querySelectorAll(".chappa-env-alert")].map((a) => a.textContent)).toEqual(["db: data not clean"]);
+    v.dispose();
+  });
+});
+
+describe("EnvironmentView quieter header", () => {
+  const MANIFEST = fixture("manifest") as unknown as { linkHosts: string[]; issueKeys: { pattern: string; url: string } };
+  const source = (over: Partial<ipc.SourceDto> = {}) =>
+    ({
+      id: "fx",
+      trusted: true,
+      trust: { linkHosts: MANIFEST.linkHosts },
+      issueKeys: MANIFEST.issueKeys,
+      ...over,
+    }) as unknown as ipc.SourceDto;
+  const quiet = (sources: ipc.SourceDto[] | null = [source()], b: Body = quietBody()) => input([fx(b)], sources ? { sources } : {});
+  const q = (v: EnvironmentView, sel: string) => v.host.querySelector<HTMLElement>(sel);
+  const texts = (v: EnvironmentView, sel: string) => [...v.host.querySelectorAll<HTMLElement>(sel)].map((e) => e.textContent);
+
+  it("one verdict, only what is not ok beside it, the counts once as text, and none of the old chips", () => {
+    const v = new EnvironmentView(deps());
+    v.update(quiet());
+    const verdict = q(v, ".chappa-env-verdict")!;
+    expect([verdict.textContent, verdict.dataset.tone, verdict.hidden]).toEqual(["5 problems", "bad", false]);
+    expect(texts(v, ".chappa-env-qchips > *")).toEqual(["Definition:changed since bring-up", "Endpoints:1 of 3 answer"]);
+    expect(texts(v, ".chappa-env-count")).toEqual(["2 up", "1 starting", "4 down", "1 stopped"]);
+    // The endpoint count, the per-state chips, the facts line and the
+    // runner line are gone; healthy checks do not shout.
+    expect(q(v, ".chappa-env-chips")!.hidden).toBe(true);
+    expect(q(v, ".chappa-env-factsline")!.hidden).toBe(true);
+    expect(q(v, ".chappa-env-meta")!.hidden).toBe(true);
+    expect(v.host.querySelector(".chappa-env-head")!.textContent).not.toContain("endpoints");
+    expect(texts(v, ".chappa-env-qchips > *").join(" ")).not.toContain("Engine");
+    // Problem rows and banners stay: they need the person.
+    expect(q(v, ".chappa-env-problems")!.hidden).toBe(false);
+    expect(q(v, ".chappa-env-banners .chappa-banner-title")?.textContent).toBe("Images are out of date");
+    v.dispose();
+  });
+
+  it("the verdict opens every check, worst first, ok ones included", () => {
+    const v = new EnvironmentView(deps());
+    v.update(quiet());
+    expect(q(v, ".chappa-env-checks")!.hidden).toBe(true);
+    q(v, ".chappa-env-verdict")!.click();
+    expect(q(v, ".chappa-env-verdict")!.getAttribute("aria-expanded")).toBe("true");
+    expect(q(v, ".chappa-env-checks")!.hidden).toBe(false);
+    expect([...v.host.querySelectorAll<HTMLElement>(".chappa-env-check")].map((c) => `${c.dataset.tone}:${c.textContent}`)).toEqual([
+      "bad:✗Definition: changed since bring-up",
+      "warn:!Endpoints: 1 of 3 answer",
+      "ok:✓Engine: running",
+      "ok:✓Hosts entry: present",
+    ]);
+    q(v, ".chappa-env-verdict")!.click();
+    expect(q(v, ".chappa-env-checks")!.hidden).toBe(true);
+    v.dispose();
+  });
+
+  it("the not-deployed count is the toggle", () => {
+    const v = new EnvironmentView(deps());
+    v.update(quiet());
+    const nd = () => q(v, ".chappa-env-nd") as HTMLButtonElement;
+    expect(q(v, ".chappa-env-toggle")!.hidden).toBe(true);
+    expect([nd().textContent, nd().getAttribute("aria-pressed")]).toEqual(["1 not deployed ▸", "false"]);
+    expect(row(v, "fx|search")).toBeNull();
+    nd().click();
+    expect([nd().textContent, nd().getAttribute("aria-pressed")]).toEqual(["1 not deployed ▾", "true"]);
+    expect(row(v, "fx|search")).not.toBeNull();
+    expect(stored(notDeployedKey("fx"))).toBe("1");
+    v.dispose();
+  });
+
+  it("one identity line: the hostname a link that opens the stack, the bound item a tracker link", async () => {
+    const d = deps();
+    const v = new EnvironmentView(d);
+    v.update(quiet());
+    expect(texts(v, ".chappa-env-identity > :not(.chappa-env-sep)")).toEqual(["dev.example.test", "ABC-1", "nightly"]);
+    const host = q(v, ".chappa-env-identity .chappa-env-host") as HTMLButtonElement;
+    expect(host.dataset.url).toBe("https://dev.example.test/");
+    host.click();
+    expect(d.openLink).toHaveBeenLastCalledWith("fx", "https://dev.example.test/");
+    const key = q(v, ".chappa-env-identity .chappa-issue-link")!;
+    expect(key.textContent).toBe("ABC-1");
+    key.click();
+    expect(d.openLink).toHaveBeenLastCalledWith("fx", "https://registry.example/browse/ABC-1");
+    await FLUSH();
+    v.dispose();
+  });
+
+  it("the hostname is a link only on a host the source declared", () => {
+    for (const sources of [
+      [source({ trust: { linkHosts: ["registry.example"] } as never })],
+      [source({ trusted: false })],
+      null,
+    ]) {
+      const v = new EnvironmentView(deps());
+      v.update(quiet(sources));
+      expect(q(v, ".chappa-env-host")).toBeNull();
+      expect(texts(v, ".chappa-env-identity > :not(.chappa-env-sep)")[0]).toBe("dev.example.test");
+      v.dispose();
+    }
+  });
+
+  it("Details lists the rest as two columns, with each section's actions", async () => {
+    const d = deps({
+      actions: vi.fn(async (_s: string, _v: string, key: string | null) => (key === null ? [endpoint({ id: "vpn-connect", label: "Connect" })] : [])),
+    });
+    const v = new EnvironmentView(d);
+    v.update(quiet());
+    const toggleDetails = () => q(v, ".chappa-env-details-toggle") as HTMLButtonElement;
+    expect(q(v, ".chappa-env-qdetails")!.hidden).toBe(true);
+    toggleDetails().click();
+    await FLUSH();
+    expect(q(v, ".chappa-env-qdetails")!.hidden).toBe(false);
+    expect(texts(v, ".chappa-env-qdetails-title")).toEqual(["Runtimes", "Runner", "Network"]);
+    expect(texts(v, '.chappa-env-qdetails dl[data-section="runner"] dt')).toEqual(["Instance", "Slot", "Ports"]);
+    expect(texts(v, '.chappa-env-qdetails dl[data-section="network"] dd')).toEqual(["off (optional)", "chappa-env-0"]);
+    expect(texts(v, ".chappa-env-qdetails .chappa-sv-action")).toEqual(["Connect"]);
+    // Every fact, with its actions, stays one click further.
+    expect(q(v, ".chappa-env-qdetails .chappa-env-details-link")?.textContent).toBe("Every fact, with its actions");
+    v.dispose();
+  });
+
+  it("everything a source sends in the header stays text", () => {
+    const b = quietBody() as Body & { facts: Record<string, unknown>[] };
+    const evil = "<img src=x onerror=alert(1)>";
+    b.facts = [
+      { id: "x", title: "<b>x</b>", kind: "meta", rows: [{ label: evil, value: evil, severity: "info", placement: "header", links: [{ label: evil, url: "javascript:alert(1)" }] }] },
+      { id: "y", title: "Y", rows: [{ label: evil, value: `${evil} ABC-9`, severity: "problem" }] },
+    ];
+    const v = new EnvironmentView(deps());
+    v.update(quiet([source()], b));
+    q(v, ".chappa-env-verdict")!.click();
+    q(v, ".chappa-env-details-toggle")!.click();
+    expect(v.host.querySelector(".chappa-env-head img, .chappa-env-head b b")).toBeNull();
+    expect(q(v, ".chappa-env-host")).toBeNull();
+    expect(texts(v, ".chappa-env-identity > *")).toEqual([evil]);
+    expect(q(v, ".chappa-env-qchip")!.textContent).toBe(`${evil}:${evil} ABC-9`);
+    v.dispose();
+  });
+});
+
+describe("EnvironmentView quieter header: status sections", () => {
+  it("a status that is not ok is a chip that opens its rows; an ok one folds into the verdict", () => {
+    const b = quietBody() as Body & { facts: Record<string, unknown>[] };
+    b.facts = [
+      { id: "data-safety", title: "Data safety", status: { label: "Data", text: "not clean", tone: "bad" }, rows: [{ label: "Dirty tables", value: "3" }] },
+      { id: "scan", title: "Secret scan", status: { label: "Scan", text: "clean", tone: "ok" }, rows: [{ label: "Files", value: "12" }] },
+      { id: "engine", title: "Engine", rows: [{ label: "Engine", value: "running", severity: "ok" }] },
+    ];
+    const v = new EnvironmentView(deps());
+    v.update(input([fx(b)]));
+    const chips = () => [...v.host.querySelectorAll<HTMLButtonElement>(".chappa-env-qchips .chappa-env-status")];
+    const opened = () => [...v.host.querySelectorAll<HTMLElement>(".chappa-env-status-details .chappa-sec")].map((s) => s.dataset.section);
+    expect(chips().map((c) => [c.textContent, c.dataset.tone])).toEqual([["Data: not clean ✗", "bad"]]);
+    // Closed to start with: the chip already says what is wrong.
+    expect(opened()).toEqual([]);
+    chips()[0].click();
+    expect(opened()).toEqual(["data-safety"]);
+    expect(chips()[0].getAttribute("aria-expanded")).toBe("true");
+    chips()[0].click();
+    expect(opened()).toEqual([]);
+    // The ok scan is among the checks, and opens from there.
+    v.host.querySelector<HTMLButtonElement>(".chappa-env-verdict")!.click();
+    v.host.querySelector<HTMLButtonElement>('.chappa-env-check[data-entry="scan|status"]')!.click();
+    expect(opened()).toEqual(["scan"]);
     v.dispose();
   });
 });

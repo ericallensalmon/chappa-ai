@@ -450,3 +450,37 @@ describe("PrsView and work items", () => {
     v.dispose();
   });
 });
+
+describe("issue keys in PR titles and branches", () => {
+  const manifest = fixture("manifest") as unknown as { linkHosts: string[]; issueKeys: { pattern: string; url: string } };
+  const tracker = (over: Partial<ipc.SourceDto> = {}) =>
+    source("fx", ["prs"], { trust: { linkHosts: manifest.linkHosts } as ipc.SourceDto["trust"], issueKeys: manifest.issueKeys, ...over });
+
+  it("a key a trusted source declares is a link to its tracker, even with no such item in Work", () => {
+    const d = deps();
+    const v = new PrsView(d);
+    v.update(input(undefined, { sources: [tracker()] }));
+    const r = row(v, "github/owner/repo/#5");
+    const title = r.querySelector<HTMLElement>(".chappa-sv-title")!;
+    expect(title.textContent).toBe("Change 5, follows up ABC-77");
+    const link = title.querySelector<HTMLElement>(".chappa-issue-link")!;
+    expect(link.dataset.url).toBe("https://registry.example/browse/ABC-77");
+    // The branch line links its key too.
+    expect([...r.querySelectorAll<HTMLElement>(".chappa-pr-by .chappa-issue-link")].map((l) => l.textContent)).toEqual(["ABC-3"]);
+    // Opening the key opens the tracker, not the PR's page.
+    link.click();
+    expect(d.openLink).toHaveBeenCalledWith("fx", "https://registry.example/browse/ABC-77");
+    expect(v.host.querySelector(".chappa-pr-page")).toBeNull();
+    v.dispose();
+  });
+
+  it("an untrusted source's keys, or keys with no rule, stay plain text", () => {
+    for (const sources of [[tracker({ trusted: false })], [tracker({ issueKeys: null })], undefined]) {
+      const v = new PrsView(deps());
+      v.update(input(undefined, sources ? { sources } : {}));
+      expect(v.host.querySelector(".chappa-issue-link")).toBeNull();
+      expect(row(v, "github/owner/repo/#5").querySelector(".chappa-sv-title")?.textContent).toBe("Change 5, follows up ABC-77");
+      v.dispose();
+    }
+  });
+});

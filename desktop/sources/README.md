@@ -186,6 +186,40 @@ fine, `test:*`, `co.uk:*` and `devbox:*` are not). Any other `*`, a bare
 `*` included, makes the manifest unusable. Links still need `https`, or
 plain `http` to this machine.
 
+### Issue keys
+
+A tracker can make its keys links wherever the app draws a pull request's
+title or branch (and a work item's title), whether or not the item is in
+the Work list:
+
+```json
+"issueKeys": { "pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://tracker.example/browse/{key}" }
+```
+
+`url` holds `{key}` exactly once, after the host, and its host must be one
+of `linkHosts` (https, or plain http only to `localhost` or a loopback
+address); the key is percent-encoded into the slot. Keys link only while
+the source is trusted, each through the same host check as every other
+link, and the text around them stays plain text.
+
+`pattern` is not a general regular expression: titles are scanned in the
+webview, where a pattern that backtracks could stall the page, so it is a
+short sequence of parts that matches in one pass:
+
+- a part is a letter, a digit, `-`, `_`, `#` or `!`; `\d` (a digit); or a
+  set like `[A-Z0-9_]` (letters, digits, `_`, ranges within one kind);
+- it may be followed by `{n}` or `{n,m}`, 1 ≤ n ≤ m ≤ 32 (no `+`, `*`, `?`,
+  groups or `|`: every count is bounded and never zero);
+- at most 8 parts and 64 characters, matching at least two characters;
+- a part whose count can vary must not share a character with the next
+  part (`[A-Z][A-Z0-9]{1,9}-[0-9]{1,7}` is fine, `[A-Z0-9]{1,9}[0-9]{1,3}`
+  is not).
+
+A key must not run on into a letter or digit on either side (`ABC-1` is not
+found inside `XABC-12`). A pattern or URL outside these rules makes the
+manifest unusable, with the reason. The entry is not part of what the
+person trusts: it can only point at hosts they already approved.
+
 Every list response is `{ "freshness": {...}, "items": [...] }` plus
 view-specific fields (`banners`, or for the environment `groups`,
 `components`, `actions`, `summary`, `facts`, `alerts`, `dataSafety`,
@@ -561,6 +595,36 @@ The view draws it as a header over a dense table:
   - a section with `status: {label, text, tone}` is one badge
     ("Data: clean ✓"); its rows are the details the badge opens, shown
     open while `tone` is not `ok`.
+- **A quieter header, opt-in by `severity`.** As soon as any fact (a
+  section, or a row of one) carries `severity` (`ok` / `warning` /
+  `problem` / `info`), the stack's header changes:
+  - one **verdict pill**, "Healthy" or "N problems" ("N warnings" when
+    nothing is worse), counting the components in a red state, the
+    `problem` / `warning` entries and the alerts that do not just restate
+    a red component; it opens the list of every check, worst first;
+  - only `warning` / `problem` entries show, as chips beside it; `ok`
+    entries fold into the verdict, `info` entries live under **Details ▾**;
+  - the counts once, as text: "N up · N starting · N down · N stopped ·
+    N not deployed ▸", where the not-deployed count is the toggle. A
+    one-off job is not counted apart: a run that ended well is up, a
+    failed one is down (and raises the verdict);
+  - one identity line of the `info` entries placed in the `header`
+    (hostname, bound item, channel). A row's first link makes its value a
+    link (the hostname opens the stack in the browser), drawn only when its
+    host is one the source declared;
+  - **Details ▾** lists the rest as label / value pairs by section, each
+    section with its actions (a VPN's "Connect"), and leads on to every
+    fact;
+  - `placement` (`header` / `details`) moves an entry: a problem placed in
+    `details` still counts but shows no chip; an `info` entry placed in
+    `header` joins the identity line. A section's `severity` and
+    `placement` are its rows' defaults; a `status` section is one entry
+    (its badge) whose severity defaults from its tone; a row without a
+    severity reads its tone (`ok` / `warn` / `bad`, else `info`); rows of
+    a folded section and `more` rows default to Details. The same label
+    and value sent twice show once.
+
+  A stack that sends no `severity` keeps the header above, unchanged.
 - **Problem rows**: components in a red state are listed in ONE short
   banner, "<label>: <state>" each (the first few, then "and N more"), each
   a link to its row. An alert with `kind: "state"` only restates such a
