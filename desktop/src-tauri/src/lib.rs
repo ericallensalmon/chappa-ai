@@ -8,6 +8,7 @@ pub mod agents;
 pub mod app_log;
 pub mod app_menu;
 pub mod appearance;
+pub mod boundary;
 #[cfg(test)]
 mod branding_build;
 pub mod caller;

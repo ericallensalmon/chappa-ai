@@ -35,14 +35,14 @@ pub struct Content {
     pub file_hash: String,
     /// Each stack-runner command and the definition it serves.
     pub stacks: Vec<StackSource>,
-    /// The files the auto-start commands run, by their bytes now.
+    /// The files the commands run, by their bytes now.
     pub scripts: ContentSet,
     /// What trusting this content records (and what a grant covers).
     pub trust_hash: String,
 }
 
 /// Read the file and hash what it can run: its bytes, each stack runner's
-/// definition, and the bytes of the files its auto-start commands name
+/// definition, and the bytes of the files its commands name
 /// inside its folder ([`crate::stack_trust::command_scripts`]), so a
 /// changed launch script is new content that starts nothing until trusted.
 pub fn read(file: &LinkedFile) -> Result<Content, String> {
@@ -415,7 +415,7 @@ mod tests {
         assert!(!ok);
         assert!(start_refusal("svc", ok, None).is_some());
         let asked = prompt(&f, &now, true);
-        assert_eq!(asked.files[0].what, "Files the auto-start commands run");
+        assert_eq!(asked.files[0].what, "Files the commands run");
         assert_eq!(
             asked.files[0].changes[0].text,
             "scripts/start.mjs: changed (+1 −0 lines)"

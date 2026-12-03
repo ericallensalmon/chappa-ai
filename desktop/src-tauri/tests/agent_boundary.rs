@@ -950,3 +950,217 @@ fn an_unknown_key_id_gets_an_answer_shaped_like_a_live_one() {
     assert_eq!(ask(&agent_key).2, after);
     w.registry.close(id as u32);
 }
+
+/// A second token for agent row `id`, minted as the app mints one for a row
+/// that runs inside `boundary` (the row's own token is replaced: one row,
+/// one token).
+fn bounded_token(w: &World, id: u64, boundary: app_lib::boundary::Boundary) -> String {
+    w.registry
+        .tokens()
+        .mint(app_lib::caller::AgentGrant {
+            process_id: id as u32,
+            project_id: Some(w.project_id),
+            parent_process_id: None,
+            tool: Some(w.tool_id),
+            created_ms: 0,
+            boundary,
+        })
+        .unwrap()
+}
+
+/// An agent that runs as a separate account starts nothing as the person:
+/// its terminal and the agents it spawns run as its account, and when that
+/// account cannot start them (here it does not exist) they are refused and
+/// no row is created. The person's spawns are not limited by it.
+#[test]
+fn an_agent_running_as_another_account_starts_nothing_as_the_person() {
+    let w = World::new();
+    let (id, _) = w.agent();
+    let token = bounded_token(
+        &w,
+        id,
+        app_lib::boundary::Boundary::RunAs {
+            account: "chappa-no-such-account".into(),
+        },
+    );
+    let (status, me) = w.call("GET", "/whoami", &token, Value::Null);
+    assert_eq!(status, 200, "{me}");
+    assert_eq!(me["boundary"]["kind"], "run_as", "{me}");
+    let rows = w.registry.list_rows().len();
+    let (status, body) = w.spawn_terminal(&token, json!({}));
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with(app_lib::run_as::REFUSAL_LEAD),
+        "{body}"
+    );
+    let (status, body) = w.call(
+        "POST",
+        "/agents",
+        &token,
+        json!({"agent_tool_id": w.tool_id, "ephemeral": true}),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with(app_lib::run_as::REFUSAL_LEAD),
+        "{body}"
+    );
+    assert_eq!(w.registry.list_rows().len(), rows, "no row was created");
+    let (status, body) = w.spawn_terminal(PERSON, json!({}));
+    assert_eq!(status, 200, "the person's terminal: {body}");
+    w.registry.close(body["id"].as_u64().unwrap() as u32);
+    w.registry.close(id as u32);
+}
+
+/// An agent in a container may not open a terminal on the host, nor start
+/// a tool that runs on the host; the refusal names the boundary.
+#[test]
+fn an_agent_in_a_container_cannot_start_a_host_terminal_or_a_host_tool() {
+    let w = World::new();
+    let (id, _) = w.agent();
+    let token = bounded_token(
+        &w,
+        id,
+        app_lib::boundary::Boundary::Container {
+            container: "work".into(),
+            user: None,
+        },
+    );
+    let rows = w.registry.list_rows().len();
+    let (status, body) = w.spawn_terminal(&token, json!({}));
+    assert_eq!(status, 403, "{body}");
+    let why = body["error"].as_str().unwrap();
+    assert!(
+        why.starts_with(app_lib::boundary::REFUSAL_LEAD) && why.contains("terminal on the host"),
+        "{body}"
+    );
+    let (status, body) = w.call(
+        "POST",
+        "/agents",
+        &token,
+        json!({"agent_tool_id": w.tool_id, "ephemeral": true}),
+    );
+    assert_eq!(status, 403, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with(app_lib::boundary::REFUSAL_LEAD),
+        "{body}"
+    );
+    assert_eq!(w.registry.list_rows().len(), rows, "no row was created");
+    w.registry.close(id as u32);
+}
+
+/// An agent may not set what changes which code its spawn runs (a loader
+/// option, a config folder, an API address), on an agent or a terminal,
+/// nor open a terminal that runs an agent CLI around the tools' argument
+/// allowlists. The person may.
+#[test]
+fn an_agent_token_cannot_reach_around_the_allowlist_by_env_or_a_terminal() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let rows = w.registry.list_rows().len();
+    for env in [
+        json!({"NODE_OPTIONS": "--require /tmp/x.js"}),
+        json!({"LD_PRELOAD": "/tmp/x.so"}),
+        json!({"CLAUDE_CONFIG_DIR": "/tmp/cfg"}),
+        json!({"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}),
+    ] {
+        let (status, body) = w.call(
+            "POST",
+            "/agents",
+            &token,
+            json!({"agent_tool_id": w.tool_id, "ephemeral": true, "env": env}),
+        );
+        assert_eq!(status, 403, "{env}: {body}");
+        let (status, body) = w.spawn_terminal(&token, json!({ "env": env }));
+        assert_eq!(status, 403, "{env}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .starts_with(app_lib::boundary::REFUSAL_LEAD),
+            "{body}"
+        );
+    }
+    for (command, args) in [
+        ("claude", json!(["--dangerously-skip-permissions"])),
+        ("sh", json!(["-c", "exec codex --yolo"])),
+    ] {
+        let (status, body) = w.spawn_terminal(&token, json!({"command": command, "args": args}));
+        assert_eq!(status, 403, "{command}: {body}");
+    }
+    assert_eq!(w.registry.list_rows().len(), rows, "no row was created");
+    // An ordinary variable passes.
+    let (status, body) = w.spawn_terminal(&token, json!({"env": {"TASK": "lint"}}));
+    assert_eq!(status, 200, "{body}");
+    w.registry.close(body["id"].as_u64().unwrap() as u32);
+    let (status, body) = w.spawn_terminal(
+        PERSON,
+        json!({"env": {"NODE_OPTIONS": "--max-old-space-size=512"}}),
+    );
+    assert_eq!(status, 200, "the person's terminal: {body}");
+    w.registry.close(body["id"].as_u64().unwrap() as u32);
+    w.registry.close(id as u32);
+}
+
+/// A terminal printing its run marker.
+#[cfg(windows)]
+fn marker_printer() -> (String, Vec<String>) {
+    (
+        "cmd".into(),
+        vec!["/K".into(), "echo MARK=[%CHAPPA_AI_SPAWN_UUID%]".into()],
+    )
+}
+
+#[cfg(not(windows))]
+fn marker_printer() -> (String, Vec<String>) {
+    (
+        "sh".into(),
+        vec![
+            "-c".into(),
+            "echo \"MARK=[$CHAPPA_AI_SPAWN_UUID]\"; exec sh".into(),
+        ],
+    )
+}
+
+/// A run marker in the spawn request is never the one the terminal gets:
+/// the stop finds a row's processes by it, so a copied marker would point
+/// this row's stop at another row's processes. The person's request and an
+/// agent's alike.
+#[test]
+fn a_run_marker_in_a_spawn_request_is_replaced_by_the_rows_own() {
+    let w = World::new();
+    let (id, token) = w.agent();
+    let forged = "another-rows-run-marker";
+    let (command, args) = marker_printer();
+    for who in [PERSON, token.as_str()] {
+        let (status, body) = w.spawn_terminal(
+            who,
+            json!({
+                "command": command,
+                "args": args,
+                "env": {"CHAPPA_AI_SPAWN_UUID": forged},
+            }),
+        );
+        assert_eq!(status, 200, "{body}");
+        let term = body["id"].as_u64().unwrap();
+        let mark = wait_for("the marker on screen", Duration::from_secs(15), || {
+            w.screen(term).iter().find_map(|row| {
+                let at = row.find("MARK=[")?;
+                let rest = &row[at + 6..];
+                let value = rest[..rest.find(']')?].to_owned();
+                (!value.is_empty() && !value.contains('%')).then_some(value)
+            })
+        });
+        assert_ne!(mark, forged, "the request's marker was kept");
+        w.registry.close(term as u32);
+    }
+    w.registry.close(id as u32);
+}

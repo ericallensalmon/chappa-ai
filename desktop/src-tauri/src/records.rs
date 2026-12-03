@@ -1026,6 +1026,17 @@ impl Records {
                 "record {record_id} is a source job; it is not started from its record — run the action in {source} again"
             )));
         }
+        // A terminal or a command starts as the person; an agent that runs
+        // as another account or in a container starts only agents, which
+        // carry its boundary (see [`crate::boundary`]).
+        if record.kind != RecordKind::Agent
+            && deps.caller.grant().is_some_and(|g| g.boundary.is_bounded())
+        {
+            return Err(RecordError::Unavailable(format!(
+                "{} record {record_id} would start on the host as the person",
+                crate::boundary::REFUSAL_LEAD
+            )));
+        }
         if let Some((term_id, head)) = deps.registry.term_of_record(record_id) {
             if matches!(
                 head.status,
