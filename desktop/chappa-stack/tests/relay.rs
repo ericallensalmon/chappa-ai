@@ -154,3 +154,23 @@ fn a_peer_outside_the_gateway_network_is_closed_and_counted() {
     assert_eq!(relay.refused("docker"), 0);
     assert!(state.problems.is_empty(), "{state:?}");
 }
+
+#[test]
+fn the_gateway_list_follows_running_components_and_never_holds_the_apps_ports() {
+    use chappa_stack::relay::{gateway_ports, APP_CONTROL_PORT};
+    use std::collections::BTreeSet;
+    let reserved = BTreeSet::from([APP_CONTROL_PORT, 40123]);
+    // Two components running, one of them on a port the app owns.
+    assert_eq!(
+        gateway_ports(true, [8080, 5432, APP_CONTROL_PORT, 40123], &reserved),
+        BTreeSet::from([5432, 8080])
+    );
+    // One stops: its port leaves the list.
+    assert_eq!(
+        gateway_ports(true, [8080], &reserved),
+        BTreeSet::from([8080])
+    );
+    assert!(gateway_ports(true, [], &reserved).is_empty());
+    // Negative control: an untrusted definition forwards nothing at all.
+    assert!(gateway_ports(false, [8080, 5432], &reserved).is_empty());
+}

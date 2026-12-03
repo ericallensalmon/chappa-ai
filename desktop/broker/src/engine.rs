@@ -1608,6 +1608,7 @@ impl Broker {
                     "layer": layer,
                     "http": s.def.http.as_ref().map(|h| h.base.clone()),
                     "cli": s.def.cli.as_ref().map(|c| c.program.clone()),
+                    "git": s.def.git.as_ref().map(|g| g.host.clone()),
                     "rules": s.rules.iter().map(|r| format!("{}: {}", r.effect.as_str(), r.text)).collect::<Vec<_>>(),
                 })
             })

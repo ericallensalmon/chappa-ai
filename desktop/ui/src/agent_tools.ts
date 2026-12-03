@@ -142,6 +142,7 @@ export function cloneTool(t: AgentTool): AgentTool {
 /** One line for the list row: `host` or `docker: C (-u U, -w W)`. */
 export function runtimeSummary(runtime: AgentRuntime): string {
   if (runtime.kind === "host") return "host";
+  if (runtime.kind === "contained") return `contained: ${runtime.image}`;
   const parts: string[] = [];
   if (runtime.user) parts.push(`-u ${runtime.user}`);
   if (runtime.workdir) parts.push(`-w ${runtime.workdir}`);

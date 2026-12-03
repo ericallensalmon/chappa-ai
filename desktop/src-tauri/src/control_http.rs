@@ -1168,6 +1168,32 @@ pub fn bind_and_publish(
     Some((server, identity))
 }
 
+/// The state the serving control surface answers with, for the per-agent
+/// sockets of contained agents (see [`crate::contained`]): they answer the
+/// same routes, from the same state, as the loopback server.
+static SOCKET_STATE: std::sync::Mutex<Option<ControlState>> = std::sync::Mutex::new(None);
+
+/// Record the state per-agent sockets serve (set when serving starts).
+pub fn set_socket_state(state: ControlState) {
+    *SOCKET_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+}
+
+/// The state per-agent sockets serve, `None` while nothing is served.
+pub fn socket_state() -> Option<ControlState> {
+    SOCKET_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// The control surface's fixed port.
+pub fn bind_port() -> u16 {
+    BIND.rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8324)
+}
+
 /// Serve forever on an already-bound server (tests bind an ephemeral port),
 /// from a fixed pool of [`WORKERS`] threads — this thread is one of them, so
 /// `serve` still blocks for the life of the server.
@@ -1184,6 +1210,7 @@ pub fn serve(server: tiny_http::Server, mut state: ControlState, token: String) 
             .registry
             .set_control_url(format!("http://{}", identity.addr));
     }
+    set_socket_state(state.clone());
     let server = Arc::new(server);
     let token: Arc<str> = token.into();
     let mut pool = Vec::with_capacity(WORKERS - 1);

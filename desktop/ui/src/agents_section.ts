@@ -42,10 +42,14 @@ import {
 } from "./settings";
 import { settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 import {
+  agentJobsPolicy,
   checkRunAsAccount,
   forgetRunAsPassword,
+  setAgentJobsPolicy,
   storeRunAsPassword,
   type AccountReportDto,
+  type AgentJobsPolicy,
+  type AgentJobsPolicyDto,
 } from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
@@ -105,6 +109,17 @@ const CAPTURE_HINTS: Record<SessionCaptureKind, string> = {
   none: "No automatic capture; the row never offers Resume. The announce paths still record an id if the process sends one.",
 };
 
+/** Under the runtime picker for a contained tool: what it is, and the
+ *  login it keeps. */
+export const CONTAINED_HINT =
+  "Contained: each agent runs in a new rootless podman container (Linux hosts). It sees only its own worktree, " +
+  "not your home, the app's folders or other projects, and no container engine. It reaches the app and the " +
+  "credential broker through sockets made for it, the stack only through a gateway (the instance's running " +
+  "ports), and the outside only at the hosts listed below (the model API, package registries). This is the " +
+  "boundary the docs mean. The CLI's own login is kept in a podman volume for this tool, separate from your " +
+  "own CLI config: it holds a token for your model account, which the container can use only through the " +
+  "model API.";
+
 /** Under "Run as" on Linux and macOS. */
 export const RUN_AS_HINT_UNIX =
   "Empty = the CLI runs as you. Name a local account to run it as that account instead: a separate, limited " +
@@ -138,6 +153,21 @@ const tauriRunAs: RunAsApi = {
   forgetPassword: forgetRunAsPassword,
 };
 
+/** The stack-jobs setting (Tauri by default). */
+export interface AgentJobsApi {
+  get(): Promise<AgentJobsPolicyDto>;
+  /** Asks for the security key when the gate is on. */
+  set(policy: AgentJobsPolicy): Promise<AgentJobsPolicyDto>;
+}
+
+const tauriJobs: AgentJobsApi = { get: agentJobsPolicy, set: setAgentJobsPolicy };
+
+/** Under the stack-jobs setting. */
+export const JOBS_HINT =
+  "Building and deploying are stack jobs an agent asks the app to run. Container jobs run with the worktree " +
+  "mounted and no secrets; host jobs build agent-written code as you (build scripts, test runners), so each " +
+  "one asks for your security key over the job and its inputs. Changing this setting asks for your key too.";
+
 export interface AgentsSectionOptions {
   store: AgentToolsStore;
   settings: SettingsStore;
@@ -147,6 +177,8 @@ export interface AgentsSectionOptions {
   accounts?: RunAsApi;
   /** Whether this is Windows (the password buttons, the hint). */
   windows?: boolean;
+  /** The stack-jobs setting; tests pass a fake. */
+  jobs?: AgentJobsApi;
 }
 
 /** What the modal edits: a tool draft plus what the paste box could not
@@ -176,7 +208,7 @@ export class AgentsSection {
   private unsubscribe: (() => void) | null = null;
   private unsubscribeSettings: (() => void) | null = null;
   private modal: HTMLDivElement | null = null;
-  private modalPicker: Segmented<"host" | "docker_exec"> | null = null;
+  private modalPicker: Segmented<"host" | "docker_exec" | "contained"> | null = null;
   private readonly accounts: RunAsApi;
   private readonly windows: boolean;
   /** The last check per "account\0program", for the list rows. */
@@ -313,8 +345,58 @@ export class AgentsSection {
         "(orphans of a hard restart or a mid-close docker hiccup) and kill them — at app start and on the bridge probe.",
     );
 
+    this.element.appendChild(this.jobsSetting(opts.jobs ?? tauriJobs));
+
     this.sync(this.store.get());
     this.syncSettings(this.settings.get());
+  }
+
+  /** "Stack jobs agents may ask for": container jobs only, or host jobs
+   *  each approved with the key. What counts is what the app reports back
+   *  (a wider setting without the person's grant reads as the default). */
+  private jobsSetting(api: AgentJobsApi): HTMLElement {
+    const section = settingsSection("Stack jobs");
+    const select = document.createElement("select");
+    select.style.cssText = SELECT_CSS;
+    select.dataset.field = "agentJobs";
+    for (const [value, label] of [
+      ["container-only", "Container jobs only"],
+      ["host-with-approval", "Host jobs, each with your key"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = label;
+      select.appendChild(opt);
+    }
+    select.disabled = true;
+    const note = hint("");
+    note.className = "chappa-agent-jobs-note";
+    let shown: AgentJobsPolicy = "container-only";
+    const apply = (dto: AgentJobsPolicyDto): void => {
+      shown = dto.effective;
+      select.value = dto.effective;
+      select.disabled = false;
+      note.textContent =
+        dto.policy !== dto.effective ? "The stored setting is not approved with your key, so container jobs only." : "";
+    };
+    select.addEventListener("change", () => {
+      const want = select.value as AgentJobsPolicy;
+      select.disabled = true;
+      api
+        .set(want)
+        .then(apply)
+        .catch((err: unknown) => {
+          select.value = shown;
+          select.disabled = false;
+          note.textContent = String(err);
+        });
+    });
+    api.get().then(apply, () => {
+      note.textContent = "The setting could not be read.";
+    });
+    section.card.appendChild(settingsRow("Agents may ask for", select, JOBS_HINT));
+    section.card.appendChild(note);
+    return section.element;
   }
 
   /** Called by the pane on open: re-load the registry and subscribe. */
@@ -684,7 +766,7 @@ export class AgentsSection {
     field("Model", modelInput);
 
     // Runtime picker + the docker-only fields it reveals.
-    let runtimeKind: "host" | "docker_exec" = tool.runtime.kind;
+    let runtimeKind: "host" | "docker_exec" | "contained" = tool.runtime.kind;
     const docker = tool.runtime.kind === "docker_exec" ? tool.runtime : null;
     const containerInput = textInput("container", docker?.container ?? "", "container name");
     const userInput = textInput("user", docker?.user ?? "", "-u (optional)");
@@ -702,16 +784,37 @@ export class AgentsSection {
     busyContainerInput.style.cssText = `${INPUT_CSS}width:90px;`;
     busyContainerInput.dataset.field = "max_busy_in_container";
     const dockerRows: HTMLDivElement[] = [];
-    this.modalPicker = new Segmented<"host" | "docker_exec">({
+    const contained = tool.runtime.kind === "contained" ? tool.runtime : null;
+    const imageInput = textInput("image", contained?.image ?? "", "image with the agent CLI");
+    const egressInput = document.createElement("textarea");
+    egressInput.value = (contained?.egress ?? []).join("\n");
+    egressInput.rows = 3;
+    egressInput.spellcheck = false;
+    egressInput.placeholder = "one host per line (api.example.com, *.registry.example)";
+    egressInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
+    egressInput.dataset.field = "egress";
+    const stackHostInput = textInput("stack_host", contained?.stack_host ?? "", "stack hostname (optional)");
+    const tlsRootInput = textInput("tls_root", contained?.tls_root ?? "", "the stack's root certificate file (optional)");
+    const containedHint = document.createElement("div");
+    containedHint.className = "chappa-agent-contained-hint";
+    containedHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
+    containedHint.textContent = CONTAINED_HINT;
+    const containedRows: HTMLDivElement[] = [];
+    const showRuntimeRows = (kind: typeof runtimeKind): void => {
+      for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
+      for (const row of containedRows) row.style.display = kind === "contained" ? "" : "none";
+    };
+    this.modalPicker = new Segmented<"host" | "docker_exec" | "contained">({
       label: "Runtime",
       options: [
         { value: "host", label: "Host" },
         { value: "docker_exec", label: "Docker" },
+        { value: "contained", label: "Contained" },
       ],
       value: runtimeKind,
       onChange: (kind) => {
         runtimeKind = kind;
-        for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
+        showRuntimeRows(kind);
       },
     });
     this.modalPicker.element.dataset.field = "runtime";
@@ -723,7 +826,14 @@ export class AgentsSection {
       field("TTY (-it)", ttyToggle),
       field("Max busy in container", busyContainerInput),
     );
-    for (const row of dockerRows) row.style.display = runtimeKind === "docker_exec" ? "" : "none";
+    containedRows.push(
+      field("Image", imageInput),
+      field("Egress hosts", egressInput),
+      field("Stack host", stackHostInput),
+      field("Stack TLS root", tlsRootInput),
+      field("", containedHint),
+    );
+    showRuntimeRows(runtimeKind);
 
     // Transport picker. `json` is OFFERED only for types with a
     // machine mode (claude, opencode); switching the type to anything else
@@ -1103,6 +1213,24 @@ export class AgentsSection {
           workdir: workdirInput.value.trim() || null,
           tty: ttyToggle.checked,
           max_busy_in_container: limit(busyContainerInput),
+        };
+      } else if (runtimeKind === "contained") {
+        const image = imageInput.value.trim();
+        if (image === "") {
+          error.textContent = "An image is required for a contained runtime.";
+          error.style.display = "";
+          return;
+        }
+        runtime = {
+          kind: "contained",
+          image,
+          egress: egressInput.value
+            .split("\n")
+            .map((h) => h.trim())
+            .filter((h) => h !== ""),
+          stack_host: stackHostInput.value.trim() || null,
+          tls_root: tlsRootInput.value.trim() || null,
+          tty: true,
         };
       } else {
         runtime = { kind: "host" };

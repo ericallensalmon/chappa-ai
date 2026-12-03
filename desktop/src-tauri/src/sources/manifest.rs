@@ -313,6 +313,10 @@ pub struct Manifest {
     /// Where this source's keys link from other rows' text: a pattern that
     /// finds them and the URL each opens, on one of `link_hosts`.
     pub issue_keys: Option<IssueKeys>,
+    /// Where a stack runner lists the ports a contained agent's gateway may
+    /// forward now (`{ports: [..]}`). Read-only, so not part of the trust
+    /// hash; only a trusted source is ever asked.
+    pub gateway_ports: Option<Endpoint>,
 }
 
 /// One `itemActions` entry: always an `endpoint` action (an agent or a
@@ -499,6 +503,7 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
         roots,
         item_actions: parse_item_actions(obj.get("itemActions"))?,
         owner_updates: optional("ownerUpdates")?,
+        gateway_ports: optional("gatewayPorts")?,
         issue_keys: parse_issue_keys(obj.get("issueKeys"), &link_hosts)?,
         link_hosts,
     })

@@ -288,6 +288,19 @@ export type AgentRuntimeDto =
       tty?: boolean;
       /** Shared across every tool naming this container. */
       max_busy_in_container?: number | null;
+    }
+  | {
+      /** A new rootless podman container per spawn: only the worktree
+       *  mounted, an internal network behind the app's gateway. */
+      kind: "contained";
+      image: string;
+      /** Hosts the gateway's proxy reaches (model API, package registries). */
+      egress?: string[];
+      /** The stack's hostname, resolved to the gateway inside. */
+      stack_host?: string | null;
+      /** The stack's TLS root certificate (never its key). */
+      tls_root?: string | null;
+      tty?: boolean;
     };
 
 /**
@@ -2425,6 +2438,25 @@ export function setTouchHandler(handler: TouchHandler | null): void {
 /** A gated command: when it answers that it needs the person's touch, the
  *  handler shows the request and asks for the touch, and the command is
  *  sent once more. Without a handler the error goes to the caller. */
+/** Which stack jobs agents may ask for (Settings ▸ Agents). */
+export type AgentJobsPolicy = "container-only" | "host-with-approval";
+
+export interface AgentJobsPolicyDto {
+  /** As stored. */
+  policy: AgentJobsPolicy;
+  /** What counts: a wider setting only with the person's signed grant. */
+  effective: AgentJobsPolicy;
+}
+
+export function agentJobsPolicy(): Promise<AgentJobsPolicyDto> {
+  return call("agent_jobs_policy");
+}
+
+/** Changing it asks for the security key (gate permitting). */
+export function setAgentJobsPolicy(policy: AgentJobsPolicy): Promise<AgentJobsPolicyDto> {
+  return gatedCall("set_agent_jobs_policy", { policy });
+}
+
 export async function gatedCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await call<T>(cmd, args);

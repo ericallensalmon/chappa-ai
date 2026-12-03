@@ -325,6 +325,37 @@ integrity (`icacls <folder> /setintegritylevel (OI)(CI)low`) so it can
 write there. Give the account its own CLI login and git identity and reach
 the project through a group you grant; pushing stays with you.
 
+**Contained agents.** Settings ▸ Agents ▸ Runtime "Contained" starts each
+agent in a new rootless podman container (Linux hosts with podman; on
+Windows and macOS podman's containers live in a machine VM, and a launch
+there is refused for now). The container sees only the agent's worktree,
+read-write: not your home, the app's folders, other projects, cloud CLI
+folders (`~/.azure`, `~/.kube` and the like), and never a container-engine
+socket. Its only peer is a gateway container on an internal network with
+no route out; every connection the gateway makes goes through one socket
+to the app, which decides: the stack instance's published ports of
+components running now (never the app's own ports), and an HTTPS proxy
+that reaches only the hosts the tool lists (its model API and package
+registries) at public addresses. The stack's hostname resolves to the
+gateway, and the stack's TLS root certificate (never its key) can be
+mounted as trusted. The agent reaches the app and the credential broker
+through two sockets made for it, which take only its own token; the
+broker's declared CLI programs, an `http-<service>` command per HTTP
+service and git's credential helper are stand-ins that ask the broker (the
+helper never hands out a credential; git fetch and push through the broker
+are not there yet). The CLI's own login lives in a podman volume per tool
+(`chappa-login-<id>`), separate from your own CLI config: it holds a token
+for your model account, usable only through the model API. The gateway and
+the stand-ins are two static Linux programs (`chappa-gateway`, `broker`)
+the app looks for beside its own executable.
+
+Building and deploying are meant to be stack jobs an agent asks for (the
+request itself is not offered to agents yet). Settings ▸ Agents ▸ "Stack
+jobs" already decides whether agents may ask for host jobs at all
+("container jobs only", the default, or "host jobs, each with your key");
+changing it asks for your security key, and a hand-edited setting counts
+for nothing. A job of another project's instance is refused.
+
 One guard rail raises that bar for Claude Code tools: at each launch the
 app hands the CLI deny rules for the app's own folders and your other open
 projects, so an agent whose permissions are limited is refused there by its

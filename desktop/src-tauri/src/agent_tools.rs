@@ -211,6 +211,29 @@ pub enum Runtime {
         #[serde(default)]
         max_busy_in_container: Option<u32>,
     },
+    /// A new rootless container per spawn (see [`crate::contained`]): only
+    /// the agent's worktree mounted, an internal network whose one peer is
+    /// a gateway the app controls, the app and the credential broker
+    /// through per-agent sockets. The only runtime the docs call a
+    /// boundary.
+    Contained {
+        /// The agent CLI's image.
+        image: String,
+        /// Hosts the gateway's proxy reaches: the model API and package
+        /// registries (`name`, or `*.domain`). Nothing else goes out.
+        #[serde(default)]
+        egress: Vec<String>,
+        /// The stack's hostname, resolved to the gateway inside.
+        #[serde(default)]
+        stack_host: Option<String>,
+        /// The stack's TLS root certificate (never its key), mounted as
+        /// trusted.
+        #[serde(default)]
+        tls_root: Option<String>,
+        /// `-it` (default true). False = `-i` only.
+        #[serde(default = "default_true")]
+        tty: bool,
+    },
 }
 
 fn default_true() -> bool {
@@ -218,15 +241,21 @@ fn default_true() -> bool {
 }
 
 impl Runtime {
+    /// The docker-exec container this runtime runs in (a contained tool's
+    /// containers are made per spawn and have no fixed name).
     pub fn container(&self) -> Option<&str> {
         match self {
             Runtime::DockerExec { container, .. } => Some(container),
-            Runtime::Host => None,
+            Runtime::Host | Runtime::Contained { .. } => None,
         }
     }
 
     pub fn is_docker(&self) -> bool {
         matches!(self, Runtime::DockerExec { .. })
+    }
+
+    pub fn is_contained(&self) -> bool {
+        matches!(self, Runtime::Contained { .. })
     }
 }
 
@@ -590,6 +619,12 @@ impl AgentTool {
             words.push("docker".into());
             words.extend(docker_exec_prefix(&self.runtime, &self.env, env));
         }
+        if let Runtime::Contained { image, .. } = &self.runtime {
+            // The real line names per-spawn folders and networks; this is
+            // the shape, for people.
+            words.extend(["podman".into(), "run".into(), "(contained)".into()]);
+            words.push(image.clone());
+        }
         words.push(self.program.clone());
         words.extend(self.args.iter().cloned());
         // Shown to people: a credential written into the tool's args is masked.
@@ -627,6 +662,24 @@ impl AgentTool {
                 *max_busy_in_container = None;
             }
         }
+        if let Runtime::Contained {
+            image,
+            egress,
+            stack_host,
+            tls_root,
+            ..
+        } = &mut self.runtime
+        {
+            *image = image.trim().to_owned();
+            egress.iter_mut().for_each(|h| *h = h.trim().to_owned());
+            egress.retain(|h| !h.is_empty());
+            for field in [stack_host, tls_root] {
+                *field = field
+                    .take()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty());
+            }
+        }
         if self.model.as_deref().is_some_and(|m| m.trim().is_empty()) {
             self.model = None;
         }
@@ -649,6 +702,7 @@ impl AgentTool {
             && match &self.runtime {
                 Runtime::Host => true,
                 Runtime::DockerExec { container, .. } => !container.is_empty(),
+                Runtime::Contained { image, .. } => !image.is_empty(),
             }
     }
 }
@@ -1131,6 +1185,18 @@ impl AgentToolStore {
         if let Runtime::DockerExec { container, .. } = &tool.runtime {
             if container.is_empty() {
                 return Err("container is required for a docker-exec runtime".to_owned());
+            }
+        }
+        if let Runtime::Contained { .. } = &tool.runtime {
+            crate::contained::validate_runtime(&tool.runtime)?;
+            if tool.run_as.is_some() {
+                return Err(
+                    "a contained tool cannot also run as another account: the container decides its user"
+                        .to_owned(),
+                );
+            }
+            if tool.transport == Transport::Json {
+                return Err("a contained tool uses the terminal transport".to_owned());
             }
         }
         if tool.name.is_empty() {

@@ -1,6 +1,7 @@
 use tauri::{Manager, RunEvent};
 
 pub mod agent_delivery;
+pub mod agent_jobs;
 pub mod agent_json;
 pub mod agent_settings;
 pub mod agent_tools;
@@ -13,6 +14,7 @@ mod branding_build;
 pub mod broker_app;
 pub mod caller;
 mod commands;
+pub mod contained;
 pub mod control_http;
 pub mod coordination;
 pub mod coordination_http;
@@ -477,6 +479,8 @@ pub fn run() {
         agent_tools::delete_agent_tool,
         agent_tools::parse_agent_command,
         agent_tools::agent_tool_template,
+        agent_jobs::agent_jobs_policy,
+        agent_jobs::set_agent_jobs_policy,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,
@@ -598,6 +602,8 @@ pub fn run() {
         agent_tools::delete_agent_tool,
         agent_tools::parse_agent_command,
         agent_tools::agent_tool_template,
+        agent_jobs::agent_jobs_policy,
+        agent_jobs::set_agent_jobs_policy,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,

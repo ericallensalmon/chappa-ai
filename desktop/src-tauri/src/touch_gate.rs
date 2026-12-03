@@ -181,6 +181,8 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::AckSecretScan
             | ActionKind::ToolArgs
             | ActionKind::BrokerLoosen
+            | ActionKind::AgentJobs
+            | ActionKind::HostJob
     )
 }
 

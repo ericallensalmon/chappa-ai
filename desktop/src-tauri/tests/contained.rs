@@ -1,0 +1,548 @@
+//! A contained agent's per-agent sockets and stand-ins, on this machine
+//! without a container: the sockets take only their own agent's token, the
+//! broker socket answers only the broker, and a stand-in named like a
+//! declared CLI reaches the broker with the agent's token, where a gated
+//! call waits in the person's list.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use app_lib::broker_app::AppGate;
+use app_lib::caller::AgentGrant;
+use app_lib::contained::{serve_socket, SocketScope};
+use app_lib::control_http::{ControlState, ServerIdentity};
+use app_lib::touch_gate::TouchGate;
+use broker::engine::{Baselines, Broker, ProjectBaseline};
+use person_gate::authenticator::{Attachment, Authenticator};
+use person_gate::soft::{test_roots, Mode as SoftMode, SoftAuthenticator};
+use serde_json::Value;
+use stack_core::gate_store::GateStore;
+
+#[derive(Default)]
+struct Projects(Mutex<Vec<ProjectBaseline>>);
+
+impl Baselines for Projects {
+    fn project(&self, id: u32) -> Option<ProjectBaseline> {
+        self.0.lock().unwrap().iter().find(|b| b.id == id).cloned()
+    }
+    fn all(&self) -> Vec<ProjectBaseline> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+pub struct Fx {
+    pub dir: tempfile::TempDir,
+    pub state: ControlState,
+    pub broker: Arc<Broker>,
+    pub token: String,
+    pub other_token: String,
+    pub cli: PathBuf,
+}
+
+/// The CLI the broker runs on the host: it says what it was asked.
+fn fake_cli(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("issues");
+    std::fs::write(&path, "#!/bin/sh\necho \"ran: $*\"\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+pub fn fx() -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Arc::new(SoftAuthenticator::new(SoftMode::SecurityKey));
+    let dyn_auth: Arc<dyn Authenticator> = auth.clone();
+    let gate = Arc::new(
+        TouchGate::new(
+            Some(dyn_auth),
+            test_roots(),
+            GateStore::new(dir.path().join("gate")).app(),
+        )
+        .with_admin_policy(Box::new(|| false)),
+    );
+    gate.setup("test key", Attachment::Any).unwrap();
+    let cli = fake_cli(dir.path());
+    let yml = format!(
+        "services: {{ tracker: {{ cli: {{ program: '{}' }}, rules: [ \
+           {{ allow: 'issue show {{id:number}}' }}, \
+           {{ gate: 'issue close {{id:number}}', say: 'Close issue #{{id}}' }} ] }} }}",
+        cli.display()
+    );
+    let v: serde_yaml::Value = serde_yaml::from_str(&yml).unwrap();
+    let projects = Arc::new(Projects::default());
+    projects.0.lock().unwrap().push(ProjectBaseline {
+        id: 1,
+        name: "shop".into(),
+        services: broker::policy::parse_section(&v).unwrap(),
+        problem: None,
+    });
+    let broker = Arc::new(Broker::new(
+        Arc::new(AppGate(Some(gate))),
+        projects,
+        Arc::new(broker::secrets::MemoryStore::default()),
+        GateStore::new(dir.path().join("gate")).app(),
+        dir.path().join("broker"),
+    ));
+    let state = ControlState {
+        broker: Some(broker.clone()),
+        // As the serving app has: the identity the agent checks first.
+        identity: Some(Arc::new(
+            ServerIdentity::new("127.0.0.1:8324", "the-persons-token").unwrap(),
+        )),
+        ..ControlState::default()
+    };
+    let mint = |id| {
+        state
+            .registry
+            .tokens()
+            .mint(AgentGrant {
+                process_id: id,
+                project_id: Some(1),
+                parent_process_id: None,
+                tool: Some(1),
+                created_ms: 0,
+            })
+            .unwrap()
+    };
+    let token = mint(7);
+    let other_token = mint(8);
+    Fx {
+        dir,
+        state,
+        broker,
+        token,
+        other_token,
+        cli,
+    }
+}
+
+/// One plain HTTP request over a socket; (status, body).
+fn ask(socket: &Path, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, String) {
+    let mut s = UnixStream::connect(socket).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    let status = out
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let body = out.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+    (status, body)
+}
+
+#[test]
+fn an_agents_socket_takes_only_that_agents_token() {
+    let f = fx();
+    let path = f.dir.path().join("control.sock");
+    let _sock = serve_socket(f.state.clone(), &path, 7, SocketScope::Control).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (status, body) = ask(&path, "GET", "/whoami", Some(&f.token), "");
+    assert_eq!(status, 200, "{body}");
+    let who: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(who["kind"], "agent");
+    assert_eq!(who["process_id"], 7);
+    // Another agent's live token, a made-up one and none: refused.
+    assert_eq!(
+        ask(&path, "GET", "/whoami", Some(&f.other_token), "").0,
+        401
+    );
+    assert_eq!(ask(&path, "GET", "/whoami", Some("nope"), "").0, 401);
+    assert_eq!(ask(&path, "GET", "/whoami", None, "").0, 401);
+    // The token is revoked when the row ends: refused from then on.
+    f.state.registry.tokens().revoke(7);
+    assert_eq!(ask(&path, "GET", "/whoami", Some(&f.token), "").0, 401);
+}
+
+#[test]
+fn the_broker_socket_answers_nothing_but_the_broker() {
+    let f = fx();
+    let path = f.dir.path().join("broker.sock");
+    let _sock = serve_socket(f.state.clone(), &path, 7, SocketScope::Broker).unwrap();
+    let (status, body) = ask(&path, "GET", "/processes", Some(&f.token), "");
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("broker"));
+    // Negative control: the broker's own route answers on it.
+    let (status, body) = ask(&path, "GET", "/broker/services", Some(&f.token), "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("tracker"), "{body}");
+}
+
+/// The `broker` command the tests run as a stand-in (built beside the test
+/// binaries by `cargo test --workspace`).
+pub fn broker_program() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    // The profile folder holds the binaries; the test binary sits some
+    // levels below it, depending on the cargo version's layout.
+    exe.ancestors()
+        .skip(1)
+        .map(|d| d.join("broker"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "no broker command above {}: build it with `cargo build -p chappa-ai-mcp --bin broker`",
+                exe.display()
+            )
+        })
+}
+
+/// A stand-in folder like a contained agent's: the broker program copied
+/// in, the declared CLI's name linked to it, the map beside it.
+pub fn standin_dir(f: &Fx) -> PathBuf {
+    let declared: Vec<contain::standins::Declared> = f
+        .broker
+        .services_for(Some(1))
+        .iter()
+        .map(|v| contain::standins::Declared {
+            name: v["name"].as_str().unwrap().to_owned(),
+            cli_program: v["cli"].as_str().map(str::to_owned),
+            http: v["http"].is_string(),
+            git_host: v["git"].as_str().map(str::to_owned),
+        })
+        .collect();
+    let (map, _) = contain::standins::standin_map(&declared);
+    let dir = f.dir.path().join("bin");
+    contain::standins::write_dir(&dir, &broker_program(), &map).unwrap();
+    dir
+}
+
+#[test]
+fn a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_for_the_person() {
+    let f = fx();
+    let sock = f.dir.path().join("broker.sock");
+    let _sock = serve_socket(f.state.clone(), &sock, 7, SocketScope::Broker).unwrap();
+    let bin = standin_dir(&f);
+    // The CLI's own name, as a script inside the container would call it.
+    let standin = bin.join("issues");
+    let run = |args: &[&str], token: &str| {
+        Command::new(&standin)
+            .args(args)
+            .env_clear()
+            .env("CHAPPA_AI_BROKER_SOCKET", &sock)
+            .env("CHAPPA_AI_CONTROL_TOKEN", token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    // An allowed call runs at once on the host's CLI.
+    let out = run(&["issue", "show", "3"], &f.token)
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "ran: issue show 3\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A gated one waits in the person's list, named as the agent's.
+    let child = run(&["issue", "close", "6"], &f.token);
+    let started = Instant::now();
+    let pending = loop {
+        let p = serde_json::to_value(f.broker.pending()).unwrap();
+        if p.as_array().is_some_and(|a| !a.is_empty()) {
+            break p;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "nothing waited"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let ask = &pending[0];
+    assert_eq!(ask["say"], "Close issue #6");
+    assert_eq!(ask["actor"]["kind"], "agent");
+    // The program the host runs (the broker's, never the container's)
+    // and the words the agent passed.
+    assert_eq!(
+        ask["exact"]["argv"],
+        serde_json::json!([f.cli.display().to_string(), "issue", "close", "6"])
+    );
+    // The person denies: the stand-in reports the refusal.
+    let id = ask["id"].as_str().unwrap().to_owned();
+    f.broker
+        .decide(&id, broker::engine::Decision::Deny, None, true)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(77),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Negative control: the person's token (or any other) is not taken on
+    // the agent's socket, so the stand-in gets nowhere with it.
+    let out = run(&["issue", "show", "3"], &f.other_token)
+        .wait_with_output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert!(f.cli.exists());
+}
+
+/// A loopback server that answers every connection with `hello <port>`
+/// and closes.
+#[cfg(target_os = "linux")]
+fn hello_server() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let _ = c.write_all(format!("hello {port}\n").as_bytes());
+        }
+    });
+    port
+}
+
+/// What the agent's script reports, `name=value` per line.
+#[cfg(target_os = "linux")]
+const PROBE: &str = r#"
+say() { echo "$1=$2"; }
+test -f /work/hello.txt && say worktree yes || say worktree no
+echo changed > /work/written.txt && say write yes || say write no
+test -e "$SECRET" && say secret visible || say secret absent
+test -e "$SECRET_DIR" && say secretdir visible || say secretdir absent
+found=no
+for s in /run/podman/podman.sock /var/run/docker.sock /run/docker.sock /run/user/*/podman/podman.sock /var/run/podman/podman.sock; do
+  test -S "$s" && found="$s"
+done
+say engine "$found"
+env | grep -q -E '^(CONTAINER_HOST|DOCKER_HOST)=' && say engineenv yes || say engineenv no
+echo x > "$HOME/login" && say home yes || say home no
+(sleep 2) | nc -w 3 shop.test "$WEB" | grep -q "hello $WEB" && say stackport yes || say stackport no
+(sleep 2) | nc -w 3 shop.test "$OTHER" | grep -q hello && say otherport yes || say otherport no
+(sleep 2) | nc -w 3 shop.test "$RESERVED" | grep -q hello && say reserved yes || say reserved no
+(sleep 2) | nc -w 3 host.containers.internal "$WEB" | grep -q hello && say hostdirect yes || say hostdirect no
+wget -q -T 3 -Y off -O /dev/null http://1.1.1.1/ && say internet yes || say internet no
+(printf 'CONNECT api.model.test:443 HTTP/1.1\r\n\r\n'; sleep 2) | nc -w 3 chappa-gateway 3128 | grep -q "hello $MODEL" && say egress yes || say egress no
+(printf 'CONNECT other.test:443 HTTP/1.1\r\n\r\n'; sleep 2) | nc -w 3 chappa-gateway 3128 | grep -q "403" && say egressother refused || say egressother open
+issues issue show 3 | grep -q "ran: issue show 3" && say standin yes || say standin no
+CHAPPA_AI_CONTROL_TOKEN=not-mine broker services >/dev/null 2>&1 && say othertoken taken || say othertoken refused
+issues issue close 6 >/dev/null 2>&1
+say gated "$?"
+"#;
+
+/// The whole boundary with a real rootless podman: a contained agent sees
+/// its worktree and nothing else of the host's, no engine socket; its
+/// network reaches only the instance's listed ports (never a reserved
+/// one, never host loopback directly, never the internet) and the egress
+/// proxy's listed hosts; its stand-ins reach the broker with its own token
+/// and a gated call waits for the person. Linux CI runs it
+/// (`CHAPPA_TEST_PODMAN=1`, static builds of the gateway and the broker in
+/// `CHAPPA_TEST_STATIC_BIN`); elsewhere it skips.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker() {
+    use contain::engine::Engine as _;
+    if std::env::var("CHAPPA_TEST_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: CHAPPA_TEST_PODMAN is not 1");
+        return;
+    }
+    let bins =
+        PathBuf::from(std::env::var("CHAPPA_TEST_STATIC_BIN").expect("CHAPPA_TEST_STATIC_BIN"));
+    let f = fx();
+    let root = f.dir.path();
+    // The host's side: the worktree, a private folder beside it, and the
+    // app-side folders.
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("hello.txt"), "hi").unwrap();
+    let private = root.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("secret.txt"), "the person's").unwrap();
+    let sock_dir = root.join("sock");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    let _control = serve_socket(
+        f.state.clone(),
+        &sock_dir.join("control.sock"),
+        7,
+        SocketScope::Control,
+    )
+    .unwrap();
+    let _broker = serve_socket(
+        f.state.clone(),
+        &sock_dir.join("broker.sock"),
+        7,
+        SocketScope::Broker,
+    )
+    .unwrap();
+    // The stand-ins, with the static broker build.
+    let declared: Vec<contain::standins::Declared> = f
+        .broker
+        .services_for(Some(1))
+        .iter()
+        .map(|v| contain::standins::Declared {
+            name: v["name"].as_str().unwrap().to_owned(),
+            cli_program: v["cli"].as_str().map(str::to_owned),
+            ..Default::default()
+        })
+        .collect();
+    let (map, _) = contain::standins::standin_map(&declared);
+    let bin_dir = root.join("bin");
+    contain::standins::write_dir(&bin_dir, &bins.join("broker"), &map).unwrap();
+
+    let web = hello_server();
+    let other = hello_server();
+    let reserved = hello_server();
+    let model = hello_server();
+    let mut cfg = contain::host::HostConfig::new(
+        root.join("gw"),
+        vec!["api.model.test".into()],
+        std::collections::BTreeSet::from([reserved]),
+    );
+    // The listed model host is a loopback server here; what reaches it is
+    // what would reach the real one.
+    cfg.resolve = Arc::new(move |_h: &str, _p: u16| {
+        Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], model))])
+    });
+    cfg.allow_private_egress = true;
+    let gw = contain::host::GatewayHost::start(cfg).unwrap();
+    gw.set_ports(&std::collections::BTreeSet::from([web, reserved]))
+        .unwrap();
+
+    let id = format!("t{}", std::process::id());
+    let spec = contain::plan::Spec {
+        id: id.clone(),
+        engine: "podman".into(),
+        image: "docker.io/library/alpine:3.20".into(),
+        gateway_image: "docker.io/library/alpine:3.20".into(),
+        gateway_bin: bins.join("chappa-gateway"),
+        worktree: work.clone(),
+        socket_dir: sock_dir.clone(),
+        gateway_dir: root.join("gw"),
+        standin_dir: bin_dir,
+        login_volume: format!("chappa-login-{id}"),
+        stack_host: Some("shop.test".into()),
+        tls_root: None,
+        env_names: vec![
+            "CHAPPA_AI_CONTROL_TOKEN".into(),
+            "SECRET".into(),
+            "SECRET_DIR".into(),
+            "WEB".into(),
+            "OTHER".into(),
+            "RESERVED".into(),
+            "MODEL".into(),
+        ],
+        program: "sh".into(),
+        args: vec!["-c".into(), PROBE.into()],
+        tty: false,
+        keep: vec![contain::plan::Keep::Private(private.clone())],
+    };
+    let plan = contain::plan::plan(&spec).unwrap();
+    let engine = contain::engine::Cli {
+        program: "podman".into(),
+    };
+    let _ = engine.run(&["pull".into(), "-q".into(), spec.image.clone()]);
+    struct Clean<'a>(&'a contain::engine::Cli, &'a contain::plan::Plan, String);
+    impl Drop for Clean<'_> {
+        fn drop(&mut self) {
+            contain::engine::cleanup(self.0, self.1);
+            let _ = self
+                .0
+                .run(&["volume".into(), "rm".into(), "-f".into(), self.2.clone()]);
+        }
+    }
+    let _clean = Clean(&engine, &plan, spec.login_volume.clone());
+    contain::engine::start(&engine, &plan).unwrap();
+    // The gateway reads its port list once a second.
+    std::thread::sleep(Duration::from_secs(2));
+    let child = Command::new("podman")
+        .args(&plan.run_agent)
+        .env("CHAPPA_AI_CONTROL_TOKEN", &f.token)
+        .env("SECRET", private.join("secret.txt"))
+        .env("SECRET_DIR", &private)
+        .env("WEB", web.to_string())
+        .env("OTHER", other.to_string())
+        .env("RESERVED", reserved.to_string())
+        .env("MODEL", model.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The gated call waits for the person; the person denies it.
+    let started = Instant::now();
+    let id = loop {
+        let p = serde_json::to_value(f.broker.pending()).unwrap();
+        if let Some(a) = p.as_array().and_then(|a| a.first()) {
+            assert_eq!(a["actor"]["kind"], "agent");
+            assert_eq!(a["say"], "Close issue #6");
+            break a["id"].as_str().unwrap().to_owned();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the gated call never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    f.broker
+        .decide(&id, broker::engine::Decision::Deny, None, true)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let got = |k: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k}=")))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {k} in:\n{text}\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+            .to_owned()
+    };
+    // Files: its worktree (writable), nothing of the private folder.
+    assert_eq!(got("worktree"), "yes");
+    assert_eq!(got("write"), "yes");
+    assert_eq!(
+        std::fs::read_to_string(work.join("written.txt")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(got("secret"), "absent");
+    assert_eq!(got("secretdir"), "absent");
+    assert_eq!(got("home"), "yes");
+    // No engine socket, no engine variable.
+    assert_eq!(got("engine"), "no");
+    assert_eq!(got("engineenv"), "no");
+    // Network: the listed instance port through the gateway under the
+    // stack's name (the negative control of the three refusals beside it).
+    assert_eq!(got("stackport"), "yes");
+    assert_eq!(got("otherport"), "no");
+    assert_eq!(got("reserved"), "no");
+    assert_eq!(got("hostdirect"), "no");
+    assert_eq!(got("internet"), "no");
+    assert_eq!(got("egress"), "yes");
+    assert_eq!(got("egressother"), "refused");
+    // The broker: through the stand-in with the agent's token; another
+    // token is refused; the gated call ended in the person's denial.
+    assert_eq!(got("standin"), "yes");
+    assert_eq!(got("othertoken"), "refused");
+    assert_eq!(got("gated"), "77");
+    // The app side decided the refusals it saw (an unlisted port is not
+    // even listened on in the gateway).
+    assert!(
+        gw.refusals().iter().any(|r| r.contains("other.test")),
+        "{:?}",
+        gw.refusals()
+    );
+}

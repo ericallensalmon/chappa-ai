@@ -628,3 +628,56 @@ describe("the launch protection line", () => {
     s.dispose();
   });
 });
+
+describe("stack jobs setting and contained tools", () => {
+  it("shows what counts, not what is stored, and reverts a refused change", async () => {
+    const api = fakeApi([]);
+    const store = new AgentToolsStore(api);
+    const settings = stubSettings();
+    await settings.store.load();
+    const jobs = {
+      get: vi.fn(async () => ({ policy: "host-with-approval" as const, effective: "container-only" as const })),
+      set: vi.fn(async () => {
+        throw new Error("touch your security key");
+      }),
+    };
+    const el = new AgentsSection({ store, settings: settings.store, jobs });
+    await FLUSH();
+    const select = field<HTMLSelectElement>(el.element, "agentJobs");
+    expect(select.value).toBe("container-only");
+    expect(el.element.querySelector(".chappa-agent-jobs-note")!.textContent).toContain("not approved");
+    select.value = "host-with-approval";
+    select.dispatchEvent(new Event("change"));
+    await FLUSH();
+    expect(jobs.set).toHaveBeenCalledWith("host-with-approval");
+    expect(select.value).toBe("container-only");
+  });
+
+  it("a contained tool saves its image and egress hosts and says what it is", async () => {
+    const { api, host, section: s } = await section([]);
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    const contained = [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "Contained",
+    )!;
+    contained.click();
+    field<HTMLInputElement>(modal, "image").value = "node:22";
+    field<HTMLTextAreaElement>(modal, "egress").value = "api.example.com\n\n*.registry.example\n";
+    expect(modal.textContent).toContain("rootless podman");
+    expect(modal.textContent).toContain("login is kept in a podman volume");
+    action(modal, "saveAgent").click();
+    await FLUSH();
+    const saved = api.tools()[0];
+    expect(saved.runtime).toEqual({
+      kind: "contained",
+      image: "node:22",
+      egress: ["api.example.com", "*.registry.example"],
+      stack_host: null,
+      tls_root: null,
+      tty: true,
+    });
+    expect(runtimeSummary(saved.runtime)).toBe("contained: node:22");
+    s.dispose();
+  });
+});

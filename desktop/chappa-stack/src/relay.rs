@@ -364,6 +364,25 @@ pub fn reserved_ports(own_addr: &str) -> BTreeSet<u16> {
     ports
 }
 
+/// The ports a contained agent's gateway may forward for this instance:
+/// under the relay's rules, the published ports of components that are
+/// running now (every engine's: the agent's network reaches none of them
+/// otherwise), never one of the app's `reserved` ports, and nothing at all
+/// while the definition is not trusted.
+pub fn gateway_ports(
+    trusted: bool,
+    running: impl IntoIterator<Item = u16>,
+    reserved: &BTreeSet<u16>,
+) -> BTreeSet<u16> {
+    if !trusted {
+        return BTreeSet::new();
+    }
+    running
+        .into_iter()
+        .filter(|p| *p != 0 && !reserved.contains(p))
+        .collect()
+}
+
 /// Whether `ip` may be listened on as a gateway: a private or link-local
 /// address (the container network's side of the host), or loopback (which
 /// reaches nothing beyond this machine). Anything else (a public address,

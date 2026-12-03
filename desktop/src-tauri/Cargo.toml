@@ -48,6 +48,9 @@ stack-core = { path = "../stack-core" }
 person-gate = { path = "../person-gate" }
 # The credential broker: policy, decisions, transports, the audit log.
 broker = { path = "../broker" }
+# Contained agents: the container plan, the gateway's app side, the
+# stand-ins.
+contain = { path = "../contain" }
 # A project's `broker:` section is kept as written until the broker parses
 # it. Already in the dependency tree.
 serde_yaml = "0.9"

@@ -139,7 +139,15 @@ pub enum Target {
     /// sent, but its address is not checked against the endpoint file:
     /// behind a proxy it is the app's address, not the URL's.
     Url(String),
+    /// A Unix socket the app serves for one contained agent
+    /// (`CHAPPA_AI_CONTROL_SOCKET`): the app mounted it into the container,
+    /// and it answers only that agent's token. The identity check still
+    /// runs on it before the token is sent.
+    Socket(PathBuf),
 }
+
+/// The control socket's variable (set inside a contained agent).
+pub const CONTROL_SOCKET_ENV: &str = "CHAPPA_AI_CONTROL_SOCKET";
 
 #[derive(Debug, Clone)]
 pub enum TokenSource {
@@ -204,7 +212,9 @@ impl Client {
             .ok()
             .and_then(|p| p.trim().parse().ok());
         let token_file = std::env::var_os("CHAPPA_AI_CONTROL_TOKEN_FILE").map(PathBuf::from);
-        let target = if let Ok(url) = std::env::var("CHAPPA_AI_CONTROL_URL") {
+        let target = if let Some(p) = std::env::var_os(CONTROL_SOCKET_ENV) {
+            Target::Socket(PathBuf::from(p))
+        } else if let Ok(url) = std::env::var("CHAPPA_AI_CONTROL_URL") {
             Target::Url(url)
         } else if let Some(p) = std::env::var_os("CHAPPA_AI_CONTROL_ENDPOINT_FILE") {
             Target::EndpointFile(PathBuf::from(p))
@@ -312,7 +322,46 @@ impl Client {
                 }
                 Ok((addr, format!("{host}:{port}"), prefix, None))
             }
+            Target::Socket(path) => Err(ToolError::Invalid(format!(
+                "{} is a socket, not a network address",
+                path.display()
+            ))),
         }
+    }
+
+    /// Connect to the per-agent socket (Unix only: the socket exists only
+    /// inside a contained agent on a Linux host).
+    #[cfg(unix)]
+    fn send_socket(
+        &self,
+        path: &std::path::Path,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+        token: &str,
+    ) -> Result<(u16, Value), ToolError> {
+        let mut stream = std::os::unix::net::UnixStream::connect(path)
+            .map_err(|e| ToolError::Unreachable(format!("{}: {e}", path.display())))?;
+        let _ = stream.set_write_timeout(Some(self.connect_timeout));
+        let _ = stream.set_read_timeout(Some(self.read_timeout));
+        identity::verify_connection(&mut stream, "localhost", "", token, None)?;
+        let _ = stream.set_read_timeout(Some(self.read_timeout));
+        self.exchange(&mut stream, "localhost", method, target, body, token)
+    }
+
+    #[cfg(not(unix))]
+    fn send_socket(
+        &self,
+        path: &std::path::Path,
+        _method: &str,
+        _target: &str,
+        _body: Option<&Value>,
+        _token: &str,
+    ) -> Result<(u16, Value), ToolError> {
+        Err(ToolError::Unreachable(format!(
+            "{}: the control socket is a Linux contained agent's",
+            path.display()
+        )))
     }
 
     /// One verified HTTP/1.1 round trip on a fresh connection: the identity
@@ -325,6 +374,9 @@ impl Client {
         body: Option<&Value>,
         token: &str,
     ) -> Result<(u16, Value), ToolError> {
+        if let Target::Socket(socket) = &self.target {
+            return self.send_socket(socket, method, path, body, token);
+        }
         let (addr, host, prefix, expected) = self.resolve()?;
         let mut stream = TcpStream::connect_timeout(&addr, self.connect_timeout)
             .map_err(|e| ToolError::Unreachable(format!("{addr}: {e}")))?;
@@ -332,11 +384,24 @@ impl Client {
         let _ = stream.set_read_timeout(Some(self.read_timeout));
         identity::verify_connection(&mut stream, &host, &prefix, token, expected.as_ref())?;
         let _ = stream.set_read_timeout(Some(self.read_timeout));
-        let payload = body.map(|b| b.to_string()).unwrap_or_default();
         // A path PREFIX in CHAPPA_AI_CONTROL_URL is honoured (e.g. a reverse
         // proxy in front of a container's app at `http://host:8324/chappa`);
         // route paths are appended to it verbatim.
         let target = format!("{prefix}{path}");
+        self.exchange(&mut stream, &host, method, &target, body, token)
+    }
+
+    /// The authenticated request and its reply, on a verified connection.
+    fn exchange<S: identity::Conn>(
+        &self,
+        stream: &mut S,
+        host: &str,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+        token: &str,
+    ) -> Result<(u16, Value), ToolError> {
+        let payload = body.map(|b| b.to_string()).unwrap_or_default();
         let actor = self
             .actor
             .as_deref()
@@ -357,7 +422,7 @@ impl Client {
         // malformed, cut off or over the cap is an error, never a partial
         // body passed on as the answer; only a failed read (a timeout, a
         // reset) means the app is gone.
-        let reply = http::read_control_reply(&mut stream).map_err(|e| match e {
+        let reply = http::read_control_reply(stream).map_err(|e| match e {
             http::HttpError::Io(detail) => {
                 ToolError::Unreachable(format!("reading reply: {detail}"))
             }

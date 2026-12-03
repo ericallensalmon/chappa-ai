@@ -45,10 +45,15 @@ pub enum ActionKind {
     /// "always allow" override, a service of the person's own, asking about
     /// calls the policy does not name.
     BrokerLoosen,
+    /// Let agents ask for stack jobs that run on the host (building
+    /// agent-written code as the person), each with the person's approval.
+    AgentJobs,
+    /// One host job an agent asked for, over the hash of its inputs.
+    HostJob,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 10] = [
+    pub const ALL: [ActionKind; 12] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -59,6 +64,8 @@ impl ActionKind {
         ActionKind::PersonMove,
         ActionKind::BrokerCall,
         ActionKind::BrokerLoosen,
+        ActionKind::AgentJobs,
+        ActionKind::HostJob,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +80,8 @@ impl ActionKind {
             ActionKind::PersonMove => "person-move",
             ActionKind::BrokerCall => "broker-call",
             ActionKind::BrokerLoosen => "broker-loosen",
+            ActionKind::AgentJobs => "agent-jobs",
+            ActionKind::HostJob => "host-job",
         }
     }
 
@@ -89,6 +98,8 @@ impl ActionKind {
             ActionKind::PersonMove => "Make a workflow move only a person may make",
             ActionKind::BrokerCall => "Approve a call to an outside service",
             ActionKind::BrokerLoosen => "Let agents reach more outside services without asking",
+            ActionKind::AgentJobs => "Change which stack jobs agents may ask for",
+            ActionKind::HostJob => "Run a job an agent asked for on this computer",
         }
     }
 }

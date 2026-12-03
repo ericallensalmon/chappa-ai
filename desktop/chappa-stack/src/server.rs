@@ -90,6 +90,9 @@ use crate::world::World;
 pub const ENVIRONMENT_PATH: &str = "/api/environment";
 pub const ACTIONS_PATH: &str = "/api/actions";
 pub const JOBS_PREFIX: &str = "/api/jobs/";
+/// The ports a contained agent's gateway may forward now (see
+/// [`relay::gateway_ports`]), as of the last Environment build.
+pub const GATEWAY_PORTS_PATH: &str = "/api/gateway-ports";
 pub const RUNS_JOBS_HEADER: &str = "X-Chappa-Runs-Jobs";
 pub const ACTOR_HEADER: &str = "X-Chappa-Actor";
 /// The action that stops the running job (`params.jobId`; none = the
@@ -302,6 +305,9 @@ pub struct Source {
     /// How the person's proof on gated calls is checked (see
     /// [`crate::person`]).
     person: Mutex<Arc<PersonCheck>>,
+    /// What contained agents' gateways may forward, kept current by every
+    /// Environment build (the app polls it).
+    gateway_ports: Mutex<std::collections::BTreeSet<u16>>,
 }
 
 /// The least time between two looks at the workspaces on the refresher
@@ -346,6 +352,7 @@ impl Source {
             pin: Mutex::new(DefinitionPin::Unchecked),
             last_work_dir: Mutex::new(None),
             jobs_seen: Mutex::new(None),
+            gateway_ports: Mutex::new(std::collections::BTreeSet::new()),
             // Until told otherwise: started by hand, reading the gate in
             // the installed gate storage.
             person: Mutex::new(Arc::new(PersonCheck::new(
@@ -611,6 +618,7 @@ impl Source {
             ("GET", MANIFEST_PATH) => (200, self.manifest()),
             ("GET", ENVIRONMENT_PATH) => (200, self.environment()),
             ("GET", WORK_PATH) => self.work_view(),
+            ("GET", GATEWAY_PORTS_PATH) => (200, json!({ "ports": self.gateway_ports() })),
             ("GET", reviews::REVIEWS_PATH) => self.reviews_view(),
             ("GET", ARCHIVED_PATH) => match self.load() {
                 Ok(l) => (
@@ -681,8 +689,19 @@ impl Source {
             "ownerUpdates": OWNER_PATH,
             "actions": ACTIONS_PATH,
             "jobs": format!("{JOBS_PREFIX}{{id}}"),
+            "gatewayPorts": GATEWAY_PORTS_PATH,
             "linkHosts": hosts,
         })
+    }
+
+    /// What contained agents' gateways may forward now.
+    pub fn gateway_ports(&self) -> Vec<u16> {
+        self.gateway_ports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// The Environment payload, built fresh. Never waits on a registry or
@@ -718,6 +737,14 @@ impl Source {
         let obs = runner
             .observe(&inst, &table.statuses(&*self.world.procs))
             .map_err(|e| e.to_string())?;
+        let running: Vec<u16> = inst
+            .components
+            .iter()
+            .filter(|(name, _)| obs.actual.get(*name).is_some_and(|a| a.running))
+            .flat_map(|(_, c)| c.ports.iter().copied())
+            .collect();
+        *self.gateway_ports.lock().unwrap_or_else(|p| p.into_inner()) =
+            relay::gateway_ports(trusted, running, &relay::reserved_ports(&self.addr));
         let reports = runner.status_with(&inst, &obs, &*self.world.http, &*self.background);
         let channel = channel_for(&obs, &self.config.channel);
         let offered: Vec<Offered> = if loaded.has_errors() {

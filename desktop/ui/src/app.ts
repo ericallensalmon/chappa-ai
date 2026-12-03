@@ -4686,7 +4686,7 @@ export class App {
       btn.className = "chappa-new-agent-option";
       btn.dataset.toolId = String(tool.id);
       btn.textContent = tool.model ? `${tool.name} · ${tool.model}` : tool.name;
-      btn.title = `${tool.tool_type} · ${tool.runtime.kind === "docker_exec" ? tool.runtime.container : "host"}`;
+      btn.title = `${tool.tool_type} · ${tool.runtime.kind === "docker_exec" ? tool.runtime.container : tool.runtime.kind}`;
       btn.addEventListener("mousedown", (e) => e.stopPropagation());
       btn.addEventListener("click", () => {
         this.hideAgentMenus();

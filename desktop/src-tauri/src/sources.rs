@@ -2489,6 +2489,43 @@ impl Sources {
         Self::trusted_state(&inner, source_id).map(Self::info_of)
     }
 
+    /// The ports a contained agent of `project_id` may reach through its
+    /// gateway: the union of what each trusted source of that project that
+    /// declares `gatewayPorts` (a stack runner) lists now. A source that
+    /// does not answer contributes nothing, so its ports close.
+    pub fn gateway_ports(&self, project_id: u32) -> std::collections::BTreeSet<u16> {
+        let asked: Vec<(String, Endpoint)> = {
+            let inner = self.lock();
+            inner
+                .sources
+                .values()
+                .filter(|s| s.trusted)
+                .filter(|s| Self::info_of(s).project_id == Some(project_id))
+                .filter_map(|s| {
+                    let ep = s.manifest.as_ref()?.gateway_ports.clone()?;
+                    Some((s.id.clone(), ep))
+                })
+                .collect()
+        };
+        let mut ports = std::collections::BTreeSet::new();
+        for (id, ep) in asked {
+            let Ok((mut client, _)) = self.client_for(&id) else {
+                continue;
+            };
+            if let Ok(v) = client.get(&ep) {
+                ports.extend(
+                    v["ports"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p.as_u64())
+                        .filter_map(|p| u16::try_from(p).ok()),
+                );
+            }
+        }
+        ports
+    }
+
     /// Every trusted source, as the runner knows it.
     pub fn trusted_infos(&self) -> Vec<SourceInfo> {
         let inner = self.lock();

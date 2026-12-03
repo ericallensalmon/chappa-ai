@@ -564,6 +564,51 @@ a_timed_out_cli_call_ends_everything_it_started
 a_request_uses_the_apps_https_proxy_except_for_no_proxy_hosts_and_loopback
 an_agent_call_waits_for_the_person_and_the_token_stays_with_the_broker
 the_window_commands_answer_in_the_shapes_the_window_reads
+# A CLI call whose program cannot be put in the kill-on-close job is
+# refused and never runs (Windows).
+a_program_that_cannot_be_placed_in_its_job_never_runs @windows
+
+# Contained agents: the container sees only its worktree (never the home,
+# the app's folders, other projects, cloud CLI folders or an engine
+# socket), the token goes by name, the app-side folders stay outside the
+# worktree; the per-agent sockets take only their own agent's token and the
+# broker socket only the broker's routes; the gateway forwards only the
+# instance's running, unreserved ports and lets out only listed hosts at
+# public addresses; stand-ins reach the broker with the agent's token and a
+# gated call waits; with real rootless podman, everything else is out of
+# reach.
+a_contained_agent_mounts_only_its_worktree_writable_and_the_app_side_read_only @unix
+the_token_is_passed_by_name_and_engine_variables_are_refused @unix
+a_worktree_that_is_or_holds_a_private_folder_is_refused @unix
+an_engine_socket_is_never_mounted @unix
+app_side_folders_inside_the_worktree_are_refused @unix
+the_gateway_is_on_the_internal_network_only_and_answers_for_the_stack_host @unix
+a_tls_root_is_a_certificate_never_a_key @unix
+only_public_addresses_count_as_egress @unix
+the_egress_list_matches_names_exactly_or_under_a_domain @unix
+the_gateway_forwards_only_the_instances_current_ports @linux
+the_apps_reserved_ports_are_never_forwarded @linux
+egress_reaches_only_listed_hosts_at_public_addresses @linux
+the_forwarder_listens_on_the_list_and_hands_every_connection_to_the_app @linux
+the_gateway_list_follows_running_components_and_never_holds_the_apps_ports
+a_stand_in_name_becomes_the_broker_call_it_stands_for
+the_broker_socket_answers_the_brokers_routes_only
+the_keep_list_holds_every_other_project_and_the_cloud_folders @unix
+a_contained_runtime_needs_an_image_and_plain_host_names
+an_agents_socket_takes_only_that_agents_token @unix
+the_broker_socket_answers_nothing_but_the_broker @unix
+a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_for_the_person @unix
+a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker @linux
+
+# Agents and stack jobs: a host job from an agent is refused without the
+# key-gated setting, waits for the key over its inputs with it, a job of
+# another project's instance is refused, and the setting changes only with
+# the key (a hand-written one counts for nothing).
+a_host_job_from_an_agent_is_refused_without_the_setting
+with_the_setting_a_host_job_waits_for_the_key_over_its_inputs
+a_job_outside_the_agents_own_project_is_refused
+a_stored_wider_setting_counts_only_with_the_persons_grant
+changing_the_agent_jobs_setting_needs_the_key_and_a_hand_written_one_counts_for_nothing
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
@@ -707,6 +752,11 @@ an approval that needs the key rejects with the gate's request, the prompt answe
 a refusal from the broker is shown in the window and the call keeps waiting
 the key prompt for a broker call and for a loosening says what is being approved
 Settings ▸ Credentials draws the broker's state: where each service comes from, what does not count, and the options
+
+# Settings > Agents: the stack-jobs setting shows what counts, and a
+# contained tool says what it is and where its login lives.
+shows what counts, not what is stored, and reverts a refused change
+a contained tool saves its image and egress hosts and says what it is
 
 [node]
 gh missing gives an empty list and one clear error

@@ -118,11 +118,24 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             test "$(docker info --format '{{.OSType}}')" = linux
             docker compose version
+            podman --version
           fi
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
+
+      # The contained-agent test runs real rootless podman containers with
+      # the gateway and the broker stand-in mounted in: they must be static
+      # Linux programs (the images carry no matching C library). Built in a
+      # target folder of their own, outside the cache.
+      - name: Build the contained agents' static programs
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_TARGET_DIR: ${{ runner.temp }}/static-target
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p contain --bin chappa-gateway -p chappa-ai-mcp --bin broker
 
       - name: cargo test
         id: test
@@ -132,7 +145,15 @@ jobs:
         # runners have none.
         env:
           CHAPPA_TEST_DOCKER: ${{ runner.os == 'Linux' && '1' || '0' }}
+          # The contained-agent round trip needs rootless podman (Linux only).
+          CHAPPA_TEST_PODMAN: ${{ runner.os == 'Linux' && '1' || '0' }}
+          CHAPPA_TEST_STATIC_BIN: ${{ runner.temp }}/static-target/x86_64-unknown-linux-gnu/release
         run: cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+
+      # Nothing the contained-agent test pulled or made stays behind.
+      - name: Remove podman images and volumes
+        if: ${{ always() && runner.os == 'Linux' }}
+        run: podman system prune -af --volumes || true
 
       # The security negative controls in desktop/SECURITY_TESTS must have
       # run and passed: a test deleted, renamed or skipped fails here even
