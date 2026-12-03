@@ -102,11 +102,13 @@ fn parent_of(path: &Path) -> Result<&Path, String> {
 }
 
 fn write_via_temp(path: &Path, text: &str, tmp_ext: &str, private: bool) -> Result<(), String> {
+    use stack_core::atomic_file::{lock_path, rename_over, retry_contended};
     use std::io::Write;
     let tmp = path.with_extension(tmp_ext);
-    // A stale temp from a crashed run may have a looser mode (open's mode
-    // only applies on create) or be a planted link; start from nothing.
-    let _ = fs::remove_file(&tmp);
+    // The temp's name is fixed, so two writers of one file in this process
+    // would remove or rename each other's half-written temp: they take
+    // turns.
+    let _turn = lock_path(path);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -118,27 +120,39 @@ fn write_via_temp(path: &Path, text: &str, tmp_ext: &str, private: bool) -> Resu
     }
     #[cfg(not(unix))]
     let _ = private;
-    let written = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        #[cfg(unix)]
-        if !private {
-            // Carry the replaced file's mode over; a new file keeps the
-            // umask default it was created with.
-            if let Ok(meta) = fs::metadata(path) {
-                file.set_permissions(meta.permissions())?;
-            }
-        }
-        Ok(())
-    })();
-    if let Err(e) = written {
+    // Each try starts from nothing and removes what it made when it fails,
+    // so a try refused by a brief Windows hold (see `rename_over`) can be
+    // repeated.
+    let written = retry_contended(|| {
+        // A stale temp from a crashed run may have a looser mode (open's
+        // mode only applies on create) or be a planted link; start from
+        // nothing.
         let _ = fs::remove_file(&tmp);
+        let attempt = (|| -> std::io::Result<()> {
+            let mut file = opts.open(&tmp)?;
+            file.write_all(text.as_bytes())?;
+            #[cfg(unix)]
+            if !private {
+                // Carry the replaced file's mode over; a new file keeps the
+                // umask default it was created with.
+                if let Ok(meta) = fs::metadata(path) {
+                    file.set_permissions(meta.permissions())?;
+                }
+            }
+            Ok(())
+        })();
+        if attempt.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        attempt
+    });
+    if let Err(e) = written {
         return Err(e.to_string());
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        // A failed rename must not leave the temp file behind (
-        // review): it would sit next to chappa.yml forever, and a glob like
-        // `chappa.yml*` in a restart_when_changed list would keep matching it.
+    if let Err(e) = rename_over(&tmp, path) {
+        // A failed rename must not leave the temp file behind: it would sit
+        // next to chappa.yml forever, and a glob like `chappa.yml*` in a
+        // restart_when_changed list would keep matching it.
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
     }
@@ -193,6 +207,75 @@ mod portable_tests {
         write_text_atomic(&p, "b: 2\n", "yml.chappa-tmp").unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "b: 2\n");
         assert!(temps(p.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temp_behind() {
+        let d = tempfile::tempdir().unwrap();
+        // A folder where the file should be: the rename over it fails.
+        let p = d.path().join("settings.json");
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("inside"), "x").unwrap();
+        assert!(write_json_atomic(&p, &serde_json::json!({"k": 1})).is_err());
+        assert!(write_text_atomic(&p, "a: 1\n", "yml.chappa-tmp").is_err());
+        assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
+    }
+
+    /// The temp's name is fixed, so two saves of one file in one process
+    /// take turns: otherwise one removes or renames the other's temp and a
+    /// save fails or lands half written.
+    #[test]
+    fn saves_of_one_file_take_turns() {
+        let d = tempfile::tempdir().unwrap();
+        let p = std::sync::Arc::new(d.path().join("projects.json"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let savers: Vec<_> = (0..8)
+            .map(|i| {
+                let (p, barrier) = (p.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let value = vec![i; 16 * 1024];
+                    (0..20)
+                        .map(|_| write_json_atomic(&p, &value))
+                        .collect::<Result<Vec<()>, String>>()
+                })
+            })
+            .collect();
+        for s in savers {
+            s.join().unwrap().unwrap();
+        }
+        let back: Vec<u32> = serde_json::from_str(&fs::read_to_string(&*p).unwrap()).unwrap();
+        assert_eq!(back.len(), 16 * 1024);
+        assert!(back.iter().all(|v| *v == back[0]));
+        assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
+    }
+
+    /// A handle that holds the file without delete sharing for a moment (a
+    /// scanner, an indexer) does not fail the save; a reader that shares
+    /// delete access never stands in its way at all.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_out_a_brief_hold_on_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("projects.json");
+        fs::write(&p, "[]").unwrap();
+        let reader = fs::File::open(&p).unwrap();
+        write_json_atomic(&p, &serde_json::json!([1])).unwrap();
+        drop(reader);
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(&p)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        write_json_atomic(&p, &serde_json::json!([2])).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "[\n  2\n]");
+        assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
     }
 
     #[test]

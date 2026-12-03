@@ -3477,6 +3477,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "stack-core",
  "tempfile",
  "term-core",
 ]

@@ -350,8 +350,13 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), IntentE
         source,
     })?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text.as_bytes()).map_err(io_err)?;
-    fs::rename(&tmp, path).map_err(io_err)
+    let _turn = crate::atomic_file::lock_path(path);
+    let result = crate::atomic_file::retry_contended(|| fs::write(&tmp, text.as_bytes()))
+        .and_then(|()| crate::atomic_file::rename_over(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(io_err)
 }
 
 /// Seconds since the epoch as `YYYY-MM-DDTHH:MM:SSZ`.

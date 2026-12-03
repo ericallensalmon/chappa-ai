@@ -966,7 +966,7 @@ fn write_owner_only(path: &Path, token: &str) -> std::io::Result<()> {
     // A temp file a crashed run left is not ours to trust.
     let _ = std::fs::remove_file(&tmp);
     let result = stack_core::owner_only::write_new(&tmp, token.as_bytes())
-        .and_then(|()| std::fs::rename(&tmp, path));
+        .and_then(|()| stack_core::atomic_file::rename_over(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

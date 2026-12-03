@@ -603,6 +603,21 @@ a_timed_out_call_returns_even_while_a_process_it_started_holds_its_output
 an_unreadable_project_list_is_kept_aside_and_never_overwritten
 a_project_list_saved_with_a_byte_order_mark_loads_and_saves
 
+# A save replaces its file whole even while Windows briefly holds it or its
+# folder, never leaves its temp behind, and writers of one file take turns;
+# a private folder is never re-secured under writers already using it.
+an_owner_only_folder_is_not_secured_again
+a_new_file_in_a_folder_being_secured_gets_through_by_waiting @windows
+writers_racing_into_a_new_collection_all_succeed
+a_failed_write_leaves_no_temp_behind
+a_failed_atomic_write_leaves_no_temp_behind
+a_failed_save_leaves_no_temp_behind
+writers_of_one_file_take_turns
+saves_of_one_file_take_turns
+a_reader_holding_the_file_does_not_stop_a_replace @windows
+a_brief_hold_on_the_file_is_waited_out @windows
+a_save_waits_out_a_brief_hold_on_the_file @windows
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot

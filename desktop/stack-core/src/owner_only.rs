@@ -96,9 +96,24 @@ fn icacls_path() -> io::Result<std::path::PathBuf> {
 }
 
 /// Create `dir` (and its parents) as an owner-only folder. One that already
-/// exists is restricted again, so a folder made before it was restricted
-/// (or by hand) ends up owner-only too.
+/// exists but is not owner-only (made before it was restricted, or by hand)
+/// is restricted; one that already is owner-only is left alone.
+///
+/// Leaving it alone matters on Windows: restricting takes two steps, and
+/// between them the folder's access list is empty, so a file another
+/// thread is creating in it that moment is refused. One thread at a time
+/// restricts, and a thread that waited checks again before it does, so a
+/// folder others are already writing into is never re-secured under them.
 pub fn create_dir(dir: &Path) -> io::Result<()> {
+    let done = || dir.is_dir() && is_owner_only(dir).unwrap_or(false);
+    if done() {
+        return Ok(());
+    }
+    static RESTRICTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = RESTRICTING.lock().unwrap_or_else(|e| e.into_inner());
+    if done() {
+        return Ok(());
+    }
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -468,6 +483,81 @@ mod tests {
             assert_owner_only(&dir);
             assert_owner_only(&file);
         }
+    }
+
+    /// A folder that is already owner-only is left as it is, never secured
+    /// again (on Windows that would empty its access list for a moment
+    /// under anyone writing into it); one that is not is restricted.
+    #[test]
+    fn an_owner_only_folder_is_not_secured_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("private");
+        create_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            // Still owner-only, but not what securing it would leave.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+            create_dir(&dir).unwrap();
+            assert_eq!(mode(&dir), 0o500, "secured again");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            create_dir(&dir).unwrap();
+            assert_eq!(mode(&dir), 0o700);
+        }
+        #[cfg(windows)]
+        {
+            let count = |p: &Path| win::owner_and_aces(p).unwrap().1.unwrap().len();
+            assert_eq!(count(&dir), 1);
+            // A second entry for the same user: still owner-only, but not
+            // what securing it would leave.
+            let me = format!("*{}:(OI)(CI)R", win::current_user_sid().unwrap());
+            let out = std::process::Command::new(icacls_path().unwrap())
+                .arg(&dir)
+                .args(["/grant", &me])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert!(is_owner_only(&dir).unwrap());
+            assert_eq!(count(&dir), 2);
+            create_dir(&dir).unwrap();
+            assert_eq!(count(&dir), 2, "secured again");
+        }
+    }
+
+    /// While a folder is being secured its access list is empty for a
+    /// moment, and a new file in it is refused; a writer that waits that
+    /// out gets through once the folder is done.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_in_a_folder_being_secured_gets_through_by_waiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path().join("outer");
+        create_dir(&outer).unwrap();
+        let dir = outer.join("c");
+        create_dir(&dir).unwrap();
+        // Securing's first step: explicit entries dropped, and the
+        // owner-only folder above passes nothing down.
+        let out = std::process::Command::new(icacls_path().unwrap())
+            .arg(&dir)
+            .arg("/reset")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        // Negative control: a single try in that moment is refused.
+        let err = write_new(&dir.join("a"), b"a").unwrap_err();
+        assert!(crate::atomic_file::is_contention(&err), "{err}");
+        let finish = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                restrict(&dir)
+            }
+        });
+        crate::atomic_file::retry_contended(|| write_new(&dir.join("b"), b"b")).unwrap();
+        finish.join().unwrap().unwrap();
+        assert_eq!(fs::read(dir.join("b")).unwrap(), b"b");
+        assert_owner_only(&dir.join("b"));
     }
 
     /// A file left with the folder's access list (or wider mode bits) is

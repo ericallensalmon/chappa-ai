@@ -241,7 +241,9 @@ impl GateProject {
         name: &str,
     ) -> Result<Option<T>, GateError> {
         let path = self.path(scope, name)?;
-        let text = match fs::read_to_string(&path) {
+        // Opened with delete sharing, so a read never stops a write from
+        // replacing the record.
+        let text = match crate::atomic_file::read_shared(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(GateError::io(&path, e)),
@@ -342,14 +344,13 @@ impl GateProject {
 
 /// `dir` exists and is owner-only: made so when it is not.
 fn ensure_private(dir: &Path) -> Result<(), GateError> {
-    if dir.is_dir() && crate::owner_only::is_owner_only(dir).unwrap_or(false) {
-        return Ok(());
-    }
     crate::owner_only::create_dir(dir).map_err(|e| GateError::io(dir, e))
 }
 
 /// Write `bytes` into a fresh owner-only file beside `path` and rename it
-/// over `path`.
+/// over `path`. Both steps wait out a brief Windows refusal (another
+/// process re-securing the folder, a scanner holding the record open; see
+/// [`crate::atomic_file`]); the temp never outlives a failure.
 fn replace_private(path: &Path, bytes: &[u8]) -> Result<(), GateError> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -365,8 +366,11 @@ fn replace_private(path: &Path, bytes: &[u8]) -> Result<(), GateError> {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    crate::owner_only::write_new(&tmp, bytes).map_err(|e| GateError::io(&tmp, e))?;
-    fs::rename(&tmp, path).map_err(|e| {
+    // A refused create left nothing behind (`write_new` removes what it
+    // made on any failure), so trying again is safe.
+    crate::atomic_file::retry_contended(|| crate::owner_only::write_new(&tmp, bytes))
+        .map_err(|e| GateError::io(&tmp, e))?;
+    crate::atomic_file::rename_over(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         GateError::io(path, e)
     })
@@ -588,6 +592,52 @@ mod tests {
             );
         }
         assert!(crate::owner_only::is_owner_only(&store.scratch_dir().unwrap()).unwrap());
+    }
+
+    /// Writers racing into a collection nobody has made yet (the first
+    /// grants, the first records of a new project) all get through: one
+    /// thread at a time secures a folder, and a folder already secured is
+    /// never secured again while others write into it.
+    #[test]
+    fn writers_racing_into_a_new_collection_all_succeed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = GateStore::new(tmp.path().join("gate")).project(tmp.path());
+        for round in 0..4 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let writers: Vec<_> = (0..8)
+                .map(|i| {
+                    let (p, barrier) = (p.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        p.write(Scope::Project, &format!("c{round}/r{i}"), &i)
+                    })
+                })
+                .collect();
+            for w in writers {
+                w.join().unwrap().unwrap();
+            }
+            let names = p.list(Scope::Project, &format!("c{round}")).unwrap();
+            assert_eq!(names.len(), 8, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temp_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = GateStore::new(tmp.path().join("gate")).project(tmp.path());
+        p.write(Scope::Project, "r", &1).unwrap();
+        let file = p.path(Scope::Project, "r").unwrap();
+        // A folder where the record should be: the rename over it fails.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        fs::write(file.join("inside"), "x").unwrap();
+        assert!(p.write(Scope::Project, "r", &2).is_err());
+        let left: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["r.json"]);
     }
 
     /// A record someone else could have written is not trusted.

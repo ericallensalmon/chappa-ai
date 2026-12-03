@@ -448,30 +448,42 @@ pub fn write_files(
 }
 
 /// Replace `path` with `bytes`, read-only: written beside it and renamed
-/// over it, so a launch never sees half a file.
+/// over it, so a launch never sees half a file. Writers of one file take
+/// turns (the temp's name is fixed), a brief Windows hold on the file is
+/// waited out, and a failed write leaves no temp behind.
 fn write_read_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
-    if let Ok(meta) = std::fs::metadata(&tmp) {
-        let mut perm = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perm.set_readonly(false);
-        let _ = std::fs::set_permissions(&tmp, perm);
-        let _ = std::fs::remove_file(&tmp);
+    let _turn = stack_core::atomic_file::lock_path(path);
+    let remove_tmp = || {
+        if let Ok(meta) = std::fs::metadata(&tmp) {
+            let mut perm = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(&tmp, perm);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    };
+    remove_tmp();
+    let result = (|| {
+        std::fs::write(&tmp, bytes)?;
+        let mut perm = std::fs::metadata(&tmp)?.permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&tmp, perm)?;
+        if cfg!(windows) && path.exists() {
+            // Windows will not rename over a read-only file.
+            let mut old = std::fs::metadata(path)?.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            old.set_readonly(false);
+            std::fs::set_permissions(path, old)?;
+        }
+        stack_core::atomic_file::rename_over(&tmp, path)
+    })();
+    if result.is_err() {
+        remove_tmp();
     }
-    std::fs::write(&tmp, bytes)?;
-    let mut perm = std::fs::metadata(&tmp)?.permissions();
-    perm.set_readonly(true);
-    std::fs::set_permissions(&tmp, perm)?;
-    if cfg!(windows) && path.exists() {
-        // Windows will not rename over a read-only file.
-        let mut old = std::fs::metadata(path)?.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        old.set_readonly(false);
-        std::fs::set_permissions(path, old)?;
-    }
-    std::fs::rename(&tmp, path)
+    result
 }
 
 /// A launch as the spawn takes it: program, arguments, extra environment.

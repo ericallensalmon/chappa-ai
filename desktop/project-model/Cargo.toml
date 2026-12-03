@@ -18,6 +18,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 term-core = { path = "../term-core" }
+# Replacing a file through a temp beside it: the brief waits a Windows
+# replace needs and per-file turns, shared with every other store.
+stack-core = { path = "../stack-core" }
 blake3 = "1"
 # Record ids (the stable identity of a rail row that outlives its
 # terminal) come from the OS RNG, like every other id in the app.
