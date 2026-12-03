@@ -523,7 +523,7 @@ fn an_unchanged_enforced_source_runs_and_stays_trusted() {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
     });
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     if enforced {
         assert!(
             listed.contains("How it is held: enforced by Node v"),
@@ -571,7 +571,7 @@ fn a_whole_folder_source_stops_being_trusted_when_its_folder_changes() {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
     });
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     assert!(listed.contains("trusted by its whole folder"), "{listed}");
     assert!(listed.contains("notes.txt"), "{listed}");
     sources.trust_answer(&id, true, &trust.hash).unwrap();
@@ -600,9 +600,11 @@ fn a_whole_folder_source_stops_being_trusted_when_its_folder_changes() {
             .then(|| (s.id.clone(), s.trust.clone().unwrap()))
     });
     assert!(
-        again.content[0].contains("notes.txt: changed (+1 −0 lines)"),
+        again.files[0].changes[0]
+            .text
+            .ends_with("notes.txt: changed (+1 −0 lines)"),
         "{:?}",
-        again.content
+        again.files
     );
 
     // Trusted again, then a change lands after the launch read but before
@@ -1226,7 +1228,7 @@ fn a_source_whose_installed_package_changed_asks_again_naming_the_package() {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
     });
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     assert!(
         listed.contains("package fixture-dep@1.0.0 — 2 files"),
         "{listed}"
@@ -1258,14 +1260,10 @@ fn a_source_whose_installed_package_changed_asks_again_naming_the_package() {
         (s.status == SourceStatus::NeedsReview && s.trust.as_ref()?.hash != trust.hash)
             .then(|| s.trust.clone().unwrap())
     });
-    let first = &again.content[0];
-    assert!(first.contains("changed since trusted (1 file)"), "{first}");
-    assert!(
-        first.contains(
-            "package fixture-dep@1.0.0: 1 file changed\n      index.js: changed (+1 −0 lines)"
-        ),
-        "{first}"
-    );
+    let changes = &again.files[0].changes;
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].text, "package fixture-dep@1.0.0: 1 file changed");
+    assert_eq!(changes[0].files, ["index.js: changed (+1 −0 lines)"]);
     sources.shutdown();
 }
 
@@ -1289,7 +1287,7 @@ fn a_whole_folder_node_source_asks_again_only_for_the_packages_it_reaches() {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
     });
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     assert!(listed.contains("trusted by its whole folder"), "{listed}");
     assert!(
         listed.contains("package fixture-dep@1.0.0 — 2 files"),
@@ -1755,7 +1753,7 @@ fn a_running_source_with_a_trust_folder_asks_again_only_for_what_it_covers() {
         let s = &sources.listing().sources[0];
         (s.status == SourceStatus::NeedsReview).then(|| (s.id.clone(), s.trust.clone().unwrap()))
     });
-    let listed = trust.content.join("\n");
+    let listed = trust.content_text();
     assert!(
         listed.contains("trusted by the folder sources/fixture"),
         "{listed}"

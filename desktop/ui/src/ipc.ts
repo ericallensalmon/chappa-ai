@@ -1070,7 +1070,9 @@ export interface ProjectProcessDto {
 export interface OpenProjectResult {
   project: ProjectInfoDto;
   trustPending: boolean;
-  trustCommands: string[];
+  /** What the trust prompt shows; null when nothing in the content would
+   *  run without a click (the content is then trusted without a prompt). */
+  trustPrompt: TrustPromptData | null;
   /** The content hash the trust prompt describes; pass it back to
    *  `confirmProjectTrust` so Run trusts exactly that content. */
   trustHash: string;
@@ -1527,7 +1529,77 @@ export function confirmProjectTrust(id: number, run: boolean, hash?: string): Pr
  *  `hash`. */
 export interface TrustPromptDto {
   hash: string;
-  commands: string[];
+  prompt: TrustPromptData;
+}
+
+/** When a trust prompt card's command runs. */
+export type RunWhen = "auto" | "wasRunning" | "unattended" | "click" | "setting";
+
+/** One variable a card's command gets; `credential` says what the value
+ *  looks like when it looks like a credential written inline. */
+export interface PromptEnvDto {
+  name: string;
+  value: string;
+  credential?: string;
+}
+
+/** One thing a trust covers that runs (or shapes what runs), exactly as the
+ *  definition writes it. */
+export interface PromptCommandDto {
+  /** Stable across versions: what the "what changed" list compares by. */
+  key: string;
+  name: string;
+  /** Where it comes from when not the file's own list (`stack app · db`). */
+  group?: string;
+  runs: RunWhen;
+  /** The author's own `description:`. */
+  description?: string;
+  /** A list command: the program and its arguments, no shell. */
+  argv?: string[];
+  /** A command line run through the platform shell. */
+  shell?: string;
+  workingDir?: string;
+  env?: PromptEnvDto[];
+  credential?: string;
+  details?: string[];
+  source?: boolean;
+  /** For a source: how it will be held to what is trusted. */
+  hold?: string;
+}
+
+/** One group of files a trust covers by content (or only lists). */
+export interface FilesSummaryDto {
+  what: string;
+  partOfTrust: boolean;
+  total: number;
+  changes?: { text: string; files?: string[] }[];
+  files?: string[];
+  packages?: string[];
+  refusal?: string;
+}
+
+/** A stack runner of a file and the definition it serves. */
+export interface StackRunnerDto {
+  name: string;
+  folder: string;
+  file?: string;
+  state: "loaded" | "none" | "unreadable";
+  error?: string;
+}
+
+/** What a prompt knows about what was trusted before. */
+export type PreviousDto<T> = { state: "first" } | { state: "unrecorded" } | { state: "recorded"; content: T };
+
+/** A project file's or the workspace file's trust prompt. */
+export interface TrustPromptData {
+  kind: "project" | "workspace";
+  /** The folder the file belongs to. */
+  root: string;
+  commands: PromptCommandDto[];
+  stacks?: StackRunnerDto[];
+  files?: FilesSummaryDto[];
+  notes?: { warn: boolean; text: string }[];
+  previous: PreviousDto<{ commands: PromptCommandDto[] }>;
 }
 
 export function projectTrustPrompt(id: number): Promise<TrustPromptDto> {
@@ -1629,7 +1701,7 @@ export interface ProjectYmlReloadedEvent {
    *  changed instead of executing the new command, and lists here what Run
    *  would execute. Answer through `confirmProjectTrust`. */
   trust_pending?: boolean;
-  trust_commands?: string[];
+  trust_prompt?: TrustPromptData | null;
   /** The reloaded content's hash, for `confirmProjectTrust`. */
   trust_hash?: string;
 }
@@ -1750,7 +1822,7 @@ export interface WorkspaceFileStatusDto {
   trustHash: string | null;
   /** While untrusted: every command and what its stack runs, exactly as the
    *  trust covers it. */
-  prompt: string[];
+  prompt: TrustPromptData | null;
   /** File commands not run because an app-only command has their name. */
   clashes: string[];
 }
@@ -1954,11 +2026,57 @@ export interface SourceTrustDto {
   /** The issue keys it links in other rows' text: the pattern that finds
    *  them and the host they open on. Absent when it declares none. */
   issueKeys?: { pattern: string; url: string; host: string };
-  /** For a launched source, what it runs by content: entries of a heading
-   *  line and indented file lines, files changed since it was last trusted
-   *  first. Absent for an attached source and from older builds. */
-  content?: string[];
+  /** The actions its views' page headers offer. */
+  actions?: SourceActionSummaryDto[];
+  /** For a launched source, the files it runs by content (changed ones
+   *  first). Absent for an attached source. */
+  files?: FilesSummaryDto[];
+  /** For a launched source, how it is held to what is trusted. */
+  hold?: SourceHoldDto;
+  /** What was trusted for it last. Absent from older builds. */
+  previous?: PreviousDto<SourceContentDto>;
   hash: string;
+}
+
+/** One action a view's page header offers. */
+export interface SourceActionSummaryDto {
+  id: string;
+  label: string;
+  view: string;
+  kind: "agent" | "terminal" | "endpoint" | "link" | "panel" | string;
+  mutates: boolean;
+  confirm?: string | null;
+}
+
+/** How a launched source is held: `node` (Node limits it to what is
+ *  listed), `folder` (trusted by every file of a folder) or `runner`. */
+export interface SourceHoldDto {
+  kind: "node" | "folder" | "runner" | string;
+  tag: string;
+  nodeVersion?: string;
+  reads: string[];
+  writes: string[];
+  workers: boolean;
+  folder?: string;
+  wholeFolder: string;
+  why?: string;
+  needs: string[];
+  refusal?: string;
+  /** The whole explanation as text, for the exact details. */
+  exact: string;
+}
+
+/** What was kept of a source's prompt when it was trusted. */
+export interface SourceContentDto {
+  label: string;
+  views: string[];
+  linkHosts: string[];
+  roots: string[];
+  actions?: SourceActionSummaryDto[];
+  itemActions?: SourceItemActionDto[];
+  ownerUpdates?: boolean;
+  issueKeys?: { pattern: string; url: string; host: string } | null;
+  hold?: string | null;
 }
 
 /** One `itemActions` entry as the trust dialog lists it: where it is

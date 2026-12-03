@@ -14,7 +14,7 @@ const NONE: WorkspaceFileStatusDto = {
   error: null,
   trusted: false,
   trustHash: null,
-  prompt: [],
+  prompt: null,
   clashes: [],
 };
 
@@ -25,7 +25,12 @@ const UNTRUSTED: WorkspaceFileStatusDto = {
   error: null,
   trusted: false,
   trustHash: "h1",
-  prompt: ["feed (auto-start): node feed.mjs"],
+  prompt: {
+    kind: "workspace",
+    root: "/w",
+    commands: [{ key: "feed", name: "feed", runs: "auto", shell: "node feed.mjs", source: true }],
+    previous: { state: "first" },
+  },
   clashes: [],
 };
 
@@ -60,7 +65,7 @@ function fakeApi(status: WorkspaceFileStatusDto, rows: WorkspaceCommandDto[] = [
       current = NONE;
     }),
     trust: vi.fn(async () => {
-      current = { ...current, trusted: true, prompt: [] };
+      current = { ...current, trusted: true, prompt: null };
       return { start: ["feed"], rows };
     }),
     confirmTrust: vi.fn(async () => true),

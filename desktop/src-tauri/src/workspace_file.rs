@@ -67,6 +67,11 @@ pub fn keep_trusted(file: &LinkedFile, content: &Content) {
         &content.scripts,
         &content.stacks,
     );
+    crate::trust_prompt::keep(
+        &file.folder,
+        crate::trust_prompt::WORKSPACE_RECORD,
+        &crate::trust_prompt::content_of(&content.yml.processes, &content.stacks),
+    );
 }
 
 /// Why this content cannot be trusted at all (a covered set over its cap).
@@ -108,32 +113,26 @@ pub fn start_refusal(name: &str, trusted: bool, problem: Option<&str>) -> Option
     })
 }
 
-/// The trust prompt's entries: files changed since the content was last
-/// trusted first, then every command as a project's prompt shows it, what
-/// each stack runner's definition can run, and the files the trust covers
-/// by content (count and list).
-pub fn prompt_lines(file: &LinkedFile, content: &Content) -> Vec<String> {
-    let mut rest = crate::stack_trust::prompt_lines(&content.stacks);
-    rest.extend(crate::stack_trust::scripts_prompt(
-        &file.folder,
-        crate::stack_trust::WORKSPACE_SCRIPTS_RECORD,
-        &content.scripts,
-    ));
-    rest.extend(trust_refusal(content));
-    let (changed, rest): (Vec<String>, Vec<String>) = rest
-        .into_iter()
-        .partition(|e| stack_core::content_trust::is_change_entry(e));
-    changed
-        .into_iter()
-        .chain(
-            content
-                .yml
-                .processes
-                .iter()
-                .map(|(name, def)| crate::projects::trust_entry(name, def, false)),
-        )
-        .chain(rest)
-        .collect()
+/// The trust prompt: every command as a project's prompt shows it, what
+/// each stack runner's definition can run, the files the trust covers by
+/// content (changed ones first), and what was trusted last (`had_trust`:
+/// a trust record exists for the file) for the list of what changed.
+pub fn prompt(
+    file: &LinkedFile,
+    content: &Content,
+    had_trust: bool,
+) -> crate::trust_prompt::TrustPrompt {
+    use crate::trust_prompt as tp;
+    tp::file_prompt(tp::FileInputs {
+        kind: tp::PromptKind::Workspace,
+        root: &file.folder,
+        commands: tp::listed(&content.yml.processes, &[]),
+        stacks: &content.stacks,
+        scripts: &content.scripts,
+        scripts_record: crate::stack_trust::WORKSPACE_SCRIPTS_RECORD,
+        notes: Vec::new(),
+        previous: tp::Previous::of(had_trust, tp::kept(&file.folder, tp::WORKSPACE_RECORD)),
+    })
 }
 
 /// The commands a changed file asks for: new or changed definitions
@@ -361,8 +360,15 @@ mod tests {
         let f = file(&tmp.path().join("ws"), "chappa.yml", &text);
         let c = read(&f).unwrap();
         assert_eq!(c.stacks.len(), 1);
-        let lines = prompt_lines(&f, &c).join("\n");
-        assert!(lines.contains("status.js"), "{lines}");
+        let p = prompt(&f, &c, false);
+        assert!(
+            p.commands.iter().any(|card| card
+                .argv
+                .as_ref()
+                .is_some_and(|a| a.iter().any(|w| w.contains("status.js")))),
+            "{p:?}"
+        );
+        assert_eq!(p.previous, crate::trust_prompt::Previous::First);
         std::fs::write(&f.path, text.replace("status.js", "other.js")).unwrap();
         assert_ne!(read(&f).unwrap().trust_hash, c.trust_hash);
     }
@@ -387,9 +393,9 @@ mod tests {
         let trusted = read(&f).unwrap();
         let covered: Vec<&str> = trusted.scripts.entries().map(|(k, _)| k).collect();
         assert_eq!(covered, ["scripts/start.mjs"]);
-        assert!(prompt_lines(&f, &trusted)
-            .join("\n")
-            .contains("covered by content (1 file;"));
+        let first = prompt(&f, &trusted, false);
+        assert_eq!(first.files[0].total, 1);
+        assert_eq!(first.files[0].files, ["scripts/start.mjs"]);
         s.mark_file_trusted(&f.trust_target(), &trusted.trust_hash)
             .unwrap();
         keep_trusted(&f, &trusted);
@@ -408,13 +414,23 @@ mod tests {
         let ok = is_trusted(&s, &f.trust_target(), &now.trust_hash, yes);
         assert!(!ok);
         assert!(start_refusal("svc", ok, None).is_some());
-        let prompt = prompt_lines(&f, &now);
-        assert!(
-            prompt[0]
-                .starts_with("Files the auto-start commands run changed since trusted (1 file):"),
-            "{prompt:?}"
+        let asked = prompt(&f, &now, true);
+        assert_eq!(asked.files[0].what, "Files the auto-start commands run");
+        assert_eq!(
+            asked.files[0].changes[0].text,
+            "scripts/start.mjs: changed (+1 −0 lines)"
         );
-        assert!(prompt[0].contains("scripts/start.mjs: changed (+1 −0 lines)"));
+        // What was trusted is on record: the commands as they were.
+        match &asked.previous {
+            crate::trust_prompt::Previous::Recorded { content } => {
+                assert_eq!(content.commands[0].name, "svc");
+                assert_eq!(
+                    content.commands[0].argv.as_deref().unwrap(),
+                    ["node", "scripts/start.mjs"]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
 
         std::fs::write(folder.join("scripts/start.mjs"), &original).unwrap();
         let back = read(&f).unwrap();

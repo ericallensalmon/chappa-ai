@@ -18,7 +18,10 @@ code_shaped_like_a_credential_is_shown_in_the_prompt_and_the_rows
 the_trust_prompt_shows_secrets_exactly_and_the_rows_mask_them
 the_prompt_lists_the_stack_commands_exactly_and_the_launch_carries_the_hash
 the_trust_gate_lists_every_command_whenever_something_would_run_unasked
-a_trust_entry_shows_line_breaks_in_values_as_glyphs
+a_trust_card_keeps_line_breaks_in_values_raw_for_the_renderer
+# A trust record holds only a hash: how prompts are drawn never moves it.
+a_project_files_trust_hash_is_the_one_its_records_hold
+a_source_manifests_trust_hash_is_the_one_its_records_hold
 no_command_starts_while_the_loaded_content_is_not_trusted
 control_errors_map_to_statuses_by_variant
 
@@ -621,6 +624,19 @@ builds the trust prompt from exactly what the hash covers
 the PR's page links the keys in its title, branch and why lines, as text otherwise
 header buttons: the manifest's declared ones, then the answer's stack-wide ones, in the page header only; a change confirms first
 two stacks offering the same header action each name their source on the button
+
+# Every trust prompt (project file, workspace file, source) is drawn by one
+# renderer that sets text only, shows control characters as glyphs, and
+# flags what deserves a second look, each flag with a negative control.
+renders every value as text, never as markup
+shows a line break inside a name as a glyph, so it cannot fake a card
+shows a line break in the source's own text as a glyph
+flags code written inline, and not a script file
+flags a download piped into an interpreter, and not a plain download
+flags a program or script outside the project, and not one inside or on PATH
+flags values that look like credentials, and not ordinary ones
+project, workspace and source prompts all draw the structured list
+Enter on a section toggle opens it and leaves the dialog open
 
 [node]
 gh missing gives an empty list and one clear error

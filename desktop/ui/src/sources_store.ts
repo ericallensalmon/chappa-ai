@@ -8,7 +8,6 @@
 // trust records); this store only mirrors the listing and relays answers.
 
 import * as ipc from "./ipc";
-import { visibleText } from "./visible";
 
 export type Source = ipc.SourceDto;
 export type SourceTrust = ipc.SourceTrustDto;
@@ -148,48 +147,6 @@ export function originLabel(source: Source): string {
  *  port on host", anything else is shown as declared. */
 export function linkHostText(entry: string): string {
   return entry.endsWith(":*") ? `any port on ${entry.slice(0, -2).toLowerCase()}` : entry;
-}
-
-/**
- * The trust dialog's text: what the source is, what it asks to be allowed
- * to do, and the hash the answer covers. The same shape as the project
- * trust prompt (a multi-line list the dialog renders with its breaks).
- */
-export function trustMessage(source: Source, trust: SourceTrust): string {
-  const lines = [`Trust source "${trust.label}" (${trust.id})?`, "", `From: ${originLabel(source)}`, ""];
-  // What a launched source runs, by content: the app's entries, each a
-  // heading line and indented file lines. Files changed since it was last
-  // trusted come first, before everything else the dialog lists.
-  const content = trust.content ?? [];
-  const isChange = (entry: string) => (entry.split("\n")[0] ?? "").includes(" changed since trusted (");
-  for (const entry of content.filter(isChange)) lines.push(...entry.split("\n"), "");
-  lines.push("Views it serves:");
-  lines.push(...(trust.views.length ? trust.views.map((v) => `    ${isRailView(v) ? VIEW_LABELS[v] : v}`) : ["    (none)"]));
-  lines.push("", "Hosts its links may open:");
-  lines.push(...(trust.linkHosts.length ? trust.linkHosts.map((h) => `    ${linkHostText(h)}`) : ["    (none)"]));
-  lines.push("", "Extra folders it asks to launch in:");
-  lines.push(...(trust.roots.length ? trust.roots.map((r) => `    ${r}`) : ["    (none)"]));
-  const offered = trust.itemActions ?? [];
-  if (offered.length) {
-    lines.push("", "Actions it offers on other sources' items:");
-    for (const a of offered) {
-      const where = a.sources.includes("*") ? "every other source" : a.sources.join(", ");
-      const view = isRailView(a.view) ? VIEW_LABELS[a.view] : a.view;
-      lines.push(`    ${a.label} (${a.mutates ? "changes something, asks first" : "read only"}) on ${view} rows of ${where}`);
-    }
-  }
-  if (trust.ownerUpdates) {
-    lines.push("", "It is sent the rows of other sources' items it adds to, each time one changes.");
-  }
-  if (trust.issueKeys) {
-    lines.push("", "Issue keys it turns into links, in any source's titles, branches and text:");
-    lines.push(`    keys like ${trust.issueKeys.pattern}`, `    open on ${trust.issueKeys.host}`);
-  }
-  for (const entry of content.filter((e) => !isChange(e))) lines.push("", ...entry.split("\n"));
-  lines.push("", `Trust covers exactly this: ${trust.hash.slice(0, 16)}…`, "A change to any of it asks again.");
-  // Every value is the source's own text: a line break or control
-  // character in one shows as a glyph, so it cannot fake a line of its own.
-  return lines.map((l) => visibleText(l)).join("\n");
 }
 
 export class SourcesStore {

@@ -155,8 +155,10 @@ describe("SourcesSection", () => {
     a.querySelector<HTMLButtonElement>('[data-action="trustSource"]')!.click();
     await FLUSH();
     const dialog = document.querySelector(".chappa-dialog")!;
-    const text = dialog.querySelector(".chappa-dialog-message")!.textContent ?? "";
-    expect(text).toContain('Trust source "a" (a)?');
+    expect(dialog.querySelector(".chappa-dialog-message")!.textContent).toContain('Trust the source "a"?');
+    // The structured prompt: who it is first, then each list.
+    const text = dialog.querySelector(".chappa-trust-list")!.textContent ?? "";
+    expect(text).toContain("a (a)");
     expect(text).toContain("github.com");
     expect(text).toContain("/srv/x");
     expect(text).toContain("Work");
