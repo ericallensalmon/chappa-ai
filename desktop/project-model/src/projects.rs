@@ -363,12 +363,12 @@ impl ProjectStore {
     /// the person trusted the project (`None`: it names none), so the next
     /// trust prompt can show what changed since. Written only when it
     /// differs.
-    /// Remember the content hash of the project file just written for `id`.
+    /// Remember the trust hash of the project file just written for `id`.
     pub fn note_written(&mut self, id: u32, hash: String) {
         self.written.insert(id, hash);
     }
 
-    /// The content hash of the project file this app last wrote for `id`
+    /// The trust hash of the project file this app last wrote for `id`
     /// during this run.
     pub fn last_written(&self, id: u32) -> Option<&str> {
         self.written.get(&id).map(String::as_str)

@@ -1056,6 +1056,9 @@ export interface ProjectProcessDto {
   /** Chappa-side toggles (projects.json, never the yml). */
   favorite: boolean;
   disableAutoRename: boolean;
+  /** The command's `notify:` as written in chappa.yml; null/absent = the
+   *  app's setting (`commandActivityNotice`). */
+  notify?: ActivityNotice | null;
   /** The command's durable record (assigned when the project opens) and
    *  the stored head of its run ledger. The head keeps the shared
    *  snake_case `RunHeadDto` shape inside this camelCase row. Always sent
@@ -1147,6 +1150,12 @@ export interface SettingsDto {
    *  unless the person typed or scrolled in it or is looking at it; a job
    *  that did not succeed keeps its pane. Default true. Frontend-only. */
   closeSuccessfulJobPanes: boolean;
+  /** How many rows the sidebar's ACTIVE list shows before it scrolls
+   *  (2..=20, default 5). Frontend-only consumer. */
+  activeRows: number;
+  /** What hidden output of a command earns a notice when its chappa.yml
+   *  entry names none. Default "prompts". Frontend-only consumer. */
+  commandActivityNotice: ActivityNotice;
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
@@ -1687,7 +1696,15 @@ export interface ProcessDefDto {
   autoRestart: boolean;
   restartWhenChanged: string[];
   env: Array<[string, string]>;
+  /** The command's `notify:`; null removes the key (the app's setting
+   *  applies). */
+  notify?: ActivityNotice | null;
 }
+
+/** What hidden output of a command earns a notice: `output` = any output,
+ *  `prompts` = only a bell, a notification, a `blocked` report or an exit
+ *  with an error. */
+export type ActivityNotice = "output" | "prompts";
 
 /** A `project://yml_reloaded` event: the project's chappa.yml was re-read
  *  (external edit, or our own write-back). `error` null = reloaded, re-fetch
@@ -1805,6 +1822,8 @@ export interface WorkspaceCommandDto {
   runnable?: boolean;
   /** Why a file command cannot run (a path outside the file's folder). */
   problem?: string | null;
+  /** The command's `notify:`; null/absent = the app's setting. */
+  notify?: ActivityNotice | null;
 }
 
 /** The workspace file as Settings ▸ Workspace shows it. */

@@ -1912,6 +1912,8 @@ pub struct WorkspaceCommandDto {
     pub runnable: bool,
     /// Why a file command cannot run.
     pub problem: Option<String>,
+    /// The command's `notify:` as written (`null` = the app's setting).
+    pub notify: Option<project_model::yml::ActivityNotice>,
 }
 
 impl WorkspaceCommandDto {
@@ -1945,6 +1947,7 @@ impl WorkspaceCommandDto {
             runnable: !p.from_file
                 || wsfile::start_refusal(name, file_trusted, p.problem.as_deref()).is_none(),
             problem: p.problem.clone(),
+            notify: p.def.notify,
         }
     }
 }

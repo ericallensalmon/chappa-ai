@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPlatform } from "./platform";
-import { App, CLOSE_SHORTCUT_REPEAT_MS, GlLru, agentForest, agentMenuEntries, railReducer, type ActiveRow, type AppOptions, type RailEntry, type RailStatus, PRE_ADOPT_EVENTS_PER_ID, PRE_ADOPT_EVENT_IDS_MAX } from "./app";
+import { App, CLOSE_SHORTCUT_REPEAT_MS, GlLru, agentForest, agentMenuEntries, railReducer, type ActiveRow, type AppOptions, type ProcessRow, type RailEntry, type RailStatus, activeRowKey, isProgramPathTitle, isErrorExit, PRE_ADOPT_EVENTS_PER_ID, PRE_ADOPT_EVENT_IDS_MAX } from "./app";
 import type { NotifyCenter } from "./notify_center";
 import type { TerminalApi } from "./term/panel";
 import { emptyAgentTool, frame, stubSettings } from "./term/test-utils";
@@ -2328,6 +2328,16 @@ const bellEvent = (id: number): ipc.TerminalEventDto => ({
   seq: 0,
 });
 
+/** The open project command row whose pane is terminal `termId`. */
+function processRowByTerm(app: App, termId: number): ProcessRow {
+  const open = (app as unknown as { openProjects: Map<number, { processRows: Map<string, ProcessRow> }> })
+    .openProjects;
+  for (const state of open.values()) {
+    for (const row of state.processRows.values()) if (row.termId === termId) return row;
+  }
+  throw new Error(`no command row for term ${termId}`);
+}
+
 const notifyEvent = (id: number, title: string, body: string): ipc.TerminalEventDto => ({
   event: "term://notify",
   term_id: id,
@@ -2690,9 +2700,13 @@ describe("App notification levels — the event path", () => {
     expect(root.querySelectorAll(".chappa-rail-item").length).toBe(1);
     expect(root.querySelector(".chappa-rail-bell")).toBeNull();
 
-    // Hidden output lights the activity dot too.
+    // A command notices prompts by default: its hidden output alone lights
+    // nothing. Set to notice output, it lights the activity dot too.
     d.applyActivity({ event: "term://activity", term_id: 1, seq: 1 });
     const dot = rows[0].querySelector<HTMLElement>(".chappa-process-activity")!;
+    expect(dot.style.display).toBe("none");
+    processRowByTerm(app, 1).notify = "output";
+    d.applyActivity({ event: "term://activity", term_id: 1, seq: 2 });
     expect(dot.style.display).toBe("inline-block");
 
     // Activating the card clears both.
@@ -3097,6 +3111,7 @@ async function multiProject(opts: {
   projects?: ipc.ProjectInfoDto[];
   processes?: ipc.ProjectProcessDto[];
   confirmProjectClose?: (name: string, running: string[]) => Promise<boolean>;
+  settings?: AppOptions["settings"];
 } = {}) {
   const projects = opts.projects ?? [
     { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
@@ -3121,6 +3136,7 @@ async function multiProject(opts: {
     confirm: async () => false,
     confirmProjectTrust: async () => false,
     confirmProjectClose: opts.confirmProjectClose,
+    ...(opts.settings ? { settings: opts.settings } : {}),
   });
   await app.mount();
   await app.newShell(); // blank start: the mount shell (900)
@@ -3538,7 +3554,7 @@ describe("App ACTIVE area", () => {
     root.remove();
   });
 
-  it("attention rows sort to the TOP and clear exactly when the badge clears (activate)", async () => {
+  it("attention keeps the row in place (ring, marker, header count) and clears exactly when the badge clears (activate)", async () => {
     const { root, app } = await multiProject();
     await app.openProject(1); // chappa-ai `server` → term 1
     await FLUSH();
@@ -3549,27 +3565,34 @@ describe("App ACTIVE area", () => {
     click(root.querySelector(".chappa-rail-list .chappa-rail-item")!);
     expect(activeTags(root)).toEqual(["chappa-ai", "health"]);
 
+    const need = activeSection(root).querySelector<HTMLButtonElement>(".chappa-active-need")!;
+    expect(need.hidden).toBe(true);
+
     // A bell on health's hidden `server` (term 2): its row takes the
-    // attention ring + marker and jumps ABOVE chappa-ai's.
+    // attention ring + marker WHERE IT IS — a row moving would move whatever
+    // is under the pointer — and the header counts it.
     const d = drive(app);
     d.windowFocused = true;
     d.applyBell(bellEvent(2));
     let rows = activeRows(root);
-    expect(activeTags(root)).toEqual(["health", "chappa-ai"]);
-    expect(rows[0].classList.contains("attention")).toBe(true);
-    expect(rows[0].querySelector(".chappa-active-attention")).not.toBeNull();
-    expect(rows[1].classList.contains("attention")).toBe(false);
-    expect(rows[1].querySelector(".chappa-active-attention")).toBeNull();
+    expect(activeTags(root)).toEqual(["chappa-ai", "health"]);
+    expect(rows[1].classList.contains("attention")).toBe(true);
+    expect(rows[1].querySelector(".chappa-active-attention")).not.toBeNull();
+    expect(rows[0].classList.contains("attention")).toBe(false);
+    expect(rows[0].querySelector(".chappa-active-attention")).toBeNull();
+    expect(need.hidden).toBe(false);
+    expect(need.textContent).toBe("1 need you");
 
     // Clicking the attention row activates the terminal — which is what
     // clears the badge, and the attention flag READS that state (no
-    // parallel store): the ring drops, the order returns to stable, and the
+    // parallel store): the ring drops, the order never changed, and the
     // process CARD's own badge is gone too.
-    click(rows[0]);
+    click(rows[1]);
     expect(d.activeId).toBe(2);
     rows = activeRows(root);
     expect(activeTags(root)).toEqual(["chappa-ai", "health"]);
     expect(rows.some((r) => r.classList.contains("attention"))).toBe(false);
+    expect(need.hidden).toBe(true);
     expect(
       projectRows(root)[0].querySelector<HTMLElement>(".chappa-process-bell")!.style.display,
     ).toBe("none");
@@ -3606,16 +3629,17 @@ describe("App ACTIVE area", () => {
     d.applyBell(bellEvent(900)); // the hidden mount shell
     const rows = activeRows(root);
     expect(activeSection(root).querySelector(".chappa-active-count")?.textContent).toBe("2");
-    // The badged shell is an attention row: FIRST, ringed, and — having no
+    // The badged shell is an attention row: after the command (terminals
+    // follow commands; attention does not re-sort), ringed, and — having no
     // owning project — untagged.
-    expect(activeNames(root)).toEqual(["shell", "server"]);
-    expect(rows[0].classList.contains("attention")).toBe(true);
-    expect(rows[0].querySelector(".chappa-active-project")).toBeNull();
+    expect(activeNames(root)).toEqual(["server", "shell"]);
+    expect(rows[1].classList.contains("attention")).toBe(true);
+    expect(rows[1].querySelector(".chappa-active-project")).toBeNull();
 
     // Click → the shell activates; the badge clears, and a live shell
     // WITHOUT a badge is not an ACTIVE row — it leaves the section (the
     // rail row's own bell badge cleared with it: same store).
-    click(rows[0]);
+    click(rows[1]);
     expect(drive(app).activeId).toBe(900);
     expect(activeNames(root)).toEqual(["server"]);
     expect(root.querySelector(".chappa-rail-list .chappa-rail-bell")).toBeNull();
@@ -3697,6 +3721,266 @@ describe("App ACTIVE area", () => {
     expect(activeTags(root)).toEqual([null]);
     panelDispose(app);
     root.remove();
+  });
+});
+
+// --- ACTIVE: names, a set space, and notices on prompts ---------------
+
+type ActiveDriver = NotifyDriver & {
+  entries: Map<number, RailEntry>;
+  applyTitle: (p: ipc.TerminalEventDto) => void;
+  applyProcessStatus: (p: ipc.ProjectProcessStatusEvent) => void;
+  applyWorkspaceStatus: (p: ipc.WorkspaceStatusEvent) => void;
+  collectActiveRows: () => ActiveRow[];
+  onSettingsChanged: (s: Settings) => void;
+  wsCmds: Map<string, { notify?: ipc.ActivityNotice | null }>;
+};
+const act = (app: App): ActiveDriver => app as unknown as ActiveDriver;
+
+/** A workspace with two commands: `feed` auto-starts as terminal 42, `idle`
+ *  stays stopped. */
+async function activeWorkspace(
+  settings?: AppOptions["settings"],
+): Promise<{ api: TerminalApi; root: HTMLElement; app: App }> {
+  const { api } = stubApi();
+  vi.mocked(api.listWorkspaceCommands).mockResolvedValue([
+    wsCmdDto("feed", "node feed.mjs", { autoStart: true }),
+    wsCmdDto("idle", "node idle.mjs"),
+  ]);
+  vi.mocked(api.startWorkspaceCommand).mockImplementation(async (name: string) => (name === "feed" ? 42 : 43));
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const app = new App({ root, api, confirm: async () => false, ...(settings ? { settings } : {}) });
+  await app.mount();
+  await FLUSH();
+  act(app).applyWorkspaceStatus({ name: "feed", status: "running", exit_code: null, term_id: 42 });
+  await app.newShell(); // a plain shell takes the screen, so 42 is hidden
+  await FLUSH();
+  return { api, root, app };
+}
+
+const settingsWith = (over: Partial<Settings>): Settings => ({ ...stubSettings().store.get(), ...over });
+
+describe("App ACTIVE names, room and notices", () => {
+  it("names a running workspace command by its command, never by its console title, and a badge never makes a second row", async () => {
+    const { root, app } = await activeWorkspace();
+    const d = act(app);
+    // The console reports the program's path as the title.
+    d.applyTitle({ event: "term://title", term_id: 42, seq: 1, title: "C:\\tools\\node\\node.exe" });
+    expect(activeNames(root)).toEqual(["feed"]);
+    expect(activeRows(root)[0].dataset.kind).toBe("process");
+    expect(activeRows(root)[0].dataset.key).toBe("ws:feed");
+    // A bell on the hidden command: the same row carries it.
+    d.windowFocused = true;
+    d.applyBell(bellEvent(42));
+    expect(activeNames(root)).toEqual(["feed"]);
+    expect(activeRows(root)[0].classList.contains("attention")).toBe(true);
+    // Its click fronts the command's pane.
+    click(activeRows(root)[0]);
+    expect(d.activeId).toBe(42);
+    // Stopped, it leaves; the stopped command never had a row.
+    d.applyWorkspaceStatus({ name: "feed", status: "stopped", exit_code: 0, term_id: null });
+    expect(activeNames(root)).toEqual([]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a terminal whose title is only a program path is named by the terminal", async () => {
+    const { root, app } = await multiProject();
+    const d = act(app);
+    await app.openProject(1); // `server` takes the screen; the mount shell (900) hides
+    await FLUSH();
+    d.applyTitle({ event: "term://title", term_id: 900, seq: 1, title: "C:\\Program Files\\PowerShell\\7\\pwsh.exe" });
+    d.windowFocused = true;
+    d.applyBell(bellEvent(900));
+    expect(activeNames(root)).toEqual(["server", "shell"]);
+    // A real title is kept.
+    d.applyTitle({ event: "term://title", term_id: 900, seq: 2, title: "vim notes.md" });
+    expect(activeNames(root)).toEqual(["server", "vim notes.md"]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("tells a bare program path from a title that names something", () => {
+    for (const path of ["C:\\Users\\someone\\.cargo\\bin\\tool.exe", "C:/tools/x.exe", "\\\\server\\share\\run.cmd", "/usr/bin/node"]) {
+      expect(isProgramPathTitle(path), path).toBe(true);
+    }
+    for (const title of ["vim notes.md", "C:\\work - vim", "npm run dev", "~/src", "user@host: ~/x", ""]) {
+      expect(isProgramPathTitle(title), title).toBe(false);
+    }
+  });
+
+  it("keeps a set space: the list is N rows tall whatever runs, and the section under it stays put", async () => {
+    const { root, app } = await multiProject();
+    const list = activeSection(root).querySelector<HTMLElement>(".chappa-active-list")!;
+    const below = activeSection(root).nextElementSibling;
+    const room = (): string => list.style.getPropertyValue("--chappa-active-rows");
+    // The stylesheet sizes the list from the row count, not from its rows,
+    // and scrolls inside it.
+    const css = [...document.querySelectorAll("style")].map((s) => s.textContent ?? "").join("\n");
+    expect(css).toMatch(/\.chappa-active-list\{[^}]*height:calc\(var\(--chappa-active-rows, 5\) \* var\(--chappa-active-row-h\)\)/);
+    expect(css).toMatch(/\.chappa-active-list\{[^}]*overflow-y:auto/);
+    expect(css).toMatch(/\.chappa-active-row\{[^}]*height:var\(--chappa-active-row-h\)/);
+    expect(room()).toBe("5");
+    const style0 = list.getAttribute("style");
+
+    await app.openProject(1);
+    await FLUSH();
+    await app.openProject(2);
+    await FLUSH();
+    const d = act(app);
+    d.windowFocused = true;
+    click(root.querySelector(".chappa-rail-list .chappa-rail-item")!);
+    d.applyBell(bellEvent(1));
+    expect(activeRows(root).length).toBe(2);
+    expect(list.getAttribute("style")).toBe(style0);
+    expect(activeSection(root).nextElementSibling).toBe(below);
+
+    d.applyProcessStatus({ project_id: 1, name: "server", status: "exited", exit_code: 0, term_id: 1 });
+    d.applyProcessStatus({ project_id: 2, name: "server", status: "exited", exit_code: 0, term_id: 2 });
+    expect(activeRows(root).length).toBe(0);
+    expect(list.getAttribute("style")).toBe(style0);
+    expect(activeSection(root).nextElementSibling).toBe(below);
+
+    // The row count is a setting.
+    d.onSettingsChanged(settingsWith({ activeRows: 8 }));
+    expect(room()).toBe("8");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the header's need-you count brings the first waiting row into view and fronts it", async () => {
+    const { root, app } = await multiProject();
+    await app.openProject(1);
+    await FLUSH();
+    await app.openProject(2);
+    await FLUSH();
+    const d = act(app);
+    d.windowFocused = true;
+    click(root.querySelector(".chappa-rail-list .chappa-rail-item")!);
+    d.applyBell(bellEvent(2));
+    const need = activeSection(root).querySelector<HTMLButtonElement>(".chappa-active-need")!;
+    expect(need.textContent).toBe("1 need you");
+    const scrolled: string[] = [];
+    const proto = HTMLElement.prototype as unknown as { scrollIntoView?: unknown };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.dataset.key ?? "");
+    };
+    try {
+      click(need);
+    } finally {
+      proto.scrollIntoView = before;
+    }
+    expect(scrolled).toEqual(["cmd:2:server"]);
+    expect(d.activeId).toBe(2);
+    // Pressing it did not fold the section away.
+    expect(activeSection(root).querySelector<HTMLElement>(".chappa-active-list")!.hidden).toBe(false);
+    expect(need.hidden).toBe(true);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a command notices prompts by default: output marks nothing, a bell or notification does, and so does an exit with an error", async () => {
+    const { root, app } = await multiProject();
+    await app.openProject(1);
+    await FLUSH();
+    const d = act(app);
+    d.windowFocused = true;
+    click(root.querySelector(".chappa-rail-list .chappa-rail-item")!); // `server` (1) hides
+    const card = projectRows(root)[0];
+    const dot = card.querySelector<HTMLElement>(".chappa-process-activity")!;
+    const bell = card.querySelector<HTMLElement>(".chappa-process-bell")!;
+
+    d.applyActivity({ event: "term://activity", term_id: 1, seq: 1 });
+    expect(dot.style.display).toBe("none");
+    expect(d.collectActiveRows()[0]).toMatchObject({ name: "server", activity: false, attention: null });
+
+    d.applyNotify(notifyEvent(1, "build", "needs a password"));
+    expect(bell.style.display).toBe("inline");
+    expect(d.collectActiveRows()[0].attention).toBe("badge");
+
+    // A clean exit is not news; an exit with an error is.
+    d.applyProcessStatus({ project_id: 1, name: "server", status: "exited", exit_code: 0, term_id: 1 });
+    expect(dot.style.display).toBe("none");
+    d.applyProcessStatus({ project_id: 1, name: "server", status: "exited", exit_code: 2, term_id: 1 });
+    expect(dot.style.display).toBe("inline-block");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("an exit with an error on screen marks nothing, and only failed or non-zero exits count", async () => {
+    expect(isErrorExit("failed", null)).toBe(true);
+    expect(isErrorExit("exited", 1)).toBe(true);
+    expect(isErrorExit("exited", 0)).toBe(false);
+    expect(isErrorExit("exited", null)).toBe(false);
+    expect(isErrorExit("stopped", 1)).toBe(false);
+    const { root, app } = await multiProject();
+    await app.openProject(1); // `server` (1) is the pane on screen
+    await FLUSH();
+    const d = act(app);
+    expect(d.activeId).toBe(1);
+    d.applyProcessStatus({ project_id: 1, name: "server", status: "failed", exit_code: 1, term_id: 1 });
+    expect(projectRows(root)[0].querySelector<HTMLElement>(".chappa-process-activity")!.style.display).toBe("none");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("notify: output, or the setting for all commands, lights hidden output again", async () => {
+    // The command's own notify.
+    {
+      const { root, app } = await multiProject({
+        processes: COLLIDING_PROCESSES.map((p) => (p.name === "server" ? { ...p, notify: "output" as const } : p)),
+      });
+      await app.openProject(1);
+      await FLUSH();
+      const d = act(app);
+      click(root.querySelector(".chappa-rail-list .chappa-rail-item")!);
+      d.applyActivity({ event: "term://activity", term_id: 1, seq: 1 });
+      expect(projectRows(root)[0].querySelector<HTMLElement>(".chappa-process-activity")!.style.display).toBe("inline-block");
+      expect(d.collectActiveRows()[0].activity).toBe(true);
+      panelDispose(app);
+      root.remove();
+    }
+    // The setting, for a command without its own.
+    {
+      const settings = stubSettings({ commandActivityNotice: "output" });
+      await settings.store.load();
+      const { root, app } = await multiProject({ settings: settings.store });
+      await app.openProject(1);
+      await FLUSH();
+      const d = act(app);
+      click(root.querySelector(".chappa-rail-list .chappa-rail-item")!);
+      d.applyActivity({ event: "term://activity", term_id: 1, seq: 1 });
+      expect(projectRows(root)[0].querySelector<HTMLElement>(".chappa-process-activity")!.style.display).toBe("inline-block");
+      // ...and a command's own `prompts` wins over it.
+      processRowByTerm(app, 1).notify = "prompts";
+      click(projectRows(root)[0]);
+      click(root.querySelector(".chappa-rail-list .chappa-rail-item")!);
+      d.applyActivity({ event: "term://activity", term_id: 1, seq: 2 });
+      expect(projectRows(root)[0].querySelector<HTMLElement>(".chappa-process-activity")!.style.display).toBe("none");
+      panelDispose(app);
+      root.remove();
+    }
+  });
+
+  it("a workspace command follows its notify the same way", async () => {
+    const { root, app } = await activeWorkspace();
+    const d = act(app);
+    d.applyActivity({ event: "term://activity", term_id: 42, seq: 1 });
+    expect(d.collectActiveRows().find((r) => r.name === "feed")?.activity).toBe(false);
+    d.wsCmds.get("feed")!.notify = "output";
+    d.applyActivity({ event: "term://activity", term_id: 42, seq: 2 });
+    expect(d.collectActiveRows().find((r) => r.name === "feed")?.activity).toBe(true);
+    expect(activeRows(root).find((r) => r.dataset.key === "ws:feed")?.querySelector(".chappa-active-activity")).not.toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("keys rows the dashboard's way", () => {
+    expect(activeRowKey({ kind: "process", projectId: 3, processName: "web", termId: 7 })).toBe("cmd:3:web");
+    expect(activeRowKey({ kind: "process", projectId: null, processName: "feed", termId: 7 })).toBe("ws:feed");
+    expect(activeRowKey({ kind: "terminal", projectId: null, processName: null, termId: 7 })).toBe("term:7");
   });
 });
 
@@ -4012,6 +4296,7 @@ const FORM_TUI: CommandForm = {
   autoRestart: false,
   restartWhenChanged: [],
   env: [],
+  notify: null,
 };
 
 describe("App chappa.yml write-back — the full command menu", () => {
@@ -4093,6 +4378,7 @@ describe("App chappa.yml write-back — the full command menu", () => {
             ["ZED", "1"],
             ["ALPHA", "2"],
           ],
+          notify: null,
         },
       ],
     ]);
@@ -5127,10 +5413,10 @@ describe("App agents", () => {
     panelDispose(app);
   });
 
-  it("awaiting_input → `agent-waiting` attention (rail ring, ACTIVE first, center entry via the notify decision); the next send clears it, so does turn_started", async () => {
+  it("awaiting_input → `agent-waiting` attention (rail ring, ACTIVE marker in place, center entry via the notify decision); the next send clears it, so does turn_started", async () => {
     const { api, root, app } = await mountedWithAgents([jsonTool(), dockerTool(3)]);
     spawnFor(api, [jsonTool(), dockerTool(3)]);
-    // A tty agent with a plain badge, to prove the agent-waiting row sorts ABOVE it.
+    // A tty agent with a plain badge: the agent-waiting row keeps its place after it.
     const badged = (await app.spawnAgent(3))!.term_id;
     await FLUSH();
     // A tty agent gets a terminal, never the tag.
@@ -5159,15 +5445,16 @@ describe("App agents", () => {
     expect(row.classList.contains("attention")).toBe(true);
     expect(row.dataset.attention).toBe("agent-waiting");
     expect(internals.entries.get(id)!.attention).toBe("agent-waiting");
-    // ACTIVE: the agent-waiting row is FIRST, the badged tty agent after it.
+    // ACTIVE: attention does not re-sort; both rows keep their stable
+    // order and carry their own tier.
     const active = internals.collectActiveRows();
     expect(active.map((r) => [r.termId, r.attention])).toEqual([
-      [id, "agent-waiting"],
       [badged, "badge"],
+      [id, "agent-waiting"],
     ]);
     const activeRows = root.querySelectorAll<HTMLElement>(".chappa-active-row");
-    expect(activeRows[0].dataset.attention).toBe("agent-waiting");
-    expect(activeRows[0].querySelector(".chappa-active-attention")?.textContent).toBe("⌨");
+    expect(activeRows[1].dataset.attention).toBe("agent-waiting");
+    expect(activeRows[1].querySelector(".chappa-active-attention")?.textContent).toBe("⌨");
     // The notification center recorded it through the SAME notify decision
     // (window unfocused → badge + toast path), attributed to the agent.
     expect(internals.center.entries.length).toBe(centerBefore + 1);
