@@ -898,13 +898,15 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         ),
         None => String::new(),
     };
-    // Which text becomes a link and where it opens is something the user
-    // approves: a source that adds or changes it is asked about again.
+    // Where issue-key links open is something the user approves: adding
+    // them, or moving them to another site, asks again. The pattern and the
+    // rest of the URL only decide which text links and which page on that
+    // already approved site it opens, so editing them (a new project
+    // prefix, another path) does not; the dialog still shows both.
     let issue_keys = match &manifest.issue_keys {
         Some(keys) => format!(
-            ",\"issueKeys\":{{\"pattern\":{},\"url\":{}}}",
-            Value::String(keys.pattern.clone()),
-            Value::String(keys.url.clone())
+            ",\"issueKeys\":{{\"origin\":{}}}",
+            Value::String(issue_key_origin(keys))
         ),
         None => String::new(),
     };
@@ -918,6 +920,17 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         owner_updates,
         issue_keys
     )
+}
+
+/// `scheme://host` of where a source's issue keys open.
+fn issue_key_origin(keys: &IssueKeys) -> String {
+    let scheme = keys
+        .url
+        .split("://")
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    format!("{scheme}://{}", keys.url_host())
 }
 
 /// The trust hash: BLAKE3 hex of [`canonical_trust_json`], like the project
@@ -1560,9 +1573,10 @@ mod tests {
         }
     }
 
-    /// Which text becomes a link and where it opens is approved like the
-    /// hosts are: adding, changing or dropping `issueKeys` asks again, and
-    /// the dialog names the pattern and the host. A source that declares
+    /// Where issue-key links open is approved like the hosts are: adding or
+    /// dropping `issueKeys`, or moving them to another site, asks again;
+    /// a new pattern or another path on the same site does not. The dialog
+    /// names the pattern, the URL and the host. A source that declares
     /// none keeps exactly the canonical form (so the hash) it had before
     /// issue keys existed.
     #[test]
@@ -1589,7 +1603,7 @@ mod tests {
 
         assert!(
             canonical_trust_json(&m).ends_with(
-                r#","views":["attention","environment","prs","work"],"issueKeys":{"pattern":"[A-Z]{2,5}-[0-9]{1,6}","url":"https://registry.example/browse/{key}"}}"#
+                r#","views":["attention","environment","prs","work"],"issueKeys":{"origin":"https://registry.example"}}"#
             ),
             "{}",
             canonical_trust_json(&m)
@@ -1608,19 +1622,19 @@ mod tests {
             hash,
             "the same entry in another key order is no change"
         );
-        assert_ne!(
+        assert_eq!(
             with(
                 json!({"pattern": "[A-Z]{2,9}-[0-9]{1,6}", "url": "https://registry.example/browse/{key}"})
             ),
             hash,
-            "a wider pattern asks again"
+            "a new pattern on the same site does not ask again"
         );
-        assert_ne!(
+        assert_eq!(
             with(
                 json!({"pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://registry.example/issues/{key}"})
             ),
             hash,
-            "another URL asks again"
+            "another path on the same site does not ask again"
         );
         assert_ne!(
             with(
