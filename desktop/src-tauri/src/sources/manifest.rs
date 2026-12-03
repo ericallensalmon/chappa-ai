@@ -396,6 +396,17 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
     };
     let id = text(source, "id")?;
     let label = text(source, "label")?;
+    // The id and label name the source on every chip and dialog that says
+    // what it does; a character that does not show as itself would make
+    // two different names read the same.
+    for (key, value) in [("id", &id), ("label", &label)] {
+        if let Some(c) = stack_core::glyphs::first_hidden(value, &[]) {
+            return Err(ManifestError::Invalid(format!(
+                "`source.{key}` holds U+{:04X}, a character that does not show as itself",
+                c as u32
+            )));
+        }
+    }
     let version = text(source, "version")?;
 
     let mut views = BTreeMap::new();
@@ -1413,6 +1424,33 @@ mod tests {
             parse_manifest(&json!({"contract": 2, "views": "not an object"})),
             Err(ManifestError::NeedsUpdate { .. })
         ));
+    }
+
+    /// A source's id and label are how people tell it apart; a manifest
+    /// whose id or label carries a control or invisible character is
+    /// refused rather than shown as a name that reads like another.
+    #[test]
+    fn a_source_name_with_an_invisible_character_is_refused() {
+        let with = |id: &str, label: &str| {
+            parse_manifest(
+                &json!({"contract": 1, "source": {"id": id, "label": label, "version": "1"}}),
+            )
+        };
+        assert!(with("tracker", "Tracker — 界").is_ok());
+        for (id, label) in [
+            ("tracker", "Track\u{200b}er"),
+            ("tracker", "Tracker\u{e0041}"),
+            ("tracker", "Tra\ncker"),
+            ("tracker", "\u{202e}rekcarT"),
+            ("tra\u{2060}cker", "Tracker"),
+            ("tracker", "Tracker\u{3164}"),
+        ] {
+            let err = with(id, label).unwrap_err().to_string();
+            assert!(
+                err.contains("does not show as itself"),
+                "{id:?} {label:?}: {err}"
+            );
+        }
     }
 
     #[test]

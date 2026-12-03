@@ -537,6 +537,20 @@ fact_marks_are_read_leniently_and_a_plain_fact_stays_plain
 a_status_script_that_marks_no_fact_keeps_its_one_section_as_it_was
 marked_facts_group_into_their_sections_and_a_section_of_checks_is_one_badge
 
+# Approval prompts show every character that does not draw as itself, with
+# one table on both sides; text handed on unseen (an agent's prompt, an env
+# value, a source's name) refuses those characters; sources whose names
+# look alike are shown apart.
+the_invisible_table_matches_the_one_the_webview_uses
+invisible_covers_tags_fillers_joiners_and_selectors
+mixed_scripts_flags_look_alike_names_only
+look_alike_keys_match_names_that_read_the_same
+a_prompt_with_an_invisible_character_does_not_parse
+env_values_must_be_one_line_of_visible_text
+a_source_name_with_an_invisible_character_is_refused
+sources_whose_labels_look_alike_are_shown_apart
+a_mixed_script_label_shows_its_manifest_id
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -665,6 +679,17 @@ only a trusted source adds, never to itself, never through another adding answer
 an adding source cannot change the stack's components, facts, identity line or buttons
 its buttons, Details actions and panel are asked of and run through the adding source only
 the Details page lists the stack's sections, then the added ones labelled and run through their source
+
+# An agent launch is approved through the trust renderer with hidden
+# characters shown; an endpoint question names the source that acts.
+the invisible-character table is the one the Rust side uses
+tag characters, fillers, joiners and variation selectors are shown, not rendered
+names mixing look-alike scripts are found; one script is not
+the agent prompt dialog shows hidden characters in the prompt and env instead of rendering them
+the agent prompt dialog launches only on the Launch button
+an endpoint question names the acting source first, with hidden characters shown
+an item action on another source's row names the acting source before its filled confirm, and the call names the owner
+warns when a source's name mixes look-alike scripts, and not otherwise
 
 [node]
 gh missing gives an empty list and one clear error

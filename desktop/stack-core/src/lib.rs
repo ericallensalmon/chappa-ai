@@ -77,6 +77,7 @@ pub mod definition;
 pub mod driver;
 pub mod gate_store;
 pub mod git;
+pub mod glyphs;
 pub mod hosts;
 pub mod images;
 pub mod instance_secrets;

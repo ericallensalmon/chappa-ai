@@ -469,6 +469,13 @@ describe("drawing a source prompt", () => {
     expect(bare.text).toContain("What it shows\n(no views)");
   });
 
+  it("warns when a source's name mixes look-alike scripts, and not otherwise", () => {
+    const spoof = render({ kind: "source", source: sourceDto(), trust: trustDto({ label: "Trаcker" }) });
+    expect(spoof.text).toContain("⚠ Its name mixes Latin and Cyrillic letters that look alike");
+    const plain = render({ kind: "source", source: sourceDto(), trust: trustDto() });
+    expect(plain.text).not.toContain("look alike");
+  });
+
   it("lists issue keys with an example, and the rows it is sent", () => {
     const { text } = render({
       kind: "source",

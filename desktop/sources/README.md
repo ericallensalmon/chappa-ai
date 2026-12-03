@@ -253,7 +253,12 @@ part of what holds it, and its `id` only names it.
 
 The app checks every `cwd` against the open projects, their git
 worktrees and the approved roots, shows an agent's prompt before it
-runs, and refuses links to hosts that were not approved.
+runs, and refuses links to hosts that were not approved. A prompt may
+hold line breaks but no other control character and no character that
+draws as nothing (zero-width, bidi, tag, filler or variation characters);
+an `env` value is one line of visible text; the same goes for
+`source.id` and `source.label`. An action or manifest breaking these
+rules is refused, so what the person reads is what the agent gets.
 
 ### Endpoint actions
 
@@ -470,8 +475,9 @@ have anything of your own about the item) goes in the manifest:
 Only `endpoint` actions; a mutating one needs its `confirm`. `on.view` is
 `work` or `prs`; `on.sources` lists manifest ids, or `"*"` for every
 other source. The app fills `{key}`, `{title}` (one line, at most 80
-characters) and `{source}` (the owner's label) from the row, and that is
-the question the user answers. The action is offered on every matching
+characters) and `{source}` (the owner's name, as the app shows it) from
+the row, and that is the question the user answers; the dialog names your
+source above it as the one asking, whatever the text says. The action is offered on every matching
 row except the ones you already add to (your entry brings its own
 actions), and it is part of what the user trusts: changing an item
 action asks again. The call is `{id, target: {view, key, source, item},

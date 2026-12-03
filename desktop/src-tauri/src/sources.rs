@@ -50,6 +50,7 @@ pub mod client;
 pub mod guard;
 pub mod identity;
 pub mod issue_keys;
+pub mod labels;
 pub mod links;
 pub mod manifest;
 pub mod owner_updates;
@@ -1885,11 +1886,18 @@ impl Sources {
             .as_ref()
             .map(|s| s.hidden_views().iter().cloned().collect())
             .unwrap_or_default();
+        let mut shown = shown_labels(&inner);
         SourcesListing {
             sources: inner
                 .sources
                 .values()
-                .map(|s| source_dto(s, inner.store.as_ref()))
+                .map(|s| {
+                    let mut dto = source_dto(s, inner.store.as_ref());
+                    if let Some(label) = shown.remove(&s.id) {
+                        dto.label = label;
+                    }
+                    dto
+                })
                 .collect(),
             hidden_views,
         }
@@ -2993,6 +3001,11 @@ impl Sources {
             return Ok((Vec::new(), Self::info_of(state), target));
         }
         let title = row.get("title").and_then(Value::as_str);
+        // `{source}` names the row's owner by the name it is shown by, so
+        // the question reads the way the owner's chip does.
+        let owner_label = shown_labels(inner)
+            .remove(&owner.id)
+            .unwrap_or_else(|| owner_manifest.label.clone());
         let offered = manifest
             .item_actions
             .iter()
@@ -3013,7 +3026,7 @@ impl Sources {
                     mutates: *mutates,
                     confirm: confirm
                         .as_deref()
-                        .map(|c| actions::fill_confirm(c, key, title, &owner_manifest.label)),
+                        .map(|c| actions::fill_confirm(c, key, title, &owner_label)),
                     params: params.clone(),
                     note: *note,
                     inputs: inputs.clone(),
@@ -3738,6 +3751,47 @@ pub struct FreshnessError {
 pub struct SourceViewDto {
     pub payload: Option<Value>,
     pub freshness: FreshnessDto,
+}
+
+/// The label a source is listed by before telling it apart from the others:
+/// its manifest's, else the command it runs or the address it answers on.
+fn raw_label(state: &SourceState) -> &str {
+    match (&state.manifest, &state.origin) {
+        (Some(m), _) => &m.label,
+        (None, Origin::Launched { command, .. }) => command,
+        (None, Origin::Attached { addr, .. }) => addr,
+    }
+}
+
+/// The name each known source is shown by, keyed by its id: its label, or,
+/// where two labels look alike or one mixes look-alike scripts, the label
+/// with what tells it apart ([`labels::display_labels`]). Every known source
+/// counts, trusted or not, so a newcomer cannot borrow a trusted name.
+fn shown_labels(inner: &Inner) -> BTreeMap<String, String> {
+    let states: Vec<&SourceState> = inner.sources.values().collect();
+    let parts: Vec<labels::LabelParts<'_>> = states
+        .iter()
+        .map(|s| labels::LabelParts {
+            label: raw_label(s),
+            manifest_id: s.manifest.as_ref().map(|m| m.id.as_str()),
+            place: match &s.origin {
+                Origin::Launched {
+                    project_path,
+                    command,
+                    ..
+                } => {
+                    let folder = project_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| project_path.display().to_string());
+                    format!("{folder}: {command}")
+                }
+                Origin::Attached { addr, .. } => addr.clone(),
+            },
+        })
+        .collect();
+    let shown = labels::display_labels(&parts);
+    states.iter().map(|s| s.id.clone()).zip(shown).collect()
 }
 
 fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {

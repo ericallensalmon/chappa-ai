@@ -391,9 +391,10 @@ fn canonical(v: &Value, out: &mut String) {
 
 /// `text` with every character that would not show as itself made
 /// visible: C0 controls (line breaks and tabs included) and DEL as their
-/// Control Pictures glyph (`␊`, `␍`, `␉`, `␛`, `␡`), C1 controls, the
-/// Unicode line separators and the bidi / zero-width formatting characters
-/// as `\u{…}`. Everything else is kept as is.
+/// Control Pictures glyph (`␊`, `␍`, `␉`, `␛`, `␡`), and every character
+/// in [`crate::glyphs::INVISIBLE`] (C1 controls, line separators, bidi,
+/// zero-width, tag, filler and variation characters) as `\u{…}`.
+/// Everything else is kept as is.
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -401,9 +402,7 @@ pub fn visible(text: &str) -> String {
         match cp {
             0..=0x1f => out.push(char::from_u32(0x2400 + cp).unwrap_or('?')),
             0x7f => out.push('␡'),
-            0x80..=0x9f | 0x200b..=0x200f | 0x2028..=0x202e | 0x2066..=0x2069 | 0xfeff => {
-                out.push_str(&format!("\\u{{{cp:x}}}"))
-            }
+            _ if crate::glyphs::is_invisible(c) => out.push_str(&format!("\\u{{{cp:x}}}")),
             _ => out.push(c),
         }
     }
@@ -1206,6 +1205,11 @@ stacks:
         assert_eq!(
             visible("x\u{85}y\u{202e}z\u{200b}w\u{2028}"),
             r"x\u{85}y\u{202e}z\u{200b}w\u{2028}"
+        );
+        // Tag characters, fillers and joiners carry text a reader never sees.
+        assert_eq!(
+            visible("ok\u{e0041}\u{e0042}\u{3164}\u{2060}\u{ad}\u{61c}\u{fe0f}"),
+            r"ok\u{e0041}\u{e0042}\u{3164}\u{2060}\u{ad}\u{61c}\u{fe0f}"
         );
         assert_eq!(visible("npm run dev — ok"), "npm run dev — ok");
         assert_eq!(prompt_env("A", "1\n2"), "A=1␊2");
