@@ -112,6 +112,7 @@ fn person_ssh_command() -> &'static str {
 fn read_global_ssh_command(global_config: Option<&Path>) -> Option<String> {
     let mut cmd = Command::new(PROGRAM);
     crate::child_env::scrub(&mut cmd);
+    crate::child_env::no_window(&mut cmd);
     for (k, v) in fixed_overrides() {
         if k != "core.sshCommand" {
             cmd.arg("-c").arg(format!("{k}={v}"));
@@ -170,6 +171,7 @@ pub const ENV: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_TERMINAL
 pub fn command(program: impl AsRef<OsStr>, dir: &Path) -> Command {
     let mut cmd = Command::new(program);
     crate::child_env::scrub(&mut cmd);
+    crate::child_env::no_window(&mut cmd);
     cmd.args(global_args()).arg("-C").arg(dir);
     for (k, v) in ENV {
         cmd.env(k, v);

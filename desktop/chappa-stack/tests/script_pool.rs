@@ -372,12 +372,7 @@ fn stack_wide_first_turns_spread_across_the_interval() {
 /// time limit after the source is gone.
 #[test]
 fn shutdown_stops_a_running_script_and_everything_it_started() {
-    let node_ok = std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !node_ok {
-        eprintln!("skipped: node is not on PATH");
+    if !node_or_skip("the running-script shutdown") {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -443,6 +438,55 @@ setTimeout(() => {}, 120000);
     assert!(
         eventually(|| both.iter().all(|p| !chappa_stack::world::pid_alive(*p))),
         "the script and its child are gone: {both:?}"
+    );
+    assert!(running.pids().is_empty());
+}
+
+/// A status script that prints its answer, leaves a child running that
+/// still holds its output pipe, and exits: the answer is read all the same
+/// (and soon), and the child it left is ended with it.
+#[test]
+fn a_scripts_answer_is_kept_and_what_it_left_holding_its_output_ends_with_it() {
+    if !node_or_skip("the script that leaves a child behind") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("left.txt");
+    let script = dir.path().join("answer.js");
+    std::fs::write(
+        &script,
+        r#"const { spawn } = require("child_process");
+const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: ["ignore", "inherit", "inherit"] });
+require("fs").writeFileSync(process.argv[2], String(child.pid));
+console.log(JSON.stringify({ state: "running" }));
+process.exit(0);
+"#,
+    )
+    .unwrap();
+    let running = Arc::new(chappa_stack::world::RunningScripts::default());
+    let scripts = chappa_stack::world::ScriptCli {
+        running: running.clone(),
+    };
+    let inv = Invocation::from_argv(&[
+        "node".to_string(),
+        script.display().to_string(),
+        left.display().to_string(),
+    ])
+    .cwd(dir.path())
+    .timeout(Duration::from_secs(60));
+    let t = Instant::now();
+    let out = scripts.run(&inv).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(out.status, Some(0));
+    assert_eq!(out.stdout.trim(), r#"{"state":"running"}"#, "{out:?}");
+    let child: u32 = std::fs::read_to_string(&left)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        eventually(|| !chappa_stack::world::pid_alive(child)),
+        "the child the script left behind still runs"
     );
     assert!(running.pids().is_empty());
 }

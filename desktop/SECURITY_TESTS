@@ -576,6 +576,32 @@ a_mixed_script_label_shows_its_manifest_id
 notify_lines_stay_out_of_the_trust_hash
 a_notify_edit_never_hides_another_change_from_the_trust_hash
 editing_a_commands_notify_outside_the_app_keeps_the_project_trusted
+# A stack's process component is known by its identity (pid and start
+# time), never by a pid alone: a pid now held by another process is not
+# running and is never signalled. Its stop reaches its whole tree by its
+# own marker, asks before it kills, and touches nothing else. It outlives
+# the terminal run that started it: it carries no terminal marker, is no
+# descendant of the run, and leaves a command's job object where the job
+# allows it.
+a_pid_now_held_by_another_process_is_neither_running_nor_stopped
+stopping_a_component_ends_its_whole_tree_including_a_grandchild_whose_parent_exited
+a_component_is_asked_to_stop_before_it_is_killed
+without_its_console_break_a_windows_component_is_only_killed @windows
+a_component_outlives_the_stop_of_the_terminal_run_that_started_it
+a_detached_tree_the_run_started_is_not_the_runs
+a_component_survives_closing_the_job_of_the_command_that_started_it @windows
+a_component_cannot_leave_a_job_that_forbids_it @windows
+# A status script's answer is read even while a process it left holds its
+# output, and what it left is ended with it; a docker call that times out
+# never waits on pipes a process it started still holds.
+a_scripts_answer_is_kept_and_what_it_left_holding_its_output_ends_with_it
+output_read_before_a_pipe_that_stays_open_is_kept_and_the_wait_is_bounded
+a_timed_out_call_returns_even_while_a_process_it_started_holds_its_output
+# A project list that cannot be read is kept as it is (and copied aside),
+# never overwritten with an empty one; a byte-order mark is no reason to
+# lose it.
+an_unreadable_project_list_is_kept_aside_and_never_overwritten
+a_project_list_saved_with_a_byte_order_mark_loads_and_saves
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings

@@ -32,6 +32,13 @@ use serde::{Deserialize, Serialize};
 /// detached) still carries it, so the stop sweep and the stats find it.
 pub const SPAWN_MARKER_ENV: &str = "CHAPPA_AI_SPAWN_UUID";
 
+/// The variable a process started to outlive the run that started it (a
+/// stack's dev server) carries instead of [`SPAWN_MARKER_ENV`], holding an
+/// id of its own. A run's stop never reaches into such a tree, even where
+/// it still descends from the run (on Windows a process keeps its parent's
+/// id after the parent exits); only a stop looking for that id does.
+pub const DETACHED_MARKER_ENV: &str = "CHAPPA_AI_DETACHED_UUID";
+
 /// More processes than this and the graceful steps are skipped: signalling
 /// a fork storm one by one would only give it time to grow.
 pub const SWEEP_LIMIT: usize = 256;
@@ -199,14 +206,18 @@ pub struct ProcRow {
     pub start: u64,
     /// It carries the run's marker.
     pub marked: bool,
+    /// It carries a [`DETACHED_MARKER_ENV`] (whatever its value). Known
+    /// only when the table was read with environments.
+    pub detached: bool,
 }
 
 /// The processes of `rows` a run owns: the root (while it is still the
 /// process that was started), every process carrying the run's marker, and
 /// everything descending from either. A child that started before its
 /// parent is a reused pid wearing a dead process's number, so it and its
-/// subtree are left out. Never `own_pid` (this process) and never pid 0 or
-/// 1, whatever the table says.
+/// subtree are left out, and so is a detached tree the run started (one
+/// carrying [`DETACHED_MARKER_ENV`] and not the run's marker). Never
+/// `own_pid` (this process) and never pid 0 or 1, whatever the table says.
 pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> {
     let by_pid: HashMap<u32, &ProcRow> = rows.iter().map(|r| (r.pid, r)).collect();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -253,6 +264,9 @@ pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> 
             // Only excluded on proof: a start time that could not be read
             // (0) says nothing either way.
             if row.start != 0 && parent.start != 0 && row.start < parent.start {
+                continue;
+            }
+            if row.detached && !row.marked {
                 continue;
             }
             if foreign(pid) || !seen.insert(pid) {
@@ -406,6 +420,13 @@ fn wait_gone(
 /// process whose environment cannot be read (another user's) is never
 /// flagged: it can only be owned by ancestry.
 pub fn process_table(marker: Option<&str>) -> Vec<ProcRow> {
+    process_table_marked_by(SPAWN_MARKER_ENV, marker)
+}
+
+/// [`process_table`] with the rows whose environment holds `name=marker`
+/// flagged: for a tree that carries a marker of its own under another name
+/// (a process started to outlive the terminal that started it).
+pub fn process_table_marked_by(name: &str, marker: Option<&str>) -> Vec<ProcRow> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut kind = ProcessRefreshKind::nothing().without_tasks();
     if marker.is_some() {
@@ -413,7 +434,7 @@ pub fn process_table(marker: Option<&str>) -> Vec<ProcRow> {
     }
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    let wanted = marker.map(|m| format!("{SPAWN_MARKER_ENV}={m}"));
+    let wanted = marker.map(|m| format!("{name}={m}"));
     sys.processes()
         .iter()
         .filter(|(_, p)| !gone(p))
@@ -424,6 +445,7 @@ pub fn process_table(marker: Option<&str>) -> Vec<ProcRow> {
             marked: wanted
                 .as_deref()
                 .is_some_and(|w| p.environ().iter().any(|e| e.to_str() == Some(w))),
+            detached: marker.is_some() && carries_detached_marker(p),
         })
         .collect()
 }
@@ -501,6 +523,13 @@ pub fn exiting(pid: u32) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn exiting(_pid: u32) -> bool {
     false
+}
+
+fn carries_detached_marker(p: &sysinfo::Process) -> bool {
+    let prefix = format!("{DETACHED_MARKER_ENV}=");
+    p.environ()
+        .iter()
+        .any(|e| e.to_str().is_some_and(|e| e.starts_with(&prefix)))
 }
 
 fn gone(p: &sysinfo::Process) -> bool {
@@ -669,6 +698,7 @@ fn process_table_markers<'a>(
                     parent: p.parent().map(|parent| parent.as_u32()),
                     start: p.start_time(),
                     marked: false,
+                    detached: carries_detached_marker(p),
                 },
                 carried,
             )
@@ -682,6 +712,12 @@ fn process_table_markers<'a>(
 /// holds when its last handle closes ([`crate::actor::TermHandle::end_tree_on_close`]);
 /// a shell's or an agent's does not, so closing one leaves a program it
 /// launched (an editor) running, as a terminal window does.
+///
+/// A command's job lets a process that asks for it at creation leave the
+/// job ([`Job::for_command`]): a stack's dev server, started by a command to
+/// outlive it, is started that way and so survives the command's restart or
+/// close; everything else the command starts stays in the job and dies
+/// with it.
 #[cfg(windows)]
 pub mod job {
     use std::io;
@@ -690,7 +726,7 @@ pub mod job {
     use windows_sys::Win32::System::JobObjects::{
         CreateJobObjectW, IsProcessInJob, JobObjectBasicProcessIdList,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
@@ -724,14 +760,33 @@ pub mod job {
             Ok(job)
         }
 
+        /// A new, empty command job: what it holds dies when its last
+        /// handle closes, except a process created with
+        /// `CREATE_BREAKAWAY_FROM_JOB`, which leaves it.
+        pub fn for_command() -> io::Result<Job> {
+            let job = Job::new()?;
+            job.set_command_limits()?;
+            Ok(job)
+        }
+
         /// From now on, what the job holds dies when its last handle
-        /// closes, however the holder lets go of it.
+        /// closes, however the holder lets go of it. Nothing may leave it.
         pub fn set_kill_on_close(&self) -> io::Result<()> {
+            self.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        }
+
+        /// A command's limits: [`Job::set_kill_on_close`], but a process
+        /// created to break away from the job may (see [`Job::for_command`]).
+        pub fn set_command_limits(&self) -> io::Result<()> {
+            self.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+        }
+
+        fn set_limits(&self, flags: u32) -> io::Result<()> {
             // SAFETY: a live job handle and a limit structure of the size
             // given.
             unsafe {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                info.BasicLimitInformation.LimitFlags = flags;
                 if SetInformationJobObject(
                     self.0,
                     JobObjectExtendedLimitInformation,
@@ -811,6 +866,7 @@ mod tests {
             parent,
             start,
             marked: false,
+            detached: false,
         }
     }
 
@@ -1163,6 +1219,38 @@ mod tests {
         rows[5].marked = false;
         let got = owned(&rows, Some(found(100, 10)), 77);
         assert!(!got.iter().any(|p| p.pid == 400));
+    }
+
+    #[test]
+    fn a_detached_tree_the_run_started_is_not_the_runs() {
+        let rows = vec![
+            row(100, Some(1), 10),
+            // Started by the run to outlive it: its own tree.
+            ProcRow {
+                detached: true,
+                ..row(200, Some(100), 20)
+            },
+            ProcRow {
+                detached: true,
+                ..row(201, Some(200), 21)
+            },
+            row(300, Some(100), 30),
+        ];
+        let got = owned(&rows, Some(found(100, 10)), 77);
+        let pids: Vec<u32> = got.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![100, 300]);
+
+        // A stop looking for that tree's own marker reaches all of it.
+        let theirs: Vec<ProcRow> = rows
+            .iter()
+            .map(|r| ProcRow {
+                marked: r.detached,
+                ..r.clone()
+            })
+            .collect();
+        let got = owned(&theirs, Some(found(200, 20)), 77);
+        let pids: Vec<u32> = got.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![200, 201]);
     }
 
     #[test]

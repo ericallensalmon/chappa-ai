@@ -1697,14 +1697,15 @@ fn run_step(
                 Some(entry) if entry.stopped_utc.is_none() || forget_processes => {
                     out.say(&format!(
                         "▶ {component}: stop process {} ({grace_seconds} s grace)",
-                        entry.pid
+                        entry.id.pid
                     ));
-                    if world.procs.alive(entry.pid) {
-                        world
-                            .procs
-                            .stop(entry.pid, Duration::from_secs(u64::from(*grace_seconds)))
-                            .map_err(|e| (None, e))?;
-                    }
+                    // Also when its first process is gone: what it started
+                    // may still run, and the stop finds it by its marker.
+                    // A pid now held by another process is never touched.
+                    world
+                        .procs
+                        .stop(&entry.id, Duration::from_secs(u64::from(*grace_seconds)))
+                        .map_err(|e| (None, e))?;
                     if forget_processes {
                         table.processes.shift_remove(component);
                     } else if let Some(e) = table.processes.get_mut(component) {
@@ -1798,17 +1799,18 @@ fn start_process(
     ));
     let mut table = ProcessTable::load(work_dir, instance);
     if let Some(old) = table.processes.get(component) {
-        if old.stopped_utc.is_none() && world.procs.alive(old.pid) {
-            out.say(&format!("· {component}: already running as {}", old.pid));
+        if old.stopped_utc.is_none() && world.procs.alive(&old.id) {
+            out.say(&format!("· {component}: already running as {}", old.id.pid));
             return Ok(());
         }
     }
     let deadline = Instant::now() + timeouts::PROCESS_START;
-    let pid = world.procs.spawn(run, &log).map_err(|e| (None, e))?;
+    let id = world.procs.spawn(run, &log).map_err(|e| (None, e))?;
+    let pid = id.pid;
     table.processes.insert(
         component.to_string(),
         ProcessEntry {
-            pid,
+            id: id.clone(),
             argv: run.argv.clone(),
             cwd: run.cwd.clone(),
             log: log.clone(),
@@ -1819,7 +1821,7 @@ fn start_process(
     table.save(work_dir, instance).map_err(|e| (None, e))?;
     let settle = Instant::now() + world.settle.min(timeouts::PROCESS_START);
     while Instant::now() < settle.min(deadline) {
-        if !world.procs.alive(pid) {
+        if !world.procs.alive(&id) {
             let tail = std::fs::read_to_string(&log)
                 .map(|t| {
                     let lines: Vec<&str> = t.lines().collect();

@@ -13,7 +13,6 @@
 //! (`agent_tools.rs`), never here.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -138,36 +137,10 @@ pub struct RealDocker;
 
 impl DockerCli for RealDocker {
     fn run(&self, args: &[String], timeout: Duration) -> Result<DockerOutput, String> {
-        let mut child = std::process::Command::new(docker_program())
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run docker: {e}"))?;
-        // Drain both pipes on their own threads so a chatty command cannot
-        // block on a full pipe while we poll for exit.
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let out_thread = std::thread::spawn(move || read_all(stdout));
-        let err_thread = std::thread::spawn(move || read_all(stderr));
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                Err(e) => return Err(format!("docker wait failed: {e}")),
-            }
-        };
-        let stdout = out_thread.join().unwrap_or_default();
-        let stderr = err_thread.join().unwrap_or_default();
+        let mut cmd = std::process::Command::new(docker_program());
+        cmd.args(args);
+        let (status, stdout, stderr) =
+            run_bounded(cmd, timeout).map_err(|e| format!("cannot run docker: {e}"))?;
         match status {
             Some(status) => Ok(DockerOutput {
                 success: status.success(),
@@ -183,12 +156,55 @@ impl DockerCli for RealDocker {
     }
 }
 
-fn read_all(pipe: Option<impl Read>) -> String {
-    let mut buf = String::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_string(&mut buf);
-    }
-    buf
+/// Most output kept from one docker call.
+const DOCKER_OUTPUT_CAP: usize = 16 * 1024 * 1024;
+/// How long the output is waited for once the program has exited or been
+/// killed. A process it started (a credential helper, a plugin) may hold
+/// the pipes open for good; what was read by then is the output.
+const DOCKER_PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Run `cmd` (no console window, stdin closed, both outputs captured)
+/// until it exits or `timeout` passes, when it is killed. The exit status
+/// (`None`: timed out), stdout and stderr. Never waits on the output pipes
+/// for longer than [`DOCKER_PIPE_GRACE`] after the program is gone, so a
+/// grandchild holding them cannot wedge the caller.
+pub(crate) fn run_bounded(
+    mut cmd: std::process::Command,
+    timeout: Duration,
+) -> Result<(Option<std::process::ExitStatus>, String, String), String> {
+    stack_core::child_env::no_window(&mut cmd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // Drained on their own threads so a chatty command cannot block on a
+    // full pipe while we poll for exit.
+    let stdout = stack_core::pipes::capture(child.stdout.take(), DOCKER_OUTPUT_CAP);
+    let stderr = stack_core::pipes::capture(child.stderr.take(), DOCKER_OUTPUT_CAP);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let read_by = Instant::now() + DOCKER_PIPE_GRACE;
+    let text = |c: stack_core::pipes::Captured| String::from_utf8_lossy(&c.bytes).into_owned();
+    let stdout = text(stack_core::pipes::finish_by(stdout, read_by));
+    let stderr = text(stack_core::pipes::finish_by(stderr, read_by));
+    Ok((status, stdout, stderr))
 }
 
 /// `docker` resolved through PATH on Windows (CreateProcessW does not search
@@ -3115,6 +3131,34 @@ pub fn spawn_agent_headless(
 mod tests {
     use super::*;
     use crate::agent_tools::parse_command_line;
+
+    /// A docker call that runs out of time after starting a process that
+    /// keeps its output pipes open for a minute: the call still comes back
+    /// right after its time limit, instead of waiting on the pipes.
+    #[test]
+    fn a_timed_out_call_returns_even_while_a_process_it_started_holds_its_output() {
+        let cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args([
+                "/C",
+                "echo started & start /b ping -n 60 127.0.0.1 & ping -n 60 127.0.0.1",
+            ]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "echo started; sleep 60 & sleep 60"]);
+            c
+        };
+        let t = Instant::now();
+        let (status, stdout, _) = run_bounded(cmd, Duration::from_secs(2)).unwrap();
+        assert!(status.is_none(), "it ran out of time");
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "waited on the held pipes: {:?}",
+            t.elapsed()
+        );
+        assert!(stdout.contains("started"), "{stdout:?}");
+    }
 
     fn docker_tool() -> AgentTool {
         parse_command_line(

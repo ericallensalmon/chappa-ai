@@ -1,11 +1,15 @@
 //! The process table: which process components of an instance this stack
-//! started, by pid, with their logs.
+//! started, by identity, with their logs.
 //!
 //! A dev server or a `process`-driver command outlives the job that
 //! started it, so it runs detached (see [`crate::world::ProcessHost`]) and
-//! is remembered in `<work>/instances/<instance>/processes.json`. Status
-//! reads the table and asks whether each pid is still alive; a stop ends
-//! the process tree and marks the entry stopped, a `down` forgets it. Its output goes to
+//! is remembered in `<work>/instances/<instance>/processes.json`: its pid,
+//! its start time and the marker its tree carries. A pid alone says
+//! nothing once the process is gone and the number is given to another, so
+//! status counts an entry as running only while its pid still has the
+//! recorded start time, and a stop touches only that process, what carries
+//! the marker and what descends from them. A stop marks the entry stopped,
+//! a `down` forgets it. Its output goes to
 //! `<work>/instances/<instance>/logs/<component>.log`, which the
 //! component's `logs` action follows.
 
@@ -18,14 +22,15 @@ use stack_core::intent::INSTANCES_DIR;
 use stack_core::jobs::write_atomic;
 use stack_core::process::ProcessStatus;
 
-use crate::world::ProcessHost;
+use crate::world::{ProcessHost, ProcessId};
 
 pub const PROCESSES_FILE: &str = "processes.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessEntry {
-    pub pid: u32,
+    #[serde(flatten)]
+    pub id: ProcessId,
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub log: PathBuf,
@@ -82,7 +87,7 @@ impl ProcessTable {
                 (
                     name.clone(),
                     ProcessStatus {
-                        running: e.stopped_utc.is_none() && host.alive(e.pid),
+                        running: e.stopped_utc.is_none() && host.alive(&e.id),
                         exit_code: None,
                         started_utc: Some(e.started_utc.clone()),
                         restarts: 0,

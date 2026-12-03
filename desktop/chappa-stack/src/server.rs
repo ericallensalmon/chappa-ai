@@ -419,7 +419,7 @@ impl Source {
     /// Whether `pid` runs: this process (a job on one of its threads) or
     /// one the process host sees.
     fn pid_alive(&self, pid: u32) -> bool {
-        pid == std::process::id() || self.world.procs.alive(pid)
+        pid == std::process::id() || self.world.procs.pid_alive(pid)
     }
 
     /// The instance's changing jobs (the active one, the last that ended),

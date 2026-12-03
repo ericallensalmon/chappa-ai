@@ -221,13 +221,9 @@ fn spawn_detached(argv: &[String]) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a launcher shim like `code.cmd` is a console
-        // program and would otherwise flash a console window.
-        command.creation_flags(0x0800_0000);
-    }
+    // A launcher shim like `code.cmd` is a console program and would
+    // otherwise flash a console window.
+    stack_core::child_env::no_window(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot start {program}: {e}"))?;

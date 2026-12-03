@@ -49,6 +49,31 @@ pub fn scrub(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// `CREATE_NO_WINDOW`: a console program started this way gets a console
+/// with no window.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Start `cmd` without a console window of its own (Windows; nothing
+/// elsewhere). The app runs without a console, so every console program it
+/// starts in the background (git, docker, a scanner, a probe) would
+/// otherwise flash a window. Sets the creation flags to exactly that: a
+/// command that needs more flags passes them to [`no_window_with`].
+pub fn no_window(cmd: &mut Command) -> &mut Command {
+    no_window_with(cmd, 0)
+}
+
+/// [`no_window`] together with the other creation `flags` the command
+/// needs (Windows ignores flags elsewhere).
+#[allow(unused_variables)]
+pub fn no_window_with(cmd: &mut Command, flags: u32) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | flags);
+    }
+    cmd
+}
+
 /// Read `name` from this process's environment and remove it, so nothing
 /// started later inherits it. Call before any thread is started.
 pub fn take_from_process_env(name: &str) -> Option<String> {
