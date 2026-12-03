@@ -74,8 +74,8 @@ use actions::{
 };
 use client::{PostReply, SourceClient, SourceError};
 use manifest::{
-    backoff_delay, parse_manifest, trust_summary, Endpoint, Manifest, TrustSummary, VIEW_NAMES,
-    WORKFLOWS_POLL, WORKFLOWS_VIEW,
+    backoff_delay, parse_manifest, trust_summary, Endpoint, Manifest, TrustSummary, ViewLayout,
+    VIEW_NAMES, WORKFLOWS_POLL, WORKFLOWS_VIEW,
 };
 use owner_updates::{pushes_after_poll, sent_key, OverlaySide, OwnerPush, PushQueue};
 use stack_core::content_trust::{ContentSet, FileState};
@@ -323,16 +323,28 @@ impl SourceState {
         )
     }
 
-    /// Whether a cached VIEW payload names `path` as a `panel` action's
-    /// endpoint: the closed list of panel paths. Panel pages themselves do
-    /// not count, so a cached page never widens what may be fetched.
+    /// Whether a cached VIEW payload, or a view's header in the trusted
+    /// manifest, names `path` as a `panel` action's endpoint: the closed
+    /// list of panel paths. Panel pages themselves do not count, so a
+    /// cached page never widens what may be fetched.
     fn names_panel(&self, path: &str) -> bool {
-        self.views.values().filter_map(|v| v.payload.as_ref()).any(|payload| {
-            actions::actions_in(payload)
-                .0
-                .iter()
-                .any(|f| matches!(&f.action, SourceAction::Panel { endpoint, .. } if endpoint == path))
-        })
+        let is_it = |a: &SourceAction| matches!(a, SourceAction::Panel { endpoint, .. } if endpoint == path);
+        let in_header = self
+            .manifest
+            .iter()
+            .flat_map(|m| m.views.values())
+            .any(|v| v.header_actions.iter().any(is_it));
+        in_header
+            || self
+                .views
+                .values()
+                .filter_map(|v| v.payload.as_ref())
+                .any(|payload| {
+                    actions::actions_in(payload)
+                        .0
+                        .iter()
+                        .any(|f| is_it(&f.action))
+                })
     }
 }
 
@@ -2606,9 +2618,22 @@ impl Sources {
             .ok_or_else(|| format!("source {} has no `{view}` data yet", state.id))
     }
 
+    /// The actions `view`'s page header offers: the trusted manifest's
+    /// `headerActions` for it (none on a panel page).
+    fn header_actions<'a>(manifest: &'a Manifest, view: &str) -> &'a [SourceAction] {
+        manifest
+            .views
+            .get(view)
+            .map(|v| v.header_actions.as_slice())
+            .unwrap_or_default()
+    }
+
     /// The actions under `key` in the cached `view` payload (or panel page,
     /// `panel:<path>`), judged. A mutating endpoint without a confirm is
-    /// left out (logged once).
+    /// left out (logged once). The view's own (`key` = None) start with the
+    /// header actions its manifest declares, offered before the first
+    /// answer too; a payload action reusing one of their ids is left out,
+    /// so an id names one action.
     pub fn actions(
         &self,
         source_id: &str,
@@ -2620,11 +2645,26 @@ impl Sources {
         let (found, hosts, label, policy, shown) = {
             let inner = self.lock();
             let state = Self::trusted_state(&inner, source_id)?;
-            let payload = Self::cached_payload(state, view)?;
             let manifest = state.manifest.as_ref().expect("trusted implies a manifest");
+            let header = match key {
+                None => Self::header_actions(manifest, view),
+                Some(_) => &[],
+            };
+            let payload = match Self::cached_payload(state, view) {
+                Ok(payload) => payload,
+                Err(_) if !header.is_empty() => Value::Null,
+                Err(e) => return Err(e),
+            };
+            let mut found: Vec<SourceAction> = header.to_vec();
+            found.extend(
+                actions_for(&payload, key)
+                    .into_iter()
+                    .map(|f| f.action)
+                    .filter(|a| !header.iter().any(|h| h.id() == a.id())),
+            );
             let store = inner.store.as_ref();
             (
-                actions_for(&payload, key),
+                found,
                 manifest.link_hosts.clone(),
                 manifest.label.clone(),
                 store
@@ -2643,14 +2683,14 @@ impl Sources {
         let blocks = self.data_safety_blocks();
         let mut out = Vec::new();
         let mut hide: Vec<String> = Vec::new();
-        for f in found {
-            let verdict = data_safety_verdict(&f.action, action_verdict(&f.action, &ctx), &blocks);
+        for action in found {
+            let verdict = data_safety_verdict(&action, action_verdict(&action, &ctx), &blocks);
             if verdict.hidden {
-                hide.push(f.action.id().to_owned());
+                hide.push(action.id().to_owned());
                 continue;
             }
-            let prompt_hash = actions::agent_action_hash(&f.action, tools, roots);
-            let needs_prompt = matches!(f.action, SourceAction::Agent { .. })
+            let prompt_hash = actions::agent_action_hash(&action, tools, roots);
+            let needs_prompt = matches!(action, SourceAction::Agent { .. })
                 && match policy {
                     PromptPolicy::Always => true,
                     PromptPolicy::FirstTime => !prompt_hash
@@ -2658,7 +2698,7 @@ impl Sources {
                         .is_some_and(|h| shown.iter().any(|s| s == h)),
                 };
             out.push(ActionDto {
-                action: f.action,
+                action,
                 verdict,
                 needs_prompt,
                 prompt_hash,
@@ -2702,6 +2742,17 @@ impl Sources {
     ) -> Result<(SourceAction, SourceInfo, CallTarget), String> {
         let inner = self.lock();
         let state = Self::trusted_state(&inner, source_id)?;
+        let manifest = state.manifest.as_ref().expect("trusted implies a manifest");
+        // The view's header actions first, as they are listed first: the id
+        // the button showed is the action that runs.
+        if key.is_none() {
+            if let Some(action) = Self::header_actions(manifest, view)
+                .iter()
+                .find(|a| a.id() == action_id)
+            {
+                return Ok((action.clone(), Self::info_of(state), CallTarget::default()));
+            }
+        }
         let payload = Self::cached_payload(state, view)?;
         let found = find_action(&payload, key, action_id).ok_or_else(|| {
             format!(
@@ -3543,6 +3594,11 @@ pub struct ViewDto {
     pub refreshing: bool,
     pub last_error: Option<String>,
     pub has_payload: bool,
+    /// The ids of the actions the view's page header draws, asked for and
+    /// run as the view's own (`key` = null).
+    pub header_actions: Vec<String>,
+    /// How the view draws its rows, as the manifest declared it.
+    pub layout: ViewLayout,
 }
 
 /// The contract's `Freshness` shape, built by the app over its own poll
@@ -3599,6 +3655,7 @@ fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
             warning.clone(),
         ),
     };
+    let declared = |name: &str| state.manifest.as_ref().and_then(|m| m.views.get(name));
     SourceDto {
         id: state.id.clone(),
         label: state
@@ -3624,6 +3681,10 @@ fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
                 refreshing: v.refreshing,
                 last_error: v.last_error.clone(),
                 has_payload: v.payload.is_some(),
+                header_actions: declared(name)
+                    .map(|d| d.header_actions.iter().map(|a| a.id().to_owned()).collect())
+                    .unwrap_or_default(),
+                layout: declared(name).map(|d| d.layout.clone()).unwrap_or_default(),
             })
             .collect(),
         warning,
@@ -4760,6 +4821,115 @@ mod tests {
             .clear();
         assert!(!poll("Doing"));
         assert_eq!(queued(&sources), 1);
+    }
+
+    /// A Work view whose manifest declares `header` as its header actions.
+    fn header_manifest(header: Value) -> Value {
+        json!({"contract": 1, "source": {"id": "s", "label": "S", "version": "1"},
+               "views": {"work": {"list": "/api/work", "headerActions": header}}})
+    }
+
+    fn own_ids(sources: &Sources, id: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+        sources
+            .actions(id, "work", key, &[], &[])
+            .map(|list| list.iter().map(|a| a.action.id().to_owned()).collect())
+    }
+
+    #[test]
+    fn header_actions_are_the_views_own_and_offered_before_its_first_answer() {
+        let sources = Sources::default();
+        let header = json!([
+            {"kind": "endpoint", "id": "sync", "label": "Sync", "mutates": false},
+            {"kind": "endpoint", "id": "wipe", "label": "Wipe", "mutates": true},
+            {"kind": "panel", "id": "board", "label": "Board", "endpoint": "/api/panel/board"},
+        ]);
+        let id = put_work(&sources, "s", header_manifest(header.clone()), None, true);
+        // No answer yet: the header's actions are there, a mutating one
+        // without a confirm text is not; a row has nothing to ask about.
+        assert_eq!(own_ids(&sources, &id, None).unwrap(), ["sync", "board"]);
+        assert!(own_ids(&sources, &id, Some("ABC-1"))
+            .unwrap_err()
+            .contains("no `work` data yet"));
+        // They run as the view's own: no row, no owner in the call.
+        let (action, _, target) = sources.action_for_call(&id, "work", None, "sync").unwrap();
+        assert_eq!(action.label(), "Sync");
+        assert_eq!(target, CallTarget::default());
+        assert_eq!(
+            target.body("work", None),
+            json!({"view": "work", "key": null})
+        );
+        // Never as a row's.
+        sources
+            .lock()
+            .sources
+            .get_mut("s")
+            .unwrap()
+            .views
+            .get_mut("work")
+            .unwrap()
+            .payload = Some(json!({"items": [{"key": "ABC-1", "actions": []}]}));
+        assert!(sources
+            .action_for_call(&id, "work", Some("ABC-1"), "sync")
+            .unwrap_err()
+            .contains("offers no action"));
+        assert!(own_ids(&sources, &id, Some("ABC-1")).unwrap().is_empty());
+        // The listing names them for the view's header.
+        let listed = sources.listing();
+        assert_eq!(
+            listed.sources[0].views[0].header_actions,
+            ["sync", "wipe", "board"]
+        );
+        // An untrusted source offers none of them.
+        let other = put_work(&sources, "u", header_manifest(header), None, false);
+        assert!(own_ids(&sources, &other, None)
+            .unwrap_err()
+            .contains("not trusted"));
+        assert!(sources
+            .action_for_call(&other, "work", None, "sync")
+            .is_err());
+    }
+
+    #[test]
+    fn a_payload_action_cannot_take_the_id_of_a_header_action() {
+        let sources = Sources::default();
+        let header = json!([{"kind": "endpoint", "id": "sync", "label": "Sync", "mutates": false}]);
+        let payload = json!({"items": [], "actions": [
+            {"kind": "endpoint", "id": "sync", "label": "Something else", "mutates": true, "confirm": "Sure?"},
+            {"kind": "endpoint", "id": "other", "label": "Other", "mutates": false},
+        ]});
+        let id = put_work(&sources, "s", header_manifest(header), Some(payload), true);
+        let listed = sources.actions(&id, "work", None, &[], &[]).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|a| (a.action.id(), a.action.label()))
+                .collect::<Vec<_>>(),
+            [("sync", "Sync"), ("other", "Other")],
+            "one action per id: the header's, which is listed first"
+        );
+        let (action, _, _) = sources.action_for_call(&id, "work", None, "sync").unwrap();
+        assert_eq!(
+            action.label(),
+            "Sync",
+            "the id the button showed is the action that runs"
+        );
+        let (action, _, _) = sources.action_for_call(&id, "work", None, "other").unwrap();
+        assert_eq!(action.label(), "Other");
+    }
+
+    #[test]
+    fn a_header_panel_adds_its_path_to_the_panels_that_may_be_fetched() {
+        let sources = Sources::default();
+        let header = json!([{"kind": "panel", "id": "board", "label": "Board", "endpoint": "/api/panel/board"}]);
+        put_work(&sources, "s", header_manifest(header), None, true);
+        put_work(&sources, "t", header_manifest(json!([])), None, true);
+        let inner = sources.lock();
+        assert!(inner.sources["s"].names_panel("/api/panel/board"));
+        assert!(!inner.sources["s"].names_panel("/api/panel/other"));
+        assert!(
+            !inner.sources["t"].names_panel("/api/panel/board"),
+            "only the source whose header names it"
+        );
     }
 
     /// Launch the `source:` command `command` of `project` as projects.rs

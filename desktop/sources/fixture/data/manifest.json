@@ -2,8 +2,35 @@
   "contract": 1,
   "source": { "id": "fixture", "label": "Fixture", "version": "0.1.0" },
   "views": {
-    "work": { "list": "/api/work", "item": "/api/work/{key}", "pollSeconds": 60 },
-    "prs": { "list": "/api/prs", "pollSeconds": 300 },
+    "work": {
+      "list": "/api/work",
+      "item": "/api/work/{key}",
+      "pollSeconds": 60,
+      "headerActions": [
+        { "kind": "endpoint", "id": "resync-work", "label": "Sync now", "mutates": false },
+        { "kind": "link", "id": "open-board", "label": "Board", "url": "https://registry.example/tracker" }
+      ],
+      "primary": ["agent-here", "ping"]
+    },
+    "prs": {
+      "list": "/api/prs",
+      "pollSeconds": 300,
+      "headerActions": [
+        { "kind": "endpoint", "id": "request-reviews", "label": "Request reviews", "mutates": true, "confirm": "Ask the default reviewers on every draft?" }
+      ],
+      "layout": "table",
+      "columns": [
+        { "key": "repo", "label": "Repo", "width": "narrow", "sortable": true },
+        { "key": "number", "label": "#", "width": "narrow", "align": "right" },
+        { "key": "title", "label": "Title", "width": "wide", "sortable": true },
+        { "key": "author", "label": "Author", "kind": "user", "sortable": true },
+        { "key": "status", "label": "Status", "kind": "chip" },
+        { "key": "size", "label": "Lines", "kind": "number", "sortable": true },
+        { "key": "lastTouchedUtc", "label": "Updated", "kind": "date", "sortable": true }
+      ],
+      "sort": { "key": "lastTouchedUtc", "dir": "desc" },
+      "primary": ["checks"]
+    },
     "attention": { "list": "/api/attention" },
     "environment": { "list": "/api/env", "pollSeconds": 120 }
   },

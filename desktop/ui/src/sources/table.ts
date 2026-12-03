@@ -31,7 +31,7 @@ export type SortState = { key: string; dir: "asc" | "desc" };
 export const LABEL_KEY = "label";
 
 const ALIGNS: ReadonlySet<string> = new Set(["left", "right", "center"]);
-const KINDS: ReadonlySet<string> = new Set(["text", "number", "metric", "date", "link", "chip"]);
+const KINDS: ReadonlySet<string> = new Set(["text", "number", "metric", "date", "link", "chip", "user"]);
 const WIDTHS: ReadonlySet<string> = new Set(["auto", "narrow", "wide"]);
 const TONES: ReadonlySet<string> = new Set(["ok", "warn", "bad", "muted"]);
 

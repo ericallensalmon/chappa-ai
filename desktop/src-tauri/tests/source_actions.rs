@@ -33,7 +33,7 @@ use app_lib::workspace::Workspace;
 use project_model::projects::ProjectStore;
 use project_model::records::RecordKind;
 use project_model::workspace::WorkspaceStore;
-use serde_json::Value;
+use serde_json::{json, Value};
 use term_core::actor::ActorConfig;
 use term_core::pty::PtySpec;
 use term_core::status::ProcessStatus;
@@ -122,6 +122,12 @@ struct Stage {
 }
 
 fn stage() -> Option<Stage> {
+    stage_with(|_| {})
+}
+
+/// [`stage`] with the copied fixture data changed by `edit` (given the data
+/// folder) before the source starts.
+fn stage_with(edit: impl FnOnce(&Path)) -> Option<Stage> {
     if !node_available() {
         eprintln!("skipping: `node` is not on PATH, the fixture source cannot run");
         return None;
@@ -144,6 +150,7 @@ fn stage() -> Option<Stage> {
             .replace("/srv/example/abc-1", &real);
         std::fs::write(data.join(entry.file_name()), text).unwrap();
     }
+    edit(&data);
 
     let mut store = ProjectStore::new(dir.path().join("projects.json"));
     let project_id = store.add(root.clone(), "app".into(), None).unwrap().id;
@@ -634,14 +641,15 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
         .panel(sid, "/api/panel/nowhere")
         .unwrap_err()
         .contains("names no panel"));
-    // View-level banners: their actions are the view's own (no key).
+    // View-level banners: their actions are the view's own (no key), after
+    // the header actions the manifest declares for the view.
     let prs_own = deps
         .sources
         .actions(sid, "prs", None, &deps.tools.list(), &roots)
         .unwrap();
     assert_eq!(
         prs_own.iter().map(|a| a.action.id()).collect::<Vec<_>>(),
-        ["resync"]
+        ["request-reviews", "resync"]
     );
     assert_eq!(
         run("prs", None, "resync", false, None).unwrap(),
@@ -851,6 +859,103 @@ fn the_fixture_actions_are_judged_called_run_and_journaled() {
     deps.registry.close(st.source_row);
     deps.sources.shutdown();
     let _ = (&st.root, &st.wt);
+}
+
+/// Read a JSON file of the copied fixture data, change it, write it back.
+fn edit_json(path: &Path, change: impl FnOnce(&mut Value)) {
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    change(&mut v);
+    std::fs::write(path, v.to_string()).unwrap();
+}
+
+/// A view's header actions (its manifest's `headerActions`) are the view's
+/// own: listed before the payload's, judged, confirmed, gated and called
+/// with `target.key` null, exactly like every other action. One that
+/// changes something without a confirm text is never offered, and none of
+/// them can be run as a row's.
+#[test]
+fn header_actions_are_judged_confirmed_gated_and_called_as_the_views_own() {
+    let Some(st) = stage_with(|data| {
+        edit_json(&data.join("manifest.json"), |m| {
+            let header = m["views"]["work"]["headerActions"].as_array_mut().unwrap();
+            header.push(json!({"kind": "endpoint", "id": "down-volumes", "label": "Remove volumes", "mutates": true, "confirm": "Remove every volume?"}));
+            header
+                .push(json!({"kind": "endpoint", "id": "wipe", "label": "Wipe", "mutates": true}));
+        });
+        edit_json(&data.join("actions.json"), |a| {
+            a["down-volumes"] = json!({"mutates": true, "status": 200, "echo": true});
+            a["wipe"] = json!({"mutates": true, "status": 200, "body": {"message": "wiped"}});
+        });
+    }) else {
+        return;
+    };
+    let (deps, sid) = (&st.deps, st.source_id.as_str());
+    let roots = deps.projects.cwd_roots(Some(st.project_id), Some(sid));
+    let own = |view: &str| -> Vec<String> {
+        deps.sources
+            .actions(sid, view, None, &deps.tools.list(), &roots)
+            .unwrap()
+            .iter()
+            .map(|a| a.action.id().to_owned())
+            .collect()
+    };
+    assert_eq!(own("work"), ["resync-work", "open-board", "down-volumes"]);
+    assert_eq!(own("prs"), ["request-reviews", "resync"]);
+    // The listing tells the views which of their own actions are the
+    // header's, and how each view is laid out.
+    let listing = deps.sources.listing();
+    let views = &listing.sources[0].views;
+    let view = |name: &str| views.iter().find(|v| v.name == name).unwrap();
+    assert_eq!(
+        view("work").header_actions,
+        ["resync-work", "open-board", "down-volumes", "wipe"]
+    );
+    assert_eq!(view("work").layout.primary, ["agent-here", "ping"]);
+    assert!(!view("work").layout.table);
+    assert!(view("prs").layout.table);
+    assert_eq!(view("prs").layout.columns.len(), 7);
+    assert!(view("environment").header_actions.is_empty());
+
+    let run = |id: &str, confirmed: bool| run_action(deps, sid, "work", None, id, confirmed, None);
+    assert_eq!(
+        run("resync-work", false).unwrap(),
+        ActionOutcome::Done {
+            message: Some("Work synced".into())
+        }
+    );
+    // A change asks first: refused unconfirmed, sent once confirmed.
+    let ask = run_action(deps, sid, "prs", None, "request-reviews", false, None).unwrap_err();
+    assert!(ask.contains("must be confirmed"), "{ask}");
+    assert_eq!(
+        run_action(deps, sid, "prs", None, "request-reviews", true, None).unwrap(),
+        ActionOutcome::Done {
+            message: Some("Reviews requested".into())
+        }
+    );
+    // Without a confirm text it is not offered and cannot run.
+    assert!(run("wipe", true).unwrap_err().contains("not offered"));
+    // A gated id takes the person's gate as anywhere else: the call carries
+    // the proof, and names the view itself.
+    match run("down-volumes", true).unwrap() {
+        ActionOutcome::Done { message: Some(m) } => {
+            let echo: Value = serde_json::from_str(&m).unwrap();
+            assert_eq!(echo["target"], json!({"view": "work", "key": null}));
+            assert_eq!(echo["proof"], json!(true), "{echo}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A header action is the view's, never a row's.
+    assert!(
+        run_action(deps, sid, "work", Some("ABC-1"), "resync-work", false, None)
+            .unwrap_err()
+            .contains("offers no action")
+    );
+    assert!(deps
+        .sources
+        .actions(sid, "work", Some("ABC-1"), &deps.tools.list(), &roots)
+        .unwrap()
+        .iter()
+        .all(|a| a.action.id() != "resync-work"));
 }
 
 /// `working_dir` on a plain spawn: a folder inside the project (or a

@@ -27,6 +27,12 @@
 // the block is checked again or acknowledged. Its agent buttons are disabled
 // by Rust's own verdict, with the reason.
 //
+// A source may shape the page (`view_layout.ts`): buttons in its header
+// (the view's own actions), a table of the columns it declares in place of
+// the built-in one (sortable, rows still opening the detail), and up to two
+// item actions drawn on every row beside Open. Each is judged by Rust and
+// run like any other action.
+//
 // Built like the other source pages: the app hands it the payloads on every
 // change, and rows are keyed and repainted only when their content changed,
 // so a poll that changed one item touches one row and focus survives.
@@ -60,6 +66,30 @@ import {
   type SourceViewDeps,
 } from "./view_common";
 import { workItemActionTargets, type ItemActionTarget, type KeyMatchRule, type MergeSource } from "./work_merge";
+import type { ReadCell, SortState } from "./table";
+import type { SectionTone } from "./types";
+import {
+  LIST_LAYOUT,
+  NARROW_COLUMNS,
+  injectViewLayoutStyles,
+  cellLink,
+  dateCell,
+  gridColumns,
+  headerTargets,
+  layoutHead,
+  layoutRow,
+  linkCell,
+  nextSort,
+  offeredPrimary,
+  paintLayoutRow,
+  primaryOf,
+  rowCells,
+  shownLayout,
+  sortByCells,
+  textCell,
+  type LayoutRow,
+  type ViewLayout,
+} from "./view_layout";
 import { buildWorkModel, type WorkContribution, type WorkFilter, type WorkGroup, type WorkGroupId, type WorkModel, type WorkPrChip, type WorkRow } from "./work_model";
 
 export interface WorkViewDeps extends SourceViewDeps {
@@ -113,8 +143,8 @@ export const WORK_VIEW_CSS = `
   .chappa-source-view.detail-open .chappa-sv-banners,.chappa-source-view.detail-open .chappa-sv-errors,
   .chappa-source-view.detail-open .chappa-sv-notices,.chappa-source-view.detail-open .chappa-work-banners{display:none;}
 }
-.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) 74px;}
-.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) 74px;}
+.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) var(--dt-acts-w,74px);}
+.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) var(--dt-acts-w,74px);}
 .chappa-work-split.has-detail .chappa-work-c-flow,.chappa-work-split.has-detail .chappa-work-c-branch,.chappa-work-split.has-detail .chappa-work-c-from{display:none;}
 .chappa-work-keyline{display:flex;align-items:center;gap:5px;}
 .chappa-work-key{font:600 var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-secondary);}
@@ -150,6 +180,7 @@ function injectStyles(): void {
   const el = document.createElement("style");
   el.textContent = WORK_VIEW_CSS;
   document.head.appendChild(el);
+  injectViewLayoutStyles();
 }
 
 /** The empty-state line: why there is nothing to show. */
@@ -244,8 +275,77 @@ interface RowRefs {
   age: HTMLElement;
   open: HTMLButtonElement;
   more: HTMLButtonElement;
+  /** The row's primary actions, beside Open. */
+  primary: ActionsCell;
   sig: string;
   row: WorkRow | null;
+}
+
+/** A row of a source-declared table layout. */
+interface LayoutRowRefs {
+  lr: LayoutRow;
+  open: HTMLButtonElement;
+  more: HTMLButtonElement;
+  primary: ActionsCell;
+  row: WorkRow | null;
+}
+
+/** The width of the actions column while rows carry primary actions. */
+export const PRIMARY_ACTS_WIDTH = "minmax(150px,250px)";
+
+const SECTION_TONES: Record<string, SectionTone | undefined> = { ok: "ok", warn: "warn", bad: "bad", muted: "muted" };
+
+/** A chip as a table cell (an info chip has no tone of its own). */
+const chipCell = (c: Chip | null | undefined): ReadCell | null => (c ? textCell(c.text, SECTION_TONES[c.tone]) : null);
+
+/**
+ * The fields of a work row a table column can name by key. The row's own
+ * `cells` come first (see `rowCells`); these fill the rest.
+ */
+export function workBuiltinCells(row: WorkRow): Record<string, ReadCell | null> {
+  const flow = workFlow(row);
+  const reporter = row.reporter ? (row.reporter.isMe ? "me" : row.reporter.name) : null;
+  return {
+    key: textCell(row.key),
+    title: textCell(row.hasTitle ? row.title : "(no title)"),
+    type: textCell(row.type),
+    status: chipCell(row.statusChip),
+    localStatus: chipCell(flow?.chip),
+    priority: textCell(row.priority),
+    labels: textCell(row.labels.join(", ")),
+    parent: textCell(row.parent?.key),
+    reporter: textCell(reporter),
+    assignedToMe: textCell(row.assignedToMe ? "yes" : null),
+    active: textCell(row.active ? "active" : null, "ok"),
+    created: dateCell(row.created),
+    lastTouchedUtc: dateCell(row.lastTouchedUtc),
+    url: linkCell(row.url),
+    folder: textCell(row.folder),
+    branches: textCell(row.branches.map((b) => `${b.repo}: ${b.branch}`).join(", ")),
+    prs: textCell(row.prs.map((p) => p.text).join(", ")),
+    source: textCell(row.contributions.length > 1 ? row.contributions.map((c) => c.sourceLabel).join(", ") : row.sourceLabel),
+  };
+}
+
+/** The `cells` the row's sources sent, the first source's winning. */
+export function workOwnCells(row: WorkRow): Record<string, unknown> {
+  // No prototype: a sent `__proto__` key is a key like any other.
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const c of [...row.contributions].reverse()) {
+    const cells = c.cells;
+    if (!cells || typeof cells !== "object" || Array.isArray(cells)) continue;
+    for (const [k, v] of Object.entries(cells)) out[k] = v;
+  }
+  return out;
+}
+
+/** The targets of a row's primary buttons: each source feeding it, only
+ *  the primary ids its Work view declares that the row carries. */
+export function workPrimaryTargets(row: WorkRow, sources: readonly MergeSource[] | undefined): (ActionTarget & { only: readonly string[] })[] {
+  return row.contributions
+    .map((c) => ({ c, only: offeredPrimary(primaryOf(sources, c.sourceId, "work"), c.actionIds) }))
+    .filter(({ only }) => only.length > 0)
+    .map(({ c, only }) => contributionTarget(c, only));
 }
 
 /** The table's columns, in order (the last, unlabelled, holds the row's
@@ -267,7 +367,15 @@ export class WorkView {
   private readonly ui: WorkViewDeps;
   private readonly groups = new Map<WorkGroupId, GroupRefs>();
   private readonly rows = new Map<string, RowRefs>();
+  /** Rows of a source-declared table layout (kept apart from the list's). */
+  private readonly lrows = new Map<string, LayoutRowRefs>();
   private readonly table: HTMLElement;
+  /** The built-in column header (the list layout's). */
+  private readonly listHead: HTMLElement;
+  private layout: ViewLayout = LIST_LAYOUT;
+  private layoutSig = "";
+  /** The order picked from a sortable header; undefined = the layout's own. */
+  private sort: SortState | null | undefined = undefined;
   private readonly body: HTMLElement;
   private readonly menu: RowMenu;
   /** The filters, kept for the session: null = the default. */
@@ -330,7 +438,8 @@ export class WorkView {
     this.table.setAttribute("role", "table");
     this.body = document.createElement("div");
     this.body.className = "chappa-dt-body";
-    this.table.append(columnsHead(WORK_COLUMNS), this.body);
+    this.listHead = columnsHead(WORK_COLUMNS);
+    this.table.append(this.listHead, this.body);
     this.list.appendChild(this.table);
     this.menu = new RowMenu(this.frame.host, this.ui);
     this.detail = new WorkDetail(this.ui, () => this.select(null));
@@ -421,7 +530,7 @@ export class WorkView {
     writeFold(workGroupFoldKey(groupId), group?.folded ?? groupId === "done", false);
     this.focused = row.id;
     this.select(row.id);
-    const el = this.rows.get(row.id)?.el;
+    const el = this.layout.table ? this.lrows.get(row.id)?.lr.el : this.rows.get(row.id)?.el;
     el?.scrollIntoView?.({ block: "nearest" });
     return true;
   }
@@ -458,6 +567,9 @@ export class WorkView {
       ? "Show only the items assigned to you (the active item always shows)"
       : "No item says it is assigned to you";
     const version = (sourceId: string): string => `${sourceId}:${input.versions[sourceId] ?? 0}`;
+    const header = headerTargets(input.sources, input.payloads, "work");
+    this.frame.paintHeaderActions(this.ui, header, versionOf(header.map((t) => t.sourceId), input.versions));
+    this.applyLayout(input);
     paintBanners(
       this.bannersEl,
       this.ui,
@@ -466,14 +578,22 @@ export class WorkView {
         ctx: { sourceId, target: { sourceId, sourceLabel, view: "work", key: null }, version: version(sourceId) },
       })),
     );
+    const table = this.layout.table;
     model.groups.forEach((g, i) => {
       const refs = this.groupRefs(g);
       this.paintGroup(refs, g);
       placeAt(this.body, refs.el, i);
-      g.rows.forEach((row, j) => {
-        const r = this.rowRefs(row.id);
-        this.paintRow(r, row, input);
-        placeAt(refs.rows, r.el, j);
+      const rows = table ? sortByCells(g.rows, this.layout.columns, this.currentSort(), (r) => ({ label: r.title, cells: this.cellsOf(r) })) : g.rows;
+      rows.forEach((row, j) => {
+        if (table) {
+          const r = this.layoutRefs(row.id);
+          this.paintLayout(r, row, input);
+          placeAt(refs.rows, r.lr.el, j);
+        } else {
+          const r = this.rowRefs(row.id);
+          this.paintRow(r, row, input);
+          placeAt(refs.rows, r.el, j);
+        }
       });
       truncate(refs.rows, g.rows.length);
     });
@@ -482,6 +602,7 @@ export class WorkView {
     if (this.menu.key !== null && !model.groups.some((g) => g.rows.some((r) => r.id === this.menu.key))) this.menu.close();
     const live = new Set(model.all.map((r) => r.id));
     for (const id of [...this.rows.keys()]) if (!live.has(id)) this.rows.delete(id);
+    for (const id of [...this.lrows.keys()]) if (!live.has(id)) this.lrows.delete(id);
     for (const id of [...this.groups.keys()]) if (!model.groups.some((g) => g.id === id)) this.groups.delete(id);
     // The detail follows its item across polls; an item that left closes it.
     const sel = this.selected ? model.all.find((r) => r.id === this.selected) ?? null : null;
@@ -493,16 +614,109 @@ export class WorkView {
     this.frame.host.classList.toggle("detail-open", sel !== null);
     if (sel) this.detail.show(sel, input);
     else this.detail.hide();
-    for (const [id, r] of this.rows) {
-      r.el.classList.toggle("selected", id === this.selected);
-      r.el.classList.toggle("focused", id === this.focused);
-      r.title.setAttribute("aria-current", String(id === this.selected));
+    const marked: [string, HTMLElement, HTMLElement][] = table
+      ? [...this.lrows].map(([id, r]) => [id, r.lr.el, r.lr.title])
+      : [...this.rows].map(([id, r]) => [id, r.el, r.title]);
+    for (const [id, el, title] of marked) {
+      el.classList.toggle("selected", id === this.selected);
+      el.classList.toggle("focused", id === this.focused);
+      title.setAttribute("aria-current", String(id === this.selected));
     }
     paintEmpty(
       this.frame.empty,
       model.groups.length === 0 ? workEmptyText(input, model, this.filter) : "",
       input.servedBy.length === 0 ? this.deps.openSourcesSettings : undefined,
     );
+  }
+
+  /** Take the layout the shown sources declare: a change of columns (or
+   *  of layout) starts the rows over and goes back to the declared order. */
+  private applyLayout(input: WorkViewInput): void {
+    const layout = shownLayout(input.sources, input.payloads.map((p) => p.sourceId), "work");
+    const anyPrimary = input.payloads.some((p) => primaryOf(input.sources, p.sourceId, "work").length > 0);
+    const sig = JSON.stringify([layout, anyPrimary]);
+    if (sig === this.layoutSig) return;
+    this.layoutSig = sig;
+    const columnsChanged = JSON.stringify(layout) !== JSON.stringify(this.layout);
+    this.layout = layout;
+    if (columnsChanged) {
+      this.sort = undefined;
+      this.menu.close();
+      this.rows.clear();
+      this.lrows.clear();
+      for (const g of this.groups.values()) g.rows.textContent = "";
+    }
+    if (anyPrimary) this.table.style.setProperty("--dt-acts-w", PRIMARY_ACTS_WIDTH);
+    else this.table.style.removeProperty("--dt-acts-w");
+    if (layout.table) {
+      this.table.dataset.layout = "table";
+      const acts = "var(--dt-acts-w,74px)";
+      this.table.style.setProperty("--lt-cols", gridColumns(layout.columns, acts));
+      this.table.style.setProperty("--lt-cols-narrow", gridColumns(layout.columns.slice(0, NARROW_COLUMNS), acts));
+    } else {
+      delete this.table.dataset.layout;
+      this.table.style.removeProperty("--lt-cols");
+      this.table.style.removeProperty("--lt-cols-narrow");
+    }
+    this.paintHead();
+  }
+
+  private currentSort(): SortState | null {
+    return this.sort === undefined ? this.layout.sort : this.sort;
+  }
+
+  /** The column header: the built-in one, or the declared columns. */
+  private paintHead(): void {
+    const head = this.layout.table
+      ? layoutHead(this.layout.columns, this.currentSort(), (key) => {
+          this.sort = nextSort(this.currentSort(), key);
+          this.paintHead();
+          this.paint();
+        })
+      : this.listHead;
+    if (this.table.firstElementChild !== head) this.table.replaceChild(head, this.table.firstElementChild!);
+  }
+
+  private cellsOf(row: WorkRow): Record<string, ReadCell> {
+    return rowCells(this.layout.columns, workBuiltinCells(row), workOwnCells(row));
+  }
+
+  private layoutRefs(id: string): LayoutRowRefs {
+    let refs = this.lrows.get(id);
+    if (refs) return refs;
+    const lr = layoutRow("chappa-work-row");
+    lr.el.dataset.id = id;
+    const r = { lr, row: null } as LayoutRowRefs;
+    r.primary = new ActionsCell(this.ui);
+    r.primary.el.classList.add("chappa-dt-primary");
+    r.open = openButton("", () => {
+      if (r.row?.url) openChecked(this.deps, r.row.sourceId, r.row.url);
+    });
+    r.more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
+    lr.acts.append(r.primary.el, r.open, r.more);
+    lr.el.addEventListener("click", (e) => {
+      if (r.row && rowClickOpens(e, lr.title)) this.select(this.selected === r.row.id ? null : r.row.id);
+    });
+    refs = r;
+    this.lrows.set(id, refs);
+    return refs;
+  }
+
+  private paintLayout(r: LayoutRowRefs, row: WorkRow, input: WorkViewInput): void {
+    r.row = row;
+    if (this.menu.key === row.id) {
+      const targets = rowTargets(row, input.sources);
+      this.menu.refresh(row.id, targets, versionOf(targets.flatMap(asked), input.versions));
+    }
+    const primary = workPrimaryTargets(row, input.sources);
+    r.primary.load(primary, versionOf(primary.flatMap(asked), input.versions));
+    r.lr.el.dataset.key = row.key;
+    if (row.active) r.lr.el.dataset.accent = "active";
+    else if (row.bannerTone) r.lr.el.dataset.accent = row.bannerTone;
+    else delete r.lr.el.dataset.accent;
+    paintLayoutRow(r.lr, this.layout.columns, this.cellsOf(row), row.hasTitle ? row.title : row.key, [], cellLink(this.ui, row.sourceId));
+    r.open.hidden = !row.url;
+    r.open.title = row.url ? `Open ${row.url}` : "";
   }
 
   private folded(g: WorkGroup): boolean {
@@ -598,9 +812,11 @@ export class WorkView {
     const open = openButton("", () => {
       if (r.row?.url) openChecked(this.deps, r.row.sourceId, r.row.url);
     });
-    const more = RowMenu.button((btn) => this.toggleMenu(r, btn));
-    acts.append(open, more);
-    Object.assign(r, { el, dot, key, active, title, meta, chips, status, flow, flowFrom, branches, prs, from, age, open, more, sig: "", row: null });
+    const more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
+    const primary = new ActionsCell(this.ui);
+    primary.el.classList.add("chappa-dt-primary");
+    acts.append(primary.el, open, more);
+    Object.assign(r, { el, dot, key, active, title, meta, chips, status, flow, flowFrom, branches, prs, from, age, open, more, primary, sig: "", row: null });
     el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, title)) this.select(this.selected === r.row.id ? null : r.row.id);
     });
@@ -608,8 +824,7 @@ export class WorkView {
     return r;
   }
 
-  private toggleMenu(r: RowRefs, btn: HTMLButtonElement): void {
-    const row = r.row;
+  private toggleMenuOf(row: WorkRow | null, btn: HTMLButtonElement): void {
     const input = this.input;
     if (!row || !input) return;
     const targets = rowTargets(row, input.sources);
@@ -623,6 +838,8 @@ export class WorkView {
       const targets = rowTargets(row, input.sources);
       this.menu.refresh(row.id, targets, versionOf(targets.flatMap(asked), input.versions));
     }
+    const primary = workPrimaryTargets(row, input.sources);
+    r.primary.load(primary, versionOf(primary.flatMap(asked), input.versions));
     const now = this.deps.now();
     const meta = workMeta(row, now);
     const age = shortAge(row.lastTouchedUtc ?? row.created, now);

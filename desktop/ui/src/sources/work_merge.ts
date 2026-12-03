@@ -50,7 +50,7 @@ export type JoinHow = "linked" | "branch" | "key in branch" | "key in title";
 
 /** What the merge needs to know about a listed source. */
 export type MergeSource = Pick<ipc.SourceDto, "id" | "label" | "trusted" | "status" | "manifestId"> &
-  Partial<Pick<ipc.SourceDto, "trust" | "keyMatch">>;
+  Partial<Pick<ipc.SourceDto, "trust" | "keyMatch" | "views">>;
 
 /** One work entry as read from one source's payload. */
 export interface WorkEntry {

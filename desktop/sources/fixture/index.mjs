@@ -158,10 +158,12 @@ async function handleAction(req, res) {
   if (spec.job) return send(res, 202, startJob(spec, req.headers["x-chappa-runs-jobs"] === "1"));
   // `echo`: answer with what the call carried, so a test sees the exact
   // target (view, key, and for rows of other sources the owner and its row).
-  // The caller's `X-Chappa-Actor` is echoed too, when it sent one.
+  // The caller's `X-Chappa-Actor` is echoed too, when it sent one, and
+  // `proof: true` when the call carried a person's proof.
   if (spec.echo) {
     const actor = req.headers["x-chappa-actor"];
-    return send(res, spec.status, { message: JSON.stringify({ target: body.target ?? null, params: body.params ?? null, note: body.note ?? null, ...(actor ? { actor } : {}) }) });
+    const proof = body.personProof !== undefined;
+    return send(res, spec.status, { message: JSON.stringify({ target: body.target ?? null, params: body.params ?? null, note: body.note ?? null, ...(actor ? { actor } : {}), ...(proof ? { proof } : {}) }) });
   }
   return send(res, spec.status, spec.body ?? {});
 }

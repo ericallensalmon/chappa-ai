@@ -329,6 +329,75 @@ moves (a review gate, an acknowledgement) refuses a call whose header is
 missing or does not start with `human:`. The header is the app's word,
 not proof: it says who the app was acting for.
 
+## Shaping the Work and PRs pages
+
+A view in the manifest may also say how its page looks. Every field is
+optional; a manifest without them draws exactly as before, and a value
+the app does not know (a later column kind, a misspelt layout) falls back
+to the default rather than making the manifest unusable.
+
+```json
+"prs": {
+  "list": "/api/prs",
+  "headerActions": [
+    { "kind": "endpoint", "id": "request-reviews", "label": "Request reviews",
+      "mutates": true, "confirm": "Ask the default reviewers on every draft?" }
+  ],
+  "layout": "table",
+  "columns": [
+    { "key": "repo", "label": "Repo", "width": "narrow", "sortable": true },
+    { "key": "title", "label": "Title", "width": "wide", "sortable": true },
+    { "key": "author", "label": "Author", "kind": "user" },
+    { "key": "size", "label": "Lines", "kind": "number", "sortable": true },
+    { "key": "lastTouchedUtc", "label": "Updated", "kind": "date", "sortable": true }
+  ],
+  "sort": { "key": "lastTouchedUtc", "dir": "desc" },
+  "primary": ["checks"]
+}
+```
+
+- **`headerActions`** (any view): buttons in the page's header. They are
+  the view's own actions, exactly like the ones a list answer carries at
+  its top level: listed and judged with them (the header's first),
+  confirmed when they change something, and called with `target: {view,
+  key: null}`. A mutating one without `confirm` is not offered; an entry
+  that is not a valid action, or repeats an id, is left out. Use ids no
+  action of the answer uses: the header's wins. At most 8. They are not
+  part of what the user trusts (a list answer can carry the same
+  actions), so changing them does not ask for trust again. The Work and
+  PRs pages draw them today.
+- **`layout: "table"`** with **`columns`** (Work and PRs): the page draws
+  these columns instead of its built-in ones, still grouped as before
+  (status groups, PR buckets), each group in the table's order. Columns
+  take the shape of a table section's (`key`, `label`, `align`, `width`,
+  `sortable`; at most 12) with `kind` one of `text`, `chip`, `date`,
+  `user` (a person's name), `link`, `number`, `metric`. A column's `key`
+  names a field of the item — Work: `key`, `title`, `type`, `status`,
+  `localStatus`, `priority`, `labels`, `parent`, `reporter`,
+  `assignedToMe`, `active`, `created`, `lastTouchedUtc`, `url`, `folder`,
+  `branches`, `prs`, `source`; PRs: `repo`, `forge`, `project`, `number`,
+  `title`, `author`, `branch`, `sourceBranch`, `state`, `status`,
+  `votes`, `comments`, `why`, `items`, `lastTouchedUtc` (also `age`),
+  `url`, `source` — or one of the item's own `cells` (an item or PR may
+  carry `cells: {key: Cell}`, read like a table section's; a cell there
+  takes the place of the field of the same name). The `title` column
+  (else the first) holds the button that opens the item, so a click or
+  Enter on it opens the detail as in the list; a PR's title cell keeps
+  its author and branch line and its why line under it. `sort` names the
+  starting order; a sortable header cycles ascending, descending, as
+  sent. When several sources feed the page, the first one (in the
+  Settings order) whose view declares a table decides the columns; the
+  others' rows fill them from their own fields.
+- **`primary`** (Work and PRs): up to two item action ids drawn as
+  buttons on every row that carries them, beside its Open (not only in
+  the item's page). They are the row's own actions, judged, confirmed and
+  run like the same buttons anywhere else; one the app will not run is
+  drawn disabled with the reason. Nothing runs until it is clicked.
+
+Under each pull request's title the PRs page shows who opened it with
+`sourceBranch → targetBranch`, and on the next line the `reasons` no chip
+already says; each stays one line, the whole text in its tooltip.
+
 ## One item, several sources
 
 A work item lives in a tracker, its pull requests on a forge, and its

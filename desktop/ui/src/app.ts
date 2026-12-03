@@ -7669,8 +7669,10 @@ export class App {
       // Item-key chips open Work only while it is in the rail.
       const work = this.railViews().includes("work") ? this.currentWorkJoins() : null;
       const pick = this.viewPick("prs");
+      const shown = filterPayloads(this.viewsData.payloadsFor("prs"), pick);
       this.prsView.update({
-        model: isAll(pick) ? this.currentPrsModel() : buildPrsModel(filterPayloads(this.viewsData.payloadsFor("prs"), pick), this.viewsData.needsUpdate()),
+        model: isAll(pick) ? this.currentPrsModel() : buildPrsModel(shown, this.viewsData.needsUpdate()),
+        shown,
         servedBy: servedBy(this.viewsData.current, "prs").map((s) => s.label),
         unserved: unservedText(this.viewsData.current, "prs", "pull requests"),
         versions: this.viewsData.versions(),

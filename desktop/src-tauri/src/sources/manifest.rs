@@ -108,6 +108,185 @@ pub struct ViewEndpoint {
     pub item: Option<Endpoint>,
     /// Already clamped to [`POLL_MIN`]..=[`POLL_MAX`].
     pub poll: Duration,
+    /// Actions drawn in the view's page header. They are the view's own
+    /// actions (`target.key` = null, like the payload's own `actions`):
+    /// listed, judged and run through the same path, never on their own.
+    pub header_actions: Vec<SourceAction>,
+    /// How the view draws its rows; presentation only.
+    pub layout: ViewLayout,
+}
+
+/// The views a source may lay out as a table and give primary row actions.
+pub const LAYOUT_VIEWS: [&str; 2] = ["work", "prs"];
+/// The most header actions a view keeps; the rest are dropped.
+pub const HEADER_ACTIONS_MAX: usize = 8;
+/// The most columns a table layout keeps.
+pub const LAYOUT_COLUMNS_MAX: usize = 12;
+/// The most item actions a view may draw on each row.
+pub const PRIMARY_MAX: usize = 2;
+const COLUMN_KINDS: [&str; 7] = ["text", "chip", "date", "user", "link", "number", "metric"];
+const COLUMN_ALIGNS: [&str; 3] = ["left", "right", "center"];
+const COLUMN_WIDTHS: [&str; 3] = ["auto", "narrow", "wide"];
+/// Longest column key and label kept.
+const COLUMN_TEXT_MAX: usize = 80;
+
+/// How a view draws its rows. Every field is presentation: read leniently,
+/// so a value this build does not know (a later column kind, a misspelt
+/// layout) falls back to the default instead of refusing the source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewLayout {
+    /// `"table"` draws the declared columns; anything else is the list.
+    pub table: bool,
+    pub columns: Vec<ViewColumn>,
+    /// The starting order, on a declared column.
+    pub sort: Option<ViewSort>,
+    /// Up to [`PRIMARY_MAX`] item action ids drawn on each row.
+    pub primary: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewColumn {
+    pub key: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<String>,
+    pub sortable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewSort {
+    pub key: String,
+    /// `asc` or `desc`.
+    pub dir: String,
+}
+
+/// One line of text from `v`: control characters dropped, trimmed, cut to
+/// `max` characters; `None` when nothing is left.
+fn short_text(v: Option<&Value>, max: usize) -> Option<String> {
+    let s: String = v?
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max)
+        .collect();
+    (!s.is_empty()).then_some(s)
+}
+
+/// A view's `layout`, `columns`, `sort` and `primary`, read leniently (see
+/// [`ViewLayout`]). A table without one usable column is the list.
+fn parse_layout(view: &serde_json::Map<String, Value>) -> ViewLayout {
+    let mut columns: Vec<ViewColumn> = Vec::new();
+    for raw in view
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(c) = raw.as_object() else { continue };
+        let Some(key) = short_text(c.get("key"), COLUMN_TEXT_MAX) else {
+            continue;
+        };
+        if columns.iter().any(|x| x.key == key) {
+            continue;
+        }
+        let pick = |field: &str, known: &[&str]| -> Option<String> {
+            c.get(field)
+                .and_then(Value::as_str)
+                .filter(|s| known.contains(s))
+                .map(str::to_owned)
+        };
+        columns.push(ViewColumn {
+            label: short_text(c.get("label"), COLUMN_TEXT_MAX).unwrap_or_else(|| key.clone()),
+            kind: pick("kind", &COLUMN_KINDS),
+            align: pick("align", &COLUMN_ALIGNS),
+            width: pick("width", &COLUMN_WIDTHS),
+            sortable: c.get("sortable") == Some(&Value::Bool(true)),
+            key,
+        });
+        if columns.len() == LAYOUT_COLUMNS_MAX {
+            break;
+        }
+    }
+    let table = view.get("layout").and_then(Value::as_str) == Some("table") && !columns.is_empty();
+    if !table {
+        columns.clear();
+    }
+    let sort = view.get("sort").and_then(Value::as_object).and_then(|s| {
+        let key = s.get("key").and_then(Value::as_str)?;
+        columns.iter().any(|c| c.key == key).then(|| ViewSort {
+            key: key.to_owned(),
+            dir: if s.get("dir").and_then(Value::as_str) == Some("desc") {
+                "desc".into()
+            } else {
+                "asc".into()
+            },
+        })
+    });
+    let mut primary: Vec<String> = Vec::new();
+    for id in view
+        .get("primary")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(id) = id.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !primary.iter().any(|p| p == id) {
+            primary.push(id.to_owned());
+        }
+        if primary.len() == PRIMARY_MAX {
+            break;
+        }
+    }
+    ViewLayout {
+        table,
+        columns,
+        sort,
+        primary,
+    }
+}
+
+/// A view's `headerActions`: each parsed as any action a source sends. An
+/// entry that does not parse, or repeats an id, is left out (and logged),
+/// as a payload's broken action is: one bad button does not take the
+/// source down. A mutating endpoint without a confirm text is kept here
+/// and left out where actions are judged, like every other.
+fn parse_header_actions(name: &str, view: &serde_json::Map<String, Value>) -> Vec<SourceAction> {
+    let mut out: Vec<SourceAction> = Vec::new();
+    let list = match view.get("headerActions") {
+        None | Some(Value::Null) => return out,
+        Some(Value::Array(list)) => list,
+        Some(_) => {
+            log::warn!("[sources] views.{name}.headerActions is not a list; left out");
+            return out;
+        }
+    };
+    for (i, raw) in list.iter().enumerate() {
+        match parse_action(raw) {
+            Ok(action) if out.iter().any(|a| a.id() == action.id()) => {
+                log::warn!(
+                    "[sources] views.{name}.headerActions[{i}]: the id `{}` is used twice; left out",
+                    action.id()
+                );
+            }
+            Ok(action) => out.push(action),
+            Err(why) => log::warn!("[sources] views.{name}.headerActions[{i}]: {why}; left out"),
+        }
+        if out.len() == HEADER_ACTIONS_MAX {
+            break;
+        }
+    }
+    out
 }
 
 /// The parsed, validated manifest.
@@ -255,7 +434,21 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
                     )))
                 }
             };
-            views.insert(name.to_owned(), ViewEndpoint { list, item, poll });
+            let layout = if LAYOUT_VIEWS.contains(&name) {
+                parse_layout(view)
+            } else {
+                ViewLayout::default()
+            };
+            views.insert(
+                name.to_owned(),
+                ViewEndpoint {
+                    list,
+                    item,
+                    poll,
+                    header_actions: parse_header_actions(name, view),
+                    layout,
+                },
+            );
         }
     }
     let optional = |key: &str| -> Result<Option<Endpoint>, ManifestError> {
@@ -788,6 +981,207 @@ mod tests {
         assert_eq!(m.jobs.as_ref().unwrap().path(), "/api/jobs/{id}");
         assert_eq!(m.link_hosts, ["registry.example", "dev.example.test"]);
         assert_eq!(m.roots, ["/srv/example"]);
+        let ids = |v: &ViewEndpoint| {
+            v.header_actions
+                .iter()
+                .map(|a| a.id().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&m.views["work"]), ["resync-work", "open-board"]);
+        assert_eq!(ids(&m.views["prs"]), ["request-reviews"]);
+        assert_eq!(m.views["work"].layout.primary, ["agent-here", "ping"]);
+        assert!(!m.views["work"].layout.table);
+        let prs = &m.views["prs"].layout;
+        assert!(prs.table);
+        assert_eq!(
+            prs.columns
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "repo",
+                "number",
+                "title",
+                "author",
+                "status",
+                "size",
+                "lastTouchedUtc"
+            ]
+        );
+        assert_eq!(
+            prs.sort,
+            Some(ViewSort {
+                key: "lastTouchedUtc".into(),
+                dir: "desc".into()
+            })
+        );
+        assert_eq!(prs.primary, ["checks"]);
+    }
+
+    fn work_view(view: Value) -> ViewEndpoint {
+        let mut v = view;
+        v["list"] = json!("/w");
+        let m = parse_manifest(&json!({
+            "contract": 1, "source": {"id": "x", "label": "X", "version": "1"},
+            "views": {"work": v, "environment": {"list": "/e", "layout": "table", "columns": [{"key": "a"}], "primary": ["p"]}}
+        }))
+        .unwrap();
+        assert_eq!(
+            m.views["environment"].layout,
+            ViewLayout::default(),
+            "only Work and PRs take a layout"
+        );
+        m.views["work"].clone()
+    }
+
+    #[test]
+    fn a_view_layout_is_read_leniently_and_a_view_without_one_is_the_list() {
+        // No layout fields: the list, exactly as before they existed.
+        assert_eq!(work_view(json!({})).layout, ViewLayout::default());
+        // A layout this build does not know, or a table without one usable
+        // column, is the list; a source is never refused over how it looks.
+        for odd in [
+            json!({"layout": "kanban", "columns": [{"key": "title"}]}),
+            json!({"layout": "table"}),
+            json!({"layout": "table", "columns": "title"}),
+            json!({"layout": "table", "columns": [{"label": "no key"}, 3, null]}),
+            json!({"layout": 7, "columns": [{"key": "title"}]}),
+        ] {
+            let l = work_view(odd.clone()).layout;
+            assert!(
+                !l.table && l.columns.is_empty() && l.sort.is_none(),
+                "{odd}"
+            );
+        }
+        let l = work_view(json!({
+            "layout": "table",
+            "columns": [
+                {"key": "title", "label": "Title", "kind": "text", "width": "wide", "sortable": true},
+                {"key": "title", "label": "again"},
+                {"key": "points", "kind": "progress", "align": "middle", "width": "huge", "sortable": "yes"},
+                {"key": "  who\u{7}  ", "kind": "user"},
+            ],
+            "sort": {"key": "points", "dir": "down"},
+        }))
+        .layout;
+        assert!(l.table);
+        assert_eq!(
+            l.columns,
+            [
+                ViewColumn {
+                    key: "title".into(),
+                    label: "Title".into(),
+                    kind: Some("text".into()),
+                    align: None,
+                    width: Some("wide".into()),
+                    sortable: true,
+                },
+                ViewColumn {
+                    key: "points".into(),
+                    label: "points".into(),
+                    kind: None,
+                    align: None,
+                    width: None,
+                    sortable: false,
+                },
+                ViewColumn {
+                    key: "who".into(),
+                    label: "who".into(),
+                    kind: Some("user".into()),
+                    align: None,
+                    width: None,
+                    sortable: false,
+                },
+            ],
+            "the first of a key stands, unknown values fall back, text is one trimmed line"
+        );
+        assert_eq!(
+            l.sort,
+            Some(ViewSort {
+                key: "points".into(),
+                dir: "asc".into()
+            })
+        );
+        // A sort on a column the table does not have is no sort.
+        let l =
+            work_view(json!({"layout": "table", "columns": [{"key": "a"}], "sort": {"key": "b"}}))
+                .layout;
+        assert_eq!(l.sort, None);
+        // At most twelve columns.
+        let many: Vec<Value> = (0..20).map(|i| json!({"key": format!("c{i}")})).collect();
+        let l = work_view(json!({"layout": "table", "columns": many})).layout;
+        assert_eq!(l.columns.len(), LAYOUT_COLUMNS_MAX);
+        assert_eq!(l.columns[11].key, "c11");
+    }
+
+    #[test]
+    fn a_view_draws_at_most_two_distinct_primary_actions_on_its_rows() {
+        let p = |v: Value| work_view(json!({"primary": v})).layout.primary;
+        assert_eq!(p(json!(["a", "a", " ", 5, "b", "c"])), ["a", "b"]);
+        assert_eq!(p(json!(["only"])), ["only"]);
+        assert!(p(json!("a")).is_empty());
+        // Primary actions need no table.
+        assert!(!work_view(json!({"primary": ["a"]})).layout.table);
+    }
+
+    #[test]
+    fn header_actions_parse_like_a_payloads_and_leave_out_what_does_not() {
+        let ids = |v: Value| {
+            work_view(json!({"headerActions": v}))
+                .header_actions
+                .iter()
+                .map(|a| a.id().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(ids(json!(null)).is_empty());
+        assert!(ids(json!("sync")).is_empty(), "not a list: none");
+        assert_eq!(
+            ids(json!([
+                {"kind": "endpoint", "id": "sync", "label": "Sync", "mutates": false},
+                {"kind": "endpoint", "id": "sync", "label": "Sync again", "mutates": false},
+                {"kind": "launch-missiles", "id": "odd", "label": "Odd"},
+                {"kind": "link", "id": "board", "label": "Board"},
+                {"kind": "panel", "id": "away", "label": "Away", "endpoint": "http://elsewhere.example/x"},
+                {"kind": "endpoint", "id": "wipe", "label": "Wipe", "mutates": true},
+                {"kind": "link", "id": "docs", "label": "Docs", "url": "https://registry.example/docs"},
+            ])),
+            ["sync", "away", "wipe", "docs"],
+            "a repeated id, an unknown kind and a link without a url are left out; a panel off the \
+             source and a change without a confirm are kept here and judged where every action is"
+        );
+        let many: Vec<Value> = (0..12)
+            .map(|i| json!({"kind": "endpoint", "id": format!("a{i}"), "label": "A", "mutates": false}))
+            .collect();
+        assert_eq!(ids(Value::Array(many)).len(), HEADER_ACTIONS_MAX);
+        // Every view may declare them.
+        let m = parse_manifest(&json!({
+            "contract": 1, "source": {"id": "x", "label": "X", "version": "1"},
+            "views": {"environment": {"list": "/e", "headerActions": [{"kind": "endpoint", "id": "up", "label": "Up", "mutates": false}]}}
+        }))
+        .unwrap();
+        assert_eq!(m.views["environment"].header_actions.len(), 1);
+    }
+
+    #[test]
+    fn how_a_view_looks_is_not_part_of_what_trust_covers() {
+        let base = json!({
+            "contract": 1, "source": {"id": "x", "label": "X", "version": "1"},
+            "views": {"work": {"list": "/w"}}
+        });
+        let mut shaped = base.clone();
+        shaped["views"]["work"] = json!({
+            "list": "/w",
+            "headerActions": [{"kind": "endpoint", "id": "sync", "label": "Sync", "mutates": false}],
+            "layout": "table", "columns": [{"key": "title"}], "primary": ["a"]
+        });
+        // The view's own actions are judged on every call, as a payload's
+        // are; the hash covers what the source may reach (hosts, roots,
+        // views, actions on other sources' rows), so re-shaping a page
+        // does not ask for trust again.
+        assert_eq!(
+            trust_hash(&parse_manifest(&base).unwrap()),
+            trust_hash(&parse_manifest(&shaped).unwrap())
+        );
     }
 
     #[test]

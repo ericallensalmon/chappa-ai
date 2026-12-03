@@ -484,3 +484,129 @@ describe("issue keys in PR titles and branches", () => {
     }
   });
 });
+
+describe("PrsView: the summary line and what a source declares about its page", () => {
+  const declaring = (look: { headerActions?: string[]; layout?: unknown }): ipc.SourceDto => {
+    const s = source("a", ["prs"], { label: "A", manifestId: "a" });
+    s.views[0] = { ...s.views[0], ...look } as (typeof s.views)[0];
+    return s;
+  };
+  const shown = [{ sourceId: "a", sourceLabel: "A" }];
+  const actionsOf = (el: Element | null) =>
+    [...(el?.querySelectorAll<HTMLButtonElement>(".chappa-sv-action") ?? [])].map((b) => [b.dataset.action, b.textContent, b.disabled, b.title]);
+  const endpoint = (id: string, label: string, over: Partial<{ mutates: boolean; confirm: string | null }> = {}, verdict = ok): ipc.SourceActionDto => ({
+    action: { kind: "endpoint", id, label, mutates: false, confirm: null, params: null, note: null, ...over } as ipc.SourceActionDto["action"],
+    verdict,
+    needsPrompt: false,
+  });
+
+  it("under the title: who opened it with branch → target, then why it is here, one line each with the whole text on hover", () => {
+    const why = "the release branch is frozen until the incident review on Friday has signed off every open change";
+    const v = new PrsView(deps());
+    v.update(input([payload("a", prsBody([pr("#1", { author: { name: "Alex" }, sourceBranch: "feature/a-very-long-branch-name", targetBranch: "release/2026.01", reasons: [why, "<i>not markup</i>"] })]))]));
+    const r = row(v, "github/owner/repo/#1");
+    const by = r.querySelector<HTMLElement>(".chappa-pr-by")!;
+    const line = r.querySelector<HTMLElement>(".chappa-pr-why")!;
+    expect([by.textContent, by.title]).toEqual(["Alex | feature/a-very-long-branch-name → release/2026.01", "Alex | feature/a-very-long-branch-name → release/2026.01"]);
+    expect([line.textContent, line.title]).toEqual([`${why} · <i>not markup</i>`, `${why} · <i>not markup</i>`]);
+    expect(line.querySelector("i")).toBeNull();
+    expect(document.head.textContent).toMatch(/\.chappa-pr-by,\.chappa-pr-why\{[^}]*text-overflow:ellipsis;white-space:nowrap;/);
+    v.dispose();
+  });
+
+  it("an old manifest draws the page as before: the built-in columns, no header buttons, no row buttons", async () => {
+    const d = deps();
+    const v = new PrsView(d);
+    v.update(input(undefined, { sources: [source("fx", ["prs"])], shown: [{ sourceId: "fx", sourceLabel: "Fixture" }] }));
+    await FLUSH();
+    expect([...v.host.querySelectorAll(".chappa-dt-cols > *")].map((c) => c.textContent)).toEqual(PR_COLUMNS);
+    expect(v.host.querySelector(".chappa-sv-header-actions")).toBeNull();
+    expect([...v.host.querySelectorAll(".chappa-dt-primary")].every((p) => p.childElementCount === 0)).toBe(true);
+    // Only the source's banner (the view's own) was asked about; no row.
+    expect((d.actions as ReturnType<typeof vi.fn>).mock.calls.every((c) => c[2] === null)).toBe(true);
+    v.dispose();
+  });
+
+  it("header buttons of the shown source only, as the view's own; a change confirms before it runs", async () => {
+    const run = vi.fn(async () => ({ kind: "done", message: "ok" }) as ipc.ActionOutcomeDto);
+    const d = deps({
+      run,
+      actions: vi.fn(async (_s: string, _v: string, key: string | null) =>
+        key === null ? [endpoint("request-reviews", "Request reviews", { mutates: true, confirm: "Ask the default reviewers?" }), endpoint("resync", "Sync now")] : [],
+      ),
+    });
+    const v = new PrsView(d);
+    document.body.appendChild(v.host);
+    const body = prsBody([pr("#1")]);
+    v.update(input([payload("a", body)], { sources: [declaring({ headerActions: ["request-reviews"] })], shown }));
+    await FLUSH();
+    const header = v.host.querySelector(".chappa-sv-header-actions");
+    // The banner's "resync" is the view's own too, but not a header id.
+    expect(actionsOf(header)).toEqual([["request-reviews", "Request reviews", false, "Changes something; asks first"]]);
+    header!.querySelector<HTMLButtonElement>("button")!.click();
+    await FLUSH();
+    expect(document.querySelector(".chappa-dialog")?.textContent).toContain("Ask the default reviewers?");
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    expect(run).toHaveBeenCalledWith("a", "prs", null, "request-reviews", true, null);
+    // Picking another source drops them.
+    v.update(input([payload("b", body)], { sources: [declaring({ headerActions: ["request-reviews"] }), source("b", ["prs"])], shown: [{ sourceId: "b", sourceLabel: "B" }] }));
+    await FLUSH();
+    expect(actionsOf(header)).toEqual([]);
+    v.dispose();
+  });
+
+  it("primary row buttons: only the declared ids a PR carries, judged by Rust, beside Open", async () => {
+    const d = deps({
+      actions: vi.fn(async (_s: string, _v: string, key: string | null) =>
+        key === "github:owner/repo:#1" ? [endpoint("merge", "Merge", {}, { ...ok, enabled: false, reason: "checks are failing" }), endpoint("ping", "Ping")] : [],
+      ),
+    });
+    const v = new PrsView(d);
+    const withActions = pr("#1", { actions: [{ kind: "endpoint", id: "merge", label: "Merge", mutates: false }, { kind: "endpoint", id: "ping", label: "Ping", mutates: false }] });
+    v.update(input([payload("a", prsBody([withActions, pr("#2")]))], { sources: [declaring({ layout: { table: false, columns: [], sort: null, primary: ["merge"] } })], shown }));
+    await FLUSH();
+    expect(actionsOf(row(v, "github/owner/repo/#1").querySelector(".chappa-dt-primary"))).toEqual([["merge", "Merge", true, "checks are failing"]]);
+    expect(row(v, "github/owner/repo/#2").querySelector(".chappa-dt-primary")!.childElementCount).toBe(0);
+    expect(d.actions).not.toHaveBeenCalledWith("a", "prs", "github:owner/repo:#2");
+    expect(d.run).not.toHaveBeenCalled();
+    v.dispose();
+  });
+
+  it("a table layout: declared columns from the PR's fields and own cells, the declared order, the summary lines under the title", async () => {
+    const layout = {
+      table: true,
+      columns: [
+        { key: "number", label: "#", align: "right" },
+        { key: "title", label: "Title", sortable: true },
+        { key: "author", label: "Author", kind: "user" },
+        { key: "size", label: "Lines", kind: "number", sortable: true },
+        { key: "url", label: "Link", kind: "link" },
+      ],
+      sort: { key: "size", dir: "asc" },
+      primary: [],
+    };
+    const d = deps();
+    const v = new PrsView(d);
+    const body = prsBody([pr("#1", { cells: { size: 120 }, sourceBranch: "a", targetBranch: "main", reasons: ["waiting on a decision"] }), pr("#2", { cells: { size: 34 } }), pr("#3")]);
+    v.update(input([payload("a", body)], { sources: [declaring({ layout })], shown }));
+    const order = () => [...v.host.querySelectorAll<HTMLElement>(".chappa-pr-row")].map((r) => r.dataset.id);
+    expect(order()).toEqual(["github/owner/repo/#2", "github/owner/repo/#1", "github/owner/repo/#3"]);
+    const r = row(v, "github/owner/repo/#1");
+    expect([...r.querySelectorAll<HTMLElement>(".chappa-lt-cell")].map((c) => c.querySelector(".chappa-lt-value, .chappa-sv-title")?.textContent)).toEqual(["#1", "Change #1", "Alex", "120", "Open"]);
+    expect(r.querySelector('[data-col="number"]')?.getAttribute("data-align")).toBe("right");
+    expect([...r.querySelectorAll<HTMLElement>(".chappa-lt-subline")].map((l) => [l.textContent, l.title])).toEqual([
+      ["Alex | a → main", "Alex | a → main"],
+      ["waiting on a decision", "waiting on a decision"],
+    ]);
+    // A link cell opens through the checked opener, not the row.
+    r.querySelector<HTMLButtonElement>('[data-col="url"] button')!.click();
+    await FLUSH();
+    expect(d.openLink).toHaveBeenCalledWith("a", "https://registry.example/owner/repo/pull/1");
+    expect(v.openPrPage).toBeNull();
+    // The title opens the PR's page.
+    r.querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    expect(v.openPrPage?.id).toBe("github/owner/repo/#1");
+    v.dispose();
+  });
+});

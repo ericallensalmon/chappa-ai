@@ -1985,6 +1985,21 @@ export interface SourceViewInfoDto {
   refreshing: boolean;
   lastError: string | null;
   hasPayload: boolean;
+  /** Ids of the actions the view's page header draws (the view's own
+   *  actions, asked for with `key` null). Absent from older builds. */
+  headerActions?: string[];
+  /** How the view draws its rows, as its manifest declared it (read
+   *  leniently by the view). Absent from older builds: the list. */
+  layout?: SourceViewLayoutDto;
+}
+
+/** A view's declared layout: `table` draws `columns`; `primary` names up
+ *  to two item actions drawn on every row. */
+export interface SourceViewLayoutDto {
+  table: boolean;
+  columns: unknown[];
+  sort: { key: string; dir: string } | null;
+  primary: string[];
 }
 
 export interface SourceDto {

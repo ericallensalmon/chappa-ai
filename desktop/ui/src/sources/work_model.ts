@@ -77,6 +77,8 @@ export interface WorkContribution {
   /** Ids of its own actions (not its sections'). */
   actionIds: string[];
   hasActions: boolean;
+  /** Its own `cells` for a table layout, as sent (read when drawn). */
+  cells?: unknown;
 }
 
 /** A banner on a row, with the source and key its actions belong to. */
@@ -360,7 +362,7 @@ export function readWorkItem(raw: unknown, sourceId: string, sourceLabel: string
     branches: readBranches(w.branches),
     banners,
     bannerTone,
-    contributions: [{ sourceId, sourceLabel, role: ref ? "overlay" : "owner", key, badges, sections, actionIds, hasActions }],
+    contributions: [{ sourceId, sourceLabel, role: ref ? "overlay" : "owner", key, badges, sections, actionIds, hasActions, ...(obj(w.cells) ? { cells: w.cells } : {}) }],
     owner: null,
     ownerRef: ref,
     keySourceId: ref ? null : sourceId,
