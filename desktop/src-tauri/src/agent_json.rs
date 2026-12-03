@@ -865,12 +865,8 @@ impl JsonAgent {
         for (k, v) in &self.recipe.env {
             command.env(k, v);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW: a console child must not flash a console.
-            command.creation_flags(0x0800_0000);
-        }
+        // A console child must not flash a console.
+        stack_core::child_env::no_window(&mut command);
         let mut child = command
             .spawn()
             .map_err(|e| format!("cannot spawn {} in machine mode: {e}", self.recipe.command))?;
