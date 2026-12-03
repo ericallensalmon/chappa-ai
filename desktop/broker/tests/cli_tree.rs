@@ -31,6 +31,8 @@ fn helper_args(name: &str) -> Vec<String> {
 
 #[test]
 #[ignore = "a helper the tree test runs as the call's program"]
+// The started process is left running on purpose: the timeout must end it.
+#[allow(clippy::zombie_processes)]
 fn tree_parent() {
     if std::env::var_os(PROFILE_VAR).is_none() {
         return;
