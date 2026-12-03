@@ -69,6 +69,7 @@ impl Stage {
                 parent_process_id: None,
                 tool: Some(1),
                 created_ms: 0,
+                boundary: Default::default(),
             })
             .unwrap()
     }

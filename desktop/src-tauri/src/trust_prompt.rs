@@ -3,7 +3,7 @@
 //!
 //! What a prompt lists is exactly what the trust hash covers (see
 //! [`crate::stack_trust::project_trust_hash`]): every command of the file,
-//! each stack runner's definition, the files the auto-start commands and
+//! each stack runner's definition, the files the commands and
 //! the stacks run, and the project's gitleaks config. This module only
 //! shapes it; nothing here takes part in the hash.
 //!
@@ -288,7 +288,7 @@ pub struct FileInputs<'a> {
     pub commands: Vec<(&'a str, &'a ProcessDef, bool)>,
     pub stacks: &'a [StackSource],
     pub scripts: &'a ContentSet,
-    /// The record the auto-start commands' files were kept under.
+    /// The record the commands' files were kept under.
     pub scripts_record: &'a str,
     pub notes: Vec<PromptNote>,
     pub previous: Previous<PromptContent>,
@@ -306,7 +306,7 @@ pub fn file_prompt(i: FileInputs<'_>) -> TrustPrompt {
     let mut files: Vec<FilesSummary> = i
         .scripts
         .summary(
-            "Files the auto-start commands run",
+            "Files the commands run",
             true,
             crate::stack_trust::trusted_scripts(i.root, i.scripts_record).as_ref(),
         )

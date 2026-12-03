@@ -1756,17 +1756,11 @@ impl Registry {
         };
         // Every child carries its run's id, so a process that leaves its
         // tree (daemonized, re-parented) is still found by the stop and the
-        // stats. An agent already has it, under the same uuid.
-        if !nopty
-            && !cfg
-                .spec
-                .env
-                .iter()
-                .any(|(k, _)| k == term_core::stop::SPAWN_MARKER_ENV)
-        {
-            cfg.spec
-                .env
-                .push((term_core::stop::SPAWN_MARKER_ENV.to_owned(), uuid.clone()));
+        // stats. Always this run's own: a marker that arrived in the spawn's
+        // env (a request's, a definition's) is replaced, or this row's stop
+        // would reach whatever carries the copied one.
+        if !nopty {
+            set_spawn_marker(&mut cfg.spec.env, &uuid);
         }
         let record = record.map(|binding| binding.record_id);
         let project_id = match command {
@@ -3429,6 +3423,16 @@ fn live_row(entry: &Entry) -> LiveRow {
     }
 }
 
+/// `env` with exactly one run marker, `uuid`: any other value it held is
+/// dropped (the stop and the stats find a run's processes by the marker).
+pub fn set_spawn_marker(env: &mut Vec<(String, String)>, uuid: &str) {
+    env.retain(|(k, _)| k != term_core::stop::SPAWN_MARKER_ENV);
+    env.push((
+        term_core::stop::SPAWN_MARKER_ENV.to_owned(),
+        uuid.to_owned(),
+    ));
+}
+
 fn json_map(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
     pairs
         .iter()
@@ -3443,6 +3447,27 @@ mod tests {
     /// The text tail drops the blank screen rows below the cursor, keeps
     /// blank lines INSIDE the output, and caps at the tail length from the
     /// end (the newest lines win).
+    /// A spawn's env never keeps a run marker it arrived with: the run's
+    /// own replaces it, so a stop cannot be pointed at another run's
+    /// processes.
+    #[test]
+    fn a_spawn_marker_in_the_requested_env_is_replaced_by_the_runs_own() {
+        let marker = term_core::stop::SPAWN_MARKER_ENV;
+        let mut env = vec![
+            ("A".to_owned(), "1".to_owned()),
+            (marker.to_owned(), "another-rows-uuid".to_owned()),
+            (marker.to_owned(), "and-another".to_owned()),
+        ];
+        set_spawn_marker(&mut env, "this-run");
+        let markers: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == marker)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(markers, ["this-run"]);
+        assert!(env.contains(&("A".to_owned(), "1".to_owned())));
+    }
+
     #[test]
     fn text_tail_trims_trailing_blanks_and_keeps_the_newest_lines() {
         let rows: Vec<String> = ["one", "", "three", "   ", ""]

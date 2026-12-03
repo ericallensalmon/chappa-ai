@@ -311,7 +311,7 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/whoami",
         fields: &[],
-        description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
+        description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, boundary?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), where it runs and so where everything it spawns runs (boundary: {kind: host} | {kind: run_as, account} | {kind: container, container, user}), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
         handler: whoami,
         access: Access::Any,
     },
@@ -1529,6 +1529,7 @@ fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
         out["project_id"] = json!(grant.project_id);
         out["parent"] = json!(grant.parent_process_id);
         out["tool"] = json!(grant.tool);
+        out["boundary"] = json!(grant.boundary);
         out["name"] = json!(state.registry.name_of(grant.process_id));
     }
     json(200, out)
@@ -1753,12 +1754,37 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
         spec.command
     };
     let name = spec.name.unwrap_or_else(|| command.clone());
+    let mut args = spec.args;
     let mut env: Vec<(String, String)> = spec.env.into_iter().collect();
     let caller = params.caller.clone();
+    // What an agent's terminal may be: inside the agent's boundary, not an
+    // agent CLI started around the tools' argument allowlists, and with no
+    // variable that changes which code it runs.
+    if let Some(grant) = caller.grant() {
+        if let Some(why) = grant.boundary.terminal_refusal() {
+            return json(403, json!({ "error": why }));
+        }
+        let names: std::collections::BTreeMap<String, String> = env.iter().cloned().collect();
+        if let Err(why) = crate::sources::actions::validate_env(&names) {
+            return json(400, json!({ "error": why }));
+        }
+        if let Some(why) = env
+            .iter()
+            .find_map(|(k, _)| crate::boundary::agent_env_refusal(k))
+        {
+            return json(403, json!({ "error": why }));
+        }
+        if let Some(why) =
+            crate::boundary::agent_cli_refusal(&command, &args, &state.agent_tools.list())
+        {
+            return json(403, json!({ "error": why }));
+        }
+    }
     // A terminal an agent opens is the agent's: it starts only where the
     // agent may start things (the launch gate), into a reserved id so its
     // identity env can name it, with a token of its own scoped under the
     // agent. The person's terminal starts as asked.
+    let mut run_as: Option<crate::run_as::Launch> = None;
     let (at, origin, cwd, notice, guard) = match caller.grant() {
         None => (
             None,
@@ -1785,6 +1811,19 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                 Ok(cleared) => cleared,
                 Err(err) => return json(refusal_status(&err), json!({ "error": err })),
             };
+            // An agent that runs as another account opens its terminals as
+            // that account, checked like its own launch; one that cannot be
+            // started as it is refused, never started as the person.
+            if let Some(account) = grant.boundary.account() {
+                let probe = crate::run_as::Probe::for_folders(
+                    crate::run_as::app_folders(&state.registry),
+                    &command,
+                );
+                match crate::run_as::prepare(account, &probe) {
+                    Ok(launch) => run_as = Some(launch),
+                    Err(err) => return json(409, json!({ "error": err })),
+                }
+            }
             let id = state.registry.reserve_id();
             let token = match state.registry.tokens().mint(AgentGrant {
                 process_id: id,
@@ -1792,6 +1831,7 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                 parent_process_id: Some(grant.process_id),
                 tool: None,
                 created_ms: term_core::actor::epoch_ms(),
+                boundary: grant.boundary.clone(),
             }) {
                 Ok(token) => token,
                 Err(err) => return json(500, json!({ "error": err })),
@@ -1819,16 +1859,42 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
             )
         }
     };
+    // As the account: through sudo, keeping by name only the variables set
+    // here (the request's, the identity and the scoped token), or through
+    // the relay.
+    let mut command = command;
+    let mut relay = None;
+    match run_as {
+        Some(crate::run_as::Launch::Sudo {
+            sudo,
+            account,
+            program,
+        }) => {
+            let mut keep: Vec<String> = env.iter().map(|(k, _)| k.clone()).collect();
+            keep.extend(["TERM".to_owned(), "COLORTERM".to_owned()]);
+            let (sudo_command, sudo_args) = term_core::run_as::sudo_argv(
+                &sudo.display().to_string(),
+                &account,
+                &program.display().to_string(),
+                &args,
+                &keep,
+            );
+            command = sudo_command;
+            args = sudo_args;
+        }
+        Some(crate::run_as::Launch::Relay(r)) => relay = Some(r),
+        None => {}
+    }
     let cfg = actor_config(
         PtySpec {
             command,
-            args: spec.args,
+            args,
             cwd,
             env,
             cols,
             rows,
             handoff: None,
-            run_as: None,
+            run_as: relay,
         },
         None,
         &settings,
@@ -1852,7 +1918,10 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                         kind: "terminal",
                         project_id: None,
                         agent_tool_id: None,
-                        run_as: None,
+                        run_as: caller
+                            .grant()
+                            .and_then(|g| g.boundary.account())
+                            .map(str::to_owned),
                         parent_process_id: caller.grant().map(|g| g.process_id),
                         record_id: None,
                         last_run: None,
@@ -1878,12 +1947,15 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
 }
 
 /// The identity variables the app sets for a row it spawned for an agent;
-/// a request's own env cannot set them.
+/// a request's own env cannot set them. The run marker is among them: the
+/// stop and the stats find a row's processes by it, so a marker copied from
+/// another row would make this row's stop reach that row's processes.
 const IDENTITY_NAMES: &[&str] = &[
     "CHAPPA_AI_PROCESS_ID",
     "CHAPPA_AI_PROJECT_ID",
     "CHAPPA_AI_AGENT_TOOL_ID",
     crate::caller::TOKEN_ENV,
+    term_core::stop::SPAWN_MARKER_ENV,
 ];
 
 fn get_process(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
@@ -2639,6 +2711,12 @@ fn spawn_agent(state: &ControlState, params: &Params, _: &str, body: &str) -> Re
             json(200, json!(resp))
         }
         Err(err) if err.starts_with("no such") => json(404, json!({"error": err})),
+        Err(err) if err.starts_with(crate::boundary::REFUSAL_LEAD) => {
+            json(403, json!({"error": err}))
+        }
+        Err(err) if err.starts_with(crate::run_as::REFUSAL_LEAD) => {
+            json(409, json!({"error": err}))
+        }
         Err(err) if err.starts_with(crate::agent_tools::AGENT_ARGS_REFUSAL_LEAD) => {
             json(400, json!({"error": err}))
         }
@@ -2985,7 +3063,17 @@ A spawn by an agent (`POST /processes`, `POST /agents`) must start inside its ow
 folder = the project root; an agent with no project must name a folder inside an open project; another \
 project is refused) and passes the data-safety and secret-scan checks with no way past them; an agent's \
 `extra_args` must be words on the tool's allowlist unless the person turned on \"agents may pass any \
-arguments\" for that tool (Settings ▸ Agents). Text an agent sends (`/input`, `/bytes`, timer bodies, a typed \
+arguments\" for that tool (Settings ▸ Agents). An agent may not set environment variables that change \
+which code its spawn runs, where it reads its settings or where it sends its credentials (loader and \
+runtime options such as `NODE_OPTIONS`, `LD_*`, `PYTHON*`, `GIT_*`, `PATH`, `HOME`, config folders, API \
+base addresses, proxies: 403), and a terminal it opens may not run an agent CLI or a registered tool's own \
+program (403): agents start through `POST /agents`. **Whatever an agent token spawns stays inside the \
+agent's boundary** (`boundary` in `/whoami`): an agent that runs as a separate account opens its terminals \
+and starts its agents as that account (a tool set to another account, or a container tool, is refused; an \
+account that fails the separate-user check for the program answers 409 and nothing starts); an agent in a \
+docker-exec container may start only the tools that run in that container as its user, and no terminal on \
+the host (403); neither may start a terminal or command record, which would run as the person. Text an \
+agent sends (`/input`, `/bytes`, timer bodies, a typed \
 first prompt) is held while the target's screen shows a confirmation-shaped state (a known startup question, \
 a numbered choice, a `(y/n)` question, an Allow / Deny choice) — the answer is `{written: false, held: true, \
 held_id, reason}` and the person releases or drops it on the row; a body that is only a choice key (`1`–`9`, \

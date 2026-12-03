@@ -241,6 +241,7 @@ mod tests {
             parent_process_id: None,
             tool: None,
             created_ms: 0,
+            boundary: Default::default(),
         });
         assert!(!pass.covers(Some(Path::new("/srv/app")), &agent));
     }

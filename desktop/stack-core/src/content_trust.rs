@@ -1293,7 +1293,7 @@ impl ContentSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesSummary {
-    /// Whose files they are ("Files the auto-start commands run").
+    /// Whose files they are ("Files the commands run").
     pub what: String,
     /// Part of what is trusted (a change asks again), or only listed (the
     /// files clicked buttons run: a confirm says when one changed).

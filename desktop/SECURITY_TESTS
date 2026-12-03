@@ -369,7 +369,7 @@ a_status_script_changed_since_trusted_does_not_run_and_the_banner_names_it
 a_baseline_of_another_trust_names_no_file
 a_clicked_script_changed_since_trusted_is_named_in_its_confirm_and_the_job_keeps_its_hash
 a_rules_file_widened_since_trusted_clears_no_block_and_is_named
-an_auto_start_commands_script_is_in_the_project_trust_by_its_bytes
+every_commands_script_is_in_the_project_trust_by_its_bytes
 content_over_the_cap_is_refused_with_its_reason
 an_undeclared_source_lets_go_of_its_block_only_under_trusted_content
 a_changed_workspace_launch_script_starts_nothing_until_its_bytes_are_trusted
@@ -536,6 +536,25 @@ an_alert_restates_only_a_named_fact_at_least_as_loud_as_itself
 fact_marks_are_read_leniently_and_a_plain_fact_stays_plain
 a_status_script_that_marks_no_fact_keeps_its_one_section_as_it_was
 marked_facts_group_into_their_sections_and_a_section_of_checks_is_one_badge
+
+# Whatever an agent token spawns stays inside the agent's boundary: a
+# separate account's terminals and agents run as that account or are
+# refused, a container agent starts nothing on the host, and neither
+# starts a record that runs as the person. An agent may not set loader,
+# config or endpoint variables on its spawns, nor open a terminal that
+# runs an agent CLI around the tools' argument allowlists.
+a_bounded_agents_spawns_inherit_its_boundary_or_are_refused
+an_agent_may_not_set_loader_config_or_endpoint_variables
+an_agents_terminal_may_not_run_an_agent_cli_around_the_allowlist
+an_agent_running_as_another_account_starts_nothing_as_the_person
+an_agent_in_a_container_cannot_start_a_host_terminal_or_a_host_tool
+an_agent_token_cannot_reach_around_the_allowlist_by_env_or_a_terminal
+a_bounded_agent_cannot_start_a_terminal_record_as_the_person
+
+# A row's run marker is always its own: one in the spawn's env is
+# replaced, so a stop cannot be pointed at another row's processes.
+a_spawn_marker_in_the_requested_env_is_replaced_by_the_runs_own
+a_run_marker_in_a_spawn_request_is_replaced_by_the_rows_own
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings

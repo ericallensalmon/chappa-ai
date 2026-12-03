@@ -487,10 +487,7 @@ fn a_changed_workspace_launch_script_starts_nothing_at_the_next_launch_and_asks(
         runnable(&next)
     );
     let files = &status.prompt.as_ref().unwrap().files;
-    assert_eq!(
-        files[0].what, "Files the auto-start commands run",
-        "{files:?}"
-    );
+    assert_eq!(files[0].what, "Files the commands run", "{files:?}");
     assert_eq!(files[0].changes[0].text, "feed.mjs: changed (+1 −0 lines)");
 
     // The same bytes again: trusted as before, without asking.

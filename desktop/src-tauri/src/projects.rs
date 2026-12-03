@@ -95,7 +95,7 @@ struct ProjectRuntime {
     /// `chappa.yml` does. Rebuilt when the file named changes.
     scan_config_watcher: Option<(PathBuf, RestartWatcher)>,
     /// Watchers on the folders of the files the trust covers by content
-    /// (the auto-start commands' scripts, the files a stack runs on its
+    /// (the commands' scripts, the files a stack runs on its
     /// own), so changing one re-prompts while the project is open, like an
     /// edit of `chappa.yml` does. Rebuilt when the set of folders changes.
     content_watchers: ContentWatchers,
@@ -156,7 +156,7 @@ pub(crate) fn watch_covered(
 }
 
 /// The files the trust covers by content, as absolute paths: the
-/// auto-start commands' (`scripts`, keyed relative to `root`) and each
+/// commands' (`scripts`, keyed relative to `root`) and each
 /// stack runner's unattended ones (keyed relative to the folder it serves).
 pub(crate) fn covered_paths(
     root: &Path,
@@ -2335,7 +2335,7 @@ pub fn confirm_project_trust(
     if run {
         // One read of everything the hash covers: the file, the stack
         // definitions, the gitleaks config and the bytes of the files the
-        // auto-start commands and the stacks run. What is trusted (and kept
+        // commands and the stacks run. What is trusted (and kept
         // to explain a later change) is exactly this read.
         let (yml, read) = ProjectYml::load_result_with_hash(&root).map_err(|e| {
             format!(
@@ -3084,7 +3084,7 @@ pub(crate) struct TrustSnapshot {
     stacks: Vec<crate::stack_trust::StackSource>,
     /// The project's gitleaks config as it was trusted.
     scan: Option<ScanConfigSource>,
-    /// The auto-start commands' files as they were trusted.
+    /// The commands' files as they were trusted.
     scripts: stack_core::content_trust::ContentSet,
 }
 
@@ -3154,7 +3154,7 @@ fn after_own_write(
 /// the stack definitions the new commands name are not the ones the
 /// snapshot holds (a command now names another stack, or a definition
 /// changed meanwhile), nothing is carried over and the prompt asks. The
-/// same for the files the auto-start commands run: an edit that makes a
+/// same for the files the commands run: an edit that makes a
 /// command run a file the trust did not cover (or covered with other
 /// bytes) asks, since nobody reviewed that file by typing its name.
 fn trust_own_write(store: &mut ProjectStore, id: u32, was_trusted: Option<&TrustSnapshot>) {
@@ -4363,6 +4363,16 @@ fn start_process(
     }
     if !content_trusted(&inner, id) {
         return Err(ControlError::untrusted(&name));
+    }
+    // What the trust covers is read again at the start: a script changed
+    // since the content was loaded (its watcher's reload not landed yet)
+    // is new content, reloaded through the gate and not run.
+    let loaded = inner.runtimes.get(&id).map(|r| r.yml_hash.clone());
+    if let Some(now) = crate::stack_trust::trust_hash_on_disk(&root) {
+        if loaded.as_deref() != Some(now.as_str()) {
+            reload_locked(&mut inner, registry, app, projects.arc(), id);
+            return Err(ControlError::untrusted(&name));
+        }
     }
     // Read the execution profile + per-actor controls fresh at every
     // start (same borrow discipline — owned clone before `&mut proc`).
