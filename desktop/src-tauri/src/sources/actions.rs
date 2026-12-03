@@ -489,7 +489,26 @@ fn env_of(obj: &serde_json::Map<String, Value>) -> Result<BTreeMap<String, Strin
         Some(_) => return Err("`env` must be an object of strings".into()),
     }
     validate_env(&env)?;
+    check_env_values(&env)?;
     Ok(env)
+}
+
+/// Refuse an env value that holds a control character (a line break
+/// included) or a character that does not show as itself
+/// ([`stack_core::glyphs::INVISIBLE`]). A launch is approved by reading its
+/// env as `NAME=value` lines; a line break would push the rest of a value
+/// out of that line and a bidi or tag character would make it read as
+/// something other than what the program receives.
+pub fn check_env_values(env: &BTreeMap<String, String>) -> Result<(), String> {
+    for (name, value) in env {
+        if let Some(c) = stack_core::glyphs::first_hidden(value, &[]) {
+            return Err(format!(
+                "env `{name}` holds U+{:04X}, a character that does not show as itself; env values must be one line of visible text",
+                c as u32
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Parse one `Action` object. The error names the field, for the log.
@@ -505,7 +524,7 @@ pub fn parse_action(value: &Value) -> Result<SourceAction, String> {
             cwd: text(obj, "cwd")?,
             prompt: {
                 let prompt = text(obj, "prompt")?;
-                reject_controls("`prompt`", &prompt)?;
+                reject_hidden("`prompt`", &prompt)?;
                 prompt
             },
             tool: optional_text(obj, "tool")?,
@@ -882,6 +901,24 @@ impl ActionVerdict {
     }
 }
 
+/// Refuse text an agent would receive differently from how a prompt shows
+/// it: a control character other than `\n` ([`reject_controls`]), or a
+/// character that draws as nothing ([`stack_core::glyphs::INVISIBLE`]: bidi
+/// overrides, zero-width joiners, tag characters, fillers, variation
+/// selectors). Those last ones are refused, not merely shown, because an
+/// agent reads them as text: a run of tag characters is a whole sentence
+/// nobody approved.
+pub fn reject_hidden(what: &str, text: &str) -> Result<(), String> {
+    reject_controls(what, text)?;
+    match stack_core::glyphs::first_hidden(text, &['\n']) {
+        Some(c) => Err(format!(
+            "{what} contains U+{:04X}, a character that does not show as itself",
+            c as u32
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Refuse text that carries a C0 or C1 control character other than `\n`.
 ///
 /// A prompt is handed to an agent that may receive it as typed input, where
@@ -984,7 +1021,7 @@ pub fn action_verdict(action: &SourceAction, ctx: &VerdictContext<'_>) -> Action
                 Ok(t) => t,
                 Err(why) => return ActionVerdict::disabled(why),
             };
-            if let Err(why) = validate_env(env) {
+            if let Err(why) = validate_env(env).and_then(|()| check_env_values(env)) {
                 return ActionVerdict::disabled(why);
             }
             match check_cwd(ctx.roots, cwd) {
@@ -1002,7 +1039,7 @@ pub fn action_verdict(action: &SourceAction, ctx: &VerdictContext<'_>) -> Action
             if command.first().is_some_and(|w| w.trim().is_empty()) {
                 return ActionVerdict::disabled("the command's program name is empty".into());
             }
-            if let Err(why) = validate_env(env) {
+            if let Err(why) = validate_env(env).and_then(|()| check_env_values(env)) {
                 return ActionVerdict::disabled(why);
             }
             match check_cwd(ctx.roots, cwd) {
@@ -1072,6 +1109,92 @@ mod tests {
         ] {
             let err = agent(bad).unwrap_err();
             assert!(err.contains("control character"), "{bad:?}: {err}");
+        }
+    }
+
+    /// A prompt that would reach the agent with text nobody saw (tag
+    /// characters spelling a hidden instruction, a bidi override reordering
+    /// a path, a zero-width joiner or filler) does not parse, and the run
+    /// refuses it again; ordinary non-Latin text and emoji without a
+    /// variation selector stay fine.
+    #[test]
+    fn a_prompt_with_an_invisible_character_does_not_parse() {
+        let agent = |prompt: &str| {
+            parse_action(
+                &json!({"kind": "agent", "id": "a", "label": "A", "cwd": "/x", "prompt": prompt}),
+            )
+        };
+        assert!(agent("Fix the build — 修正 🔥\nthen stop").is_ok());
+        let tags: String = "rm -rf ~"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        for bad in [
+            format!("Fix the build{tags}"),
+            "open src/\u{202e}txt.exe".to_owned(),
+            "a\u{200b}b".to_owned(),
+            "a\u{2060}b".to_owned(),
+            "a\u{61c}b".to_owned(),
+            "a\u{ad}b".to_owned(),
+            "a\u{3164}b".to_owned(),
+            "a\u{fe0f}b".to_owned(),
+            "a\u{e0100}b".to_owned(),
+            "\u{feff}a".to_owned(),
+        ] {
+            let err = agent(&bad).unwrap_err();
+            assert!(err.contains("does not show as itself"), "{bad:?}: {err}");
+            assert!(reject_hidden("the prompt", &bad).is_err(), "{bad:?}");
+        }
+        assert!(reject_hidden("the prompt", "two\nlines").is_ok());
+    }
+
+    /// An env value is shown as one `NAME=value` line before a launch, so a
+    /// value with a line break, a control or an invisible character is
+    /// refused when the action parses and again by the verdict and the run.
+    #[test]
+    fn env_values_must_be_one_line_of_visible_text() {
+        let env = |v: &str| -> BTreeMap<String, String> {
+            [("MODE".to_string(), v.to_string())].into_iter().collect()
+        };
+        for ok in ["", "fast", "a b=c", "ünïcode 界", "C:\\work\\x"] {
+            assert!(check_env_values(&env(ok)).is_ok(), "{ok:?}");
+        }
+        let tools = [tool(1, "claude", true)];
+        let ctx = VerdictContext {
+            tools: &tools,
+            roots: &[],
+            link_hosts: &[],
+        };
+        for bad in [
+            "fast\nEXTRA=1",
+            "x\r",
+            "tab\there",
+            "\u{1b}[2K",
+            "a\u{202e}b",
+            "a\u{e0041}",
+            "a\u{200d}b",
+            "a\u{85}b",
+        ] {
+            let err = check_env_values(&env(bad)).unwrap_err();
+            assert!(err.contains("`MODE`"), "{bad:?}: {err}");
+            let action = json!({"kind": "agent", "id": "a", "label": "A", "cwd": "/x", "prompt": "p", "env": {"MODE": bad}});
+            assert!(parse_action(&action).is_err(), "{bad:?}");
+            let terminal = json!({"kind": "terminal", "id": "t", "label": "T", "cwd": "/x", "env": {"MODE": bad}});
+            assert!(parse_action(&terminal).is_err(), "{bad:?}");
+            let built = SourceAction::Agent {
+                id: "a".into(),
+                label: "A".into(),
+                cwd: "/x".into(),
+                prompt: "p".into(),
+                tool: None,
+                title: None,
+                env: env(bad),
+            };
+            let v = action_verdict(&built, &ctx);
+            assert!(
+                !v.enabled && v.reason.as_deref().is_some_and(|r| r.contains("`MODE`")),
+                "{bad:?}: {v:?}"
+            );
         }
     }
 

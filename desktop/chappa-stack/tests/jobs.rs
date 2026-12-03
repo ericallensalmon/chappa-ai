@@ -336,7 +336,7 @@ fn run_job_executes_the_stored_plan_and_leaves_its_three_files() {
         stack_core::intent::Desired::Running
     );
     let table = chappa_stack::procs::ProcessTable::load(&p.work(), "local-0");
-    assert_eq!(table.processes["web"].pid, 4000);
+    assert_eq!(table.processes["web"].id, FakeProcs::id(4000));
 
     // GET reports done with the log; the pane's exit report is recorded
     // but does not replace the runner's own log.

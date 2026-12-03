@@ -23,6 +23,7 @@ exports[`built-in Dark draws what the literal colours drew > dialogs 1`] = `
     "input.chappa-cmd-command => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
     "input.chappa-cmd-workdir => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
     "label => display: flex; align-items: center; gap: 8px; margin: 0px 0px 10px; font: 13px system-ui, sans-serif; color: rgb(214, 216, 220);",
+    "select.chappa-cmd-notify => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; border: 1px solid rgb(42, 44, 49);",
     "textarea.chappa-cmd-globs => width: 100%; box-sizing: border-box; margin: 0px 0px 14px; background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 5px 8px; font: 13px ui-monospace, monospace; outline: none; min-height: 52px; resize: vertical; border: 1px solid rgb(42, 44, 49);",
     "button.chappa-cmd-env-add => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 12px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; margin: 0px 0px 14px; border: 1px solid rgb(38, 42, 49);",
     "div => display: flex; justify-content: flex-end; gap: 8px;",
@@ -314,12 +315,18 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 /* ACTIVE section: running processes + badged live terminals across
    ALL open projects, the first section of the workspace block. The header
    stays when there are no rows (it carries the dashboard button).
-   Attention rows (undismissed bell/notify badge) sort first and carry the
-   accent ring. */
+   Attention rows (undismissed bell/notify badge) keep their place and carry
+   the accent ring; the header counts them. */
 .chappa-active-section{padding:0 8px 4px;}
 .chappa-active-label{flex:1 1 auto;}
 .chappa-active-count{flex:none;color:#6b7280;}
-.chappa-active-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;background:none;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-active-need{flex:none;border:0;border-radius:4px;background:none;color:#f0b429;font:12px system-ui,sans-serif;cursor:pointer;padding:0 4px;}
+.chappa-active-need:hover{background:#171a1f;}
+.chappa-active-need[hidden]{display:none;}
+/* A set space: the list is --chappa-active-rows rows tall whatever runs and
+   scrolls inside, so rows starting and stopping never move what is below. */
+.chappa-active-list{--chappa-active-row-h:calc(13px * 1.4 + 2 * 6px);height:calc(var(--chappa-active-rows, 5) * var(--chappa-active-row-h));overflow-y:auto;overscroll-behavior:contain;}
+.chappa-active-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;height:var(--chappa-active-row-h);box-sizing:border-box;padding:6px 8px;border:0;border-radius:6px;background:none;color:#d6d8dc;font:13px system-ui,sans-serif;text-align:left;cursor:pointer;}
 .chappa-active-row:hover{background:#171a1f;}
 .chappa-active-row.attention{box-shadow:inset 0 0 0 1px #5ea6ff;}
 .chappa-active-attention{flex:none;color:#f0b429;font-size:11px;line-height:1;}
@@ -403,6 +410,16 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-drawer-row-attrib{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-drawer-row-time{flex:none;}
 .chappa-drawer-empty{padding:16px 10px;color:#6b7280;font:12px system-ui,sans-serif;text-align:center;}",
+  ".chappa-dt-copy{visibility:hidden;display:inline-flex;align-items:center;justify-content:center;width:22px;height:20px;padding:0;border:1px solid transparent;border-radius:4px;background:none;color:#8b949e;cursor:pointer;}
+.chappa-dt-row:hover .chappa-dt-copy,.chappa-dt-row:focus-within .chappa-dt-copy,.chappa-dt-copy[aria-expanded="true"]{visibility:visible;}
+.chappa-dt-copy[data-empty]{visibility:hidden !important;}
+.chappa-dt-copy:hover,.chappa-dt-copy:focus-visible,.chappa-dt-copy[aria-expanded="true"]{border-color:#2a2e35;color:#e6e8ec;}
+.chappa-dt-row:focus{outline:none;}
+.chappa-dt-row:focus-visible{outline:1px solid #5ea6ff;outline-offset:-1px;}
+.chappa-copy-menu{position:fixed;z-index:50;min-width:200px;max-width:320px;padding:4px;background:#16181d;border:1px solid #2a2e35;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:1px;}
+.chappa-copy-item{display:flex;align-items:center;gap:16px;padding:4px 8px;border:0;border-radius:4px;background:none;color:#d6d8dc;font:12px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-copy-item:hover,.chappa-copy-item:focus{background:#1d232b;outline:none;}
+.chappa-copy-key{margin-left:auto;color:#6b7280;font:11px system-ui,sans-serif;}",
   ".chappa-hscroll{display:flex;align-items:center;gap:2px;flex:1 1 auto;min-width:0;}
 .chappa-hscroll-track{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-behavior:smooth;}
 .chappa-hscroll-track::-webkit-scrollbar{display:none;}
@@ -636,7 +653,7 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-dt-page-grid dd{margin:0;min-width:0;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
 .chappa-dt-page-gone{font:12px system-ui,sans-serif;color:#f0b429;}",
   ".chappa-pr-banners:empty{display:none;}
-.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px var(--dt-acts-w,74px);}
+.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px var(--dt-acts-w,98px);}
 .chappa-pr-by,.chappa-pr-why{max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-pr-item{cursor:pointer;background:none;}
 .chappa-pr-item:hover{border-color:#5ea6ff;}
@@ -863,8 +880,8 @@ button.chappa-env-check{cursor:pointer;}
   .chappa-source-view.detail-open .chappa-sv-banners,.chappa-source-view.detail-open .chappa-sv-errors,
   .chappa-source-view.detail-open .chappa-sv-notices,.chappa-source-view.detail-open .chappa-work-banners{display:none;}
 }
-.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) var(--dt-acts-w,74px);}
-.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) var(--dt-acts-w,74px);}
+.chappa-source-view[data-view="work"] .chappa-dt{--dt-cols:minmax(78px,.8fr) minmax(200px,3fr) minmax(80px,.9fr) minmax(90px,1fr) minmax(120px,1.6fr) minmax(64px,.7fr) var(--dt-acts-w,98px);}
+.chappa-work-split.has-detail .chappa-dt{--dt-cols:minmax(70px,.8fr) minmax(160px,3fr) minmax(76px,.9fr) var(--dt-acts-w,98px);}
 .chappa-work-split.has-detail .chappa-work-c-flow,.chappa-work-split.has-detail .chappa-work-c-branch,.chappa-work-split.has-detail .chappa-work-c-from{display:none;}
 .chappa-work-keyline{display:flex;align-items:center;gap:5px;}
 .chappa-work-key{font:600 11px ui-monospace,monospace;color:#adb3bd;}
@@ -925,6 +942,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-segmented[scrollWheelSpeed] => display: inline-flex; align-items: stretch; gap: 2px;",
     "input[syntheticPromptMarks] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
     "input[closeSuccessfulJobPanes] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div.chappa-segmented[commandActivityNotice] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding-bottom: 10px;",
     "input[commandStopGraceS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 70px; border: 1px solid rgb(42, 44, 49);",
     "input[jobStopGraceS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 70px; border: 1px solid rgb(42, 44, 49);",
@@ -945,6 +963,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "select[defaultExecProfile] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div.chappa-segmented[theme] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[density] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[activeRows] => display: inline-flex; align-items: stretch; gap: 2px;",
     "select[themeName] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div[themePreview] => display: flex; flex-direction: column; gap: 6px;",
     "div => display: flex; gap: 4px; align-items: center;",
@@ -1102,6 +1121,7 @@ exports[`built-in Dark draws what the literal colours drew > the sidebar and the
   "span.chappa-process-bell => display: none;",
   "div.chappa-new-agent-menu => display: none;",
   "div.chappa-scratchpads => display: block;",
+  "div.chappa-active-list => --chappa-active-rows: 5;",
   "div.chappa-new-term-menu => display: none;",
   "button.chappa-rail-item.active => position: relative;",
   "button.chappa-frozen-strip-summary => display: none;",

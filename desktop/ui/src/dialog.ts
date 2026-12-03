@@ -610,6 +610,9 @@ export interface CommandForm {
   autoRestart: boolean;
   restartWhenChanged: string[];
   env: Array<[string, string]>;
+  /** What hidden output earns a notice (`notify:`); null = the app's
+   *  setting. Absent in a form built without the picker. */
+  notify?: "output" | "prompts" | null;
   /** Fields shown masked because they hold what looks like a credential
    *  (`command`, `env.<KEY>`). Each is read-only with a Replace field;
    *  left empty, the answer carries `UNCHANGED` and the stored value stays. */
@@ -702,6 +705,27 @@ export function commandDialog(
     );
     const autoStart = check("auto_start — run when the project opens", "chappa-cmd-autostart", initial?.autoStart ?? true);
     const autoRestart = check("auto_restart — respawn on exit", "chappa-cmd-autorestart", initial?.autoRestart ?? false);
+
+    // Display only: which hidden output marks the command in the sidebar.
+    const notifyLabel = document.createElement("label");
+    notifyLabel.style.cssText = FIELD_LABEL_CSS;
+    notifyLabel.textContent = "ACTIVITY NOTICE";
+    const notify = document.createElement("select");
+    notify.className = "chappa-cmd-notify";
+    notify.style.cssText = INPUT_CSS;
+    for (const [value, label] of [
+      ["", "App setting"],
+      ["prompts", "Prompts — a bell, a notification, blocked, or an error exit"],
+      ["output", "Any output while hidden"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = label;
+      notify.appendChild(opt);
+    }
+    notify.value = initial?.notify ?? "";
+    shell.box.insertBefore(notifyLabel, shell.buttons);
+    shell.box.insertBefore(notify, shell.buttons);
 
     const globLabel = document.createElement("label");
     globLabel.style.cssText = FIELD_LABEL_CSS;
@@ -805,6 +829,7 @@ export function commandDialog(
           .map((g) => g.trim())
           .filter((g) => g !== ""),
         env,
+        notify: notify.value === "output" || notify.value === "prompts" ? notify.value : null,
       };
     };
     const filled = (): boolean =>

@@ -99,6 +99,13 @@ impl LinkedFile {
     /// Read and check the file: its definitions and the content hash of the
     /// exact bytes parsed (one read serves both, so they never disagree).
     pub fn load(&self) -> Result<(ProjectYml, String), String> {
+        self.load_hashes().map(|(yml, hash, _)| (yml, hash))
+    }
+
+    /// [`load`](Self::load) plus the trust hash of the same bytes
+    /// ([`crate::yml::trust_file_hash`]): the content hash pins a write,
+    /// the trust hash is what trusting the file records.
+    pub fn load_hashes(&self) -> Result<(ProjectYml, String, String), String> {
         let meta =
             std::fs::metadata(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         if meta.len() as usize > MAX_YML_BYTES {
@@ -112,7 +119,11 @@ impl LinkedFile {
         let text =
             std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let yml = parse(text, &self.file_name())?;
-        Ok((yml, crate::hash::content_hash(&bytes)))
+        Ok((
+            yml,
+            crate::hash::content_hash(&bytes),
+            crate::yml::trust_file_hash(&bytes),
+        ))
     }
 
     /// Whether the file defines stacks (a `stacks:` key).
@@ -142,8 +153,8 @@ impl LinkedFile {
     /// definition is validated, a one-time backup is kept beside the file,
     /// and the file is re-hashed immediately before the atomic write.
     ///
-    /// Answers the definitions as written and the content hash of the bytes
-    /// written.
+    /// Answers the definitions as written and the trust hash of the bytes
+    /// written ([`crate::yml::trust_file_hash`]).
     pub fn mutate(
         &self,
         base: Option<&str>,
@@ -166,7 +177,7 @@ impl LinkedFile {
         }
         crate::atomic::write_text_atomic(&self.path, &text, "chappa-tmp")
             .map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
-        Ok((yml.processes, crate::hash::content_hash(text.as_bytes())))
+        Ok((yml.processes, crate::yml::trust_file_hash(text.as_bytes())))
     }
 
     /// Copy the file to `<file>.chappa-bak` unless that copy exists (it is

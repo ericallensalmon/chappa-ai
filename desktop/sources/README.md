@@ -253,7 +253,12 @@ part of what holds it, and its `id` only names it.
 
 The app checks every `cwd` against the open projects, their git
 worktrees and the approved roots, shows an agent's prompt before it
-runs, and refuses links to hosts that were not approved.
+runs, and refuses links to hosts that were not approved. A prompt may
+hold line breaks but no other control character and no character that
+draws as nothing (zero-width, bidi, tag, filler or variation characters);
+an `env` value is one line of visible text; the same goes for
+`source.id` and `source.label`. An action or manifest breaking these
+rules is refused, so what the person reads is what the agent gets.
 
 ### Endpoint actions
 
@@ -404,6 +409,17 @@ Under each pull request's title the PRs page shows who opened it with
 `sourceBranch → targetBranch`, and on the next line the `reasons` no chip
 already says; each stays one line, the whole text in its tooltip.
 
+A row of Work, PRs and Needs you can be copied (a right-click, its copy
+button, or Ctrl+C / Ctrl+Shift+C with the row focused; Cmd on macOS):
+its ID, its ID and title, its `url`, or a titled link. No field is
+needed for it: the ID is a work item's `key`, a PR's `repo#number` (a
+`number` that starts with its own mark, `#12` or `!12`, keeps it), and
+an attention item's `id`; the link is the item's `url` (an attention
+item's `opens.url`), copied only when it is http or https. Characters
+that do not show as themselves are left out of a copied ID or title (the
+confirmation says how many); a link carrying them, or spaces, is not
+copied, and the app says why.
+
 ## One item, several sources
 
 A work item lives in a tracker, its pull requests on a forge, and its
@@ -470,8 +486,9 @@ have anything of your own about the item) goes in the manifest:
 Only `endpoint` actions; a mutating one needs its `confirm`. `on.view` is
 `work` or `prs`; `on.sources` lists manifest ids, or `"*"` for every
 other source. The app fills `{key}`, `{title}` (one line, at most 80
-characters) and `{source}` (the owner's label) from the row, and that is
-the question the user answers. The action is offered on every matching
+characters) and `{source}` (the owner's name, as the app shows it) from
+the row, and that is the question the user answers; the dialog names your
+source above it as the one asking, whatever the text says. The action is offered on every matching
 row except the ones you already add to (your entry brings its own
 actions), and it is part of what the user trusts: changing an item
 action asks again. The call is `{id, target: {view, key, source, item},

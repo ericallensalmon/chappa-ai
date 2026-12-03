@@ -75,6 +75,21 @@ export const TIMER_RETENTION_HOURS_MAX = 720;
 export const STOP_GRACE_MIN = 0;
 export const STOP_GRACE_MAX = 60;
 
+/** How many rows the ACTIVE list has room for. Range mirrors
+ *  `project_model::settings::ACTIVE_ROWS_RANGE`. */
+export const ACTIVE_ROWS_MIN = 2;
+export const ACTIVE_ROWS_MAX = 20;
+/** The row counts the Appearance picker offers. */
+export const ACTIVE_ROW_CHOICES = [3, 5, 8, 12] as const;
+
+/** The two command activity notices, in picker order. */
+export const ACTIVITY_NOTICES = ["prompts", "output"] as const;
+
+/** Anything but "output" is the default, "prompts" (mirrors Rust). */
+export function clampActivityNotice(v: unknown): ipc.ActivityNotice {
+  return v === "output" ? "output" : "prompts";
+}
+
 /** The frontend's mirror of the Rust defaults. Used before `load()` resolves
  *  and outside Tauri (dev in a plain browser, vitest). Shell profiles start
  *  EMPTY here: their platform defaults are resolved Rust-side (PowerShell /
@@ -131,6 +146,10 @@ export function defaultSettings(): Settings {
     commandStopGraceS: 3,
     jobStopGraceS: 10,
     restartStopGraceS: 1,
+    // Five rows, and commands notice prompts rather than every line of
+    // output (matches `project_model`).
+    activeRows: 5,
+    commandActivityNotice: "prompts",
   };
 }
 
@@ -320,6 +339,8 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     commandStopGraceS: clampInt(s.commandStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.commandStopGraceS),
     jobStopGraceS: clampInt(s.jobStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.jobStopGraceS),
     restartStopGraceS: clampInt(s.restartStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.restartStopGraceS),
+    activeRows: clampInt(s.activeRows, ACTIVE_ROWS_MIN, ACTIVE_ROWS_MAX, d.activeRows),
+    commandActivityNotice: clampActivityNotice(s.commandActivityNotice),
   };
 }
 

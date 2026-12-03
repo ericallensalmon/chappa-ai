@@ -7,7 +7,7 @@
 //! another, so every tool here is `Send + Sync`. Tests swap any of them for
 //! a fake ([`Locked`] makes stack-core's single-threaded fakes shareable).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use term_core::stop::StopOps;
 
 use stack_core::checks::{PortProbe, StdPortProbe};
 use stack_core::cli::{CliError, CliOutput, CliRunner, EngineCli, Invocation};
@@ -133,6 +136,7 @@ impl World {
     pub fn real() -> World {
         let cli: Shared<dyn EngineCli + Send + Sync> = Arc::new(CliRunner);
         let running_scripts = Arc::new(RunningScripts::default());
+        let exe = runner_exe(std::env::current_exe().ok().as_deref());
         World {
             scripts: Arc::new(ScriptCli {
                 running: running_scripts.clone(),
@@ -147,9 +151,11 @@ impl World {
             ports: Arc::new(StdPortProbe),
             hosts_text: None,
             steps: Arc::new(ChildSteps),
-            procs: Arc::new(OsProcesses),
+            procs: Arc::new(OsProcesses {
+                breaker: Some(exe.clone()),
+            }),
             spawner: Arc::new(DetachedSpawner),
-            exe: runner_exe(std::env::current_exe().ok().as_deref()),
+            exe,
             settle: PROCESS_SETTLE,
             clock: Arc::new(SystemClock),
             hook_retry: HOOK_RETRY,
@@ -454,13 +460,31 @@ impl StepExec for ChildSteps {
     }
 }
 
+/// What holds a running script's whole tree: its job object on Windows
+/// (`None` when none could be made), nothing elsewhere (the script leads
+/// its own process group).
+#[cfg(windows)]
+type ScriptTree = Option<Arc<job_object::Tree>>;
+#[cfg(not(windows))]
+#[derive(Clone)]
+struct ScriptTree;
+
 /// The status and plan scripts in flight, by process id.
-#[derive(Debug, Default)]
-pub struct RunningScripts(Mutex<HashSet<u32>>);
+#[derive(Default)]
+pub struct RunningScripts(Mutex<HashMap<u32, ScriptTree>>);
+
+impl std::fmt::Debug for RunningScripts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RunningScripts").field(&self.pids()).finish()
+    }
+}
 
 impl RunningScripts {
-    fn add(&self, pid: u32) {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).insert(pid);
+    fn add(&self, pid: u32, tree: ScriptTree) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(pid, tree);
     }
 
     fn remove(&self, pid: u32) {
@@ -476,7 +500,7 @@ impl RunningScripts {
             .0
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .iter()
+            .keys()
             .copied()
             .collect();
         v.sort_unstable();
@@ -486,19 +510,46 @@ impl RunningScripts {
     /// Stop every script in flight and everything each one started (on
     /// shutdown). The ids stopped.
     pub fn kill_all(&self) -> Vec<u32> {
-        let pids = self.pids();
-        for pid in &pids {
-            kill_tree(*pid);
+        let scripts: Vec<(u32, ScriptTree)> = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(pid, tree)| (*pid, tree.clone()))
+            .collect();
+        for (pid, tree) in &scripts {
+            end_script_tree(*pid, tree);
         }
+        let mut pids: Vec<u32> = scripts.into_iter().map(|(pid, _)| pid).collect();
+        pids.sort_unstable();
         pids
     }
 }
 
+/// End a script and everything it started: its job object on Windows (which
+/// holds grandchildren whose parent already exited), `taskkill /T` when it
+/// has none; its process group elsewhere (the group keeps the script's pid
+/// as its id while any member is left). On Windows it is called only while
+/// the script's handle is still held, so its pid cannot belong to anyone
+/// else yet.
+#[allow(unused_variables)]
+fn end_script_tree(pid: u32, tree: &ScriptTree) {
+    #[cfg(windows)]
+    if let Some(job) = tree {
+        job.kill_and_wait(Duration::from_secs(5));
+        return;
+    }
+    kill_tree(pid);
+}
+
 /// Runs status and plan scripts: like stack-core's `CliRunner` (argv only,
 /// captured, capped, under the invocation's time limit), but each script
-/// leads its own process group on Unix, is listed in [`RunningScripts`]
-/// while it runs, and is stopped with every process it started when it runs
-/// out of time or the source shuts down.
+/// leads its own process group on Unix and runs in a job object of its own
+/// on Windows, is listed in [`RunningScripts`] while it runs, and is stopped
+/// with every process it started when it runs out of time or the source
+/// shuts down. When it exits, whatever it left running is ended too: a
+/// status script answers and is done, and a process it left behind holding
+/// its output pipes would otherwise outlive it unnoticed.
 pub struct ScriptCli {
     pub running: Arc<RunningScripts>,
 }
@@ -506,21 +557,9 @@ pub struct ScriptCli {
 /// Most stdout and stderr kept from one script run.
 const SCRIPT_STDOUT_CAP: usize = 8 * 1024 * 1024;
 const SCRIPT_STDERR_CAP: usize = 1024 * 1024;
-
-fn read_capped(mut pipe: impl Read, cap: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut buf = [0u8; 8192];
-    while let Ok(n) = pipe.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        if out.len() < cap {
-            let room = cap - out.len();
-            out.extend_from_slice(&buf[..n.min(room)]);
-        }
-    }
-    out
-}
+/// How long, once a script has exited and its tree is ended, its output is
+/// waited for. What was read by then is the answer.
+const SCRIPT_PIPE_GRACE: Duration = Duration::from_secs(2);
 
 impl EngineCli for ScriptCli {
     fn run(&self, inv: &Invocation) -> Result<CliOutput, CliError> {
@@ -543,30 +582,43 @@ impl EngineCli for ScriptCli {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
+        #[cfg(windows)]
+        let job = job_object::Tree::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Created suspended, so nothing it starts escapes the job.
+            if job.is_some() {
+                cmd.creation_flags(job_object::CREATE_SUSPENDED);
+            }
+        }
         let mut child = cmd.spawn().map_err(|e| CliError::Spawn {
             program: inv.program.clone(),
             message: e.to_string(),
         })?;
         let pid = child.id();
-        self.running.add(pid);
-        let (out_tx, out_rx) = std::sync::mpsc::channel();
-        let stdout = child.stdout.take().expect("stdout is piped");
-        thread::spawn(move || {
-            let _ = out_tx.send(read_capped(stdout, SCRIPT_STDOUT_CAP));
+        // A job that cannot take it (an outer job forbids nesting) leaves
+        // the `taskkill /T` stop.
+        #[cfg(windows)]
+        let tree: ScriptTree = job.and_then(|j| {
+            let adopted = j.adopt(&child);
+            job_object::resume(pid);
+            adopted.then(|| Arc::new(j))
         });
-        let (err_tx, err_rx) = std::sync::mpsc::channel();
-        let stderr = child.stderr.take().expect("stderr is piped");
-        thread::spawn(move || {
-            let _ = err_tx.send(read_capped(stderr, SCRIPT_STDERR_CAP));
-        });
+        #[cfg(not(windows))]
+        let tree = ScriptTree;
+        self.running.add(pid, tree.clone());
+        let stdout = stack_core::pipes::capture(child.stdout.take(), SCRIPT_STDOUT_CAP);
+        let stderr = stack_core::pipes::capture(child.stderr.take(), SCRIPT_STDERR_CAP);
         let deadline = Instant::now() + Duration::from_secs(inv.timeout_secs);
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) => {}
                 Err(e) => {
-                    kill_tree(pid);
+                    end_script_tree(pid, &tree);
                     let _ = child.kill();
+                    let _ = child.wait();
                     self.running.remove(pid);
                     return Err(CliError::Spawn {
                         program: inv.program.clone(),
@@ -575,7 +627,7 @@ impl EngineCli for ScriptCli {
                 }
             }
             if Instant::now() >= deadline {
-                kill_tree(pid);
+                end_script_tree(pid, &tree);
                 let _ = child.kill();
                 let _ = child.wait();
                 self.running.remove(pid);
@@ -586,14 +638,17 @@ impl EngineCli for ScriptCli {
             }
             thread::sleep(Duration::from_millis(15));
         };
+        // `child` (and so, on Windows, its handle) is still held here.
+        end_script_tree(pid, &tree);
         self.running.remove(pid);
-        let grace = Duration::from_secs(2);
-        let stdout = out_rx.recv_timeout(grace).unwrap_or_default();
-        let stderr = err_rx.recv_timeout(grace).unwrap_or_default();
+        let read_by = Instant::now() + SCRIPT_PIPE_GRACE;
+        let stdout = stack_core::pipes::finish_by(stdout, read_by);
+        let stderr = stack_core::pipes::finish_by(stderr, read_by);
+        drop(child);
         Ok(CliOutput {
             status: status.code(),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
         })
     }
 }
@@ -827,6 +882,11 @@ mod job_object {
     /// One job object; while it is held, closing it (this process ending
     /// included) ends every process in it.
     pub struct Tree(HANDLE);
+
+    // SAFETY: a job handle may be used from any thread; it is closed once,
+    // on drop.
+    unsafe impl Send for Tree {}
+    unsafe impl Sync for Tree {}
 
     impl Tree {
         pub fn new() -> Option<Tree> {
@@ -1064,22 +1124,73 @@ fn find_on_path(program: &str) -> Option<PathBuf> {
 
 // -------------------------------------------------------------- processes
 
-/// Process components: the dev servers and `process`-driver commands a
-/// job starts. They outlive the job that started them, so they run
-/// detached with their output in a log file, and the stack keeps their
-/// pids in its process table.
-pub trait ProcessHost {
-    /// Start `run` detached, output appended to `log`; the pid.
-    fn spawn(&self, run: &RunBlock, log: &Path) -> Result<u32, String>;
-    fn alive(&self, pid: u32) -> bool;
-    /// Ask the process tree to end, then force it after `grace`.
-    fn stop(&self, pid: u32, grace: Duration) -> Result<(), String>;
+/// The variable every process of a process component's tree carries, with
+/// that component's own random id: how its stop finds every process it
+/// started, children whose parent already exited included, from any
+/// process and long after the job that started it is gone. It is the
+/// terminal's detached marker, so the stop of the terminal run that
+/// started the component never reaches into its tree.
+pub const PROCESS_MARKER_ENV: &str = term_core::stop::DETACHED_MARKER_ENV;
+
+/// Who a started process component is: its pid, and what makes that pid
+/// this process and not a later one that was given the same number.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessId {
+    pub pid: u32,
+    /// Its start time as read right after it started (compared, never
+    /// interpreted). A process holding the pid with another start time is
+    /// someone else; an entry without one (recorded before identities were
+    /// kept, or of a process that was gone before it could be read) names
+    /// nothing that may be signalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u64>,
+    /// The value of [`PROCESS_MARKER_ENV`] its tree carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<String>,
 }
 
-pub struct OsProcesses;
+impl ProcessId {
+    /// A pid known by number only: never alive, never stopped.
+    pub fn pid_only(pid: u32) -> ProcessId {
+        ProcessId {
+            pid,
+            ..ProcessId::default()
+        }
+    }
+}
+
+/// Process components: the dev servers and `process`-driver commands a
+/// job starts. They outlive the job that started them and the terminal it
+/// ran in, so they run detached with their output in a log file, and the
+/// stack keeps their identities in its process table.
+pub trait ProcessHost {
+    /// Start `run` detached, output appended to `log`.
+    fn spawn(&self, run: &RunBlock, log: &Path) -> Result<ProcessId, String>;
+    /// Whether the process `id` names still runs: its pid is still held by
+    /// the process that was started (same start time).
+    fn alive(&self, id: &ProcessId) -> bool;
+    /// Ask the process and everything it started to end, then force what
+    /// is left after `grace`. Only what is provably the component's is
+    /// touched: its process while it keeps its identity, what carries its
+    /// marker, and what descends from either.
+    fn stop(&self, id: &ProcessId, grace: Duration) -> Result<(), String>;
+    /// Whether any process holds `pid` (a job's runner, known by pid only;
+    /// never used to decide what to signal).
+    fn pid_alive(&self, pid: u32) -> bool;
+}
+
+/// The machine's processes.
+#[derive(Debug, Clone, Default)]
+pub struct OsProcesses {
+    /// The `chappa-stack` program, which delivers a component's graceful
+    /// stop on Windows (`console-break`, see [`console_break`]). Without it
+    /// a Windows stop goes straight to the kill at the end of the grace.
+    pub breaker: Option<PathBuf>,
+}
 
 impl ProcessHost for OsProcesses {
-    fn spawn(&self, run: &RunBlock, log: &Path) -> Result<u32, String> {
+    fn spawn(&self, run: &RunBlock, log: &Path) -> Result<ProcessId, String> {
         if let Some(parent) = log.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -1089,67 +1200,281 @@ impl ProcessHost for OsProcesses {
             .open(log)
             .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
         let err = file.try_clone().map_err(|e| e.to_string())?;
+        let marker = new_marker()?;
         let mut cmd = command_for(&run.argv)?;
         cmd.current_dir(&run.cwd)
-            .envs(child_env(&run.env))
+            .envs(
+                child_env(&run.env)
+                    .into_iter()
+                    .filter(|(k, _)| !is_a_run_marker(k)),
+            )
             .stdin(Stdio::null())
             .stdout(file)
             .stderr(err);
+        // It outlives the terminal that started it: it must not carry that
+        // terminal's marker, or the terminal's stop and the app's quit
+        // would find it and end it with the terminal.
+        cmd.env_remove(term_core::stop::SPAWN_MARKER_ENV)
+            .env(PROCESS_MARKER_ENV, &marker);
         detach(&mut cmd);
-        let child =
+        let pid =
             spawn_detached(cmd).map_err(|e| format!("cannot start `{}`: {e}", run.argv[0]))?;
-        Ok(child.id())
+        Ok(ProcessId {
+            pid,
+            start: term_core::stop::identity_of(pid),
+            marker: Some(marker),
+        })
     }
 
-    fn alive(&self, pid: u32) -> bool {
+    fn alive(&self, id: &ProcessId) -> bool {
+        id.start
+            .is_some_and(|start| term_core::stop::identity_of(id.pid) == Some(start))
+    }
+
+    fn stop(&self, id: &ProcessId, grace: Duration) -> Result<(), String> {
+        let Some(start) = id.start else {
+            // Nothing is provably this component's.
+            return Ok(());
+        };
+        let mut ops = ComponentOps {
+            root: term_core::stop::Found { pid: id.pid, start },
+            marker: id.marker.clone(),
+            breaker: self.breaker.clone(),
+        };
+        let plan = term_core::stop::Plan {
+            steps: Vec::new(),
+            kill_after: grace,
+            poll: Duration::from_millis(100),
+            settle: Duration::from_secs(5),
+        };
+        term_core::stop::run(&mut ops, &plan, &term_core::stop::StopControl::new());
+        let left = ops.scan();
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "process {} did not end ({} of its processes are left)",
+                id.pid,
+                left.len()
+            ))
+        }
+    }
+
+    fn pid_alive(&self, pid: u32) -> bool {
         pid_alive(pid)
     }
+}
 
-    fn stop(&self, pid: u32, grace: Duration) -> Result<(), String> {
-        stop_tree(pid, grace)
+/// Whether `name` is a variable a run marker lives in: a run block may not
+/// set one (it would put the component in some terminal's or some other
+/// component's stop).
+fn is_a_run_marker(name: &str) -> bool {
+    [term_core::stop::SPAWN_MARKER_ENV, PROCESS_MARKER_ENV]
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(name))
+}
+
+fn new_marker() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("cannot generate a process id: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What a component's stop does to the machine.
+struct ComponentOps {
+    root: term_core::stop::Found,
+    marker: Option<String>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    breaker: Option<PathBuf>,
+}
+
+impl term_core::stop::StopOps for ComponentOps {
+    fn root_alive(&mut self) -> bool {
+        term_core::stop::identity_of(self.root.pid) == Some(self.root.start)
+    }
+
+    /// The graceful step. Unix: a terminate signal to every process of the
+    /// tree. Windows: a Ctrl+Break to the component's console process
+    /// group (everything it started that shares its console), which a
+    /// console program takes as a request to stop.
+    fn interrupt(&mut self) {
+        #[cfg(unix)]
+        for p in self.scan() {
+            if term_core::stop::identity_of(p.pid) == Some(p.start) {
+                term_core::stop::send(p.pid, term_core::stop::Signal::Terminate);
+            }
+        }
+        #[cfg(windows)]
+        if self.root_alive() {
+            if let Some(breaker) = &self.breaker {
+                send_console_break(breaker, self.root.pid);
+            }
+        }
+    }
+
+    fn scan(&mut self) -> Vec<term_core::stop::Found> {
+        term_core::stop::owned(
+            &term_core::stop::process_table_marked_by(PROCESS_MARKER_ENV, self.marker.as_deref()),
+            Some(self.root),
+            std::process::id(),
+        )
+    }
+
+    fn identity(&mut self, pid: u32) -> Option<u64> {
+        term_core::stop::identity_of(pid)
+    }
+
+    fn exiting(&mut self, pid: u32) -> bool {
+        term_core::stop::exiting(pid)
+    }
+
+    fn signal(&mut self, pid: u32, signal: term_core::stop::Signal) {
+        term_core::stop::send(pid, signal)
     }
 }
 
-/// Start a job or a process so that it survives this process and the
-/// pane that started it.
+/// `chappa-stack console-break <pid>`, run detached and waited for (a few
+/// seconds at most).
 #[cfg(windows)]
-fn detach(cmd: &mut Command) {
+fn send_console_break(breaker: &Path, pid: u32) {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    let mut cmd = Command::new(breaker);
+    stack_core::child_env::scrub(&mut cmd)
+        .args([CONSOLE_BREAK_VERB, &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // No console of its own: it attaches to the component's.
+        .creation_flags(DETACHED_PROCESS);
+    let Ok(mut child) = cmd.spawn() else { return };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
-#[cfg(unix)]
+/// The hidden verb of `chappa-stack` that sends a Ctrl+Break to a process
+/// component's console (Windows).
+pub const CONSOLE_BREAK_VERB: &str = "console-break";
+
+/// Send a Ctrl+Break to the console process group `pid` leads (a process
+/// component is started as the leader of its own group, with a console of
+/// its own and no window). A process can send a console event only to a
+/// console it is attached to, so this runs in a process of its own with no
+/// console: it attaches to the component's, sends, and leaves. The exit
+/// code: 0 sent, 1 not.
+#[cfg(windows)]
+pub fn console_break(pid: u32) -> u8 {
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+        CTRL_BREAK_EVENT,
+    };
+    // SAFETY: plain console calls on this process's own console state.
+    unsafe {
+        FreeConsole();
+        if AttachConsole(pid) == 0 {
+            return 1;
+        }
+        // Not this process's group, but keep it out of the way regardless.
+        SetConsoleCtrlHandler(None, 1);
+        let sent = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
+        FreeConsole();
+        if sent {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn console_break(_pid: u32) -> u8 {
+    1
+}
+
+/// Start a process component or a job so that it survives this process and
+/// the terminal that started it: out of the terminal's job object, in a
+/// console process group of its own with a console of its own and no
+/// window (so a Ctrl+Break can reach it, and nothing flashes).
+#[cfg(windows)]
 fn detach(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // Its own process group, so a stop can signal the whole tree.
-    cmd.process_group(0);
+    stack_core::child_env::no_window_with(cmd, DETACH_FLAGS | CREATE_BREAKAWAY_FROM_JOB);
 }
 
 #[cfg(windows)]
-fn spawn_detached(mut cmd: Command) -> io::Result<Child> {
-    use std::os::windows::process::CommandExt;
+const DETACH_FLAGS: u32 = 0x0000_0200; // CREATE_NEW_PROCESS_GROUP
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+/// Unix: nothing to set on the command; [`spawn_detached`] does the rest.
+#[cfg(unix)]
+fn detach(_cmd: &mut Command) {}
+
+/// Spawn `cmd` (prepared by [`detach`]) and return its pid.
+#[cfg(windows)]
+fn spawn_detached(mut cmd: Command) -> io::Result<u32> {
     match cmd.spawn() {
-        Ok(c) => Ok(c),
+        Ok(c) => Ok(c.id()),
         // A job object that forbids breaking away refuses the flag; the
         // process then stays in that job, which is the best on offer.
         Err(e) if e.raw_os_error() == Some(5) => {
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-            cmd.spawn()
+            stack_core::child_env::no_window_with(&mut cmd, DETACH_FLAGS);
+            cmd.spawn().map(|c| c.id())
         }
         Err(e) => Err(e),
     }
 }
 
+/// Spawn `cmd` as the grandchild of this process, through a child that
+/// exits at once, in a session of its own: it is no descendant of this
+/// process (a stop that walks this process's tree never reaches it), has
+/// no controlling terminal (a terminal hangup never reaches it), and leads
+/// its own process group. Its pid comes back over a pipe from the child in
+/// between.
 #[cfg(unix)]
-fn spawn_detached(mut cmd: Command) -> io::Result<Child> {
-    cmd.spawn()
+fn spawn_detached(mut cmd: Command) -> io::Result<u32> {
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let (mut reader, writer) = io::pipe()?;
+    let report = writer.as_raw_fd();
+    // SAFETY: between fork and exec only async-signal-safe calls are made
+    // (fork, setsid, write, _exit) on values prepared before the fork.
+    unsafe {
+        cmd.pre_exec(move || match libc::fork() {
+            -1 => Err(io::Error::last_os_error()),
+            0 => {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+            pid => {
+                let bytes = (pid as u32).to_ne_bytes();
+                libc::write(report, bytes.as_ptr().cast(), bytes.len());
+                libc::_exit(0)
+            }
+        });
+    }
+    // Returns once the grandchild has started its program (or failed to:
+    // its error is reported the same way a child's is).
+    let mut child = cmd.spawn()?;
+    drop(writer);
+    let _ = child.wait();
+    let mut pid = [0u8; 4];
+    reader
+        .read_exact(&mut pid)
+        .map_err(|e| io::Error::other(format!("the started process did not report its id: {e}")))?;
+    Ok(u32::from_ne_bytes(pid))
 }
 
+#[cfg(unix)]
 fn quiet(program: &str, args: &[&str]) -> Option<std::process::Output> {
     stack_core::child_env::scrub(&mut Command::new(program))
         .args(args)
@@ -1159,61 +1484,10 @@ fn quiet(program: &str, args: &[&str]) -> Option<std::process::Output> {
         .ok()
 }
 
-#[cfg(windows)]
+/// Whether any process holds `pid` now (a zombie does not). Read from the
+/// process table, no program started.
 pub fn pid_alive(pid: u32) -> bool {
-    quiet(
-        "tasklist",
-        &["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"],
-    )
-    .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
-}
-
-#[cfg(unix)]
-pub fn pid_alive(pid: u32) -> bool {
-    quiet("kill", &["-0", &pid.to_string()]).is_some_and(|o| o.status.success())
-}
-
-#[cfg(windows)]
-fn stop_tree(pid: u32, grace: Duration) -> Result<(), String> {
-    let id = pid.to_string();
-    let _ = quiet("taskkill", &["/PID", &id, "/T"]);
-    if wait_gone(pid, grace) {
-        return Ok(());
-    }
-    let _ = quiet("taskkill", &["/PID", &id, "/T", "/F"]);
-    if wait_gone(pid, Duration::from_secs(5)) {
-        Ok(())
-    } else {
-        Err(format!("process {pid} did not end"))
-    }
-}
-
-#[cfg(unix)]
-fn stop_tree(pid: u32, grace: Duration) -> Result<(), String> {
-    let group = format!("-{pid}");
-    let _ = quiet("kill", &["-TERM", "--", &group]);
-    if wait_gone(pid, grace) {
-        return Ok(());
-    }
-    let _ = quiet("kill", &["-KILL", "--", &group]);
-    if wait_gone(pid, Duration::from_secs(5)) {
-        Ok(())
-    } else {
-        Err(format!("process {pid} did not end"))
-    }
-}
-
-fn wait_gone(pid: u32, within: Duration) -> bool {
-    let deadline = Instant::now() + within;
-    loop {
-        if !pid_alive(pid) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
+    term_core::stop::identity_of(pid).is_some()
 }
 
 // --------------------------------------------------------------- spawner
@@ -1224,7 +1498,8 @@ pub trait JobSpawner {
 }
 
 /// The real one: this executable, detached, output to nowhere (the job
-/// writes its own log file).
+/// writes its own log file). Like a process component, the job outlives
+/// whatever started it and carries no terminal's marker.
 pub struct DetachedSpawner;
 
 impl JobSpawner for DetachedSpawner {
@@ -1233,6 +1508,7 @@ impl JobSpawner for DetachedSpawner {
         stack_core::child_env::scrub(&mut cmd);
         cmd.args(&world.job_argv(job_id)[1..])
             .current_dir(project_dir)
+            .env_remove(term_core::stop::SPAWN_MARKER_ENV)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1610,7 +1886,10 @@ mod tests {
         plant_source_variables();
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("logs/env.log");
-        let pid = OsProcesses.spawn(&run_block(dir.path()), &log).unwrap();
+        let pid = OsProcesses::default()
+            .spawn(&run_block(dir.path()), &log)
+            .unwrap()
+            .pid;
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut text = String::new();
         while Instant::now() < deadline {

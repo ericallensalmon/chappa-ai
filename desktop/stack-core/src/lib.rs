@@ -34,7 +34,8 @@
 //! | [`content_trust`] | the bytes of the files a trusted command runs without a click: which files an argv names, folder walks with a cap, the digest a trust hash takes in, and the kept manifest that names what changed |
 //! | [`credentials`] | credential-shaped argv words and env values written inline in a committed file, and how rows and logs mask them |
 //! | [`git`] | the one way git is run: config overrides that keep a repository from running commands, the worktree link check, commit-id shapes |
-//! | [`child_env`] | the variables no child process may inherit (a source's token and address, gitleaks' config overrides) |
+//! | [`child_env`] | the variables no child process may inherit (a source's token and address, gitleaks' config overrides), and starting a background program without a console window |
+//! | [`pipes`] | reading a child's output pipe into a capped buffer without ever waiting on it for good |
 //! | [`gate_store`] | the app-private, owner-only records that decide whether a gate opens (acknowledgements, verdicts, job plans, workflow state, the active binding), keyed by project and instance |
 //! | [`owner_only`] | files and folders only the current user can open: mode bits on Unix, a single access entry on Windows |
 //! | [`workdir`] | the work folder's own `.gitignore` and the sweep of stale scanner scratch |
@@ -77,12 +78,14 @@ pub mod definition;
 pub mod driver;
 pub mod gate_store;
 pub mod git;
+pub mod glyphs;
 pub mod hosts;
 pub mod images;
 pub mod instance_secrets;
 pub mod intent;
 pub mod jobs;
 pub mod owner_only;
+pub mod pipes;
 pub mod placeholders;
 pub mod planner;
 pub mod ports;

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use app_lib::agent_tools::{Runtime, ToolType, Transport};
 use app_lib::agents::{AgentMeta, Bridge, NsPid};
 use app_lib::registry::{
-    emit_created, CreatedBroadcast, CreatedEvent, EventSink, JsonEvent, Registry, TERM_CREATED,
+    emit_created, CommandOwner, CreatedBroadcast, CreatedEvent, EventSink, JsonEvent, Registry,
+    TERM_CREATED,
 };
 use term_core::actor::ActorConfig;
 use term_core::frame::FRAME_MAGIC;
@@ -289,11 +290,37 @@ fn rail_rows_carry_kind_and_binding_facts_for_each_spawn_kind() {
     let plain = registry
         .create_terminal(cfg(), Arc::new(MockSink::default()), None, "plain".into())
         .expect("spawn");
-    // a project process terminal is a plain spawn claimed by a project
+    // a project's command
     let proc = registry
-        .create_terminal(cfg(), Arc::new(MockSink::default()), None, "proc".into())
+        .start_command(
+            CommandOwner::Project(9),
+            None,
+            cfg(),
+            Arc::new(MockSink::default()),
+            None,
+            "proc".into(),
+            None,
+            None,
+        )
         .expect("spawn");
-    registry.set_project(proc, Some(9));
+    // a workspace command: a command with no project, still never a terminal
+    let ws = registry
+        .start_command(
+            CommandOwner::Workspace,
+            None,
+            cfg(),
+            Arc::new(MockSink::default()),
+            None,
+            "ws".into(),
+            None,
+            None,
+        )
+        .expect("spawn");
+    // a shell opened under a project stays a terminal
+    let shell = registry
+        .create_terminal(cfg(), Arc::new(MockSink::default()), None, "shell".into())
+        .expect("spawn");
+    registry.set_project_shell(shell, 9);
     // an agent (non-docker) bound to a project
     let aid = registry.reserve_id();
     registry
@@ -316,6 +343,12 @@ fn rail_rows_carry_kind_and_binding_facts_for_each_spawn_kind() {
     let proc_row = rows.iter().find(|r| r.base.id == proc).expect("proc row");
     assert_eq!(proc_row.kind, "process");
     assert_eq!(proc_row.project_id, Some(9));
+    let ws_row = rows.iter().find(|r| r.base.id == ws).expect("ws row");
+    assert_eq!(ws_row.kind, "process");
+    assert_eq!(ws_row.project_id, None);
+    let shell_row = rows.iter().find(|r| r.base.id == shell).expect("shell row");
+    assert_eq!(shell_row.kind, "terminal");
+    assert_eq!(shell_row.project_id, Some(9));
     let agent_row = rows.iter().find(|r| r.base.id == aid).expect("agent row");
     assert_eq!(agent_row.kind, "agent");
     assert_eq!(agent_row.project_id, Some(4));
@@ -323,7 +356,54 @@ fn rail_rows_carry_kind_and_binding_facts_for_each_spawn_kind() {
 
     registry.close(plain);
     registry.close(proc);
+    registry.close(ws);
+    registry.close(shell);
     registry.close(aid);
+}
+
+/// A command restarted into the id of its previous run (auto_restart, a
+/// restart) is still its owner's command: the respawn never turns it into a
+/// plain terminal row, for a project's command or the workspace's.
+#[test]
+fn a_restarted_command_is_still_a_command_in_the_rail_rows() {
+    let registry = Registry::default();
+    for owner in [CommandOwner::Project(5), CommandOwner::Workspace] {
+        let first = registry
+            .start_command(
+                owner,
+                None,
+                cfg(),
+                Arc::new(MockSink::default()),
+                None,
+                "cmd".into(),
+                None,
+                None,
+            )
+            .expect("spawn");
+        let again = registry
+            .start_command(
+                owner,
+                Some(first),
+                cfg(),
+                Arc::new(MockSink::default()),
+                None,
+                "cmd".into(),
+                None,
+                None,
+            )
+            .expect("respawn");
+        assert_eq!(again, first, "the restart reuses the command's id");
+        assert!(registry.is_command(again));
+        let rows = registry.list_rows();
+        let row = rows.iter().find(|r| r.base.id == again).expect("row");
+        assert_eq!(row.kind, "process");
+        let project = match owner {
+            CommandOwner::Project(id) => Some(id),
+            CommandOwner::Workspace => None,
+        };
+        assert_eq!(row.project_id, project);
+        registry.close(again);
+    }
 }
 
 /// The created-broadcast seam records every spawn kind with its binding facts

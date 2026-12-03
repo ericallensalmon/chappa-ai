@@ -6,11 +6,12 @@
 // to a few lines rather than truncate, and rows are separated by rules, not
 // boxed. A group's header is one compact line whose fold is remembered.
 //
-// A row is kept light: its only inline control is "Open" (its link, shown
-// on hover and focus) and a "⋯" menu holding its page, its link and every
-// action Rust judged for it, asked for only when the menu opens. Clicking
-// the row opens the PR's page (everything about it, its sections and all
-// its actions), which leaves through the shared back arrow.
+// A row is kept light: its only inline controls are "Open" (its link, shown
+// on hover and focus), a copy button (its `repo#number`, title or link, also
+// on a right-click: `copy_menu.ts`) and a "⋯" menu holding its page, its
+// link and every action Rust judged for it, asked for only when the menu
+// opens. Clicking the row opens the PR's page (everything about it, its
+// sections and all its actions), which leaves through the shared back arrow.
 //
 // Built like the dashboard: the app hands it a plain model on every change
 // and the page repaints only the rows whose content changed (a poll that
@@ -77,6 +78,7 @@ import {
   type SourceViewDeps,
   type Subpage,
 } from "./view_common";
+import { CopyMenu, prCopyId, type CopyData, type CopyRow } from "./copy_menu";
 
 export type { PrsTab } from "./prs_model";
 
@@ -183,7 +185,7 @@ export function prPrimaryTargets(row: PrRow, sources: readonly MergeSource[] | u
 }
 
 /** The width of the actions column while rows carry primary actions. */
-const PRIMARY_ACTS_WIDTH = "minmax(150px,250px)";
+const PRIMARY_ACTS_WIDTH = "minmax(174px,274px)";
 
 interface GroupRefs {
   el: HTMLElement;
@@ -207,6 +209,7 @@ interface RowRefs {
   items: HTMLElement;
   age: HTMLElement;
   open: HTMLButtonElement;
+  copy: HTMLButtonElement;
   more: HTMLButtonElement;
   /** The row's primary actions, beside Open. */
   primary: ActionsCell;
@@ -218,6 +221,7 @@ interface RowRefs {
 interface LayoutRowRefs {
   lr: LayoutRow;
   open: HTMLButtonElement;
+  copy: HTMLButtonElement;
   more: HTMLButtonElement;
   primary: ActionsCell;
   row: PrRow | null;
@@ -250,6 +254,12 @@ export function prAllTargets(row: PrRow, sources: readonly MergeSource[] | undef
   return [...(own?.length === 0 ? [] : prTargets(row).map((t) => (own ? { ...t, only: own } : t))), ...offered];
 }
 
+/** What a PR row copies: `repo#number` as the ID (the repo and number the
+ *  row shows), its title and its link. */
+export function prCopyData(row: PrRow): CopyData {
+  return { id: prCopyId(row.repo, row.number), title: row.title, url: row.url || null };
+}
+
 /** The version a PR's actions are cached under: every source asked. */
 function versionOf(targets: (ActionTarget & { owner?: string })[], versions: Record<string, number>): string {
   const asked = [...new Set(targets.flatMap((t) => (t.owner ? [t.sourceId, t.owner] : [t.sourceId])))];
@@ -275,7 +285,7 @@ export const prGroupFoldKey = (tab: PrsTab, groupId: string): string => `prs-gro
 
 const CSS = `
 .chappa-pr-banners:empty{display:none;}
-.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px var(--dt-acts-w,74px);}
+.chappa-source-view[data-view="prs"] .chappa-dt{--dt-cols:minmax(100px,1.1fr) 52px minmax(180px,3fr) minmax(100px,1.2fr) minmax(96px,1fr) 92px minmax(56px,.7fr) 44px var(--dt-acts-w,98px);}
 .chappa-pr-by,.chappa-pr-why{max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-pr-item{cursor:pointer;background:none;}
 .chappa-pr-item:hover{border-color:var(--ui-accent);}
@@ -323,6 +333,7 @@ export class PrsView {
   private sort: SortState | null | undefined = undefined;
   private readonly body: HTMLElement;
   private readonly menu: RowMenu;
+  private readonly copy: CopyMenu;
   private input: PrsViewInput | null = null;
   /** The deps every part of the page uses: panels stack over this view. */
   private readonly ui: PrsViewDeps;
@@ -337,6 +348,7 @@ export class PrsView {
     this.frame = new ViewFrame("PRs", "prs", () => deps.onClose());
     this.ui = withPanels(() => this.frame, deps);
     this.menu = new RowMenu(this.frame.host, this.ui);
+    this.copy = new CopyMenu(this.frame.host, this.ui);
     this.bannersEl = document.createElement("div");
     this.bannersEl.className = "chappa-pr-banners";
     this.frame.banners.after(this.bannersEl);
@@ -392,7 +404,10 @@ export class PrsView {
   }
 
   setActive(active: boolean): void {
-    if (!active) this.menu.close();
+    if (!active) {
+      this.menu.close();
+      this.copy.close();
+    }
     this.frame.setActive(active);
   }
 
@@ -433,6 +448,7 @@ export class PrsView {
     if (tab === this.tab) return;
     this.tab = tab;
     this.menu.close();
+    this.copy.close();
     this.paint();
   }
 
@@ -448,6 +464,7 @@ export class PrsView {
 
   dispose(): void {
     this.menu.dispose();
+    this.copy.dispose();
     this.frame.dispose();
   }
 
@@ -505,6 +522,7 @@ export class PrsView {
       if (!model[tab as PrsTab].some((g) => g.id === id)) this.groups.delete(key);
     }
     if (this.menu.key !== null && !groups.some((g) => g.rows.some((r) => r.id === this.menu.key))) this.menu.close();
+    if (this.copy.key !== null && !groups.some((g) => g.rows.some((r) => r.id === this.copy.key))) this.copy.close();
     if (this.focused !== null && !all.has(this.focused)) this.focused = null;
     for (const [id, r] of this.rows) r.el.classList.toggle("focused", id === this.focused);
     for (const [id, r] of this.lrows) r.lr.el.classList.toggle("focused", id === this.focused);
@@ -529,6 +547,7 @@ export class PrsView {
     if (columnsChanged) {
       this.sort = undefined;
       this.menu.close();
+      this.copy.close();
       this.rows.clear();
       this.lrows.clear();
       for (const g of this.groups.values()) g.rows.textContent = "";
@@ -537,7 +556,7 @@ export class PrsView {
     else this.table.style.removeProperty("--dt-acts-w");
     if (layout.table) {
       this.table.dataset.layout = "table";
-      const acts = "var(--dt-acts-w,74px)";
+      const acts = "var(--dt-acts-w,98px)";
       this.table.style.setProperty("--lt-cols", gridColumns(layout.columns, acts));
       this.table.style.setProperty("--lt-cols-narrow", gridColumns(layout.columns.slice(0, NARROW_COLUMNS), acts));
     } else {
@@ -580,7 +599,10 @@ export class PrsView {
       if (r.row?.url) openChecked(this.deps, r.row.primary.sourceId, r.row.url);
     });
     r.more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
-    lr.acts.append(r.primary.el, r.open, r.more);
+    const copyOf = (): CopyRow | null => (r.row ? { key: r.row.id, data: prCopyData(r.row) } : null);
+    r.copy = this.copy.button(copyOf);
+    this.copy.bindRow(lr.el, copyOf);
+    lr.acts.append(r.primary.el, r.open, r.copy, r.more);
     lr.el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, lr.title)) this.openPage(r.row.id);
     });
@@ -602,6 +624,7 @@ export class PrsView {
     paintLayoutRow(r.lr, this.layout.columns, this.cellsOf(row, input), row.title, sub, cellLink(this.ui, row.primary.sourceId));
     r.open.hidden = !row.url;
     r.open.title = row.url ? `Open ${row.url}` : "";
+    CopyMenu.paintButton(r.copy, prCopyData(row));
   }
 
   private folded(tab: PrsTab, g: PrGroup): boolean {
@@ -686,10 +709,13 @@ export class PrsView {
       if (r.row?.url) openChecked(this.deps, r.row.primary.sourceId, r.row.url);
     });
     const more = RowMenu.button((btn) => this.toggleMenuOf(r.row, btn));
+    const copyOf = (): CopyRow | null => (r.row ? { key: r.row.id, data: prCopyData(r.row) } : null);
+    const copy = this.copy.button(copyOf);
+    this.copy.bindRow(el, copyOf);
     const primary = new ActionsCell(this.ui);
     primary.el.classList.add("chappa-dt-primary");
-    acts.append(primary.el, open, more);
-    Object.assign(r, { el, repo, forge, number, title, by, why, status, votes, me, comments, items, age, open, more, primary, sig: "", row: null });
+    acts.append(primary.el, open, copy, more);
+    Object.assign(r, { el, repo, forge, number, title, by, why, status, votes, me, comments, items, age, open, copy, more, primary, sig: "", row: null });
     el.addEventListener("click", (e) => {
       if (r.row && rowClickOpens(e, title)) this.openPage(r.row.id);
     });
@@ -750,6 +776,7 @@ export class PrsView {
     r.age.title = row.ageUtc ? new Date(row.ageUtc).toLocaleString() : "";
     r.open.hidden = !row.url;
     r.open.title = row.url ? `Open ${row.url}` : "";
+    CopyMenu.paintButton(r.copy, prCopyData(row));
   }
 
   /** A work item the PR joined: its key, opening the item in Work. */
@@ -792,6 +819,7 @@ export class PrsView {
     const row = this.findRow(id);
     if (!row) return;
     this.menu.close();
+    this.copy.close();
     this.frame.clearSubpages();
     const page = new PrPage(this.ui, this, row, () => this.frame.popSubpage());
     this.page = page;

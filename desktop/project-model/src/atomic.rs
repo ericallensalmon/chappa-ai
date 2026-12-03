@@ -81,6 +81,21 @@ pub fn write_text_atomic(path: &Path, text: &str, tmp_ext: &str) -> Result<(), S
     write_via_temp(path, text, tmp_ext, false)
 }
 
+/// Write `bytes` to a new file at `path`, owner-only on Unix (0600). Never
+/// replaces a file: one already there is an error.
+pub fn write_private_bytes_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)
+}
+
 fn parent_of(path: &Path) -> Result<&Path, String> {
     path.parent()
         .ok_or_else(|| format!("{} has no parent dir", path.display()))
@@ -128,6 +143,66 @@ fn write_via_temp(path: &Path, text: &str, tmp_ext: &str, private: bool) -> Resu
         return Err(e.to_string());
     }
     Ok(())
+}
+
+/// What every platform must do the same: replace the content whole, over an
+/// existing file and a stale temp, and leave no temp behind.
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    fn temps(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn a_private_write_replaces_an_existing_file_whole_and_leaves_no_temp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("projects.json");
+        fs::write(
+            &p,
+            "[{\"old\": true, \"long\": \"xxxxxxxxxxxxxxxxxxxxxxxx\"}]",
+        )
+        .unwrap();
+        write_json_atomic(&p, &serde_json::json!([1])).unwrap();
+        let back: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, serde_json::json!([1]));
+        assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
+    }
+
+    #[test]
+    fn a_stale_temp_from_a_crashed_write_does_not_stop_the_next_one() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        fs::write(p.with_extension("json.tmp"), "half a wri").unwrap();
+        write_json_atomic(&p, &serde_json::json!({"k": 2})).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{\n  \"k\": 2\n}");
+        assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
+    }
+
+    #[test]
+    fn a_shared_write_creates_its_folder_and_replaces_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("proj").join("chappa.yml");
+        write_text_atomic(&p, "a: 1\n", "yml.chappa-tmp").unwrap();
+        write_text_atomic(&p, "b: 2\n", "yml.chappa-tmp").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "b: 2\n");
+        assert!(temps(p.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_new_private_file_never_replaces_one_that_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("kept");
+        write_private_bytes_new(&p, b"first").unwrap();
+        assert!(write_private_bytes_new(&p, b"second").is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"first");
+    }
 }
 
 #[cfg(all(test, unix))]

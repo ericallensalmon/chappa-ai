@@ -45,6 +45,7 @@ pub fn restrict(path: &Path) -> io::Result<()> {
     let run = |args: &[std::ffi::OsString]| -> io::Result<()> {
         let mut cmd = std::process::Command::new(&icacls);
         crate::child_env::scrub(&mut cmd);
+        crate::child_env::no_window(&mut cmd);
         let output = cmd.arg(path).args(args).output()?;
         if output.status.success() {
             Ok(())

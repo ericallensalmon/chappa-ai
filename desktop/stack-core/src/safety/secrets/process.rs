@@ -56,6 +56,7 @@ pub(crate) fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::child_env::scrub(cmd);
+    crate::child_env::no_window(cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| SafetyError::Scanner(format!("could not start {what}: {e}")))?;

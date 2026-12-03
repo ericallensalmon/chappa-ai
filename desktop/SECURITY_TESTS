@@ -662,6 +662,7 @@ an_agents_terminal_may_not_run_an_agent_cli_around_the_allowlist
 an_agent_running_as_another_account_starts_nothing_as_the_person
 an_agent_in_a_container_cannot_start_a_host_terminal_or_a_host_tool
 an_agent_token_cannot_reach_around_the_allowlist_by_env_or_a_terminal
+an_agent_token_cannot_hide_characters_in_env_values
 a_bounded_agent_cannot_start_a_terminal_record_as_the_person
 
 # A contained agent starts only its own tool with the same limits inside
@@ -675,6 +676,52 @@ a_contained_agent_cannot_start_anything_on_the_host_through_its_socket @linux
 # replaced, so a stop cannot be pointed at another row's processes.
 a_spawn_marker_in_the_requested_env_is_replaced_by_the_runs_own
 a_run_marker_in_a_spawn_request_is_replaced_by_the_rows_own
+# Approval prompts show every character that does not draw as itself, with
+# one table on both sides; text handed on unseen (an agent's prompt, an env
+# value, a source's name) refuses those characters; sources whose names
+# look alike are shown apart.
+the_invisible_table_matches_the_one_the_webview_uses
+invisible_covers_tags_fillers_joiners_and_selectors
+mixed_scripts_flags_look_alike_names_only
+look_alike_keys_match_names_that_read_the_same
+a_prompt_with_an_invisible_character_does_not_parse
+env_values_must_be_one_line_of_visible_text
+a_source_name_with_an_invisible_character_is_refused
+sources_whose_labels_look_alike_are_shown_apart
+a_mixed_script_label_shows_its_manifest_id
+# A command's `notify:` is display only and stays out of the trust hash,
+# but leaving it out never hides anything else: a `notify:` line that is
+# part of a command, a stack or the top level, or that comes with any other
+# change, still asks again.
+notify_lines_stay_out_of_the_trust_hash
+a_notify_edit_never_hides_another_change_from_the_trust_hash
+editing_a_commands_notify_outside_the_app_keeps_the_project_trusted
+# A stack's process component is known by its identity (pid and start
+# time), never by a pid alone: a pid now held by another process is not
+# running and is never signalled. Its stop reaches its whole tree by its
+# own marker, asks before it kills, and touches nothing else. It outlives
+# the terminal run that started it: it carries no terminal marker, is no
+# descendant of the run, and leaves a command's job object where the job
+# allows it.
+a_pid_now_held_by_another_process_is_neither_running_nor_stopped
+stopping_a_component_ends_its_whole_tree_including_a_grandchild_whose_parent_exited
+a_component_is_asked_to_stop_before_it_is_killed
+without_its_console_break_a_windows_component_is_only_killed @windows
+a_component_outlives_the_stop_of_the_terminal_run_that_started_it
+a_detached_tree_the_run_started_is_not_the_runs
+a_component_survives_closing_the_job_of_the_command_that_started_it @windows
+a_component_cannot_leave_a_job_that_forbids_it @windows
+# A status script's answer is read even while a process it left holds its
+# output, and what it left is ended with it; a docker call that times out
+# never waits on pipes a process it started still holds.
+a_scripts_answer_is_kept_and_what_it_left_holding_its_output_ends_with_it
+output_read_before_a_pipe_that_stays_open_is_kept_and_the_wait_is_bounded
+a_timed_out_call_returns_even_while_a_process_it_started_holds_its_output
+# A project list that cannot be read is kept as it is (and copied aside),
+# never overwritten with an empty one; a byte-order mark is no reason to
+# lose it.
+an_unreadable_project_list_is_kept_aside_and_never_overwritten
+a_project_list_saved_with_a_byte_order_mark_loads_and_saves
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
@@ -851,6 +898,22 @@ only a trusted source adds, never to itself, never through another adding answer
 an adding source cannot change the stack's components, facts, identity line or buttons
 its buttons, Details actions and panel are asked of and run through the adding source only
 the Details page lists the stack's sections, then the added ones labelled and run through their source
+
+# An agent launch is approved through the trust renderer with hidden
+# characters shown; an endpoint question names the source that acts.
+the invisible-character table is the one the Rust side uses
+tag characters, fillers, joiners and variation selectors are shown, not rendered
+names mixing look-alike scripts are found; one script is not
+the agent prompt dialog shows hidden characters in the prompt and env instead of rendering them
+the agent prompt dialog launches only on the Launch button
+an endpoint question names the acting source first, with hidden characters shown
+an item action on another source's row names the acting source before its filled confirm, and the call names the owner
+warns when a source's name mixes look-alike scripts, and not otherwise
+# A row copied from the source pages carries only what it shows: hidden
+# characters are dropped from an ID or title (and counted), and a link that
+# carries them, spaces or another scheme is refused rather than altered.
+copied text drops hidden characters and says how many; line breaks become spaces
+a link with hidden characters, spaces or another scheme is refused, never altered
 
 [node]
 gh missing gives an empty list and one clear error

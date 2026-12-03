@@ -249,6 +249,14 @@ pub struct ControlSnapshot {
     pub program_status: Option<ProgramStatus>,
 }
 
+/// Whose command a terminal runs ([`Registry::start_command`]): a project's
+/// (the entry is attributed to it) or the workspace's (no project).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandOwner {
+    Project(u32),
+    Workspace,
+}
+
 /// Which durable record a spawn belongs to, and which run it is. Passed INTO
 /// the spawn so the binding exists before the pump can observe an exit (a
 /// command that exits instantly must still land on its record), and so the
@@ -620,13 +628,13 @@ struct Entry {
     agent: Option<AgentMeta>,
     /// Random per spawn (the agent's spawn uuid for agents).
     uuid: String,
-    /// The owning project, when a project process is started into a project
-    /// ([`Registry::set_project`]); agents carry theirs in `agent`.
+    /// The owning project: a project's command ([`Registry::start_command`])
+    /// or a shell opened under it ([`Registry::set_project_shell`]); agents
+    /// carry theirs in `agent`.
     project_id: Option<u32>,
-    /// A plain shell opened under a project ([`Registry::set_project_shell`]):
-    /// it keeps the `"terminal"` row kind, where a project process is a
-    /// `"process"` (its project's command card).
-    project_shell: bool,
+    /// The entry runs a command ([`Registry::start_command`]): its row is the
+    /// command's card, never a terminal row, whoever lists it and whenever.
+    command: bool,
     /// The SHARED sink state the pump reads on every event, so a
     /// mid-life swap ([`Registry::attach_terminal`]) takes effect for the very
     /// next event the actor emits. This is the dock-window primitive:
@@ -1280,6 +1288,7 @@ impl Registry {
             close_on_exit,
             binding,
             origin,
+            None,
         )?;
         if docker {
             self.bridge_waker.wake();
@@ -1494,6 +1503,7 @@ impl Registry {
             close_on_exit,
             binding,
             origin,
+            None,
         )?;
         if docker {
             self.bridge_waker.wake();
@@ -1585,17 +1595,24 @@ impl Registry {
         self.create_terminal_inner(cfg, sink, on_notify, name, None, on_exit, record)
     }
 
-    /// Respawn a process terminal into a SPECIFIC id (auto_restart):
-    /// the frontend keeps one panel/term-id across restarts, so the respawned
+    /// Start a command's run. With `at`, the run goes back into the id the
+    /// previous run had (auto_restart, a restart): the frontend keeps one
+    /// panel/term-id across restarts, so the respawned
     /// actor reuses the same registry key and frames channel. Any entry under
     /// that id is closed first. The old pump is joined before the new spawn,
     /// so the old actor's `Exited` cannot race the fresh one's `Starting`.
     /// Every respawn is a NEW run of the same record: the term id is a
     /// pointer, the record binding's run uuid is the identity.
+    ///
+    /// With `at` empty it is a command's first run, into the next id. The
+    /// entry is a command of `owner` from the moment it exists, so a listing
+    /// taken at any point of the spawn reports it as that command, never as a
+    /// plain terminal a window would file under its terminals.
     #[allow(clippy::too_many_arguments)]
-    pub fn respawn_terminal(
+    pub fn start_command(
         &self,
-        id: TermId,
+        owner: CommandOwner,
+        at: Option<TermId>,
         cfg: ActorConfig,
         sink: Arc<dyn EventSink>,
         on_notify: Option<AppHandle>,
@@ -1603,8 +1620,31 @@ impl Registry {
         on_exit: Option<ExitHandler>,
         record: Option<RecordBinding>,
     ) -> Result<TermId, String> {
-        self.close(id);
-        self.create_terminal_inner(cfg, sink, on_notify, name, Some(id), on_exit, record)
+        if let Some(id) = at {
+            self.close(id);
+        }
+        self.create_terminal_full(
+            cfg,
+            sink,
+            on_notify,
+            name,
+            at,
+            on_exit,
+            None,
+            false,
+            false,
+            record,
+            Origin::person(),
+            Some(owner),
+        )
+    }
+
+    /// Whether entry `id` runs a command (a project's or the workspace's).
+    pub fn is_command(&self, id: TermId) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .is_some_and(|inner| inner.entries.get(&id).is_some_and(|e| e.command))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1630,6 +1670,7 @@ impl Registry {
             false,
             record,
             Origin::person(),
+            None,
         )
     }
 
@@ -1645,7 +1686,7 @@ impl Registry {
         origin: Origin,
     ) -> Result<TermId, String> {
         self.create_terminal_full(
-            cfg, sink, None, name, at, None, None, false, false, None, origin,
+            cfg, sink, None, name, at, None, None, false, false, None, origin, None,
         )
     }
 
@@ -1709,6 +1750,7 @@ impl Registry {
         close_on_exit: bool,
         record: Option<RecordBinding>,
         origin: Origin,
+        command: Option<CommandOwner>,
     ) -> Result<TermId, String> {
         self.admit(&mut cfg, agent.as_ref(), &origin)?;
         let spawned_by = origin.caller.grant().map(|g| g.process_id);
@@ -1730,7 +1772,10 @@ impl Registry {
             set_spawn_marker(&mut cfg.spec.env, &uuid);
         }
         let record = record.map(|binding| binding.record_id);
-        let project_id = agent.as_ref().and_then(|meta| meta.project_id);
+        let project_id = match command {
+            Some(CommandOwner::Project(id)) => Some(id),
+            _ => agent.as_ref().and_then(|meta| meta.project_id),
+        };
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let handle = if nopty {
             // No child of its own — the json transport's
@@ -1771,7 +1816,7 @@ impl Registry {
             agent,
             uuid: uuid.clone(),
             project_id,
-            project_shell: false,
+            command: command.is_some(),
             sink: sink.clone(),
             sink_awaiting_full: sink_awaiting_full.clone(),
             close_on_exit,
@@ -1822,24 +1867,13 @@ impl Registry {
             .map(|entry| entry.handle.clone())
     }
 
-    /// Attribute a terminal to a project (the project-file start path calls this
-    /// right after the spawn). Agents already carry theirs in their meta.
-    pub fn set_project(&self, id: TermId, project_id: Option<u32>) {
-        if let Ok(mut inner) = self.inner.lock() {
-            if let Some(entry) = inner.entries.get_mut(&id) {
-                entry.project_id = project_id;
-            }
-        }
-    }
-
-    /// Attribute a plain shell to the project it was opened under. Unlike
-    /// [`Registry::set_project`] the row stays a `"terminal"`, so the frontend
-    /// files it in the project's terminals section, not as a command card.
+    /// Attribute a plain shell to the project it was opened under. The row
+    /// stays a `"terminal"` (only [`Registry::start_command`] makes a
+    /// command), so the frontend files it in the project's terminals section.
     pub fn set_project_shell(&self, id: TermId, project_id: u32) {
         if let Ok(mut inner) = self.inner.lock() {
             if let Some(entry) = inner.entries.get_mut(&id) {
                 entry.project_id = Some(project_id);
-                entry.project_shell = true;
             }
         }
     }
@@ -3304,7 +3338,7 @@ fn rail_row(id: TermId, entry: &Entry) -> RailRow {
         base: snapshot_of(id, entry),
         kind: if entry.agent.is_some() {
             "agent"
-        } else if entry_project(entry).is_some() && !entry.project_shell {
+        } else if entry.command {
             "process"
         } else {
             "terminal"

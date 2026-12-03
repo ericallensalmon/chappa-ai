@@ -97,9 +97,74 @@ pub struct ProcessDef {
     /// file rather than run with a period nobody wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_grace: Option<u32>,
+    /// What output of this command, while its pane is hidden, earns a
+    /// notice in the sidebar ([`ActivityNotice`]). `None` = the app's
+    /// setting for all commands. Display only: it changes nothing that
+    /// runs, so it is left out of the trust hash ([`trust_file_hash`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<ActivityNotice>,
     /// Keys chappa-ai does not model, preserved verbatim through write-back.
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
+}
+
+/// A command's `notify:` value: which hidden output earns a notice.
+///
+/// ```yaml
+/// notify: prompts   # only a bell, a notification, `blocked`, or an error exit
+/// notify: output    # any output while the pane is hidden
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityNotice {
+    Output,
+    Prompts,
+}
+
+/// The key [`ProcessDef::notify`] is written under.
+const NOTIFY_KEY: &str = "notify:";
+
+/// The hash a project (or workspace) file is trusted by: its content hash,
+/// with every command's `notify:` line left out. A `notify:` value only
+/// decides what the sidebar marks, so changing it must not ask for trust
+/// again.
+///
+/// A line is left out only when doing so is provably harmless: the file
+/// without those lines must parse to exactly the file with every `notify`
+/// cleared (a `notify:` line inside a multi-line command, or one written in
+/// a flow mapping, fails that check). Otherwise, and for a file with no such
+/// line, the hash is the plain content hash, so files without the key keep
+/// the hash their trust records already hold.
+pub fn trust_file_hash(bytes: &[u8]) -> String {
+    match without_notify_lines(bytes) {
+        Some(stripped) => crate::hash::content_hash(stripped.as_bytes()),
+        None => crate::hash::content_hash(bytes),
+    }
+}
+
+/// `bytes` without its indented `notify:` lines, when there are some and
+/// removing them changes nothing but the `notify` values.
+fn without_notify_lines(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut stripped = String::with_capacity(text.len());
+    let mut removed = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start_matches(' ');
+        if body.len() < line.len() && body.starts_with(NOTIFY_KEY) {
+            removed = true;
+        } else {
+            stripped.push_str(line);
+        }
+    }
+    if !removed {
+        return None;
+    }
+    let mut full = ProjectYml::parse(text).ok()?;
+    for def in full.processes.values_mut() {
+        def.notify = None;
+    }
+    let rest = ProjectYml::parse(&stripped).ok()?;
+    (rest == full).then_some(stripped)
 }
 
 /// The longest `stop_grace` a command can ask for, in seconds.
@@ -131,6 +196,7 @@ impl Default for ProcessDef {
             env: IndexMap::new(),
             source: None,
             stop_grace: None,
+            notify: None,
             unknown: IndexMap::new(),
         }
     }
@@ -395,6 +461,8 @@ struct ProcessDefRaw {
     source: Option<SourceOptions>,
     #[serde(default)]
     stop_grace: Option<u32>,
+    #[serde(default)]
+    notify: Option<ActivityNotice>,
     #[serde(flatten)]
     unknown: IndexMap<String, YamlValue>,
 }
@@ -463,6 +531,13 @@ impl ProjectYml {
         Self::load_with_bytes(dir).map(|(yml, hash, _)| (yml, hash))
     }
 
+    /// [`load_result`](Self::load_result) plus the trust hash of the bytes
+    /// parsed ([`trust_file_hash`]): what a trust decision is about, as
+    /// opposed to the content hash a write-back pins.
+    pub fn load_with_trust_hash(dir: &Path) -> Result<(ProjectYml, String), String> {
+        Self::load_with_bytes(dir).map(|(yml, _, bytes)| (yml, trust_file_hash(&bytes)))
+    }
+
     /// [`load_result_with_hash`](Self::load_result_with_hash) plus the bytes
     /// themselves, for a caller that compares this version of the file with
     /// a later one (see [`differs_only_in_name`]).
@@ -526,6 +601,7 @@ impl ProjectYml {
                                 env: p.env,
                                 source: p.source,
                                 stop_grace: p.stop_grace,
+                                notify: p.notify,
                                 unknown: p.unknown,
                             },
                         )
@@ -553,13 +629,14 @@ impl ProjectYml {
     /// Replace `<dir>/chappa.yml` atomically (temp + rename) with this model.
     /// The write-back entry point is `writeback::apply`, which adds the
     /// load-error guard and the one-time backup around this.
-    /// Write the project file atomically; answers the content hash of the
-    /// bytes written, so a caller can trust exactly what it wrote rather
-    /// than whatever the file holds when it looks again.
+    /// Write the project file atomically; answers the trust hash
+    /// ([`trust_file_hash`]) of the bytes written, so a caller can trust
+    /// exactly what it wrote rather than whatever the file holds when it
+    /// looks again.
     pub fn write(&self, dir: &Path) -> Result<String, String> {
         let text = self.to_yaml_string().map_err(|e| e.to_string())?;
         crate::atomic::write_text_atomic(&dir.join(CHAPPA_YML_NAME), &text, "yml.chappa-tmp")?;
-        Ok(crate::hash::content_hash(text.as_bytes()))
+        Ok(trust_file_hash(text.as_bytes()))
     }
 
     // ---- the mutation operations behind the command menu ---------
@@ -923,6 +1000,7 @@ processes:
                         source: None,
                         unknown: IndexMap::new(),
                         stop_grace: None,
+                        notify: None,
                     },
                 ),
                 (
@@ -937,6 +1015,7 @@ processes:
                         source: None,
                         unknown: IndexMap::new(),
                         stop_grace: None,
+                        notify: None,
                     },
                 ),
                 (
@@ -951,6 +1030,7 @@ processes:
                         source: None,
                         unknown: IndexMap::new(),
                         stop_grace: None,
+                        notify: None,
                     },
                 ),
             ]
@@ -1376,6 +1456,121 @@ processes:
             ..ProcessDef::default()
         };
         assert!(yml.add_process(dir.path(), "slow", too_long).is_err());
+    }
+
+    /// `notify:` reads as one of its two words, round-trips as written, is
+    /// absent unless written, and any other value refuses the file.
+    #[test]
+    fn notify_round_trips_and_refuses_an_unknown_word() {
+        let yml = ProjectYml::parse(
+            "processes:
+  web:
+    command: npm run dev
+    notify: output
+  quiet:
+    command: x
+    notify: prompts
+  plain:
+    command: y
+",
+        )
+        .unwrap();
+        assert_eq!(yml.processes["web"].notify, Some(ActivityNotice::Output));
+        assert_eq!(yml.processes["quiet"].notify, Some(ActivityNotice::Prompts));
+        assert_eq!(yml.processes["plain"].notify, None);
+        let text = yml.to_yaml_string().unwrap();
+        assert!(text.contains("notify: output"), "{text}");
+        assert!(text.contains("notify: prompts"), "{text}");
+        assert_eq!(text.matches("notify").count(), 2, "{text}");
+        assert_eq!(ProjectYml::parse(&text).unwrap(), yml);
+        assert!(ProjectYml::parse("processes:\n  a:\n    command: x\n    notify: loud\n").is_err());
+        // Not a spawn input: a running command is not restarted for it.
+        let quiet = ProcessDef {
+            notify: Some(ActivityNotice::Prompts),
+            ..yml.processes["plain"].clone()
+        };
+        assert!(yml.processes["plain"].runtime_eq(&quiet));
+    }
+
+    const TRUSTED: &str = "# team file
+name: web
+processes:
+  dev:
+    command: npm run dev
+    auto_start: true
+  test:
+    command: npm test
+";
+
+    /// Adding, changing or removing a command's `notify:` line leaves the
+    /// trust hash as it was; a file without the key keeps its plain content
+    /// hash, so existing trust records stay valid.
+    #[test]
+    fn notify_lines_stay_out_of_the_trust_hash() {
+        let plain = trust_file_hash(TRUSTED.as_bytes());
+        assert_eq!(plain, crate::hash::content_hash(TRUSTED.as_bytes()));
+        let with_notify = [
+            TRUSTED.replace(
+                "    auto_start: true\n",
+                "    auto_start: true\n    notify: output\n",
+            ),
+            TRUSTED.replace(
+                "    auto_start: true\n",
+                "    notify: prompts\n    auto_start: true\n",
+            ),
+            TRUSTED.replace("npm test\n", "npm test\n    notify: output   # noisy\n"),
+            format!("{TRUSTED}    notify: prompts\n"),
+        ];
+        for text in &with_notify {
+            assert_ne!(
+                crate::hash::content_hash(text.as_bytes()),
+                plain,
+                "the fixture must change the bytes"
+            );
+            assert_eq!(trust_file_hash(text.as_bytes()), plain, "{text}");
+        }
+    }
+
+    /// Everything else still changes the trust hash, also when it arrives
+    /// together with a `notify:` edit, and a `notify:` line that is part of
+    /// something else (a multi-line command, a stack definition, the top
+    /// level) is never left out.
+    #[test]
+    fn a_notify_edit_never_hides_another_change_from_the_trust_hash() {
+        let plain = trust_file_hash(TRUSTED.as_bytes());
+        // Another change rides along with the notify line: the line is left
+        // out, the change is not.
+        let both = TRUSTED
+            .replace(
+                "    auto_start: true\n",
+                "    auto_start: true\n    notify: output\n",
+            )
+            .replace("npm run dev", "npm run evil");
+        assert_ne!(trust_file_hash(both.as_bytes()), plain);
+        let changed = [
+            // The line is text of a multi-line command.
+            TRUSTED.replace(
+                "    command: npm test\n",
+                "    command: |\n      npm test\n      notify: output\n",
+            ),
+            // Top-level: an unknown key, kept and hashed.
+            format!("notify: output\n{TRUSTED}"),
+            // Under a key the app does not model.
+            format!("{TRUSTED}stacks:\n  db:\n    notify: output\n"),
+            // A value that is not one of the two words fails the parse.
+            TRUSTED.replace(
+                "    auto_start: true\n",
+                "    auto_start: true\n    notify: loud\n",
+            ),
+        ];
+        for text in &changed {
+            assert_ne!(trust_file_hash(text.as_bytes()), plain, "{text}");
+            assert_eq!(
+                trust_file_hash(text.as_bytes()),
+                crate::hash::content_hash(text.as_bytes()),
+                "nothing may be left out of {text}"
+            );
+        }
     }
 
     /// A source's `root:` reads as written, absent and null read as unset,

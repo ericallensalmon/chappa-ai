@@ -334,7 +334,8 @@ pub fn node_guard_version(program: &Path) -> Option<String> {
 }
 
 fn probe(program: &Path) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut cmd = Command::new(program);
+    let mut child = stack_core::child_env::no_window(&mut cmd)
         .args(["--permission", "-e", PROBE_JS])
         .env_remove("NODE_OPTIONS")
         .stdin(Stdio::null())

@@ -265,23 +265,60 @@ pub struct ProjectStore {
     /// project, for this run only (never saved): the trust carried across
     /// an own write covers these bytes, not a later read of the file.
     written: std::collections::HashMap<u32, String>,
+    /// Why the file on disk could not be read, while it cannot. The store
+    /// is then empty and writes nothing (see [`ProjectStore::new`]).
+    load_error: Option<String>,
 }
 
 impl ProjectStore {
-    /// `path` is the projects.json location (injected for tests). A missing or
-    /// unreadable file is an empty store, not an error.
+    /// `path` is the projects.json location (injected for tests). A missing
+    /// (or empty) file is an empty store. A file that is there but cannot
+    /// be read or parsed is the person's whole project list in a shape this
+    /// build does not understand (hand-edited, written by another version,
+    /// saved with a byte-order mark by an editor): the store loads empty,
+    /// a copy of the file is kept beside it, [`ProjectStore::load_error`]
+    /// says what happened, and every write is refused, so the file is never
+    /// overwritten with a list that lost its projects. Once the file reads
+    /// again, [`ProjectStore::reload`] clears it. A leading UTF-8 byte-order
+    /// mark is accepted.
     pub fn new(path: PathBuf) -> Self {
-        let projects = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<Project>>(&text).ok())
-            .unwrap_or_default();
+        let (projects, load_error) = match fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+            Err(e) => (
+                Vec::new(),
+                Some(format!("{} cannot be read: {e}", path.display())),
+            ),
+            Ok(bytes) => match parse_projects(&bytes) {
+                Ok(projects) => (projects, None),
+                Err(e) => {
+                    let kept = match keep_aside(&path, &bytes) {
+                        Ok(copy) => format!("a copy is kept as {}", copy.display()),
+                        Err(e) => format!("no copy could be kept ({e})"),
+                    };
+                    (
+                        Vec::new(),
+                        Some(format!(
+                            "{} could not be read ({e}); it is left as it is and {kept}. Projects cannot be added or changed until it reads again",
+                            path.display()
+                        )),
+                    )
+                }
+            },
+        };
         let next_id = projects.iter().map(|p| p.id).max().map_or(1, |m| m + 1);
         Self {
             path,
             projects,
             next_id,
             written: Default::default(),
+            load_error,
         }
+    }
+
+    /// Why the project list could not be read, while it cannot: the app
+    /// shows it, and nothing is written until it is resolved.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     /// Reload from disk (discards in-memory changes). Used when the store may
@@ -310,6 +347,7 @@ impl ProjectStore {
         name: String,
         icon: Option<String>,
     ) -> Result<Project, String> {
+        self.writable()?;
         if let Some(existing) = self.find_by_path(&path) {
             return Ok(existing.clone());
         }
@@ -363,12 +401,12 @@ impl ProjectStore {
     /// the person trusted the project (`None`: it names none), so the next
     /// trust prompt can show what changed since. Written only when it
     /// differs.
-    /// Remember the content hash of the project file just written for `id`.
+    /// Remember the trust hash of the project file just written for `id`.
     pub fn note_written(&mut self, id: u32, hash: String) {
         self.written.insert(id, hash);
     }
 
-    /// The content hash of the project file this app last wrote for `id`
+    /// The trust hash of the project file this app last wrote for `id`
     /// during this run.
     pub fn last_written(&self, id: u32) -> Option<&str> {
         self.written.get(&id).map(String::as_str)
@@ -892,9 +930,59 @@ impl ProjectStore {
         })
     }
 
+    /// Refused while the file on disk could not be read.
+    fn writable(&self) -> Result<(), String> {
+        match &self.load_error {
+            Some(e) => Err(format!("nothing was saved: {e}")),
+            None => Ok(()),
+        }
+    }
+
     fn save(&self) -> Result<(), String> {
+        self.writable()?;
         crate::atomic::write_json_atomic(&self.path, &self.projects)
     }
+}
+
+/// The UTF-8 byte-order mark some editors put at the start of a file.
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
+/// The project list in `bytes`: JSON, with a leading UTF-8 byte-order mark
+/// allowed; nothing but whitespace is an empty list.
+fn parse_projects(bytes: &[u8]) -> Result<Vec<Project>, String> {
+    let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
+/// Copy the unreadable `bytes` of `path` beside it (once per content), so
+/// nothing the person had is lost whatever happens to the file next.
+fn keep_aside(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "projects.json".into());
+    let prefix = format!("{name}.unreadable-");
+    let dir = path.parent().unwrap_or(Path::new("."));
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let kept = entry.path();
+            let same_name = entry.file_name().to_string_lossy().starts_with(&prefix);
+            if same_name && fs::read(&kept).is_ok_and(|k| k == bytes) {
+                return Ok(kept);
+            }
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let copy = dir.join(format!("{prefix}{stamp}"));
+    crate::atomic::write_private_bytes_new(&copy, bytes)?;
+    Ok(copy)
 }
 
 /// The records of one project row (see [`ProjectStore::records_of`]).
@@ -1918,5 +2006,85 @@ mod tests {
             .set_notification_level(99, None, Some("all".into()))
             .is_err());
         assert!(store.set_notification_level(99, None, None).is_err());
+    }
+
+    #[test]
+    fn a_project_list_saved_with_a_byte_order_mark_loads_and_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        let mut store = ProjectStore::new(path.clone());
+        store
+            .add("/projects/app".into(), "app".into(), None)
+            .unwrap();
+        let mut bytes = UTF8_BOM.to_vec();
+        bytes.extend(fs::read(&path).unwrap());
+        fs::write(&path, &bytes).unwrap();
+        let mut store = ProjectStore::new(path.clone());
+        assert_eq!(store.load_error(), None);
+        assert_eq!(store.list().len(), 1);
+        let p = store
+            .add("/projects/other".into(), "other".into(), None)
+            .unwrap();
+        assert_eq!(p.id, 2, "the next id follows the loaded rows");
+    }
+
+    #[test]
+    fn an_unreadable_project_list_is_kept_aside_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        let broken = b"[{\"id\": 1, \"name\": \"app\", \"path\": \"/projects/app\", }]".to_vec();
+        fs::write(&path, &broken).unwrap();
+        let kept_copies = || -> Vec<PathBuf> {
+            fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains("projects.json.unreadable-"))
+                .collect()
+        };
+
+        let mut store = ProjectStore::new(path.clone());
+        let why = store
+            .load_error()
+            .expect("the error is surfaced")
+            .to_string();
+        assert!(why.contains("could not be read"), "{why}");
+        assert!(store.list().is_empty());
+        // Nothing is written over it: not by an add, which would otherwise
+        // start again at id 1 and replace the whole list.
+        let err = store
+            .add("/projects/new".into(), "new".into(), None)
+            .unwrap_err();
+        assert!(err.contains("nothing was saved"), "{err}");
+        assert!(store.list().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), broken);
+        // A copy is kept beside it, once per content.
+        let copies = kept_copies();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(fs::read(&copies[0]).unwrap(), broken);
+        assert!(why.contains(&*copies[0].display().to_string()), "{why}");
+        let again = ProjectStore::new(path.clone());
+        assert!(again.load_error().is_some());
+        assert_eq!(kept_copies().len(), 1);
+
+        // Once the file reads again, the store works again.
+        fs::write(&path, b"[]").unwrap();
+        store.reload();
+        assert_eq!(store.load_error(), None);
+        store
+            .add("/projects/new".into(), "new".into(), None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_missing_or_empty_project_list_is_an_empty_store_that_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        let mut store = ProjectStore::new(path.clone());
+        assert_eq!(store.load_error(), None);
+        store.add("/projects/a".into(), "a".into(), None).unwrap();
+        fs::write(&path, " \r\n\t").unwrap();
+        let mut store = ProjectStore::new(path.clone());
+        assert_eq!(store.load_error(), None);
+        store.add("/projects/a".into(), "a".into(), None).unwrap();
     }
 }

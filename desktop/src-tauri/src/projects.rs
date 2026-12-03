@@ -57,8 +57,8 @@ use term_core::stop::StopControl;
 use crate::coordination::Coordination;
 use crate::records::RunLedger;
 use crate::registry::{
-    actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CreatedEvent, ExitHandler,
-    GracefulStop, RecordBinding, Registry, TermId,
+    actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CommandOwner, CreatedEvent,
+    ExitHandler, GracefulStop, RecordBinding, Registry, TermId,
 };
 use crate::roots::{Root, RootKind};
 use crate::scan_config::ScanConfigSource;
@@ -517,6 +517,12 @@ impl Projects {
         // writes no file. A lasting chappa.yml that fails to parse logs here;
         // it surfaces in the UI on open, exactly as the load error.
         let mut store = ProjectStore::new(config_dir.join("projects.json"));
+        if let Some(why) = store.load_error() {
+            // The list is empty and nothing is written until the file
+            // reads again; the person must know why their projects are gone.
+            log::error!("the project list: {why}");
+            show_load_error(app, why.to_owned());
+        }
         match project_model::native::migrate(&mut store) {
             Ok(errors) => {
                 for (id, e) in errors {
@@ -1226,25 +1232,18 @@ fn spawn_process(
         proc.generation,
     );
     let record_id = record.as_ref().map(|r| r.record_id.clone());
-    let created = match proc.term_id {
-        Some(id) => registry.respawn_terminal(
-            id,
-            cfg,
-            Arc::new(ChannelSink::new(channel, app.clone())),
-            Some(app.clone()),
-            name.to_owned(),
-            Some(on_exit),
-            record,
-        ),
-        None => registry.create_terminal_with_exit(
-            cfg,
-            Arc::new(ChannelSink::new(channel, app.clone())),
-            Some(app.clone()),
-            name.to_owned(),
-            Some(on_exit),
-            record,
-        ),
-    };
+    // The entry is this project's command from birth (never a plain
+    // terminal, not even for the moment before a later attribution).
+    let created = registry.start_command(
+        CommandOwner::Project(project_id),
+        proc.term_id,
+        cfg,
+        Arc::new(ChannelSink::new(channel, app.clone())),
+        Some(app.clone()),
+        name.to_owned(),
+        Some(on_exit),
+        record,
+    );
     let term_id = match created {
         Ok(term_id) => term_id,
         Err(e) => {
@@ -1260,9 +1259,6 @@ fn spawn_process(
         // the identity check; the registry row is just "starting" meanwhile.
         sources.launched(&root, name, term_id);
     }
-    // The control snapshot (and timer name resolution) know
-    // which project owns this terminal.
-    registry.set_project(term_id, Some(project_id));
     // A command: a stop gives it the grace period to clean up.
     registry.set_graceful_stop(term_id);
     // Every successful project-process create — first spawn AND
@@ -2004,7 +2000,7 @@ fn carry_trust_across_rename(
         return false;
     }
     let previous_hash = crate::stack_trust::project_trust_hash(
-        &project_model::hash::content_hash(previous),
+        &project_model::yml::trust_file_hash(previous),
         stacks,
         scan,
         scripts,
@@ -2148,7 +2144,7 @@ pub fn open_project(
     } else {
         // Parse and hash ONE read of the file: the hash the trust prompt
         // carries must describe exactly the definitions it lists.
-        let (yml, file_hash, bytes) = ProjectYml::load_with_bytes(&root).map_err(|e| {
+        let (yml, _, bytes) = ProjectYml::load_with_bytes(&root).map_err(|e| {
             format!(
                 "cannot load {} in {}: {e}",
                 project_model::yml::CHAPPA_YML_NAME,
@@ -2161,8 +2157,12 @@ pub fn open_project(
         let scan = ScanConfigSource::of(&root, &yml);
         let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
         content_paths = covered_paths(&root, &scripts, &stacks);
-        let yml_hash =
-            crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
+        let yml_hash = crate::stack_trust::project_trust_hash(
+            &project_model::yml::trust_file_hash(&bytes),
+            &stacks,
+            scan.as_ref(),
+            &scripts,
+        );
         // Trust is read here, while `store`'s borrow of `inner` is still live —
         // below we need `inner` mutably for the runtime swap.
         let trust_pending = !trusted_content(store, id, &yml_hash);
@@ -2405,7 +2405,7 @@ pub fn confirm_project_trust(
         // definitions, the gitleaks config and the bytes of the files the
         // commands and the stacks run. What is trusted (and kept
         // to explain a later change) is exactly this read.
-        let (yml, read) = ProjectYml::load_result_with_hash(&root).map_err(|e| {
+        let (yml, read) = ProjectYml::load_with_trust_hash(&root).map_err(|e| {
             format!(
                 "cannot hash {} in {}: {e}",
                 project_model::yml::CHAPPA_YML_NAME,
@@ -2707,6 +2707,10 @@ pub struct ProcessDefDto {
     /// and every save would reorder the file's env block.
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// The command's `notify:` (`null` = the app's setting). The editor
+    /// always sends what its picker shows, so `null` removes the key.
+    #[serde(default)]
+    pub notify: Option<project_model::yml::ActivityNotice>,
 }
 
 fn default_true() -> bool {
@@ -2741,6 +2745,7 @@ impl ProcessDefDto {
                 source: None,
                 unknown: IndexMap::new(),
                 stop_grace: None,
+                notify: self.notify,
             },
         )
     }
@@ -3018,7 +3023,7 @@ fn source_definitions(
     if !root.join(project_model::yml::CHAPPA_YML_NAME).exists() {
         return Ok((IndexMap::new(), false));
     }
-    let (yml, file_hash) = ProjectYml::load_result_with_hash(&root).map_err(|e| {
+    let (yml, file_hash) = ProjectYml::load_with_trust_hash(&root).map_err(|e| {
         format!(
             "cannot read {} of project {id}: {e}",
             project_model::yml::CHAPPA_YML_NAME
@@ -3137,6 +3142,18 @@ pub fn set_project_secret_scan(
 /// "Never write while a load error is outstanding." The write-back re-checks
 /// by loading fresh; this is the early, cheaper refusal with the recorded
 /// reason.
+/// Tell the person the project list could not be read: it was left as it
+/// is (a copy kept beside it), and projects cannot be added or changed
+/// until it reads again.
+fn show_load_error(app: &AppHandle, why: String) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    app.dialog()
+        .message(why)
+        .title("The project list could not be read")
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
+}
+
 fn refuse_while_load_error(inner: &Inner, id: u32) -> Result<(), String> {
     let root = inner
         .store
@@ -3174,11 +3191,16 @@ pub(crate) struct TrustSnapshot {
 fn trusted_snapshot(inner: &Inner, id: u32) -> Option<TrustSnapshot> {
     let store = inner.store.as_ref().unwrap();
     let root = store.get(id).map(|p| p.path.clone())?;
-    let (yml, file_hash) = ProjectYml::load_result_with_hash(&root).ok()?;
+    let (yml, file_hash, bytes) = ProjectYml::load_with_bytes(&root).ok()?;
     let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
     let scan = ScanConfigSource::of(&root, &yml);
     let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
-    let hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
+    let hash = crate::stack_trust::project_trust_hash(
+        &project_model::yml::trust_file_hash(&bytes),
+        &stacks,
+        scan.as_ref(),
+        &scripts,
+    );
     trusted_content(store, id, &hash).then_some(TrustSnapshot {
         file_hash,
         stacks,
@@ -3624,7 +3646,7 @@ fn stack_refusal_of(
             .iter()
             .find_map(|(def, trusted)| crate::stack_trust::refusal(root, def, trusted.as_deref())),
         None => {
-            let (yml, file_hash) = ProjectYml::load_result_with_hash(root).ok()?;
+            let (yml, file_hash) = ProjectYml::load_with_trust_hash(root).ok()?;
             let stacks = crate::stack_trust::stack_sources(root, &yml.processes);
             if !stacks.iter().any(|s| command.is_none_or(|c| c == s.name)) {
                 return None;
@@ -3747,7 +3769,7 @@ fn reload_locked(
     let settings = inner.launch_settings();
     // The process source is chappa.yml, always — load it, hash it,
     // and gate on trust.
-    let (yml, file_hash, bytes) = match ProjectYml::load_with_bytes(&root) {
+    let (yml, _, bytes) = match ProjectYml::load_with_bytes(&root) {
         Ok(loaded) => loaded,
         Err(e) => {
             if let Some(runtime) = inner.runtimes.get_mut(&id) {
@@ -3761,8 +3783,12 @@ fn reload_locked(
     let scan = ScanConfigSource::of(&root, &yml);
     let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
     let content_paths = covered_paths(&root, &scripts, &stacks);
-    let new_hash =
-        crate::stack_trust::project_trust_hash(&file_hash, &stacks, scan.as_ref(), &scripts);
+    let new_hash = crate::stack_trust::project_trust_hash(
+        &project_model::yml::trust_file_hash(&bytes),
+        &stacks,
+        scan.as_ref(),
+        &scripts,
+    );
     let trust_hash = new_hash.clone();
     // Trust is per CONTENT HASH, not a one-time
     // gate at open. Content we have not confirmed — an external edit, an
@@ -4030,10 +4056,18 @@ fn start_yml_reload_consumer(
             // lock; the watcher's echo of that write carries the same content
             // hash and is skipped, so the frontend sees ONE reload per edit.
             // A load error keeps the runtime hash stale, so retries still run.
+            // The bytes are compared too: an edit of a command's `notify:`
+            // leaves the trust hash as it was, and must still reach the rows.
             let same_content = inner.runtimes.get(&id).is_some_and(|r| {
                 r.load_error.is_none()
                     && crate::stack_trust::trust_hash_on_disk(&r.root)
                         .is_some_and(|h| h == r.yml_hash)
+                    && r.loaded_bytes
+                        .as_deref()
+                        .map(project_model::hash::content_hash)
+                        == project_model::hash::file_content_hash(
+                            &r.root.join(project_model::yml::CHAPPA_YML_NAME),
+                        )
             });
             if same_content {
                 continue;
@@ -4797,6 +4831,8 @@ pub struct ProjectProcessDto {
     /// A clean stop is under way: the row reads "Stopping…" and offers
     /// Force stop until it is over.
     pub stopping: bool,
+    /// The command's `notify:` as written (`null` = the app's setting).
+    pub notify: Option<project_model::yml::ActivityNotice>,
 }
 
 impl ProjectProcessDto {
@@ -4832,6 +4868,7 @@ impl ProjectProcessDto {
             record_id: record.and_then(|r| r.record_id.clone()),
             last_run: record.and_then(|r| r.last_run.as_ref().map(Run::head)),
             stopping: p.stopping,
+            notify: p.def.notify,
         }
     }
 }

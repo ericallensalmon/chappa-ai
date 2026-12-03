@@ -206,7 +206,7 @@ pub fn command_scripts<'a>(
 /// The trust hash of what is on disk now, `None` without a readable
 /// `chappa.yml`.
 pub fn trust_hash_on_disk(root: &Path) -> Option<String> {
-    let (yml, file_hash) = ProjectYml::load_result_with_hash(root).ok()?;
+    let (yml, file_hash) = ProjectYml::load_with_trust_hash(root).ok()?;
     Some(project_trust_hash(
         &file_hash,
         &stack_sources(root, &yml.processes),

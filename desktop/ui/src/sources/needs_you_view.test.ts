@@ -183,3 +183,57 @@ describe("NeedsYouView", () => {
     v.dispose();
   });
 });
+
+describe("NeedsYouView: copying a row", () => {
+  const formats = (v: NeedsYouView): string[] => [...v.host.querySelectorAll<HTMLElement>(".chappa-copy-item")].map((i) => i.dataset.format!);
+  const rightClick = (el: Element): void => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const clips: string[] = [];
+  beforeEach(() => {
+    clips.length = 0;
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async (t: string) => void clips.push(t)) }, configurable: true });
+  });
+
+  it("work items copy their key, PRs repo#number, attention items their id; a link only when the row has one", async () => {
+    const v = new NeedsYouView(deps());
+    v.update({ model: buildNeedsYou(fixtureInput()), versions: {} });
+    rightClick(row(v, "work:fx|ABC-1"));
+    expect(formats(v)).toEqual(["id-title", "id", "link", "rich"]);
+    v.host.querySelector<HTMLButtonElement>('.chappa-copy-item[data-format="id-title"]')!.click();
+    rightClick(row(v, "pr:github/owner/repo/#1"));
+    v.host.querySelector<HTMLButtonElement>('.chappa-copy-item[data-format="id"]')!.click();
+    rightClick(row(v, "att:fx|nightly-build-1"));
+    expect(formats(v)).toEqual(["id-title", "id", "link", "rich"]);
+    v.host.querySelector<HTMLButtonElement>('.chappa-copy-item[data-format="link"]')!.click();
+    await FLUSH();
+    expect(clips).toEqual(["ABC-1 Add a health route to api", "owner/repo#1", "https://registry.example/owner/repo/actions/runs/1"]);
+    // An attention item that opens a view, not a link: no link formats.
+    rightClick(row(v, "att:fx|incident-1"));
+    expect(formats(v)).toEqual(["id-title", "id"]);
+    v.dispose();
+  });
+
+  it("a terminal row has nothing to copy: no menu, and its copy button keeps its place unseen", () => {
+    const v = new NeedsYouView(deps());
+    v.update({ model: buildNeedsYou(fixtureInput()), versions: {} });
+    const t = row(v, "term:term:4");
+    rightClick(t);
+    expect(v.host.querySelector(".chappa-copy-menu")).toBeNull();
+    const btn = t.querySelector<HTMLButtonElement>(".chappa-dt-copy")!;
+    expect(btn.hidden).toBe(false);
+    expect(btn.dataset.empty).toBe("");
+    v.dispose();
+  });
+
+  it("Ctrl+C on a focused row copies its ID and title", async () => {
+    const v = new NeedsYouView(deps());
+    document.body.appendChild(v.host);
+    v.update({ model: buildNeedsYou(fixtureInput()), versions: {} });
+    const r = row(v, "att:fx|plain-1");
+    r.focus();
+    expect(document.activeElement).toBe(r);
+    r.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true }));
+    await FLUSH();
+    expect(clips).toEqual(["plain-1 Certificate expires soon"]);
+    v.dispose();
+  });
+});

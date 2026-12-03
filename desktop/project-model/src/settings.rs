@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::yml::ActivityNotice;
+
 /// One shell profile: a display name, a full command LINE, and the
 /// enable toggle the new-terminal menu filters on.
 ///
@@ -178,6 +180,11 @@ fn default_agent_stale_after_s() -> u32 {
 /// run). 0 stops at once, with no Ctrl+C; clamped to 0 ..= 60. Force stop
 /// always skips the rest of the period.
 pub const STOP_GRACE_S_RANGE: (u32, u32) = (0, 60);
+/// How many rows the sidebar's ACTIVE list has room for.
+pub const ACTIVE_ROWS_RANGE: (u8, u8) = (2, 20);
+fn default_active_rows() -> u8 {
+    5
+}
 fn default_command_stop_grace_s() -> u32 {
     3
 }
@@ -420,6 +427,18 @@ impl<'de> Deserialize<'de> for Density {
     }
 }
 
+/// `command_activity_notice` on the wire: a bad value (a hand edit) loads as
+/// the default, `prompts`, instead of failing the whole file.
+fn deserialize_activity_notice<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ActivityNotice, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("output") => ActivityNotice::Output,
+        _ => ActivityNotice::Prompts,
+    })
+}
+
 /// `secret_scan_before_agents` on the wire: `true`, `false`, or `null` for
 /// "automatic" (on when a scanner is installed). A non-boolean hand edit
 /// reads as automatic rather than failing the parse.
@@ -574,6 +593,16 @@ pub struct Settings {
     /// FRONTEND-ONLY consumer; anything else loads as empty.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub theme_name: String,
+    /// How many rows the sidebar's ACTIVE list shows before it scrolls. The
+    /// list keeps that height whatever runs, so the sections under it do not
+    /// move. FRONTEND-ONLY consumer.
+    pub active_rows: u8,
+    /// What hidden output of a command earns a notice, for every command
+    /// whose `chappa.yml` entry names none (`notify:`). Default `prompts`:
+    /// a bell, a notification, `blocked`, or an exit with an error, not
+    /// every line a server logs. FRONTEND-ONLY consumer.
+    #[serde(deserialize_with = "deserialize_activity_notice")]
+    pub command_activity_notice: ActivityNotice,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -625,6 +654,8 @@ impl Default for Settings {
             theme: Theme::default(),
             density: Density::default(),
             theme_name: String::new(),
+            active_rows: default_active_rows(),
+            command_activity_notice: ActivityNotice::Prompts,
         }
     }
 }
@@ -689,6 +720,9 @@ impl Settings {
         self.timer_retention_hours = self
             .timer_retention_hours
             .clamp(TIMER_RETENTION_HOURS_RANGE.0, TIMER_RETENTION_HOURS_RANGE.1);
+        self.active_rows = self
+            .active_rows
+            .clamp(ACTIVE_ROWS_RANGE.0, ACTIVE_ROWS_RANGE.1);
         for grace in [
             &mut self.command_stop_grace_s,
             &mut self.job_stop_grace_s,
@@ -1162,6 +1196,40 @@ mod tests {
             "false survives set + restart"
         );
         assert!(reopened.get().copy_on_select, "unrelated fields untouched");
+    }
+
+    /// The ACTIVE list's height defaults to five rows and is clamped; the
+    /// command notice defaults to prompts, and a word it does not know
+    /// loads as that default without resetting anything else.
+    #[test]
+    fn active_rows_and_the_command_notice_default_clamp_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!(d.active_rows, 5);
+        assert_eq!(d.command_activity_notice, ActivityNotice::Prompts);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"activeRows": 99, "commandActivityNotice": "output", "fontSize": 15}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::new(path.clone());
+        let s = store.get();
+        assert_eq!(s.active_rows, ACTIVE_ROWS_RANGE.1);
+        assert_eq!(s.command_activity_notice, ActivityNotice::Output);
+        std::fs::write(
+            &path,
+            r#"{"activeRows": 0, "commandActivityNotice": "loud", "fontSize": 15}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::new(path);
+        let s = store.get();
+        assert_eq!(s.active_rows, ACTIVE_ROWS_RANGE.0);
+        assert_eq!(s.command_activity_notice, ActivityNotice::Prompts);
+        assert_eq!(s.font_size, 15, "the rest of the file still loads");
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["commandActivityNotice"], "prompts");
+        assert_eq!(json["activeRows"], 5);
     }
 
     #[test]

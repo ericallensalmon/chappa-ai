@@ -60,8 +60,8 @@ use crate::registry::{
 use crate::roots::{check_cwd, Root};
 use crate::settings::SettingsState;
 use crate::sources::actions::{
-    action_verdict, agent_launch_hash, check_input_values, reject_controls, resolve_tool,
-    validate_env, NoteRule, SourceAction, VerdictContext,
+    action_verdict, agent_launch_hash, check_env_values, check_input_values, reject_hidden,
+    resolve_tool, validate_env, NoteRule, SourceAction, VerdictContext,
 };
 use crate::sources::{
     iso_utc, main_window_only, ActionDto, CallActor, CallTarget, JobRecord, PromptPolicy,
@@ -562,7 +562,8 @@ fn run_found(
             let tool = resolve_tool(&tools, tool.as_deref())?;
             let cwd = check_cwd(&roots, &cwd).into_result()?;
             validate_env(&env)?;
-            reject_controls("the prompt", &prompt)?;
+            check_env_values(&env)?;
+            reject_hidden("the prompt", &prompt)?;
             // Approval is of the exact launch, not of the action id: the
             // payload may have been replaced (or the id reused on another
             // row) since the dialog drew its text.
@@ -615,6 +616,7 @@ fn run_found(
         } => {
             let cwd = check_cwd(&roots, &cwd).into_result()?;
             validate_env(&env)?;
+            check_env_values(&env)?;
             let term_id = spawn_terminal_row(
                 deps, &info, &label, &command, &cwd, &env, &actor, None, None,
             )?;
@@ -839,6 +841,7 @@ pub fn parse_run_block(run: &Value) -> Result<RunBlock, String> {
         Some(_) => return Err("the job's `run.env` must be an object of strings".into()),
     }
     validate_env(&env)?;
+    check_env_values(&env)?;
     let stop_grace = match run.get("stopGrace") {
         None | Some(Value::Null) => None,
         Some(v) => Some(

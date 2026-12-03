@@ -308,12 +308,10 @@ impl EngineCli for CliRunner {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-        }
+        // No console window either: the app runs engine CLIs in the
+        // background.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        crate::child_env::no_window_with(&mut cmd, CREATE_NEW_PROCESS_GROUP);
         let mut child = cmd.spawn().map_err(|e| CliError::Spawn {
             program: inv.program.clone(),
             message: e.to_string(),

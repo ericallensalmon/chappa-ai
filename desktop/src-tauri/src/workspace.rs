@@ -67,7 +67,8 @@ use crate::coordination::Coordination;
 use crate::projects::{process_command, ProcessDefDto};
 use crate::records::RunLedger;
 use crate::registry::{
-    actor_config, ChannelSink, ExitHandler, GracefulStop, RecordBinding, Registry, TermId,
+    actor_config, emit_created, AppCreatedBroadcast, ChannelSink, CommandOwner, CreatedEvent,
+    ExitHandler, GracefulStop, RecordBinding, Registry, TermId,
 };
 use crate::settings::SettingsState;
 use crate::sources::Sources;
@@ -951,25 +952,19 @@ fn spawn_proc(
         gone,
         proc.generation,
     );
-    let created = match proc.term_id {
-        Some(id) => registry.respawn_terminal(
-            id,
-            cfg,
-            Arc::new(ChannelSink::new(channel, app.clone())),
-            Some(app.clone()),
-            name.to_owned(),
-            Some(on_exit),
-            record,
-        ),
-        None => registry.create_terminal_with_exit(
-            cfg,
-            Arc::new(ChannelSink::new(channel, app.clone())),
-            Some(app.clone()),
-            name.to_owned(),
-            Some(on_exit),
-            record,
-        ),
-    };
+    let record_id = record.as_ref().map(|r| r.record_id.clone());
+    // The entry is a workspace command from birth: a listing never reports
+    // it as a plain terminal.
+    let created = registry.start_command(
+        CommandOwner::Workspace,
+        proc.term_id,
+        cfg,
+        Arc::new(ChannelSink::new(channel, app.clone())),
+        Some(app.clone()),
+        name.to_owned(),
+        Some(on_exit),
+        record,
+    );
     let term_id = match created {
         Ok(id) => id,
         Err(e) => {
@@ -987,6 +982,25 @@ fn spawn_proc(
     if let Some(f) = source {
         f.sources.launched(&f.file.path, name, term_id);
     }
+    // Every run (first spawn, auto_restart, watcher respawn) is announced: a
+    // respawn closes the previous run's terminal first, so a window that
+    // dropped it on that close adopts the new run back onto the command's
+    // row instead of losing its pane.
+    emit_created(
+        &AppCreatedBroadcast(app.clone()),
+        CreatedEvent {
+            term_id,
+            name: name.to_owned(),
+            kind: "process",
+            project_id: None,
+            agent_tool_id: None,
+            run_as: None,
+            parent_process_id: None,
+            record_id,
+            last_run: registry.run_head(term_id),
+            record_kind: None,
+        },
+    );
     // Deliberately workspace-scoped: never bound to a project, so its
     // notification resolution follows the plain-shell rule (the UI's
     // expanded-project default fallback), "same rule as plain
@@ -1898,6 +1912,8 @@ pub struct WorkspaceCommandDto {
     pub runnable: bool,
     /// Why a file command cannot run.
     pub problem: Option<String>,
+    /// The command's `notify:` as written (`null` = the app's setting).
+    pub notify: Option<project_model::yml::ActivityNotice>,
 }
 
 impl WorkspaceCommandDto {
@@ -1931,6 +1947,7 @@ impl WorkspaceCommandDto {
             runnable: !p.from_file
                 || wsfile::start_refusal(name, file_trusted, p.problem.as_deref()).is_none(),
             problem: p.problem.clone(),
+            notify: p.def.notify,
         }
     }
 }

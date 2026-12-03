@@ -202,7 +202,7 @@ fn is_secret_text(s: &str) -> bool {
                     c,
                     '$' | '(' | ')' | '\'' | '"' | '\\' | '`' | '&' | ';' | '|' | '<' | '>' | ','
                 )
-                && !matches!(c as u32, 0x200b..=0x200f | 0x2028..=0x202e | 0x2066..=0x2069 | 0xfeff)
+                && !crate::glyphs::is_invisible(c)
         })
 }
 
@@ -542,6 +542,10 @@ mod tests {
             "two words",
             "x\ny",
             "f(x)",
+            // Text a reader cannot see is never hidden behind a mask either.
+            "pw\u{e0041}\u{e0042}",
+            "pw\u{2060}x",
+            "pw\u{3164}",
         ] {
             assert_eq!(mask_env("DB_PASSWORD", value), value, "{value:?}");
             // Within a line, whitespace ends a span: only the part before

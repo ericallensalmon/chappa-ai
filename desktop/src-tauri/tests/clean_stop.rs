@@ -104,12 +104,19 @@ fn ignores_everything() -> Option<PtySpec> {
     })
 }
 
+/// Whether `node` runs here. On CI it must: the tests that need it would
+/// otherwise pass without asserting anything.
 #[cfg(windows)]
 fn has_node() -> bool {
-    std::process::Command::new("node")
+    let ok = std::process::Command::new("node")
         .arg("--version")
         .output()
-        .is_ok_and(|o| o.status.success())
+        .is_ok_and(|o| o.status.success());
+    assert!(
+        ok || std::env::var_os("CI").is_none(),
+        "node is not on PATH, which the clean-stop tests need"
+    );
+    ok
 }
 
 /// A child that exits by itself at once.

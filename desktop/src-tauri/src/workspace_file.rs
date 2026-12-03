@@ -46,10 +46,11 @@ pub struct Content {
 /// inside its folder ([`crate::stack_trust::command_scripts`]), so a
 /// changed launch script is new content that starts nothing until trusted.
 pub fn read(file: &LinkedFile) -> Result<Content, String> {
-    let (yml, file_hash) = file.load()?;
+    let (yml, file_hash, trust_file_hash) = file.load_hashes()?;
     let stacks = crate::stack_trust::stack_sources(&file.folder, &yml.processes);
     let scripts = crate::stack_trust::command_scripts(&file.folder, &yml.processes);
-    let trust_hash = crate::stack_trust::project_trust_hash(&file_hash, &stacks, None, &scripts);
+    let trust_hash =
+        crate::stack_trust::project_trust_hash(&trust_file_hash, &stacks, None, &scripts);
     Ok(Content {
         yml,
         file_hash,
@@ -371,6 +372,31 @@ mod tests {
         assert_eq!(p.previous, crate::trust_prompt::Previous::First);
         std::fs::write(&f.path, text.replace("status.js", "other.js")).unwrap();
         assert_ne!(read(&f).unwrap().trust_hash, c.trust_hash);
+    }
+
+    /// A command's `notify:` in the workspace file is display only: editing
+    /// it keeps the trust hash (while the content hash the write-back pins
+    /// follows the bytes), and an edit of the command beside it does not.
+    #[test]
+    fn a_workspace_commands_notify_edit_keeps_the_file_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "processes:\n  svc:\n    command: npm run serve\n    auto_start: false\n";
+        let f = file(&tmp.path().join("ws"), "team.yml", text);
+        let before = read(&f).unwrap();
+        let quiet = text.replace(
+            "auto_start: false\n",
+            "auto_start: false\n    notify: output\n",
+        );
+        std::fs::write(&f.path, &quiet).unwrap();
+        let after = read(&f).unwrap();
+        assert_eq!(after.trust_hash, before.trust_hash);
+        assert_ne!(after.file_hash, before.file_hash);
+        assert_eq!(
+            after.yml.processes["svc"].notify,
+            Some(project_model::yml::ActivityNotice::Output)
+        );
+        std::fs::write(&f.path, quiet.replace("npm run serve", "npm run evil")).unwrap();
+        assert_ne!(read(&f).unwrap().trust_hash, before.trust_hash);
     }
 
     /// A launch script is part of the trust by its bytes: one line appended
