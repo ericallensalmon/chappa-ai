@@ -197,7 +197,7 @@ describe("PrsView", () => {
     const v = new PrsView(d);
     v.update(input());
     const r = row(v, "github/owner/repo/#1");
-    expect([...r.querySelectorAll(".chappa-dt-acts button")].map((b) => b.textContent)).toEqual(["Open", "⋯"]);
+    expect([...r.querySelectorAll(".chappa-dt-acts button")].map((b) => b.textContent || b.getAttribute("aria-label"))).toEqual(["Open", "Copy", "⋯"]);
     r.querySelector<HTMLButtonElement>(".chappa-dt-open")!.click();
     expect(d.openLink).toHaveBeenCalledWith("fx", "https://registry.example/owner/repo/pull/1");
     await FLUSH();
@@ -646,6 +646,54 @@ describe("PrsView: the summary line and what a source declares about its page", 
     // The title opens the PR's page.
     r.querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
     expect(v.openPrPage?.id).toBe("github/owner/repo/#1");
+    v.dispose();
+  });
+});
+
+describe("PrsView: copying a row", () => {
+  const formats = (v: PrsView): string[] => [...v.host.querySelectorAll<HTMLElement>(".chappa-copy-item")].map((i) => i.dataset.format!);
+  const clips: string[] = [];
+  beforeEach(() => {
+    clips.length = 0;
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async (t: string) => void clips.push(t)) }, configurable: true });
+  });
+
+  it("the ID is repo#number as the row shows them; each format copies its own text", async () => {
+    const d = deps();
+    const v = new PrsView(d);
+    v.update(input());
+    const r = row(v, "github/owner/repo/#1");
+    r.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    expect(formats(v)).toEqual(["id-title", "id", "link", "rich"]);
+    for (const f of ["id", "id-title", "link", "rich"]) {
+      r.querySelector<HTMLButtonElement>(".chappa-dt-copy")!.click();
+      v.host.querySelector<HTMLButtonElement>(`.chappa-copy-item[data-format="${f}"]`)!.click();
+      await FLUSH();
+    }
+    expect(clips).toEqual([
+      "owner/repo#1",
+      "owner/repo#1 Change 1",
+      "https://registry.example/owner/repo/pull/1",
+      // jsdom has no rich clipboard: the titled link goes as Markdown.
+      "[owner/repo#1 Change 1](https://registry.example/owner/repo/pull/1)",
+    ]);
+    expect(d.said.at(-1)).toBe("Copied a link to owner/repo#1 as Markdown");
+    // The row's page did not open.
+    expect(v.openPrPage).toBeNull();
+    v.dispose();
+  });
+
+  it("a PR without a link offers no link formats; Ctrl+Shift+C says it has none", async () => {
+    const d = deps();
+    const v = new PrsView(d);
+    v.update(input([payload("fx", prsBody([pr("#4", { url: "" })]), { sourceLabel: "Fixture" })]));
+    const r = row(v, "github/owner/repo/#4");
+    r.querySelector<HTMLButtonElement>(".chappa-dt-copy")!.click();
+    expect(formats(v)).toEqual(["id-title", "id"]);
+    r.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await FLUSH();
+    expect(clips).toEqual([]);
+    expect(d.said).toEqual(["owner/repo#4 has no link to copy."]);
     v.dispose();
   });
 });

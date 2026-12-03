@@ -742,6 +742,11 @@ the agent prompt dialog launches only on the Launch button
 an endpoint question names the acting source first, with hidden characters shown
 an item action on another source's row names the acting source before its filled confirm, and the call names the owner
 warns when a source's name mixes look-alike scripts, and not otherwise
+# A row copied from the source pages carries only what it shows: hidden
+# characters are dropped from an ID or title (and counted), and a link that
+# carries them, spaces or another scheme is refused rather than altered.
+copied text drops hidden characters and says how many; line breaks become spaces
+a link with hidden characters, spaces or another scheme is refused, never altered
 
 [node]
 gh missing gives an empty list and one clear error
