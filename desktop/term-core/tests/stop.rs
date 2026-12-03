@@ -255,7 +255,10 @@ sleep 300;
             }
             if let Some(status) = died {
                 retries += 1;
-                assert!(retries < 10, "the child kept exiting before it listened: {status}");
+                assert!(
+                    retries < 10,
+                    "the child kept exiting before it listened: {status}"
+                );
                 continue;
             }
             // SAFETY: a plain kill(2) of this test's own child.
@@ -272,6 +275,7 @@ sleep 300;
                 free,
                 "round {round}: the killed child counted as gone while it still held its port"
             );
+            round += 1;
         }
     }
 
