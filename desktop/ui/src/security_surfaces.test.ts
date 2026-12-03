@@ -177,7 +177,17 @@ describe("security surfaces under a hostile theme", () => {
 
   it("confirmation, trust and choice dialogs keep the fixed palette", () => {
     void confirmDialog("Delete command \"dev\"?", { okLabel: "Delete" });
-    void trustDialog("Run these commands?", ["npm run dev"]);
+    void trustDialog("Run these commands?", {
+      kind: "file",
+      data: {
+        kind: "project",
+        root: "/p",
+        commands: [
+          { key: "dev", name: "dev", runs: "auto", argv: ["pwsh", "-File", "tools/x.ps1", "{slot}"], env: [{ name: "T", value: "v", credential: "a token" }] },
+        ],
+        previous: { state: "first" },
+      },
+    });
     void choiceDialog("Release the held message?", { label: "Keep", value: 0 }, [{ label: "Drop", value: 1 }]);
     const boxes = [...document.querySelectorAll<HTMLElement>(".chappa-dialog")];
     expect(boxes).toHaveLength(3);

@@ -130,7 +130,7 @@ fn a_linked_workspace_file_starts_nothing_until_the_person_trusts_it_with_the_ke
     let status = ws.link(&w.registry, None, &path).unwrap();
     assert!(!status.trusted);
     assert_eq!(status.name.as_deref(), Some("team"));
-    let prompt = status.prompt.join("\n");
+    let prompt = status.prompt.as_ref().unwrap().text();
     assert!(prompt.contains("node feed.mjs"), "{prompt}");
     assert!(
         prompt.contains("CHAPPA_SOURCE_TOKEN"),
@@ -198,7 +198,20 @@ fn a_changed_workspace_file_starts_nothing_new_and_asks_again() {
     ws.reload().unwrap();
     let status = ws.file_status().unwrap();
     assert!(!status.trusted);
-    assert!(status.prompt.join("\n").contains("echo changed"));
+    let asked = status.prompt.as_ref().unwrap();
+    assert!(asked.text().contains("echo changed"));
+    // A re-ask: what was trusted is on record, so the prompt can say the
+    // command changed from `echo docs`.
+    match &asked.previous {
+        app_lib::trust_prompt::Previous::Recorded { content } => assert!(
+            content
+                .commands
+                .iter()
+                .any(|c| c.shell.as_deref().is_some_and(|l| l.contains("echo docs"))),
+            "{content:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
     assert!(
         runnable(&ws).iter().all(|(_, r)| !*r),
         "{:?}",
@@ -452,7 +465,7 @@ fn a_changed_workspace_launch_script_starts_nothing_at_the_next_launch_and_asks(
     std::fs::write(&script, "console.log('feed')\n").unwrap();
     let ws = w.launch();
     let status = ws.link(&w.registry, None, &path).unwrap();
-    let prompt = status.prompt.join("\n");
+    let prompt = status.prompt.as_ref().unwrap().text();
     assert!(
         prompt.contains("covered by content (1 file;") && prompt.contains("feed.mjs"),
         "the prompt lists the files it covers: {prompt}"
@@ -473,12 +486,12 @@ fn a_changed_workspace_launch_script_starts_nothing_at_the_next_launch_and_asks(
         "nothing from the file starts: {:?}",
         runnable(&next)
     );
-    assert!(
-        status.prompt[0].starts_with("Files the auto-start commands run changed since trusted"),
-        "{:?}",
-        status.prompt
+    let files = &status.prompt.as_ref().unwrap().files;
+    assert_eq!(
+        files[0].what, "Files the auto-start commands run",
+        "{files:?}"
     );
-    assert!(status.prompt[0].contains("feed.mjs: changed (+1 −0 lines)"));
+    assert_eq!(files[0].changes[0].text, "feed.mjs: changed (+1 −0 lines)");
 
     // The same bytes again: trusted as before, without asking.
     std::fs::write(&script, &original).unwrap();

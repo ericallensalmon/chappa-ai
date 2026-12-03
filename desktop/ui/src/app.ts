@@ -827,7 +827,7 @@ export interface AppOptions {
    *  hash + start the auto-start commands), false = Skip (decline; the gate
    *  re-arms on the next open). Defaults to the in-app trust dialog listing
    *  every command the file defines and every stack entry. */
-  confirmProjectTrust?: (commands: string[]) => Promise<boolean>;
+  confirmProjectTrust?: (prompt: ipc.TrustPromptData) => Promise<boolean>;
   /** Close-project confirm: shown when the explicit "Close project"
    *  would stop RUNNING processes, listing them. Resolve true = stop + close.
    *  Never shown when nothing is running. Defaults to an in-app modal. */
@@ -1405,7 +1405,7 @@ export class App {
   private readonly confirmRemoveAgent: (name: string, live: boolean) => Promise<boolean>;
   private readonly showError: (message: string) => Promise<void>;
   private readonly confirmClose: (name: string) => Promise<boolean>;
-  private readonly confirmTrust: (commands: string[]) => Promise<boolean>;
+  private readonly confirmTrust: (prompt: ipc.TrustPromptData) => Promise<boolean>;
   private readonly confirmProjectClose: (name: string, running: string[]) => Promise<boolean>;
   private readonly confirmProjectRemove: (name: string, running: string[]) => Promise<boolean>;
   /** OSC 52 stores from terminal output go through this (see clipboard_gate.ts). */
@@ -2376,11 +2376,11 @@ export class App {
       ((name) => confirmDialog(`Close terminal "${name}"?`, { okLabel: "Close" }));
     this.confirmTrust =
       opts.confirmProjectTrust ??
-      ((commands) =>
+      ((prompt) =>
         trustDialog(
-          "Trust this project's commands? Trusting covers everything listed below, " +
-            "exactly as shown; commands marked auto-start then run without asking.",
-          commands,
+          "Trust this project's commands? Trusting covers everything listed below, exactly as written; " +
+            "what runs automatically then starts without asking.",
+          { kind: "file", data: prompt },
           { okLabel: "Run" },
         ));
     this.confirmProjectClose =
@@ -3586,19 +3586,20 @@ export class App {
     // this fetch was in flight: its snapshot is stale — drop it.
     if (this.openProjects.get(p.project_id)?.reloadSeq !== seq) return;
     this.applyProcessList(p.project_id, rows);
-    if (p.trust_pending) void this.reloadTrustGate(p.project_id, p.trust_commands ?? [], p.trust_hash);
+    if (p.trust_pending) void this.reloadTrustGate(p.project_id, p.trust_prompt ?? null, p.trust_hash);
   }
 
   /** The trust gate re-armed by a reload of UNTRUSTED content (
    *  review: trust is per content hash, so an external edit of chappa.yml is
    *  gated exactly like an open). Rust already stopped the affected running
    *  processes; Run records the hash — the user starts them by hand (a reload
-   *  never auto-starts). An empty list is recorded silently, as at open. */
-  private async reloadTrustGate(id: number, commands: string[], hash?: string): Promise<void> {
+   *  never auto-starts). Content with no prompt (nothing in it runs without
+   *  a click) is recorded silently, as at open. */
+  private async reloadTrustGate(id: number, prompt: ipc.TrustPromptData | null, hash?: string): Promise<void> {
     if (!this.openProjects.has(id)) return;
     let run: boolean | null = true;
-    if (commands.length > 0) {
-      run = await this.ask(`trust:${id}`, () => this.confirmTrust(commands));
+    if (prompt) {
+      run = await this.ask(`trust:${id}`, () => this.confirmTrust(prompt));
       if (run === null) return; // the same gate is already on screen
     }
     try {
@@ -5420,8 +5421,8 @@ export class App {
     // Trust gate: an untrusted chappa.yml hash arms one Run/Cancel trust
     // dialog listing every command the file defines; Run records the hash
     // and proceeds. A trusted hash skips straight to auto-start.
-    if (result.trustPending && result.trustCommands.length === 0) {
-      // Rust sends an empty list only when nothing in the file would run
+    if (result.trustPending && !result.trustPrompt) {
+      // Rust sends no prompt only when nothing in the file would run
       // without a click (no auto-start command, no stack): a dialog over it
       // is noise (a bare chappa.yml). Record the hash as trusted so the gate
       // doesn't re-arm on every open; there are no commands to start.
@@ -5433,7 +5434,8 @@ export class App {
       return;
     }
     if (result.trustPending) {
-      const run = await this.ask(`trust:${id}`, () => this.confirmTrust(result.trustCommands));
+      const prompt = result.trustPrompt;
+      const run = prompt ? await this.ask(`trust:${id}`, () => this.confirmTrust(prompt)) : null;
       // null = the same project's gate is already on screen; the live dialog
       // owns the decision, so this open must not answer it a second time.
       if (run === null) return;
@@ -5571,7 +5573,7 @@ export class App {
     } catch {
       return false;
     }
-    const run = await this.ask(`trust:${projectId}`, () => this.confirmTrust(prompt.commands));
+    const run = await this.ask(`trust:${projectId}`, () => this.confirmTrust(prompt.prompt));
     if (!run) return false;
     try {
       await this.api.confirmProjectTrust(projectId, true, prompt.hash);
@@ -6464,11 +6466,12 @@ export class App {
     }
   }
 
-  private workspaceTrustDialog(entries: string[]): Promise<boolean> {
+  private workspaceTrustDialog(prompt: ipc.TrustPromptData | null): Promise<boolean> {
+    if (!prompt) return Promise.resolve(false);
     return trustDialog(
-      "Trust the workspace file's commands? Trusting covers everything listed below, exactly as shown; " +
-        "commands marked auto-start then run at every launch without asking, and its sources are connected.",
-      entries,
+      "Trust the workspace file's commands? Trusting covers everything listed below, exactly as written; " +
+        "what runs automatically then starts at every launch without asking, and its sources are connected.",
+      { kind: "file", data: prompt },
       { okLabel: "Trust" },
     );
   }
@@ -6490,8 +6493,8 @@ export class App {
       link: (path) => ipc.linkWorkspaceFile(path),
       unlink: () => ipc.unlinkWorkspaceFile(),
       trust: (hash) => ipc.trustWorkspaceFile(hash),
-      confirmTrust: async (entries) =>
-        (await this.ask("trust:workspace", () => this.workspaceTrustDialog(entries))) === true,
+      confirmTrust: async (prompt) =>
+        (await this.ask("trust:workspace", () => this.workspaceTrustDialog(prompt))) === true,
       confirmUnlink: (path) =>
         confirmDialog(
           `Unlink the workspace file ${path}?\n\nIts commands stop and its sources disconnect. The file stays on disk.`,

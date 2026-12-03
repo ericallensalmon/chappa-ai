@@ -46,6 +46,7 @@ pub mod submission;
 pub mod timers;
 pub mod timers_http;
 pub mod touch_gate;
+pub mod trust_prompt;
 pub mod typed_text;
 pub mod workspace;
 pub mod workspace_file;

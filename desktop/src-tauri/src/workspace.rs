@@ -1752,6 +1752,13 @@ fn carry_trust(
         let hash =
             crate::stack_trust::project_trust_hash(written, &before.stacks, None, &before.scripts);
         store.mark_file_trusted(target, &hash)?;
+        // What was kept follows the app's own edit, so the next prompt
+        // names only changes made elsewhere.
+        crate::trust_prompt::keep(
+            &file.folder,
+            crate::trust_prompt::WORKSPACE_RECORD,
+            &crate::trust_prompt::content_of(written_defs, &before.stacks),
+        );
     }
     Ok(())
 }
@@ -1798,7 +1805,7 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
             error: inner.file_error.clone(),
             trusted: false,
             trust_hash: None,
-            prompt: Vec::new(),
+            prompt: None,
             clashes: Vec::new(),
         };
     };
@@ -1808,13 +1815,15 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
             c.yml.name.clone(),
             None,
             Some(c.trust_hash.clone()),
-            if trusted {
-                Vec::new()
-            } else {
-                wsfile::prompt_lines(&link.file, c)
-            },
+            (!trusted).then(|| {
+                let had_trust = inner
+                    .store
+                    .as_ref()
+                    .is_some_and(|s| s.file_trust(&link.target).is_some());
+                wsfile::prompt(&link.file, c, had_trust)
+            }),
         ),
-        Err(e) => (None, Some(e.clone()), None, Vec::new()),
+        Err(e) => (None, Some(e.clone()), None, None),
     };
     WorkspaceFileStatusDto {
         setting: (!setting.is_empty()).then_some(setting),
@@ -1944,7 +1953,7 @@ pub struct WorkspaceFileStatusDto {
     pub trust_hash: Option<String>,
     /// While not trusted: every command and what its stack runs, exactly as
     /// the trust covers it.
-    pub prompt: Vec<String>,
+    pub prompt: Option<crate::trust_prompt::TrustPrompt>,
     /// File commands not run because an app-only command has their name.
     pub clashes: Vec<String>,
 }

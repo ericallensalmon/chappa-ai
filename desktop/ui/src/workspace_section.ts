@@ -13,7 +13,7 @@
 // from their row in the sidebar's Workspace group (written back to the file
 // as it is on disk). The app-only commands keep their own group.
 
-import type { WorkspaceCommandDto, WorkspaceFileStatusDto, WorkspaceTrustDto } from "./ipc";
+import type { TrustPromptData, WorkspaceCommandDto, WorkspaceFileStatusDto, WorkspaceTrustDto } from "./ipc";
 import { SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** What the app lends the section. Every call is the app's own flow. */
@@ -26,7 +26,7 @@ export interface WorkspaceSettingsApi {
   unlink(): Promise<void>;
   trust(hash: string): Promise<WorkspaceTrustDto>;
   /** The trust prompt (the list of what the file runs); true = trust. */
-  confirmTrust(entries: string[]): Promise<boolean>;
+  confirmTrust(prompt: TrustPromptData | null): Promise<boolean>;
   /** The unlink confirm; true = unlink. */
   confirmUnlink(path: string): Promise<boolean>;
   /** After a link, unlink or trust: the app re-reads its rows and starts what

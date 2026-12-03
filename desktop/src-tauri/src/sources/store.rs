@@ -81,6 +81,10 @@ struct FileShape {
     prompts_shown: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     key_match: BTreeMap<String, KeyMatch>,
+    /// What each trust record's prompt showed when it was given, to say
+    /// what changed at the next prompt. Explains only; decides nothing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    trusted_content: BTreeMap<String, serde_json::Value>,
 }
 
 /// Whether a source's work item keys join pull requests that mention them
@@ -153,10 +157,42 @@ impl SourceStore {
         self.save()
     }
 
+    /// [`Self::mark_trusted`], keeping what the prompt showed with the
+    /// record (`None` forgets an older copy rather than keep a stale one).
+    pub fn mark_trusted_with(
+        &mut self,
+        key: &str,
+        hash: &str,
+        content: Option<serde_json::Value>,
+    ) -> Result<(), String> {
+        self.data.trust.insert(key.to_owned(), hash.to_owned());
+        match content {
+            Some(c) => {
+                self.data.trusted_content.insert(key.to_owned(), c);
+            }
+            None => {
+                self.data.trusted_content.remove(key);
+            }
+        }
+        self.save()
+    }
+
+    /// Whether any trust was ever recorded for `key` (whatever its hash).
+    pub fn has_trust(&self, key: &str) -> bool {
+        self.data.trust.contains_key(key)
+    }
+
+    /// What the prompt showed when `key` was last trusted, if kept.
+    pub fn kept_content(&self, key: &str) -> Option<&serde_json::Value> {
+        self.data.trusted_content.get(key)
+    }
+
     /// Forget a record (a detached source takes its trust with it, so
     /// attaching the same address later asks again).
     pub fn forget_trust(&mut self, key: &str) -> Result<(), String> {
-        if self.data.trust.remove(key).is_some() {
+        let had = self.data.trust.remove(key).is_some();
+        let kept = self.data.trusted_content.remove(key).is_some();
+        if had || kept {
             self.save()?;
         }
         Ok(())

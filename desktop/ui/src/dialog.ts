@@ -18,7 +18,7 @@
 // its input, so the very first keystroke lands where it should.
 
 import { SECURE_DIALOG } from "./security_palette";
-import { visibleText } from "./visible";
+import { TRUST_LINE_CAP, renderTrustPrompt, type TrustModel } from "./trust_prompt";
 
 const BACKDROP_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;" +
@@ -232,9 +232,8 @@ export function confirmDialog(
 
 // --- approval dialogs ------------------------------------------------
 
-/** How many characters one line of a trust entry shows before the rest
- *  folds behind a "…(N more characters)" toggle. */
-export const TRUST_LINE_CAP = 300;
+export { TRUST_LINE_CAP };
+export type { TrustModel };
 
 export interface TrustDialogOptions {
   /** Label on the affirmative button. Defaults to "Run". */
@@ -247,66 +246,27 @@ export interface TrustDialogOptions {
   container?: HTMLElement;
 }
 
-/** One line of an entry: shown up to `cap` characters, the rest behind a
- *  toggle that says how much is hidden. Nothing is ever dropped silently. */
-function approvalLine(line: string, cap: number, onExpand: () => void): HTMLElement {
-  const row = document.createElement("div");
-  row.className = "chappa-trust-line";
-  const chars = [...visibleText(line)];
-  if (chars.length <= cap) {
-    row.textContent = chars.join("");
-    return row;
-  }
-  const head = document.createElement("span");
-  head.textContent = chars.slice(0, cap).join("");
-  const more = document.createElement("button");
-  more.type = "button";
-  more.className = "chappa-trust-more";
-  more.style.cssText = SECURE_DIALOG.more;
-  more.textContent = `…(${chars.length - cap} more characters)`;
-  // Enter unfolds, like Space or a click, instead of answering the dialog.
-  more.dataset.enterClicks = "true";
-  more.addEventListener("click", () => {
-    head.textContent = chars.join("");
-    // Focus stays in the list rather than falling to the page.
-    const list = row.closest<HTMLElement>(".chappa-trust-list");
-    more.remove();
-    list?.focus();
-    onExpand();
-  });
-  row.append(head, more);
-  return row;
-}
-
 /**
- * The trust prompt: a question, then every entry the trust covers, one
- * element each, under a count. Resolves true only on an explicit Run.
+ * The trust prompt: a question, then what the trust covers, drawn by the
+ * one trust renderer ({@link renderTrustPrompt}). Resolves true only on an
+ * explicit affirmative answer.
  *
  * It is built so the list cannot hide anything from the person approving
  * it: Cancel has focus and a stray Enter cancels (the prompt opens on its
- * own, possibly mid-typing); control characters and line breaks inside an
- * entry's lines show as glyphs, so a value cannot pad the next entry out of
- * view; an over-long line shows how many characters it folds and unfolds on
- * a click; the buttons sit outside the scrolling list; and Run stays
- * disabled until the list has been scrolled to its end (at once when it
- * fits).
+ * own, possibly mid-typing); every value is text, with control characters
+ * and line breaks shown as glyphs, so a value cannot pad the next entry out
+ * of view; an over-long line shows how many characters it folds and
+ * unfolds on a click; the buttons sit outside the scrolling list; and the
+ * affirmative button stays disabled until the list has been scrolled to its
+ * end (at once when it fits).
  */
-export function trustDialog(
-  message: string,
-  entries: string[],
-  opts: TrustDialogOptions = {},
-): Promise<boolean> {
+export function trustDialog(message: string, model: TrustModel, opts: TrustDialogOptions = {}): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const shell = buildShell(message, opts.okLabel ?? "Run", true);
     shell.box.style.cssText = SECURE_DIALOG.approvalBox;
     shell.box.classList.add("chappa-trust-dialog");
     if (opts.cancelLabel) shell.cancel.textContent = opts.cancelLabel;
-    const cap = opts.lineCap ?? TRUST_LINE_CAP;
 
-    const count = document.createElement("div");
-    count.className = "chappa-trust-count";
-    count.style.cssText = SECURE_DIALOG.approvalCount;
-    count.textContent = `${entries.length} ${entries.length === 1 ? "item" : "items"} to review`;
     const list = document.createElement("div");
     list.className = "chappa-trust-list";
     list.style.cssText = SECURE_DIALOG.approvalList;
@@ -315,7 +275,7 @@ export function trustDialog(
     const hint = document.createElement("div");
     hint.className = "chappa-trust-hint";
     hint.style.cssText = SECURE_DIALOG.approvalHint;
-    hint.textContent = "Scroll to the end of the list to enable Run.";
+    hint.textContent = `Scroll to the end of the list to enable ${opts.okLabel ?? "Run"}.`;
 
     let seenEnd = false;
     const check = (): void => {
@@ -323,15 +283,8 @@ export function trustDialog(
       shell.ok.disabled = !seenEnd;
       hint.style.display = seenEnd ? "none" : "";
     };
-    for (const entry of entries) {
-      const el = document.createElement("div");
-      el.className = "chappa-trust-entry";
-      el.style.cssText = SECURE_DIALOG.approvalEntry;
-      for (const line of entry.split("\n")) el.appendChild(approvalLine(line, cap, check));
-      list.appendChild(el);
-    }
+    list.append(...renderTrustPrompt(model, { cap: opts.lineCap ?? TRUST_LINE_CAP, onExpand: check }));
     list.addEventListener("scroll", check);
-    shell.box.insertBefore(count, shell.buttons);
     shell.box.insertBefore(list, shell.buttons);
     shell.box.insertBefore(hint, shell.buttons);
     shell.ok.disabled = true;

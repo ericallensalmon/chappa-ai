@@ -66,6 +66,8 @@ pub struct DefinitionTrust {
     /// One entry per stack and component: what it can run, for the trust
     /// prompt ([`definition_commands`]).
     pub commands: Vec<String>,
+    /// The same as cards a structured prompt draws ([`definition_cards`]).
+    pub cards: Vec<PromptCommand>,
 }
 
 /// Read the project's stack definition and the project commands its process
@@ -84,6 +86,7 @@ pub fn definition_trust(dir: &Path) -> Result<Option<DefinitionTrust>, LoadError
         unattended,
         on_click,
         commands: definition_commands(&doc, &processes),
+        cards: definition_cards(&doc, &processes),
         file,
     }))
 }
@@ -250,6 +253,31 @@ pub fn content_prompt(t: &DefinitionTrust, baseline: Option<&StackBaseline>) -> 
         out.push(format!(
             "Files the stack's clicked verbs run (not part of the trust; a confirm says when one changed since): {}",
             shown.join(", ")
+        ));
+    }
+    out
+}
+
+/// [`content_prompt`] as data: what the runner runs on its own (part of
+/// the trust, changed ones first against the kept baseline), then what
+/// clicks run (listed only).
+pub fn content_summaries(
+    t: &DefinitionTrust,
+    baseline: Option<&StackBaseline>,
+) -> Vec<crate::content_trust::FilesSummary> {
+    let mut out: Vec<crate::content_trust::FilesSummary> = t
+        .unattended
+        .summary(
+            "Files the stack runs on its own",
+            true,
+            baseline.map(|b| &b.unattended),
+        )
+        .into_iter()
+        .collect();
+    if !t.on_click.is_empty() {
+        out.push(crate::content_trust::FilesSummary::listed(
+            "Files the stack's buttons run",
+            t.on_click.entries().map(|(k, _)| k.to_owned()).collect(),
         ));
     }
     out
@@ -544,6 +572,282 @@ pub fn definition_commands(
                 entry.push_str(&l);
             }
             out.push(entry);
+        }
+    }
+    out
+}
+
+// ---- structured trust prompt cards ------------------------------------------
+//
+// The same content as `definition_commands`, as data a prompt can draw:
+// one card per thing that runs. Values are kept exactly as written (the
+// renderer shows control characters as glyphs and never reads a value as
+// markup); a credential-shaped value carries the detector's finding.
+
+/// When a card's command runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunWhen {
+    /// At every launch, without a click (`auto_start`).
+    Auto,
+    /// It was running when the content changed, and starts again on trust.
+    WasRunning,
+    /// The stack runner runs it on its own (status, plan, data checks).
+    Unattended,
+    /// Only when someone clicks (a stack verb, a command not auto-started).
+    Click,
+    /// Not a command: settings that shape what the commands do (a stack's
+    /// shared environment, compose files, images, builds).
+    Setting,
+}
+
+/// One environment variable a card's command gets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptEnv {
+    pub name: String,
+    pub value: String,
+    /// What the value looks like when it looks like a credential written
+    /// inline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+impl PromptEnv {
+    pub fn of(name: &str, value: &str) -> PromptEnv {
+        PromptEnv {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            credential: credentials::detect_env(name, value).map(|k| k.describe().to_string()),
+        }
+    }
+}
+
+/// One thing a trust covers that runs (or shapes what runs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCommand {
+    /// Stable identity across versions, for the "what changed" list.
+    pub key: String,
+    /// The name the definition gives it.
+    pub name: String,
+    /// Where it comes from when that is not the file's own command list
+    /// (`stack app · db (compose)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub runs: RunWhen,
+    /// The author's own `description:`, shown labelled as theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A list command: the program and its arguments, no shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
+    /// A command line run through the platform shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<PromptEnv>,
+    /// What a word of the command line looks like when it looks like a
+    /// credential written inline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// Further facts, one line each (a compose file, an image, what a
+    /// source receives from the app).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+    /// It is a source: the app connects to it and polls its views.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source: bool,
+    /// For a source: how it will be held to what is trusted, as far as the
+    /// definition tells (its own prompt says for certain when it answers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+}
+
+impl PromptCommand {
+    /// A card for a list command.
+    pub fn argv(key: String, name: String, runs: RunWhen, argv: &[String]) -> PromptCommand {
+        PromptCommand {
+            key,
+            name,
+            group: None,
+            runs,
+            description: None,
+            argv: Some(argv.to_vec()),
+            shell: None,
+            working_dir: None,
+            env: Vec::new(),
+            credential: credentials::detect_argv(argv)
+                .first()
+                .map(|(_, k)| k.describe().to_string()),
+            details: Vec::new(),
+            source: false,
+            hold: None,
+        }
+    }
+
+    /// A card for a shell command line.
+    pub fn shell(key: String, name: String, runs: RunWhen, line: &str) -> PromptCommand {
+        PromptCommand {
+            credential: credentials::detect(line).map(|k| k.describe().to_string()),
+            argv: None,
+            shell: Some(line.to_owned()),
+            ..PromptCommand::argv(key, name, runs, &[])
+        }
+    }
+
+    /// A card with no command of its own (settings only).
+    pub fn setting(key: String, name: String) -> PromptCommand {
+        PromptCommand {
+            argv: None,
+            ..PromptCommand::argv(key, name, RunWhen::Setting, &[])
+        }
+    }
+}
+
+/// A `processes:` entry as written, for a process component's card.
+fn yaml_command_card(key: String, name: String, entry: Option<&YamlValue>) -> PromptCommand {
+    let text = |v: &YamlValue| {
+        v.as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{v:?}"))
+    };
+    let mut card = match entry.and_then(|e| e.get("command")) {
+        Some(YamlValue::String(s)) => PromptCommand::shell(key, name, RunWhen::Click, s),
+        Some(YamlValue::Sequence(words)) => PromptCommand::argv(
+            key,
+            name,
+            RunWhen::Click,
+            &words.iter().map(text).collect::<Vec<_>>(),
+        ),
+        _ => {
+            let mut card = PromptCommand::setting(key, name);
+            card.runs = RunWhen::Click;
+            card.details.push(
+                if entry.is_some() {
+                    "(no command)"
+                } else {
+                    "(not defined in chappa.yml)"
+                }
+                .to_owned(),
+            );
+            card
+        }
+    };
+    let Some(entry) = entry else {
+        return card;
+    };
+    card.working_dir = entry
+        .get("working_dir")
+        .and_then(YamlValue::as_str)
+        .map(str::to_owned);
+    if let Some(YamlValue::Mapping(env)) = entry.get("env") {
+        for (k, v) in env {
+            card.env
+                .push(PromptEnv::of(k.as_str().unwrap_or("?"), &text(v)));
+        }
+    }
+    card.description = entry
+        .get("description")
+        .and_then(YamlValue::as_str)
+        .map(str::to_owned);
+    card
+}
+
+/// What each stack and component can run, as cards: one per hook, one per
+/// project command a process component starts, and one per set of
+/// settings (a stack's shared environment; a component's compose file,
+/// terraform folder, images and builds). Keys are
+/// `stack/<stack>/<component>/<what>`.
+pub fn definition_cards(
+    doc: &StacksDocument,
+    processes: &IndexMap<String, YamlValue>,
+) -> Vec<PromptCommand> {
+    let mut out = Vec::new();
+    for (stack_name, stack) in &doc.stacks {
+        if !stack.env.is_empty() {
+            let mut card = PromptCommand::setting(
+                format!("stack/{stack_name}/env"),
+                "environment of every component".to_owned(),
+            );
+            card.group = Some(format!("stack {stack_name}"));
+            card.env = stack.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
+            out.push(card);
+        }
+        for (name, c) in &stack.components {
+            let driver = format!("{:?}", c.driver).to_lowercase();
+            let group = format!(
+                "stack {stack_name} · {} ({driver})",
+                c.label.as_deref().unwrap_or(name)
+            );
+            let cwd = c.cwd.as_ref().map(|d| d.display().to_string());
+            let env: Vec<PromptEnv> = c.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
+            for (path, argv) in c.hooks() {
+                let runs = if is_unattended(&path) {
+                    RunWhen::Unattended
+                } else {
+                    RunWhen::Click
+                };
+                let mut card = PromptCommand::argv(
+                    format!("stack/{stack_name}/{name}/{path}"),
+                    path.clone(),
+                    runs,
+                    argv,
+                );
+                card.group = Some(group.clone());
+                card.working_dir = cwd.clone();
+                card.env = env.clone();
+                out.push(card);
+            }
+            for cmd in named_commands(c) {
+                let mut card = yaml_command_card(
+                    format!("stack/{stack_name}/{name}/runs/{cmd}"),
+                    format!("starts the command {cmd}"),
+                    processes.get(cmd),
+                );
+                card.group = Some(group.clone());
+                out.push(card);
+            }
+            let mut details = Vec::new();
+            if let Some(f) = &c.file {
+                details.push(format!("compose file {}", f.display()));
+            }
+            if let Some(d) = &c.dir {
+                details.push(format!("terraform in {}", d.display()));
+            }
+            for (mode, m) in &c.modes {
+                if let Some(image) = &m.image {
+                    let tag = m.tag.as_deref().unwrap_or("latest");
+                    details.push(format!("{mode}: image {image}:{tag}"));
+                }
+                if m.context.is_some() || m.dockerfile.is_some() {
+                    details.push(format!(
+                        "{mode}: builds {} with {}",
+                        m.repo
+                            .as_deref()
+                            .unwrap_or(Path::new("."))
+                            .join(m.context.as_deref().unwrap_or(Path::new(".")))
+                            .display(),
+                        m.dockerfile
+                            .as_deref()
+                            .unwrap_or(Path::new("Dockerfile"))
+                            .display()
+                    ));
+                }
+            }
+            if !details.is_empty() {
+                let mut card = PromptCommand::setting(
+                    format!("stack/{stack_name}/{name}"),
+                    "what it brings up".to_owned(),
+                );
+                card.group = Some(group.clone());
+                card.details = details;
+                card.working_dir = cwd.clone();
+                card.env = env.clone();
+                out.push(card);
+            }
         }
     }
     out
