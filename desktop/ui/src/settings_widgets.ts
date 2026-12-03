@@ -43,8 +43,10 @@ const SHEET = `
 .chappa-settings-row + .chappa-settings-block,
 .chappa-settings-block + .chappa-settings-block{border-top:1px solid var(--ui-border-subtle);}
 .chappa-settings-close:hover{color:var(--ui-text);}
+/* Colours live here, not inline, so the selected state can win. */
+.chappa-settings-tab{background:none;color:var(--ui-text-muted);}
 .chappa-settings-tab:hover{color:var(--ui-text);}
-.chappa-settings-tab[aria-selected="true"]{background:var(--ui-bg-menu-hover);color:var(--ui-text-strong);}
+.chappa-settings-tab[aria-selected="true"]{background:var(--ui-bg-selected);color:var(--ui-text-strong);box-shadow:inset 0 -2px 0 var(--ui-accent);}
 .chappa-settings-tab:focus-visible{outline:1px solid var(--ui-accent);outline-offset:1px;}
 `;
 
