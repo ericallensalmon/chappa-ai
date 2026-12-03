@@ -29,6 +29,8 @@ export const TABLE_CSS = `
 .chappa-tbl [data-width="narrow"]{max-width:90px;}
 .chappa-tbl [data-width="wide"]{max-width:420px;}
 .chappa-tbl .chappa-tbl-label{position:sticky;left:0;z-index:1;background:var(--ui-bg-raised);text-align:left;font-weight:400;color:var(--ui-text-muted);max-width:200px;}
+.chappa-tbl .chappa-tbl-label[data-width="narrow"]{max-width:90px;}
+.chappa-tbl .chappa-tbl-label[data-width="wide"]{max-width:420px;}
 .chappa-tbl-label-text{overflow:hidden;text-overflow:ellipsis;}
 .chappa-tbl-label .chappa-sec-links,.chappa-tbl-label .chappa-sv-chips{display:inline-flex;margin-left:6px;vertical-align:baseline;}
 .chappa-tbl-sort{border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer;}
@@ -136,10 +138,11 @@ export function drawnColumns(columns: readonly TableColumn[]): TableColumn[] {
 
 const badgeChip = (b: Badge): Chip => ({ text: b.text, tone: (b.tone ?? "info") as Tone, ...(b.title ? { title: b.title } : {}) });
 
-function labelCell(row: SectionRow, link: TableOptions["link"]): HTMLTableCellElement {
+function labelCell(row: SectionRow, col: TableColumn, link: TableOptions["link"]): HTMLTableCellElement {
   const th = document.createElement("th");
   th.scope = "row";
   th.className = "chappa-tbl-label";
+  if (col.width) th.dataset.width = col.width;
   const t = span("chappa-tbl-label-text", row.label);
   th.title = row.label;
   th.appendChild(t);
@@ -214,6 +217,7 @@ export function tableEl(o: TableOptions): { el: HTMLElement; dispose: () => void
     th.dataset.col = c.key;
     th.dataset.align = c.key === LABEL_KEY ? "left" : aligns[i];
     if (c.key === LABEL_KEY) th.classList.add("chappa-tbl-label");
+    if (c.width) th.dataset.width = c.width;
     if (c.sortable) {
       const on = o.sort?.key === c.key ? o.sort.dir : null;
       th.setAttribute("aria-sort", on ? SORT_WORD[on] : "none");
@@ -239,7 +243,7 @@ export function tableEl(o: TableOptions): { el: HTMLElement; dispose: () => void
   const body = document.createElement("tbody");
   for (const row of sortRows(o.rows, columns, o.sort)) {
     const tr = document.createElement("tr");
-    columns.forEach((c, i) => tr.appendChild(c.key === LABEL_KEY ? labelCell(row, o.link) : dataCell(row, c, aligns[i], o.link)));
+    columns.forEach((c, i) => tr.appendChild(c.key === LABEL_KEY ? labelCell(row, c, o.link) : dataCell(row, c, aligns[i], o.link)));
     body.appendChild(tr);
   }
   table.appendChild(body);

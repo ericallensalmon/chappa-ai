@@ -99,6 +99,17 @@ describe("a table section", () => {
     expect(all(root, "tbody tr > *").map((c) => c.textContent)).toEqual(["1", "/a"]);
   });
 
+  it("a `wide` label column widens the label cells past their default cap", () => {
+    const s = readSection({ id: "t", title: "T", columns: [{ key: "label", label: "Endpoint", width: "wide" }, { key: "n", label: "N" }], rows: [{ label: "/a/very/long/endpoint/name/that/needs/room", cells: { n: 1 } }] })!;
+    const { root } = mount(s);
+    const labels = all(root, ".chappa-tbl-label");
+    expect(labels.map((c) => c.dataset.width)).toEqual(["wide", "wide"]);
+    // The label rule caps at 200px; the width rule must be more specific, or
+    // the cap wins (drawing a table installs its stylesheet).
+    expect(getComputedStyle(labels[1]).maxWidth).toBe("420px");
+    expect(getComputedStyle(all(root, "tbody td")[0]).maxWidth).toBe("240px");
+  });
+
   it("`more` rows join the same table behind the toggle", () => {
     const { root } = mount(readSection(LATENCY)!);
     const toggle = q<HTMLButtonElement>(root, ".chappa-sec-more");
