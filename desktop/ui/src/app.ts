@@ -7648,6 +7648,9 @@ export class App {
   private ensureSourceView(view: RailView): PrsView | NeedsYouView | WorkView | EnvironmentView {
     const deps: SourceViewDeps = {
       ...this.sourceActionsApi,
+      // A file a source names (a secret-scan finding) opens like a
+      // ctrl+clicked path: checked on disk first, a failure as a toast.
+      openFile: (path, line) => void this.openPathToast(line === undefined ? { path } : { path, line }),
       onClose: () => this.closeSourceView(),
       openSourcesSettings: () => this.openSettings("sources"),
       say: (text, kind) => this.showToast(text, kind === "error" ? "error" : "info"),

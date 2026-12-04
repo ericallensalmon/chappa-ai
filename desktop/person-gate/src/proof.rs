@@ -58,6 +58,8 @@ pub fn runner_action_kind(action_id: &str) -> Option<ActionKind> {
     match action_id {
         "data-safety-ack" => Some(ActionKind::AckDataSafety),
         "secret-scan-ack" => Some(ActionKind::AckSecretScan),
+        // One file's findings: an acknowledgement like the whole list.
+        id if id.starts_with("secret-scan-ack:") => Some(ActionKind::AckSecretScan),
         "down-volumes" => Some(ActionKind::DestructiveStack),
         id if DESTRUCTIVE_PREFIXES.iter().any(|p| id.starts_with(p)) => {
             Some(ActionKind::DestructiveStack)
@@ -480,6 +482,11 @@ mod tests {
         assert_eq!(
             runner_action_kind("secret-scan-ack"),
             Some(ActionKind::AckSecretScan)
+        );
+        assert_eq!(
+            runner_action_kind("secret-scan-ack:0123abcd"),
+            Some(ActionKind::AckSecretScan),
+            "a one-file acknowledgement needs the person like the whole one"
         );
         assert_eq!(
             runner_action_kind("down-volumes"),

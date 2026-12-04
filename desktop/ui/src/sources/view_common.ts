@@ -29,6 +29,9 @@ export interface SourceViewDeps {
   /** Open a source's link after Rust's trusted-host check (https, or plain
    *  http to this machine). */
   openLink(sourceId: string, url: string): Promise<void>;
+  /** Open a file a source names (a finding's file) at a line, the way a
+   *  ctrl+clicked path in a terminal opens. Absent: nothing opens. */
+  openFile?(path: string, line?: number): void;
   /** Fetch a panel's page again (`source_panel`), to re-poll it while it
    *  is open. Absent where no page can be shown. */
   panel?(sourceId: string, path: string): Promise<unknown>;

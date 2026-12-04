@@ -1460,3 +1460,37 @@ fn the_commit_scan_log_options_turn_off_what_the_repository_configures() {
         "--log-opts=--text --no-textconv --no-ext-diff --end-of-options abc1234..HEAD"
     );
 }
+
+#[test]
+fn rules_read_in_plain_words_and_unknown_ones_as_their_id() {
+    assert_eq!(rule_words("generic-api-key"), "API key");
+    assert_eq!(
+        rule_words("inline-credential-assignment"),
+        "credential in a setting"
+    );
+    assert_eq!(rule_words("github-fine-grained-pat"), "GitHub token");
+    assert_eq!(rule_words("private-key"), "private key");
+    assert_eq!(rule_words("house_marker-rule"), "house marker rule");
+}
+
+#[test]
+fn a_file_under_a_test_or_fixture_folder_is_marked_by_its_folders_only() {
+    for yes in [
+        "test/a.env",
+        "src/Tests/config.json",
+        "pkg/__fixtures__/key.pem",
+        "a/testdata/b/c.txt",
+        "spec/x.rb",
+    ] {
+        assert!(in_test_folder(yes), "{yes}");
+    }
+    for no in [
+        "test.env",
+        "src/main.rs",
+        "latest/a.txt",
+        "contest/a",
+        ".env",
+    ] {
+        assert!(!in_test_folder(no), "{no}");
+    }
+}

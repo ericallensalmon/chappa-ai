@@ -222,6 +222,9 @@ export interface EnvAlert {
    *  the quieter header's verdict counts that fact, not the alert too. The
    *  line still shows, as it always did. */
   fact: boolean;
+  /** The banner that lists what this alert only counts (`banner`: its
+   *  id): the alert links to it instead of repeating the list. */
+  banner?: string;
   /** Set when another source added it. */
   from?: EnvFrom;
 }
@@ -449,6 +452,7 @@ function readAlerts(v: unknown): EnvAlert[] {
       componentId: text(a.componentId) || null,
       state: a.kind === "state",
       fact: a.kind === "fact",
+      ...(text(a.banner) ? { banner: text(a.banner) } : {}),
     }));
 }
 

@@ -384,6 +384,61 @@ impl Verdict {
     }
 }
 
+/// A scanner rule in plain words for a list a person reads ("API key",
+/// "credential in a setting"): the rules of the app's own config and the
+/// common families of gitleaks' defaults by name, anything else as its id
+/// with the dashes read as spaces. The id itself stays the finding's rule;
+/// this is only how it is shown.
+pub fn rule_words(rule: &str) -> String {
+    let known = match rule {
+        "generic-api-key" => Some("API key"),
+        "private-key" => Some("private key"),
+        "jwt" | "jwt-base64" => Some("JSON web token"),
+        "inline-credential-assignment" => Some("credential in a setting"),
+        "inline-authorization-header" => Some("credential in an Authorization header"),
+        "inline-user-password" => Some("user and password on a command line"),
+        "inline-mysql-password" => Some("database password on a command line"),
+        "inline-url-password" => Some("password in a URL"),
+        "aws-access-token" => Some("AWS access key"),
+        _ if rule.starts_with("github-") => Some("GitHub token"),
+        _ if rule.starts_with("gitlab-") => Some("GitLab token"),
+        _ if rule.starts_with("slack-") => Some("Slack token"),
+        _ => None,
+    };
+    match known {
+        Some(words) => words.to_string(),
+        None => rule.replace(['-', '_'], " "),
+    }
+}
+
+/// Folder names that usually hold test data: a finding under one is shown
+/// with a "test data?" hint, never passed on its own.
+pub const TEST_FOLDERS: [&str; 12] = [
+    "test",
+    "tests",
+    "__tests__",
+    "testing",
+    "testdata",
+    "test-data",
+    "test_data",
+    "fixture",
+    "fixtures",
+    "__fixtures__",
+    "spec",
+    "specs",
+];
+
+/// Whether a file (a `/`-separated path) sits under one of
+/// [`TEST_FOLDERS`], compared ignoring case. Only the folders count, not
+/// the file's own name.
+pub fn in_test_folder(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split(['/', '\\']).collect();
+    parts.pop();
+    parts
+        .iter()
+        .any(|p| TEST_FOLDERS.iter().any(|t| p.eq_ignore_ascii_case(t)))
+}
+
 /// The policy a stack declares, or the default when it declares none.
 pub fn policy_for(def: Option<&crate::definition::SecretsDef>) -> Policy {
     def.map(|d| d.on_finding).unwrap_or(Policy::BlockAgents)
