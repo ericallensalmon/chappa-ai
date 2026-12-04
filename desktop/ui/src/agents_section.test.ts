@@ -733,6 +733,112 @@ describe("stack jobs setting and contained tools", () => {
     s.dispose();
   });
 
+  it("a contained tool's model servers are saved with the key, say what they open, and a refusal restores the list", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const tool: AgentTool = {
+      ...docker(7, { name: "pi", program: "pi" }),
+      runtime: { kind: "contained", image: "tsp-agent", egress: [], stack_host: null, tls_root: null, tty: true },
+    };
+    const store = new AgentToolsStore(fakeApi([tool]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const engine = {
+      state: vi.fn(async () => ({ state: "ready" as const, say: "ok", machine: null, can_start: false })),
+      start: vi.fn(),
+    };
+    const models = {
+      get: vi.fn(async (_id: number) => ({ endpoints: [], approved: true })),
+      set: vi.fn(async (_id: number, servers: { name: string; host: string; port: number }[]) => ({
+        endpoints: servers.map((sv) => ({ ...sv, class: "private" as const })),
+        approved: true,
+      })),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, engine, models });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    action(host, "editAgent").click();
+    await FLUSH();
+    const modal = s.modalElement!;
+    expect(models.get).toHaveBeenCalledWith(7);
+    const hintText = modal.querySelector(".chappa-agent-models-hint")!.textContent!;
+    expect(hintText).toContain("hole into your network");
+    expect(hintText).toContain("one address and port");
+    expect(hintText).toContain("security key");
+    const area = field<HTMLTextAreaElement>(modal, "modelServers");
+    area.value = "models = 10.20.0.5:4000\n\n  gpu=10.20.0.6:8888 ";
+    action(modal, "saveModelServers").click();
+    await FLUSH();
+    expect(models.set).toHaveBeenCalledWith(7, [
+      { name: "models", host: "10.20.0.5", port: 4000 },
+      { name: "gpu", host: "10.20.0.6", port: 8888 },
+    ]);
+    const note = modal.querySelector(".chappa-agent-models-note")!;
+    expect(note.textContent).toContain("models.chappa:4000");
+    // A line that is not name = address:port never reaches the app.
+    area.value = "http://10.20.0.5:4000/v1";
+    action(modal, "saveModelServers").click();
+    await FLUSH();
+    expect(models.set).toHaveBeenCalledTimes(1);
+    expect(note.textContent).toContain("is not name = address:port");
+    // Refused (no key): the list shown is the one that counts.
+    models.set.mockRejectedValueOnce(new Error("touch your security key"));
+    area.value = "";
+    action(modal, "saveModelServers").click();
+    await FLUSH();
+    expect(area.value).toBe("models = 10.20.0.5:4000\ngpu = 10.20.0.6:8888");
+    expect(note.textContent).toContain("security key");
+    s.dispose();
+  });
+
+  it("a stored model-server list without the key says it reaches nothing, and a new tool is saved first", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const tool: AgentTool = {
+      ...docker(8, { program: "pi" }),
+      runtime: { kind: "contained", image: "tsp-agent", egress: [], stack_host: null, tls_root: null, tty: true },
+    };
+    const store = new AgentToolsStore(fakeApi([tool]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const engine = {
+      state: vi.fn(async () => ({ state: "ready" as const, say: "ok", machine: null, can_start: false })),
+      start: vi.fn(),
+    };
+    const models = {
+      get: vi.fn(async (_id: number) => ({
+        endpoints: [{ name: "x", host: "10.0.0.9", port: 22, class: "private" as const }],
+        approved: false,
+      })),
+      set: vi.fn(),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, engine, models });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    action(host, "editAgent").click();
+    await FLUSH();
+    expect(s.modalElement!.querySelector(".chappa-agent-models-note")!.textContent).toContain("not approved");
+    s.dispose();
+    // A new contained tool: nothing is asked until it is saved.
+    const s2 = new AgentsSection({ store, settings: settings.store, modalContainer: host, engine, models });
+    host.appendChild(s2.element);
+    s2.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(s2.element, "newAgentType").value = "claude";
+    action(s2.element, "addAgent").click();
+    const modal = s2.modalElement!;
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    await FLUSH();
+    expect(models.get).toHaveBeenCalledTimes(1);
+    expect(modal.querySelector(".chappa-agent-models-note")!.textContent).toContain("Save the tool first");
+    expect(field<HTMLTextAreaElement>(modal, "modelServers").disabled).toBe(true);
+    s2.dispose();
+  });
+
   it("on Windows the contained hint names the podman machine and a stopped machine starts from its state line", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);

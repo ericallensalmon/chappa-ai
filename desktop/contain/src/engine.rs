@@ -68,7 +68,9 @@ pub fn start(engine: &dyn Engine, plan: &crate::plan::Plan) -> Result<(), String
     let rest = plan
         .create_uplink
         .iter()
-        .chain(std::iter::once(&plan.start_gateway));
+        .chain(std::iter::once(&plan.start_gateway))
+        // The model servers' relays, if the person approved any.
+        .chain(plan.start_models.iter());
     for step in rest {
         if let Err(e) = engine.run(step) {
             cleanup(engine, plan);

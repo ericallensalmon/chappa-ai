@@ -36,10 +36,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SECRET_ENV: &str = crate::plan::GATEWAY_SECRET_ENV;
 
 /// What a listener's connections are for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Port(u16),
     Proxy,
+    /// The approved model server of this name (a relay listens for one).
+    Model(String),
 }
 
 /// How the gateway reaches the app.
@@ -210,7 +212,7 @@ fn listen(addr: SocketAddr, link: Arc<AppLink>, kind: Kind) -> io::Result<Listen
             match listener.accept() {
                 Ok((client, _)) => {
                     let _ = client.set_nonblocking(false);
-                    let link = link.clone();
+                    let (link, kind) = (link.clone(), kind.clone());
                     thread::spawn(move || {
                         let _ = hand_over(client, &link, kind);
                     });
@@ -239,6 +241,38 @@ pub fn hand_over(client: TcpStream, link: &AppLink, kind: Kind) -> io::Result<()
             }
             join(client, app, &[])
         }
+        Kind::Model(name) => {
+            app.write_all(format!("MODEL {name}\n").as_bytes())?;
+            let answer = read_line(&mut app, 512)?;
+            if answer != "OK" {
+                eprintln!("gateway: model server {name}: {answer}");
+                return Ok(());
+            }
+            join(client, app, &[])
+        }
+    }
+}
+
+/// `NAME:PORT` of a model relay.
+pub fn parse_model(arg: &str) -> Option<(String, u16)> {
+    let (name, port) = arg.rsplit_once(':')?;
+    let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+    crate::models::name_refusal(name)
+        .is_none()
+        .then(|| (name.to_owned(), port))
+}
+
+/// A model server's relay: listen on `port` only and hand every connection
+/// to the app as `MODEL <name>`, until killed. It serves nothing else (no
+/// proxy, no stack ports, no sockets).
+pub fn run_model(link: AppLink, name: &str, bind: [u8; 4], port: u16) -> io::Result<()> {
+    let _listening = listen(
+        SocketAddr::from((bind, port)),
+        Arc::new(link),
+        Kind::Model(name.to_owned()),
+    )?;
+    loop {
+        thread::sleep(REFRESH);
     }
 }
 
@@ -328,5 +362,20 @@ mod tests {
         );
         assert_eq!(from_hosts(text, "nothere"), None);
         assert_eq!(parse_ports("80\n x\n8080\n"), vec![80, 8080]);
+    }
+
+    #[test]
+    fn a_model_relay_takes_a_plain_name_and_a_port() {
+        assert_eq!(parse_model("models:4000"), Some(("models".into(), 4000)));
+        for bad in [
+            "models",
+            "models:0",
+            "lite llm:4000",
+            "a.b:80",
+            ":80",
+            "x:99999",
+        ] {
+            assert_eq!(parse_model(bad), None, "{bad}");
+        }
     }
 }

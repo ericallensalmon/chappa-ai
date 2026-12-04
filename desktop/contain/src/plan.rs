@@ -162,7 +162,22 @@ pub struct Spec {
     pub tty: bool,
     /// Folders the worktree keeps away from.
     pub keep: Vec<Keep>,
+    /// The model servers the person approved for this tool: each gets a
+    /// relay container answering `<name>.chappa` on its one port.
+    pub models: Vec<ModelRelay>,
 }
+
+/// One approved model server, as the container sees it: a name and the
+/// port its relay listens on (the real host stays on the app's side).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRelay {
+    pub name: String,
+    pub port: u16,
+}
+
+/// The variable that tells the agent its model servers (`alias:port`,
+/// space-separated).
+pub const MODEL_SERVERS_ENV: &str = "CHAPPA_MODEL_SERVERS";
 
 /// The engine command lines, each without the engine program itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +190,9 @@ pub struct Plan {
     /// own the agent is not on.
     pub create_uplink: Option<Vec<String>>,
     pub start_gateway: Vec<String>,
+    /// One relay container per approved model server, started after the
+    /// gateway.
+    pub start_models: Vec<Vec<String>>,
     pub run_agent: Vec<String>,
     /// Run in order when the agent's row ends, whatever happened before.
     pub cleanup: Vec<Vec<String>>,
@@ -396,6 +414,41 @@ fn check_app_addr(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The model relays: plain names, each once, a real port, and never a name
+/// the gateway or the stack already answers to.
+fn check_models(spec: &Spec) -> Result<(), String> {
+    use crate::models::{alias, name_refusal, MAX_ENDPOINTS};
+    if spec.models.len() > MAX_ENDPOINTS {
+        return refuse(format!("at most {MAX_ENDPOINTS} model servers per agent"));
+    }
+    for (i, m) in spec.models.iter().enumerate() {
+        if let Some(why) = name_refusal(&m.name) {
+            return refuse(why);
+        }
+        if m.port == 0 {
+            return refuse(format!("model server {} has no port", m.name));
+        }
+        if spec.models[..i].iter().any(|o| o.name == m.name) {
+            return refuse(format!("model server {} is listed twice", m.name));
+        }
+        let a = alias(&m.name);
+        if a == GATEWAY_HOST
+            || spec
+                .stack_host
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&a))
+        {
+            return refuse(format!("{a} is already the gateway's or the stack's name"));
+        }
+    }
+    Ok(())
+}
+
+/// The relay container's name for model server `name`.
+pub fn model_container(id: &str, name: &str) -> String {
+    format!("chappa-mdl-{id}-{name}")
+}
+
 /// Whether `path` is (or names) a container-engine socket.
 pub fn is_engine_socket(path: &Path) -> bool {
     let text = path.to_string_lossy().to_lowercase();
@@ -567,9 +620,10 @@ pub(crate) fn hardening() -> Vec<String> {
 }
 
 /// The proxy variables: every client that honours them leaves only
-/// through the gateway's allowlisted proxy; the stack goes direct to the
-/// gateway's forwarded ports.
-pub fn proxy_env(stack_host: Option<&str>) -> Vec<(String, String)> {
+/// through the gateway's allowlisted proxy; the stack and the model
+/// servers' names go direct (to the gateway's forwarded ports and to the
+/// relays).
+pub fn proxy_env(stack_host: Option<&str>, models: &[String]) -> Vec<(String, String)> {
     let proxy = format!("http://{GATEWAY_HOST}:{PROXY_PORT}");
     let mut no_proxy = vec![
         GATEWAY_HOST.to_owned(),
@@ -579,6 +633,7 @@ pub fn proxy_env(stack_host: Option<&str>) -> Vec<(String, String)> {
     if let Some(h) = stack_host {
         no_proxy.push(h.to_owned());
     }
+    no_proxy.extend(models.iter().cloned());
     let no_proxy = no_proxy.join(",");
     vec![
         ("HTTPS_PROXY".into(), proxy.clone()),
@@ -610,6 +665,7 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
     if let Link::Tcp { app } = &spec.link {
         check_app_addr(app)?;
     }
+    check_models(spec)?;
     let src = check_mounts(spec)?;
     if spec.program.trim().is_empty() {
         return refuse("the tool names no program");
@@ -706,6 +762,65 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
     ]);
     start_gateway.extend(gateway_args);
 
+    // A relay per model server: the gateway program again, listening on
+    // that one port under `<name>.chappa` only, its way to the app the
+    // gateway's (the same socket folder, or the link and its secret). The
+    // agent reaches nothing of the network it relays to.
+    let start_models: Vec<Vec<String>> = spec
+        .models
+        .iter()
+        .map(|m| {
+            let mut r: Vec<String> = vec![
+                "run".into(),
+                "-d".into(),
+                "--rm".into(),
+                "--name".into(),
+                model_container(&spec.id, &m.name),
+                "--label".into(),
+                label.clone(),
+                "--network".into(),
+                network.clone(),
+            ];
+            if create_uplink.is_some() {
+                r.extend(["--network".into(), uplink.clone()]);
+            }
+            r.extend(["--network-alias".into(), crate::models::alias(&m.name)]);
+            r.extend(hardening());
+            r.extend([
+                "--read-only".into(),
+                "--sysctl=net.ipv4.ip_unprivileged_port_start=0".into(),
+                "-v".into(),
+                bind(&src.gateway_bin, GATEWAY_BIN, "ro"),
+            ]);
+            let link_args: Vec<String> = match &spec.link {
+                Link::Sockets { .. } => {
+                    r.extend([
+                        "-v".into(),
+                        bind(src.gateway_dir.as_deref().unwrap_or(""), GATEWAY_DIR, "ro"),
+                    ]);
+                    vec!["--dir".into(), GATEWAY_DIR.into()]
+                }
+                Link::Tcp { app } => {
+                    r.extend(["-e".into(), GATEWAY_SECRET_ENV.into()]);
+                    vec!["--app".into(), app.clone()]
+                }
+            };
+            r.extend([
+                "--entrypoint".into(),
+                GATEWAY_BIN.into(),
+                spec.gateway_image.clone(),
+            ]);
+            r.extend(link_args);
+            r.extend(["--model".into(), format!("{}:{}", m.name, m.port)]);
+            r
+        })
+        .collect();
+    let model_aliases: Vec<String> = spec
+        .models
+        .iter()
+        .map(|m| crate::models::alias(&m.name))
+        .collect();
+
     let mut run_agent: Vec<String> = vec![
         "run".into(),
         "--rm".into(),
@@ -756,7 +871,15 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
             format!("{STANDIN_DIR}/{}", crate::standins::GIT_HELPER),
         ),
     ];
-    fixed.extend(proxy_env(spec.stack_host.as_deref()));
+    fixed.extend(proxy_env(spec.stack_host.as_deref(), &model_aliases));
+    if !spec.models.is_empty() {
+        let servers: Vec<String> = spec
+            .models
+            .iter()
+            .map(|m| format!("{}:{}", crate::models::alias(&m.name), m.port))
+            .collect();
+        fixed.push((MODEL_SERVERS_ENV.into(), servers.join(" ")));
+    }
     if spec.tls_root.is_some() {
         fixed.push(("NODE_EXTRA_CA_CERTS".into(), TLS_ROOT.into()));
         fixed.push(("CHAPPA_STACK_ROOT_CA".into(), TLS_ROOT.into()));
@@ -791,8 +914,22 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
             "0".into(),
             gateway_name.clone(),
         ],
-        vec!["network".into(), "rm".into(), "-f".into(), network.clone()],
     ];
+    for m in &spec.models {
+        cleanup.push(vec![
+            "rm".into(),
+            "-f".into(),
+            "-t".into(),
+            "0".into(),
+            model_container(&spec.id, &m.name),
+        ]);
+    }
+    cleanup.push(vec![
+        "network".into(),
+        "rm".into(),
+        "-f".into(),
+        network.clone(),
+    ]);
     if create_uplink.is_some() {
         cleanup.push(vec!["network".into(), "rm".into(), "-f".into(), uplink]);
         cleanup.push(vec!["volume".into(), "rm".into(), "-f".into(), sock_volume]);
@@ -804,6 +941,7 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
         create_network,
         create_uplink,
         start_gateway,
+        start_models,
         run_agent,
         cleanup,
     })
@@ -858,6 +996,7 @@ mod tests {
                 Keep::Private("/home/p/code/other".into()),
                 Keep::Private("/home/p/.azure".into()),
             ],
+            models: Vec::new(),
         }
     }
 
@@ -1104,6 +1243,105 @@ mod tests {
             .iter()
             .any(|e| e.starts_with("NO_PROXY=") && e.contains("shop.local")));
         assert_eq!(p.cleanup.len(), 3);
+    }
+
+    /// A model server is a relay container of its own, answering only its
+    /// `<name>.chappa` alias on its one port, on the agent's internal
+    /// network (and, over the TCP link, the uplink the gateway has); the
+    /// agent's network and mounts are unchanged by it, and the relay holds
+    /// no host address: the app decides where `MODEL <name>` goes.
+    #[test]
+    fn a_model_server_is_reached_only_through_its_own_relay_under_its_name() {
+        let relay = |name: &str, port| ModelRelay {
+            name: name.into(),
+            port,
+        };
+        let mut s = spec();
+        let before = plan(&s).unwrap();
+        s.models = vec![relay("models", 4000), relay("gpu", 8888)];
+        let p = plan(&s).unwrap();
+        assert_eq!(p.start_models.len(), 2);
+        let r = &p.start_models[0];
+        let aliases: Vec<&String> = r
+            .windows(2)
+            .filter(|w| w[0] == "--network-alias")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(aliases, vec!["models.chappa"]);
+        let nets: Vec<&String> = r
+            .windows(2)
+            .filter(|w| w[0] == "--network")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(nets, vec![&p.network]);
+        assert!(r.ends_with(&["--model".to_owned(), "models:4000".to_owned()]));
+        assert!(r.contains(&"--cap-drop=ALL".to_owned()) && r.contains(&"--read-only".to_owned()));
+        assert_eq!(
+            mounts(r),
+            vec![
+                "/opt/app/chappa-gateway:/opt/chappa/gateway:ro",
+                "/run/user/1000/chappa/a1b2c3/gw:/run/chappa-gw:ro",
+            ]
+        );
+        // No address of the network appears anywhere in what is started.
+        for argv in p
+            .start_models
+            .iter()
+            .chain([&p.run_agent, &p.start_gateway])
+        {
+            assert!(!argv.iter().any(|w| w.contains("192.168.")), "{argv:?}");
+        }
+        // The agent: the same network, the same mounts; the names go
+        // around the proxy and are told to it.
+        assert_eq!(mounts(&p.run_agent), mounts(&before.run_agent));
+        let env: Vec<&String> = p
+            .run_agent
+            .windows(2)
+            .filter(|w| w[0] == "-e")
+            .map(|w| &w[1])
+            .collect();
+        assert!(env.iter().any(|e| e.starts_with("NO_PROXY=")
+            && e.contains("models.chappa")
+            && e.contains("gpu.chappa")));
+        assert!(
+            env.contains(&&"CHAPPA_MODEL_SERVERS=models.chappa:4000 gpu.chappa:8888".to_owned())
+        );
+        // Cleanup removes both relays.
+        assert_eq!(p.cleanup.len(), before.cleanup.len() + 2);
+        assert!(p
+            .cleanup
+            .iter()
+            .any(|c| c.last() == Some(&model_container(&s.id, "gpu"))));
+        // Over the TCP link: the relay dials the app with the secret by name.
+        let mut w = win_spec();
+        w.models = vec![relay("models", 4000)];
+        let p = plan(&w).unwrap();
+        let r = &p.start_models[0];
+        assert!(r
+            .windows(2)
+            .any(|x| x[0] == "-e" && x[1] == GATEWAY_SECRET_ENV));
+        assert!(!r
+            .iter()
+            .any(|x| x.starts_with(&format!("{GATEWAY_SECRET_ENV}="))));
+        assert!(r
+            .windows(2)
+            .any(|x| x[0] == "--app" && x[1] == "172.20.80.1:50123"));
+        assert_eq!(r.iter().filter(|x| *x == "--network").count(), 2);
+        // Refused: a bad name, a name twice, port 0, the stack's own name.
+        for bad in [
+            vec![relay("Lite", 4000)],
+            vec![relay("a.b", 4000)],
+            vec![relay("m", 4000), relay("m", 4001)],
+            vec![relay("m", 0)],
+        ] {
+            let mut s = spec();
+            s.models = bad;
+            assert!(plan(&s).unwrap_err().starts_with(REFUSAL_LEAD));
+        }
+        let mut s = spec();
+        s.stack_host = Some("shop.chappa".into());
+        s.models = vec![relay("shop", 80)];
+        assert!(plan(&s).is_err());
     }
 
     #[test]

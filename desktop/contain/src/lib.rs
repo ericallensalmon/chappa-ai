@@ -13,7 +13,10 @@
 //!   container on it is the only peer: it forwards the stack instance's
 //!   published ports (a list the app keeps current) and an egress proxy
 //!   that reaches only the model API and package registries. Every
-//!   connection it takes goes to the app's side ([`host`]), which decides;
+//!   connection it takes goes to the app's side ([`host`]), which decides.
+//!   A model server on the person's own network that the person approved
+//!   for the tool is one exact `host:port`, reached only by its name
+//!   inside ([`models`]);
 //! - **outside services**: same-name stand-ins for the broker's declared
 //!   CLI programs, an HTTP stand-in per service and a git credential
 //!   helper, all asking the broker with the agent's token ([`standins`]).
@@ -36,6 +39,7 @@ pub mod host;
 pub mod job;
 pub mod jobrun;
 pub mod machine;
+pub mod models;
 pub mod pipe;
 pub mod plan;
 pub mod standins;

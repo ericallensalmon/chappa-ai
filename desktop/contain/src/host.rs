@@ -15,6 +15,12 @@
 //!   allowed port, and only when every address the name resolves to is a
 //!   public one: a listed name that resolves to loopback or a private
 //!   address would otherwise reach the person's machine or network.
+//! - `MODEL <name>`: a connection to one of the model servers the person
+//!   approved for this tool ([`crate::models`]), sent by that endpoint's own
+//!   relay container. Joined to exactly the approved `host:port`, resolved
+//!   now, and only while it resolves to the class of address it was
+//!   approved for; a name not on the current list is refused (removing an
+//!   endpoint cuts it at once, the relay stays but reaches nothing).
 //!
 //! - a port of the app's own **services** ([`HostConfig::services`]): served
 //!   here, in the app, by the service's handler (a stack job's package
@@ -53,6 +59,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::models::ModelEndpoint;
 use crate::pipe::{join, read_line, Duplex};
 
 /// The socket the gateway connects to, in the gateway folder.
@@ -148,6 +155,9 @@ pub struct HostConfig {
     pub allow_private_egress: bool,
     /// Ports served by the app itself (always listened on).
     pub services: BTreeMap<u16, Service>,
+    /// The model servers the person approved for this tool, at the start
+    /// ([`GatewayHost::set_models`] keeps them current).
+    pub models: Vec<ModelEndpoint>,
 }
 
 impl HostConfig {
@@ -160,6 +170,7 @@ impl HostConfig {
             resolve: system_resolver(),
             allow_private_egress: false,
             services: BTreeMap::new(),
+            models: Vec::new(),
         }
     }
 }
@@ -181,6 +192,8 @@ struct Shared {
     cfg: HostConfig,
     link: Option<TcpLink>,
     ports: Mutex<BTreeSet<u16>>,
+    /// The approved model servers now, by name.
+    models: Mutex<BTreeMap<String, ModelEndpoint>>,
     stop: AtomicBool,
     open: AtomicUsize,
     refused: AtomicU64,
@@ -259,10 +272,12 @@ pub fn same_secret(a: &str, b: &str) -> bool {
 impl GatewayHost {
     fn shared(cfg: HostConfig, link: Option<TcpLink>) -> Arc<Shared> {
         let services: BTreeSet<u16> = cfg.services.keys().copied().collect();
+        let models = model_map(&cfg.models);
         Arc::new(Shared {
             cfg,
             link,
             ports: Mutex::new(services),
+            models: Mutex::new(models),
             stop: AtomicBool::new(false),
             open: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
@@ -366,6 +381,23 @@ impl GatewayHost {
         Ok(())
     }
 
+    /// The approved model servers now: a name no longer on the list is
+    /// refused from the next connection on.
+    pub fn set_models(&self, list: &[ModelEndpoint]) {
+        *self.shared.models.lock().unwrap_or_else(|e| e.into_inner()) = model_map(list);
+    }
+
+    /// The approved model servers' names now.
+    pub fn models(&self) -> Vec<String> {
+        self.shared
+            .models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     pub fn ports(&self) -> BTreeSet<u16> {
         self.shared
             .ports
@@ -456,6 +488,10 @@ impl Shared {
             log.drain(..n - 50);
         }
     }
+}
+
+fn model_map(list: &[ModelEndpoint]) -> BTreeMap<String, ModelEndpoint> {
+    list.iter().map(|m| (m.name.clone(), m.clone())).collect()
 }
 
 #[cfg(unix)]
@@ -572,7 +608,58 @@ fn serve<S: Duplex>(mut stream: S, shared: &Shared) -> io::Result<()> {
     if line == "PROXY" {
         return proxy(stream, shared);
     }
+    if let Some(name) = line.strip_prefix("MODEL ") {
+        return forward_model(stream, shared, name.trim());
+    }
     refuse_line(&mut stream, shared, format!("unknown request {line:?}"))
+}
+
+/// A connection to the approved model server `name`: exactly its host and
+/// port, resolved now and still of the class it was approved for.
+fn forward_model<S: Duplex>(mut stream: S, shared: &Shared, name: &str) -> io::Result<()> {
+    let ep = shared
+        .models
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .cloned();
+    let Some(ep) = ep else {
+        return refuse_line(
+            &mut stream,
+            shared,
+            format!("model server {name:?} is not approved for this agent tool"),
+        );
+    };
+    let addrs = match crate::models::addresses_for(&ep, &shared.cfg.resolve) {
+        Ok(a) => a,
+        Err(e) => return refuse_line(&mut stream, shared, format!("model server {name}: {e}")),
+    };
+    let mut last = None;
+    for addr in &addrs {
+        match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
+            Ok(up) => {
+                *shared
+                    .reached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(format!("{} ({})", ep.alias(), ep.target()))
+                    .or_default() += 1;
+                stream.write_all(b"OK\n")?;
+                stream.set_read_timeout(None)?;
+                return join(stream, up, &[]);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    refuse_line(
+        &mut stream,
+        shared,
+        format!(
+            "model server {name} ({}): {}",
+            ep.target(),
+            last.map(|e| e.to_string()).unwrap_or_default()
+        ),
+    )
 }
 
 fn refuse_line<S: Write>(stream: &mut S, shared: &Shared, why: String) -> io::Result<()> {

@@ -13,6 +13,10 @@
 //! - the gateway's app side, whose port list follows the stack runner's
 //!   list of running components (polled), and whose egress proxy reaches
 //!   only the tool's model API and package registry hosts;
+//! - the model servers on the person's network approved for the tool with
+//!   the key ([`crate::model_endpoints`]): one relay container each,
+//!   reached inside only as `<name>.chappa`, the app connecting to exactly
+//!   the approved address and port;
 //! - the stand-in folder for the broker's declared services, with the MCP
 //!   server beside them;
 //! - the networks and the gateway container, removed with the agent's
@@ -776,7 +780,12 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     if bound != 0 {
         reserved.insert(bound);
     }
-    let host_cfg = contain::host::HostConfig::new(root.join("gw"), egress.clone(), reserved);
+    let mut host_cfg = contain::host::HostConfig::new(root.join("gw"), egress.clone(), reserved);
+    // The model servers the person approved for this tool with the key;
+    // each gets a relay under its name. The list is re-read while the
+    // agent runs, so a removed one is cut at once.
+    let models = crate::model_endpoints::installed(l.tool.id);
+    host_cfg.models = models.clone();
 
     // The endpoints and the gateway's app side, per transport.
     let mut engine_env: Vec<(String, String)> = Vec::new();
@@ -876,6 +885,13 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         args: l.args.to_vec(),
         tty: *tty,
         keep,
+        models: models
+            .iter()
+            .map(|m| plan::ModelRelay {
+                name: m.name.clone(),
+                port: m.port,
+            })
+            .collect(),
     };
     let the_plan = plan::plan(&spec).map_err(fail)?;
 
@@ -935,6 +951,19 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
                 let _ = gw.set_ports(&sources.gateway_ports(pid));
                 drop(gw);
                 std::thread::sleep(PORT_POLL);
+            }
+        });
+    }
+    // The model servers follow the person's approved list: a removed (or
+    // no longer approved) one is refused from the next connection on. One
+    // added later needs a new agent (it has no relay yet).
+    if !models.is_empty() {
+        let (stop, gw, tool) = (feed_stop.clone(), Arc::downgrade(&gateway), l.tool.id);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(PORT_POLL);
+                let Some(gw) = gw.upgrade() else { break };
+                gw.set_models(&crate::model_endpoints::installed(tool));
             }
         });
     }

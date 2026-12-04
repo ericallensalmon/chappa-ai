@@ -2628,6 +2628,39 @@ export function setJobRegistries(hosts: string[]): Promise<JobRegistriesDto> {
   return gatedCall("set_job_registries", { hosts });
 }
 
+/** One model server on the person's network a contained tool may reach. */
+export interface ModelEndpointDto {
+  /** Reached inside the container as `<name>.chappa`. */
+  name: string;
+  host: string;
+  port: number;
+  /** The class of address it was approved for. */
+  class: "private" | "public";
+}
+
+/** A tool's model servers as stored, and whether the person's key covers
+ *  them (an unapproved list reaches nothing). */
+export interface ModelEndpointsDto {
+  endpoints: ModelEndpointDto[];
+  approved: boolean;
+}
+
+/** A model server as the person asks for it. */
+export interface ModelServerAsk {
+  name: string;
+  host: string;
+  port: number;
+}
+
+export function modelEndpoints(toolId: number): Promise<ModelEndpointsDto> {
+  return call("model_endpoints", { toolId });
+}
+
+/** Changing the list (adding or removing) asks for the security key. */
+export function setModelEndpoints(toolId: number, endpoints: ModelServerAsk[]): Promise<ModelEndpointsDto> {
+  return gatedCall("set_model_endpoints", { toolId, endpoints });
+}
+
 /** One job a component declares, as the stack view lists it. */
 export interface StackJobDefDto {
   stack: string;

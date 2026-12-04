@@ -800,6 +800,21 @@ a_live_stack_job_runs_only_for_an_agent_bound_to_that_instance
 a_stopped_components_port_leaves_the_gateway_list_at_once
 a_live_stack_job_reaches_only_the_instances_running_ports_and_loses_a_stopped_one @linux
 
+# Model servers on the person's network, per contained tool: an exact
+# address and port approved with the key (adding and removing), reached
+# inside only as <name>.chappa through a relay of its own; never loopback
+# or link-local; a name must keep resolving to the class it was approved
+# for; another port of the same host, another host and the egress proxy
+# stay closed; removing one cuts running agents.
+a_model_server_address_is_private_or_public_never_this_computer_or_link_local
+a_model_server_is_approved_for_one_class_and_refused_when_its_name_moves
+a_list_of_model_servers_has_unique_names_and_a_limit
+a_model_relay_takes_a_plain_name_and_a_port @unix
+a_model_server_is_reached_only_through_its_own_relay_under_its_name
+the_app_reaches_only_the_approved_model_server_and_stops_when_it_is_removed @linux
+a_stored_model_server_list_counts_only_with_the_persons_grant_for_that_tool
+reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -949,6 +964,8 @@ shows what counts, not what is stored, and reverts a refused change
 a contained tool saves its image and egress hosts and says what it is
 on Windows the contained hint names the podman machine and a stopped machine starts from its state line
 a missing podman says so with no Start button, and the Linux hint stays
+a contained tool's model servers are saved with the key, say what they open, and a refusal restores the list
+a stored model-server list without the key says it reaches nothing, and a new tool is saved first
 
 # A status script's alert leaves the verdict only with the runner's
 # restating mark; without it the alert counts as a cause of its own.

@@ -26,6 +26,7 @@ pub mod error_ref;
 pub mod event_ring;
 pub mod launch_deny;
 pub mod login_path;
+pub mod model_endpoints;
 pub mod open_path;
 pub mod person_draft;
 pub mod profile;
@@ -498,6 +499,8 @@ pub fn run() {
         stack_jobs::set_job_registries,
         contained::contained_engine_state,
         contained::start_podman_machine,
+        model_endpoints::model_endpoints,
+        model_endpoints::set_model_endpoints,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,
@@ -634,6 +637,8 @@ pub fn run() {
         stack_jobs::set_job_registries,
         contained::contained_engine_state,
         contained::start_podman_machine,
+        model_endpoints::model_endpoints,
+        model_endpoints::set_model_endpoints,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,

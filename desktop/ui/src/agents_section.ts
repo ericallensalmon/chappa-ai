@@ -48,9 +48,11 @@ import {
   forgetRunAsPassword,
   jobMounts,
   jobRegistries,
+  modelEndpoints,
   setAgentJobsPolicy,
   setJobMounts,
   setJobRegistries,
+  setModelEndpoints,
   startPodmanMachine,
   storeRunAsPassword,
   type AccountReportDto,
@@ -59,6 +61,8 @@ import {
   type ContainedEngineStateDto,
   type JobMountsDto,
   type JobRegistriesDto,
+  type ModelEndpointsDto,
+  type ModelServerAsk,
 } from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
@@ -149,6 +153,47 @@ export interface ContainedEngineApi {
 }
 
 const tauriEngine: ContainedEngineApi = { state: containedEngineState, start: startPodmanMachine };
+
+/** A contained tool's model servers on the person's network (Tauri by
+ *  default). */
+export interface ModelServersApi {
+  get(toolId: number): Promise<ModelEndpointsDto>;
+  /** Asks for the security key when the gate is on. */
+  set(toolId: number, servers: ModelServerAsk[]): Promise<ModelEndpointsDto>;
+}
+
+const tauriModels: ModelServersApi = { get: modelEndpoints, set: setModelEndpoints };
+
+/** Beside the model-servers list: what each line opens, stated plainly. */
+export const MODEL_SERVERS_HINT =
+  "Model servers on your network (an OpenAI-compatible model server on another computer), one per line as " +
+  "name = address:port. This is a hole into your network for this tool's agents, limited to that one " +
+  "address and port: inside the container the server is reachable only as name.chappa on that port, and " +
+  "the agent can send it anything. No other address or port of your network becomes reachable, and this " +
+  "computer itself (localhost) never does. A host name must keep resolving to the kind of address it was " +
+  "approved for (your network, or the internet). Changing the list asks for your security key; a new " +
+  "server reaches agents started after, a removed one is cut at once.";
+
+/** `name = host:port` lines, or what is wrong with one. */
+export function parseModelServers(text: string): { servers: ModelServerAsk[] } | { error: string } {
+  const servers: ModelServerAsk[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const eq = line.indexOf("=");
+    const name = eq < 0 ? "" : line.slice(0, eq).trim();
+    const target = eq < 0 ? "" : line.slice(eq + 1).trim();
+    const colon = target.lastIndexOf(":");
+    const host = colon < 0 ? "" : target.slice(0, colon).trim();
+    const portText = colon < 0 ? "" : target.slice(colon + 1).trim();
+    const port = /^[0-9]{1,5}$/.test(portText) ? Number(portText) : NaN;
+    if (name === "" || host === "" || !(port >= 1 && port <= 65535)) {
+      return { error: `"${line}" is not name = address:port (for example models = 192.168.1.20:4000)` };
+    }
+    servers.push({ name, host, port });
+  }
+  return { servers };
+}
 
 /** Under "Run as" on Linux and macOS. */
 export const RUN_AS_HINT_UNIX =
@@ -248,6 +293,8 @@ export interface AgentsSectionOptions {
   registries?: JobRegistriesApi;
   /** Podman's state for contained tools; tests pass a fake. */
   engine?: ContainedEngineApi;
+  /** A contained tool's model servers; tests pass a fake. */
+  models?: ModelServersApi;
 }
 
 /** What the modal edits: a tool draft plus what the paste box could not
@@ -280,6 +327,7 @@ export class AgentsSection {
   private modalPicker: Segmented<"host" | "docker_exec" | "contained"> | null = null;
   private readonly accounts: RunAsApi;
   private readonly engine: ContainedEngineApi;
+  private readonly models: ModelServersApi;
   private readonly windows: boolean;
   /** The last check per "account\0program", for the list rows. */
   private readonly runAsChecks = new Map<string, AccountReportDto | string>();
@@ -290,6 +338,7 @@ export class AgentsSection {
     this.modalContainer = opts.modalContainer ?? document.body;
     this.accounts = opts.accounts ?? tauriRunAs;
     this.engine = opts.engine ?? tauriEngine;
+    this.models = opts.models ?? tauriModels;
     this.windows = opts.windows ?? detectHostOs() === "windows";
 
     this.element = document.createElement("div");
@@ -1015,11 +1064,78 @@ export class AgentsSection {
       engineText.textContent = "Starting the podman machine…";
       this.engine.start().then(showEngine).catch(engineFailed);
     });
+    // The model servers on the person's network: approved per saved tool
+    // with the key, apart from the tool's own Save.
+    const modelsBox = document.createElement("div");
+    modelsBox.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
+    const modelsInput = document.createElement("textarea");
+    modelsInput.rows = 2;
+    modelsInput.spellcheck = false;
+    modelsInput.placeholder = "models = 192.168.1.20:4000";
+    modelsInput.style.cssText = `${INPUT_CSS}resize:vertical;`;
+    modelsInput.dataset.field = "modelServers";
+    modelsInput.disabled = true;
+    const modelsSave = document.createElement("button");
+    modelsSave.type = "button";
+    modelsSave.textContent = "Allow with your key";
+    modelsSave.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
+    modelsSave.dataset.action = "saveModelServers";
+    modelsSave.disabled = true;
+    const modelsNote = document.createElement("div");
+    modelsNote.className = "chappa-agent-models-note";
+    modelsNote.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
+    const modelsHint = document.createElement("div");
+    modelsHint.className = "chappa-agent-models-hint";
+    modelsHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
+    modelsHint.textContent = MODEL_SERVERS_HINT;
+    modelsBox.append(modelsInput, modelsSave, modelsNote, modelsHint);
+    let modelsShown: ModelEndpointsDto = { endpoints: [], approved: true };
+    const showModels = (dto: ModelEndpointsDto): void => {
+      modelsShown = dto;
+      modelsInput.value = dto.endpoints.map((e) => `${e.name} = ${e.host}:${e.port}`).join("\n");
+      modelsInput.disabled = false;
+      modelsSave.disabled = false;
+      modelsNote.textContent = !dto.approved
+        ? "The stored list is not approved with your key, so this tool's agents reach no model server."
+        : dto.endpoints.length === 0
+          ? ""
+          : `Inside the container: ${dto.endpoints.map((e) => `${e.name}.chappa:${e.port}`).join(", ")}.`;
+    };
+    let modelsAsked = false;
+    const askModels = (): void => {
+      if (modelsAsked) return;
+      modelsAsked = true;
+      if (!draft.originalId) {
+        modelsNote.textContent = "Save the tool first; model servers are approved for a saved tool.";
+        return;
+      }
+      this.models.get(draft.originalId).then(showModels, () => {
+        modelsNote.textContent = "The list could not be read.";
+      });
+    };
+    modelsSave.addEventListener("click", () => {
+      const parsed = parseModelServers(modelsInput.value);
+      if ("error" in parsed) {
+        modelsNote.textContent = parsed.error;
+        return;
+      }
+      modelsSave.disabled = true;
+      this.models
+        .set(draft.originalId, parsed.servers)
+        .then(showModels)
+        .catch((err: unknown) => {
+          showModels(modelsShown);
+          modelsNote.textContent = err instanceof Error ? err.message : String(err);
+        });
+    });
     const containedRows: HTMLDivElement[] = [];
     const showRuntimeRows = (kind: typeof runtimeKind): void => {
       for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
       for (const row of containedRows) row.style.display = kind === "contained" ? "" : "none";
-      if (kind === "contained") askEngine();
+      if (kind === "contained") {
+        askEngine();
+        askModels();
+      }
     };
     this.modalPicker = new Segmented<"host" | "docker_exec" | "contained">({
       label: "Runtime",
@@ -1046,6 +1162,7 @@ export class AgentsSection {
     containedRows.push(
       field("Image", imageInput),
       field("Egress hosts", egressInput),
+      field("Model servers", modelsBox),
       field("Stack host", stackHostInput),
       field("Stack TLS root", tlsRootInput),
       field("", containedHint),

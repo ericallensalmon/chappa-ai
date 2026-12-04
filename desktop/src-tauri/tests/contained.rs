@@ -459,6 +459,21 @@ fn hello_server() -> u16 {
     port
 }
 
+/// A server on this host's network address `ip` that answers every
+/// connection with `model <port>`.
+#[cfg(target_os = "linux")]
+fn lan_server(ip: std::net::IpAddr) -> u16 {
+    let l = std::net::TcpListener::bind(std::net::SocketAddr::new(ip, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let _ = c.write_all(format!("model {port}\n").as_bytes());
+        }
+    });
+    port
+}
+
 /// What the agent's script reports, `name=value` per line.
 #[cfg(target_os = "linux")]
 const PROBE: &str = r#"
@@ -490,8 +505,20 @@ wget -q -T 3 -Y off -O /dev/null http://1.1.1.1/ && say internet yes || say inte
 issues issue show 3 | grep -q "ran: issue show 3" && say standin yes || say standin no
 CHAPPA_AI_CONTROL_TOKEN=not-mine broker services >/dev/null 2>&1 && say othertoken taken || say othertoken refused
 test -x /opt/chappa/bin/chappa-ai-mcp && say mcp yes || say mcp no
+(sleep 2) | nc -w 3 models.chappa "$LAN_MODEL" | grep -q "model $LAN_MODEL" && say model yes || say model no
+(sleep 2) | nc -w 3 models.chappa "$LAN_OTHER" | grep -q model && say modelotherport yes || say modelotherport no
+(sleep 2) | nc -w 3 "$LAN_HOST" "$LAN_MODEL" | grep -q model && say modeldirect yes || say modeldirect no
+(sleep 2) | nc -w 3 "$LAN_HOST" "$LAN_OTHER" | grep -q model && say otherdirect yes || say otherdirect no
+(sleep 2) | nc -w 3 shop.test "$LAN_MODEL" | grep -q model && say modelstack yes || say modelstack no
+(printf 'CONNECT %s:%s HTTP/1.1\r\n\r\n' "$LAN_HOST" "$LAN_MODEL"; sleep 2) | nc -w 3 chappa-gateway 3128 | grep -q "403" && say modelproxy refused || say modelproxy open
+say modelenv "$CHAPPA_MODEL_SERVERS"
 issues issue close 6 >/dev/null 2>&1
 say gated "$?"
+# The person removes the model server; the next connection is cut.
+touch /work/phase1
+i=0
+while [ ! -f /work/cut ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+(sleep 2) | nc -w 3 models.chappa "$LAN_MODEL" | grep -q "model $LAN_MODEL" && say modelcut open || say modelcut cut
 "#;
 
 /// The whole boundary with a real rootless podman, over the transport
@@ -549,17 +576,36 @@ fn the_boundary_holds(tcp: bool) {
     let other = hello_server();
     let reserved = hello_server();
     let model = hello_server();
+    // A model server on this host's own network address (a LAN server as
+    // the containers see it), and another port on the same host.
+    let lan = contain::machine::primary_address()
+        .filter(|ip| contain::models::class_of(*ip).is_some())
+        .expect("this host has a network address to stand in for a LAN model server");
+    let lan_model = lan_server(lan);
+    let lan_other = lan_server(lan);
     let mut cfg = contain::host::HostConfig::new(
         root.join("gw"),
         vec!["api.model.test".into()],
         std::collections::BTreeSet::from([reserved]),
     );
-    // The listed model host is a loopback server here; what reaches it is
-    // what would reach the real one.
-    cfg.resolve = Arc::new(move |_h: &str, _p: u16| {
-        Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], model))])
+    // The listed model API host is a loopback server here; what reaches it
+    // is what would reach the real one. Every other name resolves as usual.
+    let system = contain::host::system_resolver();
+    cfg.resolve = Arc::new(move |h: &str, p: u16| {
+        if h == "api.model.test" {
+            Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], model))])
+        } else {
+            system(h, p)
+        }
     });
     cfg.allow_private_egress = true;
+    // The person approved exactly one model server: this host, that port.
+    cfg.models = vec![contain::models::ModelEndpoint {
+        name: "models".into(),
+        host: lan.to_string(),
+        port: lan_model,
+        class: contain::models::class_of(lan).unwrap(),
+    }];
 
     // The app's endpoints and the gateway's app side, per transport.
     let mut engine_env = Vec::new();
@@ -646,11 +692,18 @@ fn the_boundary_holds(tcp: bool) {
             "MODEL".into(),
             "LINK_HOST".into(),
             "LINK_PORT".into(),
+            "LAN_HOST".into(),
+            "LAN_MODEL".into(),
+            "LAN_OTHER".into(),
         ],
         program: "sh".into(),
         args: vec!["-c".into(), PROBE.into()],
         tty: false,
         keep: vec![contain::plan::Keep::Private(private.clone())],
+        models: vec![contain::plan::ModelRelay {
+            name: "models".into(),
+            port: lan_model,
+        }],
     };
     let plan = contain::plan::plan(&spec).unwrap();
     let engine = contain::engine::Cli {
@@ -689,6 +742,9 @@ fn the_boundary_holds(tcp: bool) {
         .env("MODEL", model.to_string())
         .env("LINK_HOST", &link_host)
         .env("LINK_PORT", link_port.to_string())
+        .env("LAN_HOST", lan.to_string())
+        .env("LAN_MODEL", lan_model.to_string())
+        .env("LAN_OTHER", lan_other.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -712,6 +768,17 @@ fn the_boundary_holds(tcp: bool) {
     f.broker
         .decide(&id, broker::engine::Decision::Deny, None, true)
         .unwrap();
+    // The person removes the model server while the agent runs.
+    let started = Instant::now();
+    while !work.join("phase1").exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the probe never reached the removal"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    gw.set_models(&[]);
+    std::fs::write(work.join("cut"), "").unwrap();
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let got = |k: &str| -> String {
@@ -749,6 +816,23 @@ fn the_boundary_holds(tcp: bool) {
     assert_eq!(got("internet"), "no");
     assert_eq!(got("egress"), "yes");
     assert_eq!(got("egressother"), "refused");
+    // The approved model server answers under its name, on its one port
+    // (the negative control of the refusals beside it): not the same
+    // host's other port, not the host directly, not as a stack port, not
+    // through the egress proxy; and removing it cuts it.
+    assert_eq!(got("model"), "yes");
+    assert_eq!(got("modelotherport"), "no");
+    assert_eq!(got("modeldirect"), "no");
+    assert_eq!(got("otherdirect"), "no");
+    assert_eq!(got("modelstack"), "no");
+    assert_eq!(got("modelproxy"), "refused");
+    assert_eq!(got("modelenv"), format!("models.chappa:{lan_model}"));
+    assert_eq!(got("modelcut"), "cut");
+    assert!(
+        gw.refusals().iter().any(|r| r.contains("not approved")),
+        "{:?}",
+        gw.refusals()
+    );
     // The broker: through the stand-in with the agent's token; another
     // token is refused; the gated call ended in the person's denial.
     assert_eq!(got("standin"), "yes");
@@ -936,6 +1020,7 @@ fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
         args: vec!["-c".into(), ASK_APP.into()],
         tty: false,
         keep: Vec::new(),
+        models: Vec::new(),
     };
     let plan = contain::plan::plan(&spec).unwrap();
     let engine = contain::engine::Cli {

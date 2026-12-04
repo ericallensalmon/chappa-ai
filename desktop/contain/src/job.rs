@@ -679,7 +679,7 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
             // gateway's proxy; the feeds and the stack (on the gateway) go
             // direct.
             let stack_host = spec.gateway.as_ref().and_then(|g| g.stack_host.as_deref());
-            for (k, v) in proxy_env(stack_host) {
+            for (k, v) in proxy_env(stack_host, &[]) {
                 args.push("-e".into());
                 args.push(format!("{k}={v}"));
             }

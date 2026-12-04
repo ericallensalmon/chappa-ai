@@ -369,6 +369,26 @@ machine, which is refused) and the launch refuses with the same reason.
 Windows Firewall may ask once to let the app accept connections from the
 WSL network. WSL's mirrored networking is not supported yet.
 
+**Model servers on your network.** A model server on your own network (an
+OpenAI-compatible server on another machine, plain HTTP on its own port)
+is outside the egress rules on every count, so a contained tool can list it as a
+model server of its own: Settings ▸ Agents ▸ the tool ▸ "Model servers",
+one per line as `name = address:port`, saved with your security key
+("Let this agent tool reach a model server on your network"). Each entry
+is a hole into your network for that tool's agents, limited to that one
+address and port, and is stated that way when you approve it. Inside the
+container the server is only a name, `name.chappa` on that port (also in
+`CHAPPA_MODEL_SERVERS`): it resolves to a small relay container of its
+own, which hands each connection to the app; the app connects to exactly
+the approved address and port. No other address or port of your network
+becomes routable, the egress rules are unchanged, and loopback (this
+computer) and link-local addresses are never allowed. A host name is
+resolved when you approve it and again at every connection, and must stay
+the kind of address it was approved for (your network, or the internet).
+Removing an entry (with the key, too) cuts running agents at once; one
+added later reaches agents started after. A list nobody approved with the
+key, or approved for another tool, reaches nothing.
+
 Building, running and testing are stack jobs an agent asks the app for,
 so agent-written build scripts and test runners never run on your
 computer as you. A component declares its jobs in the stack definition

@@ -54,10 +54,13 @@ pub enum ActionKind {
     JobMounts,
     /// Let stack jobs on the registries network reach these hosts.
     JobRegistries,
+    /// Let one contained agent tool reach these model servers on the
+    /// person's network (each an exact address and port).
+    ModelEndpoints,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 14] = [
+    pub const ALL: [ActionKind; 15] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -72,6 +75,7 @@ impl ActionKind {
         ActionKind::HostJob,
         ActionKind::JobMounts,
         ActionKind::JobRegistries,
+        ActionKind::ModelEndpoints,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -90,6 +94,7 @@ impl ActionKind {
             ActionKind::HostJob => "host-job",
             ActionKind::JobMounts => "job-mounts",
             ActionKind::JobRegistries => "job-registries",
+            ActionKind::ModelEndpoints => "model-endpoints",
         }
     }
 
@@ -110,6 +115,9 @@ impl ActionKind {
             ActionKind::HostJob => "Run a job an agent asked for on this computer",
             ActionKind::JobMounts => "Change which host folders stack jobs may read",
             ActionKind::JobRegistries => "Change which package registries stack jobs may reach",
+            ActionKind::ModelEndpoints => {
+                "Let this agent tool reach a model server on your network"
+            }
         }
     }
 }
