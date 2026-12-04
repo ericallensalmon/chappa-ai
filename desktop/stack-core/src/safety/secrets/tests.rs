@@ -217,12 +217,44 @@ fn build_context_honours_dockerignore_only_when_asked() {
     assert_eq!(files.files.len(), 1, "no .dockerignore excludes nothing");
 }
 
+/// A scan stopped by the total cap carries the folders that made it that
+/// large; a scan that read everything carries none.
+#[test]
+fn a_scan_that_reaches_the_size_limit_names_the_largest_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "a.txt", "x\n");
+    write(root, "data/big.csv", &"x".repeat(300));
+    write(root, "out/gen.txt", &"x".repeat(200));
+    let target = ScanTarget::WorkingTree {
+        root: root.to_path_buf(),
+        excludes: vec![],
+    };
+    let capped = ListLimits {
+        max_total_bytes: 250,
+        ..no_git()
+    };
+    let report = scan(&Fake::default(), &target, &capped, &Baseline::default()).unwrap();
+    let named: Vec<&str> = report
+        .largest_folders
+        .iter()
+        .map(|f| f.folder.as_str())
+        .collect();
+    assert_eq!(named, ["data", "out", ""], "{report:?}");
+    let full = scan(&Fake::default(), &target, &no_git(), &Baseline::default()).unwrap();
+    assert!(full.largest_folders.is_empty());
+    assert!(!serde_json::to_string(&full)
+        .unwrap()
+        .contains("largestFolders"));
+}
+
 #[test]
 fn files_target_passes_only_the_surviving_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("r");
     write(&root, "a.txt", "x\n");
     write(&root, "b.log", "x\n");
+    write(&root, "Cargo.toml", "[package]\n");
     write(&root, "target/c.txt", "x\n");
     let fake = Fake {
         answer: vec![src("r", "a.txt", 2)],
@@ -767,7 +799,7 @@ fn leaky_repo(dir: &Path) -> PathBuf {
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     let token = planted_token();
-    write(&repo, ".gitignore", ".env\n");
+    write(&repo, ".gitignore", ".env\ntarget/\n");
     write(&repo, "src/main.rs", "fn main() {}\n");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "base"]);

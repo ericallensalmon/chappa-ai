@@ -5,8 +5,11 @@
 //! from the agent's context and its provider's logs. So before ANY agent
 //! spawn with a working directory — from the rail, the control surface, a
 //! record start or a source action — that directory is scanned with the
-//! runner in `stack_core::safety::secrets` (untracked and ignored files
-//! included, values redacted) against the project's baseline, which lives
+//! runner in `stack_core::safety::secrets` (in a git repository what can
+//! leak: tracked and untracked-not-ignored files, plus ignored files named
+//! like credential files such as `.env` or `*.pem`; elsewhere every file;
+//! build output beside its build file left out either way; values
+//! redacted) against the project's baseline, which lives
 //! in the app's own gate storage (`stack_core::gate_store`), never in the
 //! project: anything working in the project could otherwise write an
 //! acknowledgement of its own. An acknowledgement is bound to the line it
@@ -306,10 +309,10 @@ pub fn evaluate(
         });
     }
     if over_total > 0 {
-        return GateOutcome::Incomplete(format!(
-            "the secret scan reached its size limit, so {over_total} file{} in the folder {} not read",
-            if over_total == 1 { "" } else { "s" },
-            if over_total == 1 { "was" } else { "were" }
+        return GateOutcome::Incomplete(size_limit_reason(
+            over_total,
+            &report.largest_folders,
+            &prefix,
         ));
     }
     if findings.is_empty() {
@@ -317,6 +320,28 @@ pub fn evaluate(
     } else {
         GateOutcome::Warn { findings, skipped }
     }
+}
+
+/// Why a scan stopped at its size limit, naming the folders that made it
+/// that large (from the project, like findings) so the person sees what to
+/// leave out: ignored in git, or moved out of the folder.
+fn size_limit_reason(
+    over_total: usize,
+    largest: &[stack_core::safety::secrets::FolderSize],
+    prefix: &str,
+) -> String {
+    let mut reason = format!(
+        "the secret scan reached its size limit, so {over_total} file{} in the folder {} not read",
+        if over_total == 1 { "" } else { "s" },
+        if over_total == 1 { "was" } else { "were" }
+    );
+    if !largest.is_empty() {
+        reason.push_str(&format!(
+            "; the largest folders: {}",
+            stack_core::safety::secrets::describe_folders(largest, prefix)
+        ));
+    }
+    reason
 }
 
 /// The folder `cwd` is in, relative to the project (`""` when it is the
@@ -1191,6 +1216,130 @@ mod tests {
             GateOutcome::Incomplete(reason) => assert!(reason.contains("size limit"), "{reason}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A scan stopped by its size limit names the folders that made it
+    /// that large, from the project like findings, so the person sees what
+    /// to leave out.
+    #[test]
+    fn a_scan_stopped_by_the_size_limit_names_the_largest_folders() {
+        let (_dir, root) = tree();
+        let wt = root.join("work").join("api");
+        std::fs::create_dir_all(wt.join("data")).unwrap();
+        std::fs::create_dir_all(wt.join("out")).unwrap();
+        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("data").join("a.csv"), vec![b'x'; 3000]).unwrap();
+        std::fs::write(wt.join("out").join("gen.txt"), vec![b'x'; 2000]).unwrap();
+        std::fs::write(wt.join("docs").join("d.md"), vec![b'x'; 1500]).unwrap();
+        std::fs::write(wt.join("src").join("m.rs"), vec![b'x'; 10]).unwrap();
+        let total = ListLimits {
+            max_total_bytes: 1024,
+            ..no_git()
+        };
+        let GateOutcome::Incomplete(reason) = evaluate(
+            &Fake::with(vec![]),
+            SecretScanPolicy::BlockAgents,
+            &root,
+            &wt,
+            &total,
+        ) else {
+            panic!("the size limit is a scan that did not finish")
+        };
+        assert!(
+            reason.ends_with(
+                "the largest folders: work/api/data/ (1 file, 2 KB), \
+                 work/api/out/ (1 file, 1 KB), work/api/docs/ (1 file, 1 KB)"
+            ),
+            "{reason}"
+        );
+    }
+
+    /// Answers one finding for every file it is given whose text holds the
+    /// marker, so a test sees which files the launch scan read.
+    struct Marked;
+
+    const MARK: &str = "PLANTED-MARK";
+
+    impl SecretScanner for Marked {
+        fn scan_files(&self, root: &Path, files: &[PathBuf]) -> Result<Vec<Finding>, SafetyError> {
+            Ok(files
+                .iter()
+                .filter(|f| std::fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains(MARK)))
+                .map(|f| finding(&f.to_string_lossy().replace('\\', "/"), "marked", 1))
+                .collect())
+        }
+        fn scan_commits(&self, _repo: &Path, _range: &str) -> Result<Vec<Finding>, SafetyError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// In a git repository the launch scan reads tracked files, untracked
+    /// files git does not ignore and an ignored `.env`, but not ignored
+    /// .NET or Rust build output (where a large build would otherwise stop
+    /// the scan). Real git; skips when it is not installed.
+    #[test]
+    fn the_launch_scan_reads_an_ignored_env_but_not_ignored_build_output() {
+        stack_core::gate_store::install_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", dir.path().join("no-global-config"))
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            eprintln!("skipping: git is not on PATH");
+            return;
+        }
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let marked = format!("value {MARK}\n");
+        put(".gitignore", ".env\nbin/\nobj/\ntarget/\n");
+        put("Api.csproj", "<Project />\n");
+        put("Cargo.toml", "[package]\n");
+        put("tracked.txt", &marked);
+        put("untracked.txt", &marked);
+        put(".env", &marked);
+        put("bin/Debug/app.config", &marked);
+        put("obj/cache.json", &marked);
+        put("target/debug/build.log", &marked);
+        assert!(git(&[
+            "add",
+            ".gitignore",
+            "Api.csproj",
+            "Cargo.toml",
+            "tracked.txt"
+        ]));
+        let GateOutcome::Blocked(block) = evaluate(
+            &Marked,
+            SecretScanPolicy::BlockAgents,
+            &root,
+            &root,
+            &ListLimits::default(),
+        ) else {
+            panic!("the marked files block the launch")
+        };
+        let files: Vec<&str> = block.findings.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(files, [".env", "tracked.txt", "untracked.txt"]);
     }
 
     #[test]

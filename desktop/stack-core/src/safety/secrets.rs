@@ -18,7 +18,7 @@
 //!
 //! | piece | where |
 //! |---|---|
-//! | what gets read | [`listing`] (git-listed or walked, ignored files included) |
+//! | what gets read | [`listing`] (what git would carry plus ignored credential files, or a walk; build output left out) |
 //! | `.dockerignore` and exclude patterns | [`pattern`] |
 //! | gitleaks | [`gitleaks::GitleaksScanner`] (directory mode over a staged list, git mode over a range) |
 //! | any other scanner | [`hook::HookScanner`] (gitleaks JSON or SARIF on stdout) |
@@ -48,7 +48,10 @@ pub use baseline::{
 };
 pub use gitleaks::{find_on_path, GitleaksScanner};
 pub use hook::HookScanner;
-pub use listing::{FileList, ListLimits, ListSource, ListedFile, SkipReason, SkippedFile};
+pub use listing::{
+    describe_folders, largest_folders, FileList, FolderSize, ListLimits, ListSource, ListedFile,
+    SkipReason, SkippedFile, LARGEST_FOLDERS_SHOWN,
+};
 pub use pattern::PatternSet;
 pub use report::UNNAMED_RULE;
 
@@ -65,9 +68,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ScanTarget {
-    /// Every file under `root`, untracked and ignored ones included, minus
-    /// the always-skipped directories and `excludes` (patterns as in
-    /// [`PatternSet::excludes`]).
+    /// The files under `root` that can leak (see [`listing`]): in a git
+    /// repository the tracked and untracked-not-ignored ones plus ignored
+    /// files named like credential files, elsewhere every file; build
+    /// output, the always-skipped directories and `excludes` (patterns as
+    /// in [`PatternSet::excludes`]) left out.
     WorkingTree {
         root: PathBuf,
         #[serde(default)]
@@ -94,7 +99,7 @@ pub enum ScanTarget {
     EnvFiles { paths: Vec<PathBuf> },
     /// The incremental rescan: changed paths (absolute, or relative to
     /// `root`). Paths outside the root, in an always-skipped directory or
-    /// excluded are dropped; deleted ones too.
+    /// build output, or excluded are dropped; deleted ones too.
     Files {
         root: PathBuf,
         paths: Vec<PathBuf>,
@@ -133,6 +138,11 @@ pub struct ScanReport {
     /// not read (see [`FileList::git_dirs`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub git_dirs: Vec<String>,
+    /// When the total size cap left files unread: the folders that hold
+    /// the most (see [`largest_folders`]), so the person sees what made
+    /// the scan that large.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub largest_folders: Vec<FolderSize>,
 }
 
 /// The list of files `target` would scan. Exposed so a gate can show it
@@ -228,6 +238,9 @@ pub fn scan(
             report.skipped = list.skipped.clone();
             report.outside_root = list.outside_root;
             report.git_dirs = list.git_dirs.clone();
+            if list.reached_total() {
+                report.largest_folders = largest_folders(&list, LARGEST_FOLDERS_SHOWN);
+            }
             if list.files.is_empty() {
                 Vec::new()
             } else {

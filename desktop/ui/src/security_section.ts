@@ -2,7 +2,8 @@
 // agent launches. A credential in the folder an agent is about to read (a
 // committed key, an untracked .env, a token in a config file) is one `cat`
 // away from its context and its provider's logs, so the folder is scanned
-// first — untracked and ignored files included, values redacted.
+// first — what git would carry plus ignored files named like credential
+// files (.env, keys), build output left out, values redacted.
 //
 // Three controls, all committed on change like every other setting:
 // - the switch, three-valued: Automatic (on when gitleaks is installed, the
@@ -96,8 +97,9 @@ export class SecuritySection {
     this.element.appendChild(this.gate.element);
     const section = settingsSection(
       "SECRETS",
-      "Before an agent launches, the folder it will work in is scanned for credentials — untracked and " +
-        "ignored files included, values never shown. A finding names the file and the rule.",
+      "Before an agent launches, the folder it will work in is scanned for credentials — tracked and " +
+        "untracked files, ignored ones named like credential files (.env, keys), not build output; " +
+        "values never shown. A finding names the file and the rule.",
     );
 
     this.switchSelect = document.createElement("select");

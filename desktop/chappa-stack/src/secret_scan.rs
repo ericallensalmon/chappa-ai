@@ -16,7 +16,7 @@
 //!
 //! | when | what | where |
 //! |---|---|---|
-//! | Start work, Add repo, Restore, and an activation | the working tree of each of the item's worktrees (untracked and ignored files included, the definition's `secrets.excludes` left out) and the commits each carries ahead of its repo's base | inside the job, after the worktrees exist |
+//! | Start work, Add repo, Restore, and an activation | the working tree of each of the item's worktrees (what git would carry, plus ignored files named like credential files such as `.env`; build output beside its build file and the definition's `secrets.excludes` left out) and the commits each carries ahead of its repo's base | inside the job, after the worktrees exist |
 //! | before every source build | the build context, `.dockerignore` honoured | inside the job, before any step runs |
 //! | a plan that starts or builds anything | the compose `env_file` entries and the resolved instance env | inside the job |
 //! | every [`RESCAN_EVERY`] | the bound worktrees' files whose size or modification time changed since their last scan (and the commits, when HEAD moved) | on a background thread, never a request |
@@ -124,8 +124,9 @@ use stack_core::runner::StackRunner;
 use stack_core::safety::secrets::config::{choose, ProjectScanConfig};
 use stack_core::safety::secrets::generated::{find_in_commits, find_in_tracked};
 use stack_core::safety::secrets::{
-    list_target, policy_for, scan, Baseline, GitleaksScanner, ListLimits, ScanTarget, SkipReason,
-    SkippedFile, TreeLines,
+    describe_folders, largest_folders, list_target, policy_for, scan, Baseline, FolderSize,
+    GitleaksScanner, ListLimits, ScanTarget, SkipReason, SkippedFile, TreeLines,
+    LARGEST_FOLDERS_SHOWN,
 };
 use stack_core::safety::{Finding, Location, Policy, SafetyError, SecretScanner};
 use stack_core::workspace::ItemRecord;
@@ -483,19 +484,28 @@ fn failure(e: &SafetyError) -> String {
 
 /// Files skipped only for the per-file cap or for being a link are a
 /// warning; reaching the size limit for one scan leaves readable files
-/// unread, which is a scan that did not finish.
-fn judge_skips(e: &mut TargetEntry, skipped: &[SkippedFile]) {
+/// unread, which is a scan that did not finish; the error then names the
+/// `largest` folders (under `prefix`, the scanned folder as shown) so the
+/// person sees what made the scan that large.
+fn judge_skips(e: &mut TargetEntry, skipped: &[SkippedFile], largest: &[FolderSize], prefix: &str) {
     let over_total = skipped
         .iter()
         .filter(|s| matches!(s.reason, SkipReason::OverTotal { .. }))
         .count();
     e.skipped = skipped.len() - over_total;
     if over_total > 0 && e.error.is_none() {
-        e.error = Some(format!(
+        let mut why = format!(
             "the scan reached its size limit, so {over_total} file{} {} not read",
             if over_total == 1 { "" } else { "s" },
             if over_total == 1 { "was" } else { "were" }
-        ));
+        );
+        if !largest.is_empty() {
+            why.push_str(&format!(
+                "; the largest folders: {}",
+                describe_folders(largest, prefix)
+            ));
+        }
+        e.error = Some(why);
     }
 }
 
@@ -566,7 +576,12 @@ pub fn scan_tree(
             e.error.get_or_insert(failure(&err));
         }
     }
-    judge_skips(&mut e, &list.skipped);
+    judge_skips(
+        &mut e,
+        &list.skipped,
+        &largest_folders(&list, LARGEST_FOLDERS_SHOWN),
+        &shown(project, root),
+    );
     e
 }
 
@@ -658,7 +673,12 @@ pub fn rescan_tree(
             }
         }
     }
-    judge_skips(&mut e, &list.skipped);
+    judge_skips(
+        &mut e,
+        &list.skipped,
+        &largest_folders(&list, LARGEST_FOLDERS_SHOWN),
+        &shown(project, root),
+    );
     Some(e)
 }
 
@@ -736,7 +756,12 @@ pub fn scan_build(
     match scan(scanner, &target, &limits(), &Baseline::default()) {
         Ok(r) => {
             e.findings = rebased(project, context, r.findings);
-            judge_skips(&mut e, &r.skipped);
+            judge_skips(
+                &mut e,
+                &r.skipped,
+                &r.largest_folders,
+                &shown(project, context),
+            );
             e.warnings = r.git_dirs.iter().map(|g| git_in_context(g)).collect();
             let too_large = r
                 .skipped
@@ -2090,6 +2115,8 @@ mod tests {
                 skipped("big.bin", SkipReason::TooLarge { size: 2 << 20 }),
                 skipped("link", SkipReason::Symlink),
             ],
+            &[],
+            "",
         );
         assert_eq!((e.skipped, e.error.as_deref()), (2, None));
         let mut e = TargetEntry::new(TargetKind::WorkingTree, "api worktree", None, "t");
@@ -2099,11 +2126,32 @@ mod tests {
                 skipped("big.bin", SkipReason::TooLarge { size: 2 << 20 }),
                 skipped("late.txt", SkipReason::OverTotal { size: 10 }),
             ],
+            &[],
+            "",
         );
         assert_eq!(e.skipped, 1);
         assert_eq!(
             e.error.as_deref(),
             Some("the scan reached its size limit, so 1 file was not read")
+        );
+        // With the folders that made it large, named from the project.
+        let mut e = TargetEntry::new(TargetKind::WorkingTree, "api worktree", None, "t");
+        judge_skips(
+            &mut e,
+            &[skipped("data/late.csv", SkipReason::OverTotal { size: 10 })],
+            &[FolderSize {
+                folder: "data".into(),
+                files: 4,
+                bytes: 70 << 20,
+            }],
+            ".work/ABC-1/src/api-1a2b3c4d",
+        );
+        assert_eq!(
+            e.error.as_deref(),
+            Some(
+                "the scan reached its size limit, so 1 file was not read; the largest folders: \
+                 .work/ABC-1/src/api-1a2b3c4d/data/ (4 files, 70.0 MB)"
+            )
         );
     }
 
