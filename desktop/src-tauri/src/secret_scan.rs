@@ -641,18 +641,109 @@ pub struct ScannerInfo {
     /// inside an open project folder), when it is not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_refused: Option<String>,
+    /// The gitleaks configs in effect, bottom layer first: what every scan
+    /// is made of, and the configs a file may add on top.
+    pub configs: Vec<ConfigInEffect>,
+}
+
+/// One layer of the gitleaks configs a scan uses (see stack-core's
+/// `safety::secrets::config::compose`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigInEffect {
+    /// `built-in`, `settings`, `workspace` or `projects`.
+    pub layer: &'static str,
+    /// The file, when the layer is one.
+    pub path: Option<String>,
+    /// `used`, `not-trusted` (named, but the file naming it is not trusted)
+    /// or `not-used` (it cannot be used: why is in `detail`).
+    pub state: &'static str,
+    /// What it is and where it applies, in a sentence.
+    pub detail: String,
+}
+
+/// The layers as Settings ▸ Security lists them: the built-in rules
+/// (always), the Settings config, the workspace file's config, and a line
+/// for the projects' own configs.
+pub fn configs_in_effect(
+    settings: &Settings,
+    roots: &[PathBuf],
+    workspace: Option<&crate::workspace::WorkspaceScanConfigDto>,
+) -> Vec<ConfigInEffect> {
+    let mut out = vec![ConfigInEffect {
+        layer: "built-in",
+        path: None,
+        state: "used",
+        detail: "gitleaks' default rules and the app's rules for passwords, tokens and keys written inline: always used, by every scan.".into(),
+    }];
+    let set = settings.secret_scan_config.trim();
+    if !set.is_empty() {
+        let path = Path::new(set);
+        let refused = stack_core::safety::secrets::config::settings_path_refusal(
+            path,
+            roots.iter().map(PathBuf::as_path),
+        );
+        let problem = refused.or_else(|| {
+            stack_core::safety::secrets::config::settings_files(path)
+                .and_then(|files| {
+                    stack_core::safety::secrets::config::compose(&files, None).map(|_| ())
+                })
+                .err()
+        });
+        out.push(ConfigInEffect {
+            layer: "settings",
+            path: Some(set.to_owned()),
+            state: if problem.is_some() {
+                "not-used"
+            } else {
+                "used"
+            },
+            detail: match problem {
+                Some(p) => format!("Not used: {p}"),
+                None => {
+                    "Added to the built-in rules for every scan, its allowlists applied on top."
+                        .into()
+                }
+            },
+        });
+    }
+    if let Some(ws) = workspace {
+        out.push(ConfigInEffect {
+            layer: "workspace",
+            path: Some(ws.path.clone().unwrap_or_else(|| ws.rel.clone())),
+            state: ws.state,
+            detail: match (ws.state, &ws.reason) {
+                ("used", _) => "Named by the workspace file: added on top for the scans of the stack runner it starts (the worktrees of its stacks).".into(),
+                ("not-trusted", _) => "Named by the workspace file, which is not trusted: not used until you review and trust it in Settings ▸ Workspace.".into(),
+                (_, Some(why)) => format!("Named by the workspace file, not used: {why}"),
+                _ => "Named by the workspace file, not used.".into(),
+            },
+        });
+    }
+    out.push(ConfigInEffect {
+        layer: "projects",
+        path: None,
+        state: "used",
+        detail: "A project's own config (chappa.yml secretScan.config), once trusted, is added on top for the scans of that project's folder and of the stack runner it starts.".into(),
+    });
+    out
 }
 
 pub fn scanner_info(settings: &Settings) -> ScannerInfo {
-    scanner_info_with(settings, &[])
+    scanner_info_with(settings, &[], None)
 }
 
 /// [`scanner_info`], checking the settings' config against the open project
-/// folders `roots`.
-pub fn scanner_info_with(settings: &Settings, roots: &[PathBuf]) -> ScannerInfo {
+/// folders `roots`, with the workspace file's config (`workspace`).
+pub fn scanner_info_with(
+    settings: &Settings,
+    roots: &[PathBuf],
+    workspace: Option<&crate::workspace::WorkspaceScanConfigDto>,
+) -> ScannerInfo {
     let scanner = detect_scanner(settings);
     let set = settings.secret_scan_config.trim();
     ScannerInfo {
+        configs: configs_in_effect(settings, roots, workspace),
         found: scanner.is_some(),
         program: scanner.as_ref().map(|s| s.program.display().to_string()),
         effective_enabled: effective_enabled(
@@ -677,8 +768,13 @@ pub fn scanner_info_with(settings: &Settings, roots: &[PathBuf]) -> ScannerInfo 
 pub fn secret_scan_info(
     settings: tauri::State<'_, crate::settings::SettingsState>,
     projects: tauri::State<'_, crate::projects::Projects>,
+    workspace: tauri::State<'_, crate::workspace::Workspace>,
 ) -> ScannerInfo {
-    scanner_info_with(&settings.snapshot(), &projects.open_roots())
+    scanner_info_with(
+        &settings.snapshot(),
+        &projects.open_roots(),
+        workspace.scan_config().as_ref(),
+    )
 }
 
 /// "Add to .gitignore" for an exposed agent settings file (confirmed in the
@@ -1250,6 +1346,67 @@ mod tests {
         assert_eq!(decide(&settings, None, &root, &root), GateOutcome::Skipped);
         let info = scanner_info(&settings);
         assert!(!info.found && !info.effective_enabled);
+    }
+
+    /// Settings ▸ Security lists what every scan is made of: the built-in
+    /// rules always, the Settings config when it can be used (or why not),
+    /// the workspace file's config with its trust, and the projects' line.
+    #[test]
+    fn the_configs_in_effect_list_the_built_in_rules_first_and_say_why_one_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let outside = dir.path().join("house.toml");
+        std::fs::write(&outside, "[extend]\nuseDefault = true\n").unwrap();
+        let mut settings = Settings::default();
+        let layers = |s: &Settings| {
+            configs_in_effect(s, std::slice::from_ref(&project), None)
+                .into_iter()
+                .map(|c| (c.layer, c.state))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            layers(&settings),
+            [("built-in", "used"), ("projects", "used")]
+        );
+        settings.secret_scan_config = outside.display().to_string();
+        assert_eq!(
+            layers(&settings),
+            [
+                ("built-in", "used"),
+                ("settings", "used"),
+                ("projects", "used")
+            ]
+        );
+        // Inside an open project, or not a readable config: not used.
+        let inside = project.join("g.toml");
+        std::fs::write(&inside, "[extend]\nuseDefault = true\n").unwrap();
+        settings.secret_scan_config = inside.display().to_string();
+        let c = &configs_in_effect(&settings, std::slice::from_ref(&project), None)[1];
+        assert_eq!((c.layer, c.state), ("settings", "not-used"));
+        assert!(
+            c.detail.contains("inside the project folder"),
+            "{}",
+            c.detail
+        );
+        settings.secret_scan_config = dir.path().join("missing.toml").display().to_string();
+        let c = &configs_in_effect(&settings, &[], None)[1];
+        assert_eq!(c.state, "not-used");
+        assert!(c.detail.contains("cannot be read"), "{}", c.detail);
+        // The workspace file's, with its state.
+        settings.secret_scan_config.clear();
+        let ws = crate::workspace::WorkspaceScanConfigDto {
+            rel: "tools/gitleaks.toml".into(),
+            path: Some("/w/tools/gitleaks.toml".into()),
+            state: "not-trusted",
+            reason: None,
+        };
+        let all = configs_in_effect(&settings, &[], Some(&ws));
+        assert_eq!(
+            (all[1].layer, all[1].state, all[1].path.as_deref()),
+            ("workspace", "not-trusted", Some("/w/tools/gitleaks.toml"))
+        );
+        assert!(all[1].detail.contains("not trusted"), "{}", all[1].detail);
     }
 
     /// With gitleaks installed: a planted token in a git-ignored `.env`

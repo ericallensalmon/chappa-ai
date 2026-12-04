@@ -875,7 +875,7 @@ impl Source {
             banners.push(json!({
                 "id": secret_scan::CONFIG_REVIEW_BANNER,
                 "tone": "warn",
-                "title": "Review the project's secret-scan config",
+                "title": "Review the secret-scan config named in chappa.yml",
                 "lines": [why],
             }));
         }

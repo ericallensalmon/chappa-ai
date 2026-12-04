@@ -29,7 +29,8 @@ import { openFileTarget, tauriFileOpener, type FileOpenerApi } from "./open_file
 import { SettingsPane, type SettingsTab } from "./settings_pane";
 import { projectBadge } from "./project_badge";
 import type { ProjectsSettingsApi } from "./projects_section";
-import type { WorkspaceSettingsApi } from "./workspace_section";
+import { statusProblem, type WorkspaceSettingsApi } from "./workspace_section";
+import { ProblemNotices, noticeText as fileProblemNotice, problemBlock, problemMarker } from "./file_problems";
 import { EditPane, type ProjectEditInfo } from "./edit_pane";
 import {
   addProjectDialog,
@@ -82,7 +83,7 @@ import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleV
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
-import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
+import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
 import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
@@ -537,6 +538,9 @@ export interface ProjectState {
   /** Why the last chappa.yml reload failed, or null while it parses.
    *  While set, every yml mutation is disabled with this as the reason. */
   ymlError: string | null;
+  /** The same failure described (line, hint, content hash), while
+   *  chappa.yml does not load; null otherwise (and for a missing folder). */
+  ymlProblem?: ipc.FileProblemDto | null;
   /** The project's folder is not there: `ymlError` holds why, and the
    *  rows are its stored commands, read-only. */
   folderUnavailable?: boolean;
@@ -986,6 +990,8 @@ const APP_CSS = `
 .chappa-badge-bar-item.deferred{opacity:.75;}
 .chappa-badge-bar-item.expanded.deferred{box-shadow:0 0 0 2px var(--ui-text-muted);}
 .chappa-badge-bar-item:hover{opacity:1;}
+.chappa-badge-bar-item.file-problem{position:relative;opacity:1;box-shadow:0 0 0 2px var(--ui-danger);}
+.chappa-badge-bar-item .chappa-file-problem-marker{position:absolute;top:-4px;right:-4px;line-height:1;}
 .chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px var(--ui-text-strong);}
 .chappa-badge-bar-add{width:32px;height:32px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-lg);background:var(--ui-bg-control);color:var(--ui-text-muted);font:16px var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
 .chappa-badge-bar-add:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
@@ -1184,6 +1190,7 @@ const APP_CSS = `
 .chappa-process-star{flex:none;border:0;background:none;color:var(--ui-text-disabled);font-size:var(--ui-size-small);line-height:1;cursor:pointer;padding:0 2px;border-radius:3px;}
 .chappa-process-star:hover{color:var(--ui-text);}
 .chappa-process-star.on{color:var(--ui-warn);}
+.chappa-project-yml-error.has-problem{border:0;padding:0;background:none;font:inherit;}
 .chappa-project-yml-error{display:none;margin:0 2px 8px;padding:6px 8px;border:1px solid var(--ui-danger-border);border-radius:var(--ui-radius-md);background:var(--ui-danger-bg);color:var(--ui-danger-fg);font:var(--ui-size-small) var(--ui-font-mono);white-space:pre-wrap;word-break:break-word;}
 .chappa-panel-host{display:none;flex:1 1 auto;min-width:0;min-height:0;}
 .chappa-panel-host.active{display:block;}
@@ -1635,6 +1642,12 @@ export class App {
   private needsYouModel: NeedsYouModel | null = null;
   /** Agent settings files git would commit, by path (`agent://agent-settings`). */
   private readonly agentSettings = new Map<string, AgentSettingsWarning>();
+  /** The linked workspace file's problem while it does not load. */
+  private workspaceProblem: ipc.FileProblemDto | null = null;
+  /** Which file problems were announced (once per file and content). */
+  private readonly problemNotices = new ProblemNotices();
+  /** The rail's Workspace group title (it carries the problem marker). */
+  private wsGroupHeader: HTMLElement | null = null;
   private readonly dataSafetyApi: DataSafetyApi;
   /** What Rust enforces for data safety, as last sent. */
   private dataSafety: ipc.DataSafetyStateDto = EMPTY_DATA_SAFETY;
@@ -2190,6 +2203,7 @@ export class App {
     const wsGroupHeader = document.createElement("div");
     wsGroupHeader.className = "chappa-workspace-header";
     wsGroupHeader.textContent = "Workspace";
+    this.wsGroupHeader = wsGroupHeader;
 
     // The workspace block, under its title: ACTIVE first (the cross-project
     // overview), then COMMANDS directly ABOVE the workspace TERMINALS header
@@ -3641,6 +3655,19 @@ export class App {
     if (!state) return;
     state.ymlError = p.error;
     state.folderUnavailable = false; // a reload read the folder's file
+    state.ymlProblem =
+      p.error === null
+        ? null
+        : (p.problem ?? {
+            kind: "project",
+            file: `${this.projects.get(p.project_id)?.path ?? "."}/chappa.yml`,
+            message: p.error,
+            hint: null,
+            key: null,
+            line: null,
+            contentHash: null,
+          });
+    this.fileProblemChanged(`project:${p.project_id}`, this.projectFileLabel(p.project_id), state.ymlProblem, p.project_id);
     if (p.error !== null) {
       // Rows stay as they were (Rust restarted/removed nothing); only the
       // reason and the disabled mutations change.
@@ -5287,6 +5314,8 @@ export class App {
     this.tileScroller.update();
     const selected = this.badgeBarList.querySelector<HTMLElement>(".chappa-badge-bar-item.expanded");
     if (selected) this.tileScroller.reveal(selected);
+    // The tiles and the collapsed rows were just rebuilt: their markers too.
+    this.renderFileProblemMarkers();
   }
 
   private renderProjectMenu(): void {
@@ -5621,6 +5650,7 @@ export class App {
     if (this.paneFor?.kind === "command" && this.paneFor.projectId === id) this.hideRecordPane();
     state.summaryEl?.remove();
     this.openProjects.delete(id);
+    if (state.ymlProblem) this.fileProblemChanged(`project:${id}`, "", null, id);
     if (this.expandedProjectId === id) {
       this.expandedProjectId = null;
       writeNavProject(null);
@@ -6564,7 +6594,76 @@ export class App {
     } catch {
       return; // not in Tauri / no workspace state
     }
+    this.setWorkspaceProblem(status);
     await this.askWorkspaceTrust(status);
+  }
+
+  /** The workspace file's problem from its status: kept for the rail and
+   *  Needs you, announced once per content. */
+  private setWorkspaceProblem(status: ipc.WorkspaceFileStatusDto | null | undefined): void {
+    this.workspaceProblem = statusProblem(status);
+    this.fileProblemChanged("workspace", "The workspace file", this.workspaceProblem, null);
+  }
+
+  /** "chappa.yml of <project>" for project `id`. */
+  private projectFileLabel(id: number): string {
+    return `chappa.yml of ${this.projects.get(id)?.name ?? `project ${id}`}`;
+  }
+
+  /** A file started or stopped failing to load: one notification the first
+   *  time each content fails (not again until the file changes), then the
+   *  rail markers and Needs you follow. `problem` null = it loads. */
+  private fileProblemChanged(key: string, label: string, problem: ipc.FileProblemDto | null, projectId: number | null): void {
+    if (this.problemNotices.take(key, problem) && problem) {
+      const { title, body } = fileProblemNotice(label, problem);
+      const recorded = this.center.record({ termId: 0, projectId, processName: null, kind: "notify", title, body, view: "attention" });
+      if (this.windowFocused) this.banners.show(recorded);
+      else void this.api.osNotify(title, body);
+    }
+    this.renderFileProblemMarkers();
+    this.renderNeedsYou();
+  }
+
+  /** Open a file that is not loaded at its line (a failure is a toast). */
+  private openProblemFile(p: ipc.FileProblemDto): void {
+    void this.openPathToast({ path: p.file, ...(p.line ? { line: p.line } : {}) });
+  }
+
+  /** The files not loaded, as Needs you lists them: the workspace file
+   *  first, then the open projects in open order. */
+  private fileProblemRows(): FileProblemRow[] {
+    const rows: FileProblemRow[] = [];
+    const open = (p: ipc.FileProblemDto) => () => this.openProblemFile(p);
+    if (this.workspaceProblem) {
+      const p = this.workspaceProblem;
+      rows.push({ key: "workspace", label: "The workspace file", problem: p, ...(p.file ? { open: open(p) } : {}) });
+    }
+    for (const state of this.openProjects.values()) {
+      const p = state.ymlProblem;
+      if (p) rows.push({ key: `project:${state.id}`, label: this.projectFileLabel(state.id), problem: p, open: open(p) });
+    }
+    return rows;
+  }
+
+  /** The warning markers on the rail: the Workspace group title, and each
+   *  project's tile and collapsed row, while its file does not load. */
+  private renderFileProblemMarkers(): void {
+    const header = this.wsGroupHeader;
+    if (header) {
+      header.querySelector(".chappa-file-problem-marker")?.remove();
+      if (this.workspaceProblem) header.appendChild(problemMarker(this.workspaceProblem));
+    }
+    for (const state of this.openProjects.values()) {
+      const row = state.summaryEl?.querySelector(".chappa-project-summary-expand");
+      row?.querySelector(".chappa-file-problem-marker")?.remove();
+      if (row && state.ymlProblem) row.insertBefore(problemMarker(state.ymlProblem), row.querySelector(".chappa-project-pill"));
+    }
+    for (const item of this.badgeBarList.querySelectorAll<HTMLElement>(".chappa-badge-bar-item")) {
+      item.querySelector(".chappa-file-problem-marker")?.remove();
+      const p = this.openProjects.get(Number(item.dataset.id))?.ymlProblem;
+      item.classList.toggle("file-problem", !!p);
+      if (p) item.appendChild(problemMarker(p));
+    }
   }
 
   /** The workspace file's trust prompt, when its content is not trusted:
@@ -6600,6 +6699,7 @@ export class App {
   /** `workspace://file`: the workspace file was linked, unlinked, changed on
    *  disk or trusted. The rows follow it; untrusted content asks. */
   private async applyWorkspaceFile(status: ipc.WorkspaceFileStatusDto): Promise<void> {
+    this.setWorkspaceProblem(status);
     await this.reloadWorkspaceRows();
     this.settingsPane?.refreshWorkspace();
     for (const name of await this.askWorkspaceTrust(status)) await this.startWorkspace(name);
@@ -6625,6 +6725,7 @@ export class App {
         await this.reloadWorkspaceRows();
         for (const name of start) await this.startWorkspace(name);
       },
+      openFile: (p) => this.openProblemFile(p),
     };
   }
 
@@ -7128,7 +7229,16 @@ export class App {
       : state.folderUnavailable
         ? `Folder unavailable — its commands are shown read-only; starting and editing ` +
           `are refused until the folder is back:\n${state.ymlError}`
-        : `chappa.yml failed to load — editing disabled until it parses again:\n${state.ymlError}`;
+        : "";
+    // A chappa.yml that does not load is the error block every surface
+    // shows (what it means, the fix, the line, Open file).
+    const problem = !state.folderUnavailable ? state.ymlProblem ?? null : null;
+    this.projectYmlErrorEl.classList.toggle("has-problem", problem !== null);
+    if (problem) {
+      this.projectYmlErrorEl.appendChild(
+        problemBlock(problem, { open: (p) => this.openProblemFile(p), stillRunning: state.processRows.size > 0 }),
+      );
+    }
     this.projectYmlErrorEl.style.display = state.ymlError ? "block" : "none";
     this.projectCmdList.textContent = "";
     // Favorites first within COMMANDS; a stable sort keeps the file
@@ -7846,6 +7956,7 @@ export class App {
       attention: data.payloadsFor("attention"),
       needsUpdate: data.needsUpdate(),
       agentSettings: [...this.agentSettings.values()],
+      fileProblems: this.fileProblemRows(),
     });
     this.needsYouModel = model;
     this.renderRailViews();

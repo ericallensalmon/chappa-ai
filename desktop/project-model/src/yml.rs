@@ -385,7 +385,8 @@ pub struct ProjectYml {
 /// trusted for, like a command: its content hash joins the trust hash, the
 /// trust prompt shows it, and every secret scan of the project uses it only
 /// while it is the trusted content (see the app's `scan_config` module and
-/// stack-core's `safety::secrets::config`).
+/// stack-core's `safety::secrets::config`). The shared workspace file takes
+/// the same key, relative to its own folder, for the stack runner it starts.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SecretScanOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]

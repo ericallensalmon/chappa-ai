@@ -496,3 +496,134 @@ fn a_changed_workspace_launch_script_starts_nothing_at_the_next_launch_and_asks(
     assert!(again.file_status().unwrap().trusted);
     assert!(runnable(&again).iter().all(|(_, r)| *r));
 }
+
+/// The words of a launch definition.
+fn words(def: &project_model::yml::ProcessDef) -> Vec<String> {
+    match &def.command {
+        project_model::yml::CommandLine::Argv(w) => w.clone(),
+        project_model::yml::CommandLine::Shell(l) => {
+            l.split_whitespace().map(str::to_owned).collect()
+        }
+    }
+}
+
+/// The value after `flag` in `words`.
+fn arg<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
+    let i = words.iter().position(|w| w == flag)?;
+    words.get(i + 1).map(String::as_str)
+}
+
+/// A workspace file may name the gitleaks config its stack runner scans
+/// with. It loads (it was refused whole before), its trust covers the
+/// config's bytes, and once trusted the runner is launched with the config
+/// pinned at the trusted hash, which is what the worktree scans use: its
+/// allowlist lets its known value through while the built-in rules still
+/// find an inline credential (real gitleaks when it is on PATH). An edit of
+/// the config alone asks again at the next launch.
+#[test]
+fn a_workspace_files_scan_config_is_trusted_with_it_and_used_by_its_stack_runner() {
+    use stack_core::safety::secrets::config::{
+        choose, content_hash, ConfigSource, ProjectScanConfig,
+    };
+    let w = World::new();
+    let folder = w.dir.path().join("shared");
+    std::fs::create_dir_all(folder.join("tools")).unwrap();
+    // Assembled at run time: no source line holds a credential.
+    let known = format!("ghp_{}", "PubL1cTe5tVa1ue".repeat(3))[..40].to_owned();
+    let config = format!(
+        "[extend]\nuseDefault = true\n\n[allowlist]\ndescription = \"a public test value\"\nregexes = ['''^{known}$''']\n"
+    );
+    let config_path = folder.join("tools").join("gitleaks.toml");
+    std::fs::write(&config_path, &config).unwrap();
+    std::fs::write(
+        folder.join("chappa.yml"),
+        "processes:\n  stack:\n    command: [chappa-stack, serve]\n    source: {}\nsecretScan:\n  config: tools/gitleaks.toml\nstacks:\n  app:\n    components: {}\n",
+    )
+    .unwrap();
+    let file = LinkedFile::locate(&folder.join("chappa.yml")).unwrap();
+    let ws = w.launch();
+    let status = ws.link(&w.registry, None, &file.path).unwrap();
+    assert_eq!(status.error, None, "the file loads: {status:?}");
+    assert_eq!(status.problem, None);
+    let scan = status.scan_config.clone().unwrap();
+    assert_eq!(
+        (scan.rel.as_str(), scan.state),
+        ("tools/gitleaks.toml", "not-trusted")
+    );
+    let prompt = status.prompt.as_ref().unwrap().text();
+    assert!(
+        prompt.contains("secretScan.config: tools/gitleaks.toml"),
+        "{prompt}"
+    );
+    // Not trusted: the runner may not start, and carries no config pin.
+    assert_eq!(runnable(&ws), [("stack".to_owned(), false)]);
+    let before = words(&ws.launch_definition("stack").unwrap());
+    assert_eq!(
+        arg(&before, app_lib::stack_trust::PROJECT_GITLEAKS_CONFIG_ARG),
+        None
+    );
+
+    trust_with_the_key(&ws, &status.trust_hash.unwrap());
+    assert_eq!(ws.scan_config().unwrap().state, "used");
+    let launched = words(&ws.launch_definition("stack").unwrap());
+    let path = arg(&launched, app_lib::stack_trust::PROJECT_GITLEAKS_CONFIG_ARG).unwrap();
+    let hash = arg(
+        &launched,
+        app_lib::stack_trust::PROJECT_GITLEAKS_CONFIG_HASH_ARG,
+    )
+    .unwrap();
+    assert_eq!(
+        Path::new(path),
+        file.folder.join("tools").join("gitleaks.toml")
+    );
+    assert_eq!(hash, content_hash(config.as_bytes()));
+
+    // What the runner does with those two words before every scan.
+    let pinned = ProjectScanConfig::from_args(Some(PathBuf::from(path)), Some(hash)).unwrap();
+    let chosen = choose(&pinned, None);
+    assert_eq!(
+        (chosen.source, chosen.review.as_deref()),
+        (ConfigSource::Project, None)
+    );
+    let tree = w.dir.path().join("wt");
+    std::fs::create_dir_all(&tree).unwrap();
+    let pw = ["Zq", "84", "hk", "Lw"].concat();
+    std::fs::write(
+        tree.join("f.txt"),
+        format!("sample = {known}\nDB_PASSWORD={pw}\n"),
+    )
+    .unwrap();
+    let scratch = w.dir.path().join("scratch");
+    match stack_core::safety::secrets::gitleaks::GitleaksScanner::detect(None, &scratch) {
+        None => eprintln!("gitleaks not on PATH; the scan itself is skipped"),
+        Some(mut g) => {
+            use stack_core::safety::SecretScanner;
+            chosen.apply(&mut g);
+            let lines: Vec<(String, Option<u32>)> = g
+                .scan_files(&tree, &[PathBuf::from("f.txt")])
+                .unwrap()
+                .into_iter()
+                .map(|f| match f.location {
+                    stack_core::safety::Location::Source { line, .. } => (f.rule, line),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert!(
+                !lines.iter().any(|(_, l)| *l == Some(1)),
+                "the workspace config's allowlist lets its known value through: {lines:?}"
+            );
+            assert!(
+                lines.contains(&("inline-credential-assignment".to_owned(), Some(2))),
+                "the built-in rules still apply under it: {lines:?}"
+            );
+        }
+    }
+
+    // The config alone changes: the file is not the trusted content any more.
+    std::fs::write(&config_path, format!("{config}# edited\n")).unwrap();
+    let next = w.launch();
+    let status = next.file_status().unwrap();
+    assert!(!status.trusted, "{status:?}");
+    assert_eq!(runnable(&next), [("stack".to_owned(), false)]);
+    assert_eq!(status.scan_config.unwrap().state, "not-trusted");
+}
