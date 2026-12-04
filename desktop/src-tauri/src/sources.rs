@@ -3798,6 +3798,30 @@ pub struct JobRecord {
     pub ended_utc: Option<String>,
     /// The source's `log` for a polled job; the exit report's note for a run.
     pub log: Option<String>,
+    /// What a `done` job came to, in one line, when the source says more
+    /// than "done" (its poll answer's or exit-report answer's `summary`):
+    /// the done message reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// The longest job summary kept, in characters.
+pub const JOB_SUMMARY_MAX: usize = 200;
+
+/// A source's `summary` of a finished job, if it is one line of visible
+/// text: trimmed, at most [`JOB_SUMMARY_MAX`] characters; anything holding
+/// a control character or a character that does not show as itself is
+/// dropped rather than shown.
+pub fn job_summary(v: &Value) -> Option<String> {
+    let s = v.get("summary")?.as_str()?.trim();
+    if s.is_empty()
+        || s.chars().count() > JOB_SUMMARY_MAX
+        || s.chars().any(char::is_control)
+        || stack_core::glyphs::first_hidden(s, &[]).is_some()
+    {
+        return None;
+    }
+    Some(s.to_owned())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5659,5 +5683,26 @@ mod tests {
         let fifth = started(&config);
         launch(&fifth, &project, "stack");
         assert!(fifth.data_safety_blocks().is_empty());
+    }
+
+    #[test]
+    fn a_job_summary_is_one_line_of_visible_text_or_nothing() {
+        assert_eq!(
+            job_summary(
+                &json!({"summary": "  Activated in slot 0; the stack is stopped — press Up "})
+            )
+            .as_deref(),
+            Some("Activated in slot 0; the stack is stopped — press Up")
+        );
+        for bad in [
+            json!({}),
+            json!({"summary": ""}),
+            json!({"summary": 3}),
+            json!({"summary": "Done\nAlso this"}),
+            json!({"summary": "Fine\u{202e}evil"}),
+            json!({"summary": "x".repeat(JOB_SUMMARY_MAX + 1)}),
+        ] {
+            assert_eq!(job_summary(&bad), None, "{bad}");
+        }
     }
 }

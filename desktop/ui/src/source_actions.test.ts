@@ -405,3 +405,21 @@ describe("an action whose source writes its question when clicked", () => {
     expect(document.querySelector(".chappa-dialog")).toBeNull();
   });
 });
+
+describe("an activation of a stopped stack", () => {
+  it("its question says plainly that the stack stays stopped, on a line of its own", async () => {
+    const run = vi.fn(async () => ({ kind: "job" as const, job_id: "j2" }));
+    const confirm =
+      "Activate ABC-1 in slot 0, in this order:\n1. Bind slot 0 to ABC-1\n2. Record what runs from it: build api from x; others unchanged. The stack stays stopped: press Up afterwards.\nIt stops at the first step that fails and says what is left.";
+    const preview = vi.fn(async () => ({ confirm }));
+    const action = { kind: "endpoint" as const, id: "activate", label: "Activate in slot 0", mutates: true, confirm: "Activate", params: null, note: null, preview: true };
+    const pending = runAction("st", "Stack", "work", "ABC-1", entry(action), { run, preview });
+    await new Promise((r) => setTimeout(r, 0));
+    const lines = document.querySelector(".chappa-dialog-message")!.textContent!.split("\n");
+    expect(lines).toContain("2. Record what runs from it: build api from x; others unchanged. The stack stays stopped: press Up afterwards.");
+    expect(lines.some((l) => l.startsWith("Up:"))).toBe(false);
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await pending;
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});

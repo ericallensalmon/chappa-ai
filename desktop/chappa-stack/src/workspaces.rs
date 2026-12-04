@@ -54,7 +54,7 @@ use stack_core::definition::{Mode, ANY_SOURCE};
 use stack_core::git::KnownRepos;
 use stack_core::images::ProvenanceCache;
 use stack_core::intent::ActiveRecord;
-use stack_core::planner::{BindTarget, Change, Plan};
+use stack_core::planner::{BindTarget, Change, Plan, Step};
 use stack_core::runner::{Observation, StackRunner};
 use stack_core::workspace::{
     c8, check_path_length, classify_remote, fill_branch, find_item, is_valid_branch, item_dir_name,
@@ -1004,6 +1004,33 @@ pub fn rebuild_change(rec: &ItemRecord, drift: &[Drift]) -> (Change, String) {
         },
         format!("Rebuild {}.", parts.join(", ")),
     )
+}
+
+/// Said in an activation's confirm when the slot's stack is stopped and
+/// the activation starts nothing: it records what runs from the item, and
+/// nothing comes up until an Up.
+pub const STAYS_STOPPED: &str = "The stack stays stopped: press Up afterwards.";
+
+/// Whether nothing of the instance runs, and `plan` (when known) starts
+/// nothing either.
+pub fn stays_stopped(obs: &Observation, plan: Option<&Plan>) -> bool {
+    !obs.actual.values().any(|a| a.running)
+        && plan.is_none_or(|p| {
+            !p.steps
+                .iter()
+                .any(|s| matches!(s, Step::Start { .. } | Step::Recreate { .. }))
+        })
+}
+
+/// An activation's whole confirm: [`full_confirm`], saying so plainly when
+/// the stack stays stopped.
+pub fn activation_confirm(head: &str, plan: &Plan, obs: &Observation) -> String {
+    let confirm = full_confirm(head, plan);
+    if stays_stopped(obs, Some(plan)) {
+        format!("{confirm} {STAYS_STOPPED}")
+    } else {
+        confirm
+    }
 }
 
 /// A whole confirm: the sentence, then what the plan runs.
@@ -2035,7 +2062,7 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
                     break;
                 }
                 if let Ok(plan) = inp.runner.plan(obs, &change) {
-                    let confirm = full_confirm(&head, &plan);
+                    let confirm = activation_confirm(&head, &plan, obs);
                     let fp = fingerprint(&obs.state.fingerprint(), &confirm);
                     let (id, label) = if no_save {
                         (
@@ -2540,7 +2567,7 @@ pub fn accept(
             // Nothing to check out: the activation the list shows, planned now.
             return match inp.runner.plan(obs, &change) {
                 Ok(plan) => {
-                    let confirm = full_confirm(&head, &plan);
+                    let confirm = activation_confirm(&head, &plan, obs);
                     let fp = fingerprint(&obs.state.fingerprint(), &confirm);
                     crate::activate::preview_reply(
                         confirm,
@@ -2665,7 +2692,13 @@ fn planned_job(
         Ok(p) => p,
         Err(e) => return refused(409, "plan", e.to_string()),
     };
-    let confirm = full_confirm(head, &plan);
+    let activating =
+        id == ACTIVATE_ID || id == format!("{ACTIVATE_ID}{}", crate::states::NO_SAVE_SUFFIX);
+    let confirm = if activating {
+        activation_confirm(head, &plan, obs)
+    } else {
+        full_confirm(head, &plan)
+    };
     if !confirmed {
         return refused(
             409,

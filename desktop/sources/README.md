@@ -304,6 +304,13 @@ Reply with one of:
 - `503`: the outcome is uncertain. The app tells the user it may or may
   not have happened and never retries a mutating call itself.
 
+A job that ends `done` may say what it came to in one line, `summary`, in
+its `GET {jobs}` answer or in the answer to the exit report: the app's
+done message reads "<job>: <summary>" instead of "<job>: done" (one line of
+visible text, at most 200 characters, else it is not shown). Say it when
+"done" would mislead: an activation that left a stopped stack stopped
+answers "Activated in slot 0; the stack is stopped — press Up".
+
 An endpoint action with `note: "required"` asks the user for a note
 before it is sent; the source refuses the call without one.
 

@@ -636,6 +636,7 @@ repository_aliases_parse_and_bad_or_shared_ones_are_refused
 # the question just shown, once; the question shows everything it holds.
 a_preview_action_runs_only_with_the_question_its_source_wrote_just_now
 a_preview_answer_is_held_to_what_a_prompt_is_held_to
+a_job_summary_is_one_line_of_visible_text_or_nothing
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings

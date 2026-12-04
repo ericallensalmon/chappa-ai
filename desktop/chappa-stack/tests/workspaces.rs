@@ -202,6 +202,11 @@ fn setup() -> Option<Ws> {
 }
 
 fn setup_with(yml: &str) -> Option<Ws> {
+    setup_running(yml, &[Ctr::running("db"), Ctr::running("api")])
+}
+
+/// [`setup_with`] with only `running` up (none: a stopped stack).
+fn setup_running(yml: &str, running: &[Ctr]) -> Option<Ws> {
     if !git_available() {
         return None;
     }
@@ -227,12 +232,7 @@ fn setup_with(yml: &str) -> Option<Ws> {
         commit(&clone, "README", &format!("{repo}\n"), "start");
         git(&clone, &["push", "-q", "origin", "main"]);
     }
-    let cli = with_docker_project(
-        docker_facts(FakeCli::new()),
-        "app-0-core",
-        &[Ctr::running("db"), Ctr::running("api")],
-    )
-    .on(
+    let cli = with_docker_project(docker_facts(FakeCli::new()), "app-0-core", running).on(
         &[
             "docker",
             "manifest",
@@ -1853,6 +1853,8 @@ fn activate_checks_out_the_items_pr_branch_then_binds_and_brings_the_slot_up() {
     let (code, log) = ws.run(&body);
     assert_eq!(code, EXIT_DONE, "{log}");
     assert!(log.contains("✓ slot 0 bound to ABC-1"), "{log}");
+    assert!(log.contains("✓ Activated in slot 0 (done in"), "{log}");
+    assert!(!log.contains("stopped — press Up"), "{log}");
     let rec = record(&ws, "ABC-1");
     let web = &rec.repos["web"];
     assert_eq!(web.branch, "feature/web-fix");
@@ -2334,4 +2336,66 @@ fn add_repo_takes_the_items_real_branch_and_says_where_it_came_from() {
         .unwrap()
         .get(0)
         .is_none());
+}
+
+#[test]
+fn activating_on_a_stopped_stack_says_it_stays_stopped_before_and_after() {
+    let Some(ws) = setup_running(YML, &[]) else {
+        return;
+    };
+    started(&ws);
+    ws.push_branch("web", "feature/web-fix");
+    ws.refresh();
+    // The plain activation (nothing to check out): its confirm says so.
+    let listed = action(&ws.row("ABC-1"), "activate")
+        .expect("activate is offered")
+        .clone();
+    let confirm = listed["confirm"].as_str().unwrap();
+    assert!(
+        confirm.ends_with(" The stack stays stopped: press Up afterwards."),
+        "{confirm}"
+    );
+    // The one-confirm activation with a checkout: the last step says it too.
+    let target = row_target(
+        "ABC-1",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([]),
+    );
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let confirm = shown["confirm"].as_str().unwrap();
+    assert!(
+        confirm.contains("3. Record what runs from it: build api from task/ABC-1-fix-login, run web from feature/web-fix; others unchanged. The stack stays stopped: press Up afterwards.\n"),
+        "{confirm}"
+    );
+    assert!(!confirm.contains("Up: build"), "{confirm}");
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        shown["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    // The finished line says where things stand, not a bare "done".
+    assert!(
+        log.contains("✓ Activated in slot 0; the stack is stopped — press Up (done in"),
+        "{log}"
+    );
+    assert!(!log.contains("✓ done in"), "{log}");
+    // And the app hears it with the job's state, for its done message.
+    let (status, state) = get(
+        &ws.src,
+        &format!("/api/jobs/{}", body["jobId"].as_str().unwrap()),
+    );
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["state"], "done");
+    assert_eq!(
+        state["summary"],
+        "Activated in slot 0; the stack is stopped — press Up"
+    );
 }

@@ -884,7 +884,15 @@ fn plan_activate(
         None => None,
     };
     lines.push(format!("Bind slot {} to {}", loaded.slot, rec.item_ref.key));
-    lines.push(format!("Up: {up}"));
+    // On a stopped stack the activation starts nothing: said plainly.
+    if crate::workspaces::stays_stopped(obs, None) {
+        lines.push(format!(
+            "Record what runs from it: {up} {}",
+            crate::workspaces::STAYS_STOPPED
+        ));
+    } else {
+        lines.push(format!("Up: {up}"));
+    }
     let confirm = numbered(
         &format!(
             "Activate {} in slot {}, in this order:",

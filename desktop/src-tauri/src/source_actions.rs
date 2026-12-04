@@ -617,6 +617,7 @@ fn run_found(
                         exit_code: None,
                         ended_utc: None,
                         log: None,
+                        summary: None,
                     };
                     deps.sources.job_started(source_id, record);
                     match run {
@@ -1197,8 +1198,14 @@ fn report_job_exit(
     let ended = iso_utc(epoch_ms());
     let report = json!({ "exitCode": code, "endedUtc": ended, "output": output });
     let state = if code == 0 { "done" } else { "failed" };
+    let mut summary = None;
     let note = match sources.job_report(source_id, job_id, &report) {
-        Ok(reply) if (200..300).contains(&reply.status) => None,
+        Ok(reply) if (200..300).contains(&reply.status) => {
+            summary = (code == 0)
+                .then(|| crate::sources::job_summary(&reply.body))
+                .flatten();
+            None
+        }
         Ok(reply) => Some(format!("the exit report was refused: {}", reply.as_error())),
         Err(e) => Some(format!("the exit report did not reach the source: {e}")),
     };
@@ -1210,6 +1217,7 @@ fn report_job_exit(
         j.exit_code = Some(code);
         j.ended_utc = Some(ended.clone());
         j.log = note;
+        j.summary = summary;
     });
     // The view's last-job line and the verbs come back now.
     sources.refresh_soon(source_id);
@@ -1234,10 +1242,14 @@ fn poll_job(sources: Sources, source_id: String, job_id: String) {
                         let state = status["state"].as_str().unwrap_or("").to_owned();
                         let log = status["log"].as_str().map(str::to_owned);
                         if state == "done" || state == "failed" {
+                            let summary = (state == "done")
+                                .then(|| crate::sources::job_summary(&status))
+                                .flatten();
                             sources.job_update(&source_id, &job_id, |j| {
                                 j.state = state.clone();
                                 j.log = log.clone();
                                 j.ended_utc = Some(iso_utc(epoch_ms()));
+                                j.summary = summary.clone();
                             });
                             sources.refresh_soon(&source_id);
                             return;
@@ -1563,6 +1575,7 @@ mod tests {
             exit_code: None,
             ended_utc: None,
             log: None,
+            summary: None,
         }
     }
 

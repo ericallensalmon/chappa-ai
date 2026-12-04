@@ -2200,6 +2200,9 @@ export interface SourceJobDto {
   exitCode: number | null;
   endedUtc: string | null;
   log: string | null;
+  /** What a done job came to, when its source says more than "done"
+   *  ("Activated in slot 0; the stack is stopped — press Up"). */
+  summary?: string | null;
 }
 
 /** An action out of a cached payload with Rust's verdict on it. */

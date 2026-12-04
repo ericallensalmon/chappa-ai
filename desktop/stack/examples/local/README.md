@@ -260,7 +260,10 @@ tracker's row it creates `.work/<KEY>/` first, then checks out every repo
 the item has a pull request or a known branch in (asking which when a
 repo has several, the newest open pull request's branch first), saves the
 state of the item the slot had, binds the slot and brings it up, in that
-order, stopping at the first step that fails. Its ▾ holds **Activate
+order, stopping at the first step that fails. A stopped stack stays
+stopped: the confirm says "The stack stays stopped: press Up afterwards",
+and the job ends with "Activated in slot 0; the stack is stopped — press
+Up" rather than a bare "done". Its ▾ holds **Activate
 without saving** and **Bind to slot 0 without Up**. In the item's Repos
 block, each worktree has its **Terminal** on its row, and the repos the
 item lacks fold into "+N repositories not in this item", each with an

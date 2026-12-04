@@ -311,6 +311,7 @@ fn run_job_inner(
         notes: Vec::new(),
         data_safety: IndexMap::new(),
         error: None,
+        summary: None,
     };
     let outcome = execute(world, project_dir, &work_dir, &rec, &mut out, &mut result);
     let cancelled = out.cancel.is_set();
@@ -340,7 +341,10 @@ fn run_job_inner(
     result.exit_code = code;
     let secs = t0.elapsed().as_secs_f64();
     match code {
-        EXIT_DONE => out.say(&format!("✓ done in {secs:.1} s")),
+        EXIT_DONE => match &result.summary {
+            Some(s) => out.say(&format!("✓ {s} (done in {secs:.1} s)")),
+            None => out.say(&format!("✓ done in {secs:.1} s")),
+        },
         EXIT_CANCELLED => out.say(&format!(
             "✗ cancelled after {secs:.1} s ({})",
             cancelled_steps(&result.steps)
@@ -733,6 +737,25 @@ fn execute(
                 if active.mark_up(rec.slot) {
                     steps.insert(0, active.save_step(&gate));
                 }
+            }
+            // An activation says what it came to: a stopped stack stays
+            // stopped, and "done" alone would read as if it came up.
+            let activation = rec.action == crate::workspaces::ACTIVATE_ID
+                || rec.action
+                    == format!(
+                        "{}{}",
+                        crate::workspaces::ACTIVATE_ID,
+                        states::NO_SAVE_SUFFIX
+                    );
+            if activation {
+                result.summary = Some(if crate::workspaces::stays_stopped(&obs, Some(&plan)) {
+                    format!(
+                        "Activated in slot {}; the stack is stopped — press Up",
+                        rec.slot
+                    )
+                } else {
+                    format!("Activated in slot {}", rec.slot)
+                });
             }
             the_plan = Some(plan);
             steps

@@ -1883,7 +1883,16 @@ impl Source {
                 self.forget_jobs_view();
                 self.background.invalidate_facts();
                 self.work.invalidate();
-                (200, json!({}))
+                // What the job came to, for the app's "done" message.
+                let summary = JobRecord::load(&work_dir, id)
+                    .ok()
+                    .flatten()
+                    .filter(|_| body.get("exitCode").and_then(Value::as_i64) == Some(0))
+                    .and_then(|r| records::summary_of(&r));
+                match summary {
+                    Some(s) => (200, json!({ "summary": s })),
+                    None => (200, json!({})),
+                }
             }
             Err(e) => error(500, "job", e),
         }
