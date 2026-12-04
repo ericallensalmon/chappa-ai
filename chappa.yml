@@ -156,48 +156,48 @@ broker:
         timeout: 120
       rules:
         - allow: pr {verb:view|list|checks|diff|status} *
-          say: Read pull requests on GitHub (gh pr {verb})
+          say: "Read pull requests on GitHub (gh pr {verb})"
           kind: read
         - allow: run {verb:list|view} *
-          say: Read GitHub Actions runs (gh run {verb})
+          say: "Read GitHub Actions runs (gh run {verb})"
           kind: read
         - allow: issue {verb:view|list} *
-          say: Read issues on GitHub (gh issue {verb})
+          say: "Read issues on GitHub (gh issue {verb})"
           kind: read
         - allow: repo view *
-          say: Read a repository on GitHub
+          say: "Read a repository on GitHub"
           kind: read
         - gate: pr create --repo {repo} --head {branch} *
-          say: Open a pull request in {repo} from the branch {branch}
+          say: "Open a pull request in {repo} from the branch {branch}"
           kind: change
         - gate: pr create *
-          say: Open a pull request on GitHub (the title, body and branches are in the command)
+          say: "Open a pull request on GitHub (the title, body and branches are in the command)"
           kind: change
         - gate: pr comment {pr:number} *
-          say: Comment on pull request #{pr}
+          say: "Comment on pull request #{pr}"
           kind: change
         - gate: pr comment *
-          say: Comment on a pull request
+          say: "Comment on a pull request"
           kind: change
         - gate: pr review {pr:number} --comment *
-          say: Post a review with comments on pull request #{pr}
+          say: "Post a review with comments on pull request #{pr}"
           kind: change
         - gate: pr review {pr:number} --request-changes *
-          say: Ask for changes on pull request #{pr} in a review
+          say: "Ask for changes on pull request #{pr} in a review"
           kind: change
         - gate: pr review *
-          say: Post a review on a pull request (its kind is in the command)
+          say: "Post a review on a pull request (its kind is in the command)"
           kind: change
         - deny: pr review {pr:number} --approve *
-          say: Approve pull request #{pr}
+          say: "Approve pull request #{pr}"
         - gate: issue comment {issue:number} *
-          say: Comment on issue #{issue}
+          say: "Comment on issue #{issue}"
           kind: change
         - gate: run rerun {run:number} *
-          say: Run GitHub Actions run {run} again
+          say: "Run GitHub Actions run {run} again"
           kind: change
         - gate: workflow run {workflow} *
-          say: Start the GitHub Actions workflow {workflow}
+          say: "Start the GitHub Actions workflow {workflow}"
           kind: change
         # Never through the broker: raw API calls (any method, no readable
         # sentence), secrets and variables, merges, logins, keys and the
