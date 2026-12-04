@@ -16,7 +16,7 @@
 //!
 //! | when | what | where |
 //! |---|---|---|
-//! | Start work, Add repo, Restore, and an activation | the working tree of each of the item's worktrees (untracked and ignored files included, the definition's `secrets.excludes` left out) and the commits each carries ahead of its repo's base | inside the job, after the worktrees exist |
+//! | Start work, Add repo, Restore, and an activation | the working tree of each of the item's worktrees (what git would carry, plus ignored files named like credential files such as `.env`; build output beside its build file and the definition's `secrets.excludes` left out) and the commits each carries ahead of its repo's base | inside the job, after the worktrees exist |
 //! | before every source build | the build context, `.dockerignore` honoured | inside the job, before any step runs |
 //! | a plan that starts or builds anything | the compose `env_file` entries and the resolved instance env | inside the job |
 //! | every [`RESCAN_EVERY`] | the bound worktrees' files whose size or modification time changed since their last scan (and the commits, when HEAD moved) | on a background thread, never a request |
@@ -95,6 +95,32 @@
 //! the project's baseline (who = `X-Chappa-Actor`, else "the app") and
 //! records an acknowledgement of each failed worktree scan on the
 //! instance, which lasts until that worktree's next scan succeeds.
+//! `secret-scan-ack:<digest>` ([`file_ack_id`]) does the same for the
+//! findings of one file (`params.file`) and nothing else; the person gate
+//! judges it as an acknowledgement like the whole one.
+//!
+//! # The banner's list
+//!
+//! While agents are blocked, the `secret-scan` banner holds the findings
+//! once, as data the view draws (its `lines` say everything else, and the
+//! findings alert only counts them and names the banner as `banner`):
+//!
+//! ```json
+//! "findings": {
+//!   "summary": "3 possible secrets in api (ABC-1's worktree) · agents are blocked until fixed or acknowledged",
+//!   "total": 3,
+//!   "groups": [ { "title": "api (ABC-1's worktree)", "root": ".work/ABC-1/src/api-1a2b3c4d", "count": 3,
+//!                 "files": [ { "path": ".env", "file": ".work/ABC-1/src/api-1a2b3c4d/.env",
+//!                              "open": "/srv/example/.work/ABC-1/src/api-1a2b3c4d/.env", "testData": false,
+//!                              "hits": [ { "line": 1, "rule": "github-pat", "ruleText": "GitHub token" } ],
+//!                              "actions": [ { "id": "secret-scan-ack:…", … } ] } ] } ]
+//! }
+//! ```
+//!
+//! `path` is relative to the group's `root` (a worktree's repository
+//! root), `file` is the finding's name from the project, `open` the file
+//! on disk; a hit found in a commit carries `commit` (8 characters).
+//! `testData` marks a file under a test or fixture folder, as a hint only.
 //!
 //! Results live in the app-private gate storage, per instance, keyed by
 //! the stack's work folder: rules, files, lines, commits, counts and file
@@ -107,7 +133,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -124,8 +150,9 @@ use stack_core::runner::StackRunner;
 use stack_core::safety::secrets::config::{choose, ProjectScanConfig};
 use stack_core::safety::secrets::generated::{find_in_commits, find_in_tracked};
 use stack_core::safety::secrets::{
-    list_target, policy_for, scan, Baseline, GitleaksScanner, ListLimits, ScanTarget, SkipReason,
-    SkippedFile, TreeLines,
+    describe_folders, largest_folders, list_target, policy_for, scan, Baseline, FolderSize,
+    GitleaksScanner, ListLimits, ScanTarget, SkipReason, SkippedFile, TreeLines,
+    LARGEST_FOLDERS_SHOWN,
 };
 use stack_core::safety::{Finding, Location, Policy, SafetyError, SecretScanner};
 use stack_core::workspace::ItemRecord;
@@ -140,6 +167,13 @@ pub const STORE_RECORD: &str = "secret-scan";
 pub const CONFIG_REVIEW_BANNER: &str = "secret-scan-config";
 /// The acknowledge action's id (the wire block names it too).
 pub const ACK_ACTION_ID: &str = "secret-scan-ack";
+/// The id prefix of the action that acknowledges the findings in one file
+/// (see [`file_ack_id`]). The person gate judges every id with it as an
+/// acknowledgement.
+pub const FILE_ACK_PREFIX: &str = "secret-scan-ack:";
+/// The id of the banner shown while agents are blocked; an alert that
+/// points at its list names it.
+pub const BANNER_ID: &str = "secret-scan";
 /// How often the bound worktrees are looked at for changed files.
 pub const RESCAN_EVERY: Duration = crate::background::SCRIPT_STATUS_TTL;
 /// The longest time between two full rescans.
@@ -391,6 +425,14 @@ fn slashed(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+/// The id of the action that acknowledges the findings in `file` (as
+/// findings name it): [`FILE_ACK_PREFIX`] and a digest of the name, so the
+/// id is the same on every refresh and carries no path text.
+pub fn file_ack_id(file: &str) -> String {
+    let digest = stack_core::approvals::covers_fingerprint(&[file.to_string()]);
+    format!("{FILE_ACK_PREFIX}{}", &digest[..16])
+}
+
 fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
@@ -483,19 +525,28 @@ fn failure(e: &SafetyError) -> String {
 
 /// Files skipped only for the per-file cap or for being a link are a
 /// warning; reaching the size limit for one scan leaves readable files
-/// unread, which is a scan that did not finish.
-fn judge_skips(e: &mut TargetEntry, skipped: &[SkippedFile]) {
+/// unread, which is a scan that did not finish; the error then names the
+/// `largest` folders (under `prefix`, the scanned folder as shown) so the
+/// person sees what made the scan that large.
+fn judge_skips(e: &mut TargetEntry, skipped: &[SkippedFile], largest: &[FolderSize], prefix: &str) {
     let over_total = skipped
         .iter()
         .filter(|s| matches!(s.reason, SkipReason::OverTotal { .. }))
         .count();
     e.skipped = skipped.len() - over_total;
     if over_total > 0 && e.error.is_none() {
-        e.error = Some(format!(
+        let mut why = format!(
             "the scan reached its size limit, so {over_total} file{} {} not read",
             if over_total == 1 { "" } else { "s" },
             if over_total == 1 { "was" } else { "were" }
-        ));
+        );
+        if !largest.is_empty() {
+            why.push_str(&format!(
+                "; the largest folders: {}",
+                describe_folders(largest, prefix)
+            ));
+        }
+        e.error = Some(why);
     }
 }
 
@@ -566,7 +617,12 @@ pub fn scan_tree(
             e.error.get_or_insert(failure(&err));
         }
     }
-    judge_skips(&mut e, &list.skipped);
+    judge_skips(
+        &mut e,
+        &list.skipped,
+        &largest_folders(&list, LARGEST_FOLDERS_SHOWN),
+        &shown(project, root),
+    );
     e
 }
 
@@ -658,7 +714,12 @@ pub fn rescan_tree(
             }
         }
     }
-    judge_skips(&mut e, &list.skipped);
+    judge_skips(
+        &mut e,
+        &list.skipped,
+        &largest_folders(&list, LARGEST_FOLDERS_SHOWN),
+        &shown(project, root),
+    );
     Some(e)
 }
 
@@ -736,7 +797,12 @@ pub fn scan_build(
     match scan(scanner, &target, &limits(), &Baseline::default()) {
         Ok(r) => {
             e.findings = rebased(project, context, r.findings);
-            judge_skips(&mut e, &r.skipped);
+            judge_skips(
+                &mut e,
+                &r.skipped,
+                &r.largest_folders,
+                &shown(project, context),
+            );
             e.warnings = r.git_dirs.iter().map(|g| git_in_context(g)).collect();
             let too_large = r
                 .skipped
@@ -1424,6 +1490,27 @@ pub struct TargetView {
     pub acked: usize,
 }
 
+/// One reason line (see [`SecretsView::reasons`]). `short` is set on a
+/// line that lists findings: the count alone, for an alert that points at
+/// the banner's list instead of repeating it.
+struct ReasonLine {
+    component: Option<String>,
+    text: String,
+    blocks: bool,
+    short: Option<String>,
+}
+
+impl ReasonLine {
+    fn new(component: Option<String>, text: String, blocks: bool) -> Self {
+        ReasonLine {
+            component,
+            text,
+            blocks,
+            short: None,
+        }
+    }
+}
+
 /// The instance's secret scan, as the payload and the actions see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretsView {
@@ -1446,6 +1533,13 @@ pub struct SecretsView {
     /// the confirm's fingerprint is taken over these, and the person's
     /// approval keeps them.
     pub ack_lines: Vec<String>,
+    /// [`Self::ack_lines`] of the live findings, by file as findings name
+    /// it: what acknowledging one file covers.
+    pub file_lines: BTreeMap<String, Vec<String>>,
+    /// The stack project's folder (findings are named relative to it).
+    pub project: PathBuf,
+    /// The bound item's key, when one is bound.
+    pub item: Option<String>,
 }
 
 /// Put together the view from the definition, the binding, the stored
@@ -1471,6 +1565,11 @@ pub fn summarize(
         state: "clean",
         acked_before: 0,
         ack_lines: Vec::new(),
+        file_lines: BTreeMap::new(),
+        project: loaded.dir.clone(),
+        item: crate::data_safety::bound(loaded)["key"]
+            .as_str()
+            .map(str::to_string),
     };
     if !wanted(loaded, scanner_found) {
         // Nothing can scan here, and the stack asks for nothing: the bound
@@ -1618,6 +1717,14 @@ pub fn summarize(
             .map(|e| stack_core::approvals::error_line(&e.key)),
     );
     view.ack_lines = ack_lines;
+    for f in &live {
+        if let Some(file) = file_of(f) {
+            view.file_lines
+                .entry(file)
+                .or_default()
+                .extend(Baseline::cover_lines(std::slice::from_ref(f), &lines));
+        }
+    }
     view
 }
 
@@ -1680,7 +1787,16 @@ impl SecretsView {
     /// that is not a target's (no scanner, unreadable files): `(component,
     /// text, blocks agents)`.
     pub fn reasons(&self) -> Vec<(Option<String>, String, bool)> {
-        let mut out = Vec::new();
+        self.reason_lines()
+            .into_iter()
+            .map(|r| (r.component, r.text, r.blocks))
+            .collect()
+    }
+
+    /// [`Self::reasons`], each findings line with its short form (the
+    /// count without the list) for where the banner lists them.
+    fn reason_lines(&self) -> Vec<ReasonLine> {
+        let mut out: Vec<ReasonLine> = Vec::new();
         let findings_block = self.policy.blocks_agents();
         for t in &self.targets {
             if !t.live.is_empty() {
@@ -1694,20 +1810,21 @@ impl SecretsView {
                 if n > NAMED_IN_LINE {
                     named.push(format!("and {} more", n - NAMED_IN_LINE));
                 }
-                out.push((
-                    t.entry.component.clone(),
-                    format!(
-                        "{}: {n} possible secret{} ({})",
-                        t.entry.label,
-                        if n == 1 { "" } else { "s" },
-                        named.join(", ")
-                    ),
-                    findings_block,
-                ));
+                let count = format!(
+                    "{}: {n} possible secret{}",
+                    t.entry.label,
+                    if n == 1 { "" } else { "s" }
+                );
+                out.push(ReasonLine {
+                    component: t.entry.component.clone(),
+                    text: format!("{count} ({})", named.join(", ")),
+                    blocks: findings_block,
+                    short: Some(count),
+                });
             }
         }
         if self.acked_before > 0 {
-            out.push((
+            out.push(ReasonLine::new(
                 None,
                 format!(
                     "{} of these {} acknowledged before this update — confirm again",
@@ -1723,7 +1840,7 @@ impl SecretsView {
         }
         for t in &self.targets {
             for w in &t.entry.warnings {
-                out.push((
+                out.push(ReasonLine::new(
                     t.entry.component.clone(),
                     format!("{}: {w}", t.entry.label),
                     false,
@@ -1734,7 +1851,7 @@ impl SecretsView {
             if e.covered {
                 continue;
             }
-            out.push((
+            out.push(ReasonLine::new(
                 e.component.clone(),
                 format!("{}: {}", e.label, e.text),
                 e.agents,
@@ -1742,7 +1859,11 @@ impl SecretsView {
         }
         let blocks = self.unscanned_blocks();
         for u in &self.unscanned {
-            out.push((None, format!("{u}: {}", self.unscanned_text()), blocks));
+            out.push(ReasonLine::new(
+                None,
+                format!("{u}: {}", self.unscanned_text()),
+                blocks,
+            ));
         }
         out
     }
@@ -1801,6 +1922,23 @@ impl SecretsView {
         &self.ack_lines
     }
 
+    /// The live findings in `file` (as findings name it).
+    pub fn live_in<'a>(&'a self, file: &'a str) -> impl Iterator<Item = &'a Finding> + 'a {
+        self.live()
+            .filter(move |f| file_of(f).as_deref() == Some(file))
+    }
+
+    /// What acknowledging the one file `file` covers: one line per live
+    /// finding in it. Empty when it has none.
+    pub fn file_ack_lines(&self, file: &str) -> &[String] {
+        self.file_lines.get(file).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The fingerprint a one-file acknowledgement is confirmed with.
+    pub fn file_ack_fingerprint(&self, file: &str) -> String {
+        stack_core::approvals::covers_fingerprint(self.file_ack_lines(file))
+    }
+
     /// The confirm: every finding as `file:line (rule)`, every failed
     /// worktree scan with its reason.
     pub fn ack_confirm(&self) -> String {
@@ -1808,7 +1946,7 @@ impl SecretsView {
         let live: Vec<String> = self.live().map(finding_line).collect();
         if !live.is_empty() {
             parts.push(format!(
-                "Acknowledge {} possible secret{} on {}: {}. They go into the project's local baseline (.work/secrets-baseline.json, never committed) and stop blocking agents here and at agent launch until the file changes around them.",
+                "Acknowledge these {} possible secret{} on {}: {}. They go into the project's baseline in the app's own storage and stop blocking agents here and at agent launch; a new or changed finding asks again.",
                 live.len(),
                 if live.len() == 1 { "" } else { "s" },
                 self.instance,
@@ -1829,13 +1967,37 @@ impl SecretsView {
         parts.join(" ")
     }
 
+    /// The confirm of acknowledging one file: exactly its findings.
+    pub fn file_ack_confirm(&self, file: &str) -> String {
+        let live: Vec<String> = self.live_in(file).map(finding_line).collect();
+        format!(
+            "Acknowledge {} possible secret{} in {file} on {}: {}. Only this file's findings are acknowledged; a new or changed finding asks again.",
+            if live.len() == 1 { "the" } else { "these" },
+            if live.len() == 1 { "" } else { "s" },
+            self.instance,
+            live.join(", ")
+        )
+    }
+
     /// The acknowledge action, while there is something to acknowledge.
+    /// With findings only, its label says how many it covers.
     pub fn ack_action(&self) -> Option<Value> {
-        (self.live().next().is_some() || self.agent_errors().next().is_some()).then(|| {
+        let findings = self.live().count();
+        let errors = self.agent_errors().count();
+        (findings > 0 || errors > 0).then(|| {
+            let label = if errors == 0 {
+                format!(
+                    "Acknowledge {} {findings} finding{}",
+                    if findings == 1 { "the" } else { "all" },
+                    if findings == 1 { "" } else { "s" }
+                )
+            } else {
+                "Acknowledge secret-scan findings".to_string()
+            };
             json!({
                 "kind": "endpoint",
                 "id": ACK_ACTION_ID,
-                "label": "Acknowledge secret-scan findings",
+                "label": label,
                 "mutates": true,
                 "confirm": self.ack_confirm(),
                 "note": "required",
@@ -1844,18 +2006,39 @@ impl SecretsView {
         })
     }
 
+    /// The action that acknowledges the findings in one file, while it has
+    /// any (see [`file_ack_id`]).
+    pub fn file_ack_action(&self, file: &str) -> Option<Value> {
+        self.live_in(file).next()?;
+        Some(json!({
+            "kind": "endpoint",
+            "id": file_ack_id(file),
+            "label": "Acknowledge this file",
+            "mutates": true,
+            "confirm": self.file_ack_confirm(file),
+            "note": "required",
+            "params": { "fingerprint": self.file_ack_fingerprint(file), "file": file },
+        }))
+    }
+
     /// Record the acknowledgement under the person's `approval` (absent
     /// while the gate does not ask for one): findings into the baseline,
-    /// failed worktree scans on the instance. How many of each.
+    /// failed worktree scans on the instance. With `only`, just the
+    /// findings in that one file (as findings name it) and no failed scan.
+    /// How many of each.
     pub fn acknowledge(
         &self,
         loaded: &Loaded,
+        only: Option<&str>,
         who: &str,
         note: &str,
         now_utc: &str,
         approval: Option<RecordApproval>,
     ) -> Result<(usize, usize), String> {
-        let live: Vec<Finding> = self.live().cloned().collect();
+        let live: Vec<Finding> = match only {
+            Some(file) => self.live_in(file).cloned().collect(),
+            None => self.live().cloned().collect(),
+        };
         let mut added = 0;
         if !live.is_empty() {
             let gate = stack_core::gate_store::for_dir(&loaded.dir).map_err(|e| e.to_string())?;
@@ -1870,7 +2053,10 @@ impl SecretsView {
             );
             baseline.save(&gate).map_err(|e| e.to_string())?;
         }
-        let keys: Vec<String> = self.agent_errors().map(|e| e.key.clone()).collect();
+        let keys: Vec<String> = match only {
+            Some(_) => Vec::new(),
+            None => self.agent_errors().map(|e| e.key.clone()).collect(),
+        };
         let n_errors = keys.len();
         if !keys.is_empty() {
             let work_dir = loaded.work_dir();
@@ -1902,24 +2088,155 @@ impl SecretsView {
         Ok((live.len(), n_errors))
     }
 
-    /// Environment alerts, one per reason line.
+    /// Whether the banner is up and lists the findings itself: then the
+    /// alerts only count them and point at it.
+    fn banner_lists_findings(&self) -> bool {
+        self.blocks_agents() && self.live().next().is_some()
+    }
+
+    /// Environment alerts, one per reason line. While the banner lists the
+    /// findings, a findings line is only its count and names the banner
+    /// (`banner`), so the list is shown once.
     pub fn alerts(&self) -> Vec<Value> {
-        self.reasons()
+        let listed = self.banner_lists_findings();
+        self.reason_lines()
             .into_iter()
-            .map(|(component, text, blocks)| {
+            .map(|r| {
+                let points = listed && r.short.is_some();
+                let text = match (&r.short, points) {
+                    (Some(short), true) => short.clone(),
+                    _ => r.text.clone(),
+                };
                 let mut a = json!({
-                    "text": if blocks { format!("secret scan: {text} — agents blocked") } else { format!("secret scan: {text}") },
-                    "severity": if blocks { "bad" } else { "warn" },
+                    "text": if r.blocks { format!("secret scan: {text} — agents blocked") } else { format!("secret scan: {text}") },
+                    "severity": if r.blocks { "bad" } else { "warn" },
                 });
-                if let Some(c) = component {
+                if let Some(c) = r.component {
                     a["componentId"] = c.into();
+                }
+                if points {
+                    a["banner"] = BANNER_ID.into();
                 }
                 a
             })
             .collect()
     }
 
+    /// The findings as the banner lists them: a summary line, then one
+    /// group per scanned place, each file named from that place (a
+    /// worktree's repository root) with its lines, rules in plain words, a
+    /// test-data hint, where to open it and its own acknowledge action.
+    /// Never a value. `None` without findings.
+    pub fn findings_list(&self) -> Option<Value> {
+        let total = self.live().count();
+        if total == 0 {
+            return None;
+        }
+        let mut groups = Vec::new();
+        for t in self.targets.iter().filter(|t| !t.live.is_empty()) {
+            let root = t
+                .entry
+                .root
+                .as_deref()
+                .map(|r| shown(&self.project, r))
+                .unwrap_or_default();
+            let mut files: BTreeMap<String, Vec<&Finding>> = BTreeMap::new();
+            for f in &t.live {
+                if let Some(file) = file_of(f) {
+                    files.entry(file).or_default().push(f);
+                }
+            }
+            let files: Vec<Value> = files
+                .into_iter()
+                .map(|(file, mut hits)| {
+                    hits.sort_by_key(|f| match &f.location {
+                        Location::Source { line, .. } => (line.unwrap_or(0), f.rule.clone()),
+                        Location::Data { .. } => (0, f.rule.clone()),
+                    });
+                    let path = match file.strip_prefix(&format!("{root}/")) {
+                        Some(rel) if !root.is_empty() => rel.to_string(),
+                        _ => file.clone(),
+                    };
+                    let open = if Path::new(&file).is_absolute() {
+                        PathBuf::from(&file)
+                    } else {
+                        self.project.join(&file)
+                    };
+                    let hits: Vec<Value> = hits
+                        .iter()
+                        .map(|f| {
+                            let mut h = json!({
+                                "rule": f.rule,
+                                "ruleText": stack_core::safety::secrets::rule_words(&f.rule),
+                            });
+                            if let Location::Source { line, commit, .. } = &f.location {
+                                if let Some(l) = line {
+                                    h["line"] = (*l).into();
+                                }
+                                if let Some(c) = commit {
+                                    h["commit"] = c[..c.len().min(8)].into();
+                                }
+                            }
+                            h
+                        })
+                        .collect();
+                    let mut v = json!({
+                        "path": path,
+                        "file": file,
+                        "open": slashed(&open),
+                        "testData": stack_core::safety::secrets::in_test_folder(&path),
+                        "hits": hits,
+                    });
+                    if let Some(a) = self.file_ack_action(&file) {
+                        v["actions"] = json!([a]);
+                    }
+                    v
+                })
+                .collect();
+            groups.push(json!({
+                "title": self.place_title(&t.entry),
+                "root": root,
+                "count": t.live.len(),
+                "files": files,
+            }));
+        }
+        let place = match groups.as_slice() {
+            [one] => one["title"].as_str().unwrap_or_default().to_string(),
+            many => format!("{} places", many.len()),
+        };
+        let outcome = if self.policy.blocks_agents() {
+            "agents are blocked until fixed or acknowledged"
+        } else {
+            "the policy only warns about them"
+        };
+        Some(json!({
+            "summary": format!(
+                "{total} possible secret{} in {place} · {outcome}",
+                if total == 1 { "" } else { "s" }
+            ),
+            "total": total,
+            "groups": groups,
+        }))
+    }
+
+    /// A scanned place as the list names it: a bound item's worktree as
+    /// its repository and whose worktree it is (`api (ABC-1's worktree)`),
+    /// anything else by its label.
+    fn place_title(&self, entry: &TargetEntry) -> String {
+        match (
+            entry.kind,
+            entry.label.strip_suffix(" worktree"),
+            self.item.as_deref(),
+        ) {
+            (TargetKind::WorkingTree, Some(repo), Some(item)) => {
+                format!("{repo} ({item}'s worktree)")
+            }
+            _ => entry.label.clone(),
+        }
+    }
+
     /// The banner while agents are blocked, with the acknowledge action.
+    /// The findings are its `findings` list; its lines say everything else.
     pub fn banner(&self) -> Option<Value> {
         if !self.blocks_agents() {
             return None;
@@ -1940,9 +2257,13 @@ impl SecretsView {
         let lines: Vec<String> = self
             .alerts()
             .iter()
+            .filter(|a| a.get("banner").is_none())
             .filter_map(|a| a["text"].as_str().map(str::to_string))
             .collect();
-        let mut b = json!({ "id": "secret-scan", "tone": "bad", "title": title, "lines": lines });
+        let mut b = json!({ "id": BANNER_ID, "tone": "bad", "title": title, "lines": lines });
+        if let Some(list) = self.findings_list() {
+            b["findings"] = list;
+        }
         if let Some(a) = self.ack_action() {
             b["actions"] = json!([a]);
         }
@@ -2090,6 +2411,8 @@ mod tests {
                 skipped("big.bin", SkipReason::TooLarge { size: 2 << 20 }),
                 skipped("link", SkipReason::Symlink),
             ],
+            &[],
+            "",
         );
         assert_eq!((e.skipped, e.error.as_deref()), (2, None));
         let mut e = TargetEntry::new(TargetKind::WorkingTree, "api worktree", None, "t");
@@ -2099,11 +2422,32 @@ mod tests {
                 skipped("big.bin", SkipReason::TooLarge { size: 2 << 20 }),
                 skipped("late.txt", SkipReason::OverTotal { size: 10 }),
             ],
+            &[],
+            "",
         );
         assert_eq!(e.skipped, 1);
         assert_eq!(
             e.error.as_deref(),
             Some("the scan reached its size limit, so 1 file was not read")
+        );
+        // With the folders that made it large, named from the project.
+        let mut e = TargetEntry::new(TargetKind::WorkingTree, "api worktree", None, "t");
+        judge_skips(
+            &mut e,
+            &[skipped("data/late.csv", SkipReason::OverTotal { size: 10 })],
+            &[FolderSize {
+                folder: "data".into(),
+                files: 4,
+                bytes: 70 << 20,
+            }],
+            ".work/ABC-1/src/api-1a2b3c4d",
+        );
+        assert_eq!(
+            e.error.as_deref(),
+            Some(
+                "the scan reached its size limit, so 1 file was not read; the largest folders: \
+                 .work/ABC-1/src/api-1a2b3c4d/data/ (4 files, 70.0 MB)"
+            )
         );
     }
 

@@ -381,6 +381,145 @@ fn opening_an_item_finds_an_ignored_env_file_in_its_worktree() {
     );
 }
 
+/// While agents are blocked the banner lists the findings once: a summary,
+/// one group per scanned place, each file named from the repository root
+/// with its lines and its rule in plain words, a test-data hint, where to
+/// open it and its own acknowledge action; the alert only counts them and
+/// names the banner. Never a value. Acknowledging one file covers that
+/// file alone, and only with the id made for it.
+#[test]
+fn the_banner_lists_findings_by_file_once_and_one_file_can_be_acknowledged() {
+    let Some(s) = setup("block-agents", true) else {
+        return;
+    };
+    fs::write(s.wt().join(".env"), "TOKEN=PLANTED\nOTHER=PLANTED\n").unwrap();
+    fs::create_dir_all(s.wt().join("test")).unwrap();
+    fs::write(s.wt().join("test").join("sample.txt"), "PLANTED\n").unwrap();
+    s.open_item();
+    let env = s.env();
+    let banner = env["banners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == secret_scan::BANNER_ID)
+        .cloned()
+        .unwrap_or_else(|| panic!("{env}"));
+    let list = &banner["findings"];
+    assert_eq!(list["total"], 3, "{banner}");
+    assert_eq!(
+        list["summary"],
+        "3 possible secrets in api (ABC-1's worktree) · agents are blocked until fixed or acknowledged"
+    );
+    let group = &list["groups"][0];
+    assert_eq!(list["groups"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(group["title"], "api (ABC-1's worktree)");
+    assert_eq!(group["root"], WT);
+    assert_eq!(group["count"], 3);
+    let files = group["files"].as_array().unwrap();
+    let paths: Vec<&str> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, [".env", "test/sample.txt"]);
+    let env_file = &files[0];
+    assert_eq!(env_file["file"], format!("{WT}/.env"));
+    assert!(
+        env_file["open"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{WT}/.env")),
+        "{env_file}"
+    );
+    assert!(Path::new(env_file["open"].as_str().unwrap()).is_absolute());
+    assert_eq!(
+        env_file["hits"],
+        json!([
+            { "line": 1, "rule": "planted", "ruleText": "planted" },
+            { "line": 2, "rule": "planted", "ruleText": "planted" },
+        ])
+    );
+    assert_eq!(env_file["testData"], false);
+    assert_eq!(files[1]["testData"], true, "under a test folder: a hint");
+    let shown = banner.to_string();
+    assert!(
+        !shown.contains("TOKEN=") && !shown.contains("PLANTED"),
+        "{shown}"
+    );
+    // The banner's lines say everything but the findings; the alert counts
+    // them and points at the banner.
+    assert!(
+        banner["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| !l.as_str().unwrap().contains(".env")),
+        "{banner}"
+    );
+    let alert = env["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["text"].as_str().unwrap_or("").starts_with("secret scan:"))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        alert["text"],
+        "secret scan: api worktree: 3 possible secrets — agents blocked"
+    );
+    assert_eq!(alert["banner"], secret_scan::BANNER_ID);
+    // The whole list's action says what it covers.
+    let all = ack_action(&env);
+    assert_eq!(all["label"], "Acknowledge all 3 findings");
+    let confirm = all["confirm"].as_str().unwrap();
+    assert!(
+        confirm.starts_with("Acknowledge these 3 possible secrets")
+            && confirm.contains("a new or changed finding asks again"),
+        "{confirm}"
+    );
+    // One file's action covers that file only.
+    let action = env_file["actions"][0].clone();
+    let file = format!("{WT}/.env");
+    assert_eq!(action["id"], secret_scan::file_ack_id(&file));
+    assert_eq!(action["params"]["file"], file);
+    let confirm = action["confirm"].as_str().unwrap();
+    assert!(
+        confirm.contains(&format!("{WT}/.env:1 (planted)"))
+            && confirm.contains(&format!("{WT}/.env:2 (planted)"))
+            && !confirm.contains("sample.txt"),
+        "{confirm}"
+    );
+    let post = |id: &Value, params: &Value| {
+        post_as(
+            &s.src,
+            "/api/actions",
+            &json!({
+                "id": id,
+                "target": { "view": "environment", "key": null },
+                "params": params,
+                "confirmed": true,
+                "note": "sample values from the docs",
+            }),
+            true,
+            Some("human:alex"),
+        )
+    };
+    // The id is made for one file: another file under it is refused.
+    let mut other = action["params"].clone();
+    other["file"] = format!("{WT}/test/sample.txt").into();
+    let (status, body) = post(&action["id"], &other);
+    assert_eq!(status, 409, "{body}");
+    // A stale fingerprint is refused and says what it covers now.
+    let mut stale = action["params"].clone();
+    stale["fingerprint"] = "0".repeat(64).into();
+    let (status, body) = post(&action["id"], &stale);
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = post(&action["id"], &action["params"]);
+    assert_eq!(status, 200, "{body}");
+    let b = s.block();
+    assert_eq!(files_of(&b), [format!("{WT}/test/sample.txt:1 (planted)")]);
+    assert_eq!(b["blocksAgents"], true, "the other file still blocks");
+    // Acknowledged, the file's action is gone and asking again is refused.
+    let (status, body) = post(&action["id"], &action["params"]);
+    assert_eq!(status, 409, "{body}");
+}
+
 #[test]
 fn a_finding_under_warn_shows_but_blocks_nothing() {
     let Some(s) = setup("warn", true) else { return };

@@ -695,7 +695,18 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-banner[data-tone="bad"]{border-color:#5c1f1c;background:#1f0d0c;color:#f5b3ae;}
 .chappa-banner-title{font-weight:600;}
 .chappa-banner-line{opacity:0.9;}
-.chappa-from{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid #22252a;border-radius:9px;line-height:15px;font:400 11px system-ui,sans-serif;color:#8b949e;white-space:nowrap;vertical-align:baseline;}",
+.chappa-from{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid #22252a;border-radius:9px;line-height:15px;font:400 11px system-ui,sans-serif;color:#8b949e;white-space:nowrap;vertical-align:baseline;}
+
+.chappa-sf{display:flex;flex-direction:column;gap:3px;margin-top:2px;}
+.chappa-sf-summary{font-weight:600;}
+.chappa-sf-group{margin-top:2px;opacity:.9;font-weight:600;}
+.chappa-sf-file{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0;}
+.chappa-sf-path{border:0;background:none;padding:0;color:inherit;font:12px ui-monospace,monospace;text-decoration:underline;text-underline-offset:2px;cursor:pointer;overflow-wrap:anywhere;text-align:left;}
+.chappa-sf-path:disabled{text-decoration:none;cursor:default;}
+.chappa-sf-hits{opacity:.9;overflow-wrap:anywhere;}
+.chappa-sf-test{padding:0 5px;border:1px solid currentColor;border-radius:8px;font:11px system-ui,sans-serif;opacity:.8;}
+.chappa-sf-file .chappa-sv-actions{margin-left:auto;}
+.chappa-sf-more{align-self:flex-start;border:0;background:none;padding:2px 0;color:inherit;font:12px system-ui,sans-serif;text-decoration:underline;cursor:pointer;}",
   ".chappa-settings-row + .chappa-settings-row,
 .chappa-settings-block + .chappa-settings-row,
 .chappa-settings-row + .chappa-settings-block,
@@ -750,6 +761,9 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-env-alerts:empty,.chappa-env-banners:empty,.chappa-env-wait:empty{display:none;}
 .chappa-env-alert{font:12px system-ui,sans-serif;padding:1px 8px;border-radius:5px;border:1px solid #5c4813;color:#f0d68a;background:#1d1708;}
 .chappa-env-alert[data-severity="bad"]{border-color:#5c1f1c;color:#ffb3ad;background:#1f0d0c;}
+.chappa-env-alert-show{border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline dotted;}
+.chappa-env-alert-show:hover{text-decoration:underline;}
+.chappa-env-flash{outline:2px solid currentColor;outline-offset:1px;}
 .chappa-env-wait{font:12px system-ui,sans-serif;color:var(--env-faint);}
 .chappa-env-toggle{display:flex;align-items:center;gap:6px;border:0;background:none;padding:2px 0;color:var(--env-muted);font:12px system-ui,sans-serif;cursor:pointer;}
 .chappa-env-toggle::before{content:"";width:11px;height:11px;border:1px solid var(--env-muted);border-radius:2px;}

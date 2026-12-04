@@ -376,8 +376,9 @@ pub trait DataSampler {
 /// Scans source for credentials. The default implementation (elsewhere)
 /// wraps gitleaks; any scanner printing gitleaks-style JSON or SARIF fits.
 pub trait SecretScanner {
-    /// Scan `files` (paths under `root`, untracked and ignored ones
-    /// included, which is what agents actually read).
+    /// Scan `files` (paths under `root`, as the listing chose them:
+    /// untracked and ignored credential files included, which is what
+    /// agents actually read).
     fn scan_files(&self, root: &Path, files: &[PathBuf]) -> Result<Vec<Finding>, SafetyError>;
     /// Scan the commits in `range` (`<base>..HEAD`), so a secret committed
     /// and then deleted is still caught before a push.

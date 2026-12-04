@@ -118,6 +118,9 @@ export const ENVIRONMENT_CSS = `
 .chappa-env-alerts:empty,.chappa-env-banners:empty,.chappa-env-wait:empty{display:none;}
 .chappa-env-alert{font:var(--ui-size-small) var(--ui-font-sans);padding:1px 8px;border-radius:5px;border:1px solid var(--ui-warn-border);color:var(--ui-warn-fg);background:var(--ui-warn-bg);}
 .chappa-env-alert[data-severity="bad"]{border-color:var(--ui-bad-border);color:var(--ui-bad-fg-alt);background:var(--ui-bad-bg);}
+.chappa-env-alert-show{border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer;text-decoration:underline dotted;}
+.chappa-env-alert-show:hover{text-decoration:underline;}
+.chappa-env-flash{outline:2px solid currentColor;outline-offset:1px;}
 .chappa-env-wait{font:var(--ui-size-small) var(--ui-font-sans);color:var(--env-faint);}
 .chappa-env-toggle{display:flex;align-items:center;gap:6px;border:0;background:none;padding:2px 0;color:var(--env-muted);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;}
 .chappa-env-toggle::before{content:"";width:11px;height:11px;border:1px solid var(--env-muted);border-radius:2px;}
@@ -669,6 +672,8 @@ export class EnvironmentView {
       b.problems,
       b.facts.length,
       b.alerts,
+      // An alert links to its banner while that banner is drawn.
+      b.banners.map((x) => x.id),
       b.notDeployed,
       shown,
       metaOpen,
@@ -1512,12 +1517,35 @@ function paintAlerts(parent: HTMLElement, alerts: EnvAlert[]): void {
     e.dataset.severity = a.severity;
     if (a.componentId) e.dataset.component = a.componentId;
     e.textContent = a.text;
+    const banner = a.banner && !a.from ? bannerFor(parent, a.banner) : null;
+    if (banner) {
+      // The banner lists what this line only counts: point at it.
+      const show = document.createElement("button");
+      show.type = "button";
+      show.className = "chappa-env-alert-show";
+      show.textContent = "listed above";
+      show.title = "Show the list in the notice above";
+      show.addEventListener("click", () => {
+        banner.scrollIntoView?.({ block: "nearest" });
+        banner.classList.add("chappa-env-flash");
+        setTimeout(() => banner.classList.remove("chappa-env-flash"), 1500);
+      });
+      e.append(" ", show);
+    }
     if (a.from) {
       e.dataset.from = a.from.sourceId;
       e.appendChild(fromChip(a.from.sourceLabel));
     }
     parent.appendChild(e);
   }
+}
+
+/** The stack's own banner `id` drawn beside the alerts `parent` holds (the
+ *  same block's banners; another source's alerts do not point at it). */
+function bannerFor(parent: HTMLElement, id: string): HTMLElement | null {
+  const banners = parent.parentElement?.querySelectorAll<HTMLElement>(".chappa-env-banners .chappa-banner") ?? [];
+  for (const b of banners) if (b.dataset.banner === id) return b;
+  return null;
 }
 
 /** A Details section's actions cell, kept per source and section id (two
