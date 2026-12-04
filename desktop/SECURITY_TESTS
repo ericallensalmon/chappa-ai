@@ -839,6 +839,20 @@ a_model_server_is_reached_only_through_its_own_relay_under_its_name
 the_app_reaches_only_the_approved_model_server_and_stops_when_it_is_removed @linux
 a_stored_model_server_list_counts_only_with_the_persons_grant_for_that_tool
 reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove
+# A save replaces its file whole even while Windows briefly holds it or its
+# folder, never leaves its temp behind, and writers of one file take turns;
+# a private folder is never re-secured under writers already using it.
+an_owner_only_folder_is_not_secured_again
+a_new_file_in_a_folder_being_secured_gets_through_by_waiting @windows
+writers_racing_into_a_new_collection_all_succeed
+a_failed_write_leaves_no_temp_behind
+a_failed_atomic_write_leaves_no_temp_behind
+a_failed_save_leaves_no_temp_behind
+writers_of_one_file_take_turns
+saves_of_one_file_take_turns
+a_reader_holding_the_file_does_not_stop_a_replace @windows
+a_brief_hold_on_the_file_is_waited_out @windows
+a_save_waits_out_a_brief_hold_on_the_file @windows
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings

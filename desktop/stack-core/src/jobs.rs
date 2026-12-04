@@ -204,7 +204,9 @@ impl JobStep {
 }
 
 /// Write via a sibling temp file and rename, so a crash mid-write leaves
-/// the previous file, never a truncated one.
+/// the previous file, never a truncated one. Writers of one file in this
+/// process take turns (the temp's name is fixed), a brief Windows hold on
+/// the file is waited out, and a failed write leaves no temp behind.
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -212,8 +214,13 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, contents.as_bytes())?;
-    fs::rename(&tmp, path)
+    let _turn = crate::atomic_file::lock_path(path);
+    let result = crate::atomic_file::retry_contended(|| fs::write(&tmp, contents.as_bytes()))
+        .and_then(|()| crate::atomic_file::rename_over(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -235,6 +242,51 @@ mod tests {
         write_atomic(&path, "x: 2\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "x: 2\n");
         assert!(!dir.path().join("a").join("b").join("f.yml.tmp").exists());
+    }
+
+    #[test]
+    fn a_failed_atomic_write_leaves_no_temp_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the file should be: the rename over it fails.
+        let path = dir.path().join("state.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("inside"), "x").unwrap();
+        assert!(write_atomic(&path, "{}").is_err());
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["state.json"]);
+    }
+
+    /// The temp's name is fixed, so writers of one file in one process
+    /// must take turns: otherwise one removes or renames the other's temp
+    /// and a save fails or lands half written.
+    #[test]
+    fn writers_of_one_file_take_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::sync::Arc::new(dir.path().join("lease.json"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let writers: Vec<_> = (0..8)
+            .map(|i| {
+                let (path, barrier) = (path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let text = format!("{i}").repeat(64 * 1024);
+                    (0..20)
+                        .map(|_| write_atomic(&path, &text))
+                        .collect::<io::Result<Vec<()>>>()
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap().unwrap();
+        }
+        let text = fs::read_to_string(&*path).unwrap();
+        assert_eq!(text.len(), 64 * 1024);
+        assert!(text.bytes().all(|b| b == text.as_bytes()[0]));
+        assert!(!dir.path().join("lease.json.tmp").exists());
     }
 
     #[test]

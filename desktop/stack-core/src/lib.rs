@@ -37,6 +37,7 @@
 //! | [`child_env`] | the variables no child process may inherit (a source's token and address, gitleaks' config overrides), and starting a background program without a console window |
 //! | [`pipes`] | reading a child's output pipe into a capped buffer without ever waiting on it for good |
 //! | [`gate_store`] | the app-private, owner-only records that decide whether a gate opens (acknowledgements, verdicts, job plans, workflow state, the active binding), keyed by project and instance |
+//! | [`atomic_file`] | replacing a file through a temp beside it: the brief waits a Windows replace needs, per-file turns for fixed temp names |
 //! | [`owner_only`] | files and folders only the current user can open: mode bits on Unix, a single access entry on Windows |
 //! | [`workdir`] | the work folder's own `.gitignore` and the sweep of stale scanner scratch |
 //! | [`component_jobs`] | a component's `jobs:` (build, run, test in a container): the settings, their defaults and caps, and the refusals (writable source, private mounts, shell strings) |
@@ -70,6 +71,7 @@
 
 pub mod admin_policy;
 pub mod approvals;
+pub mod atomic_file;
 pub mod checks;
 pub mod child_env;
 pub mod cli;
