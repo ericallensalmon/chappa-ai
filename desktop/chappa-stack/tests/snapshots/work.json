@@ -8,18 +8,6 @@
     {
       "actions": [
         {
-          "cwd": "<project>/.work/ABC-1/src/api-922ff587",
-          "id": "terminal:api",
-          "kind": "terminal",
-          "label": "Terminal in api"
-        },
-        {
-          "cwd": "<project>/.work/ABC-1/src/web-c996ed59",
-          "id": "terminal:web",
-          "kind": "terminal",
-          "label": "Terminal in web"
-        },
-        {
           "confirm": "Save the stack state of ABC-1 in slot 0: db prebuilt, api source task/ABC-1-fix-login @922ff587.",
           "id": "save-state",
           "kind": "endpoint",
@@ -118,6 +106,14 @@
           "id": "repos",
           "rows": [
             {
+              "actions": [
+                {
+                  "cwd": "<project>/.work/ABC-1/src/api-922ff587",
+                  "id": "terminal:api",
+                  "kind": "terminal",
+                  "label": "Terminal"
+                }
+              ],
               "badges": [
                 {
                   "text": "1 unpushed",
@@ -128,6 +124,14 @@
               "value": "task/ABC-1-fix-login · 922ff587 · 2 ahead, 0 behind main"
             },
             {
+              "actions": [
+                {
+                  "cwd": "<project>/.work/ABC-1/src/web-c996ed59",
+                  "id": "terminal:web",
+                  "kind": "terminal",
+                  "label": "Terminal"
+                }
+              ],
               "badges": [
                 {
                   "text": "1 uncommitted",
@@ -158,41 +162,20 @@
           "mutates": true,
           "params": {
             "fingerprint": "<fingerprint>"
-          }
+          },
+          "preview": true
         },
         {
           "confirm": "Bind slot 0 to ABC-2: api back to prebuilt; others unchanged. Without saving the stack state of ABC-1 first. Pull api (registry.example/api:main); recreate api (mode source → prebuilt).",
           "id": "activate-no-save",
           "kind": "endpoint",
           "label": "Activate in slot 0 without saving",
+          "menu": "activate",
           "mutates": true,
           "params": {
             "fingerprint": "<fingerprint>"
-          }
-        },
-        {
-          "confirm": "Create branch `task/ABC-2-other-thing` from `main` in api",
-          "id": "add-repo:api",
-          "kind": "endpoint",
-          "label": "Add api",
-          "mutates": true,
-          "params": {
-            "branch": "task/ABC-2-other-thing",
-            "expect": "new",
-            "repo": "api"
-          }
-        },
-        {
-          "confirm": "Create branch `task/ABC-2-other-thing` from `main` in web",
-          "id": "add-repo:web",
-          "kind": "endpoint",
-          "label": "Add web",
-          "mutates": true,
-          "params": {
-            "branch": "task/ABC-2-other-thing",
-            "expect": "new",
-            "repo": "web"
-          }
+          },
+          "preview": true
         },
         {
           "confirm": "Archive ABC-2: move its folder to _archive/ABC-2.",
@@ -221,16 +204,50 @@
       "sections": [
         {
           "id": "repos",
-          "rows": [
-            {
-              "label": "api",
-              "value": "not in this item"
-            },
-            {
-              "label": "web",
-              "value": "not in this item"
-            }
-          ],
+          "more": {
+            "label": "+2 repositories not in this item",
+            "rows": [
+              {
+                "actions": [
+                  {
+                    "confirm": "Create branch `task/ABC-2-other-thing` from `main` in api",
+                    "id": "add-repo:api",
+                    "kind": "endpoint",
+                    "label": "Add",
+                    "mutates": true,
+                    "params": {
+                      "branch": "task/ABC-2-other-thing",
+                      "expect": "new",
+                      "repo": "api"
+                    },
+                    "preview": true
+                  }
+                ],
+                "label": "api",
+                "value": "not in this item"
+              },
+              {
+                "actions": [
+                  {
+                    "confirm": "Create branch `task/ABC-2-other-thing` from `main` in web",
+                    "id": "add-repo:web",
+                    "kind": "endpoint",
+                    "label": "Add",
+                    "mutates": true,
+                    "params": {
+                      "branch": "task/ABC-2-other-thing",
+                      "expect": "new",
+                      "repo": "web"
+                    },
+                    "preview": true
+                  }
+                ],
+                "label": "web",
+                "value": "not in this item"
+              }
+            ]
+          },
+          "rows": [],
           "title": "Repos"
         }
       ],
@@ -251,41 +268,20 @@
           "mutates": true,
           "params": {
             "fingerprint": "<fingerprint>"
-          }
+          },
+          "preview": true
         },
         {
           "confirm": "Bind slot 0 to ABC-3: api back to prebuilt; others unchanged. Without saving the stack state of ABC-1 first. Pull api (registry.example/api:main); recreate api (mode source → prebuilt).",
           "id": "activate-no-save",
           "kind": "endpoint",
           "label": "Activate in slot 0 without saving",
+          "menu": "activate",
           "mutates": true,
           "params": {
             "fingerprint": "<fingerprint>"
-          }
-        },
-        {
-          "confirm": "Create branch `task/ABC-3-finished-thing` from `main` in api",
-          "id": "add-repo:api",
-          "kind": "endpoint",
-          "label": "Add api",
-          "mutates": true,
-          "params": {
-            "branch": "task/ABC-3-finished-thing",
-            "expect": "new",
-            "repo": "api"
-          }
-        },
-        {
-          "confirm": "Create branch `task/ABC-3-finished-thing` from `main` in web",
-          "id": "add-repo:web",
-          "kind": "endpoint",
-          "label": "Add web",
-          "mutates": true,
-          "params": {
-            "branch": "task/ABC-3-finished-thing",
-            "expect": "new",
-            "repo": "web"
-          }
+          },
+          "preview": true
         },
         {
           "confirm": "Archive ABC-3: move its folder to _archive/ABC-3.",
@@ -318,16 +314,50 @@
       "sections": [
         {
           "id": "repos",
-          "rows": [
-            {
-              "label": "api",
-              "value": "not in this item"
-            },
-            {
-              "label": "web",
-              "value": "not in this item"
-            }
-          ],
+          "more": {
+            "label": "+2 repositories not in this item",
+            "rows": [
+              {
+                "actions": [
+                  {
+                    "confirm": "Create branch `task/ABC-3-finished-thing` from `main` in api",
+                    "id": "add-repo:api",
+                    "kind": "endpoint",
+                    "label": "Add",
+                    "mutates": true,
+                    "params": {
+                      "branch": "task/ABC-3-finished-thing",
+                      "expect": "new",
+                      "repo": "api"
+                    },
+                    "preview": true
+                  }
+                ],
+                "label": "api",
+                "value": "not in this item"
+              },
+              {
+                "actions": [
+                  {
+                    "confirm": "Create branch `task/ABC-3-finished-thing` from `main` in web",
+                    "id": "add-repo:web",
+                    "kind": "endpoint",
+                    "label": "Add",
+                    "mutates": true,
+                    "params": {
+                      "branch": "task/ABC-3-finished-thing",
+                      "expect": "new",
+                      "repo": "web"
+                    },
+                    "preview": true
+                  }
+                ],
+                "label": "web",
+                "value": "not in this item"
+              }
+            ]
+          },
+          "rows": [],
           "title": "Repos"
         }
       ],

@@ -336,6 +336,8 @@ mod tests {
                     c8: "1a2b3c4d".into(),
                     base: "main".into(),
                     created_utc: "2026-01-01T00:00:00Z".into(),
+                    origin: None,
+                    adopted: false,
                 },
             );
             fs::create_dir_all(item_dir.join(format!("src/{repo}-1a2b3c4d"))).unwrap();
