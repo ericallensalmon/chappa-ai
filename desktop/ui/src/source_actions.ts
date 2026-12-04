@@ -96,8 +96,12 @@ export function agentLaunchModel(
  *  text is filled from another source's row and may name that source; the
  *  asker is still named first, so a question never reads as coming from the
  *  row's owner. Pure. */
-export function endpointPrompt(sourceLabel: string, question: string): string {
-  return `${visibleText(sourceLabel)} asks:\n${visibleText(question)}`;
+export function endpointPrompt(sourceLabel: string, question: string, opts: { lines?: boolean } = {}): string {
+  // A question its source wrote when it was clicked may list steps, one per
+  // line (Rust let line breaks through and nothing else): each line is
+  // shown as it is, everything else in it made visible.
+  const text = opts.lines ? question.split("\n").map((l) => visibleText(l)).join("\n") : visibleText(question);
+  return `${visibleText(sourceLabel)} asks:\n${text}`;
 }
 
 export interface ConfirmedEndpoint {
@@ -163,34 +167,35 @@ function sentValues(values: Record<string, unknown>): Record<string, unknown> {
 export async function confirmEndpoint(
   action: Extract<SourceAction, { kind: "endpoint" }>,
   sourceLabel: string,
-  opts: { container?: HTMLElement } = {},
+  opts: { container?: HTMLElement; lines?: boolean } = {},
 ): Promise<ConfirmedEndpoint | null> {
   const { confirm, note } = endpointQuestion(action);
   const inputs = action.inputs ?? [];
+  const { lines, ...dialogOpts } = opts;
   if (inputs.length) {
     // One dialog: the question, every input with its default, the note.
     const answer = await fieldsDialog(
-      endpointPrompt(sourceLabel, confirm ?? `${action.label}?`),
+      endpointPrompt(sourceLabel, confirm ?? `${action.label}?`, { lines }),
       inputs.map((i) => ({ name: i.name, label: i.label, kind: i.kind, options: i.options, required: i.required, value: i.default, max: i.max })),
-      { okLabel: action.label, note, check: (values) => checkInputValues(inputs, values), ...opts },
+      { okLabel: action.label, note, check: (values) => checkInputValues(inputs, values), ...dialogOpts },
     );
     if (answer === null) return null;
     return { confirmed: confirm !== null, note: answer.note, values: sentValues(answer.values) };
   }
   if (!confirm && !note) return { confirmed: false, note: null };
-  const question = endpointPrompt(sourceLabel, confirm ?? `${action.label}?`);
+  const question = endpointPrompt(sourceLabel, confirm ?? `${action.label}?`, { lines });
   if (note) {
     const prompt = note === "required" ? `${question}\n\nA note is required.` : `${question}\n\nAdd a note (optional).`;
     // Loop until a usable answer: a required note refuses the empty string
     // and asks again rather than silently sending without it.
     for (;;) {
-      const text = await promptDialog(prompt, { okLabel: action.label, placeholder: "note", ...opts });
+      const text = await promptDialog(prompt, { okLabel: action.label, placeholder: "note", ...dialogOpts });
       if (text === null) return null;
       if (note === "required" && text.trim() === "") continue;
       return { confirmed: confirm !== null, note: text.trim() === "" ? null : text.trim() };
     }
   }
-  const ok = await confirmDialog(question, { okLabel: action.label, safeDefault: true, ...opts });
+  const ok = await confirmDialog(question, { okLabel: action.label, safeDefault: true, ...dialogOpts });
   return ok ? { confirmed: true, note: null } : null;
 }
 
@@ -247,14 +252,24 @@ export async function runAction(
   view: string,
   key: string | null,
   entry: ipc.SourceActionDto,
-  api: { run: typeof ipc.sourceRunAction } = { run: ipc.sourceRunAction },
+  api: { run: typeof ipc.sourceRunAction; preview?: typeof ipc.sourcePreviewAction } = { run: ipc.sourceRunAction },
   opts: { container?: HTMLElement; owner?: string } = {},
 ): Promise<ActionOutcome | null> {
-  const { action, verdict } = entry;
+  const { verdict } = entry;
+  let { action } = entry;
   let confirmed = false;
   let note: string | null = null;
   let values: Record<string, unknown> | undefined;
-  const dialog = opts.container ? { container: opts.container } : {};
+  const dialog: { container?: HTMLElement; lines?: boolean } = opts.container ? { container: opts.container } : {};
+  if (action.kind === "endpoint" && action.preview) {
+    // The source writes this question from the row as it is now; the
+    // dialog shows that one (its stand-in never), and Rust runs the call
+    // only with what this preview showed.
+    const preview = api.preview ?? ipc.sourcePreviewAction;
+    const shown = opts.owner ? await preview(sourceId, view, key, action.id, opts.owner) : await preview(sourceId, view, key, action.id);
+    action = { ...action, confirm: shown.confirm, inputs: shown.inputs ?? [], preview: false };
+    dialog.lines = true;
+  }
   if (action.kind === "endpoint") {
     const answer = await confirmEndpoint(action, sourceLabel, dialog);
     if (answer === null) return null;

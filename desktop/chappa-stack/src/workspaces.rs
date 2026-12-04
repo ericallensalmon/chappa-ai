@@ -11,12 +11,12 @@
 //!
 //! | action | where | does |
 //! |---|---|---|
-//! | `start-work` | manifest `itemActions`, on other sources' Work rows | creates `.work/<KEY>/item.json` from the row it was sent, then (a job) a worktree for every repo the item already has a PR branch in; never creates a branch |
-//! | `add-repo:<repo>` | overlay, per definition repo the item lacks | a job: checks out the naming pattern's branch when origin has it, else creates it from the repo's base; the confirm says which, and the job refuses if origin changed in between |
-//! | `activate` | overlay, when not active in this slot | binds the slot to the item: a planned job that builds or runs each component whose repo the item has from its worktree |
-//! | `bind` | overlay, when the slot is not bound to the item and it has a worktree for a repo of the stack | records the slot as working on the item, with who asked, and runs nothing (see [`crate::bind`]); the overlay then shows "bound … without Up" and still offers Activate |
-//! | `terminal:<repo>` | overlay, per worktree | a terminal in the worktree |
-//! | `switch-branch:<repo>` | overlay, while that worktree's HEAD is detached | a terminal running `git switch <branch>` in it (the worktree also carries a `warn` badge until HEAD is on a branch) |
+//! | `start-work` | manifest `itemActions`, on other sources' Work rows | creates `.work/<KEY>/item.json` from the row it was sent, then (a job) a worktree for every repo the item already has a PR or known branch in (see [`crate::activate`]); never creates a branch |
+//! | `activate` | manifest `itemActions` on other sources' Work rows, and the overlay when not active in this slot | the one slot button; with `preview`, the app asks for its confirm first. On a row without a workspace, or with repos the item has a branch or PR in but no worktree of, one job creates the folder, checks out (or takes over) those branches, saves the item the slot leaves, binds and brings the slot up (see [`crate::activate`]); otherwise a planned job that builds or runs each component whose repo the item has from its worktree |
+//! | `activate-no-save`, `bind` | overlay, in Activate's menu (`menu: "activate"`) | Activate without the save of the item the slot leaves; `bind` records the slot as working on the item, with who asked, and runs nothing (see [`crate::bind`]); the overlay then shows "bound … without Up" and still offers Activate |
+//! | `add-repo:<repo>` | overlay, on the row of each repo the item lacks (folded under "+N repositories not in this item") | a job: the item's real branch there (its PR's head, a known branch; several: the dialog asks), taking over a worktree that has it, else the naming pattern's branch when origin has it, else a new one from the repo's base; the confirm says which, and the job refuses if that changed in between |
+//! | `terminal:<repo>` | overlay, on the worktree's row | a terminal in the worktree |
+//! | `switch-branch:<repo>` | overlay, on the worktree's row while its HEAD is detached | a terminal running `git switch <branch>` in it (the worktree also carries a `warn` badge until HEAD is on a branch) |
 //! | `archive` | overlay | refused while a worktree is dirty or has unpushed commits (listed); else a job removes the worktrees and moves the folder to `_archive/` |
 //! | `restore:<KEY>` | the Archived panel | a job that recreates the worktrees at their branches |
 //! | `rebuild-changed:<KEY>` / `keep-as-built:<KEY>` | the drift banner on the item | rebuild what the moved branches feed / dismiss until HEAD moves again |
@@ -151,6 +151,34 @@ impl<'a> Git<'a> {
     pub fn remote_url(&self, clone: &Path) -> Result<String, String> {
         self.run(clone, &["remote", "get-url", "origin"], LOCAL_GIT)
             .map(|s| s.trim().to_string())
+    }
+
+    /// Every remote of the clone with its fetch URL (`git remote -v`).
+    pub fn remotes(&self, clone: &Path) -> Result<Vec<(String, String)>, String> {
+        self.run(clone, &["remote", "-v"], LOCAL_GIT)
+            .map(|s| stack_core::workspace::parse_remotes(&s))
+    }
+
+    /// The clone's worktrees, its own working tree first
+    /// (`git worktree list --porcelain`).
+    pub fn worktree_list(
+        &self,
+        clone: &Path,
+    ) -> Result<Vec<stack_core::workspace::WorktreeEntry>, String> {
+        self.run(clone, &["worktree", "list", "--porcelain"], LOCAL_GIT)
+            .map(|s| stack_core::workspace::parse_worktree_list(&s))
+    }
+
+    /// Move a linked worktree of `clone` from `from` to `to` (git moves the
+    /// folder and updates its own records; it refuses a locked worktree).
+    pub fn worktree_move(&self, clone: &Path, from: &Path, to: &Path) -> Result<(), String> {
+        let (f, t) = (from.display().to_string(), to.display().to_string());
+        self.run(
+            clone,
+            &["worktree", "move", "--end-of-options", &f, &t],
+            LOCAL_GIT * 4,
+        )
+        .map(|_| ())
     }
 
     /// The commit origin's `branch` points at, `None` when origin has no
@@ -343,6 +371,11 @@ impl<'a> Git<'a> {
             LOCAL_GIT * 4,
         )
         .map(|_| ())
+    }
+
+    /// The commit a worktree's HEAD is on.
+    pub fn head(&self, worktree: &Path) -> Result<String, String> {
+        self.rev_parse(worktree, "HEAD")
     }
 
     /// Uncommitted entries in a worktree (`git status --porcelain` lines).
@@ -1211,13 +1244,17 @@ pub enum WorkspaceOp {
     },
 }
 
-/// One worktree to create.
+/// One worktree to create, or an existing one to take over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checkout {
     pub repo: String,
     pub branch: String,
     pub how: CheckoutHow,
+    /// Where the branch came from, as the confirm said it ("from PR #12",
+    /// "known branch", "new from pattern"); kept in the item record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1227,6 +1264,12 @@ pub enum CheckoutHow {
     Existing,
     /// The branch does not exist; create it from origin's `base`.
     Create { base: String },
+    /// The branch is checked out in another worktree of the clone at
+    /// `path`: record that worktree as the item's, where it is.
+    Adopt { path: PathBuf },
+    /// The branch is checked out in another worktree of the clone at
+    /// `from`, with nothing uncommitted: move it into the item folder.
+    Move { from: PathBuf },
 }
 
 /// The confirm of an Add repo, from what will happen.
@@ -1236,6 +1279,18 @@ pub fn add_repo_confirm(c: &Checkout) -> String {
         CheckoutHow::Create { base } => {
             format!("Create branch `{}` from `{base}` in {}", c.branch, c.repo)
         }
+        CheckoutHow::Adopt { path } => format!(
+            "Use the worktree at {} (on `{}`) as {}",
+            path.display(),
+            c.branch,
+            c.repo
+        ),
+        CheckoutHow::Move { from } => format!(
+            "Move the worktree at {} (on `{}`) into the item as {}",
+            from.display(),
+            c.branch,
+            c.repo
+        ),
     }
 }
 
@@ -1297,6 +1352,13 @@ pub fn run_op(
             }
             let clone = clone_dir(loaded, &checkout.repo)
                 .ok_or_else(|| (2, format!("the stack has no repo `{}`", checkout.repo)))?;
+            if matches!(
+                checkout.how,
+                CheckoutHow::Adopt { .. } | CheckoutHow::Move { .. }
+            ) {
+                return add_worktree(&git, loaded, &dir, &mut rec, checkout, &now, say)
+                    .map_err(|e| (1, e));
+            }
             say(&format!(
                 "looking for `{}` on origin of {}…",
                 checkout.branch, checkout.repo
@@ -1331,8 +1393,9 @@ fn load_record(dir: &Path, item: &str) -> Result<ItemRecord, OpFailure> {
         .ok_or_else(|| (2, format!("no workspace {item}")))
 }
 
-/// Fetch, check the path, add the worktree, record it.
-fn add_worktree(
+/// Fetch, check the path, add the worktree, record it; or take over the
+/// worktree that already has the branch (`Adopt`, `Move`).
+pub(crate) fn add_worktree(
     git: &Git<'_>,
     loaded: &Loaded,
     item_dir: &Path,
@@ -1346,6 +1409,20 @@ fn add_worktree(
     if !clone.exists() {
         return Err(format!("the shared clone is not at {}", clone.display()));
     }
+    if let CheckoutHow::Adopt { path } | CheckoutHow::Move { from: path } = &c.how {
+        return take_over(git, loaded, &clone, item_dir, rec, c, path, now, say);
+    }
+    // git would refuse with "already checked out at …"; say where, and
+    // what takes it over instead.
+    if matches!(c.how, CheckoutHow::Existing) {
+        if let Some(at) = crate::activate::checked_out_at(git, &clone, &c.branch)? {
+            return Err(format!(
+                "`{}` is already checked out at {}; Activate offers to use that worktree or move it here",
+                c.branch,
+                at.path.display()
+            ));
+        }
+    }
     // The folder's label is always 8 characters, so the final length is
     // known before git is asked anything that changes the clone.
     let longest = item_dir
@@ -1355,7 +1432,19 @@ fn add_worktree(
     let start = match &c.how {
         CheckoutHow::Existing => {
             say(&format!("▶ {}: fetch `{}`", c.repo, c.branch));
-            git.fetch_branch(&clone, &c.branch)?
+            match git.fetch_branch(&clone, &c.branch) {
+                Ok(commit) => commit,
+                // A branch the item names that only the clone has (pushed
+                // nowhere yet) is checked out from the clone.
+                Err(e) if c.origin.is_some() && git.local_branch_exists(&clone, &c.branch) => {
+                    say(&format!(
+                        "· {}: origin has no `{}` ({e}); using the clone's own branch",
+                        c.repo, c.branch
+                    ));
+                    git.rev_parse(&clone, &format!("refs/heads/{}", c.branch))?
+                }
+                Err(e) => return Err(e),
+            }
         }
         CheckoutHow::Create { base } => {
             if git.local_branch_exists(&clone, &c.branch) {
@@ -1367,6 +1456,7 @@ fn add_worktree(
             say(&format!("▶ {}: fetch `{base}`", c.repo));
             git.fetch_branch(&clone, base)?
         }
+        CheckoutHow::Adopt { .. } | CheckoutHow::Move { .. } => unreachable!("taken over above"),
     };
     let rel = PathBuf::from(SRC_DIR).join(format!("{}-{}", c.repo, c8(&start)));
     let path = item_dir.join(&rel);
@@ -1394,6 +1484,7 @@ fn add_worktree(
                 &format!("refs/remotes/origin/{base}"),
             )?;
         }
+        CheckoutHow::Adopt { .. } | CheckoutHow::Move { .. } => unreachable!("taken over above"),
     }
     rec.repos.insert(
         c.repo.clone(),
@@ -1403,11 +1494,115 @@ fn add_worktree(
             c8: c8(&start),
             base: loaded.stack.work_def().base_of(&c.repo).to_string(),
             created_utc: now.to_string(),
+            origin: c.origin.clone(),
+            adopted: false,
         },
     );
     rec.updated_utc = now.to_string();
     rec.save(item_dir)?;
     say(&format!("✓ {}: {}", c.repo, path.display()));
+    Ok(())
+}
+
+/// Take over the worktree of `clone` at `path` that has `c.branch` checked
+/// out: asked again live, it must still be a linked worktree of this clone
+/// (never the clone's own working tree) on that branch. `Adopt` records it
+/// where it is; `Move` moves it into the item folder first, and only while
+/// nothing in it is uncommitted. Nothing is reset, stashed or discarded.
+#[allow(clippy::too_many_arguments)]
+fn take_over(
+    git: &Git<'_>,
+    loaded: &Loaded,
+    clone: &Path,
+    item_dir: &Path,
+    rec: &mut ItemRecord,
+    c: &Checkout,
+    path: &Path,
+    now: &str,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let at = crate::activate::checked_out_at(git, clone, &c.branch)?
+        .filter(|e| stack_core::workspace::same_dir(&e.path, path))
+        .ok_or_else(|| {
+            format!(
+                "`{}` is no longer checked out at {}; nothing was changed. Look again and confirm the new plan",
+                c.branch,
+                path.display()
+            )
+        })?;
+    if stack_core::workspace::same_dir(&at.path, clone) {
+        return Err(format!(
+            "`{}` is checked out in the shared clone itself ({}); switch the clone to another branch first",
+            c.branch,
+            clone.display()
+        ));
+    }
+    // A worktree of this clone, by its own `.git` file and the clone's
+    // record of it, not only by git's list.
+    let common = stack_core::git::common_dir(clone)
+        .ok_or_else(|| format!("{} has no git folder", clone.display()))?;
+    stack_core::git::check_worktree_link(&at.path, &[common])?;
+    let head = git.head(&at.path)?;
+    let (rel, adopted) = match &c.how {
+        CheckoutHow::Move { .. } => {
+            let dirty = git.uncommitted(&at.path)?;
+            if dirty > 0 {
+                return Err(format!(
+                    "{} has {dirty} uncommitted change{}; a worktree with uncommitted changes is never moved. Use it where it is instead",
+                    at.path.display(),
+                    plural(dirty)
+                ));
+            }
+            if at.locked {
+                return Err(format!(
+                    "{} is locked (`git worktree lock`); it can only be used where it is",
+                    at.path.display()
+                ));
+            }
+            let rel = PathBuf::from(SRC_DIR).join(format!("{}-{}", c.repo, c8(&head)));
+            let to = item_dir.join(&rel);
+            check_path_length(&to, cfg!(windows), git.long_paths(clone))?;
+            if to.exists() {
+                return Err(format!(
+                    "{} exists already; nothing was moved",
+                    to.display()
+                ));
+            }
+            fs::create_dir_all(item_dir.join(SRC_DIR)).map_err(|e| e.to_string())?;
+            say(&format!(
+                "▶ {}: move the worktree at {} to {}",
+                c.repo,
+                at.path.display(),
+                rel.display()
+            ));
+            git.worktree_move(clone, &at.path, &to)?;
+            (rel, false)
+        }
+        _ => {
+            say(&format!(
+                "▶ {}: use the worktree at {} (on `{}`)",
+                c.repo,
+                at.path.display(),
+                c.branch
+            ));
+            (at.path.clone(), true)
+        }
+    };
+    rec.repos.insert(
+        c.repo.clone(),
+        ItemRepo {
+            branch: c.branch.clone(),
+            path: rel.clone(),
+            c8: c8(&head),
+            base: loaded.stack.work_def().base_of(&c.repo).to_string(),
+            created_utc: now.to_string(),
+            origin: c.origin.clone(),
+            adopted,
+        },
+    );
+    rec.updated_utc = now.to_string();
+    rec.save(item_dir)?;
+    say(&format!("✓ {}: {}", c.repo, item_dir.join(&rel).display()));
     Ok(())
 }
 
@@ -1481,6 +1676,13 @@ fn archive(
     }
     for (repo, r) in &rec.repos {
         let wt = dir.join(&r.path);
+        if r.adopted {
+            say(&format!(
+                "· {repo}: the worktree at {} was taken over where it was; left in place",
+                wt.display()
+            ));
+            continue;
+        }
         if !wt.exists() {
             say(&format!("· {repo}: no worktree at {}", r.path.display()));
             continue;
@@ -1529,12 +1731,24 @@ fn restore(
     fs::rename(&from, &dir).map_err(|e| (1, format!("cannot move {}: {e}", from.display())))?;
     say(&format!("✓ moved back to {}", dir.display()));
     let mut failed = Vec::new();
-    for (repo, r) in &rec.repos {
+    for (repo, r) in rec.repos.iter_mut() {
         let Some(clone) = clone_dir(loaded, repo) else {
             say(&format!("✗ {repo}: the stack no longer has this repo"));
             failed.push(repo.clone());
             continue;
         };
+        if r.adopted {
+            if r.path.is_dir() {
+                say(&format!(
+                    "· {repo}: the worktree at {} is still there",
+                    r.path.display()
+                ));
+                continue;
+            }
+            // Gone since: recreated in the item folder like any other.
+            r.path = PathBuf::from(SRC_DIR).join(format!("{repo}-{}", r.c8));
+            r.adopted = false;
+        }
         let wt = dir.join(&r.path);
         let outcome = (|| {
             check_path_length(&wt, cfg!(windows), git.long_paths(&clone))?;
@@ -1621,6 +1835,7 @@ pub fn planned_checkout(
                 base: loaded.stack.work_def().base_of(repo).to_string(),
             }
         },
+        origin: None,
     })
 }
 
@@ -1760,13 +1975,53 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
         if !row_badges.is_empty() {
             row["badges"] = Value::Array(row_badges);
         }
+        // The repo's own actions sit on its row, not in the item's bar.
+        let wt = dir.join(&r.path).display().to_string();
+        let mut row_actions = vec![json!({
+            "kind": "terminal",
+            "id": format!("{TERMINAL_PREFIX}{repo}"),
+            "label": "Terminal",
+            "cwd": wt,
+        })];
+        // A worktree left detached (a resume of the exact saved commits)
+        // keeps a way back to the branch until HEAD is on one again.
+        if f.and_then(|f| detached_text(f, r)).is_some() {
+            row_actions.push(json!({
+                "kind": "terminal",
+                "id": format!("{SWITCH_PREFIX}{repo}"),
+                "label": format!("Switch back to {}", r.branch),
+                "cwd": wt,
+                "command": ["git", "switch", r.branch],
+            }));
+        }
+        row["actions"] = Value::Array(row_actions);
         rows.push(row);
     }
+    // The repos the item lacks fold into one line; each can be added from
+    // its row.
+    let mut missing = Vec::new();
     for repo in repos.keys().filter(|r| !rec.repos.contains_key(*r)) {
-        rows.push(json!({ "label": repo, "value": "not in this item" }));
+        let mut row = json!({ "label": repo, "value": "not in this item" });
+        if let Some(c) = planned_checkout(loaded, inp.facts, rec, repo) {
+            let expect = match c.how {
+                CheckoutHow::Create { .. } => "new",
+                _ => "existing",
+            };
+            let mut add = endpoint(
+                &format!("{ADD_REPO_PREFIX}{repo}"),
+                "Add",
+                true,
+                Some(add_repo_confirm(&c)),
+                json!({ "repo": repo, "expect": expect, "branch": c.branch }),
+            );
+            add["preview"] = Value::Bool(true);
+            row["actions"] = json!([add]);
+        }
+        missing.push(row);
     }
 
     let mut actions = Vec::new();
+    // Activate is the item's one slot button; its variants open from it.
     if !active {
         if let Some(obs) = inp.obs {
             for no_save in [false, true] {
@@ -1793,65 +2048,34 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
                             format!("Activate in slot {}", loaded.slot),
                         )
                     };
-                    actions.push(endpoint(
+                    let mut a = endpoint(
                         &id,
                         &label,
                         true,
                         Some(confirm),
                         json!({ "fingerprint": fp }),
-                    ));
+                    );
+                    // The app asks for the confirm with the row's data first:
+                    // the item's PR branches are checked out in the same go.
+                    a["preview"] = Value::Bool(true);
+                    if no_save {
+                        a["menu"] = Value::String(ACTIVATE_ID.to_string());
+                    }
+                    actions.push(a);
                 }
             }
         }
     }
     if !bound && crate::bind::missing_repos(loaded, dir, rec).is_none() {
-        actions.push(endpoint(
+        let mut a = endpoint(
             crate::bind::BIND_ID,
             &format!("Bind to slot {} without Up", loaded.slot),
             true,
             Some(crate::bind::confirm(loaded, rec)),
             json!({}),
-        ));
-    }
-    for repo in repos.keys().filter(|r| !rec.repos.contains_key(*r)) {
-        if let Some(c) = planned_checkout(loaded, inp.facts, rec, repo) {
-            let expect = match c.how {
-                CheckoutHow::Existing => "existing",
-                CheckoutHow::Create { .. } => "new",
-            };
-            actions.push(endpoint(
-                &format!("{ADD_REPO_PREFIX}{repo}"),
-                &format!("Add {repo}"),
-                true,
-                Some(add_repo_confirm(&c)),
-                json!({ "repo": repo, "expect": expect, "branch": c.branch }),
-            ));
-        }
-    }
-    for (repo, r) in &rec.repos {
-        actions.push(json!({
-            "kind": "terminal",
-            "id": format!("{TERMINAL_PREFIX}{repo}"),
-            "label": format!("Terminal in {repo}"),
-            "cwd": dir.join(&r.path).display().to_string(),
-        }));
-    }
-    // A worktree left detached (a resume of the exact saved commits) keeps
-    // a way back to the branch until HEAD is on one again.
-    for (repo, r) in &rec.repos {
-        if facts
-            .and_then(|f| f.repos.get(repo))
-            .and_then(|f| detached_text(f, r))
-            .is_some()
-        {
-            actions.push(json!({
-                "kind": "terminal",
-                "id": format!("{SWITCH_PREFIX}{repo}"),
-                "label": format!("Switch {repo} back to {}", r.branch),
-                "cwd": dir.join(&r.path).display().to_string(),
-                "command": ["git", "switch", r.branch],
-            }));
-        }
+        );
+        a["menu"] = Value::String(ACTIVATE_ID.to_string());
+        actions.push(a);
     }
     let tips: IndexMap<String, String> = facts
         .map(|f| {
@@ -1877,7 +2101,15 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
     for v in archive_variants(loaded, dir, rec) {
         actions.push(endpoint(&v.id, &v.label, true, Some(v.confirm), json!({})));
     }
-    let mut sections = vec![json!({ "id": "repos", "title": "Repos", "rows": rows })];
+    let mut repos_section = json!({ "id": "repos", "title": "Repos", "rows": rows });
+    if !missing.is_empty() {
+        let n = missing.len();
+        repos_section["more"] = json!({
+            "label": format!("+{n} repositor{} not in this item", if n == 1 { "y" } else { "ies" }),
+            "rows": missing,
+        });
+    }
+    let mut sections = vec![repos_section];
     sections.extend(saved.section);
 
     let status = local_status::overlay_parts(loaded, rec);
@@ -2040,7 +2272,16 @@ pub fn item_actions(loaded: Option<&Loaded>) -> Value {
     let sources = loaded
         .map(|l| l.stack.work_def().sources)
         .unwrap_or_else(|| vec![ANY_SOURCE.to_string()]);
+    let slot = loaded.map(|l| l.slot).unwrap_or(0);
     json!([{
+        "kind": "endpoint",
+        "id": ACTIVATE_ID,
+        "label": format!("Activate in slot {slot}"),
+        "mutates": true,
+        "preview": true,
+        "confirm": format!("Activate {{key}} — {{title}} in slot {slot}: create its workspace, check out the branch of each of its pull requests, bind the slot and bring it up"),
+        "on": { "view": "work", "sources": sources },
+    }, {
         "kind": "endpoint",
         "id": START_WORK_ID,
         "label": "Start work",
@@ -2064,6 +2305,9 @@ pub enum Accepted {
     },
     /// Refused: status, kind, message.
     Refused(u16, &'static str, String),
+    /// The answer to a `preview` call: `200 {confirm, params, inputs?}`,
+    /// nothing changed.
+    Preview(Value),
 }
 
 pub(crate) fn refused(status: u16, kind: &'static str, message: impl Into<String>) -> Accepted {
@@ -2158,12 +2402,35 @@ pub fn accept(
         (None, Some(i)) => list_items(&work_dir).into_iter().find(|(_, r)| r.key == i),
         (None, None) => None,
     };
+    let preview = body.get("preview").and_then(Value::as_bool) == Some(true);
+    let activate_no_save = format!("{ACTIVATE_ID}{}", crate::states::NO_SAVE_SUFFIX);
+    let activating = id == ACTIVATE_ID || id == activate_no_save;
+    let actor_name = stack_core::workflow::clean_actor(actor);
     let Some((dir, mut rec)) = found else {
+        // Activate from a tracker's row: its folder is the plan's first step.
+        if activating && target.get("item").is_some() {
+            return crate::activate::activate_new(
+                world,
+                inp,
+                &target,
+                &params,
+                id,
+                id == activate_no_save,
+                preview,
+                confirmed,
+                &actor_name,
+            );
+        }
         return refused(404, "unknown-target", "no workspace for this item");
     };
+    // Only these ask for their confirm first; a preview never changes
+    // anything, not even what the workspace remembers of its owner's row.
+    if preview && !activating && id.strip_prefix(ADD_REPO_PREFIX).is_none() {
+        return refused(409, "not-offered", format!("`{id}` has no preview"));
+    }
     // An overlay call that carries the owner's row refreshes what the
     // workspace remembers of it (title, link, status: "done in tracker").
-    if let Some(item) = target.get("item") {
+    if let (Some(item), false) = (target.get("item"), preview) {
         refresh_owner(&dir, &mut rec, item, inp.now_utc);
     }
     if local_status::handles(id) {
@@ -2209,10 +2476,23 @@ pub fn accept(
         );
     }
     if let Some(repo) = id.strip_prefix(ADD_REPO_PREFIX) {
+        if inp.loaded.stack.repos().contains_key(repo) && !rec.repos.contains_key(repo) {
+            if let Some(a) = crate::activate::add_repo(
+                world, inp, &rec, repo, &target, &params, preview, confirmed,
+            ) {
+                return a;
+            }
+        }
+        if preview {
+            return refused(
+                409,
+                "not-offered",
+                format!("{repo} cannot be added to {} now", rec.item_ref.key),
+            );
+        }
         return add_repo(inp, &rec, repo, &params, confirmed);
     }
-    let activate_no_save = format!("{ACTIVATE_ID}{}", crate::states::NO_SAVE_SUFFIX);
-    if id == ACTIVATE_ID || id == activate_no_save {
+    if activating {
         let Some(obs) = inp.obs else {
             return refused(409, "observe", "cannot look at the stack now");
         };
@@ -2240,7 +2520,37 @@ pub fn accept(
                 "no other item has the slot, so there is nothing to save",
             );
         }
+        if let Some(a) = crate::activate::activate_item(
+            world,
+            inp,
+            obs,
+            &rec,
+            &target,
+            &params,
+            id,
+            no_save,
+            preview,
+            confirmed,
+            &actor_name,
+        ) {
+            return a;
+        }
         let (change, head, save) = activation_saving(inp.loaded, inp.runner, obs, &rec, no_save);
+        if preview {
+            // Nothing to check out: the activation the list shows, planned now.
+            return match inp.runner.plan(obs, &change) {
+                Ok(plan) => {
+                    let confirm = full_confirm(&head, &plan);
+                    let fp = fingerprint(&obs.state.fingerprint(), &confirm);
+                    crate::activate::preview_reply(
+                        confirm,
+                        json!({ "fingerprint": fp }),
+                        Vec::new(),
+                    )
+                }
+                Err(e) => refused(409, "plan", e.to_string()),
+            };
+        }
         return planned_job(
             world, inp, obs, &rec, id, "Activate", change, &head, save, &params, confirmed,
         );
@@ -2434,8 +2744,8 @@ fn add_repo(
         );
     }
     let expect = match c.how {
-        CheckoutHow::Existing => "existing",
         CheckoutHow::Create { .. } => "new",
+        _ => "existing",
     };
     if params.get("expect").and_then(Value::as_str) != Some(expect)
         || params.get("branch").and_then(Value::as_str) != Some(c.branch.as_str())
@@ -2554,47 +2864,52 @@ fn start_work(
         return refused(500, "workspace", e);
     }
     let git = Git::new(&*world.git_cli, inp.loaded);
-    let identities = repo_identities(&git, inp.loaded);
+    let links = crate::activate::item_links(target);
     let mut checkouts = Vec::new();
     let mut notes = Vec::new();
     for repo in inp.loaded.stack.repos().keys() {
-        let id = match identities.get(repo) {
-            Some(Ok(Some(id))) => id,
-            Some(Ok(None)) => {
+        let names = crate::activate::repo_names(&git, inp.loaded, repo);
+        if names.is_empty() {
+            notes.push(format!(
+                "{repo}: no remote names a forge repository and no alias is declared; skipped"
+            ));
+            continue;
+        }
+        let found = crate::activate::candidates(&names, &links);
+        let Some(first) = found.first() else {
+            let prs: Vec<&crate::activate::LinkedPr> = links
+                .prs
+                .iter()
+                .filter(|p| crate::activate::matching(&names, &p.forge, &p.repo).is_some())
+                .collect();
+            notes.push(match prs.first() {
+                None => format!("{repo}: no PR of {} in this item; skipped", names[0].name),
+                Some(p) => format!(
+                    "{repo}: {} of {} names no open source branch; skipped",
+                    p.shown(),
+                    p.repo
+                ),
+            });
+            continue;
+        };
+        // A branch another worktree has is left to Activate, which can
+        // take that worktree over.
+        if let Some(clone) = clone_dir(inp.loaded, repo) {
+            if let Ok(Some(at)) = crate::activate::checked_out_at(&git, &clone, &first.branch) {
                 notes.push(format!(
-                    "{repo}: its remote is not a forge PR rows name; skipped"
+                    "{repo}: `{}` is already checked out at {}; skipped (Activate can use that worktree)",
+                    first.branch,
+                    at.path.display()
                 ));
                 continue;
             }
-            Some(Err(e)) => {
-                notes.push(format!("{repo}: skipped, its remote is unknown ({e})"));
-                continue;
-            }
-            None => continue,
-        };
-        let prs: Vec<&TargetPr> = t
-            .prs
-            .iter()
-            .filter(|p| id.matches(&p.forge, &p.repo))
-            .collect();
-        match prs
-            .iter()
-            .find_map(|p| p.source_branch.as_ref().map(|b| (p, b)))
-        {
-            Some((_, branch)) => checkouts.push(Checkout {
-                repo: repo.clone(),
-                branch: branch.clone(),
-                how: CheckoutHow::Existing,
-            }),
-            None if prs.is_empty() => notes.push(format!(
-                "{repo}: no PR of {} in this item; skipped",
-                id.repo
-            )),
-            None => notes.push(format!(
-                "{repo}: PR {}#{} names no source branch; skipped",
-                prs[0].repo, prs[0].number
-            )),
         }
+        checkouts.push(Checkout {
+            repo: repo.clone(),
+            branch: first.branch.clone(),
+            how: CheckoutHow::Existing,
+            origin: Some(first.origin.clone()),
+        });
     }
     let confirm = format!(
         "Create a workspace for {}{}",
@@ -2678,6 +2993,7 @@ mod tests {
             repo: "api".into(),
             branch: "task/ABC-1-fix-login".into(),
             how: CheckoutHow::Existing,
+            origin: None,
         };
         assert_eq!(
             add_repo_confirm(&c),

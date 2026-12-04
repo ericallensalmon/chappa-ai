@@ -198,10 +198,14 @@ impl Ws {
 }
 
 fn setup() -> Option<Ws> {
+    setup_with(YML)
+}
+
+fn setup_with(yml: &str) -> Option<Ws> {
     if !git_available() {
         return None;
     }
-    let p = Project::with(YML, &[("stack/core.yml", COMPOSE)]);
+    let p = Project::with(yml, &[("stack/core.yml", COMPOSE)]);
     let root = p.dir.parent().unwrap().to_path_buf();
     let origins = root.join("origins");
     let clones = root.join("clones");
@@ -278,8 +282,22 @@ fn act(src: &Source, id: &str, key: Option<&str>, params: Value) -> (u16, Value)
     )
 }
 
+/// The action `id` of a row: its own, or one on a row of its sections
+/// (a repo's Add, its terminal).
 fn action<'a>(row: &'a Value, id: &str) -> Option<&'a Value> {
-    row["actions"].as_array()?.iter().find(|a| a["id"] == id)
+    if let Some(a) = row["actions"].as_array()?.iter().find(|a| a["id"] == id) {
+        return Some(a);
+    }
+    row["sections"].as_array()?.iter().find_map(|s| {
+        s["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(s["more"]["rows"].as_array().into_iter().flatten())
+            .filter_map(|r| r["actions"].as_array())
+            .flatten()
+            .find(|a| a["id"] == id)
+    })
 }
 
 fn api_pr() -> Value {
@@ -1176,6 +1194,14 @@ fn the_manifest_offers_start_work_on_every_work_row_or_the_listed_sources() {
             },
             "itemActions": [{
                 "kind": "endpoint",
+                "id": "activate",
+                "label": "Activate in slot 0",
+                "mutates": true,
+                "preview": true,
+                "confirm": "Activate {key} — {title} in slot 0: create its workspace, check out the branch of each of its pull requests, bind the slot and bring it up",
+                "on": { "view": "work", "sources": ["*"] },
+            }, {
+                "kind": "endpoint",
                 "id": "start-work",
                 "label": "Start work",
                 "mutates": true,
@@ -1207,6 +1233,7 @@ fn the_manifest_offers_start_work_on_every_work_row_or_the_listed_sources() {
     let src = source(f.world.clone(), &p.dir);
     let (_, m) = get(&src, "/chappa/v1/manifest");
     assert_eq!(m["itemActions"][0]["on"]["sources"], json!(["tracker"]));
+    assert_eq!(m["itemActions"][1]["on"]["sources"], json!(["tracker"]));
     // Rows of another source are refused.
     let mut body = start_body("ABC-1", "x", json!([]), doing(), true);
     body["target"]["source"] = "other".into();
@@ -1693,4 +1720,618 @@ fn activating_after_a_bind_still_saves_and_releases_the_item_that_was_running() 
         action(&row, "activate-no-save").is_some(),
         "the twin that skips the save"
     );
+}
+
+// ------------------------------------------------- Activate in one confirm
+
+/// A Work call's target as the app sends it for a tracker's row: the
+/// owner's row (with its `prs` and `branches`) and the PR rows the PRs
+/// view joins to it (`prs`, with head branches and states).
+fn row_target(key: &str, item_prs: Value, joined: Value, branches: Value) -> Value {
+    json!({
+        "view": "work", "key": key, "source": "tracker",
+        "item": { "key": key, "title": "Fix login", "status": doing(),
+                  "url": format!("https://tracker.example.com/{key}"),
+                  "prs": item_prs, "branches": branches },
+        "prs": joined,
+    })
+}
+
+/// An actions call; `preview` asks for the confirm only.
+fn call(
+    src: &Source,
+    id: &str,
+    target: &Value,
+    params: Value,
+    preview: bool,
+    confirmed: bool,
+) -> (u16, Value) {
+    let mut body = json!({ "id": id, "target": target, "params": params, "confirmed": confirmed });
+    if preview {
+        body["preview"] = Value::Bool(true);
+    }
+    post(src, "/api/actions", &body, true)
+}
+
+fn web_pr(number: &str, branch: &str, updated: &str) -> Value {
+    json!({ "forge": "github", "repo": "owner/web", "number": number, "sourceBranch": branch,
+            "state": "open", "lastTouchedUtc": updated })
+}
+
+fn record(ws: &Ws, key: &str) -> ItemRecord {
+    ItemRecord::load(&ws.p.work().join(key)).unwrap().unwrap()
+}
+
+fn branch_at(dir: &Path) -> String {
+    git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn activate_checks_out_the_items_pr_branch_then_binds_and_brings_the_slot_up() {
+    let Some(ws) = setup() else { return };
+    let dir = started(&ws);
+    ws.push_branch("web", "feature/web-fix");
+    ws.refresh();
+    let target = row_target(
+        "ABC-1",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([]),
+    );
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let confirm = shown["confirm"].as_str().unwrap();
+    assert_eq!(
+        confirm,
+        "Activate ABC-1 in slot 0, in this order:\n\
+         1. web: check out `feature/web-fix` (from PR #12); matched owner/web (declared remote)\n\
+         2. Bind slot 0 to ABC-1\n\
+         3. Up: build api from task/ABC-1-fix-login, run web from feature/web-fix; others unchanged.\n\
+         It stops at the first step that fails and says what is left."
+    );
+    assert!(
+        shown.get("inputs").is_none(),
+        "one branch, nothing to choose"
+    );
+    // Asking changed nothing.
+    assert!(!record(&ws, "ABC-1").repos.contains_key("web"));
+    assert!(ActiveRecord::load(&gate(&ws.p.dir))
+        .unwrap()
+        .get(0)
+        .is_none());
+    assert_eq!(changing_calls(&ws), 0);
+
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        shown["params"].clone(),
+        false,
+        false,
+    );
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("confirmation-required"))
+    );
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        json!({ "fingerprint": "0" }),
+        false,
+        true,
+    );
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("stale-plan")),
+        "{body}"
+    );
+    // The list's own fingerprint (no PR data) is not what was shown either.
+    let listed = action(&ws.row("ABC-1"), "activate").unwrap().clone();
+    assert_eq!(listed["preview"], true);
+    let (status, _) = call(
+        &ws.src,
+        "activate",
+        &target,
+        listed["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 409);
+
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        shown["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    assert!(log.contains("✓ slot 0 bound to ABC-1"), "{log}");
+    let rec = record(&ws, "ABC-1");
+    let web = &rec.repos["web"];
+    assert_eq!(web.branch, "feature/web-fix");
+    assert_eq!(web.origin.as_deref(), Some("from PR #12"));
+    assert!(!web.adopted);
+    assert_eq!(branch_at(&dir.join(&web.path)), "feature/web-fix");
+    let active = ActiveRecord::load(&gate(&ws.p.dir)).unwrap();
+    let slot = active.get(0).unwrap();
+    assert_eq!(slot.item, "ABC-1");
+    assert_eq!(
+        slot.without_up_by, None,
+        "the Up ran, so the binding is a full one"
+    );
+    let intent: Value = serde_json::from_str(
+        &fs::read_to_string(ws.p.work().join("instances/app-0.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(intent["item"], "ABC-1");
+    assert_eq!(intent["components"]["web"]["ref"], "feature/web-fix");
+    assert_eq!(intent["components"]["api"]["ref"], BRANCH);
+}
+
+#[test]
+fn several_branches_ask_which_defaulting_to_the_newest_open_pr() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    for b in ["feature/web-fix", "web-old", "web-known"] {
+        ws.push_branch("web", b);
+    }
+    ws.refresh();
+    let target = row_target(
+        "ABC-1",
+        json!([{ "forge": "github", "repo": "owner/web", "number": "#3", "status": "open" },
+               { "forge": "github", "repo": "owner/web", "number": "#9", "sourceBranch": "web-merged", "status": "merged" }]),
+        json!([
+            web_pr("#3", "web-old", "2026-11-01T00:00:00Z"),
+            web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")
+        ]),
+        json!([{ "forge": "github", "repo": "owner/web", "branch": "web-known" },
+               { "forge": "github", "repo": "owner/web", "branch": "web-old" }]),
+    );
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let input = &shown["inputs"][0];
+    assert_eq!(input["name"], "branch:web");
+    assert_eq!(input["default"], "feature/web-fix");
+    assert_eq!(
+        input["options"],
+        json!([
+            { "value": "feature/web-fix", "label": "feature/web-fix (from PR #12)" },
+            { "value": "web-old", "label": "web-old (from PR #3)" },
+            { "value": "web-known", "label": "web-known (known branch)" },
+        ]),
+        "a merged PR's branch is not offered"
+    );
+    assert!(shown["confirm"].as_str().unwrap().contains(
+        "web: check out one of `feature/web-fix` (from PR #12), `web-old` (from PR #3), `web-known` (known branch) (chosen below, the first by default)"
+    ));
+    let mut params = shown["params"].clone();
+    params["branch:web"] = "web-merged".into();
+    let (status, body) = call(&ws.src, "activate", &target, params.clone(), false, true);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("bad-choice")),
+        "{body}"
+    );
+    params["branch:web"] = "web-old".into();
+    let (status, body) = call(&ws.src, "activate", &target, params, false, true);
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let web = &record(&ws, "ABC-1").repos["web"];
+    assert_eq!(
+        (web.branch.as_str(), web.origin.as_deref()),
+        ("web-old", Some("from PR #3"))
+    );
+}
+
+#[test]
+fn activate_on_a_row_without_a_workspace_creates_it_first() {
+    let Some(ws) = setup() else { return };
+    let item_prs =
+        json!([{ "forge": "github", "repo": "owner/api", "number": 7, "sourceBranch": BRANCH }]);
+    let target = row_target("ABC-5", item_prs, json!([]), json!([]));
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let confirm = shown["confirm"].as_str().unwrap();
+    let folder = ws.p.work().join("ABC-5");
+    assert!(
+        confirm.contains(&format!("1. Create the workspace {}\n", folder.display())),
+        "{confirm}"
+    );
+    assert!(confirm.contains(&format!(
+        "2. api: check out `{BRANCH}` (from PR #7); matched owner/api (declared remote)\n3. Bind slot 0 to ABC-5\n4. Up: build api from {BRANCH}; others unchanged."
+    )), "{confirm}");
+    assert!(!folder.exists(), "asking created nothing");
+
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        shown["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let rec = record(&ws, "ABC-5");
+    assert_eq!(
+        rec.item_ref,
+        ItemRef {
+            source: "tracker".into(),
+            key: "ABC-5".into()
+        }
+    );
+    assert_eq!(rec.title.as_deref(), Some("Fix login"));
+    assert_eq!(rec.repos["api"].branch, BRANCH);
+    assert_eq!(
+        ActiveRecord::load(&gate(&ws.p.dir))
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .item,
+        "ABC-5"
+    );
+
+    // A row with no branch or PR in any repo of the stack: nothing to do.
+    let bare = row_target("ABC-6", json!([]), json!([]), json!([]));
+    let (status, body) = call(&ws.src, "activate", &bare, json!({}), true, false);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("nothing-to-activate")),
+        "{body}"
+    );
+    assert!(!ws.p.work().join("ABC-6").exists());
+}
+
+#[test]
+fn a_failed_step_stops_the_activation_and_says_what_is_left() {
+    let Some(ws) = setup() else { return };
+    ws.push_branch("web", "feature/web-fix");
+    // api's branch is known to the source but exists nowhere.
+    let target = row_target(
+        "ABC-8",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([{ "forge": "github", "repo": "owner/api", "branch": "never-pushed" }]),
+    );
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        shown["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_ne!(code, EXIT_DONE, "{log}");
+    assert!(log.contains("✗ api:"), "{log}");
+    assert!(
+        log.contains("not done: api: Check out existing branch `never-pushed` in api; web: Check out existing branch `feature/web-fix` in web; bind slot 0 to ABC-8; Up"),
+        "{log}"
+    );
+    let rec = record(&ws, "ABC-8");
+    assert!(rec.repos.is_empty(), "nothing after the failed step ran");
+    assert!(ActiveRecord::load(&gate(&ws.p.dir))
+        .unwrap()
+        .get(0)
+        .is_none());
+}
+
+/// A worktree of `repo`'s shared clone outside the item, on a new branch.
+fn worktree_elsewhere(ws: &Ws, repo: &str, branch: &str) -> PathBuf {
+    let at = ws
+        .origins
+        .parent()
+        .unwrap()
+        .join("elsewhere")
+        .join(format!("{repo}-fix"));
+    git(
+        &ws.clone_of(repo),
+        &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
+    );
+    at
+}
+
+#[test]
+fn a_branch_checked_out_elsewhere_is_used_where_it_is_and_archive_leaves_it() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    let wt = worktree_elsewhere(&ws, "web", "feature/web-fix");
+    let target = row_target(
+        "ABC-1",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([]),
+    );
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let confirm = shown["confirm"].as_str().unwrap();
+    // (git names the folder its own way: a short and a long form of one
+    // temp folder are one folder on Windows.)
+    assert!(
+        confirm.contains("already checked out at ")
+            && confirm.contains("web-fix: used where it is, or moved here"),
+        "{confirm}"
+    );
+    assert_eq!(shown["inputs"][0]["name"], "worktree:web");
+    assert_eq!(shown["inputs"][0]["default"], "use");
+    let (status, body) = call(
+        &ws.src,
+        "activate",
+        &target,
+        shown["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let web = record(&ws, "ABC-1").repos["web"].clone();
+    assert!(web.adopted);
+    assert!(stack_core::workspace::same_dir(&web.path, &wt), "{web:?}");
+    assert_eq!(branch_at(&wt), "feature/web-fix");
+    assert_eq!(
+        ActiveRecord::load(&gate(&ws.p.dir))
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .item,
+        "ABC-1"
+    );
+
+    // Archiving the item forgets the worktree it took over, never removes it.
+    ws.refresh();
+    let row = ws.row("ABC-1");
+    let archive = action(&row, "archive-no-save")
+        .or_else(|| action(&row, "archive"))
+        .unwrap()
+        .clone();
+    let (status, body) = act(
+        &ws.src,
+        archive["id"].as_str().unwrap(),
+        Some("ABC-1"),
+        json!({}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    assert!(log.contains("left in place"), "{log}");
+    assert!(wt.join("README").exists());
+    assert!(git(&ws.clone_of("web"), &["worktree", "list"]).contains("feature/web-fix"));
+}
+
+#[test]
+fn a_clean_worktree_can_be_moved_here_a_dirty_one_only_used() {
+    let Some(ws) = setup() else { return };
+    let dir = started(&ws);
+    let wt = worktree_elsewhere(&ws, "web", "feature/web-fix");
+    let target = row_target(
+        "ABC-1",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([]),
+    );
+
+    // Dirty: no move offered, and a move asked for anyway is refused with
+    // the worktree untouched.
+    fs::write(wt.join("notes.txt"), "mine\n").unwrap();
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    assert!(shown.get("inputs").is_none(), "{shown}");
+    assert!(shown["confirm"]
+        .as_str()
+        .unwrap()
+        .contains("(1 uncommitted change): used where it is"));
+    let mut params = shown["params"].clone();
+    params["worktree:web"] = "move".into();
+    let (status, body) = call(&ws.src, "activate", &target, params, false, true);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("bad-choice")),
+        "{body}"
+    );
+    assert!(
+        body["message"].as_str().unwrap().contains("never moved"),
+        "{body}"
+    );
+
+    // Clean when confirmed, dirty by the time the job runs: still never moved.
+    fs::remove_file(wt.join("notes.txt")).unwrap();
+    let (_, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    let mut params = shown["params"].clone();
+    params["worktree:web"] = "move".into();
+    let (status, body) = call(&ws.src, "activate", &target, params.clone(), false, true);
+    assert_eq!(status, 202, "{body}");
+    fs::write(wt.join("notes.txt"), "mine\n").unwrap();
+    let (code, log) = ws.run(&body);
+    assert_ne!(code, EXIT_DONE, "{log}");
+    assert!(log.contains("never moved"), "{log}");
+    assert_eq!(fs::read_to_string(wt.join("notes.txt")).unwrap(), "mine\n");
+    assert!(!record(&ws, "ABC-1").repos.contains_key("web"));
+
+    // Clean: moved into the item folder.
+    fs::remove_file(wt.join("notes.txt")).unwrap();
+    let (_, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    let mut params = shown["params"].clone();
+    params["worktree:web"] = "move".into();
+    let (status, body) = call(&ws.src, "activate", &target, params, false, true);
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let web = record(&ws, "ABC-1").repos["web"].clone();
+    assert!(!web.adopted);
+    assert!(web.path.starts_with("src"), "{web:?}");
+    assert!(!wt.exists(), "the folder moved");
+    assert_eq!(branch_at(&dir.join(&web.path)), "feature/web-fix");
+}
+
+#[test]
+fn a_branch_in_the_shared_clone_itself_is_never_taken_over() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    git(
+        &ws.clone_of("web"),
+        &["checkout", "-q", "-b", "feature/web-fix"],
+    );
+    let target = row_target(
+        "ABC-1",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([]),
+    );
+    let (status, body) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("blocked")),
+        "{body}"
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("shared clone itself"),
+        "{body}"
+    );
+    assert_eq!(branch_at(&ws.clone_of("web")), "feature/web-fix");
+}
+
+#[test]
+fn repos_match_pull_requests_by_any_remote_or_a_declared_alias() {
+    let yml = YML
+        .replace(
+            "        api: { remote: \"https://github.com/owner/api\" }\n",
+            "",
+        )
+        .replace(
+            "        web: { remote: \"https://github.com/owner/web\" }\n",
+            "        web: { aliases: [\"org/WebNextGeneration\"] }\n",
+        );
+    assert_ne!(yml, YML);
+    let Some(ws) = setup_with(&yml) else { return };
+    ws.push_branch("web", "feature/web-fix");
+    // The clone's origin is a local path; a second remote names it on the forge.
+    git(
+        &ws.clone_of("api"),
+        &["remote", "add", "mirror", "git@github.com:Org/ApiNext.git"],
+    );
+    let target = row_target(
+        "ABC-7",
+        json!([]),
+        json!([
+            { "forge": "github", "repo": "org/apinext", "number": "#4", "sourceBranch": BRANCH, "state": "open" },
+            { "forge": "azure-devops", "repo": "ORG/webnextgeneration", "number": "!5", "sourceBranch": "feature/web-fix", "state": "open" }
+        ]),
+        json!([]),
+    );
+    let (status, shown) = call(&ws.src, "activate", &target, json!({}), true, false);
+    assert_eq!(status, 200, "{shown}");
+    let confirm = shown["confirm"].as_str().unwrap();
+    assert!(
+        confirm.contains(&format!(
+            "api: check out `{BRANCH}` (from PR #4); matched Org/ApiNext (remote mirror)"
+        )),
+        "{confirm}"
+    );
+    assert!(
+        confirm.contains(
+            "web: check out `feature/web-fix` (from PR !5); matched org/WebNextGeneration (alias)"
+        ),
+        "{confirm}"
+    );
+
+    // A name neither a remote nor an alias gives matches nothing.
+    let other = row_target(
+        "ABC-9",
+        json!([]),
+        json!([{ "forge": "github", "repo": "owner/api", "number": "#4", "sourceBranch": BRANCH, "state": "open" }]),
+        json!([]),
+    );
+    let (status, body) = call(&ws.src, "activate", &other, json!({}), true, false);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("nothing-to-activate")),
+        "{body}"
+    );
+}
+
+#[test]
+fn add_repo_takes_the_items_real_branch_and_says_where_it_came_from() {
+    let Some(ws) = setup() else { return };
+    started(&ws);
+    ws.push_branch("web", "feature/web-fix");
+    ws.refresh();
+    let row = ws.row("ABC-1");
+    let add = action(&row, "add-repo:web").unwrap().clone();
+    assert_eq!(
+        (add["label"].as_str(), add["preview"].as_bool()),
+        (Some("Add"), Some(true))
+    );
+    // Without the item's branches: the pattern, saying so.
+    let bare = row_target("ABC-1", json!([]), json!([]), json!([]));
+    let (status, shown) = call(
+        &ws.src,
+        "add-repo:web",
+        &bare,
+        add["params"].clone(),
+        true,
+        false,
+    );
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(
+        shown["confirm"],
+        format!("Create branch `{BRANCH}` from `main` in web (new from pattern: the item has no branch or pull request there)")
+    );
+    assert_eq!(shown["params"], add["params"]);
+    // With them: the PR's head branch.
+    let target = row_target(
+        "ABC-1",
+        json!([]),
+        json!([web_pr("#12", "feature/web-fix", "2026-11-20T00:00:00Z")]),
+        json!([]),
+    );
+    let (status, shown) = call(
+        &ws.src,
+        "add-repo:web",
+        &target,
+        add["params"].clone(),
+        true,
+        false,
+    );
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(
+        shown["confirm"],
+        "Add web to ABC-1: web: check out `feature/web-fix` (from PR #12); matched owner/web (declared remote)"
+    );
+    let (status, body) = call(
+        &ws.src,
+        "add-repo:web",
+        &target,
+        shown["params"].clone(),
+        false,
+        true,
+    );
+    assert_eq!(status, 202, "{body}");
+    let (code, log) = ws.run(&body);
+    assert_eq!(code, EXIT_DONE, "{log}");
+    let web = &record(&ws, "ABC-1").repos["web"];
+    assert_eq!(
+        (web.branch.as_str(), web.origin.as_deref()),
+        ("feature/web-fix", Some("from PR #12"))
+    );
+    // Nothing else was activated or bound.
+    assert!(ActiveRecord::load(&gate(&ws.p.dir))
+        .unwrap()
+        .get(0)
+        .is_none());
 }

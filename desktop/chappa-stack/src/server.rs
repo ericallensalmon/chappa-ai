@@ -1090,6 +1090,7 @@ impl Source {
         self.work.invalidate();
         match accepted {
             Accepted::Done(message) => (200, json!({ "message": message })),
+            Accepted::Preview(answer) => (200, answer),
             Accepted::Refused(status, kind, message) => error(status, kind, message),
             Accepted::Job { offered, mutates } => {
                 // A workspace job needs no observation; its record only
@@ -2018,6 +2019,7 @@ fn stays_live(id: &str) -> bool {
 /// folder, which run alongside.
 fn changes_instance(id: &str) -> bool {
     id == workspaces::ACTIVATE_ID
+        || id == format!("{}{}", workspaces::ACTIVATE_ID, states::NO_SAVE_SUFFIX)
         || id == crate::bind::BIND_ID
         || id.starts_with(workspaces::REBUILD_PREFIX)
         || id == reviews::REVIEW_ENV_UP_ID

@@ -30,7 +30,7 @@ import {
   type ViewPayload,
 } from "./prs_model";
 import type { PrRow } from "./prs_model";
-import { readBanners, readSections } from "./sections";
+import { readBanners, readSections, sectionHasActions } from "./sections";
 import type { Banner, LocalStatus, Section } from "./types";
 import {
   joinPrs,
@@ -76,6 +76,9 @@ export interface WorkContribution {
   sections: Section[];
   /** Ids of its own actions (not its sections'). */
   actionIds: string[];
+  /** Its actions tucked under another of its own (`menu`): id → the id of
+   *  the button whose ▾ opens them. */
+  menus?: Record<string, string>;
   hasActions: boolean;
   /** Its own `cells` for a table layout, as sent (read when drawn). */
   cells?: unknown;
@@ -270,6 +273,18 @@ export function readLocalStatus(v: unknown): LocalStatus | null {
   };
 }
 
+/** The `menu` of each action that names one: action id → the id of the
+ *  action whose ▾ it opens from. */
+function menusOf(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of list(v).map(obj)) {
+    const id = str(a?.id);
+    const under = str(a?.menu);
+    if (id && under && under !== id) out[id] = under;
+  }
+  return out;
+}
+
 /** The ids of an `actions` array's usable entries. */
 function actionIdsOf(v: unknown): string[] {
   return list(v)
@@ -314,7 +329,8 @@ export function readWorkItem(raw: unknown, sourceId: string, sourceLabel: string
   const actionIds = actionIdsOf(w.actions);
   const badges = readBadges(w.badges).map((b) => ({ text: b.text, tone: (b.tone ?? "info") as Tone, ...(b.title ? { title: b.title } : {}) }));
   const banners = readBanners(w.banners).map((banner) => ({ sourceId, sourceLabel, key, banner }));
-  const hasActions = actionIds.length > 0 || sections.some((s) => (s.actions ?? []).length > 0) || banners.some((b) => (b.banner.actions ?? []).length > 0);
+  const hasActions = actionIds.length > 0 || sections.some(sectionHasActions) || banners.some((b) => (b.banner.actions ?? []).length > 0);
+  const menus = menusOf(w.actions);
   const bannerTone = banners.reduce<Banner["tone"] | null>((t, b) => (t === null || TONE_RANK[b.banner.tone] > TONE_RANK[t] ? b.banner.tone : t), null);
   return {
     id: `${sourceId}|${key}`,
@@ -362,7 +378,20 @@ export function readWorkItem(raw: unknown, sourceId: string, sourceLabel: string
     branches: readBranches(w.branches),
     banners,
     bannerTone,
-    contributions: [{ sourceId, sourceLabel, role: ref ? "overlay" : "owner", key, badges, sections, actionIds, hasActions, ...(obj(w.cells) ? { cells: w.cells } : {}) }],
+    contributions: [
+      {
+        sourceId,
+        sourceLabel,
+        role: ref ? "overlay" : "owner",
+        key,
+        badges,
+        sections,
+        actionIds,
+        ...(Object.keys(menus).length ? { menus } : {}),
+        hasActions,
+        ...(obj(w.cells) ? { cells: w.cells } : {}),
+      },
+    ],
     owner: null,
     ownerRef: ref,
     keySourceId: ref ? null : sourceId,

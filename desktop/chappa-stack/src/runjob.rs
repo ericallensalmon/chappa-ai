@@ -466,6 +466,54 @@ fn execute(
     if let JobWork::SaveState { spec } = &rec.work {
         return save_now(world, project_dir, rec, spec, out).map(|_| ());
     }
+    // Activate in one confirm: the folder and the checkouts, the save of
+    // the item the slot leaves, the binding, then the Up below, planned
+    // now that the worktrees exist. Each step stops the job when it fails.
+    let mut activate_up: Option<Change> = None;
+    if let JobWork::Activate { op } = &rec.work {
+        crate::activate::run_git(world, &loaded, op, &mut |l| out.say(l))?;
+        secret_scan::scan_item(world, &loaded, &op.item, &mut |l| out.say(l));
+        let item_rec = ItemRecord::load(&ItemRecord::dir(work_dir, &op.item))
+            .map_err(|e| (EXIT_REFUSED, e))?
+            .ok_or_else(|| (EXIT_REFUSED, format!("no workspace {}", op.item)))?;
+        // Planned against the slot as it is (before it is bound), so the
+        // components the leaving item had are released.
+        let now = utc_now();
+        let runner = loaded.runner(world, &now);
+        let (inst, _) = runner
+            .instance(rec.slot)
+            .map_err(|e| (EXIT_REFUSED, e.to_string()))?;
+        let table = ProcessTable::load(work_dir, &inst.id);
+        let obs = runner
+            .observe(&inst, &table.statuses(&*world.procs))
+            .map_err(|e| (EXIT_REFUSED, e.to_string()))?;
+        let (change, _) = crate::workspaces::activation(&loaded, &runner, &obs, &item_rec);
+        if let Some(spec) = &op.save {
+            auto_save(world, project_dir, rec, spec, out).map_err(|(code, why)| {
+                (
+                    code,
+                    format!(
+                        "{why} (not done: bind slot {} to {}; Up)",
+                        rec.slot, op.item
+                    ),
+                )
+            })?;
+        }
+        crate::activate::bind_first(&loaded, op, &now).map_err(|e| {
+            (
+                EXIT_FAILED,
+                format!(
+                    "cannot bind slot {} to {}: {e} (not done: Up)",
+                    rec.slot, op.item
+                ),
+            )
+        })?;
+        out.say(&format!(
+            "✓ slot {} bound to {}; Up is next (should it fail, the slot stays bound without Up)",
+            rec.slot, op.item
+        ));
+        activate_up = Some(change);
+    }
     // A review job is git first; with `up`, the slot is brought up from
     // the review worktree after, planned now that the worktree exists.
     let mut review_up: Option<(Change, Option<SaveSpec>)> = None;
@@ -512,6 +560,7 @@ fn execute(
             false,
         )),
         JobWork::Review { .. } => review_up.map(|(c, s)| (c, None, s, false)),
+        JobWork::Activate { .. } => activate_up.map(|c| (c, None, None, false)),
         _ => None,
     };
     if let Some((_, _, Some(spec), _)) = &planned {

@@ -1086,6 +1086,9 @@ struct Inner {
     sources: BTreeMap<String, SourceState>,
     emitter: Arc<dyn SourcesEmitter>,
     shutting_down: bool,
+    /// The question each preview action was last shown with, by
+    /// [`preview_slot`]: the confirmed call runs with exactly that, once.
+    previews: BTreeMap<String, (std::time::Instant, actions::Preview)>,
 }
 
 /// The managed state. Cheap to clone (an `Arc`); worker threads hold one.
@@ -1105,6 +1108,7 @@ impl Default for Sources {
                     sources: BTreeMap::new(),
                     emitter: Arc::new(NullEmitter),
                     shutting_down: false,
+                    previews: BTreeMap::new(),
                 }),
                 Condvar::new(),
             )),
@@ -2511,6 +2515,10 @@ pub struct CallTarget {
     pub key: Option<String>,
     pub source: Option<String>,
     pub item: Option<Value>,
+    /// For a Work row: the pull requests the trusted PRs views have of the
+    /// item (see [`actions::joined_prs`]), sent as `target.prs`; their
+    /// head branches are what a workspace source checks out.
+    pub prs: Option<Vec<Value>>,
 }
 
 impl CallTarget {
@@ -2523,8 +2531,35 @@ impl CallTarget {
         if let Some(item) = &self.item {
             target["item"] = item.clone();
         }
+        if let Some(prs) = &self.prs {
+            target["prs"] = Value::Array(prs.clone());
+        }
         target
     }
+}
+
+/// How long a preview's question stays good for its confirmed call.
+pub const PREVIEW_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// The most previews kept at once (the oldest go first).
+const PREVIEWS_MAX: usize = 64;
+
+/// The key a preview is kept under: the source, the view, the row, the
+/// row's owner (for an item action) and the action.
+pub fn preview_slot(
+    source_id: &str,
+    view: &str,
+    key: Option<&str>,
+    owner: Option<&str>,
+    action_id: &str,
+) -> String {
+    [
+        source_id,
+        view,
+        key.unwrap_or(""),
+        owner.unwrap_or(""),
+        action_id,
+    ]
+    .join("\u{1f}")
 }
 
 /// An action found in a cached payload together with its verdict.
@@ -2913,10 +2948,15 @@ impl Sources {
             if let Some((owner, owner_key)) =
                 actions::work_entry(payload, key).and_then(actions::overlay_ref)
             {
+                let row = Self::owner_row(inner, owner, "work", owner_key);
+                let prs = row
+                    .as_ref()
+                    .map(|(state, row)| Self::joined_prs(inner, state, row, owner_key));
                 return CallTarget {
                     key: Some(owner_key.to_owned()),
                     source: Some(owner.to_owned()),
-                    item: Self::owner_row(inner, owner, "work", owner_key).map(|(_, row)| row),
+                    item: row.map(|(_, row)| row),
+                    prs,
                 };
             }
         }
@@ -2926,10 +2966,56 @@ impl Sources {
                     key: Some(key.to_owned()),
                     source: Some(info.manifest_id.clone()),
                     item: Some(row.clone()),
+                    prs: None,
                 };
             }
         }
         CallTarget::default()
+    }
+
+    /// The pull requests of every trusted source's PRs view that join the
+    /// work item `row` (`key`) of `owner`, keyed in branches and titles as
+    /// the owner's key matching says (see [`actions::joined_prs`]).
+    fn joined_prs(inner: &Inner, owner: &SourceState, row: &Value, key: &str) -> Vec<Value> {
+        let key_in_branch = inner
+            .store
+            .as_ref()
+            .map(|s| s.key_match(&owner.key).enabled)
+            .unwrap_or(true);
+        let payloads = inner
+            .sources
+            .values()
+            .filter(|s| s.trusted)
+            .filter_map(|s| s.views.get("prs")?.payload.as_ref());
+        actions::joined_prs(row, key, key_in_branch, payloads)
+    }
+
+    /// Keep the question `preview` was shown with under `slot`.
+    pub fn keep_preview(&self, slot: String, preview: actions::Preview) {
+        let mut inner = self.lock();
+        let now = std::time::Instant::now();
+        inner
+            .previews
+            .retain(|_, (at, _)| now.duration_since(*at) < PREVIEW_TTL);
+        while inner.previews.len() >= PREVIEWS_MAX {
+            let oldest = inner
+                .previews
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => inner.previews.remove(&k),
+                None => break,
+            };
+        }
+        inner.previews.insert(slot, (now, preview));
+    }
+
+    /// The question last shown under `slot`, taken (a confirm answers one
+    /// question once); `None` when none was, or it is too old.
+    pub fn take_preview(&self, slot: &str) -> Option<actions::Preview> {
+        let (at, p) = self.lock().previews.remove(slot)?;
+        (at.elapsed() < PREVIEW_TTL).then_some(p)
     }
 
     /// The row `key` of the `view` that the trusted source with manifest id
@@ -2990,6 +3076,7 @@ impl Sources {
             key: Some(key.to_owned()),
             source: Some(owner_manifest.id.clone()),
             item: Some(row.clone()),
+            prs: (view == "work").then(|| Self::joined_prs(inner, owner, row, key)),
         };
         let adds_to_it = view == "work"
             && state
@@ -3020,6 +3107,7 @@ impl Sources {
                     note,
                     inputs,
                     disabled,
+                    preview,
                 } => SourceAction::Endpoint {
                     id: id.clone(),
                     label: label.clone(),
@@ -3031,6 +3119,7 @@ impl Sources {
                     note: *note,
                     inputs: inputs.clone(),
                     disabled: disabled.clone(),
+                    preview: *preview,
                 },
                 other => other.clone(),
             })

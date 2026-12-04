@@ -107,6 +107,12 @@ pub enum JobWork {
     },
     /// A git change to an item workspace (see [`crate::workspaces`]).
     Workspace { op: crate::workspaces::WorkspaceOp },
+    /// Activate in one confirm: the item folder, its checkouts, the save of
+    /// the item the slot leaves, the binding, then Up, stopping at the first
+    /// failure (see [`crate::activate`]).
+    Activate {
+        op: Box<crate::activate::ActivateOp>,
+    },
 }
 
 impl JobWork {

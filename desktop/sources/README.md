@@ -245,6 +245,21 @@ Items, pull requests, components and banners carry `actions`. Five kinds:
   its own). The page's actions, its banners' and its sections' run like
   any other, with `target: {view: "panel:<endpoint>", key: null}`.
 
+A section's row may carry `actions` of its own (a repository's terminal,
+"Add" on a repository the item lacks): they are drawn on that row, named
+for it to a screen reader ("Add (web)"), and belong to whatever holds the
+section, exactly like the section's own actions. Rows under a section's
+`more` fold with it, so a long list of such rows reads as one line
+("+7 repositories not in this item") until it is opened.
+
+An action may name another action of the same list as the one it belongs
+under: `"menu": "activate"` draws it in the ▾ menu beside the Activate
+button instead of as a button of its own (the menu opens with Enter,
+Space or ↓, and Escape closes it). When the action it names is not drawn
+there, it is drawn as an ordinary button, so the grouping never hides
+anything. It is a hint for the button bar only; every entry is judged and
+run like any other.
+
 Who an action belongs to decides its `target.key`: an item's own
 actions and its sections' carry the item's key (`key`, else `id`; a
 pull request's is `forge:repo:number`). A view's own actions, its
@@ -291,6 +306,23 @@ Reply with one of:
 
 An endpoint action with `note: "required"` asks the user for a note
 before it is sent; the source refuses the call without one.
+
+An endpoint action whose question depends on the row as it is when it
+is clicked (which branches a work item has now, which steps would run)
+declares `"preview": true`. On a click the app first calls the source
+with the same body plus `"preview": true` and never `confirmed`; the
+source changes nothing and answers `200 {confirm, params?, inputs?}`:
+the question (it may hold line breaks, one step per line; no other
+control character and nothing that does not show as itself), the params
+the confirmed call carries (a fingerprint of what was shown, say), and
+inputs read like declared ones. The dialog shows that question and those
+inputs, and the confirmed call carries the action's params, then the
+preview's, then the answers. The app keeps the preview for that one call
+(and for half an hour at most): a call without a preview just shown, or a
+second call on one preview, is not sent. The action's own `confirm` is
+only what an app without previews shows; refuse a confirmed call whose
+params do not match what you would show now. Declaring `preview` on an
+item action is part of what the user trusts.
 
 An endpoint action with `disabled: "<reason>"` is drawn disabled, the
 reason as its tooltip, and the app refuses a call to it without sending
@@ -458,7 +490,12 @@ one row in Work: the tracker owns it, and other sources add to it.
   `target: {view: "work", key: ref.key, source: ref.source, item}`, where
   `item` is the owner's row exactly as the app last received it (left
   out when the owner does not list it). That is how you learn the
-  tracker's status. Treat `item` as untrusted input: sanitise its key
+  tracker's status. With the owner's row comes `target.prs`: the pull
+  requests the trusted sources' PRs views have that join the item (by the
+  rules below; key matching as the owner's setting says), each
+  `{forge, repo, number, sourceBranch?, state?, lastTouchedUtc?,
+  created?}`, at most 50: the head branches a workspace source checks
+  out. The same goes for an item action on a Work row. Treat `item` as untrusted input: sanitise its key
   before it becomes a path, and never put it into a shell. A call from a
   row you own yourself (a work item, a pull request) carries your own
   `source.id` and your row as you sent it the same way.
