@@ -180,7 +180,7 @@ fn app_signed(jwt: &str) -> bool {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
     let (iat, exp) = (claims["iat"].as_u64(), claims["exp"].as_u64());
-    claims["iss"] == APP_ID.to_string()
+    claims["iss"].as_str() == Some(APP_ID.to_string().as_str())
         && iat
             .zip(exp)
             .is_some_and(|(i, e)| i <= now() && e > now() && e - i <= 600)
