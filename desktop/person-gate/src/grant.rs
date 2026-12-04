@@ -129,7 +129,8 @@ impl ActionKind {
             | ActionKind::AgentJobs
             | ActionKind::JobMounts
             | ActionKind::JobRegistries
-            | ActionKind::ModelEndpoints => true,
+            | ActionKind::ModelEndpoints
+            | ActionKind::BrokerCredential => true,
         }
     }
 
