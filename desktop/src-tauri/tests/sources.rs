@@ -884,7 +884,9 @@ fn a_running_source_that_never_answers_is_down_once_the_bound_passes() {
     let project = dir.path().join("p");
     let sources = started_sources(dir.path());
     sources.set_ready_timeout(Duration::from_secs(1));
-    sources.prepare_launch(1, &project, "silent", false).unwrap();
+    sources
+        .prepare_launch(1, &project, "silent", false)
+        .unwrap();
     sources.launched(&project, "silent", 4);
     let error = wait_for("down", Duration::from_secs(20), || {
         let s = &sources.listing().sources[0];
@@ -906,7 +908,9 @@ fn a_source_whose_process_exits_while_starting_is_down_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("p");
     let sources = started_sources(dir.path());
-    sources.prepare_launch(1, &project, "crashes", false).unwrap();
+    sources
+        .prepare_launch(1, &project, "crashes", false)
+        .unwrap();
     sources.launched(&project, "crashes", 5);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(sources.listing().sources[0].status, SourceStatus::Starting);
@@ -915,7 +919,11 @@ fn a_source_whose_process_exits_while_starting_is_down_at_once() {
     let s = &sources.listing().sources[0];
     assert_eq!(s.status, SourceStatus::Down);
     assert!(before.elapsed() < Duration::from_secs(1));
-    assert!(s.last_error.as_deref().unwrap().contains("exited with code 101"));
+    assert!(s
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("exited with code 101"));
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(sources.listing().sources[0].status, SourceStatus::Down);
     sources.shutdown();

@@ -5,6 +5,7 @@
 
 use person_gate::authenticator::{client_data, Attachment, Ceremony};
 use person_gate::grant::{verify_grant, ActionKind, Grant, SignedGrant, SCOPE_KEPT, SCOPE_ONCE};
+use person_gate::now_secs;
 use person_gate::ops;
 use person_gate::proof::{check_record_grant, check_window_grant};
 use person_gate::soft::{test_roots, Mode, SoftAuthenticator};
@@ -13,7 +14,6 @@ use person_gate::state::{
     VerifiedState,
 };
 use person_gate::verify::Verification;
-use person_gate::now_secs;
 
 const SECURITY_CHANGES: [ActionKind; 7] = [
     ActionKind::ToolArgs,
@@ -136,7 +136,8 @@ fn a_record_grant_takes_a_touch_by_default() {
 }
 
 #[test]
-fn a_touch_window_opened_by_a_touch_covers_everyday_actions_only_while_the_pin_is_not_always_asked() {
+fn a_touch_window_opened_by_a_touch_covers_everyday_actions_only_while_the_pin_is_not_always_asked()
+{
     let auth = SoftAuthenticator::new(Mode::SecurityKey);
     let settings = Settings {
         touch_window_minutes: 5,
@@ -185,9 +186,13 @@ fn relaxing_the_pin_setting_needs_the_pin_and_tightening_it_takes_a_touch() {
             assertion: Some(a),
         }
     };
-    let always =
-        verify_entry(Some(&state), &entry(&state, &tighter, false), &test_roots(), None)
-            .expect("tightening with a touch");
+    let always = verify_entry(
+        Some(&state),
+        &entry(&state, &tighter, false),
+        &test_roots(),
+        None,
+    )
+    .expect("tightening with a touch");
 
     // Tightening together with anything else is a security change.
     let mut tighter_and_wider = tighter.clone();

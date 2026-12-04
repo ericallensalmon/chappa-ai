@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::attest::{Attestation, KeyKind};
 use crate::authenticator::{Assertion, Registration};
-use crate::roots::Roots;
 use crate::grant::ActionKind;
-use crate::verify::{self, Asserted, VerifiedKey, Verification};
+use crate::roots::Roots;
+use crate::verify::{self, Asserted, Verification, VerifiedKey};
 use crate::{hex, tagged_hash, GateError};
 
 /// The log's format version.

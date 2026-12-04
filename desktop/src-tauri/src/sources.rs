@@ -5792,8 +5792,14 @@ mod ready_wait_tests {
             ready_retry_step(Duration::from_secs(14)),
             Duration::from_millis(250)
         );
-        assert_eq!(ready_retry_step(Duration::from_secs(15)), Duration::from_secs(2));
-        assert_eq!(ready_retry_step(Duration::from_secs(500)), Duration::from_secs(2));
+        assert_eq!(
+            ready_retry_step(Duration::from_secs(15)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            ready_retry_step(Duration::from_secs(500)),
+            Duration::from_secs(2)
+        );
         assert_eq!(wait_text(Duration::from_secs(45)), "45 s");
         assert_eq!(wait_text(READY_TIMEOUT), "10 min");
         assert_eq!(wait_text(Duration::from_secs(90)), "1 min 30 s");

@@ -543,9 +543,7 @@ impl ContentSet {
         let named: Vec<String> = big
             .into_iter()
             .take(3)
-            .map(|(name, (files, bytes))| {
-                format!("{name} ({files} files, {})", size_text(*bytes))
-            })
+            .map(|(name, (files, bytes))| format!("{name} ({files} files, {})", size_text(*bytes)))
             .collect();
         if named.is_empty() {
             return;
@@ -3000,7 +2998,10 @@ mod build_output_tests {
         let keys: Vec<&str> = s.entries().map(|(k, _)| k).collect();
         assert!(keys.contains(&"p:target/run.sh"), "{keys:?}");
         assert!(keys.contains(&"p:docs/target/page.md"), "{keys:?}");
-        assert!(keys.contains(&"p:dist/index.js"), "dist is what a script often runs");
+        assert!(
+            keys.contains(&"p:dist/index.js"),
+            "dist is what a script often runs"
+        );
         assert_eq!(s.build_output().count(), 0);
         let before = s.digest();
         fs::write(root.join("target/run.sh"), "echo changed").unwrap();
