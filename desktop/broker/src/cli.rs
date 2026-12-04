@@ -332,6 +332,18 @@ mod win {
 
 /// Run `argv` with the service's program in `profile`.
 pub fn run(def: &CliDef, argv: &[String], profile: &Path) -> Result<CliReply, String> {
+    run_with(def, argv, profile, &[])
+}
+
+/// [`run`], with `extra` added to the program's environment for this call
+/// only (a credential the broker minted for it, such as a GitHub App's
+/// installation token). Nothing of it is kept in the profile.
+pub fn run_with(
+    def: &CliDef,
+    argv: &[String],
+    profile: &Path,
+    extra: &[(String, String)],
+) -> Result<CliReply, String> {
     let program = resolve(&def.program)?;
     if is_batch(&program) {
         for (i, a) in argv.iter().enumerate() {
@@ -357,6 +369,7 @@ pub fn run(def: &CliDef, argv: &[String], profile: &Path) -> Result<CliReply, St
     cmd.args(argv)
         .env_clear()
         .envs(child_env(def, profile, &|n| std::env::var(n).ok()))
+        .envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(profile)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

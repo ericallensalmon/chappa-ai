@@ -116,6 +116,53 @@ export class FakeBroker implements BrokerApi {
     if (s?.http) s.http.tokenSet = false;
   }
 
+  /** What `testGithubApp` answers; a refusal throws. */
+  appReport: (service: string) => ipc.BrokerGithubAppReport = () => ({
+    appId: 42,
+    appName: "Test Bot",
+    appSlug: "test-bot",
+    accounts: ["octo"],
+    installation: 7,
+    testedUtc: 1_800_000_000,
+  });
+
+  async setGithubApp(service: string, appId: number, key: string): Promise<void> {
+    this.log("setGithubApp", service, appId, key);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.githubApp) {
+      s.githubApp.keySet = true;
+      s.githubApp.appId = appId;
+      s.githubApp.keyFingerprint = "0011223344556677";
+      delete s.githubApp.tested;
+    }
+  }
+
+  async clearGithubApp(service: string): Promise<void> {
+    this.log("clearGithubApp", service);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.githubApp) {
+      s.githubApp.keySet = false;
+      delete s.githubApp.appId;
+      delete s.githubApp.keyFingerprint;
+      delete s.githubApp.tested;
+    }
+  }
+
+  async testGithubApp(service: string): Promise<ipc.BrokerGithubAppReport> {
+    this.log("testGithubApp", service);
+    const r = this.appReport(service);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.githubApp) {
+      s.githubApp.tested = {
+        appName: r.appName,
+        accounts: r.accounts,
+        installation: r.installation,
+        testedUtc: "2027-01-15T08:00:00Z",
+      };
+    }
+    return r;
+  }
+
   async login(service: string): Promise<number> {
     this.log("login", service);
     return this.loginTerminal;

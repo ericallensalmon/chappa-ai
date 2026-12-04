@@ -106,7 +106,7 @@ fn the_repositorys_own_trust_prompt_lists_its_commands_stack_and_jobs() {
         "test-core",
         "docker.io/library/node:22-bookworm-slim",
         "docker.io/library/rust:1-bookworm",
-        "broker service github: cli gh",
+        "broker service github: cli gh as a GitHub App on github.com",
         "gate: pr create --repo {repo} --head {branch} *",
         "deny: api *",
     ] {
@@ -125,6 +125,15 @@ fn the_repositorys_own_broker_rules_read_github_ask_for_writes_and_refuse_the_re
     let yml = project();
     let services = parse_section(yml.broker.as_ref().unwrap()).unwrap();
     let gh = services.iter().find(|s| s.name == "github").unwrap();
+    // It acts as a GitHub App on github.com, found per repository; the
+    // app's id is the person's (kept with the key in Settings), so the
+    // committed file names none, and no CLI login is needed.
+    let app = gh.def.github_app.as_ref().unwrap();
+    assert_eq!(app.host(), "github.com");
+    assert_eq!(app.installation(), Ok(broker::policy::Installation::Auto));
+    assert_eq!(app.app_id, None);
+    assert!(gh.def.cli.as_ref().unwrap().login.is_empty());
+    assert!(gh.def.http.is_none());
     let verdict = |words: &str| decide(gh, Layer::Baseline, &[], &cli(words), false, None);
     for read in [
         "pr view 12 --repo o/r",

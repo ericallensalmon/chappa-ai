@@ -16,6 +16,8 @@
 //! - [`audit`]: the audit log.
 //! - [`engine`]: the broker itself: calls, the waiting list, the person's
 //!   layer.
+//! - [`githubapp`]: a GitHub App as a service's credential (installation
+//!   tokens minted per call).
 //! - [`feed`]: package feeds for stack jobs, streamed through the app with
 //!   the service's token added on the app's side.
 
@@ -27,6 +29,7 @@ pub mod cli;
 pub mod decide;
 pub mod engine;
 pub mod feed;
+pub mod githubapp;
 pub mod http;
 pub mod pattern;
 pub mod policy;

@@ -24,8 +24,9 @@ use stack_core::gate_store::{GateProject, Scope};
 use crate::audit::{self, AuditLog};
 use crate::call::{Call, Kind};
 use crate::decide::{self, Layer, OverrideRule, Verdict};
+use crate::githubapp::{self, Minter};
 use crate::pattern::Pattern;
-use crate::policy::{parse_rule_text, Effect, Service, ServiceDef};
+use crate::policy::{parse_rule_text, Auth, Effect, HttpDef, Service, ServiceDef};
 use crate::secrets::{self, SecretStore};
 
 /// How long an approved call waits for its caller to come back for it.
@@ -62,6 +63,18 @@ pub trait KeyGate: Send + Sync {
     /// How long "approve for a while" lasts; `None` when the person has no
     /// approval window.
     fn window_minutes(&self) -> Option<u32>;
+    /// The person's approval of a change to a credential the broker holds
+    /// (importing, replacing or removing a GitHub App's private key):
+    /// `Ok` once approved, else the gate's answer. A gate that does not
+    /// know this kind refuses.
+    fn approve_credential(
+        &self,
+        _target: &str,
+        _hash: &str,
+        _description: &str,
+    ) -> Result<(), String> {
+        Err("this gate cannot approve a change to a credential".to_owned())
+    }
 }
 
 /// A project's trusted baseline.
@@ -257,6 +270,21 @@ impl Default for Options {
     }
 }
 
+/// A GitHub App key imported for a service: which app it belongs to and on
+/// which host. The key itself is in the OS keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubAppSettings {
+    pub app_id: u64,
+    pub host: String,
+    /// The key's short fingerprint (of its public half).
+    pub key_fingerprint: String,
+    pub set_utc: u64,
+    /// What the last successful test found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<githubapp::TestReport>,
+}
+
 /// The person's layer, kept in the app's own storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +295,9 @@ pub struct Personal {
     pub overrides: Vec<Override>,
     #[serde(default)]
     pub options: Options,
+    /// GitHub App keys by service name.
+    #[serde(default)]
+    pub github_apps: indexmap::IndexMap<String, GithubAppSettings>,
 }
 
 fn tagged_hash(tag: &str, v: &serde_json::Value) -> String {
@@ -285,6 +316,16 @@ fn service_hash(name: &str, def: &ServiceDef) -> String {
 }
 
 const ONE_TIME_OPTION_HASH: &str = "broker-option:one-time-unknown:on";
+
+/// The HTTP definition a call to `service` is sent with: a GitHub App's
+/// installation token always goes as `Authorization: token …`.
+fn http_def(service: &Service) -> Option<HttpDef> {
+    let mut def = service.def.http.clone()?;
+    if service.def.github_app.is_some() {
+        def.auth = Auth::Token;
+    }
+    Some(def)
+}
 
 pub fn now_utc() -> u64 {
     std::time::SystemTime::now()
@@ -392,6 +433,49 @@ pub struct GitState {
     pub host: String,
 }
 
+/// A GitHub App service as Settings shows it: never the key.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubAppState {
+    pub host: String,
+    /// `auto`, or the installation id the project file names.
+    pub installation: String,
+    /// The app the project file pins, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_app_id: Option<u64>,
+    /// The app the imported key belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<u64>,
+    pub key_set: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_fingerprint: Option<String>,
+    /// The last successful test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tested: Option<TestState>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    pub accounts: Vec<String>,
+    pub installation: u64,
+    /// RFC 3339.
+    pub tested_utc: String,
+}
+
+impl From<&githubapp::TestReport> for TestState {
+    fn from(r: &githubapp::TestReport) -> Self {
+        TestState {
+            app_name: r.app_name.clone().or_else(|| r.app_slug.clone()),
+            accounts: r.accounts.clone(),
+            installation: r.installation,
+            tested_utc: audit::rfc3339(r.tested_utc),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceState {
@@ -404,6 +488,8 @@ pub struct ServiceState {
     pub cli: Option<CliState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<GitState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_app: Option<GithubAppState>,
     /// The projects whose files declare it (empty for a personal one).
     pub projects: Vec<String>,
     /// A personal service that does not count (its approval does not
@@ -535,6 +621,7 @@ pub struct Broker {
     inner: Mutex<Inner>,
     personal: Mutex<()>,
     listener: Mutex<Option<Listener>>,
+    apps: Minter,
 }
 
 impl Broker {
@@ -557,6 +644,7 @@ impl Broker {
             inner: Mutex::new(Inner::default()),
             personal: Mutex::new(()),
             listener: Mutex::new(None),
+            apps: Minter::default(),
         }
     }
 
@@ -932,7 +1020,23 @@ impl Broker {
             Ok(p) => p,
             Err(e) => return fail(e),
         };
-        let token = self.token_for(&g.service);
+        let token = match self.http_token(&g.service, &g.call) {
+            Ok(t) => t,
+            Err(e) => {
+                self.audit(
+                    &g.actor,
+                    &g.service,
+                    &g.call,
+                    &g.verdict,
+                    &g.layer_label,
+                    "failed",
+                    None,
+                    0,
+                );
+                return fail(e);
+            }
+        };
+        let def = &http_def(&g.service).unwrap_or_else(|| def.clone());
         PassAnswer::Go(Box::new(Pass {
             auth: token.as_deref().map(|t| crate::http::auth_header(def, t)),
             token,
@@ -1035,6 +1139,85 @@ impl Broker {
             .flatten()
     }
 
+    /// Every credential of `service` that must never appear in anything
+    /// that goes back or into the audit log: its stored token and the
+    /// installation tokens minted for it.
+    fn secrets_of(&self, service: &Service) -> Vec<String> {
+        let mut out: Vec<String> = self.token_for(service).into_iter().collect();
+        if service.def.github_app.is_some() {
+            out.extend(self.apps.tokens_of(&service.name));
+        }
+        out
+    }
+
+    /// The GitHub App a service acts as: its host, the app id and key
+    /// imported for it, and which installation.
+    fn app_key(
+        &self,
+        service: &Service,
+    ) -> Result<(String, u64, Vec<u8>, crate::policy::Installation), String> {
+        let def = service
+            .def
+            .github_app
+            .as_ref()
+            .ok_or("this service has no GitHub App")?;
+        let host = def.host();
+        let missing = || {
+            format!(
+                "no GitHub App key is set for `{}`: import the app's private key in Settings > Credentials",
+                service.name
+            )
+        };
+        let kept = self
+            .personal()
+            .github_apps
+            .get(&service.name)
+            .filter(|k| k.host == host)
+            .cloned()
+            .ok_or_else(missing)?;
+        if let Some(pinned) = def.app_id {
+            if pinned != kept.app_id {
+                return Err(format!(
+                    "the key in Settings is for app {}, but the project file names app {pinned}",
+                    kept.app_id
+                ));
+            }
+        }
+        let key = self
+            .secrets
+            .get_bytes(&secrets::app_key_account(&service.name, &host))?
+            .ok_or_else(missing)?;
+        Ok((host, kept.app_id, key, def.installation()?))
+    }
+
+    /// An installation token for `call` on a GitHub App service, limited to
+    /// the repository the call names; and the app's host.
+    fn app_token(&self, service: &Service, call: &Call) -> Result<(String, String), String> {
+        let (host, app_id, key, installation) = self.app_key(service)?;
+        let repo = githubapp::repo_of(call)?;
+        let minted = self.apps.token(
+            &githubapp::App {
+                service: &service.name,
+                host: &host,
+                app_id,
+                key: &key,
+                installation,
+            },
+            repo.as_ref(),
+            now_utc(),
+        )?;
+        Ok((minted.token, host))
+    }
+
+    /// The token an HTTP call carries: a GitHub App's installation token,
+    /// else the stored one (if any).
+    fn http_token(&self, service: &Service, call: &Call) -> Result<Option<String>, String> {
+        if service.def.github_app.is_some() {
+            return self.app_token(service, call).map(|(t, _)| Some(t));
+        }
+        Ok(self.token_for(service))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn audit(
         &self,
@@ -1047,7 +1230,7 @@ impl Broker {
         status: Option<i64>,
         bytes: u64,
     ) {
-        let token = self.token_for(service);
+        let tokens = self.secrets_of(service);
         let program = service.def.cli.as_ref().map(|c| c.program.as_str());
         let entry = audit::Entry {
             utc: now_utc(),
@@ -1061,7 +1244,7 @@ impl Broker {
             status,
             bytes,
         };
-        let secrets: Vec<&str> = token.as_deref().into_iter().collect();
+        let secrets: Vec<&str> = tokens.iter().map(String::as_str).collect();
         if let Err(e) = self.audit.write(&entry, &secrets) {
             // The entry itself is not logged: it may name what was asked.
             eprintln!("broker: the audit log was not written: {e}");
@@ -1077,6 +1260,10 @@ impl Broker {
         outcome: &str,
         layer_label: &str,
     ) -> Answer {
+        // The credential this call carries, when the broker makes one for
+        // it (a GitHub App's installation token): kept out of what goes
+        // back whether or not it is still kept for later calls.
+        let mut minted: Option<String> = None;
         let result = match call {
             Call::Cli { argv } => {
                 let (Some(def), Some(dir)) = (service.def.cli.as_ref(), self.profile_dir(service))
@@ -1085,7 +1272,22 @@ impl Broker {
                         message: "no CLI transport".into(),
                     };
                 };
-                crate::cli::run(def, argv, &dir).map(|r| Ran {
+                let env = if service.def.github_app.is_some() {
+                    match self.app_token(service, call) {
+                        Ok((token, host)) => {
+                            let env = githubapp::cli_env(&host, &token);
+                            minted = Some(token);
+                            env
+                        }
+                        Err(e) => {
+                            self.audit(actor, service, call, v, layer_label, "failed", None, 0);
+                            return Answer::Failed { message: e };
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                crate::cli::run_with(def, argv, &dir, &env).map(|r| Ran {
                     transport: "cli",
                     layer: v.layer,
                     rule: v.rule.clone(),
@@ -1108,7 +1310,17 @@ impl Broker {
                         message: "no HTTP transport".into(),
                     };
                 };
-                let token = self.token_for(service);
+                let token = match self.http_token(service, call) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.audit(actor, service, call, v, layer_label, "failed", None, 0);
+                        return Answer::Failed { message: e };
+                    }
+                };
+                if service.def.github_app.is_some() {
+                    minted = token.clone();
+                }
+                let def = &http_def(service).unwrap_or_else(|| def.clone());
                 crate::http::send(def, call, token.as_deref()).map(|r| Ran {
                     transport: "http",
                     layer: v.layer,
@@ -1130,7 +1342,9 @@ impl Broker {
         match result {
             Ok(mut ran) => {
                 // Whatever came back, the service's token is not in it.
-                if let Some(tok) = self.token_for(service) {
+                let mut tokens = self.secrets_of(service);
+                tokens.extend(minted.clone());
+                for tok in &tokens {
                     for s in [
                         &mut ran.stdout,
                         &mut ran.stderr,
@@ -1140,7 +1354,7 @@ impl Broker {
                     .into_iter()
                     .flatten()
                     {
-                        *s = crate::http::redact(s, &tok);
+                        *s = crate::http::redact(s, tok);
                     }
                 }
                 let status = ran.status.map(i64::from).or(ran.exit.map(i64::from));
@@ -1158,10 +1372,11 @@ impl Broker {
             }
             Err(message) => {
                 self.audit(actor, service, call, v, layer_label, "failed", None, 0);
-                let message = match self.token_for(service) {
-                    Some(t) => crate::http::redact(&message, &t),
-                    None => message,
-                };
+                let mut tokens = self.secrets_of(service);
+                tokens.extend(minted);
+                let message = tokens
+                    .iter()
+                    .fold(message, |m, t| crate::http::redact(&m, t));
                 Answer::Failed { message }
             }
         }
@@ -1450,6 +1665,7 @@ impl Broker {
                     http: None,
                     cli: None,
                     git: None,
+                    github_app: None,
                     projects: vec![b.name.clone()],
                     problem: Some(problem.clone()),
                 });
@@ -1482,6 +1698,7 @@ impl Broker {
                     http: None,
                     cli: None,
                     git: None,
+                    github_app: None,
                     projects: vec![],
                     problem: Some(e),
                 },
@@ -1550,6 +1767,38 @@ impl Broker {
             git: s.def.git.as_ref().map(|g| GitState {
                 host: g.host.clone(),
             }),
+            github_app: s.def.github_app.as_ref().map(|a| {
+                let host = a.host();
+                let kept = self
+                    .personal()
+                    .github_apps
+                    .get(&s.name)
+                    .filter(|k| k.host == host)
+                    .cloned();
+                let key_set = kept.is_some()
+                    && self
+                        .secrets
+                        .get_bytes(&secrets::app_key_account(&s.name, &host))
+                        .ok()
+                        .flatten()
+                        .is_some();
+                GithubAppState {
+                    installation: match a.installation() {
+                        Ok(crate::policy::Installation::Id(n)) => n.to_string(),
+                        _ => "auto".to_owned(),
+                    },
+                    config_app_id: a.app_id,
+                    app_id: kept.as_ref().map(|k| k.app_id),
+                    key_set,
+                    key_fingerprint: kept.as_ref().map(|k| k.key_fingerprint.clone()),
+                    tested: kept
+                        .as_ref()
+                        .and_then(|k| k.tested.as_ref())
+                        .filter(|_| key_set)
+                        .map(TestState::from),
+                    host,
+                }
+            }),
             projects: Vec::new(),
             problem: None,
         }
@@ -1602,6 +1851,164 @@ impl Broker {
             self.secrets.clear(&secrets::account(name, &origin))?;
         }
         Ok(())
+    }
+
+    /// The services named `name` that act as a GitHub App (in a project's
+    /// trusted file, or the person's own), and the one host they share.
+    fn app_service(&self, name: &str) -> Result<(Service, String), String> {
+        let p = self.personal();
+        let mut found: Vec<Service> = self
+            .baselines
+            .all()
+            .into_iter()
+            .filter(|b| b.problem.is_none())
+            .flat_map(|b| b.services)
+            .filter(|s| s.name == name && s.def.github_app.is_some())
+            .collect();
+        if let Some(ps) = p.services.get(name) {
+            if ps.def.github_app.is_some() && self.personal_service_counts(name, ps) {
+                if let Ok(s) = Service::parse(name, &ps.def) {
+                    found.push(s);
+                }
+            }
+        }
+        let mut hosts: Vec<String> = found
+            .iter()
+            .filter_map(|s| s.def.github_app.as_ref().map(|a| a.host()))
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        match (found.into_iter().next(), hosts.as_slice()) {
+            (None, _) => Err(format!("no service `{name}` acts as a GitHub App")),
+            (Some(s), [host]) => Ok((s, host.clone())),
+            (Some(_), many) => Err(format!(
+                "`{name}` is declared as a GitHub App on {} different hosts ({}); give the services different names",
+                many.len(),
+                many.join(", ")
+            )),
+        }
+    }
+
+    /// Import the private key of GitHub App `app_id` for service `name`
+    /// (the `.pem` text). Adding or replacing a credential needs the
+    /// person's key; the key is kept in the OS keychain and never shown
+    /// again.
+    pub fn set_github_app(&self, name: &str, app_id: u64, key_text: &str) -> Result<(), String> {
+        if app_id == 0 {
+            return Err("the App ID is the number on the app's page on GitHub".to_owned());
+        }
+        let (service, host) = self.app_service(name)?;
+        if let Some(pinned) = service.def.github_app.as_ref().and_then(|a| a.app_id) {
+            if pinned != app_id {
+                return Err(format!(
+                    "the project file names app {pinned} for `{name}`, not {app_id}"
+                ));
+            }
+        }
+        let der = githubapp::key_from_text(key_text)?;
+        let fp = githubapp::fingerprint(&der)?;
+        let replacing = self.personal().github_apps.contains_key(name);
+        let hash = tagged_hash(
+            "broker-credential",
+            &serde_json::json!({
+                "action": "set",
+                "service": name,
+                "host": host,
+                "appId": app_id,
+                "key": fp,
+            }),
+        );
+        self.gate.approve_credential(
+            name,
+            &hash,
+            &format!(
+                "{} the private key of GitHub App {app_id} for the service {name} on {host} (key {fp}): agents' calls through it then act as that app",
+                if replacing { "Replace" } else { "Keep" }
+            ),
+        )?;
+        self.secrets
+            .set_bytes(&secrets::app_key_account(name, &host), &der)?;
+        self.apps.forget(name);
+        self.edit_personal(|p| {
+            p.github_apps.insert(
+                name.to_owned(),
+                GithubAppSettings {
+                    app_id,
+                    host: host.clone(),
+                    key_fingerprint: fp.clone(),
+                    set_utc: now_utc(),
+                    tested: None,
+                },
+            );
+            Ok(())
+        })
+    }
+
+    /// Remove the GitHub App key of service `name`: needs the person's key
+    /// too (a credential change either way).
+    pub fn clear_github_app(&self, name: &str) -> Result<(), String> {
+        let kept = self
+            .personal()
+            .github_apps
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("no GitHub App key is set for `{name}`"))?;
+        let hash = tagged_hash(
+            "broker-credential",
+            &serde_json::json!({
+                "action": "clear",
+                "service": name,
+                "host": kept.host,
+                "key": kept.key_fingerprint,
+            }),
+        );
+        self.gate.approve_credential(
+            name,
+            &hash,
+            &format!(
+                "Remove the private key of GitHub App {} for the service {name}",
+                kept.app_id
+            ),
+        )?;
+        self.secrets
+            .clear(&secrets::app_key_account(name, &kept.host))?;
+        self.apps.forget(name);
+        self.edit_personal(|p| {
+            p.github_apps.shift_remove(name);
+            Ok(())
+        })
+    }
+
+    /// Test the GitHub App of service `name`: GitHub knows the app by its
+    /// key, where it is installed, and a token can be made. Reports the app
+    /// and the accounts, never a token; Settings shows the last success.
+    pub fn test_github_app(&self, name: &str) -> Result<githubapp::TestReport, String> {
+        let (service, _) = self.app_service(name)?;
+        let (host, app_id, key, installation) = self.app_key(&service)?;
+        let report = self.apps.test(
+            &githubapp::App {
+                service: name,
+                host: &host,
+                app_id,
+                key: &key,
+                installation,
+            },
+            now_utc(),
+        );
+        let report = match report {
+            Ok(r) => r,
+            Err(e) => {
+                let secrets = self.apps.tokens_of(name);
+                return Err(secrets.iter().fold(e, |m, t| crate::http::redact(&m, t)));
+            }
+        };
+        self.edit_personal(|p| {
+            if let Some(k) = p.github_apps.get_mut(name) {
+                k.tested = Some(report.clone());
+            }
+            Ok(())
+        })?;
+        Ok(report)
     }
 
     /// The CLI login of service `name`: its program, the login arguments,

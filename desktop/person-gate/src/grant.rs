@@ -57,10 +57,13 @@ pub enum ActionKind {
     /// Let one contained agent tool reach these model servers on the
     /// person's network (each an exact address and port).
     ModelEndpoints,
+    /// Add, replace or remove a credential the credential broker holds
+    /// (a GitHub App's private key).
+    BrokerCredential,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 15] = [
+    pub const ALL: [ActionKind; 16] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -76,6 +79,7 @@ impl ActionKind {
         ActionKind::JobMounts,
         ActionKind::JobRegistries,
         ActionKind::ModelEndpoints,
+        ActionKind::BrokerCredential,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -95,6 +99,7 @@ impl ActionKind {
             ActionKind::JobMounts => "job-mounts",
             ActionKind::JobRegistries => "job-registries",
             ActionKind::ModelEndpoints => "model-endpoints",
+            ActionKind::BrokerCredential => "broker-credential",
         }
     }
 
@@ -148,6 +153,7 @@ impl ActionKind {
             ActionKind::ModelEndpoints => {
                 "Let this agent tool reach a model server on your network"
             }
+            ActionKind::BrokerCredential => "Change a credential the credential broker holds",
         }
     }
 }

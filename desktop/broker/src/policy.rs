@@ -61,6 +61,9 @@ pub enum Auth {
     Basic,
     /// The token alone in the header `header:` names.
     Header,
+    /// `Authorization: token <token>` (GitHub's own form; what a GitHub
+    /// App's installation token always goes as).
+    Token,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +115,66 @@ pub struct GitDef {
     pub host: String,
 }
 
+/// Which installation of a GitHub App a call's token comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstallationDef {
+    /// The installation's id.
+    Id(u64),
+    /// `auto`: the installation on the repository the call names.
+    Word(String),
+}
+
+/// Which installation, checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installation {
+    Auto,
+    Id(u64),
+}
+
+/// A GitHub App as the service's credential, instead of a token or a CLI
+/// login: the broker signs a short request with the app's private key
+/// (imported in Settings, kept in the OS keychain) and gets a short-lived
+/// installation token for each call. The app's id is the person's: it is
+/// kept with the key in Settings, and a project file may name it only to
+/// pin which app the key must belong to.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GithubAppDef {
+    /// The app the imported key must belong to (optional).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<u64>,
+    /// `auto` (default) or an installation id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<InstallationDef>,
+    /// `github.com` (default) or a GitHub Enterprise Server host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+impl GithubAppDef {
+    /// The host, lowercase (`github.com` when not given).
+    pub fn host(&self) -> String {
+        self.host
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .unwrap_or(crate::githubapp::DEFAULT_HOST)
+            .to_ascii_lowercase()
+    }
+
+    pub fn installation(&self) -> Result<Installation, String> {
+        match &self.installation {
+            None => Ok(Installation::Auto),
+            Some(InstallationDef::Word(w)) if w == "auto" => Ok(Installation::Auto),
+            Some(InstallationDef::Id(n)) if *n > 0 => Ok(Installation::Id(*n)),
+            Some(other) => Err(format!(
+                "githubApp installation is `auto` or an installation id, not {other:?}"
+            )),
+        }
+    }
+}
+
 /// One rule as written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +204,9 @@ pub struct ServiceDef {
     pub cli: Option<CliDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitDef>,
+    /// A GitHub App in place of a token or a CLI login.
+    #[serde(default, rename = "githubApp", skip_serializing_if = "Option::is_none")]
+    pub github_app: Option<GithubAppDef>,
     #[serde(default)]
     pub rules: Vec<RuleDef>,
 }
@@ -302,6 +368,9 @@ impl Service {
                 return Err(format!("{name}: `{bad}` is not a variable name"));
             }
         }
+        if let Some(app) = &def.github_app {
+            check_github_app(name, def, app)?;
+        }
         if let Some(p) = &def.pack {
             if crate::catalog::pack(p).is_none() {
                 return Err(format!("{name}: no service pack is called `{p}`"));
@@ -332,6 +401,37 @@ impl Service {
             rules,
         })
     }
+}
+
+/// A GitHub App needs a transport to be used with, and its installation
+/// token goes only to the app's own API host: an HTTP base elsewhere would
+/// carry the token to another host.
+fn check_github_app(name: &str, def: &ServiceDef, app: &GithubAppDef) -> Result<(), String> {
+    if def.http.is_none() && def.cli.is_none() {
+        return Err(format!(
+            "{name}: githubApp needs http: (the API) or cli: (the gh program) to be used with"
+        ));
+    }
+    let host = app.host();
+    crate::githubapp::check_host(&host).map_err(|e| format!("{name}: {e}"))?;
+    app.installation().map_err(|e| format!("{name}: {e}"))?;
+    if app.app_id == Some(0) {
+        return Err(format!("{name}: githubApp appId is a positive number"));
+    }
+    if let Some(h) = &def.http {
+        let api = crate::githubapp::api_base(&host);
+        if crate::http::origin_of(&h.base) != crate::http::origin_of(&api) {
+            return Err(format!(
+                "{name}: with githubApp on {host} the http base is on {api} (the app's token goes there only)"
+            ));
+        }
+        if h.auth != Auth::Bearer || h.user.is_some() || h.header.is_some() {
+            return Err(format!(
+                "{name}: with githubApp the token goes as `Authorization: token …`; leave auth:, user: and header: out"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A project's baseline, parsed from the value of its `broker:` key. A
@@ -371,6 +471,15 @@ pub fn trust_lines(value: &serde_yaml::Value) -> Vec<String> {
         }
         if let Some(g) = &def.git {
             line.push_str(&format!(" git {}", vis(&g.host)));
+        }
+        if let Some(a) = &def.github_app {
+            line.push_str(&format!(" as a GitHub App on {}", vis(&a.host())));
+            if let Some(id) = a.app_id {
+                line.push_str(&format!(" (app {id})"));
+            }
+            if let Some(InstallationDef::Id(n)) = &a.installation {
+                line.push_str(&format!(" installation {n}"));
+            }
         }
         for r in &def.rules {
             for (e, t) in [("allow", &r.allow), ("gate", &r.gate), ("deny", &r.deny)] {
@@ -425,6 +534,54 @@ services:
         assert!(s[0].rules[2]
             .matches(&Call::cli(vec!["repos".into(), "delete".into()]).unwrap())
             .is_some());
+    }
+
+    #[test]
+    fn a_github_app_is_used_with_a_transport_and_its_token_goes_to_its_api_host_only() {
+        let s = parse_section(&yaml(
+            "services: { gh: { githubApp: { host: github.com, installation: auto }, cli: { program: gh } } }",
+        ))
+        .unwrap();
+        let app = s[0].def.github_app.as_ref().unwrap();
+        assert_eq!(app.host(), "github.com");
+        assert_eq!(app.installation(), Ok(Installation::Auto));
+        let s = parse_section(&yaml(
+            "services: { gh: { githubApp: { appId: 12, installation: 34 }, http: { base: 'https://api.github.com' } } }",
+        ))
+        .unwrap();
+        let app = s[0].def.github_app.as_ref().unwrap();
+        assert_eq!(
+            (app.app_id, app.installation()),
+            (Some(12), Ok(Installation::Id(34)))
+        );
+        // An enterprise host: its API is under /api/v3 on that host.
+        assert!(parse_section(&yaml(
+            "services: { gh: { githubApp: { host: git.example.com }, http: { base: 'https://git.example.com/api/v3' } } }",
+        ))
+        .is_ok());
+        let trust = trust_lines(&yaml(
+            "services: { gh: { githubApp: { host: github.com, appId: 12 }, cli: { program: gh } } }",
+        ));
+        assert!(
+            trust[0].contains("as a GitHub App on github.com (app 12)"),
+            "{trust:?}"
+        );
+        for bad in [
+            // Nothing to use it with.
+            "services: { gh: { githubApp: {} } }",
+            // An http base on another host would carry the app's token there.
+            "services: { gh: { githubApp: {}, http: { base: 'https://example.com' } } }",
+            "services: { gh: { githubApp: { host: git.example.com }, http: { base: 'https://api.github.com' } } }",
+            // The token's form is fixed.
+            "services: { gh: { githubApp: {}, http: { base: 'https://api.github.com', auth: basic } } }",
+            "services: { gh: { githubApp: { installation: some }, cli: { program: gh } } }",
+            "services: { gh: { githubApp: { installation: 0 }, cli: { program: gh } } }",
+            "services: { gh: { githubApp: { appId: 0 }, cli: { program: gh } } }",
+            "services: { gh: { githubApp: { host: 'https://github.com' }, cli: { program: gh } } }",
+            "services: { gh: { githubApp: { key: x }, cli: { program: gh } } }",
+        ] {
+            assert!(parse_section(&yaml(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -29,6 +29,11 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "native-
 # Service tokens live in the OS keychain: Credential Manager, Keychain, the
 # Secret Service.
 keyring = { version = "3.6", default-features = false }
+# A GitHub App as a service's credential: its RS256 request signature (the
+# same signing library the TLS stack and the security-key gate already use)
+# and the base64 of its key and its signed requests.
+ring = "0.17"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }

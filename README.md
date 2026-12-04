@@ -279,6 +279,73 @@ direct); loopback always goes direct. Without `HTTPS_PROXY` the broker
 connects directly. Every call is in the audit log (Settings ▸ Credentials),
 kept 30 days.
 
+#### Agents as a GitHub App
+
+With a token or a `gh` login, an agent's pull requests and reviews are
+yours: you cannot be asked to review them, and a review cannot request
+changes on your own work. A service can act as a **GitHub App** instead.
+Its pull requests and reviews are then authored by the app's bot
+(`<app-name>[bot]`); you are the reviewer, and you approve and merge as
+yourself.
+
+```yaml
+broker:
+  services:
+    github:
+      githubApp: { host: github.com, installation: auto }
+      cli:
+        program: gh
+        profile_env: [GH_CONFIG_DIR]
+      rules:
+        - gate: pr create --repo {repo} --head {branch} *
+          say: "Open a pull request in {repo} from the branch {branch}"
+        - deny: pr merge *
+```
+
+`host` is `github.com` (the default) or a GitHub Enterprise Server host.
+`installation: auto` finds the app's installation on the repository each
+call names (`--repo owner/repo`, or `/repos/{owner}/{repo}/…` over HTTP);
+an installation id works too, and then a call may name no repository. An
+`http:` transport must use the app's API (`https://api.github.com`, or
+`https://<host>/api/v3`). The app's id is yours and stays out of the file:
+you enter it with the key in Settings ▸ Credentials (`appId:` in the file
+only pins which app the key must belong to).
+
+Per call, the broker signs a short request with the app's private key
+(RS256, valid for at most ten minutes), asks GitHub for an installation
+token limited to that repository, and keeps the token until five minutes
+before it expires. The token goes with that one call only: as
+`Authorization: token …` over HTTP, or as `GH_TOKEN` (`GH_ENTERPRISE_TOKEN`
+and `GH_HOST` for an enterprise host) in the program's environment; `gh`
+needs no login and keeps none. The key and the tokens never reach an agent,
+a job, a reply or the audit log.
+
+Setting it up:
+
+1. On GitHub, Settings ▸ Developer settings ▸ GitHub Apps ▸ New GitHub App.
+   Any name and homepage URL; untick **Webhook ▸ Active** (no webhook is
+   needed). Repository permissions: **Contents** read and write, **Pull
+   requests** read and write, **Issues** read and write, **Checks** read,
+   **Actions** read, **Metadata** read (always on). Install it on "Only on
+   this account".
+2. On the app's page note the **App ID**, then **Generate a private key**:
+   a `.pem` file downloads. GitHub keeps only its public half.
+3. **Install App** ▸ your account ▸ **Only select repositories** ▸ the
+   repositories agents work on.
+4. In Chappa'Ai, Settings ▸ Credentials, on the service: enter the App ID,
+   choose the `.pem` file (or paste its text) and **Import key**; this asks
+   for your security key. The key goes to the system keychain and is never
+   shown again; replacing or removing it asks again. Delete the downloaded
+   file afterwards. **Test** makes a token and shows "GitHub App: <name>,
+   installed on <account>" (never the token).
+5. Protect the default branch (Settings ▸ Branches, or a ruleset): require a
+   pull request with at least one approving review. An app cannot approve
+   its own pull request, so an agent cannot merge its own work; you review
+   and merge.
+
+Without an app, use a `gh` login instead: drop `githubApp:` and add
+`login: [auth, login]` under `cli:`, then **Log in** in Settings.
+
 ## Safety model
 
 A cloned repository can name any command. The rule: nothing a repository

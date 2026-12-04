@@ -216,6 +216,7 @@ pub fn redact(text: &str, secret: &str) -> String {
 pub fn auth_header(def: &HttpDef, token: &str) -> (String, String) {
     match def.auth {
         Auth::Bearer => ("Authorization".into(), format!("Bearer {token}")),
+        Auth::Token => ("Authorization".into(), format!("token {token}")),
         Auth::Basic => {
             let user = def.user.as_deref().unwrap_or("");
             (
