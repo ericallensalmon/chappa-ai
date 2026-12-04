@@ -103,7 +103,12 @@ impl KeyGate for AppGate {
         }
     }
 
-    fn approve_credential(&self, target: &str, hash: &str, description: &str) -> Result<(), String> {
+    fn approve_credential(
+        &self,
+        target: &str,
+        hash: &str,
+        description: &str,
+    ) -> Result<(), String> {
         let Some(g) = self.gate() else { return Ok(()) };
         g.require(
             &Action {

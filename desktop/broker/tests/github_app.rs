@@ -5,7 +5,6 @@
 //! comes back, never reaches the audit log and never stays in the CLI's
 //! profile.
 
-use std::io::Read as _;
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

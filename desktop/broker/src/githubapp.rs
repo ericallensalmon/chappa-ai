@@ -252,10 +252,8 @@ pub fn repo_of(call: &Call) -> Result<Option<Repo>, String> {
                             .map(String::as_str)
                             .ok_or("`--repo` needs owner/repo")?,
                     )
-                } else if let Some(v) = a.strip_prefix("--repo=") {
-                    Some(v)
                 } else {
-                    None
+                    a.strip_prefix("--repo=")
                 };
                 if let Some(v) = value {
                     if found.is_some_and(|f| f != v) {
@@ -414,12 +412,16 @@ struct TokenKey {
     repo: Option<String>,
 }
 
+/// The installations found by repository: (host, app id, owner/repo) →
+/// (installation id, until when it is trusted).
+type Installs = HashMap<(String, u64, String), (u64, u64)>;
+
 /// Mints installation tokens and keeps each until shortly before it
 /// expires.
 #[derive(Default)]
 pub struct Minter {
     tokens: Mutex<HashMap<TokenKey, Minted>>,
-    installations: Mutex<HashMap<(String, u64, String), (u64, u64)>>,
+    installations: Mutex<Installs>,
 }
 
 impl Minter {
@@ -616,7 +618,7 @@ impl Minter {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn installs(&self) -> std::sync::MutexGuard<'_, HashMap<(String, u64, String), (u64, u64)>> {
+    fn installs(&self) -> std::sync::MutexGuard<'_, Installs> {
         self.installations.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
