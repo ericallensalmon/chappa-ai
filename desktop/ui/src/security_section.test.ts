@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { SecuritySection, settingOf, switchHint, switchOf } from "./security_section";
+import type * as ipc from "./ipc";
+import { SecuritySection, configLines, settingOf, switchHint, switchOf } from "./security_section";
 import { SettingsStore, type SettingsApi, defaultSettings } from "./settings";
 
 function store(): { store: SettingsStore; sets: Array<Record<string, unknown>> } {
@@ -109,5 +110,45 @@ describe("a gitleaks config inside an open project", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(again.element.querySelector('[data-role="configHint"]')!.textContent).toContain(`Not used: ${refused}`);
     again.dispose();
+  });
+});
+
+describe("the configs in effect", () => {
+  const configs: ipc.ConfigInEffectDto[] = [
+    { layer: "built-in", path: null, state: "used", detail: "always used, by every scan." },
+    { layer: "settings", path: "/cfg/repo.toml", state: "used", detail: "Added to the built-in rules." },
+    { layer: "workspace", path: "/w/tools/g.toml", state: "not-trusted", detail: "Named by the workspace file, which is not trusted." },
+    { layer: "projects", path: null, state: "used", detail: "A project's own config." },
+  ];
+
+  it("names each layer, built-in rules first, with its file", () => {
+    expect(configLines(configs)).toEqual([
+      "Built-in rules: always used, by every scan.",
+      "This setting (/cfg/repo.toml): Added to the built-in rules.",
+      "Workspace file (/w/tools/g.toml): Named by the workspace file, which is not trusted.",
+      "Projects: A project's own config.",
+    ]);
+  });
+
+  it("lists them under the config, a layer not in use called out", async () => {
+    const { store: s } = store();
+    await s.load();
+    const info = vi.fn(async () => ({ found: true, program: "/usr/bin/gitleaks", effectiveEnabled: true, configs }));
+    const section = new SecuritySection({ settings: s, scannerInfo: info });
+    document.body.appendChild(section.element);
+    section.activate();
+    await Promise.resolve();
+    await Promise.resolve();
+    const list = section.element.querySelector<HTMLElement>('[data-role="configsInEffect"]')!;
+    const layers = [...list.querySelectorAll<HTMLElement>("[data-layer]")].map((l) => [l.dataset.layer, l.dataset.state]);
+    expect(layers).toEqual([
+      ["built-in", "used"],
+      ["settings", "used"],
+      ["workspace", "not-trusted"],
+      ["projects", "used"],
+    ]);
+    expect(list.querySelector<HTMLElement>('[data-layer="workspace"]')!.style.color).toBe("var(--ui-notice)");
+    expect(list.textContent).toContain("each added on top of the ones before it");
+    section.dispose();
   });
 });

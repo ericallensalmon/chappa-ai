@@ -22,11 +22,12 @@
 //! | every [`RESCAN_EVERY`] | the bound worktrees' files whose size or modification time changed since their last scan (and the commits, when HEAD moved) | on a background thread, never a request |
 //! | every [`FULL_RESCAN_SECS`] at most | everything above again, in full | the same thread |
 //!
-//! The scanner is gitleaks on `PATH` ([`GitleaksOnPath`]), with the
-//! gitleaks config the app passes (`--gitleaks-config`, from its Settings)
-//! or the same built-in default the app uses; without one, a stack that
-//! declares `secrets:` reads as `error` (see below) and one that does not
-//! reads as `unscanned`.
+//! The scanner is gitleaks on `PATH` ([`GitleaksOnPath`]), with the same
+//! built-in rules the app uses and the gitleaks configs the app passes
+//! (`--gitleaks-config`, from its Settings, and the trusted config the
+//! chappa.yml starting the runner names) added to them; without gitleaks,
+//! a stack that declares `secrets:` reads as `error` (see below) and one
+//! that does not reads as `unscanned`.
 //!
 //! # Paths and the one baseline
 //!
@@ -166,15 +167,17 @@ pub trait ScannerSource {
     }
 }
 
-/// gitleaks on `PATH`, the default, with the config chosen in this order
-/// ([`stack_core::safety::secrets::config::choose`]): the project's own
-/// (`serve --project-gitleaks-config` with the hash the person trusted,
-/// re-read and re-hashed for every scan and used only while it matches),
-/// else the one the app's Settings name (`serve --gitleaks-config`), else
-/// stack-core's [`DEFAULT_CONFIG`](stack_core::safety::secrets::gitleaks::DEFAULT_CONFIG),
-/// which the app uses too when nothing is set. Both are passed on to every
-/// job, so the app's pre-agent scan and every scan here use the same rules.
-/// No other config file in a scanned tree is ever read.
+/// gitleaks on `PATH`, the default, with the configs layered
+/// ([`stack_core::safety::secrets::config::compose`]): stack-core's
+/// [`DEFAULT_CONFIG`](stack_core::safety::secrets::gitleaks::DEFAULT_CONFIG)
+/// always (the app uses it too), the one the app's Settings name
+/// (`serve --gitleaks-config`) added to it, and the one the chappa.yml that
+/// starts this runner names (`serve --project-gitleaks-config` with the hash
+/// the person trusted, re-read and re-hashed for every scan and added only
+/// while it matches, see [`stack_core::safety::secrets::config::choose`]).
+/// Both are passed on to every job, so the app's pre-agent scan and every
+/// scan here use the same rules. No other config file in a scanned tree is
+/// ever read.
 #[derive(Debug, Clone, Default)]
 pub struct GitleaksOnPath {
     pub config: Option<PathBuf>,

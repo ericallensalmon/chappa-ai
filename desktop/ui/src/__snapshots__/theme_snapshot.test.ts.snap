@@ -103,6 +103,8 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-badge-bar-item.deferred{opacity:.75;}
 .chappa-badge-bar-item.expanded.deferred{box-shadow:0 0 0 2px #8b949e;}
 .chappa-badge-bar-item:hover{opacity:1;}
+.chappa-badge-bar-item.file-problem{position:relative;opacity:1;box-shadow:0 0 0 2px #f85149;}
+.chappa-badge-bar-item .chappa-file-problem-marker{position:absolute;top:-4px;right:-4px;line-height:1;}
 .chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px #e6e8ec;}
 .chappa-badge-bar-add{width:32px;height:32px;border:1px solid #262a31;border-radius:8px;background:#16181d;color:#8b949e;font:16px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
 .chappa-badge-bar-add:hover{background:#1d2127;color:#d6d8dc;}
@@ -301,6 +303,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-process-star{flex:none;border:0;background:none;color:#565b64;font-size:12px;line-height:1;cursor:pointer;padding:0 2px;border-radius:3px;}
 .chappa-process-star:hover{color:#d6d8dc;}
 .chappa-process-star.on{color:#f0b429;}
+.chappa-project-yml-error.has-problem{border:0;padding:0;background:none;font:inherit;}
 .chappa-project-yml-error{display:none;margin:0 2px 8px;padding:6px 8px;border:1px solid #5c2f2f;border-radius:6px;background:#2a1717;color:#f0a0a0;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;}
 .chappa-panel-host{display:none;flex:1 1 auto;min-width:0;min-height:0;}
 .chappa-panel-host.active{display:block;}
@@ -1034,6 +1037,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "input[secretScanProgram] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
     "input[secretScanConfig] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
     "div.chappa-security-config-hint[configHint] => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62); flex: 1 1 100%;",
+    "div.chappa-security-configs[configsInEffect] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px;",
     "input[idleThresholdMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[timerConfirmMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[timerDeliveryTimeoutMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",

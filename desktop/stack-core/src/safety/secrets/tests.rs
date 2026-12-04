@@ -1295,6 +1295,87 @@ fn real_gitleaks_layers_a_project_config_on_the_app_config_or_the_settings_one()
     assert!(found.contains(&("house-marker".into(), 4)), "{found:?}");
     assert!(found.contains(&("github-pat".into(), 2)), "{found:?}");
     assert!(!found.iter().any(|(_, l)| *l == 1), "{found:?}");
+    assert!(
+        found.contains(&("inline-credential-assignment".into(), 3)),
+        "the app's own rule stays under a Settings config too: {found:?}"
+    );
+}
+
+/// A Settings config extends the app's rules instead of replacing them: a
+/// repository's own `.gitleaks.toml` named there still lets the app's
+/// inline-credential rule fire, while its allowlist lets its known value and
+/// its fixtures through. Real gitleaks.
+#[test]
+fn real_gitleaks_keeps_the_built_in_rules_under_a_settings_config_and_honours_its_allowlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let Some(mut scanner) = real_gitleaks(&work) else {
+        return;
+    };
+    let root = dir.path().join("tree");
+    // Assembled at run time: no source line holds a credential.
+    let known = planted_token();
+    let pw = ["Zq", "84", "hk", "Lw"].concat();
+    write(
+        &root,
+        "f.txt",
+        &format!("sample = {known}\nDB_PASSWORD={pw}\n"),
+    );
+    write(&root, "fixtures/k.txt", &format!("DB_PASSWORD={pw}\n"));
+    let files = [PathBuf::from("f.txt"), PathBuf::from("fixtures/k.txt")];
+    let rules = |s: &GitleaksScanner| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = s
+            .scan_files(&root, &files)
+            .unwrap()
+            .into_iter()
+            .map(|f| match f.location {
+                Location::Source { file, line, .. } => (
+                    f.rule,
+                    format!("{}:{}", file.display(), line.unwrap_or(0)).replace('\\', "/"),
+                ),
+                _ => unreachable!(),
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    // The built-in rules alone find all three.
+    let alone = rules(&scanner);
+    assert!(
+        alone.contains(&(
+            "inline-credential-assignment".into(),
+            "fixtures/k.txt:1".into()
+        )),
+        "{alone:?}"
+    );
+    assert!(alone.iter().any(|(_, at)| at == "f.txt:1"), "{alone:?}");
+
+    // A repository's config, as a Settings config, in the older single
+    // allowlist form (gitleaks refuses it beside the app's list form, so
+    // layering must turn it into one entry of the list).
+    let settings = dir.path().join("repo.gitleaks.toml");
+    std::fs::write(
+        &settings,
+        format!(
+            "title = \"repo\"\n[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''^fixtures/''']\nregexes = ['''^{known}$''']\n"
+        ),
+    )
+    .unwrap();
+    scanner.config = Some(settings);
+    let found = rules(&scanner);
+    assert!(
+        found.contains(&("inline-credential-assignment".into(), "f.txt:2".into())),
+        "the app's inline-credential rule still fires: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, at)| at.starts_with("fixtures/")),
+        "the config's path allowlist is honoured: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, at)| at == "f.txt:1"),
+        "its allowlist lets the known value through: {found:?}"
+    );
 }
 
 // ------------------------------------------- what the scanned tree controls

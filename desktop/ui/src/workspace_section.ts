@@ -2,7 +2,8 @@
 // workspace commands.
 //
 // One file per app profile, chosen here (Choose / Change / Unlink). It has
-// the shape of a project's chappa.yml limited to name, processes and stacks;
+// the shape of a project's chappa.yml limited to name, processes, secretScan
+// and stacks;
 // its commands start at launch once its content is trusted, its sources are
 // connected by the app, and its stacks serve every project that has none of
 // its own. Trust works as a project's: the prompt lists exactly what the file
@@ -12,8 +13,18 @@
 // The file's commands are listed read-only: they are edited in the file, or
 // from their row in the sidebar's Workspace group (written back to the file
 // as it is on disk). The app-only commands keep their own group.
+//
+// A file that is not loaded is shown as an error block (see file_problems):
+// what it means, what is wrong and how to fix it, with Open file.
 
-import type { TrustPromptData, WorkspaceCommandDto, WorkspaceFileStatusDto, WorkspaceTrustDto } from "./ipc";
+import { problemBlock } from "./file_problems";
+import type {
+  FileProblemDto,
+  TrustPromptData,
+  WorkspaceCommandDto,
+  WorkspaceFileStatusDto,
+  WorkspaceTrustDto,
+} from "./ipc";
 import { SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** What the app lends the section. Every call is the app's own flow. */
@@ -32,12 +43,44 @@ export interface WorkspaceSettingsApi {
   /** After a link, unlink or trust: the app re-reads its rows and starts what
    *  a trust answer names. */
   changed(start: string[]): Promise<void>;
+  /** Open a file that is not loaded at its line; absent: no button. */
+  openFile?(problem: FileProblemDto): void;
+}
+
+/** The problem of a status that does not load: the described one, or the
+ *  bare reason when the app sent only that. No status (no workspace state
+ *  answered) has none. */
+export function statusProblem(s: WorkspaceFileStatusDto | null | undefined): FileProblemDto | null {
+  if (!s) return null;
+  if (s.problem) return s.problem;
+  if (!s.error) return null;
+  return {
+    kind: "workspace",
+    file: s.path ?? s.setting ?? "",
+    message: s.error,
+    hint: null,
+    key: null,
+    line: null,
+    contentHash: null,
+  };
+}
+
+/** The line about the file's gitleaks config, when it names one. */
+export function scanConfigLine(s: WorkspaceFileStatusDto): string | null {
+  const c = s.scanConfig;
+  if (!c) return null;
+  const head = `secretScan.config: ${c.rel}`;
+  if (c.state === "used") {
+    return `${head}, used by the stack runner this file starts (the worktrees of its stacks), on top of the built-in rules and the Settings config.`;
+  }
+  if (c.state === "not-trusted") return `${head}, not used until you trust the file.`;
+  return `${head}, not used: ${c.reason ?? "it cannot be read"}.`;
 }
 
 /** The one-line state of the linked file. */
 export function fileStateLine(s: WorkspaceFileStatusDto): string {
-  if (!s.path) return s.error ? `Not loaded: ${s.error}` : "No workspace file is linked.";
-  if (s.error) return `Not loaded: ${s.error}`;
+  if (!s.path) return s.error ? "Not loaded." : "No workspace file is linked.";
+  if (s.error) return "Not loaded.";
   if (s.trusted) return "Trusted: its auto-start commands start at launch and its sources are connected.";
   return "Not trusted: nothing in it starts, its sources are not connected and its stacks are read-only until you review and trust it.";
 }
@@ -56,9 +99,9 @@ export class WorkspaceSection {
     this.element.className = "chappa-workspace-section";
     const file = settingsSection(
       "Workspace file",
-      "A file shaped like chappa.yml (name, processes, stacks) whose commands belong to no project: they start " +
-        "at launch, their sources feed the views, and its stacks serve every project without stacks of its own. " +
-        "Paths in it are relative to its folder and must stay inside it.",
+      "A file shaped like chappa.yml (name, processes, secretScan, stacks) whose commands belong to no project: " +
+        "they start at launch, their sources feed the views, and its stacks serve every project without stacks of " +
+        "its own. Paths in it are relative to its folder and must stay inside it.",
     );
     const fileCmds = settingsSection(
       "From the workspace file",
@@ -125,10 +168,20 @@ export class WorkspaceSection {
     }
     const state = hint(fileStateLine(s));
     state.dataset.role = "workspaceState";
+    const problem = statusProblem(s);
+    const open = this.api.openFile?.bind(this.api);
     this.fileCard.append(
       settingsRow(s.name ? `File (${s.name})` : "File", where),
-      settingsBlock(state, buttons, this.note),
+      problem
+        ? settingsBlock(problemBlock(problem, open ? { open } : {}), buttons, this.note)
+        : settingsBlock(state, buttons, this.note),
     );
+    const scan = scanConfigLine(s);
+    if (scan) {
+      const line = hint(scan);
+      line.dataset.role = "workspaceScanConfig";
+      this.fileCard.appendChild(settingsBlock(line));
+    }
     if (s.clashes.length > 0) {
       this.fileCard.appendChild(
         settingsBlock(
@@ -141,9 +194,9 @@ export class WorkspaceSection {
     this.fileCard.appendChild(
       settingsBlock(
         hint(
-          "Trust covers the file, the stack definitions it serves and the bytes of the scripts its auto-start " +
-            "commands run inside its folder: a script changed after you trusted the file starts nothing until you " +
-            "review it again.",
+          "Trust covers the file, the stack definitions it serves, the gitleaks config it names and the bytes of " +
+            "the scripts its auto-start commands run inside its folder: any of them changed after you trusted the " +
+            "file starts nothing until you review it again.",
         ),
       ),
     );

@@ -67,6 +67,16 @@ a_build_context_file_too_large_to_scan_leaves_the_scan_unfinished
 a_build_context_that_sends_git_warns_without_reading_it_or_failing
 real_gitleaks_uses_a_trusted_project_config_and_falls_back_when_it_changes
 
+# Scan configs are layered, never swapped: the built-in rules (gitleaks'
+# defaults and the inline-credential rules) stay under a Settings, project
+# or workspace config, whose allowlists apply on top; a broken layer fails
+# the scan rather than being skipped.
+a_settings_config_and_a_project_config_extend_the_built_in_rules
+turned_off_rules_are_listed_and_the_composed_config_turns_them_off_below
+a_settings_config_is_read_with_the_files_it_extends_two_levels_deep
+real_gitleaks_keeps_the_built_in_rules_under_a_settings_config_and_honours_its_allowlists
+real_gitleaks_layers_a_project_config_on_the_app_config_or_the_settings_one
+
 # Session ids, prompts and terminal input cannot smuggle options or keys.
 session_id_shape_is_one_plain_word
 a_matched_id_of_the_wrong_shape_is_dropped
@@ -335,7 +345,9 @@ a_bad_control_url_is_never_repeated_in_the_error
 # file or the setting changes; its paths stay inside its folder; agents read
 # its commands' status and nothing more; unlink stops and disconnects; an
 # in-app save never drops or trusts an external edit.
-a_workspace_file_holds_only_name_processes_and_stacks
+a_workspace_file_holds_only_name_processes_secret_scan_and_stacks
+a_workspace_files_scan_config_is_trusted_with_it_and_a_change_asks_again
+a_workspace_files_scan_config_is_trusted_with_it_and_used_by_its_stack_runner
 workspace_file_paths_must_stay_inside_its_folder
 workspace_file_paths_through_a_link_out_of_the_folder_are_refused @unix
 a_save_that_would_store_an_escaping_path_writes_nothing

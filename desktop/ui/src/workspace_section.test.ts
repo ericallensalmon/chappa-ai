@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import type { WorkspaceCommandDto, WorkspaceFileStatusDto } from "./ipc";
-import { WorkspaceSection, fileStateLine, type WorkspaceSettingsApi } from "./workspace_section";
+import type { FileProblemDto, WorkspaceCommandDto, WorkspaceFileStatusDto } from "./ipc";
+import { WorkspaceSection, fileStateLine, scanConfigLine, statusProblem, type WorkspaceSettingsApi } from "./workspace_section";
 
 const FLUSH = async (): Promise<void> => {
   for (let i = 0; i < 6; i++) await Promise.resolve();
@@ -83,7 +83,7 @@ describe("Workspace settings section", () => {
     expect(fileStateLine(NONE)).toBe("No workspace file is linked.");
     expect(fileStateLine(UNTRUSTED)).toMatch(/nothing in it starts/);
     expect(fileStateLine({ ...UNTRUSTED, trusted: true })).toMatch(/start at launch/);
-    expect(fileStateLine({ ...UNTRUSTED, error: "bad key" })).toBe("Not loaded: bad key");
+    expect(fileStateLine({ ...UNTRUSTED, error: "bad key" })).toBe("Not loaded.");
   });
 
   it("chooses a file, links it and tells the app", async () => {
@@ -153,6 +153,58 @@ describe("Workspace settings section", () => {
     const text = s.element.textContent ?? "";
     expect(text).toContain("cannot run: working_dir leaves the folder");
     expect(text).toContain("Not run: dup");
-    expect(text).toContain("a script changed after you trusted the file starts nothing until you review it again");
+    expect(text).toContain("any of them changed after you trusted the file starts nothing until you review it again");
+  });
+
+  it("shows a file that is not loaded as an error with its meaning, the fix, the line and Open file", async () => {
+    const problem: FileProblemDto = {
+      kind: "workspace",
+      file: "/w/team.yml",
+      message: "team.yml: a workspace file holds only name, processes, secretScan, stacks; `icon` is not allowed here",
+      hint: "`icon` belongs in a project's chappa.yml, not in a workspace file: move it there or remove it.",
+      key: "icon",
+      line: 5,
+      contentHash: "c1",
+    };
+    const api = { ...fakeApi({ ...UNTRUSTED, error: problem.message, problem, trustHash: null, prompt: null }), openFile: vi.fn() };
+    const s = new WorkspaceSection(api);
+    await FLUSH();
+    const block = s.element.querySelector<HTMLElement>(".chappa-file-problem")!;
+    expect(block).not.toBeNull();
+    expect(block.getAttribute("role")).toBe("alert");
+    expect(block.style.cssText).toContain("var(--ui-danger-bg)");
+    expect(block.querySelector('[data-role="problemTitle"]')?.textContent).toBe(
+      "This file is not loaded: nothing from it runs until it is fixed.",
+    );
+    expect(block.querySelector('[data-role="problemHint"]')?.textContent).toContain("belongs in a project's chappa.yml");
+    expect(block.querySelector('[data-role="problemWhere"]')?.textContent).toContain("/w/team.yml:5");
+    block.querySelector<HTMLButtonElement>('[data-action="openProblemFile"]')!.click();
+    expect(api.openFile).toHaveBeenCalledWith(problem);
+    // No muted state line restating it, and no trust button for a file that does not load.
+    expect(s.element.querySelector('[data-role="workspaceState"]')).toBeNull();
+    expect(action(s, "trustWorkspaceFile")).toBeNull();
+  });
+
+  it("an old answer with only the reason still shows the error block", async () => {
+    const s = new WorkspaceSection(fakeApi({ ...UNTRUSTED, error: "team.yml: bad", trustHash: null, prompt: null }));
+    await FLUSH();
+    expect(statusProblem({ ...UNTRUSTED, error: "team.yml: bad" })?.message).toBe("team.yml: bad");
+    expect(statusProblem(UNTRUSTED)).toBeNull();
+    expect(statusProblem(undefined)).toBeNull();
+    expect(s.element.querySelector(".chappa-file-problem")?.textContent).toContain("team.yml: bad");
+    expect(s.element.querySelector('[data-action="openProblemFile"]')).toBeNull();
+  });
+
+  it("says where the file's gitleaks config applies and whether it is used", async () => {
+    const used = { ...UNTRUSTED, trusted: true, scanConfig: { rel: "tools/g.toml", path: "/w/tools/g.toml", state: "used" as const, reason: null } };
+    expect(scanConfigLine(used)).toContain("used by the stack runner this file starts");
+    expect(scanConfigLine({ ...used, scanConfig: { ...used.scanConfig, state: "not-trusted" } })).toContain("not used until you trust the file");
+    expect(scanConfigLine({ ...used, scanConfig: { ...used.scanConfig, state: "not-used", reason: "it must keep gitleaks' default rules" } })).toContain(
+      "not used: it must keep gitleaks' default rules",
+    );
+    expect(scanConfigLine(UNTRUSTED)).toBeNull();
+    const s = new WorkspaceSection(fakeApi(used));
+    await FLUSH();
+    expect(s.element.querySelector('[data-role="workspaceScanConfig"]')?.textContent).toContain("secretScan.config: tools/g.toml");
   });
 });
