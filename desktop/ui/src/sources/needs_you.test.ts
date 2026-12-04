@@ -11,6 +11,7 @@ import {
   type TerminalAttention,
 } from "./needs_you";
 import { fixture, payload, pr, prsBody } from "./test-utils";
+import { fakeAsk } from "../broker_fake";
 
 const empty: NeedsYouInput = { terminals: [], work: [], prs: null, attention: [], terminalsSection: false };
 const term = (key: string, over: Partial<TerminalAttention> = {}): TerminalAttention => ({
@@ -33,6 +34,31 @@ describe("buildNeedsYou", () => {
     expect(m.count).toBe(0);
     // No Work source and no PRs view: only the terminals keep theirs.
     expect(buildNeedsYou({ terminals: [], work: [], prs: null, attention: [] }).sections.map((s) => s.id)).toEqual(["terminals"]);
+  });
+
+  it("a broker call waiting for the person is a counted row of its own, titled by its sentence made visible, first on the page", () => {
+    const m = buildNeedsYou({
+      ...empty,
+      terminals: [term("a", { attention: "agent-waiting" })],
+      terminalsSection: true,
+      brokerAsks: [
+        fakeAsk({ id: "c1", say: "Comment on pull request #4\u200b\n", highlight: false, ageSecs: 30, actor: { kind: "agent", label: "agent 2 (claude)" } }),
+        fakeAsk({ id: "c2", say: "gh secret list", guess: true, highlight: false, ageSecs: 3900, service: "github" }),
+      ],
+    });
+    expect(m.sections.map((s) => s.id)).toEqual(["broker", "terminals"]);
+    const [one, two] = m.sections[0].rows;
+    expect(m.sections[0].title).toBe("Calls waiting for your approval");
+    expect(one).toMatchObject({ id: "broker:c1", kind: "broker", brokerAsk: "c1", counted: true, tone: "warn", opens: null, actions: [] });
+    expect(one.title).toBe("Comment on pull request #4\\u{200b}\u240a");
+    expect(one.detail).toBe("agent 2 (claude) · through forge · waiting just now");
+    expect(one.badge).toEqual({ text: "approval", tone: "warn" });
+    // A call no rule knows is a guess at what it does, so it is flagged.
+    expect(two.badge).toEqual({ text: "not in the policy", tone: "bad" });
+    expect(two.detail).toBe("agent 3 (claude) · project shop · through github · waiting 1 h 5 min");
+    expect(m.count).toBe(3);
+    // Decided or expired: gone, and the section with it.
+    expect(buildNeedsYou({ ...empty, brokerAsks: [] }).sections).toEqual([]);
   });
 
   it("nothing in, nothing to show, a zero badge", () => {

@@ -301,6 +301,9 @@ export type AgentRuntimeDto =
       /** The stack's TLS root certificate (never its key). */
       tls_root?: string | null;
       tty?: boolean;
+      /** How the agent's worktree is mounted (default `writable`);
+       *  `read-only` for a reviewer that only reads the code. */
+      worktree?: "writable" | "read-only";
     };
 
 /**

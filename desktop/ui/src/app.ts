@@ -2442,7 +2442,13 @@ export class App {
     });
     this.unsubscribeCenter = this.center.subscribe(() => this.updateBellBadge());
     this.brokerAsks = opts.brokerAsks ?? appBrokerAsks;
-    this.unsubscribeBroker = this.brokerAsks.onNew((ask) => this.noteBrokerAsk(ask));
+    const offNew = this.brokerAsks.onNew((ask) => this.noteBrokerAsk(ask));
+    // The waiting calls are Needs you rows: the list changing repaints it.
+    const offList = this.brokerAsks.subscribe(() => this.renderNeedsYou());
+    this.unsubscribeBroker = () => {
+      offNew();
+      offList();
+    };
     // In-app modals, never the webview's native dialogs — those render the
     // origin ("localhost:5173 says") and ignore the app palette entirely.
     this.confirmClose =
@@ -7744,6 +7750,7 @@ export class App {
         ...deps,
         selectTerminal: (key) => this.selectAttentionRow(key),
         openView: (target, key, sourceId) => this.openViewAt(target, key, sourceId),
+        openBrokerAsk: (id) => void this.brokerAsks.open(id),
       });
       mount(this.needsYouView);
     }
@@ -7904,6 +7911,7 @@ export class App {
       attention: data.payloadsFor("attention"),
       needsUpdate: data.needsUpdate(),
       agentSettings: [...this.agentSettings.values()],
+      brokerAsks: this.brokerAsks?.pending ?? [],
     });
     this.needsYouModel = model;
     this.renderRailViews();

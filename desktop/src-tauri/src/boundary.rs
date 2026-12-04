@@ -565,6 +565,7 @@ mod tests {
             stack_host: None,
             tls_root: None,
             tty: true,
+            worktree: Default::default(),
         }
     }
 

@@ -728,8 +728,30 @@ describe("stack jobs setting and contained tools", () => {
       stack_host: null,
       tls_root: null,
       tty: true,
+      worktree: "writable",
     });
     expect(runtimeSummary(saved.runtime)).toBe("contained: node:22");
+    s.dispose();
+  });
+
+  it("a contained tool can mount its worktree read-only for a reviewer, saved with the tool and shown back", async () => {
+    const { api, host, section: s } = await section([]);
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    field<HTMLInputElement>(modal, "image").value = "reviewer:1";
+    const toggle = field<HTMLInputElement>(modal, "worktree_read_only");
+    expect(toggle.checked).toBe(false);
+    expect(modal.textContent).toContain("Read-only worktree (reviewers)");
+    toggle.checked = true;
+    action(modal, "saveAgent").click();
+    await FLUSH();
+    const saved = api.tools()[0];
+    expect(saved.runtime).toMatchObject({ kind: "contained", image: "reviewer:1", worktree: "read-only" });
+    expect(runtimeSummary(saved.runtime)).toBe("contained (read-only worktree): reviewer:1");
     s.dispose();
   });
 

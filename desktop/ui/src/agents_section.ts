@@ -145,6 +145,11 @@ export const CONTAINED_HINT_WINDOWS =
   "mounted in. The CLI's own login is kept in a podman volume for this tool, separate from your own CLI " +
   "config: it holds a token for your model account, which the container can use only through the model API.";
 
+/** The tooltip of a contained tool's read-only worktree switch. */
+export const READ_ONLY_WORKTREE_HINT =
+  "The agent's worktree is mounted read-only: it reads the code and changes none of it (a reviewer). Its " +
+  "own home in the login volume stays writable, and it still asks the broker for anything outside.";
+
 /** Podman's state and starting its machine (Tauri by default). */
 export interface ContainedEngineApi {
   state(): Promise<ContainedEngineStateDto>;
@@ -1022,6 +1027,14 @@ export class AgentsSection {
     egressInput.dataset.field = "egress";
     const stackHostInput = textInput("stack_host", contained?.stack_host ?? "", "stack hostname (optional)");
     const tlsRootInput = textInput("tls_root", contained?.tls_root ?? "", "the stack's root certificate file (optional)");
+    // Read-only only takes away (the agent can no longer change its
+    // worktree), so it is saved with the tool like any field, no key.
+    const readOnlyToggle = document.createElement("input");
+    readOnlyToggle.type = "checkbox";
+    readOnlyToggle.checked = contained?.worktree === "read-only";
+    readOnlyToggle.dataset.field = "worktree_read_only";
+    readOnlyToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
+    readOnlyToggle.title = READ_ONLY_WORKTREE_HINT;
     const containedHint = document.createElement("div");
     containedHint.className = "chappa-agent-contained-hint";
     containedHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
@@ -1165,6 +1178,7 @@ export class AgentsSection {
       field("Model servers", modelsBox),
       field("Stack host", stackHostInput),
       field("Stack TLS root", tlsRootInput),
+      field("Read-only worktree (reviewers)", readOnlyToggle),
       field("", containedHint),
       field("Podman", engineLine),
     );
@@ -1566,6 +1580,7 @@ export class AgentsSection {
           stack_host: stackHostInput.value.trim() || null,
           tls_root: tlsRootInput.value.trim() || null,
           tty: true,
+          worktree: readOnlyToggle.checked ? "read-only" : "writable",
         };
       } else {
         runtime = { kind: "host" };

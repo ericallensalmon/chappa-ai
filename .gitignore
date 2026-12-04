@@ -16,3 +16,6 @@ node_modules/
 .idea/
 .DS_Store
 Thumbs.db
+
+# The stack runner's working folder (item worktrees, job logs, snapshots)
+.work/

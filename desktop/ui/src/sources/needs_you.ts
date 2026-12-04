@@ -2,6 +2,10 @@
 // a notification. Pure (no DOM, no ipc).
 //
 // Needs you is built by the app, not served by any one source. Its rows:
+//  - calls to outside services waiting for the person's approval in the
+//    credential broker (the same list the waiting pill counts), read by
+//    their sentence, never by the raw command; a click opens that call's
+//    approval window, as its notification does, and nothing opens it unasked;
 //  - terminals and agents that want the user: the attention the rail and the
 //    dashboard already derive (an agent waiting or a program reporting
 //    `blocked` outranks a bell; `done` / `failed` sit at bell rank until the
@@ -20,14 +24,16 @@
 // Work items, terminals and pull requests always have their section (with
 // a line saying nothing waits) while their view is in play, so an empty
 // section reads as "checked, nothing", not as "missing".
-// The rail badge counts the rows that wait on a decision: agents waiting
-// and programs blocked, Work approvals, PRs and source attention. A
+// The rail badge counts the rows that wait on a decision: broker calls
+// waiting, agents waiting and programs blocked, Work approvals, PRs and
+// source attention. A
 // terminal at bell rank (a bell, or a program that reported done / failed)
 // is listed but not counted: a stray `\a` should not keep a number on the
 // rail.
 
 import { attentionText, type CardAttention } from "../dashboard";
 import type * as ipc from "../ipc";
+import { visibleText } from "../visible";
 import { environmentNews } from "./environment_model";
 import { prCopyId, type CopyData } from "./copy_menu";
 import {
@@ -77,7 +83,7 @@ export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -101,6 +107,8 @@ export interface NeedsYouRow {
   actions: (ActionTarget & { only?: readonly string[] })[];
   /** Terminal rows: the rail key a click selects. */
   terminalKey?: string;
+  /** Broker rows: the waiting call a click opens the approval window for. */
+  brokerAsk?: string;
   opens: Opens;
   /** An app-side action (not a source's), drawn as one button. */
   local?: { label: string; run: () => void };
@@ -140,6 +148,50 @@ export interface NeedsYouInput {
   terminalsSection?: boolean;
   /** Agent settings files git would commit, with the app's own action. */
   agentSettings?: AgentSettingsWarning[];
+  /** The broker's calls waiting for the person (the waiting pill's list). */
+  brokerAsks?: readonly ipc.BrokerPendingDto[];
+}
+
+/** "just now", "2 min", "1 h 5 min". */
+export function waitedText(secs: number): string {
+  const m = Math.floor(Math.max(0, secs) / 60);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+}
+
+/** The section for broker calls waiting for the person: one row each, its
+ *  title the call's sentence (what the rule or the app says it does, made
+ *  visible character for character: these words come from a project file or
+ *  an agent's call, and must read as what they are), who asks, through which
+ *  service and how long it has waited. The exact command is in the approval
+ *  window the row opens. */
+export function brokerSection(asks: readonly ipc.BrokerPendingDto[]): NeedsYouSection | null {
+  if (!asks.length) return null;
+  return {
+    id: "broker",
+    title: "Calls waiting for your approval",
+    rows: asks.map((a) => ({
+      id: `broker:${a.id}`,
+      kind: "broker",
+      title: visibleText(a.say),
+      detail: [
+        visibleText(a.actor.label),
+        a.actor.project ? `project ${visibleText(a.actor.project)}` : null,
+        `through ${visibleText(a.service)}`,
+        `waiting ${waitedText(a.ageSecs)}`,
+      ].filter(Boolean).join(" · "),
+      badge: { text: a.guess ? "not in the policy" : "approval", tone: a.highlight || a.guess ? "bad" : "warn" },
+      tone: a.highlight ? "bad" : "warn",
+      folded: false,
+      counted: true,
+      sourceId: null,
+      sourceLabel: null,
+      actions: [],
+      opens: null,
+      brokerAsk: a.id,
+    })),
+  };
 }
 
 /** One agent settings file warning as Needs you lists it. */
@@ -276,6 +328,9 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
     noteStale(p);
     return true;
   };
+
+  const broker = brokerSection(input.brokerAsks ?? []);
+  if (broker) sections.push(broker);
 
   const settingsFiles = agentSettingsSection(input.agentSettings ?? []);
   if (settingsFiles) sections.push(settingsFiles);

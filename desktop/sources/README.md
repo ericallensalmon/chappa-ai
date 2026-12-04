@@ -993,8 +993,8 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:5055/chappa/v1/manifest
 
 ## GitHub source
 
-`github/` is a real source: it serves the Work and PRs views for the
-GitHub account the `gh` CLI is logged in to. It asks `gh api graphql` for the
+`github/` is a real source: it serves the Work, PRs and Environment views
+for the GitHub account the `gh` CLI is logged in to. It asks `gh api` for the
 data, so neither the app nor the source ever holds a GitHub token.
 
 Requirements: `gh` on `PATH` (or named by `GH_BIN`, an absolute path) and
@@ -1029,8 +1029,33 @@ What it serves:
   PRs are the item's `prs`, which the Work view joins to the PRs view.
   No `folder` (the source cannot know where a checkout lives) and no
   local workflow. Each item has one link action, "Open on GitHub".
+- `GET /api/env`: the GitHub Actions runs of the repositories the other
+  views cover, as an Environment entry titled "GitHub CI". The
+  repositories are the ones named in `CHAPPA_GITHUB_CI_REPOS` (`owner/repo`,
+  comma or space separated; anything else is left out and named in a
+  notice), then those of your open PRs, then those of the issues assigned
+  to you, at most 8. For each: the latest run of every workflow on the
+  default branch, and on each of your open PR branches (up to 10 per
+  repository). One group per repository, one row per workflow and branch:
+  "CI · main", "CI · PR #12". The row's state is its run's (queued or
+  running: starting; success: ran ok; failure, timed out or a startup
+  failure: failed; cancelled, skipped and the like: stopped), its duration
+  in the uptime column, the branch, event, start time and the failing jobs'
+  names in its hint, and links to the run and each failing job on
+  github.com, built from the repository and the ids (a URL in GitHub's
+  answer is never used). A failed run has one more action, "Re-run failed
+  jobs" (`mutates`, with a question): the source runs it only with
+  `confirmed: true` and an `X-Chappa-Actor` of `human:…`, and only for a
+  row it listed as failed in its last answer; the run id comes from that
+  row, never from the request. A repository or branch name is checked or
+  percent-encoded before it becomes part of a `gh api` path, so no name
+  can point gh at another endpoint. The runs are asked for only once the
+  Environment view is polled, on their own clock
+  (`CHAPPA_GITHUB_CI_REFRESH_SECONDS`, default the same as below); a
+  failed run's jobs are looked up once per attempt.
 - Link actions (the PR, its files, its checks) and one endpoint action,
-  `refresh`, which changes nothing on GitHub.
+  `refresh`, which changes nothing on GitHub (on Environment it refreshes
+  the runs).
 
 GitHub is asked at most once a minute (`CHAPPA_GITHUB_REFRESH_SECONDS`)
 however often the app polls; the last list is served with

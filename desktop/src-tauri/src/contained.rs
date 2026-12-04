@@ -684,6 +684,7 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         stack_host,
         tls_root,
         tty,
+        worktree: access,
     } = &l.tool.runtime
     else {
         return Err(format!("{REFUSAL_LEAD} not a contained tool"));
@@ -875,6 +876,7 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         gateway_image: GATEWAY_IMAGE.into(),
         gateway_bin: helpers.gateway.clone(),
         worktree: resolved(l.worktree),
+        worktree_read_only: *access == crate::agent_tools::WorktreeAccess::ReadOnly,
         link,
         standin_dir: root.join("bin"),
         login_volume: plan::login_volume(l.tool.id),
@@ -1203,6 +1205,7 @@ mod tests {
             stack_host: None,
             tls_root: None,
             tty: true,
+            worktree: Default::default(),
         };
         assert!(validate_runtime(&rt("node:22", &["api.example.com", "*.registry.test"])).is_ok());
         assert!(validate_runtime(&rt("", &[])).is_err());

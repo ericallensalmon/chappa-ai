@@ -233,7 +233,23 @@ pub enum Runtime {
         /// `-it` (default true). False = `-i` only.
         #[serde(default = "default_true")]
         tty: bool,
+        /// How the agent's worktree is mounted. `read-only` suits a
+        /// reviewer: it reads the code and writes nothing of the host. Only
+        /// tightens what the agent can do, so saving it asks for no key.
+        #[serde(default)]
+        worktree: WorktreeAccess,
     },
+}
+
+/// How a contained agent's worktree is mounted into its container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorktreeAccess {
+    /// The agent may change its worktree (the default).
+    #[default]
+    Writable,
+    /// The agent may only read it.
+    ReadOnly,
 }
 
 fn default_true() -> bool {
@@ -1718,6 +1734,34 @@ mod tests {
             serde_json::from_str::<SessionCapture>(r#"{"kind":"announced"}"#).unwrap(),
             SessionCapture::Announced
         );
+    }
+
+    /// A contained tool saved before the worktree option reads as writable;
+    /// `read-only` is stored as written and read back.
+    #[test]
+    fn a_contained_tools_worktree_is_writable_unless_it_says_read_only() {
+        let old: Runtime =
+            serde_json::from_str(r#"{"kind":"contained","image":"img:1","egress":[],"tty":true}"#)
+                .unwrap();
+        let Runtime::Contained { worktree, .. } = &old else {
+            panic!("{old:?}")
+        };
+        assert_eq!(*worktree, WorktreeAccess::Writable);
+        let ro: Runtime =
+            serde_json::from_str(r#"{"kind":"contained","image":"img:1","worktree":"read-only"}"#)
+                .unwrap();
+        let Runtime::Contained { worktree, .. } = &ro else {
+            panic!("{ro:?}")
+        };
+        assert_eq!(*worktree, WorktreeAccess::ReadOnly);
+        assert_eq!(
+            serde_json::to_value(&ro).unwrap()["worktree"],
+            serde_json::json!("read-only")
+        );
+        assert!(serde_json::from_str::<Runtime>(
+            r#"{"kind":"contained","image":"img:1","worktree":"sometimes"}"#
+        )
+        .is_err());
     }
 
     /// The regex capture: one capture group, trimmed, empty matches

@@ -8848,6 +8848,58 @@ describe("credential broker asks", () => {
     panelDispose(app);
     root.remove();
   });
+
+  it("a waiting broker call is a Needs you row read by its sentence, counted, opening its window on a click and gone once decided", async () => {
+    const { api } = stubApi();
+    const broker = new FakeBroker(fakeState(), []);
+    const asks = new BrokerAsks(broker, () => true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false, brokerAsks: asks });
+    await app.mount();
+    const tab = root.querySelector<HTMLButtonElement>('.chappa-activity-bar .chappa-nav-tab[data-tab="attention"]')!;
+    const badge = (): string => tab.querySelector(".chappa-nav-badge")?.textContent ?? "";
+    expect(badge()).toBe("");
+    broker.pendingValue = [
+      fakeAsk({
+        id: "ask-9",
+        say: "Open a pull request in owner/repo from the branch fix\u202e",
+        actor: { kind: "agent", label: "agent 4 (pi)", project: "shop" },
+        exact: { argv: ["gh", "pr", "create", "--repo", "owner/repo", "--head", "fix"] },
+        ageSecs: 125,
+      }),
+    ];
+    await asks.start();
+    await FLUSH();
+    expect(badge()).toBe("1");
+    // Nothing opened by itself.
+    expect(document.querySelector("[data-role=brokerAsk]")).toBeNull();
+    tab.click();
+    const needs = root.querySelector<HTMLElement>('.chappa-stack > .chappa-source-view[data-view="attention"]')!;
+    const row = needs.querySelector<HTMLElement>('.chappa-needs-row[data-id="broker:ask-9"]')!;
+    expect(row).not.toBeNull();
+    const title = row.querySelector<HTMLElement>(".chappa-sv-title")!.textContent!;
+    // The sentence, its invisible character shown; never the raw command.
+    expect(title).toBe("Open a pull request in owner/repo from the branch fix\\u{202e}");
+    expect(row.textContent).not.toContain("pr create");
+    expect(row.querySelector(".chappa-sv-detail")!.textContent).toBe("agent 4 (pi) · project shop · through forge · waiting 2 min");
+    // A click opens that call's approval window, as its notification does.
+    row.querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    await FLUSH();
+    const box = document.querySelector<HTMLElement>("[data-role=brokerAsk]")!;
+    expect(box).not.toBeNull();
+    expect(box.querySelector("[data-role=brokerSay]")!.textContent).toContain("Open a pull request in owner/repo");
+    box.querySelector<HTMLButtonElement>("[data-role=brokerLater]")!.click();
+    await FLUSH();
+    // Decided elsewhere (or expired): the row and the count go.
+    broker.pendingValue = [];
+    broker.emitPendingChanged();
+    await FLUSH();
+    expect(needs.querySelector('.chappa-needs-row[data-id="broker:ask-9"]')).toBeNull();
+    expect(badge()).toBe("");
+    panelDispose(app);
+    root.remove();
+  });
 });
 
 // --- a command's pane is its card: never a TERMINALS row, and exactly the

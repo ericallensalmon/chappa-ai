@@ -607,6 +607,11 @@ an_agents_socket_takes_only_that_agents_token @unix
 the_broker_socket_answers_nothing_but_the_broker @unix
 a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_for_the_person @unix
 a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker @linux
+# A tool whose worktree is read-only (a reviewer) gets it mounted read-only
+# and writes nothing of it; the default stays writable.
+a_read_only_worktree_is_mounted_read_only_and_nothing_else_changes
+a_contained_tools_worktree_is_writable_unless_it_says_read_only
+a_read_only_worktree_cannot_be_written_from_inside_and_the_default_can @linux
 
 # Contained agents on Windows (podman machine): the gateway reaches the app
 # over one TCP link per agent that takes only the session's secret and is
@@ -942,6 +947,11 @@ a call that starts waiting is announced, never opened by itself, and opens from 
 the waiting list does not open the window while the app's window is not focused
 the window takes the gate's state: under the Unprotected policy it says nothing about a key
 a waiting broker call is announced with what it is and never opens its approval window by itself
+# On Needs you a waiting call reads as its sentence with every invisible
+# character shown, never as the raw command, and opens its window only on a
+# click.
+a waiting broker call is a Needs you row read by its sentence, counted, opening its window on a click and gone once decided
+a broker call waiting for the person is a counted row of its own, titled by its sentence made visible, first on the page
 a token is write-only: the field is emptied when sent and the tab says only set or not set
 adding a personal service shows the loosening warning, names the key only while the gate is on, and adds nothing when cancelled
 a personal service reaches https only, plain http only on this computer, and never carries credentials in its URL
@@ -1020,4 +1030,11 @@ job registries show the public defaults when none are stored and a refused chang
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up
 a gh in the folder the source was started in never runs
+# The CI view: names that become `gh api` paths are checked or encoded,
+# links are built, never copied, and a re-run is the person's confirmed call
+# on a run the source listed.
+a repository name from the environment never reaches gh unless it is plain owner/repo
+a branch reaches gh encoded, so it can never change the endpoint
+links are built from the checked repository and ids, never taken from the answer
+re-running failed jobs needs the person, a confirmation and a failed run this source listed
 the checker passes only when every listed test ran and passed

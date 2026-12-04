@@ -42,6 +42,9 @@ export interface NeedsYouViewDeps extends SourceViewDeps {
   /** Open another view at an item of `sourceId` (when the row has one);
    *  false when that view is not available. */
   openView(view: string, key: string, sourceId?: string): boolean;
+  /** Open the approval window of a waiting broker call, exactly as its
+   *  notification does (the window refuses when the app is not in front). */
+  openBrokerAsk?(id: string): void;
 }
 
 export interface NeedsYouViewInput {
@@ -104,6 +107,7 @@ function injectStyles(): void {
 /** What a row's title does on click, as a tooltip. */
 export function opensTitle(row: NeedsYouRow): string {
   if (row.kind === "terminal") return `Go to ${row.title}`;
+  if (row.kind === "broker") return "Open the approval window";
   const o = row.opens;
   if (!o) return row.title;
   if ("url" in o) return `Open ${o.url}`;
@@ -299,6 +303,7 @@ export class NeedsYouView {
   }
 
   private canOpen(row: NeedsYouRow): boolean {
+    if (row.kind === "broker") return !!row.brokerAsk && !!this.deps.openBrokerAsk;
     return row.kind === "terminal" ? !!row.terminalKey : row.opens !== null && !!row.sourceId;
   }
 
@@ -315,6 +320,10 @@ export class NeedsYouView {
   private open(row: NeedsYouRow): void {
     if (row.kind === "terminal" && row.terminalKey) {
       this.deps.selectTerminal(row.terminalKey);
+      return;
+    }
+    if (row.kind === "broker") {
+      if (row.brokerAsk) this.deps.openBrokerAsk?.(row.brokerAsk);
       return;
     }
     const o: Opens = row.opens;

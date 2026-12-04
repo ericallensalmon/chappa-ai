@@ -135,8 +135,9 @@ Settings ▸ Sources.
   mode with its commit and ref, uptime, probe, links) in folding groups,
   with each row's actions on hover and a page with everything about it.
 
-Bundled: a GitHub source (`desktop/sources/github`: issues assigned to you
-and your pull requests, through the `gh` CLI, so no token is held) and a
+Bundled: a GitHub source (`desktop/sources/github`: issues assigned to you,
+your pull requests, and the GitHub Actions runs of their repositories on the
+Environment view, through the `gh` CLI, so no token is held) and a
 fixture source that serves every view from JSON files. Writing your own, in
 any language: [`desktop/sources/README.md`](desktop/sources/README.md).
 

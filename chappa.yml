@@ -1,7 +1,17 @@
-# Chappa'Ai's own project file: this repo's single command, the desktop app
-# in dev mode. It earns a permanent entry because the process OWNER kills the
-# whole tree on stop, where a shell-launched run leaks its vite child on port
-# 5173. One-off runs (vitest, cargo test) still happen from a shell.
+# Chappa'Ai's own project file. The app asks you to trust it before anything
+# here runs, and again whenever it changes.
+#
+# - `chappa-ai dev`: the desktop app in dev mode. It runs under the app so
+#   that stopping it ends the whole tree (a shell-launched run leaks its vite
+#   child on port 5173).
+# - `github`: the bundled GitHub source (Work: issues assigned to you; PRs;
+#   Environment: GitHub Actions runs). It runs `gh`, so it is trusted by its
+#   folder; `gh` keeps its own login.
+# - `stack`: the stack runner, serving the `dev` stack below (the webview's
+#   dev server as a component, and the jobs agents run their tests with).
+#   Built from this repository the first time it starts.
+# - `broker`: what agents may ask GitHub for through the credential broker
+#   (log `gh` in once from Settings ▸ Credentials).
 name: chappa-ai
 processes:
   chappa-ai dev:
@@ -11,3 +21,187 @@ processes:
     auto_restart: false
     restart_when_changed: []
     env: {}
+  github:
+    command: [node, desktop/sources/github/index.mjs]
+    source:
+      root: desktop/sources
+      needs: [child_process]      # it runs `gh`
+    auto_start: true
+    auto_restart: false
+    restart_when_changed: []
+    env: {}
+  stack:
+    command: [cargo, run, -q, --manifest-path, desktop/Cargo.toml, -p, chappa-stack, --, serve]
+    source: {}
+    auto_start: true
+    auto_restart: false
+    restart_when_changed: []
+    env: {}
+  # The webview's dev server on a port of its own (5180), so it never meets
+  # the one `chappa-ai dev` starts on 5173. The `dev` stack runs it.
+  ui-dev:
+    command: [npm, run, dev, --, --port, "5180"]
+    working_dir: desktop/ui
+    auto_start: false
+    auto_restart: false
+    restart_when_changed: []
+    env: {}
+
+stacks:
+  dev:
+    slots: { count: 1, portBase: 5180, portStride: 100 }
+    # What a contained agent tool names as its stack host: inside the
+    # agent's container it resolves to the app's gateway.
+    hostname: chappa-ui.test
+    groups:
+      ui: { engine: process }
+    components:
+      ui:
+        group: ui
+        driver: process
+        command: ui-dev
+        modes:
+          dev: { repo: . }
+        ports: 1
+        probe: { url: "http://localhost:{port:ui}/", rule: web }
+        outputs:
+          url: "http://localhost:{port:ui}"
+        # Jobs run from a snapshot of the asking agent's worktree (tracked
+        # and untracked files, never ignored ones), read-only at /src, in a
+        # fresh container; nothing of this computer is mounted. `registries`
+        # reaches the package registries on your list (npm and crates.io by
+        # default) through the app's proxy, and nothing else. The source is
+        # read-only, so each step copies it to /tmp/w first.
+        jobs:
+          # The webview's unit tests, with a JUnit report.
+          test-ui:
+            engine: podman
+            image: docker.io/library/node:22-bookworm-slim
+            network: registries
+            caches: { npm: /root/.npm }
+            memoryMb: 4096
+            cpus: 2
+            timeout: 30m
+            steps:
+              - shell: /bin/bash
+                run: >-
+                  set -eo pipefail;
+                  cp -r /src /tmp/w && cd /tmp/w/desktop/ui;
+                  npm ci --no-audit --no-fund;
+                  npx vitest run --maxWorkers=2 --reporter=default --reporter=junit
+                  --outputFile.junit=/out/reports/vitest-junit.xml
+            reports: ["reports/**"]
+          # The webview's type check.
+          check-ui:
+            engine: podman
+            image: docker.io/library/node:22-bookworm-slim
+            network: registries
+            caches: { npm: /root/.npm }
+            memoryMb: 4096
+            cpus: 2
+            timeout: 20m
+            steps:
+              - shell: /bin/bash
+                run: >-
+                  set -eo pipefail;
+                  cp -r /src /tmp/w && cd /tmp/w/desktop/ui;
+                  npm ci --no-audit --no-fund;
+                  npx tsc --noEmit 2>&1 | tee /out/tsc.txt
+            artifacts: ["tsc.txt"]
+          # The engine crates' tests (no webview, no window system). The
+          # first run pulls a large image, downloads the crates and builds
+          # from scratch: expect several GB and many minutes. The registry
+          # and the build folder stay in named volumes for the next run.
+          test-core:
+            engine: podman
+            image: docker.io/library/rust:1-bookworm
+            network: registries
+            caches: { cargo: /usr/local/cargo/registry, build: /cache/target }
+            env:
+              CARGO_TARGET_DIR: /cache/target
+              CARGO_TERM_COLOR: never
+            memoryMb: 8192
+            cpus: 4
+            timeout: 90m
+            steps:
+              - shell: /bin/bash
+                run: >-
+                  set -eo pipefail;
+                  cp -r /src /tmp/w && cd /tmp/w/desktop;
+                  cargo test --locked -p term-core -p stack-core -p project-model --no-fail-fast
+                  2>&1 | tee /out/cargo-test.txt
+            artifacts: ["cargo-test.txt"]
+
+broker:
+  services:
+    # The GitHub CLI, logged in once from Settings ▸ Credentials (its login
+    # stays in the broker's own profile, apart from yours). It runs outside
+    # any checkout, so calls name the repository (`--repo owner/repo`).
+    # Reads go through; anything that writes waits for you, with the
+    # sentence below in the approval window; the rest is refused (printing
+    # a credential and logging in or out are refused whatever this says).
+    github:
+      cli:
+        program: gh
+        login: [auth, login]
+        profile_env: [GH_CONFIG_DIR]
+        timeout: 120
+      rules:
+        - allow: pr {verb:view|list|checks|diff|status} *
+          say: Read pull requests on GitHub (gh pr {verb})
+          kind: read
+        - allow: run {verb:list|view} *
+          say: Read GitHub Actions runs (gh run {verb})
+          kind: read
+        - allow: issue {verb:view|list} *
+          say: Read issues on GitHub (gh issue {verb})
+          kind: read
+        - allow: repo view *
+          say: Read a repository on GitHub
+          kind: read
+        - gate: pr create --repo {repo} --head {branch} *
+          say: Open a pull request in {repo} from the branch {branch}
+          kind: change
+        - gate: pr create *
+          say: Open a pull request on GitHub (the title, body and branches are in the command)
+          kind: change
+        - gate: pr comment {pr:number} *
+          say: Comment on pull request #{pr}
+          kind: change
+        - gate: pr comment *
+          say: Comment on a pull request
+          kind: change
+        - gate: pr review {pr:number} --comment *
+          say: Post a review with comments on pull request #{pr}
+          kind: change
+        - gate: pr review {pr:number} --request-changes *
+          say: Ask for changes on pull request #{pr} in a review
+          kind: change
+        - gate: pr review *
+          say: Post a review on a pull request (its kind is in the command)
+          kind: change
+        - deny: pr review {pr:number} --approve *
+          say: Approve pull request #{pr}
+        - gate: issue comment {issue:number} *
+          say: Comment on issue #{issue}
+          kind: change
+        - gate: run rerun {run:number} *
+          say: Run GitHub Actions run {run} again
+          kind: change
+        - gate: workflow run {workflow} *
+          say: Start the GitHub Actions workflow {workflow}
+          kind: change
+        # Never through the broker: raw API calls (any method, no readable
+        # sentence), secrets and variables, merges, logins, keys and the
+        # CLI's own config.
+        - deny: api *
+        - deny: secret *
+        - deny: variable *
+        - deny: auth *
+        - deny: pr merge *
+        - deny: repo {verb:delete|edit|rename|archive} *
+        - deny: ssh-key *
+        - deny: gpg-key *
+        - deny: config *
+        - deny: extension *
+        - deny: alias *

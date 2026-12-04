@@ -114,6 +114,7 @@ pub fn fx() -> Fx {
                         stack_host: None,
                         tls_root: None,
                         tty: true,
+                        worktree: Default::default(),
                     },
                     worktree: std::path::PathBuf::from("/work"),
                 },
@@ -677,6 +678,7 @@ fn the_boundary_holds(tcp: bool) {
         gateway_image: "docker.io/library/alpine:3.20".into(),
         gateway_bin: bins.join("chappa-gateway"),
         worktree: work.clone(),
+        worktree_read_only: false,
         link,
         standin_dir: bin_dir,
         login_volume: format!("chappa-login-{id}"),
@@ -931,6 +933,7 @@ fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
         stack_host: None,
         tls_root: None,
         tty: false,
+        worktree: Default::default(),
     };
     let tools = AgentToolsState::with_path(root.join("agent_tools.json"));
     let own = tools
@@ -1002,6 +1005,7 @@ fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
         gateway_image: "docker.io/library/alpine:3.20".into(),
         gateway_bin: bins.join("chappa-gateway"),
         worktree: work.clone(),
+        worktree_read_only: false,
         link: contain::plan::Link::Sockets {
             socket_dir: sock_dir,
             gateway_dir: root.join("gw"),
@@ -1079,4 +1083,123 @@ fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
         state.registry.list_rows().is_empty(),
         "nothing was started on the host"
     );
+}
+
+/// What a reviewer's container can do with its worktree.
+#[cfg(target_os = "linux")]
+const WORKTREE_PROBE: &str = r#"
+say() { echo "$1=$2"; }
+test -f /work/hello.txt && say read yes || say read no
+(echo changed > /work/hello.txt) 2>/dev/null && say overwrite yes || say overwrite no
+(touch /work/new.txt) 2>/dev/null && say create yes || say create no
+(mkdir /work/sub) 2>/dev/null && say mkdir yes || say mkdir no
+(echo x > "$HOME/login") 2>/dev/null && say home yes || say home no
+"#;
+
+/// A tool whose worktree is read-only (a reviewer) reads its worktree and
+/// writes none of it: no change, no new file, no folder, while its own home
+/// (the login volume) stays writable. The negative control is the same
+/// agent with the default, which writes all three. Real rootless podman
+/// (`CHAPPA_TEST_PODMAN=1`, static builds in `CHAPPA_TEST_STATIC_BIN`);
+/// elsewhere it skips.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_worktree_cannot_be_written_from_inside_and_the_default_can() {
+    use contain::engine::Engine as _;
+    if std::env::var("CHAPPA_TEST_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: CHAPPA_TEST_PODMAN is not 1");
+        return;
+    }
+    let bins =
+        PathBuf::from(std::env::var("CHAPPA_TEST_STATIC_BIN").expect("CHAPPA_TEST_STATIC_BIN"));
+    for read_only in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("hello.txt"), "hi").unwrap();
+        let sock_dir = root.join("sock");
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let _gw = contain::host::GatewayHost::start(contain::host::HostConfig::new(
+            root.join("gw"),
+            Vec::new(),
+            std::collections::BTreeSet::new(),
+        ))
+        .unwrap();
+        let id = format!(
+            "w{}{}",
+            std::process::id(),
+            if read_only { "r" } else { "w" }
+        );
+        let spec = contain::plan::Spec {
+            id: id.clone(),
+            engine: "podman".into(),
+            host: contain::plan::HostOs::Unix,
+            image: "docker.io/library/alpine:3.20".into(),
+            gateway_image: "docker.io/library/alpine:3.20".into(),
+            gateway_bin: bins.join("chappa-gateway"),
+            worktree: work.clone(),
+            worktree_read_only: read_only,
+            link: contain::plan::Link::Sockets {
+                socket_dir: sock_dir,
+                gateway_dir: root.join("gw"),
+            },
+            standin_dir: bin_dir,
+            login_volume: format!("chappa-login-{id}"),
+            stack_host: None,
+            tls_root: None,
+            env_names: Vec::new(),
+            program: "sh".into(),
+            args: vec!["-c".into(), WORKTREE_PROBE.into()],
+            tty: false,
+            keep: Vec::new(),
+            models: Vec::new(),
+        };
+        let plan = contain::plan::plan(&spec).unwrap();
+        let engine = contain::engine::Cli {
+            program: "podman".into(),
+            env: Vec::new(),
+        };
+        let _ = engine.run(&["pull".into(), "-q".into(), spec.image.clone()]);
+        struct Clean<'a>(&'a contain::engine::Cli, &'a contain::plan::Plan, String);
+        impl Drop for Clean<'_> {
+            fn drop(&mut self) {
+                contain::engine::cleanup(self.0, self.1);
+                let _ = self
+                    .0
+                    .run(&["volume".into(), "rm".into(), "-f".into(), self.2.clone()]);
+            }
+        }
+        let _clean = Clean(&engine, &plan, spec.login_volume.clone());
+        contain::engine::start(&engine, &plan).unwrap();
+        let out = Command::new("podman")
+            .args(&plan.run_agent)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let got = |k: &str| -> String {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{k}=")))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no {k} in:\n{text}\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                })
+                .to_owned()
+        };
+        let can = if read_only { "no" } else { "yes" };
+        assert_eq!(got("read"), "yes", "read_only={read_only}");
+        assert_eq!(got("overwrite"), can, "read_only={read_only}");
+        assert_eq!(got("create"), can, "read_only={read_only}");
+        assert_eq!(got("mkdir"), can, "read_only={read_only}");
+        assert_eq!(got("home"), "yes", "read_only={read_only}");
+        let hello = std::fs::read_to_string(work.join("hello.txt")).unwrap();
+        assert_eq!(hello, if read_only { "hi" } else { "changed\n" });
+        assert_eq!(work.join("new.txt").exists(), !read_only);
+        assert_eq!(work.join("sub").is_dir(), !read_only);
+    }
 }

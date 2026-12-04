@@ -143,6 +143,9 @@ pub struct Spec {
     pub gateway_bin: PathBuf,
     /// The agent's worktree, the one folder it may write.
     pub worktree: PathBuf,
+    /// The worktree is mounted read-only: the agent reads the code and
+    /// writes nothing of the host (a reviewer).
+    pub worktree_read_only: bool,
     /// How the gateway and the agent's sockets reach the app.
     pub link: Link,
     /// App side: the stand-ins.
@@ -839,7 +842,11 @@ pub fn plan(spec: &Spec) -> Result<Plan, String> {
     };
     run_agent.extend([
         "-v".into(),
-        bind(&src.worktree, WORK_DIR, "rw"),
+        bind(
+            &src.worktree,
+            WORK_DIR,
+            if spec.worktree_read_only { "ro" } else { "rw" },
+        ),
         "-v".into(),
         sockets,
         "-v".into(),
@@ -978,6 +985,7 @@ mod tests {
             gateway_image: "docker.io/library/alpine:3.20".into(),
             gateway_bin: "/opt/app/chappa-gateway".into(),
             worktree: "/home/p/code/shop".into(),
+            worktree_read_only: false,
             link: Link::Sockets {
                 socket_dir: "/run/user/1000/chappa/a1b2c3/sock".into(),
                 gateway_dir: "/run/user/1000/chappa/a1b2c3/gw".into(),
@@ -1069,6 +1077,39 @@ mod tests {
             .unwrap();
         assert_eq!(p.run_agent[image + 1], "claude");
         assert_eq!(p.run_agent.last().unwrap(), "x");
+    }
+
+    /// A read-only worktree leaves the agent no writable host folder at all;
+    /// everything else of the plan stays as it is (the negative control: the
+    /// same spec writable mounts it `rw`).
+    #[test]
+    fn a_read_only_worktree_is_mounted_read_only_and_nothing_else_changes() {
+        let writable = plan(&spec()).unwrap();
+        let ro = plan(&Spec {
+            worktree_read_only: true,
+            ..spec()
+        })
+        .unwrap();
+        let m = mounts(&ro.run_agent);
+        assert_eq!(m[0], "/home/p/code/shop:/work:ro");
+        assert!(!m.iter().any(|v| v.ends_with(":rw")), "{m:?}");
+        assert_eq!(mounts(&writable.run_agent)[0], "/home/p/code/shop:/work:rw");
+        let same: Vec<String> = ro
+            .run_agent
+            .iter()
+            .map(|w| w.replace("/work:ro", "/work:rw"))
+            .collect();
+        assert_eq!(same, writable.run_agent);
+        // On a Windows host too.
+        let win = plan(&Spec {
+            worktree_read_only: true,
+            ..win_spec()
+        })
+        .unwrap();
+        assert_eq!(
+            mounts(&win.run_agent)[0],
+            "/mnt/c/Users/p/code/shop:/work:ro"
+        );
     }
 
     #[test]
