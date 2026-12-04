@@ -9,8 +9,9 @@ use crate::authenticator::{
 use crate::grant::{verify_grant, Grant, SignedGrant};
 use crate::roots::Roots;
 use crate::state::{
-    change_challenge, entry_hash, registration_challenge, verify_entry, verify_log, Credential,
-    CredentialApi, Entry, GateLog, Settings, StateBody, VerifiedState, VERSION,
+    change_challenge, change_verification, entry_hash, registration_challenge, verify_entry,
+    verify_log, Credential, CredentialApi, Entry, GateLog, Settings, StateBody, VerifiedState,
+    VERSION,
 };
 use crate::verify::Asserted;
 use crate::{now_secs, GateError};
@@ -139,6 +140,7 @@ pub fn change(
         client_data_json: client_data(Ceremony::Get, &challenge),
         allow: current.credential_ids(),
         timeout_ms: DIALOG_TIMEOUT_MS,
+        user_verification: change_verification(&current.body, &body),
     })?;
     let entry = Entry {
         body,
@@ -193,14 +195,17 @@ pub fn approve(
     if allow.is_empty() {
         return Err(GateError::refused("no registered key may approve this").into());
     }
+    let need = state.verification_for(grant.kind);
     let assertion = auth.assert(&AssertRequest {
         client_data_json: client_data(Ceremony::Get, &grant.challenge()),
         allow,
         timeout_ms: DIALOG_TIMEOUT_MS,
+        user_verification: need,
     })?;
     let last = last_count(&assertion.credential_id);
     let signed = SignedGrant { grant, assertion };
     verify_grant(state, &signed, now_secs())?;
-    let asserted = state.verify_assertion(&signed.assertion, &signed.grant.challenge(), last)?;
+    let asserted =
+        state.verify_assertion(&signed.assertion, &signed.grant.challenge(), last, need)?;
     Ok((signed, asserted))
 }

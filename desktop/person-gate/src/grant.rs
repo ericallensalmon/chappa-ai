@@ -103,6 +103,37 @@ impl ActionKind {
         }
     }
 
+    /// Whether approving this weakens a protection: it lets agents or jobs
+    /// reach further than before (more outside services, more tool
+    /// arguments, host jobs, host folders, registries, model servers) or
+    /// changes the gate itself (keys, settings, off). These need the key's
+    /// PIN or fingerprint as well as a touch. Everything else is an
+    /// everyday approval of one thing the person is looking at (trusting
+    /// content they reviewed, acknowledging a finding, one call, one job,
+    /// one move, one destructive stack action), which a touch approves.
+    ///
+    /// An exhaustive match, so a new kind cannot be added without deciding.
+    pub fn is_security_change(self) -> bool {
+        match self {
+            ActionKind::TrustProject
+            | ActionKind::TrustSource
+            | ActionKind::AckSecretScan
+            | ActionKind::AckDataSafety
+            | ActionKind::DestructiveStack
+            | ActionKind::PersonMove
+            | ActionKind::BrokerCall
+            | ActionKind::HostJob => false,
+            ActionKind::ToolArgs
+            | ActionKind::ChangeGate
+            | ActionKind::BrokerLoosen
+            | ActionKind::AgentJobs
+            | ActionKind::JobMounts
+            | ActionKind::JobRegistries
+            | ActionKind::ModelEndpoints
+            | ActionKind::BrokerCredential => true,
+        }
+    }
+
     /// What the person is asked to approve, in words.
     pub fn verb(self) -> &'static str {
         match self {
@@ -193,7 +224,8 @@ pub struct SignedGrant {
 
 /// Verify a signed grant against the gate's current keys: signed by a key
 /// still registered (and of an accepted kind), over this grant's own hash,
-/// not expired at `now`.
+/// not expired at `now`, with user verification when its kind or the
+/// gate's PIN setting asks for it ([`VerifiedState::verification_for`]).
 pub fn verify_grant(
     state: &VerifiedState,
     sg: &SignedGrant,
@@ -202,5 +234,10 @@ pub fn verify_grant(
     if sg.grant.expiry.is_some_and(|e| now > e) {
         return Err(GateError::refused("the approval has expired"));
     }
-    state.verify_assertion(&sg.assertion, &sg.grant.challenge(), 0)
+    state.verify_assertion(
+        &sg.assertion,
+        &sg.grant.challenge(),
+        0,
+        state.verification_for(sg.grant.kind),
+    )
 }

@@ -13,13 +13,14 @@ import {
   UNATTESTED_TEXT,
   UNPROTECTED_TEXT,
   askTouch,
+  changePromptOf,
   formatCountdown,
   offerSetup,
   setupChoice,
   setupChoices,
   waitingLabel,
 } from "./touch_gate";
-import { GateSection, RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine, unattestedLine } from "./gate_section";
+import { GateSection, RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, pinText, requireLabel, statusLine, unattestedLine } from "./gate_section";
 
 function request(over: Partial<ipc.GatePendingDto> = {}): ipc.GatePendingDto {
   return {
@@ -273,5 +274,108 @@ describe("no typed secrets, and the administrator's way out", () => {
     section.render(status({ state: "on", uncountedKeys: ["Windows Hello"] }));
     expect(line.style.display).toBe("");
     expect(line.textContent).toContain("Not counted: Windows Hello");
+  });
+});
+
+describe("asking for the PIN", () => {
+  it("shows the PIN setting, sends it with the other settings, and says Windows Hello always verifies", async () => {
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(status({ state: "on", touchWindowMinutes: 5, platform: "windows" }));
+    const select = section.element.querySelector<HTMLSelectElement>('[data-role="gatePin"]')!;
+    expect(select.value).toBe("security-changes");
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Only for security changes", "Always"]);
+    const text = section.element.querySelector<HTMLElement>("[data-pin-text]")!;
+    expect(text.textContent).toContain("Windows Hello always verifies");
+    expect(text.textContent).toContain("is itself a security change");
+    expect(pinText("linux")).toContain("touch only");
+    expect(pinText("macos")).toContain("Touch ID always verifies");
+
+    invoke.mockResolvedValue(status({ state: "on", touchWindowMinutes: 5, pinAlways: true }));
+    select.value = "always";
+    select.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(invoke).toHaveBeenCalledWith("gate_set_settings", {
+      touchWindowMinutes: 5,
+      requireSecurityKey: false,
+      pinAlways: true,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(select.value).toBe("always");
+
+    // Other settings keep the PIN setting as it is.
+    invoke.mockClear();
+    invoke.mockResolvedValue(status({ state: "on", touchWindowMinutes: 1, pinAlways: true }));
+    const win = section.element.querySelector<HTMLSelectElement>('[data-role="gateWindow"]')!;
+    win.value = "1";
+    win.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(invoke).toHaveBeenCalledWith("gate_set_settings", {
+      touchWindowMinutes: 1,
+      requireSecurityKey: false,
+      pinAlways: true,
+    });
+  });
+
+  it("an older status without the field reads as only for security changes", () => {
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(status({ state: "on" }));
+    expect(section.element.querySelector<HTMLSelectElement>('[data-role="gatePin"]')!.value).toBe("security-changes");
+  });
+});
+
+describe("what the touch prompt names", () => {
+  const never = () => ({
+    approve: vi.fn(() => new Promise<void>(() => undefined)),
+    cancel: vi.fn(async () => undefined),
+    dismiss: vi.fn(async () => undefined),
+  });
+  const line = (text: string) =>
+    [...document.querySelectorAll<HTMLElement>("div, p")].find((e) => e.textContent === text) ?? null;
+
+  it("shows the words the backend chose for the request, and the general wording from an older backend", () => {
+    void askTouch(request({ prompt: "Touch your security key and enter its PIN" }), never());
+    const box = document.querySelector<HTMLElement>("[data-role=touchPrompt]")!;
+    expect(box.textContent).toContain("Touch your security key and enter its PIN.");
+    expect(box.textContent).not.toContain("Windows Hello");
+    document.body.replaceChildren();
+
+    void askTouch(request({ prompt: "Confirm with Windows Hello" }), never());
+    expect(document.querySelector("[data-role=touchPrompt]")!.textContent).not.toContain("security key");
+    document.body.replaceChildren();
+
+    // A request without its own words (an older backend): the general wording.
+    void askTouch(request(), never());
+    expect(document.querySelector("[data-role=touchPrompt]")!.textContent).toContain(`${TOUCH_PROMPT}.`);
+  });
+
+  it("a change of the gate shows the change prompt, falling back to the everyday one, then the general wording", () => {
+    const pin = "Touch your security key and enter its PIN";
+    expect(changePromptOf(status({ prompt: "Touch your security key", changePrompt: pin }))).toBe(pin);
+    expect(changePromptOf(status({ prompt: "Confirm with Windows Hello" }))).toBe("Confirm with Windows Hello");
+    expect(changePromptOf(status({ prompt: "" }))).toBe(TOUCH_PROMPT);
+    expect(changePromptOf(null)).toBe(TOUCH_PROMPT);
+
+    invoke.mockImplementation(() => new Promise(() => undefined));
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(status({ state: "on", prompt: "Touch your security key", changePrompt: pin }));
+    // A change of the touch window is a change of the gate: the PIN too.
+    const win = section.element.querySelector<HTMLSelectElement>('[data-role="gateWindow"]')!;
+    win.value = "5";
+    win.dispatchEvent(new Event("change"));
+    expect(line(`${pin}.`)).not.toBeNull();
+    // Only turning "ask for the PIN always" on takes a touch.
+    section.render(status({ state: "on", prompt: "Touch your security key", changePrompt: pin }));
+    const select = section.element.querySelector<HTMLSelectElement>('[data-role="gatePin"]')!;
+    select.value = "always";
+    select.dispatchEvent(new Event("change"));
+    expect(line("Touch your security key.")).not.toBeNull();
+    // An older status without either: the general wording.
+    section.render(status({ state: "on", prompt: undefined as unknown as string }));
+    win.value = "1";
+    win.dispatchEvent(new Event("change"));
+    expect(line(`${TOUCH_PROMPT}.`)).not.toBeNull();
   });
 });

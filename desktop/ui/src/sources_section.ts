@@ -60,11 +60,33 @@ export interface SourcesSectionOptions {
   store: SourcesStore;
   /** Where the trust dialog mounts. Defaults to document.body. */
   modalContainer?: HTMLElement;
+  /** Restart the process that runs a launched source: the command's own
+   *  restart (`projectId` null for a workspace command), with the same rules
+   *  as its process row, so content not trusted does not start. Rejects
+   *  with a message to show. Without it, no Restart button. */
+  restartSource?: (projectId: number | null, command: string) => Promise<void>;
+}
+
+/** How long a source has been starting, as the status chip says it. Pure. */
+export function startingLabel(waitingSinceMs: number | null | undefined, now: number): string {
+  if (waitingSinceMs == null) return "Starting";
+  const secs = Math.max(0, Math.floor((now - waitingSinceMs) / 1000));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `Starting… ${m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`}`;
+}
+
+/** Whether a source gets a Restart button: launched by the app (a command
+ *  it can restart) and down. Pure. */
+export function canRestart(source: Source): boolean {
+  return source.origin.kind === "launched" && source.status === "down";
 }
 
 export class SourcesSection {
   readonly element: HTMLDivElement;
   private readonly store: SourcesStore;
+  private readonly restartSource: SourcesSectionOptions["restartSource"];
+  private ticker: ReturnType<typeof setInterval> | null = null;
   private readonly modalContainer: HTMLElement;
   private readonly list: HTMLDivElement;
   private readonly error: HTMLDivElement;
@@ -77,6 +99,7 @@ export class SourcesSection {
 
   constructor(opts: SourcesSectionOptions) {
     this.store = opts.store;
+    this.restartSource = opts.restartSource;
     this.modalContainer = opts.modalContainer ?? document.body;
     this.element = document.createElement("div");
     this.element.className = "chappa-sources-section";
@@ -164,11 +187,33 @@ export class SourcesSection {
     void this.store.listen();
     this.unsubscribe?.();
     this.unsubscribe = this.store.subscribe((listing) => this.sync(listing));
+    // A starting source's chip counts the seconds it has been waiting.
+    if (this.ticker === null) this.ticker = setInterval(() => this.tick(), 1000);
   }
 
   deactivate(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    if (this.ticker !== null) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  /** Refresh the elapsed time on every starting source's chip. */
+  tick(now = Date.now()): void {
+    for (const chip of this.list.querySelectorAll<HTMLElement>("[data-waiting-since]")) {
+      chip.textContent = startingLabel(Number(chip.dataset.waitingSince), now);
+    }
+  }
+
+  private async restart(source: Source): Promise<void> {
+    if (source.origin.kind !== "launched" || !this.restartSource) return;
+    const origin = source.origin as { project_id: number | null; command: string };
+    try {
+      await this.restartSource(origin.project_id ?? null, origin.command);
+      this.showError("");
+    } catch (e) {
+      this.showError(String(e instanceof Error ? e.message : e));
+    }
   }
 
   dispose(): void {
@@ -230,6 +275,7 @@ export class SourcesSection {
           s.id,
           s.label,
           s.status,
+          s.waitingSinceMs ?? "",
           s.lastError ?? "",
           s.trusted ? 1 : 0,
           s.trust?.hash ?? "",
@@ -271,7 +317,21 @@ export class SourcesSection {
     chip.style.cssText = CHIP_BASE_CSS + CHIP_CSS[source.status];
     chip.textContent = statusLabel(source.status);
     chip.dataset.role = "status";
+    if (source.status === "starting" && source.waitingSinceMs != null) {
+      chip.dataset.waitingSince = String(source.waitingSinceMs);
+      chip.textContent = startingLabel(source.waitingSinceMs, Date.now());
+    }
     head.append(name, chip);
+    if (canRestart(source) && this.restartSource) {
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.textContent = "Restart";
+      restartBtn.style.cssText = SMALL_BTN_CSS;
+      restartBtn.dataset.action = "restartSource";
+      restartBtn.title = "Restart the command that runs this source";
+      restartBtn.addEventListener("click", () => void this.restart(source));
+      head.appendChild(restartBtn);
+    }
     if (source.status === "needs_review" && source.trust) {
       const trustBtn = document.createElement("button");
       trustBtn.type = "button";

@@ -184,6 +184,9 @@ export interface SettingsPaneOptions {
   agentTools?: AgentToolsStore;
   /** The sources listing behind the Sources tab. Same default and seam. */
   sources?: SourcesStore;
+  /** Restart the command that runs a launched source that is down (the
+   *  Sources tab's Restart). */
+  restartSource?: (projectId: number | null, command: string) => Promise<void>;
   /** Where the pane attaches. Defaults to document.body. */
   container?: HTMLElement;
   /** Fired after a close so the caller can hand focus back to the terminal. */
@@ -707,6 +710,7 @@ export class SettingsPane {
     this.sources = new SourcesSection({
       store: opts.sources ?? sourcesStore,
       modalContainer: opts.container,
+      restartSource: opts.restartSource,
     });
     this.panels.get("sources")!.appendChild(this.sources.element);
 

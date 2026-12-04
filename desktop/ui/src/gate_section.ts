@@ -2,14 +2,24 @@
 //
 // Shows whether the gate is on (and since when it is off), the registered
 // keys (add and remove each need a touch of a registered key), the touch
-// window, "Require a security key", and what the gate does not cover.
+// window, "Require a security key", when to ask for the key's PIN, and
+// what the gate does not cover.
 // Every change here goes through Rust, which asks the system dialog itself;
 // disabling, removing a key and changing the security-key requirement also
 // wait out a short countdown after the touch, with Cancel.
 
 import * as ipc from "./ipc";
 import { secureStatusCss } from "./security_palette";
-import { UNATTESTED_TEXT, UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoices, withHold } from "./touch_gate";
+import {
+  TOUCH_PROMPT,
+  UNATTESTED_TEXT,
+  UNPROTECTED_TEXT,
+  adminHelp,
+  changePromptOf,
+  choiceLabel,
+  setupChoices,
+  withHold,
+} from "./touch_gate";
 import type { SetupChoice } from "./touch_gate";
 import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
@@ -24,7 +34,30 @@ export const RESIDUAL_TEXT =
   "security key to close that. On macOS, Touch ID keys have no vendor attestation: the app checks on this Mac " +
   "that the key is in the Secure Enclave and needs you to sign, but a program running as you can write a " +
   "fresh gate state around a Secure Enclave key of its own; the status above then shows a new date. The app " +
-  "never takes a typed secret (no passphrase, no security-key PIN): the touch is the proof.";
+  "never takes a typed secret in its own window (no passphrase): a security key's PIN goes only into the " +
+  "system's dialog, and the touch is the proof.";
+
+/** The PIN setting's choices. */
+export const PIN_CHOICES = [
+  { value: "security-changes", label: "Only for security changes" },
+  { value: "always", label: "Always" },
+] as const;
+
+/** What the PIN setting does, said for this platform. Pure. */
+export function pinText(platform: ipc.GateStatusDto["platform"] | undefined): string {
+  const base =
+    "Everyday approvals (trusting a project, source or stack, acknowledging findings, approving a call, a job " +
+    "or a move) take a touch of the security key. Security changes (letting agents or jobs reach further: " +
+    "outside services, tool arguments, host jobs and folders, registries, model servers; and changing this " +
+    "gate) also ask for the key's PIN, in the system's dialog. \"Always\" asks for the PIN every time; " +
+    "decisions approved with a touch only are then asked again. Going back to \"Only for security changes\" " +
+    "is itself a security change.";
+  if (platform === "windows") return `${base} Windows Hello always verifies you, whichever is chosen.`;
+  if (platform === "macos") return `${base} Touch ID always verifies you, whichever is chosen.`;
+  if (platform === "linux")
+    return `${base} On Linux the app asks security keys for a touch only, so this setting does not change what you are asked.`;
+  return base;
+}
 
 /** The window's copy. */
 export const WINDOW_TEXT =
@@ -105,6 +138,8 @@ export class GateSection {
   private readonly unattested: HTMLDivElement;
   private readonly windowSelect: HTMLSelectElement;
   private readonly requireBox: HTMLInputElement;
+  private readonly pinSelect: HTMLSelectElement;
+  private readonly pinHint: HTMLElement | null;
   private readonly setUp: HTMLButtonElement;
   private readonly setUpAlt: HTMLButtonElement;
   private readonly addKey: HTMLButtonElement;
@@ -144,15 +179,16 @@ export class GateSection {
     const setUpWith = (i: number) => () =>
       this.run(() => ipc.gateSetup(choiceLabel(choice(i), platform()), choice(i).attachment));
     const addWith = (i: number) => () =>
-      this.run(() => ipc.gateAddKey(addKeyLabel(choice(i), platform()), choice(i).attachment));
+      this.run(() => ipc.gateAddKey(addKeyLabel(choice(i), platform()), choice(i).attachment), this.changePrompt());
     this.setUp = this.button("Set up", "gateSetUp", setUpWith(0));
     this.setUpAlt = this.button("Use a security key", "gateSetUpAlt", setUpWith(1));
     this.addKey = this.button("Add a key", "gateAddKey", addWith(0));
     this.addKeyAlt = this.button("Add a security key", "gateAddKeyAlt", addWith(1));
     this.adminSlot = document.createElement("div");
-    this.disable = this.button("Turn off", "gateDisable", () =>
-      this.run(() => withHold("Turning the gate off", () => ipc.gateDisable())),
-    );
+    this.disable = this.button("Turn off", "gateDisable", () => {
+      const prompt = this.changePrompt();
+      void this.run(() => withHold("Turning the gate off", () => ipc.gateDisable(), undefined, prompt), prompt);
+    });
     const buttons = document.createElement("div");
     buttons.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
     buttons.append(this.setUp, this.setUpAlt, this.addKey, this.addKeyAlt, this.disable);
@@ -178,6 +214,21 @@ export class GateSection {
     const requireRow = settingsRow(requireLabel(undefined), this.requireBox, REQUIRE_TEXT);
     this.requireLabel = requireRow.querySelector("label");
     this.controls.appendChild(requireRow);
+    this.pinSelect = document.createElement("select");
+    this.pinSelect.style.cssText = SELECT_CSS;
+    this.pinSelect.dataset.role = "gatePin";
+    for (const c of PIN_CHOICES) {
+      const o = document.createElement("option");
+      o.value = c.value;
+      o.textContent = c.label;
+      this.pinSelect.appendChild(o);
+    }
+    this.pinSelect.addEventListener("change", () => this.saveSettings(false));
+    const pinRow = settingsRow("Ask for the PIN", this.pinSelect, pinText(undefined));
+    // The row's description: its text follows the platform once known.
+    this.pinHint = pinRow.querySelector<HTMLElement>(".chappa-settings-row-text > div");
+    if (this.pinHint) this.pinHint.dataset.pinText = "";
+    this.controls.appendChild(pinRow);
     section.card.appendChild(this.controls);
     section.card.appendChild(settingsBlock(hint(RESIDUAL_TEXT)));
     this.element.appendChild(section.element);
@@ -192,8 +243,15 @@ export class GateSection {
     return b;
   }
 
-  private async run(op: () => Promise<ipc.GateStatusDto>): Promise<void> {
-    this.error.textContent = `${this.current?.prompt ?? "Touch your security key or confirm with Windows Hello"}.`;
+  /** What to say while the system dialog for a change of the gate is open. */
+  private changePrompt(): string {
+    return changePromptOf(this.current);
+  }
+
+  /** `prompt`: what to say while the system dialog is open (by default the
+   *  status's words for an everyday approval). */
+  private async run(op: () => Promise<ipc.GateStatusDto>, prompt?: string): Promise<void> {
+    this.error.textContent = `${prompt || this.current?.prompt || TOUCH_PROMPT}.`;
     try {
       this.render(await op());
       this.error.textContent = "";
@@ -206,11 +264,29 @@ export class GateSection {
   private saveSettings(requireChanged: boolean): void {
     const minutes = Number(this.windowSelect.value);
     const require = this.requireBox.checked;
-    const op = () => ipc.gateSetSettings(minutes, require);
-    void this.run(() =>
-      requireChanged
-        ? withHold(require ? "Requiring a security key" : "Accepting every registered key again", op)
-        : op(),
+    const pinAlways = this.pinSelect.value === "always";
+    const op = () => ipc.gateSetSettings(minutes, require, pinAlways);
+    // Every change of the gate asks a security key for its PIN, except one
+    // that only turns "ask for the PIN always" on: that takes a touch.
+    const cur = this.current;
+    const onlyTightens =
+      !!cur &&
+      pinAlways &&
+      !cur.pinAlways &&
+      minutes === cur.touchWindowMinutes &&
+      require === cur.requireSecurityKey;
+    const prompt = cur && onlyTightens ? cur.prompt || TOUCH_PROMPT : this.changePrompt();
+    void this.run(
+      () =>
+        requireChanged
+          ? withHold(
+              require ? "Requiring a security key" : "Accepting every registered key again",
+              op,
+              undefined,
+              prompt,
+            )
+          : op(),
+      prompt,
     );
   }
 
@@ -250,6 +326,8 @@ export class GateSection {
     this.controls.style.display = on ? "" : "none";
     this.windowSelect.value = String(s.touchWindowMinutes);
     this.requireBox.checked = s.requireSecurityKey;
+    this.pinSelect.value = s.pinAlways ? "always" : "security-changes";
+    if (this.pinHint) this.pinHint.textContent = pinText(s.platform);
     this.keys.replaceChildren();
     for (const k of s.keys) {
       const row = document.createElement("div");
@@ -261,9 +339,10 @@ export class GateSection {
       row.appendChild(text);
       if (on && s.keys.length > 1) {
         row.appendChild(
-          this.button("Remove", "gateRemoveKey", () =>
-            this.run(() => withHold(`Removing ${k.label}`, () => ipc.gateRemoveKey(k.id))),
-          ),
+          this.button("Remove", "gateRemoveKey", () => {
+            const prompt = this.changePrompt();
+            void this.run(() => withHold(`Removing ${k.label}`, () => ipc.gateRemoveKey(k.id), undefined, prompt), prompt);
+          }),
         );
       }
       this.keys.appendChild(row);

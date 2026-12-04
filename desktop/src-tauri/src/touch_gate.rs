@@ -61,7 +61,10 @@ use person_gate::authenticator::{Attachment, Authenticator};
 use person_gate::grant::{verify_grant, ActionKind, Grant, SignedGrant, SCOPE_KEPT, SCOPE_ONCE};
 use person_gate::ops::{self, OpError};
 use person_gate::roots::Roots;
-use person_gate::state::{verify_log, GateLog, StateBody, VerifiedState, MAX_TOUCH_WINDOW_MINUTES};
+use person_gate::state::{
+    verify_log, GateLog, PinPolicy, StateBody, VerifiedState, MAX_TOUCH_WINDOW_MINUTES,
+};
+use person_gate::verify::Verification;
 use serde::{Deserialize, Serialize};
 use stack_core::gate_store::{GateProject, Scope};
 
@@ -80,15 +83,20 @@ pub const UNPROTECTED: &str =
 /// counts.
 pub const UNATTESTED_ALLOWED: &str =
     "A Windows Hello key without hardware proof is allowed by an administrator on this machine";
-/// The in-app text while the system dialog is open.
+/// Windows' in-app text while the system dialog is open, when either kind
+/// of key could answer (or none is known yet: setting up).
+const WINDOWS_PROMPT: &str = "Touch your security key or confirm with Windows Hello";
+const MACOS_PROMPT: &str = "Confirm with Touch ID or your password";
+const KEY_PROMPT: &str = "Touch your security key";
+/// The in-app text while the system dialog is open, before anything is
+/// known about the registered keys ([`prompt_for`] names only the keys that
+/// can answer).
 #[cfg(windows)]
-pub const TOUCH_PROMPT: &str = "Touch your security key or confirm with Windows Hello";
+pub const TOUCH_PROMPT: &str = WINDOWS_PROMPT;
 #[cfg(target_os = "macos")]
-pub const TOUCH_PROMPT: &str = "Confirm with Touch ID or your password";
-#[cfg(target_os = "linux")]
-pub const TOUCH_PROMPT: &str = "Touch your security key";
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub const TOUCH_PROMPT: &str = "Touch your security key";
+pub const TOUCH_PROMPT: &str = MACOS_PROMPT;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const TOUCH_PROMPT: &str = KEY_PROMPT;
 /// This platform's name for the status (the window words its copy by it).
 #[cfg(windows)]
 pub const PLATFORM: &str = "windows";
@@ -98,6 +106,77 @@ pub const PLATFORM: &str = "macos";
 pub const PLATFORM: &str = "linux";
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub const PLATFORM: &str = "other";
+/// Which kinds of key can answer an approval now: the registered keys that
+/// count and that the settings accept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Answerers {
+    pub security_key: bool,
+    /// Windows Hello or Touch ID.
+    pub platform: bool,
+}
+
+impl Answerers {
+    pub fn of(state: &VerifiedState) -> Answerers {
+        let mut who = Answerers::default();
+        for k in state.keys.iter().filter(|k| state.accepts(&k.key)) {
+            match k.key.kind {
+                person_gate::attest::KeyKind::SecurityKey => who.security_key = true,
+                person_gate::attest::KeyKind::Platform => who.platform = true,
+            }
+        }
+        who
+    }
+}
+
+/// The in-app text while the system dialog is open, on `platform` (as
+/// [`PLATFORM`] names it). On Windows it names only what can answer: a
+/// person whose gate takes security keys only is not told to look for a
+/// Windows Hello prompt that will never come, and the other way round.
+/// `pin`: the approval asks for user verification, so a security key also
+/// wants its PIN (Windows Hello always verifies, so its wording stays).
+/// With no key known (setting up, or none counts) the general wording.
+/// macOS and Linux each have one kind of authenticator and keep their own
+/// wording.
+pub fn prompt_for(platform: &str, who: Answerers, pin: bool) -> String {
+    match platform {
+        "windows" => {
+            let key = if pin {
+                "Touch your security key and enter its PIN"
+            } else {
+                KEY_PROMPT
+            };
+            match (who.security_key, who.platform) {
+                (true, false) => key.to_owned(),
+                (false, true) => "Confirm with Windows Hello".to_owned(),
+                (true, true) if pin => format!("{key}, or confirm with Windows Hello"),
+                _ => WINDOWS_PROMPT.to_owned(),
+            }
+        }
+        "macos" => MACOS_PROMPT.to_owned(),
+        _ => KEY_PROMPT.to_owned(),
+    }
+}
+
+/// Text from outside the app (a manifest's label, a tool's name) as a
+/// prompt for the person's key shows it: every character that would not
+/// show as itself made visible ([`stack_core::trust::visible`]: a line
+/// break, a right-to-left override or a zero-width character must not
+/// reshape the sentence the person approves), and a quote or backslash
+/// escaped, so a name cannot close its quotes and write the rest of the
+/// sentence itself.
+pub fn prompt_part(text: &str) -> String {
+    stack_core::trust::visible(&text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// This platform's prompt for an approval that needs `need` under `state`.
+fn prompt_in(state: &VerifiedState, need: Verification) -> String {
+    prompt_for(
+        PLATFORM,
+        Answerers::of(state),
+        need == Verification::Required,
+    )
+}
+
 /// How long a one-off approval waits for its action to run.
 pub const ONCE_TTL: Duration = Duration::from_secs(120);
 /// The countdown before disabling the gate, removing a key or changing
@@ -141,6 +220,9 @@ pub struct PendingDto {
     /// Not started in the app's window: it waits for Approve.
     pub waits_for_approve: bool,
     pub age_secs: u64,
+    /// The in-app text while the system dialog for this request is open:
+    /// what can answer it, and whether a security key wants its PIN.
+    pub prompt: String,
 }
 
 struct Pending {
@@ -149,6 +231,7 @@ struct Pending {
     target: String,
     content_hash: String,
     description: String,
+    prompt: String,
     requester: Requester,
     created: Instant,
     /// Kept as a signed grant in the gate storage once approved (a
@@ -167,6 +250,7 @@ impl Pending {
             requester: self.requester.label(),
             waits_for_approve: self.requester != Requester::Window,
             age_secs: self.created.elapsed().as_secs(),
+            prompt: self.prompt.clone(),
         }
     }
 }
@@ -222,13 +306,19 @@ pub struct StatusDto {
     pub keys: Vec<KeyDto>,
     pub touch_window_minutes: u32,
     pub require_security_key: bool,
+    /// Every approval asks for the key's PIN, not only security changes.
+    pub pin_always: bool,
     /// Seconds left in an open touch window.
     pub window_secs_left: Option<u64>,
     pub pending: Vec<PendingDto>,
     /// windows | macos | linux | other.
     pub platform: &'static str,
-    /// The in-app text while the system dialog is open.
-    pub prompt: &'static str,
+    /// The in-app text while the system dialog is open for an everyday
+    /// approval (each waiting request carries its own).
+    pub prompt: String,
+    /// The same for a change of the gate (keys, settings, off), which asks
+    /// a security key for its PIN as well.
+    pub change_prompt: String,
     /// The administrator's command that turns the gate off for this
     /// machine (shown, never run).
     pub admin_command: &'static str,
@@ -684,7 +774,8 @@ impl TouchGate {
                 }
             }
         }
-        let dto = self.add_pending(action, requester, kept)?;
+        let prompt = prompt_in(&state, state.verification_for(action.kind));
+        let dto = self.add_pending(action, requester, kept, prompt)?;
         Err(format!(
             "{TOUCH_REQUIRED}{}",
             serde_json::to_string(&dto).unwrap_or_default()
@@ -696,6 +787,7 @@ impl TouchGate {
         action: &Action<'_>,
         requester: &Requester,
         kept: bool,
+        prompt: String,
     ) -> Result<PendingDto, String> {
         let id = person_gate::hex(&person_gate::random_bytes().map_err(|e| e.to_string())?[..12]);
         let pending = Pending {
@@ -704,6 +796,7 @@ impl TouchGate {
             target: action.target.to_owned(),
             content_hash: action.content_hash.to_owned(),
             description: action.description.to_owned(),
+            prompt,
             requester: requester.clone(),
             created: Instant::now(),
             kept,
@@ -894,6 +987,22 @@ impl TouchGate {
             ),
             _ => (None, Vec::new()),
         };
+        // Named by the keys that can answer only while the gate is on: off,
+        // turning it on again registers a key first, whatever was there.
+        let (prompt, change_prompt) = match &mode {
+            Mode::On(s) => (
+                prompt_in(
+                    s,
+                    if s.body.settings.pin == PinPolicy::Always {
+                        Verification::Required
+                    } else {
+                        Verification::Presence
+                    },
+                ),
+                prompt_in(s, Verification::Required),
+            ),
+            _ => (TOUCH_PROMPT.to_owned(), TOUCH_PROMPT.to_owned()),
+        };
         let window_secs_left = {
             let inner = self.inner();
             inner
@@ -914,6 +1023,9 @@ impl TouchGate {
             require_security_key: body
                 .as_ref()
                 .is_some_and(|b| b.settings.require_security_key),
+            pin_always: body
+                .as_ref()
+                .is_some_and(|b| b.settings.pin == PinPolicy::Always),
             window_secs_left: if matches!(mode, Mode::On(_)) {
                 window_secs_left
             } else {
@@ -921,7 +1033,8 @@ impl TouchGate {
             },
             pending: self.pending(),
             platform: PLATFORM,
-            prompt: TOUCH_PROMPT,
+            prompt,
+            change_prompt,
             admin_command: stack_core::admin_policy::admin_command(),
             policy_path: stack_core::admin_policy::machine_policy_path()
                 .map(|p| p.display().to_string()),
@@ -1044,12 +1157,14 @@ impl TouchGate {
         self.change(ops::without_key(&state, &id), Attachment::Any, true)
     }
 
-    /// Change the settings: a registered key approves; a change of the
-    /// security-key requirement also waits out the hold.
+    /// Change the settings: a registered key approves (with its PIN, except
+    /// for a change that only turns "ask for the PIN always" on); a change
+    /// of the security-key requirement also waits out the hold.
     pub fn set_settings(
         &self,
         touch_window_minutes: u32,
         require_security_key: bool,
+        pin_always: bool,
     ) -> Result<(), String> {
         let state = self.on_state()?;
         if touch_window_minutes > MAX_TOUCH_WINDOW_MINUTES {
@@ -1061,12 +1176,22 @@ impl TouchGate {
         let mut body = state.body.clone();
         body.settings.touch_window_minutes = touch_window_minutes;
         body.settings.require_security_key = require_security_key;
+        body.settings.pin = if pin_always {
+            PinPolicy::Always
+        } else {
+            PinPolicy::SecurityChanges
+        };
         if body == state.body {
             return Ok(());
         }
+        let pin_changed = body.settings.pin != state.body.settings.pin;
         self.change(body, Attachment::Any, hold)?;
-        if touch_window_minutes == 0 {
-            self.inner().window_until = None;
+        // A window opened by a touch only must not outlive "ask for the PIN
+        // always": the runner refuses it then, and so does the app.
+        if touch_window_minutes == 0 || pin_changed {
+            let mut inner = self.inner();
+            inner.window_until = None;
+            inner.window_grant = None;
         }
         Ok(())
     }
@@ -1237,10 +1362,16 @@ pub async fn gate_set_settings(
     window: tauri::Window,
     touch_window_minutes: u32,
     require_security_key: bool,
+    pin_always: Option<bool>,
 ) -> Result<StatusDto, String> {
     window_only(&window)?;
     blocking(move |g| {
-        g.set_settings(touch_window_minutes, require_security_key)?;
+        // An older window that does not send the PIN setting keeps it.
+        let pin_always = match pin_always {
+            Some(p) => p,
+            None => g.status().pin_always,
+        };
+        g.set_settings(touch_window_minutes, require_security_key, pin_always)?;
         Ok(g.status())
     })
     .await
@@ -1281,4 +1412,67 @@ pub fn gate_close_window(window: tauri::Window) -> Result<(), String> {
     window_only(&window)?;
     gate()?.close_window();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEYS: Answerers = Answerers {
+        security_key: true,
+        platform: false,
+    };
+    const HELLO: Answerers = Answerers {
+        security_key: false,
+        platform: true,
+    };
+    const BOTH: Answerers = Answerers {
+        security_key: true,
+        platform: true,
+    };
+
+    /// The prompt names only what can answer the request: a gate with
+    /// security keys only never mentions Windows Hello, one with Windows
+    /// Hello only never asks for a key, and a key is asked for its PIN only
+    /// when the request needs user verification.
+    #[test]
+    fn the_windows_prompt_names_only_the_keys_that_can_answer() {
+        let p = |who, pin| prompt_for("windows", who, pin);
+        assert_eq!(p(KEYS, false), "Touch your security key");
+        assert_eq!(p(KEYS, true), "Touch your security key and enter its PIN");
+        assert_eq!(p(HELLO, false), "Confirm with Windows Hello");
+        assert_eq!(
+            p(HELLO, true),
+            "Confirm with Windows Hello",
+            "Windows Hello always verifies: no PIN of a key to ask for"
+        );
+        assert_eq!(
+            p(BOTH, false),
+            "Touch your security key or confirm with Windows Hello"
+        );
+        assert_eq!(
+            p(BOTH, true),
+            "Touch your security key and enter its PIN, or confirm with Windows Hello"
+        );
+        for pin in [false, true] {
+            assert!(!p(KEYS, pin).contains("Hello"));
+            assert!(!p(HELLO, pin).contains("security key"));
+        }
+        // Nothing known (setting up, or no key counts): the general wording.
+        assert_eq!(p(Answerers::default(), false), WINDOWS_PROMPT);
+        assert_eq!(p(Answerers::default(), true), WINDOWS_PROMPT);
+    }
+
+    /// macOS and Linux each have one kind of authenticator: their wording
+    /// does not change with the keys or the PIN.
+    #[test]
+    fn the_macos_and_linux_prompts_keep_their_wording() {
+        for who in [KEYS, HELLO, BOTH, Answerers::default()] {
+            for pin in [false, true] {
+                assert_eq!(prompt_for("macos", who, pin), MACOS_PROMPT);
+                assert_eq!(prompt_for("linux", who, pin), KEY_PROMPT);
+                assert_eq!(prompt_for("other", who, pin), KEY_PROMPT);
+            }
+        }
+    }
 }

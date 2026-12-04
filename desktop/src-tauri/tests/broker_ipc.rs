@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use app_lib::broker_app::{audit_reply, decide_reply, AppGate};
-use app_lib::touch_gate::{TouchGate, TOUCH_REQUIRED};
+use app_lib::touch_gate::{prompt_for, Answerers, TouchGate, PLATFORM, TOUCH_REQUIRED};
 use broker::call::Call;
 use broker::engine::{
     Actor, Answer, Baselines, Broker, Decision, OverrideScope, PersonalService, ProjectBaseline,
@@ -106,6 +106,23 @@ fn stable(v: &mut Value, ids: &mut HashMap<String, String>) {
         Value::Array(a) => a.iter_mut().for_each(|x| stable(x, ids)),
         _ => {}
     }
+}
+
+/// A touch request's prompt is worded for this platform and the registered
+/// key (a security key; its PIN for a security change): checked here, then
+/// written as one placeholder so the fixture reads the same everywhere.
+fn platform_prompt(mut req: Value, pin: bool) -> Value {
+    let key = Answerers {
+        security_key: true,
+        platform: false,
+    };
+    assert_eq!(
+        req["prompt"],
+        json!(prompt_for(PLATFORM, key, pin)),
+        "{req}"
+    );
+    req["prompt"] = json!("the platform's prompt");
+    req
 }
 
 fn touch_request(err: &str) -> Value {
@@ -251,8 +268,14 @@ fn answers() -> Value {
         "pending": pending,
         "previewExact": preview_exact,
         "previewShape": preview_shape,
-        "decideOnceRefusal": {"prefix": TOUCH_REQUIRED, "request": touch_request(&once)},
-        "decideAlwaysRefusal": {"prefix": TOUCH_REQUIRED, "request": touch_request(&always)},
+        "decideOnceRefusal": {
+            "prefix": TOUCH_REQUIRED,
+            "request": platform_prompt(touch_request(&once), false),
+        },
+        "decideAlwaysRefusal": {
+            "prefix": TOUCH_REQUIRED,
+            "request": platform_prompt(touch_request(&always), true),
+        },
         "decideUnfocusedRefusal": unfocused,
         "decideDenied": denied,
         "audit": audit,

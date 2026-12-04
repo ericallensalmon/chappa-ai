@@ -85,6 +85,7 @@ impl Gate {
                 client_data_json: client_data(Ceremony::Get, &grant.challenge()),
                 allow: state.credential_ids(),
                 timeout_ms: 1000,
+                user_verification: person_gate::verify::Verification::Required,
             })
             .unwrap();
         person_gate::grant::SignedGrant { grant, assertion }

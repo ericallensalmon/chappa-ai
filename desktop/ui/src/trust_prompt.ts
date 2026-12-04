@@ -509,6 +509,12 @@ export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
     `It can do anything you can on this machine: ${plainWhy(h.why)}.`,
     `So it is trusted by every file in ${where}: a change to any of them asks again.`,
   ];
+  const skipped = h.skippedBuildOutput ?? [];
+  if (skipped.length) {
+    out.push(
+      `Build output left out of the trust: ${joinNames(skipped)}. It is rebuilt from the files that are covered, so a build does not ask again; a program built there runs as you.`,
+    );
+  }
   if (h.needs.includes("child_process")) {
     out.push("It can start programs. Programs it starts from outside that folder are not covered by this trust.");
   } else {
