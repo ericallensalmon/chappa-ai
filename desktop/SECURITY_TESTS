@@ -575,6 +575,26 @@ the_window_commands_answer_in_the_shapes_the_window_reads
 # A CLI call whose program cannot be put in the kill-on-close job is
 # refused and never runs (Windows).
 a_program_that_cannot_be_placed_in_its_job_never_runs @windows
+# A GitHub App as a broker credential: its private key is imported,
+# replaced or removed only with the person's key (the approval covers that
+# exact key) and is never shown again; the app's signed request is RS256 by
+# that key, short-lived and issued by the app; each call's installation
+# token is for the repository the call names, kept until shortly before it
+# expires, carried by that one call (its header, or the program's
+# environment) and never comes back, never reaches the audit log or the
+# CLI's profile; an http base off the app's API host is refused.
+the_apps_signed_request_is_rs256_by_its_key_short_lived_and_issued_by_the_app
+a_key_is_taken_from_its_pem_text_and_anything_else_is_refused
+the_repository_comes_from_the_calls_own_words
+a_github_app_is_used_with_a_transport_and_its_token_goes_to_its_api_host_only
+an_app_token_is_minted_per_repository_and_kept_until_shortly_before_it_expires
+a_token_close_to_expiry_is_minted_again_and_a_configured_installation_needs_no_lookup
+a_key_github_does_not_know_or_an_app_the_file_does_not_name_is_refused_with_what_to_check
+importing_replacing_or_removing_an_app_key_needs_the_persons_key_and_it_is_never_shown
+the_app_test_reports_the_app_and_where_it_is_installed_never_a_token
+a_cli_call_gets_the_app_token_in_its_environment_only_and_never_back @unix
+an_app_key_is_kept_replaced_or_removed_only_with_the_persons_key
+under_the_admin_policy_an_app_key_is_imported_with_the_plain_confirmation
 
 # Contained agents: the container sees only its worktree (never the home,
 # the app's folders, other projects, cloud CLI folders or an engine
@@ -959,6 +979,12 @@ overrides are listed with when and from which ask, loosening ones stay marked, a
 the audit log filters by service and period and marks calls allowed by an override
 service names, rules and audit text from the broker are drawn as text
 the broker approval window and its scope step keep the fixed palette
+# A GitHub App's key is write-only in Settings (emptied when sent, never on
+# the page), its test reports the app and accounts but never a token, and
+# removing it asks first.
+a GitHub App key is write-only: the field is emptied when sent, the key never reaches the page, and the app id goes with it
+Test reports the app and where it is installed, never a token, and the row then says it
+removing a GitHub App key asks first and does nothing when cancelled
 # Against the broker's real answers: a keyed approval goes through the gate's
 # prompt and is sent again; a refusal leaves the call waiting; the key prompt
 # says what a broker call or loosening is; an allow override that does not

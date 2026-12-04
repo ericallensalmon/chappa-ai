@@ -23,6 +23,36 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> Result<Option<String>, String>;
     fn set(&self, account: &str, secret: &str) -> Result<(), String>;
     fn clear(&self, account: &str) -> Result<(), String>;
+    /// A binary secret (a private key). Kept as bytes where the store can:
+    /// Credential Manager holds at most 2560 bytes per entry and would keep
+    /// text as UTF-16, which a key in text form would not fit.
+    fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.get(account)?.and_then(|h| from_hex(&h)))
+    }
+    fn set_bytes(&self, account: &str, secret: &[u8]) -> Result<(), String> {
+        self.set(account, &to_hex(secret))
+    }
+}
+
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_hex(h: &str) -> Option<Vec<u8>> {
+    if h.len() % 2 != 0 {
+        return None;
+    }
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// The keychain account a GitHub App's private key is kept under: the
+/// service's name and the app's host, so a same-named service on another
+/// host never signs with it.
+pub fn app_key_account(service: &str, host: &str) -> String {
+    format!("{service}@github-app:{host}")
 }
 
 /// The keychain account a token is kept under.
@@ -71,6 +101,22 @@ impl SecretStore for Keychain {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(format!("the keychain did not clear the token: {e}")),
         }
+    }
+
+    fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
+        match entry.get_secret() {
+            Ok(b) => Ok(Some(b)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("the keychain did not answer: {e}")),
+        }
+    }
+
+    fn set_bytes(&self, account: &str, secret: &[u8]) -> Result<(), String> {
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
+        entry
+            .set_secret(secret)
+            .map_err(|e| format!("the keychain did not keep the key: {e}"))
     }
 }
 

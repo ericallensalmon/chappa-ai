@@ -10,8 +10,9 @@
 # - `stack`: the stack runner, serving the `dev` stack below (the webview's
 #   dev server as a component, and the jobs agents run their tests with).
 #   Built from this repository the first time it starts.
-# - `broker`: what agents may ask GitHub for through the credential broker
-#   (log `gh` in once from Settings ▸ Credentials).
+# - `broker`: what agents may ask GitHub for through the credential broker,
+#   acting as your GitHub App (import its key once in Settings ▸
+#   Credentials).
 name: chappa-ai
 processes:
   chappa-ai dev:
@@ -145,16 +146,22 @@ stacks:
 
 broker:
   services:
-    # The GitHub CLI, logged in once from Settings ▸ Credentials (its login
-    # stays in the broker's own profile, apart from yours). It runs outside
-    # any checkout, so calls name the repository (`--repo owner/repo`).
+    # The GitHub CLI, acting as your GitHub App: pull requests and reviews
+    # an agent makes are the app's bot's, so you are the reviewer and merge
+    # them yourself. The app's id and private key are yours, set in
+    # Settings ▸ Credentials (the key goes to the system keychain); each
+    # call gets a short-lived token for the repository it names, so calls
+    # name it (`--repo owner/repo`). The program runs outside any checkout,
+    # in the broker's own profile, apart from yours.
+    # Without an app, log `gh` in instead: remove the `githubApp:` line and
+    # add `login: [auth, login]` under `cli:`, then "Log in" in Settings.
     # Reads go through; anything that writes waits for you, with the
     # sentence below in the approval window; the rest is refused (printing
     # a credential and logging in or out are refused whatever this says).
     github:
+      githubApp: { host: github.com, installation: auto }
       cli:
         program: gh
-        login: [auth, login]
         profile_env: [GH_CONFIG_DIR]
         timeout: 120
       rules:

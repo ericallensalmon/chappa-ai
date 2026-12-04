@@ -441,10 +441,12 @@ dependencies = [
 name = "broker"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "indexmap 2.14.0",
  "keyring",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "serde_yaml",

@@ -104,6 +104,24 @@ export function loginText(loggedIn: boolean | null): string {
   return loggedIn === null ? "Login: unknown" : loggedIn ? "Login: logged in" : "Login: not logged in";
 }
 
+/** A GitHub App service's state, in words: the app and where it is
+ *  installed once a test passed. Pure. */
+export function githubAppText(app: ipc.BrokerGithubAppDto): string {
+  if (!app.keySet) return "GitHub App: no key imported";
+  const t = app.tested;
+  if (t) {
+    const name = t.appName ?? `app ${app.appId ?? "?"}`;
+    const where = t.accounts.length > 0 ? t.accounts.join(", ") : "no account";
+    return `GitHub App: ${name}, installed on ${where}`;
+  }
+  return `GitHub App: app ${app.appId ?? "?"} (key ${app.keyFingerprint ?? "?"}), not tested yet`;
+}
+
+/** Why an app id as typed cannot be sent, or null. Pure. */
+export function appIdProblem(text: string): string | null {
+  return /^[1-9][0-9]{0,15}$/.test(text.trim()) ? null : "The App ID is the number on the app's page on GitHub.";
+}
+
 /** Why a personal service cannot be added as typed, or null. Pure. The
  *  broker checks again (with the same rules); this only says it sooner. */
 export function serviceProblem(def: ipc.BrokerServiceDef, existing: readonly string[]): string | null {
@@ -418,20 +436,28 @@ export class CredentialsSection {
     if (s.cli) {
       const line = el("div", LINE_CSS);
       line.dataset.role = "brokerCli";
-      const state = el("span", TEXT_CSS, loginText(s.cli.loggedIn));
-      state.dataset.role = "brokerLoginState";
-      const login = smallButton("Log in", "brokerLogin");
-      login.title = "Opens the program's login in a terminal pane, with the broker's own profile.";
-      login.addEventListener(
-        "click",
-        () =>
-          void this.run(async () => {
-            this.showTerminal(await this.api.login(s.name));
-          }),
-      );
-      line.append(el("span", TEXT_CSS, visibleText(s.cli.program)), state, login);
+      if (s.githubApp) {
+        // Each call gets the app's token; the program needs no login.
+        const state = el("span", TEXT_CSS, "Login: not needed (acts as the GitHub App)");
+        state.dataset.role = "brokerLoginState";
+        line.append(el("span", TEXT_CSS, visibleText(s.cli.program)), state);
+      } else {
+        const state = el("span", TEXT_CSS, loginText(s.cli.loggedIn));
+        state.dataset.role = "brokerLoginState";
+        const login = smallButton("Log in", "brokerLogin");
+        login.title = "Opens the program's login in a terminal pane, with the broker's own profile.";
+        login.addEventListener(
+          "click",
+          () =>
+            void this.run(async () => {
+              this.showTerminal(await this.api.login(s.name));
+            }),
+        );
+        line.append(el("span", TEXT_CSS, visibleText(s.cli.program)), state, login);
+      }
       row.appendChild(line);
     }
+    if (s.githubApp) row.appendChild(this.githubAppBlock(s.name, s.githubApp));
     if (s.git) {
       const line = el("div", LINE_CSS);
       line.dataset.role = "brokerGit";
@@ -439,6 +465,113 @@ export class CredentialsSection {
       row.appendChild(line);
     }
     return row;
+  }
+
+  /** A GitHub App service: its state, the key import (a file or pasted
+   *  text, write-only like a token), Test and Remove. */
+  private githubAppBlock(service: string, app: ipc.BrokerGithubAppDto): HTMLDivElement {
+    const block = el("div", "");
+    block.dataset.role = "brokerGithubApp";
+    const head = el("div", LINE_CSS);
+    const state = el("span", TEXT_CSS, visibleText(githubAppText(app)));
+    state.dataset.role = "brokerGithubAppState";
+    head.append(state);
+    if (app.installation !== "auto") head.append(el("span", TEXT_CSS, `installation ${app.installation}`));
+    block.appendChild(head);
+    if (app.configAppId !== undefined && app.appId !== undefined && app.configAppId !== app.appId) {
+      const p = el(
+        "div",
+        secureStatusCss("warn"),
+        `The project file names app ${app.configAppId}; the imported key is for app ${app.appId}, so calls are refused.`,
+      );
+      p.dataset.role = "brokerGithubAppMismatch";
+      block.appendChild(p);
+    }
+
+    const line = el("div", LINE_CSS);
+    const appId = el("input", `${INPUT_CSS}width:90px;`);
+    appId.type = "text";
+    appId.inputMode = "numeric";
+    appId.autocomplete = "off";
+    appId.spellcheck = false;
+    appId.placeholder = "App ID";
+    appId.dataset.role = "brokerGithubAppId";
+    const known = app.appId ?? app.configAppId;
+    if (known !== undefined) appId.value = String(known);
+    // Write-only, like a token: never filled from anything the broker says,
+    // emptied the moment its value is sent. A password field also keeps a
+    // pasted key off the screen (its line breaks are dropped; the broker
+    // reads the key without them).
+    const keyField = el("input", `${INPUT_CSS}width:200px;`);
+    keyField.type = "password";
+    keyField.autocomplete = "off";
+    keyField.spellcheck = false;
+    keyField.placeholder = app.keySet ? "paste a new private key" : "paste the private key";
+    keyField.dataset.role = "brokerGithubAppKey";
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = ".pem";
+    file.style.display = "none";
+    file.dataset.role = "brokerGithubAppFile";
+    const choose = smallButton("Choose .pem file…", "brokerGithubAppChoose");
+    choose.addEventListener("click", () => file.click());
+    const send = (key: string): void => {
+      keyField.value = "";
+      const problem = appIdProblem(appId.value);
+      if (problem) {
+        this.status.textContent = problem;
+        return;
+      }
+      if (key.trim() === "") {
+        this.status.textContent = "Choose the app's .pem file, or paste its text.";
+        return;
+      }
+      void this.run(() => this.api.setGithubApp(service, Number(appId.value.trim()), key));
+    };
+    file.addEventListener("change", () => {
+      const f = file.files?.[0];
+      file.value = "";
+      if (!f) return;
+      void f.text().then(send, () => {
+        this.status.textContent = "The file could not be read.";
+      });
+    });
+    const importKey = smallButton(app.keySet ? "Replace key" : "Import key", "brokerGithubAppImport");
+    importKey.title = "Keeps the key in the system keychain; asks for your security key.";
+    importKey.addEventListener("click", () => send(keyField.value));
+    line.append(appId, keyField, importKey, choose, file);
+    block.appendChild(line);
+
+    if (app.keySet) {
+      const actions = el("div", LINE_CSS);
+      const test = smallButton("Test", "brokerGithubAppTest");
+      test.title = "Makes a token for the app and reports where it is installed. The token is never shown.";
+      test.addEventListener("click", () => void this.testApp(service));
+      const remove = smallButton("Remove key", "brokerGithubAppRemove");
+      remove.addEventListener("click", () => {
+        void this.confirm(
+          `Remove the GitHub App key of ${service}? Agents' calls through it are refused until a key is imported again.`,
+          "Remove",
+        ).then((ok) => (ok ? this.run(() => this.api.clearGithubApp(service)) : undefined));
+      });
+      actions.append(test, remove);
+      block.appendChild(actions);
+    }
+    return block;
+  }
+
+  private async testApp(service: string): Promise<void> {
+    this.status.textContent = "Testing the GitHub App…";
+    try {
+      const r = await this.api.testGithubApp(service);
+      const where = r.accounts.length > 0 ? r.accounts.join(", ") : "no account";
+      this.status.textContent = visibleText(
+        `Test passed: ${r.appName ?? `app ${r.appId}`}, installed on ${where} (a token was made for installation ${r.installation}).`,
+      );
+    } catch (e) {
+      this.status.textContent = `Test failed: ${String(e instanceof Error ? e.message : e)}`;
+    }
+    await this.refreshStateOnly();
   }
 
   private overrideRow(o: ipc.BrokerOverrideDto): HTMLDivElement {

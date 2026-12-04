@@ -102,6 +102,19 @@ impl KeyGate for AppGate {
             _ => None,
         }
     }
+
+    fn approve_credential(&self, target: &str, hash: &str, description: &str) -> Result<(), String> {
+        let Some(g) = self.gate() else { return Ok(()) };
+        g.require(
+            &Action {
+                kind: ActionKind::BrokerCredential,
+                target,
+                content_hash: hash,
+                description,
+            },
+            &Requester::Window,
+        )
+    }
 }
 
 /// Baselines from the projects' trusted files.
@@ -395,6 +408,39 @@ pub fn broker_set_token(
 #[tauri::command]
 pub fn broker_clear_token(window: tauri::Window, service: String) -> Result<(), String> {
     window_only(&window)?.clear_token(&service)
+}
+
+/// Import a GitHub App's private key (the `.pem` text) and its id for a
+/// service. Needs the person's key: the first answer is the gate's "touch
+/// required", like every gated command. The key is never sent back.
+#[tauri::command]
+pub fn broker_set_github_app(
+    window: tauri::Window,
+    service: String,
+    app_id: u64,
+    key: String,
+) -> Result<(), String> {
+    window_only(&window)?.set_github_app(&service, app_id, &key)
+}
+
+/// Remove a service's GitHub App key (needs the person's key too).
+#[tauri::command]
+pub fn broker_clear_github_app(window: tauri::Window, service: String) -> Result<(), String> {
+    window_only(&window)?.clear_github_app(&service)
+}
+
+/// Mint a token for the service's GitHub App and report the app and where
+/// it is installed; never the token.
+#[tauri::command]
+pub async fn broker_test_github_app(
+    window: tauri::Window,
+    service: String,
+) -> Result<broker::githubapp::TestReport, String> {
+    let b = window_only(&window)?;
+    // Network calls to GitHub: off the main thread.
+    tauri::async_runtime::spawn_blocking(move || b.test_github_app(&service))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Open a terminal pane running the service's CLI login in the broker's

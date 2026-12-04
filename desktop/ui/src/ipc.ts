@@ -2888,11 +2888,38 @@ export interface BrokerServiceDto {
   cli?: { program: string; loggedIn: boolean | null };
   /** Git fetch/push through the broker, for this host. */
   git?: { host: string };
+  /** The service acts as a GitHub App. The private key itself never
+   *  crosses the wire: only whether one is kept and its fingerprint. */
+  githubApp?: BrokerGithubAppDto;
   /** The projects whose files declare it; empty for a personal one. */
   projects: string[];
   /** Why it is not used: a section that does not parse or is not trusted,
    *  or a personal service whose key approval does not verify. */
   problem?: string;
+}
+
+export interface BrokerGithubAppDto {
+  host: string;
+  /** "auto" or the installation id the project file names. */
+  installation: string;
+  /** The app the project file pins, if it does. */
+  configAppId?: number;
+  /** The app the imported key belongs to. */
+  appId?: number;
+  keySet: boolean;
+  keyFingerprint?: string;
+  /** The last successful test. */
+  tested?: { appName?: string; accounts: string[]; installation: number; testedUtc: string };
+}
+
+/** What a test of a GitHub App found. Never a token. */
+export interface BrokerGithubAppReport {
+  appId: number;
+  appName?: string;
+  appSlug?: string;
+  accounts: string[];
+  installation: number;
+  testedUtc: number;
 }
 
 export interface BrokerOverrideDto {
@@ -3025,6 +3052,22 @@ export function brokerSetToken(service: string, token: string): Promise<void> {
 
 export function brokerClearToken(service: string): Promise<void> {
   return gatedCall("broker_clear_token", { service });
+}
+
+/** Import a GitHub App's private key (the .pem text) and id for a service.
+ *  A credential change: the gate asks for the security key. */
+export function brokerSetGithubApp(service: string, appId: number, key: string): Promise<void> {
+  return gatedCall("broker_set_github_app", { service, appId, key });
+}
+
+export function brokerClearGithubApp(service: string): Promise<void> {
+  return gatedCall("broker_clear_github_app", { service });
+}
+
+/** Mints a token for the app and reports the app and where it is
+ *  installed. Never the token. */
+export function brokerTestGithubApp(service: string): Promise<BrokerGithubAppReport> {
+  return call("broker_test_github_app", { service });
 }
 
 /** Opens a terminal pane running the service's CLI login with the broker's
