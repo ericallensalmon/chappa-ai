@@ -164,6 +164,8 @@ fn submit<'a>(dir: &'a Path, hash: &'a str, slot: u32, requester: Requester) -> 
         machine: false,
         registries: Vec::new(),
         feeds_available: Vec::new(),
+        stack_ports: None,
+        app_ports: Vec::new(),
     }
 }
 
@@ -749,4 +751,244 @@ fn a_feeds_job_gets_the_credential_added_app_side_and_the_container_never_sees_i
         jobs.file(&q.id, "bin/WRITABLE").is_err(),
         "the packages were writable"
     );
+}
+
+/// A component of the "stack" on this machine's loopback: every request
+/// answers `live <port>`; the time of each one is kept.
+#[cfg(target_os = "linux")]
+fn component() -> (u16, Arc<Mutex<Vec<Instant>>>) {
+    use std::io::{Read as _, Write as _};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                seen.lock().unwrap().push(Instant::now());
+                let body = format!("live {port}\n");
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    (port, hits)
+}
+
+/// A live-stack test job under real rootless podman, against a "stack" of
+/// loopback servers and the instance's port list the test controls:
+/// the job reaches a listed running component by the stack's hostname
+/// (resolved to its gateway), is refused a port that is not listed, the
+/// app's own control port and an app listener even when the list names
+/// them, and has no route out; when the component leaves the list (it is
+/// still listening), the job loses it within two seconds. The stack's TLS
+/// root (from a folder on the person's list) is trusted inside: alone for
+/// Node, and in the image's own store; a root that is a key is refused, as
+/// is one outside the person's list, and a stack job with no stack runner.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_live_stack_job_reaches_only_the_instances_running_ports_and_loses_a_stopped_one() {
+    use std::collections::BTreeSet;
+    if std::env::var("CHAPPA_TEST_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: CHAPPA_TEST_PODMAN is not 1");
+        return;
+    }
+    let gateway = std::path::PathBuf::from(
+        std::env::var_os("CHAPPA_TEST_STATIC_BIN")
+            .expect("CHAPPA_TEST_STATIC_BIN names the static gateway build"),
+    )
+    .join("chappa-gateway");
+    assert!(gateway.is_file(), "{}", gateway.display());
+    let (web, web_hits) = component();
+    let (other, other_hits) = component();
+    let (app_listener, app_hits) = component();
+    let control = app_lib::control_http::bind_port();
+
+    let certs = tempfile::tempdir().unwrap();
+    const ROOT: &str =
+        "-----BEGIN CERTIFICATE-----\nMIIBstackrootfortests\n-----END CERTIFICATE-----\n";
+    std::fs::write(certs.path().join("root.pem"), ROOT).unwrap();
+    std::fs::write(
+        certs.path().join("key.pem"),
+        format!("{ROOT}-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n"),
+    )
+    .unwrap();
+
+    let p = tempfile::tempdir().unwrap();
+    let dir = p.path();
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join(".gitignore"), ".work/\n").unwrap();
+    let script = format!(
+        "H=live.example.test; \
+         nslookup $H > /out/hosts.txt 2>&1; \
+         for i in $(seq 1 120); do if wget -Y off -q -T 2 -O - http://$H:{web}/ >/dev/null 2>&1; then echo ok; else echo no; fi; sleep 0.1; done > /out/reach.txt; \
+         wget -Y off -q -T 3 -O /out/other.txt http://$H:{other}/ 2>/dev/null; \
+         wget -Y off -q -T 3 -O /out/app.txt http://$H:{app_listener}/ 2>/dev/null; \
+         wget -Y off -q -T 3 -O /out/control.txt http://$H:{control}/ 2>/dev/null; \
+         if wget -Y off -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null; then echo yes > /out/ONLINE; fi; \
+         env > /out/env.txt; \
+         cat /chappa/tls/stack-root.pem > /out/root.txt; \
+         cat /etc/ssl/certs/ca-certificates.crt > /out/system.txt"
+    );
+    let job = |root: &str| {
+        format!(
+            "          e2e:\n            image: docker.io/library/alpine:3.20\n            network: stack\n            tlsRoot: {root}\n            steps:\n              - {{shell: /bin/sh, run: '{script}'}}\n            memoryMb: 256\n            cpus: 0.5\n            timeout: 3m\n            artifacts: [\"*.txt\", ONLINE]\n"
+        )
+    };
+    std::fs::write(
+        dir.join("chappa.yml"),
+        format!(
+            "processes:\n  api:\n    command: [node, api.js]\nstacks:\n  app:\n    hostname: live.example.test\n    components:\n      api:\n        driver: process\n        command: api\n        jobs:\n{}{}",
+            job(&certs.path().join("root.pem").display().to_string()),
+            job(&certs.path().join("key.pem").display().to_string())
+                .replacen("e2e:", "e2e-key:", 1),
+        ),
+    )
+    .unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "one"]);
+
+    let store = tempfile::tempdir().unwrap();
+    let jobs = StackJobs::new(
+        Some(store.path().join("jobs")),
+        app_lib::stack_jobs::real_runner(),
+    );
+    jobs.set_net(app_lib::stack_jobs::NetConfig {
+        gateway_bin: Some(gateway),
+        ..Default::default()
+    });
+    // The instance's list: the running component, and (as a runner gone
+    // wrong might) the app's control port and one of its listeners.
+    let listed: Arc<Mutex<BTreeSet<u16>>> = Arc::new(Mutex::new(
+        [web, app_listener, control].into_iter().collect(),
+    ));
+    let ports = listed.clone();
+    let hash = trusted_hash(dir);
+    let live = |job: &'static str| {
+        let mut s = submit(dir, &hash, 0, Requester::Person);
+        s.job = job;
+        s.allowed_mounts = vec![certs.path().to_path_buf()];
+        s.app_ports = vec![app_listener];
+        let ports = ports.clone();
+        s.stack_ports = Some(Arc::new(move || ports.lock().unwrap().clone()));
+        s
+    };
+    // Refused before anything runs: no stack runner known, a TLS root
+    // outside the person's list.
+    let mut none = live("e2e");
+    none.stack_ports = None;
+    assert!(jobs.submit(none).unwrap_err().1.contains("stack runner"));
+    let mut unlisted = live("e2e");
+    unlisted.allowed_mounts = vec![dir.join("elsewhere")];
+    let why = jobs.submit(unlisted).unwrap_err().1;
+    assert!(why.contains("TLS root") && why.contains("list"), "{why}");
+
+    let q = jobs.submit(live("e2e")).unwrap();
+    // Once the job reaches the component, the component leaves the list
+    // (it keeps listening): the job must lose it.
+    let until = Instant::now() + Duration::from_secs(300);
+    while web_hits.lock().unwrap().len() < 5 {
+        let (r, _) = jobs.get(&q.id).unwrap();
+        let (log, _, _) = jobs.log(&q.id, 0).unwrap();
+        assert!(
+            !r.finished(),
+            "the job ended before reaching the stack: {r:?}\n{log}"
+        );
+        assert!(Instant::now() < until, "the job never reached the stack");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    listed.lock().unwrap().remove(&web);
+    let stopped = Instant::now();
+    let r = loop {
+        let (r, _) = jobs.get(&q.id).unwrap();
+        if r.finished() {
+            break r;
+        }
+        assert!(Instant::now() < until, "the job never ended");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let (log, _, _) = jobs.log(&q.id, 0).unwrap();
+    assert_eq!(r.status, "done", "{r:?}\n{log}");
+    let read = |p: &str| String::from_utf8(jobs.file(&q.id, p).unwrap()).unwrap();
+
+    // Access ended within two seconds of the component leaving the list.
+    let hits = web_hits.lock().unwrap().clone();
+    let last = *hits.last().unwrap();
+    let lost_after = last.saturating_duration_since(stopped);
+    let at: Vec<i128> = hits
+        .iter()
+        .map(|h| {
+            if *h >= stopped {
+                h.duration_since(stopped).as_millis() as i128
+            } else {
+                -(stopped.duration_since(*h).as_millis() as i128)
+            }
+        })
+        .collect();
+    eprintln!(
+        "live stack: hits at {at:?} ms from the port leaving the list; the last one {lost_after:?} after"
+    );
+    assert!(lost_after < Duration::from_secs(2), "{lost_after:?}");
+    let reach = read("reach.txt");
+    assert!(reach.contains("ok"), "{reach}");
+    assert!(reach.trim_end().ends_with("no"), "{reach}");
+    // Nothing else of the machine was reached.
+    assert!(other_hits.lock().unwrap().is_empty(), "an unlisted port");
+    assert!(app_hits.lock().unwrap().is_empty(), "an app listener");
+    for f in ["other.txt", "app.txt", "control.txt"] {
+        assert!(
+            jobs.file(&q.id, f).map(|b| b.is_empty()).unwrap_or(true),
+            "{f} answered"
+        );
+    }
+    assert!(jobs.file(&q.id, "ONLINE").is_err(), "the job reached out");
+    let net = r.network_log.as_ref().expect("the network log");
+    let refused = net.refused.join("\n");
+    assert!(
+        refused.contains(&format!("port {web} is not a running component")),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(&format!("port {control} belongs to the app")),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(&format!("port {app_listener} belongs to the app")),
+        "{refused}"
+    );
+    assert!(net.reached.is_empty(), "{net:?}");
+    // The stack's name resolves to the gateway.
+    assert!(read("hosts.txt").contains("live.example.test"));
+    // The TLS root: alone for Node, and in the image's store.
+    let env = read("env.txt");
+    assert!(env.contains("NODE_EXTRA_CA_CERTS=/chappa/tls/stack-root.pem"));
+    assert!(env.contains("SSL_CERT_FILE=/chappa/tls/bundle.pem"));
+    assert!(env.contains("NO_PROXY=chappa-gateway,localhost,127.0.0.1,live.example.test"));
+    assert_eq!(read("root.txt"), ROOT);
+    let system = read("system.txt");
+    assert!(system.ends_with(ROOT), "the image's store lacks the root");
+    assert!(system.matches("BEGIN CERTIFICATE").count() > 10);
+    assert!(r.reaches_stack);
+
+    // A root that holds a key is never mounted.
+    let k = jobs.submit(live("e2e-key")).unwrap();
+    let r = wait_done(&jobs, &k.id);
+    assert_eq!(r.status, "error", "{r:?}");
+    assert!(
+        r.error.as_deref().unwrap_or("").contains("private key"),
+        "{r:?}"
+    );
+    assert!(r.steps.is_empty());
 }

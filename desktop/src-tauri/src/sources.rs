@@ -1173,6 +1173,22 @@ impl LaunchEnv {
 /// The loopback ports this app owns: its control surface (the fixed port,
 /// and the one it actually bound) and the address of every source it
 /// knows, plus `own` (the one being handed out).
+/// The ports of a `gatewayPorts` answer when it names `instance`; none
+/// otherwise (an answer without an instance is another instance's as far
+/// as a stack job knows).
+pub fn instance_ports(answer: &Value, instance: &str) -> Vec<u16> {
+    if answer["instance"].as_str() != Some(instance) {
+        return Vec::new();
+    }
+    answer["ports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_u64())
+        .filter_map(|p| u16::try_from(p).ok())
+        .collect()
+}
+
 fn reserved_ports(inner: &Inner, own: u16) -> Vec<u16> {
     let mut ports = std::collections::BTreeSet::from([own]);
     if let Some(fixed) = crate::control_http::BIND
@@ -2635,6 +2651,50 @@ impl Sources {
             }
         }
         ports
+    }
+
+    /// The ports one stack instance (`<stack>-<slot>`) of `project_id`
+    /// lists for its gateways now: only from a trusted source of that
+    /// project whose answer names that instance. A source that does not
+    /// answer, or names another instance, contributes nothing, so the
+    /// ports close.
+    pub fn instance_gateway_ports(
+        &self,
+        project_id: u32,
+        instance: &str,
+    ) -> std::collections::BTreeSet<u16> {
+        let asked: Vec<(String, Endpoint)> = {
+            let inner = self.lock();
+            inner
+                .sources
+                .values()
+                .filter(|s| s.trusted)
+                .filter(|s| Self::info_of(s).project_id == Some(project_id))
+                .filter_map(|s| {
+                    let ep = s.manifest.as_ref()?.gateway_ports.clone()?;
+                    Some((s.id.clone(), ep))
+                })
+                .collect()
+        };
+        let mut ports = std::collections::BTreeSet::new();
+        for (id, ep) in asked {
+            let Ok((mut client, _)) = self.client_for(&id) else {
+                continue;
+            };
+            if let Ok(v) = client.get(&ep) {
+                ports.extend(instance_ports(&v, instance));
+            }
+        }
+        ports
+    }
+
+    /// The app's own loopback ports: its control surface and every
+    /// source's listener. A gateway never forwards one.
+    pub fn app_ports(&self) -> Vec<u16> {
+        reserved_ports(&self.lock(), 0)
+            .into_iter()
+            .filter(|p| *p != 0)
+            .collect()
     }
 
     /// Every trusted source, as the runner knows it.

@@ -788,6 +788,17 @@ a_job_objects_name_carries_its_id
 a_registries_job_reaches_only_listed_hosts_through_its_gateway @linux
 a_crash_sweep_removes_only_labelled_job_leftovers @linux
 a_feeds_job_gets_the_credential_added_app_side_and_the_container_never_sees_it @linux
+# Live-stack test jobs: only the instance's running components' published
+# ports, kept current (a stopped one is lost within two seconds), never the
+# app's own ports, the stack's name resolved to the gateway, the TLS root a
+# certificate from the person's list (never a key), Linux under podman,
+# only for an agent bound to that instance, and in the trust hash (the
+# trust test above covers `stack`).
+a_job_reaches_the_running_stack_only_as_a_linux_podman_job
+a_stack_job_reaches_the_stack_by_name_only_through_its_gateway
+a_live_stack_job_runs_only_for_an_agent_bound_to_that_instance
+a_stopped_components_port_leaves_the_gateway_list_at_once
+a_live_stack_job_reaches_only_the_instances_running_ports_and_loses_a_stopped_one @linux
 
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings

@@ -402,6 +402,8 @@ fn a_registries_job_reaches_only_listed_hosts_through_its_gateway() {
         image: IMAGE.into(),
         bin,
         link: JobLink::Socket(dir.path().join("gw")),
+        stack: false,
+        stack_host: None,
     });
     let p = plan(&s).unwrap();
     let dest = dir.path().join("dest");

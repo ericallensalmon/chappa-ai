@@ -306,9 +306,16 @@ pub struct Source {
     /// [`crate::person`]).
     person: Mutex<Arc<PersonCheck>>,
     /// What contained agents' gateways may forward, kept current by every
-    /// Environment build (the app polls it).
+    /// Environment build (the app polls it), and when it was last worked
+    /// out.
     gateway_ports: Mutex<std::collections::BTreeSet<u16>>,
+    gateway_ports_at: Mutex<Option<std::time::Instant>>,
 }
+
+/// How old the gateway's port list may be when it is asked for: a
+/// component that stops loses its port within about this long (plus the
+/// asker's own poll), not only at the next Environment build.
+pub const GATEWAY_PORTS_FRESH: std::time::Duration = std::time::Duration::from_millis(750);
 
 /// The least time between two looks at the workspaces on the refresher
 /// thread (each entry has its own, longer, time to live).
@@ -353,6 +360,7 @@ impl Source {
             last_work_dir: Mutex::new(None),
             jobs_seen: Mutex::new(None),
             gateway_ports: Mutex::new(std::collections::BTreeSet::new()),
+            gateway_ports_at: Mutex::new(None),
             // Until told otherwise: started by hand, reading the gate in
             // the installed gate storage.
             person: Mutex::new(Arc::new(PersonCheck::new(
@@ -618,7 +626,10 @@ impl Source {
             ("GET", MANIFEST_PATH) => (200, self.manifest()),
             ("GET", ENVIRONMENT_PATH) => (200, self.environment()),
             ("GET", WORK_PATH) => self.work_view(),
-            ("GET", GATEWAY_PORTS_PATH) => (200, json!({ "ports": self.gateway_ports() })),
+            ("GET", GATEWAY_PORTS_PATH) => (
+                200,
+                json!({ "ports": self.fresh_gateway_ports(), "instance": self.instance_name() }),
+            ),
             ("GET", reviews::REVIEWS_PATH) => self.reviews_view(),
             ("GET", ARCHIVED_PATH) => match self.load() {
                 Ok(l) => (
@@ -694,6 +705,78 @@ impl Source {
         })
     }
 
+    /// The instance this runner serves (`<stack>-<slot>`), so the app can
+    /// tell one instance's ports from another's.
+    pub fn instance_name(&self) -> String {
+        match self.load() {
+            Ok(l) => stack_core::intent::instance_id(&l.stack_name, l.slot),
+            Err(_) => stack_core::intent::instance_id(
+                self.config.stack.as_deref().unwrap_or("unknown"),
+                self.config.slot,
+            ),
+        }
+    }
+
+    /// What the gateways may forward now: worked out again when the last
+    /// answer is older than [`GATEWAY_PORTS_FRESH`] (only the running
+    /// components are looked at, no status script runs). Nothing while the
+    /// definition does not load or is not trusted.
+    pub fn fresh_gateway_ports(&self) -> Vec<u16> {
+        let stale = self
+            .gateway_ports_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none_or(|t| t.elapsed() >= GATEWAY_PORTS_FRESH);
+        if stale {
+            let ports = match self.load() {
+                Ok(loaded) => {
+                    let trusted = self.is_trusted(&loaded);
+                    self.running_ports(&loaded, trusted).unwrap_or_default()
+                }
+                Err(_) => Default::default(),
+            };
+            self.set_gateway_ports(ports);
+        }
+        self.gateway_ports()
+    }
+
+    /// The published ports of the instance's running components, under the
+    /// gateway rules ([`relay::gateway_ports`]).
+    fn running_ports(
+        &self,
+        loaded: &Loaded,
+        trusted: bool,
+    ) -> Result<std::collections::BTreeSet<u16>, String> {
+        if !trusted {
+            return Ok(Default::default());
+        }
+        let runner = loaded.runner(&self.world, &utc_now());
+        let (inst, _) = runner.instance(loaded.slot).map_err(|e| e.to_string())?;
+        let table = ProcessTable::load(&loaded.work_dir(), &inst.id);
+        let obs = runner
+            .observe(&inst, &table.statuses(&*self.world.procs))
+            .map_err(|e| e.to_string())?;
+        let running: Vec<u16> = inst
+            .components
+            .iter()
+            .filter(|(name, _)| obs.actual.get(*name).is_some_and(|a| a.running))
+            .flat_map(|(_, c)| c.ports.iter().copied())
+            .collect();
+        Ok(relay::gateway_ports(
+            trusted,
+            running,
+            &relay::reserved_ports(&self.addr),
+        ))
+    }
+
+    fn set_gateway_ports(&self, ports: std::collections::BTreeSet<u16>) {
+        *self.gateway_ports.lock().unwrap_or_else(|p| p.into_inner()) = ports;
+        *self
+            .gateway_ports_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
+    }
+
     /// What contained agents' gateways may forward now.
     pub fn gateway_ports(&self) -> Vec<u16> {
         self.gateway_ports
@@ -743,8 +826,11 @@ impl Source {
             .filter(|(name, _)| obs.actual.get(*name).is_some_and(|a| a.running))
             .flat_map(|(_, c)| c.ports.iter().copied())
             .collect();
-        *self.gateway_ports.lock().unwrap_or_else(|p| p.into_inner()) =
-            relay::gateway_ports(trusted, running, &relay::reserved_ports(&self.addr));
+        self.set_gateway_ports(relay::gateway_ports(
+            trusted,
+            running,
+            &relay::reserved_ports(&self.addr),
+        ));
         let reports = runner.status_with(&inst, &obs, &*self.world.http, &*self.background);
         let channel = channel_for(&obs, &self.config.channel);
         let offered: Vec<Offered> = if loaded.has_errors() {

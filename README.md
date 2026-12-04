@@ -437,6 +437,27 @@ conditioned on the build running on Windows: restore those into a cache by
 hand, or list the packages explicitly in a project the restore can
 evaluate. A Linux job may use `restore:` the same way, to build offline.
 
+A live-stack test job (`stack: true`, or `network: stack` for the stack
+alone) runs an end-to-end suite (Playwright, a curl script) in a container
+against the running instance, never in a browser on your machine. Its
+containers sit on the same kind of gateway network, where the gateway
+forwards the published ports of the instance's running components as the
+instance's stack runner lists them now: the list is re-read every half
+second while the job runs, so a component that stops loses its port within
+about a second, and the app's own ports (its control surface, its sources'
+listeners) are never forwarded even if listed. The stack's hostname
+resolves to the gateway inside, so the suite uses the same URLs you do.
+Nothing else is reachable unless the job also says `network: registries`.
+`tlsRoot:` names the stack's root certificate on your machine, inside a
+folder on "Folders jobs may read" (a certificate, never a key): the job
+gets it as `NODE_EXTRA_CA_CERTS`, and added to the image's own trusted
+roots (`SSL_CERT_FILE`, and over the image's system bundle where it has
+one). Browsers keep their own store: a Playwright suite passes
+`ignoreHTTPSErrors` or imports `/chappa/tls/stack-root.pem` itself. Reports,
+screenshots and traces come back as `reports`/`artifacts`. Only an agent
+whose work item is bound to that instance (or you) may run it, and it waits
+in the instance's queue. Linux containers under podman only.
+
 Settings ▸ Agents ▸ "Stack jobs" decides whether agents may ask for host
 jobs at all ("container jobs only", the default, or "host jobs, each with
 your key"); changing it asks for your security key, and a hand-edited

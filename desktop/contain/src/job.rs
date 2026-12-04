@@ -21,6 +21,10 @@
 //!   only: Docker's Windows containers have no internal network, so a
 //!   Windows job gets its packages from a Linux restore job instead (see
 //!   the app's runner), mounted read-only;
+//! - **the running stack** (live-stack test jobs): the same gateway network,
+//!   where the gateway also listens on the published ports of the
+//!   instance's running components (the app's list, kept current; never one
+//!   of the app's own ports) and carries the stack's hostname as an alias;
 //! - **folders of the app's own** for this job (its feed configuration,
 //!   packages restored for it): read-only, holding only what the app wrote;
 //! - nothing of the app's: no engine socket, no token, no variable that
@@ -85,6 +89,22 @@ pub struct JobGateway {
     /// The gateway program on the host (a static Linux build).
     pub bin: PathBuf,
     pub link: JobLink,
+    /// The job reaches the running stack instance: the gateway listens on
+    /// the instance's published ports (the app keeps the list), so it may
+    /// bind ports below 1024.
+    pub stack: bool,
+    /// The stack's hostname, resolved to the gateway inside (stack jobs).
+    pub stack_host: Option<String>,
+}
+
+/// Whether `h` can be a network alias: a host name of letters, digits,
+/// `-` and `.`, not starting with `-` or `.`.
+pub fn plain_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && !h.starts_with(['-', '.'])
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
 }
 
 /// One step to run.
@@ -552,7 +572,21 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
             uplink = Some(up);
         }
         run.extend(["--network-alias".into(), GATEWAY_HOST.into()]);
+        if gw.stack_host.is_some() && !gw.stack {
+            return refuse("the stack's hostname is given only to a job that reaches the stack");
+        }
+        if let Some(h) = &gw.stack_host {
+            if !plain_host(h) {
+                return refuse(format!("\"{h}\" is not a host name for the stack"));
+            }
+            run.extend(["--network-alias".into(), h.clone()]);
+        }
         run.extend(crate::plan::hardening());
+        if gw.stack {
+            // The stack's ports may be below 1024; the gateway holds no
+            // capability to bind them otherwise.
+            run.push("--sysctl=net.ipv4.ip_unprivileged_port_start=0".into());
+        }
         run.extend([
             "--read-only".into(),
             "--memory=256m".into(),
@@ -642,8 +676,10 @@ pub fn plan(spec: &JobSpec) -> Result<JobPlan, String> {
         }
         if spec.network == Network::Gateway {
             // Every client that honours them leaves only through the
-            // gateway's proxy; the feeds (on the gateway) go direct.
-            for (k, v) in proxy_env(None) {
+            // gateway's proxy; the feeds and the stack (on the gateway) go
+            // direct.
+            let stack_host = spec.gateway.as_ref().and_then(|g| g.stack_host.as_deref());
+            for (k, v) in proxy_env(stack_host) {
                 args.push("-e".into());
                 args.push(format!("{k}={v}"));
             }
@@ -835,6 +871,8 @@ mod tests {
             image: "docker.io/library/alpine:3.20".into(),
             bin: "/opt/app/chappa-gateway".into(),
             link,
+            stack: false,
+            stack_host: None,
         }
     }
 
@@ -898,6 +936,65 @@ mod tests {
         let mut n = s.clone();
         n.gateway = None;
         assert!(plan(&n).is_err());
+    }
+
+    /// A live-stack job: the stack's hostname is an alias of the gateway
+    /// (never of anything else), the steps reach it directly (it is in
+    /// `NO_PROXY`) and still have no route out; the gateway may bind low
+    /// ports only for a stack job, and a hostname that would read as an
+    /// option, or one given to a job that does not reach the stack, is
+    /// refused.
+    #[test]
+    fn a_stack_job_reaches_the_stack_by_name_only_through_its_gateway() {
+        let mut s = spec();
+        s.network = Network::Gateway;
+        let mut g = gateway(JobLink::Socket("/run/user/1/chappa-ai/jx/gw".into()));
+        g.stack = true;
+        g.stack_host = Some("dev.example.test".into());
+        s.gateway = Some(g.clone());
+        let p = plan(&s).unwrap();
+        let gw = p.create.last().unwrap();
+        let alias: Vec<&str> = gw
+            .windows(2)
+            .filter(|w| w[0] == "--network-alias")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(alias, ["chappa-gateway", "dev.example.test"]);
+        assert!(has(gw, "--sysctl=net.ipv4.ip_unprivileged_port_start=0"));
+        let a = &p.steps[0].args;
+        assert!(!a.iter().any(|w| w == "--network-alias"));
+        assert!(has(a, "--network=chappa-job-j1a2b3"));
+        assert!(a
+            .iter()
+            .any(|w| w.starts_with("NO_PROXY=") && w.ends_with(",dev.example.test")));
+        assert!(!p
+            .create
+            .iter()
+            .any(|c| c[..2] == ["network", "create"] && !c.contains(&"--internal".to_string())));
+        // A registries-only gateway binds no low port.
+        let mut r = s.clone();
+        r.gateway = Some(gateway(JobLink::Socket(
+            "/run/user/1/chappa-ai/jx/gw".into(),
+        )));
+        let p = plan(&r).unwrap();
+        assert!(!p
+            .create
+            .last()
+            .unwrap()
+            .iter()
+            .any(|w| w.starts_with("--sysctl")));
+        for bad in ["--privileged", "a b", "", "x,y"] {
+            let mut b = s.clone();
+            let mut g = g.clone();
+            g.stack_host = Some(bad.into());
+            b.gateway = Some(g);
+            assert!(plan(&b).unwrap_err().contains("not a host name"), "{bad}");
+        }
+        let mut b = s.clone();
+        let mut g = g.clone();
+        g.stack = false;
+        b.gateway = Some(g);
+        assert!(plan(&b).is_err());
     }
 
     /// The app's own folders are read-only and never over the source, the
@@ -1118,6 +1215,8 @@ mod tests {
             image: "docker.io/library/alpine:3.20".into(),
             bin: r"C:\Program Files\app\helpers\linux-x86_64\chappa-gateway".into(),
             link: JobLink::Tcp("172.24.0.1:40001".into()),
+            stack: false,
+            stack_host: None,
         });
         restore.app_mounts = vec![(
             format!(r"{app}\restore\feeds-j1a2b3r").into(),

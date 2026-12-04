@@ -19,7 +19,7 @@
 //!         memoryMb: 4096
 //!         cpus: 2
 //!         timeout: 20m                    # per step
-//!         network: none                   # none | internal | registries
+//!         network: none                   # none | internal | registries | stack
 //!         reports: ["test/**/*.trx"]      # under the output folder
 //!         artifacts: ["bin/**"]
 //!       build-win:
@@ -64,6 +64,15 @@
 //!   which can then run with no network. This is how a Windows container
 //!   job gets packages: Docker gives Windows containers no internal
 //!   network, so they never reach a registry themselves.
+//! - **stack** (`stack: true`, or `network: stack` for the stack alone): a
+//!   live-stack test job (an end-to-end suite against the running
+//!   instance). Its containers reach the published ports of the instance's
+//!   running components, and nothing else unless `network: registries` is
+//!   also written, through the app's gateway: the app keeps the port list
+//!   current and never forwards one of its own ports. The stack's hostname
+//!   resolves to the gateway inside; `tlsRoot` names the stack's root
+//!   certificate on the host (inside a folder on the person's list),
+//!   trusted inside the job. Linux containers under podman only.
 //!
 //! Every value is part of the parsed definition and so of the stack's trust
 //! hash ([`crate::trust`]): a changed job asks for trust again.
@@ -188,6 +197,9 @@ pub enum NetworkPolicy {
     /// Package registries only, through the app's allowlist proxy, plus
     /// the private feeds the definition names as broker HTTP services.
     Registries,
+    /// The running stack instance's published ports only, through the
+    /// app's gateway (the same as `stack: true` with no registries).
+    Stack,
 }
 
 impl NetworkPolicy {
@@ -196,6 +208,7 @@ impl NetworkPolicy {
             NetworkPolicy::None => "none",
             NetworkPolicy::Internal => "internal",
             NetworkPolicy::Registries => "registries",
+            NetworkPolicy::Stack => "stack",
         }
     }
 }
@@ -298,6 +311,14 @@ pub struct JobDef {
     pub packages: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages_max_mb: Option<u32>,
+    /// Reach the running stack instance's published ports (live-stack
+    /// tests), through the app's gateway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stack: bool,
+    /// The stack's TLS root certificate on the host (a certificate, never
+    /// a key), trusted inside the job. Only with `stack`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_root: Option<String>,
     /// Keys this version does not know. Refused, not ignored: a misspelt
     /// limit (`memroyMb`) would otherwise quietly run with the default.
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
@@ -354,6 +375,24 @@ pub struct ResolvedJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages: Option<String>,
     pub packages_max_bytes: u64,
+    /// Reaches the running stack instance's published ports.
+    #[serde(default)]
+    pub stack: bool,
+    /// The stack's TLS root certificate on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_root: Option<String>,
+}
+
+impl ResolvedJob {
+    /// Package registries are reached (with or without the stack).
+    pub fn registries(&self) -> bool {
+        self.network == NetworkPolicy::Registries
+    }
+
+    /// The job's containers sit on a network with the app's gateway.
+    pub fn gateway(&self) -> bool {
+        self.registries() || self.stack
+    }
 }
 
 /// Shells a `{shell, run}` step may name, and how each takes a line.
@@ -516,6 +555,12 @@ impl JobDef {
         self.os.unwrap_or_default()
     }
 
+    /// The job reaches the running stack instance (`stack: true` or
+    /// `network: stack`).
+    pub fn reaches_stack(&self) -> bool {
+        self.stack || self.network == NetworkPolicy::Stack
+    }
+
     /// Every default filled in, or every reason this job may not run.
     pub fn resolve(&self) -> Result<ResolvedJob, Vec<String>> {
         let mut why: Vec<String> = Vec::new();
@@ -643,6 +688,9 @@ impl JobDef {
                 if r.packages.is_some() || r.packages_max_mb.is_some() {
                     bad.push("`packages` belongs to the job the packages are for".to_owned());
                 }
+                if r.reaches_stack() || r.tls_root.is_some() {
+                    bad.push("a restore job does not reach the running stack".to_owned());
+                }
                 match r.resolve() {
                     Ok(res) if bad.is_empty() => Some(Box::new(res)),
                     Ok(_) => {
@@ -677,6 +725,31 @@ impl JobDef {
                 );
             } else if self.engine != JobEngine::Podman {
                 why.push("`network: registries` runs under podman only".into());
+            }
+        }
+        let stack = self.reaches_stack();
+        if stack {
+            if os == JobOs::Windows || self.engine != JobEngine::Podman {
+                why.push(
+                    "a job that reaches the running stack is a Linux job under podman (its gateway runs there)"
+                        .into(),
+                );
+            }
+            if self.network == NetworkPolicy::Internal {
+                why.push(
+                    "`stack: true` puts the job on the gateway's network; `network: internal` adds nothing to it (use none or registries)"
+                        .into(),
+                );
+            }
+        }
+        if let Some(t) = &self.tls_root {
+            if !stack {
+                why.push(
+                    "`tlsRoot` is the running stack's certificate; it needs `stack: true`".into(),
+                );
+            }
+            if let Some(r) = host_mount_refusal(t) {
+                why.push(format!("tlsRoot: {r}"));
             }
         }
         for (name, at) in &self.caches {
@@ -799,6 +872,8 @@ impl JobDef {
             restore,
             packages,
             packages_max_bytes: mb(self.packages_max_mb, DEFAULT_PACKAGES_MAX_MB),
+            stack,
+            tls_root: self.tls_root.clone(),
         })
     }
 }
@@ -1104,6 +1179,45 @@ mod tests {
 
     /// The refusals reach the definition's findings as errors at the
     /// job's path, so the Environment shows why and the runner refuses.
+    /// A live-stack job is a Linux job under podman; `network: stack` is the
+    /// stack alone, `stack: true` with `registries` adds the registries and
+    /// nothing else; a TLS root needs the stack and is a plain host path;
+    /// a restore never reaches the stack.
+    #[test]
+    fn a_job_reaches_the_running_stack_only_as_a_linux_podman_job() {
+        let r = job(&format!("{OK}network: stack\n")).resolve().unwrap();
+        assert!(r.stack && r.gateway() && !r.registries());
+        let r = job(&format!("{OK}stack: true\nnetwork: registries\n"))
+            .resolve()
+            .unwrap();
+        assert!(r.stack && r.registries());
+        let r = job(&format!("{OK}stack: true\ntlsRoot: /opt/certs/root.pem\n"))
+            .resolve()
+            .unwrap();
+        assert_eq!(r.tls_root.as_deref(), Some("/opt/certs/root.pem"));
+        assert!(!job(OK).resolve().unwrap().stack);
+        for (extra, word) in [
+            ("stack: true\nengine: docker\n", "Linux job under podman"),
+            (
+                "stack: true\nengine: docker\nos: windows\n",
+                "Linux job under podman",
+            ),
+            ("stack: true\nnetwork: internal\n", "adds nothing"),
+            ("tlsRoot: /opt/certs/root.pem\n", "needs `stack: true`"),
+            ("stack: true\ntlsRoot: certs/root.pem\n", "absolute"),
+            ("stack: true\ntlsRoot: ~/certs/root.pem\n", "home"),
+            ("stack: true\ntlsRoot: /home/p/.ssh/id.pem\n", "credentials"),
+            ("network: stack\nfeeds: [corp]\n", "registries"),
+            (
+                "restore: {image: a, network: stack, steps: [[x]]}\n",
+                "does not reach the running stack",
+            ),
+        ] {
+            let why = refusals(&format!("{OK}{extra}"));
+            assert!(why.iter().any(|w| w.contains(word)), "{extra}: {why:?}");
+        }
+    }
+
     #[test]
     fn a_refused_job_is_a_definition_error_at_its_path() {
         let doc = crate::definition::StacksDocument::parse(

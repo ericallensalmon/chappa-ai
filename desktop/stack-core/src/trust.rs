@@ -917,6 +917,12 @@ fn job_lines(def: &crate::component_jobs::JobDef) -> Vec<String> {
     for f in &def.feeds {
         lines.push(visible(&format!("feed {f}")));
     }
+    if def.reaches_stack() {
+        lines.push("reaches the running stack instance's ports".into());
+    }
+    if let Some(t) = &def.tls_root {
+        lines.push(visible(&format!("trusts the TLS root certificate {t}")));
+    }
     if let Some(r) = &def.restore {
         lines.extend(job_lines(r).into_iter().map(|l| format!("restore: {l}")));
         lines.push(visible(&format!(
@@ -1052,6 +1058,8 @@ stacks:
         for (from, to) in [
             ("[[make, all]]", "[[make, evil]]"),
             ("network: none", "network: internal"),
+            ("network: none", "network: stack"),
+            ("network: none", "network: none\n            stack: true"),
             ("alpine:3.20", "alpine:3.21"),
             ("memoryMb: 1024", "memoryMb: 4096"),
             ("\"bin/**\"", "\"**\""),
@@ -1085,6 +1093,30 @@ stacks:
             .commands
             .iter()
             .any(|c| c.contains("job build: step [make, all]")));
+        // A job that reaches the running stack says so, with its TLS root.
+        let live = with_job.replace(
+            "network: none",
+            "network: stack\n            tlsRoot: /opt/certs/root.pem",
+        );
+        std::fs::write(tmp.path().join("chappa.yml"), &live).unwrap();
+        let t = definition_trust(tmp.path()).unwrap().unwrap();
+        let card = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/app/jobs/build")
+            .expect("a job card");
+        assert!(
+            card.details
+                .iter()
+                .any(|d| d.contains("reaches the running stack")),
+            "{card:?}"
+        );
+        assert!(
+            card.details
+                .iter()
+                .any(|d| d.contains("/opt/certs/root.pem")),
+            "{card:?}"
+        );
     }
 
     #[test]

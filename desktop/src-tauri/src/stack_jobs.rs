@@ -30,7 +30,14 @@
 //!    first, and what it leaves in its output comes back as plain files
 //!    mounted read-only into the job's own steps: that is how a Windows
 //!    container job, which Docker gives no internal network, gets its
-//!    packages;
+//!    packages. A live-stack test job (`stack: true`) is on the same kind
+//!    of gateway network, where the gateway also forwards the published
+//!    ports of the instance's running components, as the instance's stack
+//!    runner lists them now (re-read every half second while the job runs,
+//!    so a stopped component's port closes within about a second), never
+//!    one of the app's own ports; the stack's hostname resolves to the
+//!    gateway, and the stack's TLS root (a certificate from a folder on the
+//!    person's list, never a key) is trusted inside;
 //! 6. keeps a record per job (the snapshot's commit and patch hash, the
 //!    image and its digest, the caps, the network, each step's timing and
 //!    exit) with the log, the test reports and the artifacts, in a folder of
@@ -39,7 +46,7 @@
 //! Jobs get no credentials. Host jobs are not run here: whether an agent
 //! may ask for one at all is [`crate::agent_jobs`]'s setting.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -419,6 +426,9 @@ pub struct JobRecord {
     pub engine: String,
     pub os: String,
     pub network: String,
+    /// The job reached the running stack instance's ports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reaches_stack: bool,
     /// The private feeds the job reached through the app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds: Vec<String>,
@@ -481,6 +491,19 @@ pub fn agent_slot(
     worktree: &Path,
     active: &stack_core::intent::ActiveRecord,
 ) -> Option<u32> {
+    bound_slot(stack, project_dir, worktree, active)
+        .or_else(|| (stack.slots.count.max(1) == 1).then_some(0))
+}
+
+/// The slot of `stack` whose bound work item holds `worktree`, with no
+/// fallback: a job that reaches the running stack runs only for an agent
+/// bound to that instance.
+pub fn bound_slot(
+    stack: &StackDef,
+    project_dir: &Path,
+    worktree: &Path,
+    active: &stack_core::intent::ActiveRecord,
+) -> Option<u32> {
     let work = if stack.work_dir.is_absolute() {
         stack.work_dir.clone()
     } else {
@@ -497,7 +520,7 @@ pub fn agent_slot(
             return Some(slot);
         }
     }
-    (stack.slots.count.max(1) == 1).then_some(0)
+    None
 }
 
 // ---- the runner --------------------------------------------------------------
@@ -530,7 +553,46 @@ struct Pending {
     /// The hosts the job's gateway reaches (the person's list as it
     /// counted when the job was asked for).
     registries: Vec<String>,
+    /// The job itself reaches the registries (else only its restore does).
+    main_registries: bool,
+    /// The running stack, for a live-stack job.
+    stack: Option<StackReach>,
+    /// The app's own ports: never forwarded.
+    app_ports: Vec<u16>,
 }
+
+/// The ports of one stack instance's running components, as its stack
+/// runner lists them now.
+pub type StackPorts = Arc<dyn Fn() -> BTreeSet<u16> + Send + Sync>;
+
+/// How a live-stack job reaches the instance.
+#[derive(Clone)]
+struct StackReach {
+    ports: StackPorts,
+    /// The stack's hostname: an alias of the gateway inside.
+    host: Option<String>,
+    /// The stack's TLS root certificate on the host.
+    tls_root: Option<PathBuf>,
+}
+
+/// How often a live-stack job's port list is read again.
+pub const STACK_PORT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+/// Where the stack's TLS files are mounted inside a job.
+pub const TLS_AT: &str = "/chappa/tls";
+/// The stack's root certificate inside, alone.
+pub const TLS_ROOT_FILE: &str = "stack-root.pem";
+/// The image's own trusted roots plus the stack's.
+pub const TLS_BUNDLE_FILE: &str = "bundle.pem";
+/// Where images keep their trusted roots: the first one the image has is
+/// replaced (read-only) by the bundle, so clients that read the system
+/// store trust the stack too.
+pub const SYSTEM_BUNDLES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+];
+/// The largest root certificate (or image bundle) the app reads.
+const MAX_TLS_READ: u64 = 4 * 1024 * 1024;
 
 /// The app's side of a job's network: where the gateway program is, and
 /// what the egress proxy may reach. Tests point it at a local build and
@@ -635,6 +697,11 @@ pub struct Submit<'a> {
     pub registries: Vec<String>,
     /// The project's broker services a job may name as a feed (HTTP ones).
     pub feeds_available: Vec<String>,
+    /// The instance's running components' ports, for a live-stack job
+    /// (`None`: the instance's stack runner is not known to the app).
+    pub stack_ports: Option<StackPorts>,
+    /// The app's own ports (control surface, sources' listeners).
+    pub app_ports: Vec<u16>,
 }
 
 /// A queued job.
@@ -736,10 +803,14 @@ fn spec_of(
         memory_mb: r.memory_mb,
         cpus: r.cpus,
         pids_limit: PIDS_LIMIT,
-        network: match r.network {
-            NetworkPolicy::None => Network::None,
-            NetworkPolicy::Internal => Network::Internal,
-            NetworkPolicy::Registries => Network::Gateway,
+        network: if r.gateway() {
+            Network::Gateway
+        } else {
+            match r.network {
+                NetworkPolicy::None => Network::None,
+                NetworkPolicy::Internal => Network::Internal,
+                NetworkPolicy::Registries | NetworkPolicy::Stack => Network::Gateway,
+            }
         },
         // The gateway and the app's folders are added when the job runs.
         gateway: None,
@@ -853,7 +924,11 @@ pub fn definitions(doc: &StacksDocument) -> Vec<JobDefDto> {
                 },
                 image: def.image.clone(),
                 pinned: stack_core::component_jobs::image_is_pinned(&def.image),
-                network: def.network.as_str().to_owned(),
+                network: if def.reaches_stack() && def.network != NetworkPolicy::Stack {
+                    format!("{} + stack", def.network.as_str())
+                } else {
+                    def.network.as_str().to_owned()
+                },
                 memory_mb,
                 cpus,
                 steps: def.steps.len(),
@@ -1014,8 +1089,7 @@ impl StackJobs {
             .resolve()
             .map_err(|why| (409, format!("{REFUSAL_LEAD} {}", why.join("; "))))?;
         let restore_def = resolved.restore.as_deref();
-        let wants_gateway = resolved.network == NetworkPolicy::Registries
-            || restore_def.is_some_and(|r| r.network == NetworkPolicy::Registries);
+        let wants_gateway = resolved.gateway() || restore_def.is_some_and(|r| r.gateway());
         if wants_gateway && !cfg!(any(target_os = "linux", windows)) {
             return refuse(
                 409,
@@ -1036,6 +1110,30 @@ impl StackJobs {
                 );
             }
         }
+        let stack_reach = if resolved.stack {
+            let Some(ports) = s.stack_ports.clone() else {
+                return refuse(
+                    409,
+                    "the job reaches the running stack, and this instance's stack runner is not running in the app (start the stack's runner, then run the job)",
+                );
+            };
+            let host = stack.hostname.clone();
+            if let Some(h) = &host {
+                if !contain::job::plain_host(h) {
+                    return refuse(
+                        409,
+                        format!("the stack's hostname `{h}` is not a plain host name"),
+                    );
+                }
+            }
+            Some(StackReach {
+                ports,
+                host,
+                tls_root: resolved.tls_root.as_ref().map(PathBuf::from),
+            })
+        } else {
+            None
+        };
         let id = new_id();
         let key = cache_key(s.project_id, &stack_name, s.slot, s.component);
         let mut spec = spec_of(
@@ -1075,6 +1173,9 @@ impl StackJobs {
         // Everything the plan refuses is refused now, before a snapshot.
         precheck(&spec)?;
         spec.app_mounts.clear();
+        if let Some(root) = stack_reach.as_ref().and_then(|r| r.tls_root.as_ref()) {
+            tls_root_allowed(&spec, root)?;
+        }
 
         let dir = root.join(&id);
         fs::create_dir_all(&dir).map_err(|e| (500, format!("{}: {e}", dir.display())))?;
@@ -1122,6 +1223,7 @@ impl StackJobs {
                 JobOs::Windows => "windows".into(),
             },
             network: resolved.network.as_str().to_owned(),
+            reaches_stack: resolved.stack,
             feeds: resolved.feeds.clone(),
             restore: None,
             network_log: None,
@@ -1161,6 +1263,9 @@ impl StackJobs {
                     feeds: resolved.feeds.clone(),
                     restore,
                     registries: s.registries,
+                    main_registries: resolved.registries(),
+                    stack: stack_reach,
+                    app_ports: s.app_ports,
                 },
             );
             st.cancels
@@ -1282,7 +1387,20 @@ impl StackJobs {
 
         let mut net: Option<JobNet> = None;
         if spec.network == Network::Gateway {
-            match self.start_net(&record, &spec.id, &p.registries, &p.feeds, &dir) {
+            let egress: &[String] = if p.main_registries {
+                &p.registries
+            } else {
+                &[]
+            };
+            match self.start_net(
+                &record,
+                &spec.id,
+                egress,
+                &p.feeds,
+                &dir,
+                p.stack.as_ref(),
+                &p.app_ports,
+            ) {
                 Ok(n) => {
                     spec.gateway = Some(n.gateway.clone());
                     if let Some((host, at)) = &n.feeds_dir {
@@ -1329,6 +1447,25 @@ impl StackJobs {
         record.image.id = Some(facts.id.clone());
         record.image.digests = facts.digests.clone();
         spec.image = facts.id;
+        if let Some(root) = p.stack.as_ref().and_then(|r| r.tls_root.as_ref()) {
+            match stack_tls(
+                runner.as_ref(),
+                &spec,
+                root,
+                &dir.join(format!("tls-{}", spec.id)),
+            ) {
+                Ok((mounts, env, note)) => {
+                    spec.app_mounts.extend(mounts);
+                    spec.env.extend(env);
+                    record.notes.push(note);
+                }
+                Err(e) => {
+                    record.status = "error".into();
+                    record.error = Some(e);
+                    return finish(record);
+                }
+            }
+        }
         let plan = match contain::job::plan(&spec) {
             Ok(plan) => plan,
             Err(e) => {
@@ -1428,7 +1565,7 @@ impl StackJobs {
         let mut spec = r.spec;
         let mut net: Option<JobNet> = None;
         if spec.network == Network::Gateway {
-            match self.start_net(job, &spec.id, registries, &r.feeds, packages) {
+            match self.start_net(job, &spec.id, registries, &r.feeds, packages, None, &[]) {
                 Ok(n) => {
                     spec.gateway = Some(n.gateway.clone());
                     if let Some((host, at)) = &n.feeds_dir {
@@ -1539,6 +1676,7 @@ impl StackJobs {
     /// gateway's socket (Linux) or TCP link (Windows, where podman's
     /// containers run in a VM), its egress list, and the job's feeds served
     /// by the app with the broker's token added here.
+    #[allow(clippy::too_many_arguments)]
     fn start_net(
         &self,
         job: &JobRecord,
@@ -1546,6 +1684,8 @@ impl StackJobs {
         registries: &[String],
         feeds: &[String],
         dir: &Path,
+        stack: Option<&StackReach>,
+        app_ports: &[u16],
     ) -> Result<JobNet, String> {
         let cfg = self.net();
         let lead = REFUSAL_LEAD;
@@ -1572,6 +1712,7 @@ impl StackJobs {
         if bound != 0 {
             reserved.insert(bound);
         }
+        reserved.extend(app_ports.iter().copied().filter(|p| *p != 0));
         let gw_dir = job_net_dir(id);
         let mut host_cfg =
             contain::host::HostConfig::new(gw_dir.clone(), registries.to_vec(), reserved);
@@ -1603,12 +1744,46 @@ impl StackJobs {
             feeds_dir = Some((fdir, contain::feeds::FEEDS_AT.to_owned()));
         }
         let (host, link, engine_env, tcp) = start_gateway_host(host_cfg)?;
+        let host = Arc::new(host);
+        let follow = Arc::new(AtomicBool::new(false));
+        if let Some(reach) = stack {
+            // The list is set before the gateway starts and follows the
+            // instance while the job runs: a component that stops loses
+            // its port at the next read.
+            let first = (reach.ports)();
+            host.set_ports(&first)
+                .map_err(|e| format!("{lead} the job's gateway port list: {e}"))?;
+            let (gw, ports, stop) = (Arc::downgrade(&host), reach.ports.clone(), follow.clone());
+            std::thread::Builder::new()
+                .name(format!("job-ports {id}"))
+                .spawn(move || {
+                    let mut last = first;
+                    while !stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(STACK_PORT_POLL);
+                        let now = ports();
+                        if now == last {
+                            continue;
+                        }
+                        let Some(gw) = gw.upgrade() else { break };
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if gw.set_ports(&now).is_ok() {
+                            last = now;
+                        }
+                    }
+                })
+                .map_err(|e| format!("{lead} the job's port follower: {e}"))?;
+        }
         Ok(JobNet {
             host,
+            follow,
             gateway: JobGateway {
                 image: cfg.gateway_image,
                 bin,
                 link,
+                stack: stack.is_some(),
+                stack_host: stack.and_then(|s| s.host.clone()),
             },
             engine_env,
             tcp,
@@ -1797,7 +1972,9 @@ impl StackJobs {
 /// (dropping it stops it), what the plan needs to start the gateway
 /// container, and the folder of the feeds' configuration.
 struct JobNet {
-    host: contain::host::GatewayHost,
+    host: Arc<contain::host::GatewayHost>,
+    /// Set when the job ends: the stack's port list stops being followed.
+    follow: Arc<AtomicBool>,
     gateway: JobGateway,
     /// Variables the engine client gets (the TCP link's secret).
     engine_env: Vec<(String, String)>,
@@ -1825,6 +2002,7 @@ impl JobNet {
 
 impl Drop for JobNet {
     fn drop(&mut self) {
+        self.follow.store(true, Ordering::SeqCst);
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -2009,6 +2187,115 @@ fn position_in(st: &State, r: &JobRecord) -> Option<usize> {
         .map(|i| i + 1)
 }
 
+/// Why the stack's TLS root may not be read for `spec`'s job: it is held
+/// to the rules of an extra mount (inside a folder on the person's list,
+/// never the home, a project, the app's or a credential folder, never an
+/// engine socket).
+fn tls_root_allowed(spec: &JobSpec, root: &Path) -> Result<(), Refusal> {
+    let mut probe = spec.clone();
+    probe.mounts = vec![(root.to_path_buf(), format!("{TLS_AT}/check"))];
+    contain::job::check_mounts(&probe)
+        .map(|_| ())
+        .map_err(|e| (409, format!("{e} (the stack's TLS root)")))
+}
+
+/// Whether `text` holds only certificates: never a private key.
+pub fn tls_root_text_ok(text: &str) -> Result<(), String> {
+    contain::plan::check_tls_root(text).map_err(|e| format!("{REFUSAL_LEAD} {e}"))
+}
+
+/// A job's TLS mounts (host, container path), variables, and a note.
+type StackTls = (Vec<(PathBuf, String)>, Vec<(String, String)>, String);
+
+/// The stack's TLS files for one job, in `dir` (an app folder): the root
+/// certificate alone, and the image's own trusted roots with it. The
+/// folder's mounts, the variables that point clients at them, and a note
+/// for the record. The root is read here, by the app, after the same
+/// checks as an extra mount, and must be a certificate, never a key; the
+/// image's roots are read by running the image's own `cat` with no
+/// network, no capabilities and no mount.
+fn stack_tls(
+    runner: &dyn Runner,
+    spec: &JobSpec,
+    root: &Path,
+    dir: &Path,
+) -> Result<StackTls, String> {
+    tls_root_allowed(spec, root).map_err(|(_, e)| e)?;
+    let meta =
+        fs::metadata(root).map_err(|e| format!("the stack's TLS root {}: {e}", root.display()))?;
+    if !meta.is_file() || meta.len() > MAX_TLS_READ {
+        return Err(format!(
+            "{REFUSAL_LEAD} the stack's TLS root {} is not a certificate file",
+            root.display()
+        ));
+    }
+    let text = fs::read_to_string(root)
+        .map_err(|e| format!("the stack's TLS root {}: {e}", root.display()))?;
+    tls_root_text_ok(&text)?;
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::write(dir.join(TLS_ROOT_FILE), &text).map_err(|e| e.to_string())?;
+    let root_at = format!("{TLS_AT}/{TLS_ROOT_FILE}");
+    let mut env = vec![
+        ("NODE_EXTRA_CA_CERTS".to_owned(), root_at.clone()),
+        ("CHAPPA_STACK_ROOT_CA".to_owned(), root_at),
+    ];
+    let mut mounts = vec![(dir.to_path_buf(), TLS_AT.to_owned())];
+    let mut system = None;
+    for path in SYSTEM_BUNDLES {
+        let args: Vec<String> = [
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--memory=64m",
+            "--pids-limit=16",
+            "--label",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([
+            format!("{}={}", contain::job::LABEL, spec.id),
+            "--name".into(),
+            format!("chappa-job-{}-ca", spec.id),
+            "--entrypoint".into(),
+            "cat".into(),
+            spec.image.clone(),
+            (*path).to_owned(),
+        ])
+        .collect();
+        if let Ok(found) = runner.run(&args) {
+            if found.contains("BEGIN CERTIFICATE")
+                && !found.contains("PRIVATE KEY")
+                && found.len() as u64 <= MAX_TLS_READ
+            {
+                system = Some((*path, found));
+                break;
+            }
+        }
+    }
+    let note = match system {
+        Some((path, found)) => {
+            let mut bundle = found;
+            if !bundle.ends_with('\n') {
+                bundle.push('\n');
+            }
+            bundle.push_str(&text);
+            let file = dir.join(TLS_BUNDLE_FILE);
+            fs::write(&file, bundle).map_err(|e| e.to_string())?;
+            let bundle_at = format!("{TLS_AT}/{TLS_BUNDLE_FILE}");
+            for k in ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"] {
+                env.push((k.to_owned(), bundle_at.clone()));
+            }
+            mounts.push((file, path.to_owned()));
+            format!("the stack's TLS root is trusted (with the image's roots at {path})")
+        }
+        None => "the stack's TLS root is trusted by Node (NODE_EXTRA_CA_CERTS); the image's own trusted roots were not found, so the system store is unchanged".to_owned(),
+    };
+    Ok((mounts, env, note))
+}
+
 /// Take the snapshot of `worktree` into the tar at `out`.
 fn take_snapshot(
     project_dir: &Path,
@@ -2124,6 +2411,15 @@ pub fn authorize(
             })
         }
     }
+}
+
+/// Whether `component`'s job `job` in `stack` reaches the running stack.
+pub fn reaches_stack(stack: &StackDef, component: &str, job: &str) -> bool {
+    stack
+        .components
+        .get(component)
+        .and_then(|c| c.jobs.get(job))
+        .is_some_and(|j| j.reaches_stack())
 }
 
 /// The slot an ask runs for: the person's choice (default 0); for an agent
@@ -2290,17 +2586,30 @@ pub fn request(
         );
     };
     let (stack_name, stack_def) = pick_stack(&doc, stack)?;
+    let live = reaches_stack(stack_def, component, job);
     let own_slot = match caller {
         Caller::Agent(_) => {
             let active = stack_core::gate_store::for_dir(&dir)
                 .ok()
                 .and_then(|g| stack_core::intent::ActiveRecord::load(&g).ok())
                 .unwrap_or_default();
-            agent_slot(stack_def, &dir, &auth.worktree, &active)
+            if live {
+                bound_slot(stack_def, &dir, &auth.worktree, &active)
+            } else {
+                agent_slot(stack_def, &dir, &auth.worktree, &active)
+            }
         }
         Caller::Person => None,
     };
     let slot = resolve_slot(caller, slot, own_slot)?;
+    let stack_ports: Option<StackPorts> = live.then(|| {
+        let sources = state.sources.clone();
+        let (project_id, instance) = (
+            auth.project_id,
+            stack_core::intent::instance_id(&stack_name, slot),
+        );
+        Arc::new(move || sources.instance_gateway_ports(project_id, &instance)) as StackPorts
+    });
     let resolved = |p: &Path| crate::roots::resolve_best_effort(p);
     let all: Vec<PathBuf> = roots.iter().map(|(_, r)| resolved(r)).collect();
     let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -2335,6 +2644,8 @@ pub fn request(
         machine: cfg!(windows),
         registries: installed_registries(),
         feeds_available: feed_services(state, auth.project_id),
+        stack_ports,
+        app_ports: state.sources.app_ports(),
     })?;
     log::info!(
         "[jobs] {} queued {component}/{job} in project {} ({})",
@@ -2768,6 +3079,7 @@ mod tests {
             engine: "podman".into(),
             os: "linux".into(),
             network: "none".into(),
+            reaches_stack: false,
             feeds: vec![],
             restore: None,
             network_log: None,
@@ -2909,6 +3221,40 @@ mod tests {
         // …and slot 0 of a one-slot stack.
         stack.slots.count = 1;
         assert_eq!(agent_slot(&stack, project, &elsewhere, &active), Some(0));
+    }
+
+    /// A job that reaches the running stack runs only for an agent bound
+    /// to that instance: no one-slot fallback, and the ports it gets are
+    /// only those the instance's own runner names (another instance's
+    /// answer, or one naming none, gives nothing).
+    #[test]
+    fn a_live_stack_job_runs_only_for_an_agent_bound_to_that_instance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        let mut stack = StackDef::default();
+        stack.slots.count = 1;
+        let elsewhere = project.join("other");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut active = stack_core::intent::ActiveRecord::default();
+        assert_eq!(agent_slot(&stack, project, &elsewhere, &active), Some(0));
+        assert_eq!(bound_slot(&stack, project, &elsewhere, &active), None);
+        let item = project.join(".work").join("ITEM-1");
+        std::fs::create_dir_all(item.join("api")).unwrap();
+        active.set(0, "ITEM-1", "app-0", "t");
+        assert_eq!(
+            bound_slot(&stack, project, &item.join("api"), &active),
+            Some(0)
+        );
+        assert!(resolve_slot(&agent(7, Some(1)), None, None).is_err());
+
+        let answer = serde_json::json!({"instance": "app-0", "ports": [15000, 15001]});
+        assert_eq!(
+            crate::sources::instance_ports(&answer, "app-0"),
+            [15000, 15001]
+        );
+        assert!(crate::sources::instance_ports(&answer, "app-1").is_empty());
+        let unnamed = serde_json::json!({"ports": [15000]});
+        assert!(crate::sources::instance_ports(&unnamed, "app-0").is_empty());
     }
 
     /// The registry list a job reaches is the person's only with their
