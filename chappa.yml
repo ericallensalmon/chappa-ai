@@ -32,7 +32,10 @@ processes:
     env: {}
   stack:
     command: [cargo, run, -q, --manifest-path, desktop/Cargo.toml, -p, chappa-stack, --, serve]
-    source: {}
+    # Trusted by the stack runner's own crate folder: the whole checkout holds
+    # the build output and is over the cap for trusting by content.
+    source:
+      root: desktop/chappa-stack
     auto_start: true
     auto_restart: false
     restart_when_changed: []
