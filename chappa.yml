@@ -38,10 +38,10 @@ processes:
     restart_when_changed: []
     env: {}
   # The webview's dev server on a port of its own (5180), so it never meets
-  # the one `chappa-ai dev` starts on 5173. The `dev` stack runs it.
+  # the one `chappa-ai dev` starts on 5173. The `dev` stack runs it from the
+  # active work item's worktree (no `working_dir`: the worktree is its cwd).
   ui-dev:
-    command: [npm, run, dev, --, --port, "5180"]
-    working_dir: desktop/ui
+    command: [npm, --prefix, desktop/ui, run, dev, --, --port, "5180"]
     auto_start: false
     auto_restart: false
     restart_when_changed: []
@@ -53,6 +53,12 @@ stacks:
     # What a contained agent tool names as its stack host: inside the
     # agent's container it resolves to the app's gateway.
     hostname: chappa-ui.test
+    # Start work on an issue in Work makes `.work/<item>/`; "Add chappa-ai"
+    # there makes a git worktree of this checkout on its own branch, where
+    # an agent works and from which its jobs take their snapshot.
+    work:
+      sources: [github]
+      branch: "work/{key}-{slug}"
     groups:
       ui: { engine: process }
     components:
@@ -60,8 +66,10 @@ stacks:
         group: ui
         driver: process
         command: ui-dev
+        # The clone is this checkout itself, named by its folder: keep the
+        # folder name `git clone` gives it (chappa-ai).
         modes:
-          dev: { repo: . }
+          dev: { repo: ../chappa-ai }
         ports: 1
         probe: { url: "http://localhost:{port:ui}/", rule: web }
         outputs:

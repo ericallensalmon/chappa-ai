@@ -330,7 +330,9 @@ the project through a group you grant; pushing stays with you.
 agent in a new rootless podman container (Linux hosts with podman, and
 Windows with a rootless podman machine on WSL2, e.g. from Podman Desktop;
 macOS is refused for now). The container sees only the agent's worktree,
-read-write: not your home, the app's folders, other projects, cloud CLI
+read-write (or read-only, for a reviewer: the tool's "Read-only worktree"
+switch, which needs no key since it only takes away): not your home, the
+app's folders, other projects, cloud CLI
 folders (`~/.azure`, `~/.kube` and the like), and never a container-engine
 socket. Its only peer is a gateway container on an internal network with
 no route out; every connection the gateway makes goes through one socket
