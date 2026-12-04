@@ -444,6 +444,17 @@ describe("drawing a source prompt", () => {
     expect(folder.join(" ")).not.toContain("its program is not Node");
   });
 
+  it("names the build output a folder trust leaves out", () => {
+    const hold = { ...trustDto().hold!, kind: "folder" as const, why: "its program is not Node", needs: [] };
+    const skipped = holdSentences(
+      sourceDto(),
+      trustDto({ hold: { ...hold, skippedBuildOutput: ["target", "crates/lib/target"] } }),
+    );
+    expect(skipped[2]).toContain("Build output left out of the trust: target and crates/lib/target");
+    const none = holdSentences(sourceDto(), trustDto({ hold }));
+    expect(none.join(" ")).not.toContain("Build output");
+  });
+
   it("builds the trust prompt from exactly what the hash covers", () => {
     const { root, text } = render({ kind: "source", source: sourceDto(), trust: trustDto() });
     const headings = [...root.querySelectorAll(".chappa-trust-heading")].map((h) => h.textContent);

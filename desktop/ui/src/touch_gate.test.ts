@@ -19,7 +19,7 @@ import {
   setupChoices,
   waitingLabel,
 } from "./touch_gate";
-import { GateSection, RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, requireLabel, statusLine, unattestedLine } from "./gate_section";
+import { GateSection, RESIDUAL_TEXT, REQUIRE_TEXT, keyLine, pinText, requireLabel, statusLine, unattestedLine } from "./gate_section";
 
 function request(over: Partial<ipc.GatePendingDto> = {}): ipc.GatePendingDto {
   return {
@@ -273,5 +273,53 @@ describe("no typed secrets, and the administrator's way out", () => {
     section.render(status({ state: "on", uncountedKeys: ["Windows Hello"] }));
     expect(line.style.display).toBe("");
     expect(line.textContent).toContain("Not counted: Windows Hello");
+  });
+});
+
+describe("asking for the PIN", () => {
+  it("shows the PIN setting, sends it with the other settings, and says Windows Hello always verifies", async () => {
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(status({ state: "on", touchWindowMinutes: 5, platform: "windows" }));
+    const select = section.element.querySelector<HTMLSelectElement>('[data-role="gatePin"]')!;
+    expect(select.value).toBe("security-changes");
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Only for security changes", "Always"]);
+    const text = section.element.querySelector<HTMLElement>("[data-pin-text]")!;
+    expect(text.textContent).toContain("Windows Hello always verifies");
+    expect(text.textContent).toContain("is itself a security change");
+    expect(pinText("linux")).toContain("touch only");
+    expect(pinText("macos")).toContain("Touch ID always verifies");
+
+    invoke.mockResolvedValue(status({ state: "on", touchWindowMinutes: 5, pinAlways: true }));
+    select.value = "always";
+    select.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(invoke).toHaveBeenCalledWith("gate_set_settings", {
+      touchWindowMinutes: 5,
+      requireSecurityKey: false,
+      pinAlways: true,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(select.value).toBe("always");
+
+    // Other settings keep the PIN setting as it is.
+    invoke.mockClear();
+    invoke.mockResolvedValue(status({ state: "on", touchWindowMinutes: 1, pinAlways: true }));
+    const win = section.element.querySelector<HTMLSelectElement>('[data-role="gateWindow"]')!;
+    win.value = "1";
+    win.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(invoke).toHaveBeenCalledWith("gate_set_settings", {
+      touchWindowMinutes: 1,
+      requireSecurityKey: false,
+      pinAlways: true,
+    });
+  });
+
+  it("an older status without the field reads as only for security changes", () => {
+    const section = new GateSection();
+    document.body.appendChild(section.element);
+    section.render(status({ state: "on" }));
+    expect(section.element.querySelector<HTMLSelectElement>('[data-role="gatePin"]')!.value).toBe("security-changes");
   });
 });

@@ -1033,6 +1033,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62); padding: 2px 0px 6px;",
     "select[gateWindow] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "input[gateRequireKey] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "select[gatePin] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "select[secretScanBeforeAgents] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div.chappa-security-scan-hint[scanHint] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%;",
     "select[secretScanPolicy] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",

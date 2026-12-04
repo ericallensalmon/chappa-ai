@@ -68,7 +68,22 @@ fn reply(stream: &mut TcpStream, status: u16, body: &str) {
 /// Start the fake on an ephemeral port. `chunked` answers the manifest with
 /// chunked framing instead of a content length.
 fn fake_source(token_hex: &str, identity: Identity, chunked: bool) -> (String, Arc<Mutex<Seen>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    fake_source_on(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        token_hex,
+        identity,
+        chunked,
+    )
+}
+
+/// [`fake_source`] on a listener already bound (a launched source's own
+/// address, bound late as a slow build would).
+fn fake_source_on(
+    listener: TcpListener,
+    token_hex: &str,
+    identity: Identity,
+    chunked: bool,
+) -> (String, Arc<Mutex<Seen>>) {
     let addr = listener.local_addr().unwrap().to_string();
     let seen = Arc::new(Mutex::new(Seen::default()));
     let token = decode_token(token_hex).unwrap();
@@ -819,5 +834,89 @@ fn a_source_whose_files_changed_after_launch_cannot_be_trusted_until_relaunched(
     let err = sources.trust_answer(&id, true, &trust.hash).unwrap_err();
     assert!(err.contains("changed after it was launched"), "{err}");
     assert!(!sources.listing().sources[0].trusted);
+    sources.shutdown();
+}
+
+fn started_sources(dir: &Path) -> Sources {
+    let sources = Sources::default();
+    sources.init_with(
+        SourceStore::new(dir.join("sources.json")),
+        Arc::new(Collector(Mutex::new(Vec::new()))),
+    );
+    sources
+}
+
+/// A build-and-run source (a `cargo run` still compiling) does not listen
+/// for a while: as long as its process runs it stays starting, with how
+/// long it has been waiting, and is proved as soon as it answers.
+#[test]
+fn a_launched_source_that_answers_late_keeps_starting_until_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    let sources = started_sources(dir.path());
+    sources.set_ready_timeout(Duration::from_secs(120));
+    let launch = sources.prepare_launch(1, &project, "slow", false).unwrap();
+    sources.launched(&project, "slow", 3);
+    // Still compiling: nothing listens yet.
+    std::thread::sleep(Duration::from_secs(3));
+    let s = &sources.listing().sources[0];
+    assert_eq!(s.status, SourceStatus::Starting);
+    assert!(s.last_error.is_none(), "{:?}", s.last_error);
+    let since = s.waiting_since_ms.expect("how long it has been starting");
+    assert!(since <= term_core::actor::epoch_ms() - 2_500);
+    // The build finishes and the source listens on its own address.
+    let listener = TcpListener::bind(&launch.addr).unwrap();
+    let _fake = fake_source_on(listener, &launch.token, Identity::Honest, false);
+    wait_for("needs review", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::NeedsReview).then_some(())
+    });
+    assert!(sources.listing().sources[0].waiting_since_ms.is_none());
+    sources.shutdown();
+}
+
+/// The negative control of the long wait: a process that keeps running
+/// without ever answering is reported down once the bound passes, with a
+/// reason that says so.
+#[test]
+fn a_running_source_that_never_answers_is_down_once_the_bound_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    let sources = started_sources(dir.path());
+    sources.set_ready_timeout(Duration::from_secs(1));
+    sources.prepare_launch(1, &project, "silent", false).unwrap();
+    sources.launched(&project, "silent", 4);
+    let error = wait_for("down", Duration::from_secs(20), || {
+        let s = &sources.listing().sources[0];
+        (s.status == SourceStatus::Down).then(|| s.last_error.clone().unwrap_or_default())
+    });
+    assert!(
+        error.contains("kept running but did not answer the identity check"),
+        "{error}"
+    );
+    assert!(error.contains("within 1 s"), "{error}");
+    assert!(sources.listing().sources[0].waiting_since_ms.is_none());
+    sources.shutdown();
+}
+
+/// A source whose process exits while it is starting is down at once, long
+/// bound or not, and the wait does not bring it back.
+#[test]
+fn a_source_whose_process_exits_while_starting_is_down_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    let sources = started_sources(dir.path());
+    sources.prepare_launch(1, &project, "crashes", false).unwrap();
+    sources.launched(&project, "crashes", 5);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(sources.listing().sources[0].status, SourceStatus::Starting);
+    let before = Instant::now();
+    sources.process_gone(&project, "crashes", "exited with code 101");
+    let s = &sources.listing().sources[0];
+    assert_eq!(s.status, SourceStatus::Down);
+    assert!(before.elapsed() < Duration::from_secs(1));
+    assert!(s.last_error.as_deref().unwrap().contains("exited with code 101"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(sources.listing().sources[0].status, SourceStatus::Down);
     sources.shutdown();
 }

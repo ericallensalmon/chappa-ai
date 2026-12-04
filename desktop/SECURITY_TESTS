@@ -820,6 +820,28 @@ the_app_reaches_only_the_approved_model_server_and_stops_when_it_is_removed @lin
 a_stored_model_server_list_counts_only_with_the_persons_grant_for_that_tool
 reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove
 
+# Approvals: a touch is enough for everyday kinds, the key's PIN (user
+# verification, read from the signed flags) for security changes, and for
+# every kind with "ask for the PIN always"; relaxing that setting needs it.
+the_security_change_kinds_are_exactly_these
+an_everyday_approval_with_a_touch_only_passes_and_is_asked_as_a_touch
+a_security_change_approval_without_user_verification_is_refused
+with_the_pin_always_asked_every_approval_needs_it
+a_touch_window_opened_by_a_touch_covers_everyday_actions_only_while_the_pin_is_not_always_asked
+relaxing_the_pin_setting_needs_the_pin_and_tightening_it_takes_a_touch
+a_touch_without_presence_is_refused_even_for_everyday_approvals
+a_touch_only_answer_is_refused_for_a_security_change_and_for_relaxing_the_pin_setting
+
+# A whole-folder trust leaves out only Cargo's build output beside its
+# Cargo.toml: any other target folder is hashed, and source edits ask again.
+a_whole_folder_skips_cargo_build_output_beside_its_cargo_toml_and_lists_it
+a_target_folder_not_beside_a_cargo_toml_is_still_hashed
+
+# A launched source keeps waiting for its identity answer only while its
+# process runs, up to a bound.
+a_running_source_that_never_answers_is_down_once_the_bound_passes
+a_source_whose_process_exits_while_starting_is_down_at_once
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -1025,6 +1047,10 @@ lists the declared jobs with where they run, and a refused one cannot run
 an untrusted definition runs nothing and says why
 job folders show what counts and a refused change goes back to the saved list
 job registries show the public defaults when none are stored and a refused change goes back
+
+
+# The PIN setting is sent with the gate's settings and says what it covers.
+shows the PIN setting, sends it with the other settings, and says Windows Hello always verifies
 
 [node]
 gh missing gives an empty list and one clear error

@@ -67,6 +67,14 @@ pub const SKIPPED_DIRS: [&str; 2] = ["node_modules", ".git"];
 /// Folders the app's stack runner writes inside a project (its job records
 /// and baselines), skipped when a whole folder is covered.
 pub const APP_STATE_DIRS: [&str; 1] = [".work"];
+/// Build output a whole-folder walk skips: a folder with this name that
+/// sits beside the file that makes it build output (Cargo's `target` next
+/// to a `Cargo.toml`). What is in it is rebuilt from the sources the walk
+/// does cover, so counting it would ask again after every build and push a
+/// project over the caps. Narrow on purpose: a `target` folder anywhere
+/// else is hashed like any other folder, and `dist`/`build` are not skipped
+/// at all, since a script often runs from them as they are.
+pub const BUILD_OUTPUT_DIRS: [(&str, &str); 1] = [("target", "Cargo.toml")];
 /// Files larger than this get no per-line summary (their hash still counts).
 const LINES_CAP: u64 = 4 * 1024 * 1024;
 /// Extensions that make a word a path even without a separator, so a
@@ -171,7 +179,7 @@ impl FileState {
 /// The files one trust decision covers, by key (a path relative to the
 /// folder, with `/` separators, so the same file gives the same key on
 /// every platform).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ContentSet {
     entries: BTreeMap<String, FileState>,
     /// Where each covered file was read from, to read it again for a
@@ -182,7 +190,27 @@ pub struct ContentSet {
     /// The installed packages it covers, by the key prefix of their files
     /// (ending in `/`), so a prompt can show a package as one row.
     packages: BTreeMap<String, PackageInfo>,
+    /// The build output folders a whole-folder walk skipped
+    /// ([`BUILD_OUTPUT_DIRS`]), by key, with the folder's real path. Shown,
+    /// never part of the digest or of equality: a build creating or filling
+    /// one is not a change of what is trusted.
+    build_output: BTreeMap<String, PathBuf>,
+    /// Files and bytes per top-level folder of a walk, so a refusal over
+    /// the caps can name the folders that made it large.
+    tally: BTreeMap<String, (usize, u64)>,
 }
+
+impl PartialEq for ContentSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.paths == other.paths
+            && self.bytes == other.bytes
+            && self.refusal == other.refusal
+            && self.packages == other.packages
+    }
+}
+
+impl Eq for ContentSet {}
 
 /// One installed package a set covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,21 +500,62 @@ impl ContentSet {
     /// as outside and not followed; past [`FILES_CAP`] or [`BYTES_CAP`] the
     /// set is refused.
     pub fn add_tree(&mut self, prefix: &str, dir: &Path) {
-        self.walk(prefix, dir, &SKIPPED_DIRS);
+        self.walk(prefix, dir, &SKIPPED_DIRS, false);
     }
 
     /// Every file of a whole project or workspace folder, as
     /// [`ContentSet::add_tree`] reads a tree, also skipping the folders the
     /// app and its runner write there themselves ([`APP_STATE_DIRS`]): what
     /// they write is the app's record of a run, not what a source runs, and
-    /// counting it would make every run ask again.
+    /// counting it would make every run ask again. Build output beside its
+    /// build file ([`BUILD_OUTPUT_DIRS`]) is skipped for the same reason and
+    /// listed ([`ContentSet::build_output`]).
     pub fn add_folder(&mut self, prefix: &str, dir: &Path) {
         let skipped: Vec<&str> = SKIPPED_DIRS
             .iter()
             .chain(&APP_STATE_DIRS)
             .copied()
             .collect();
-        self.walk(prefix, dir, &skipped);
+        self.walk(prefix, dir, &skipped, true);
+    }
+
+    /// The build output folders a whole-folder walk skipped: each key (the
+    /// prefix and the folder's path under the walked folder) and its real
+    /// path.
+    pub fn build_output(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.build_output
+            .iter()
+            .map(|(k, p)| (k.as_str(), p.as_path()))
+    }
+
+    /// When a cap was passed during a walk: say which top-level folders
+    /// held the most, so the person sees what to leave out.
+    fn name_large_folders(&mut self) {
+        if !self
+            .refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("over the cap") && !r.contains("largest folders"))
+        {
+            return;
+        }
+        let mut big: Vec<(&String, &(usize, u64))> = self.tally.iter().collect();
+        big.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(b.1 .0.cmp(&a.1 .0)));
+        let named: Vec<String> = big
+            .into_iter()
+            .take(3)
+            .map(|(name, (files, bytes))| {
+                format!("{name} ({files} files, {})", size_text(*bytes))
+            })
+            .collect();
+        if named.is_empty() {
+            return;
+        }
+        if let Some(r) = self.refusal.as_mut() {
+            r.push_str(&format!(
+                " (the largest folders read before it stopped: {})",
+                named.join(", ")
+            ));
+        }
     }
 
     /// Each covered file's path as read (links resolved) and the SHA-256 of
@@ -500,7 +569,9 @@ impl ContentSet {
         })
     }
 
-    fn walk(&mut self, prefix: &str, dir: &Path, skipped: &[&str]) {
+    /// `skip_build`: leave out build output beside its build file
+    /// ([`BUILD_OUTPUT_DIRS`]), recording each folder left out.
+    fn walk(&mut self, prefix: &str, dir: &Path, skipped: &[&str], skip_build: bool) {
         let Some(top) = real(dir) else {
             self.refuse(format!("{} cannot be read", dir.display()));
             return;
@@ -559,9 +630,26 @@ impl ContentSet {
                     if skipped.contains(&name.as_str()) {
                         continue;
                     }
+                    if skip_build
+                        && BUILD_OUTPUT_DIRS
+                            .iter()
+                            .any(|(dir, beside)| name == *dir && folder.join(beside).is_file())
+                    {
+                        self.build_output.insert(key, target);
+                        continue;
+                    }
                     todo.push((target, key_rel));
                 } else if target.is_file() {
+                    let top_folder = match key_rel.split_once('/') {
+                        Some((first, _)) => format!("{first}/"),
+                        None => "the files at the top".to_owned(),
+                    };
+                    let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+                    let t = self.tally.entry(top_folder).or_insert((0, 0));
+                    t.0 += 1;
+                    t.1 += size;
                     self.insert_file(key, &target);
+                    self.name_large_folders();
                 }
             }
         }
@@ -2846,5 +2934,98 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["esm-pkg@1.0.0"]
         );
+    }
+}
+
+#[cfg(test)]
+mod build_output_tests {
+    use super::*;
+    use std::fs;
+
+    fn folder_set(root: &Path) -> ContentSet {
+        let mut s = ContentSet::new();
+        s.add_folder("p:", root);
+        s
+    }
+
+    #[test]
+    fn a_whole_folder_skips_cargo_build_output_beside_its_cargo_toml_and_lists_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("target/debug/app"), "binary").unwrap();
+        // A crate of a workspace with its own output folder.
+        fs::create_dir_all(root.join("crates/lib/target")).unwrap();
+        fs::write(root.join("crates/lib/Cargo.toml"), "[package]\n").unwrap();
+        fs::write(root.join("crates/lib/target/out"), "x").unwrap();
+
+        let s = folder_set(root);
+        let keys: Vec<&str> = s.entries().map(|(k, _)| k).collect();
+        assert_eq!(
+            keys,
+            ["p:Cargo.toml", "p:crates/lib/Cargo.toml", "p:src/main.rs"]
+        );
+        let skipped: Vec<&str> = s.build_output().map(|(k, _)| k).collect();
+        assert_eq!(skipped, ["p:crates/lib/target", "p:target"]);
+
+        // A build writing more output is not a change of what is trusted.
+        fs::write(root.join("target/debug/app"), "rebuilt").unwrap();
+        fs::write(root.join("target/debug/more"), "y").unwrap();
+        let again = folder_set(root);
+        assert_eq!(again.digest(), s.digest());
+        assert_eq!(again, s);
+        // Editing the source is.
+        fs::write(root.join("src/main.rs"), "fn main() { run() }\n").unwrap();
+        assert_ne!(folder_set(root).digest(), s.digest());
+    }
+
+    /// The negative control: only `target` beside a `Cargo.toml` is build
+    /// output. One anywhere else is hashed like any folder, and so is
+    /// `target` under a tree walk (a script's own folder).
+    #[test]
+    fn a_target_folder_not_beside_a_cargo_toml_is_still_hashed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(root.join("target/run.sh"), "echo hi").unwrap();
+        fs::create_dir_all(root.join("docs/target")).unwrap();
+        fs::write(root.join("docs/target/page.md"), "x").unwrap();
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::write(root.join("dist/index.js"), "x").unwrap();
+        fs::write(root.join("package.json"), r#"{"scripts":{"build":"tsc"}}"#).unwrap();
+        let s = folder_set(root);
+        let keys: Vec<&str> = s.entries().map(|(k, _)| k).collect();
+        assert!(keys.contains(&"p:target/run.sh"), "{keys:?}");
+        assert!(keys.contains(&"p:docs/target/page.md"), "{keys:?}");
+        assert!(keys.contains(&"p:dist/index.js"), "dist is what a script often runs");
+        assert_eq!(s.build_output().count(), 0);
+        let before = s.digest();
+        fs::write(root.join("target/run.sh"), "echo changed").unwrap();
+        assert_ne!(folder_set(root).digest(), before);
+
+        fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
+        let mut tree = ContentSet::new();
+        tree.add_tree("t:", root);
+        assert!(tree.entries().any(|(k, _)| k == "t:target/run.sh"));
+        assert_eq!(tree.build_output().count(), 0);
+    }
+
+    #[test]
+    fn a_folder_over_the_cap_names_the_folders_that_made_it_large() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("assets")).unwrap();
+        for i in 0..=FILES_CAP {
+            fs::write(root.join("assets").join(format!("f{i}")), "").unwrap();
+        }
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/a.rs"), "x").unwrap();
+        let s = folder_set(root);
+        let why = s.refusal().expect("over the cap");
+        assert!(why.contains("over the cap"), "{why}");
+        assert!(why.contains("assets/ ("), "{why}");
     }
 }

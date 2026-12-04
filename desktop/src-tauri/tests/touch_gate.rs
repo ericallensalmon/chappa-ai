@@ -124,7 +124,7 @@ fn a_gated_control_api_call_by_an_agent_token_without_an_assertion_is_refused() 
         assert!(err.starts_with(TOUCH_REQUIRED), "{kind:?}: {err}");
     }
     // A window opened by the person's own touch covers only the person.
-    f.gate.set_settings(5, false).unwrap();
+    f.gate.set_settings(5, false, false).unwrap();
     let id = pending_id(&f.gate.require(&once("a"), &Requester::Window).unwrap_err());
     f.gate.approve(&id).unwrap();
     f.gate.require(&once("a"), &Requester::Window).unwrap();
@@ -136,7 +136,7 @@ fn a_gated_control_api_call_by_an_agent_token_without_an_assertion_is_refused() 
 fn a_touch_window_never_covers_changing_the_gate_or_a_kept_decision() {
     let f = fixture();
     set_up(&f);
-    f.gate.set_settings(5, false).unwrap();
+    f.gate.set_settings(5, false, false).unwrap();
     let id = pending_id(&f.gate.require(&once("a"), &Requester::Window).unwrap_err());
     f.gate.approve(&id).unwrap();
     assert!(f.gate.status().window_secs_left.is_some());
@@ -158,7 +158,7 @@ fn a_touch_window_never_covers_changing_the_gate_or_a_kept_decision() {
     }
     // Changing the gate itself asks the authenticator again.
     let calls = f.auth.calls();
-    f.gate.set_settings(0, false).unwrap();
+    f.gate.set_settings(0, false, false).unwrap();
     assert_eq!(f.auth.calls(), calls + 1);
     assert!(f.gate.status().window_secs_left.is_none());
 }
@@ -517,7 +517,7 @@ fn an_agent_request_for_a_gated_runner_action_never_yields_a_proof_without_the_p
     // A window the person opened covers the person's own one-off actions,
     // with the touch that opened it; never an agent's, never an
     // acknowledgement.
-    f.gate.set_settings(5, false).unwrap();
+    f.gate.set_settings(5, false, false).unwrap();
     let id = pending_id(
         &f.gate
             .require_signed(&once("a"), &Requester::Window, false)
@@ -644,4 +644,74 @@ fn a_hello_key_without_the_policy_sits_out_beside_a_security_key() {
     assert!(gate.approve(&id).is_err());
     auth.force_credential(None);
     gate.approve(&id).unwrap();
+}
+
+fn kept_action(kind: ActionKind) -> Action<'static> {
+    Action {
+        kind,
+        target: "t",
+        content_hash: "h",
+        description: "d",
+    }
+}
+
+/// A key with a PIN, touched: the app asks for a touch only on everyday
+/// approvals and for the PIN on security changes, and with "ask for the PIN
+/// always" on everything. Turning "always" on takes a touch; turning it off
+/// takes the PIN.
+#[test]
+fn the_gate_asks_a_touch_for_everyday_approvals_and_the_pin_for_security_changes() {
+    use person_gate::verify::Verification;
+    let f = fixture();
+    set_up(&f);
+    f.auth.set_follows_request(true);
+    let approve = |kind: ActionKind| {
+        let id = pending_id(
+            &f.gate
+                .require(&kept_action(kind), &Requester::Window)
+                .unwrap_err(),
+        );
+        f.gate.approve(&id).unwrap();
+        *f.auth.asked().last().unwrap()
+    };
+    assert_eq!(approve(ActionKind::TrustProject), Verification::Presence);
+    assert_eq!(approve(ActionKind::HostJob), Verification::Presence);
+    assert_eq!(approve(ActionKind::BrokerLoosen), Verification::Required);
+    assert_eq!(approve(ActionKind::JobMounts), Verification::Required);
+    assert!(f.gate.granted(ActionKind::TrustProject, "t", "h"));
+
+    f.gate.set_settings(0, false, true).unwrap();
+    assert_eq!(*f.auth.asked().last().unwrap(), Verification::Presence);
+    assert!(f.gate.status().pin_always);
+    // A decision approved with a touch only no longer counts under
+    // "always": it is asked again, with the PIN.
+    assert!(!f.gate.granted(ActionKind::TrustProject, "t", "h"));
+    assert_eq!(approve(ActionKind::TrustProject), Verification::Required);
+    assert!(f.gate.granted(ActionKind::TrustProject, "t", "h"));
+
+    f.gate.set_settings(0, false, false).unwrap();
+    assert_eq!(*f.auth.asked().last().unwrap(), Verification::Required);
+    assert!(!f.gate.status().pin_always);
+}
+
+/// The negative control of the PIN requirement in the app: a key that
+/// answers every request with a touch only cannot approve a security
+/// change, nor relax "ask for the PIN always".
+#[test]
+fn a_touch_only_answer_is_refused_for_a_security_change_and_for_relaxing_the_pin_setting() {
+    let f = fixture();
+    set_up(&f);
+    f.gate.set_settings(0, false, true).unwrap();
+    f.auth.set_verified(false);
+    let id = pending_id(
+        &f.gate
+            .require(&kept_action(ActionKind::ModelEndpoints), &Requester::Window)
+            .unwrap_err(),
+    );
+    let err = f.gate.approve(&id).unwrap_err();
+    assert!(err.contains("PIN"), "{err}");
+    assert!(!f.gate.granted(ActionKind::ModelEndpoints, "t", "h"));
+    let err = f.gate.set_settings(0, false, false).unwrap_err();
+    assert!(err.contains("PIN"), "{err}");
+    assert!(f.gate.status().pin_always, "still asks for the PIN always");
 }

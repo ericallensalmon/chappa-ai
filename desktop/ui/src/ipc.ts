@@ -2099,6 +2099,9 @@ export interface SourceHoldDto {
   refusal?: string;
   /** The whole explanation as text, for the exact details. */
   exact: string;
+  /** `folder`: build output folders left out of the trust (a Cargo
+   *  `target` beside its `Cargo.toml`). Absent from older builds. */
+  skippedBuildOutput?: string[];
 }
 
 /** What was kept of a source's prompt when it was trusted. */
@@ -2189,6 +2192,9 @@ export interface SourceDto {
    *  other rows' text link. Absent or null when it declares none, and from
    *  listings of older builds. */
   issueKeys?: SourceIssueKeysDto | null;
+  /** While a launched source is starting and has not answered its identity
+   *  check: since when (epoch ms). Absent from older builds. */
+  waitingSinceMs?: number | null;
 }
 
 /** A source's issue-key rule: a pattern in the small key grammar and the
@@ -2534,6 +2540,9 @@ export interface GateStatusDto {
   keys: GateKeyDto[];
   touchWindowMinutes: number;
   requireSecurityKey: boolean;
+  /** Every approval asks for the key's PIN, not only security changes.
+   *  Absent from an older backend: read as false. */
+  pinAlways?: boolean;
   windowSecsLeft: number | null;
   pending: GatePendingDto[];
   /** Which platform's options and words apply. */
@@ -2827,8 +2836,12 @@ export function gateRemoveKey(id: string): Promise<GateStatusDto> {
   return call("gate_remove_key", { id });
 }
 
-export function gateSetSettings(touchWindowMinutes: number, requireSecurityKey: boolean): Promise<GateStatusDto> {
-  return call("gate_set_settings", { touchWindowMinutes, requireSecurityKey });
+export function gateSetSettings(
+  touchWindowMinutes: number,
+  requireSecurityKey: boolean,
+  pinAlways: boolean,
+): Promise<GateStatusDto> {
+  return call("gate_set_settings", { touchWindowMinutes, requireSecurityKey, pinAlways });
 }
 
 export function gateDisable(): Promise<GateStatusDto> {

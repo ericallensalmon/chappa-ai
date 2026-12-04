@@ -16,6 +16,7 @@ use windows_sys::Win32::Networking::WindowsWebServices::*;
 use crate::authenticator::{
     AssertRequest, Assertion, Attachment, AuthError, Authenticator, RegisterRequest, Registration,
 };
+use crate::verify::Verification;
 use crate::{cose, RP_ID, RP_NAME};
 
 fn wide(s: &str) -> Vec<u16> {
@@ -168,6 +169,10 @@ impl Authenticator for WindowsAuthenticator {
                 Attachment::CrossPlatform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM,
             },
             bRequireResidentKey: 0,
+            // Preferred: a key with a PIN asks for it here, so the key is
+            // registered as one that verifies and its security-change
+            // approvals must carry the PIN; a key that cannot verify at all
+            // still registers (it then approves with a touch).
             dwUserVerificationRequirement: WEBAUTHN_USER_VERIFICATION_REQUIREMENT_PREFERRED,
             dwAttestationConveyancePreference: WEBAUTHN_ATTESTATION_CONVEYANCE_PREFERENCE_DIRECT,
             pCancellationId: &mut cancel,
@@ -229,7 +234,13 @@ impl Authenticator for WindowsAuthenticator {
                 cCredentials: allow_list.len() as u32,
                 pCredentials: allow_list.as_mut_ptr(),
             },
-            dwUserVerificationRequirement: WEBAUTHN_USER_VERIFICATION_REQUIREMENT_PREFERRED,
+            // Discouraged: a touch only, no PIN, for everyday approvals.
+            // Required: the PIN (or the key's fingerprint) for security
+            // changes. Windows Hello verifies either way.
+            dwUserVerificationRequirement: match req.user_verification {
+                Verification::Presence => WEBAUTHN_USER_VERIFICATION_REQUIREMENT_DISCOURAGED,
+                Verification::Required => WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED,
+            },
             pCancellationId: &mut cancel,
             ..Default::default()
         };

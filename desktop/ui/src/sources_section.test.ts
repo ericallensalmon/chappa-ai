@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPane } from "./settings_pane";
-import { SourcesSection } from "./sources_section";
+import { SourcesSection, startingLabel } from "./sources_section";
 import { SourcesStore, type Source, type SourcesApi, type SourcesListing } from "./sources_store";
 import { stubSettings } from "./term/test-utils";
 
@@ -305,5 +305,83 @@ describe("SettingsPane — Sources tab", () => {
     expect(api.listSources).toHaveBeenCalled();
     expect(pane.sourcesSection.element.querySelectorAll(".chappa-source-row")).toHaveLength(1);
     pane.dispose();
+  });
+});
+
+describe("a source that is down or still starting", () => {
+  async function mountWith(initial: SourcesListing, restartSource?: (p: number | null, c: string) => Promise<void>) {
+    const api = fakeApi(initial);
+    const store = new SourcesStore(api);
+    const section = new SourcesSection({ store, restartSource });
+    document.body.appendChild(section.element);
+    section.activate();
+    await FLUSH();
+    return section;
+  }
+
+  it("a launched source that is down gets Restart, which restarts its command", async () => {
+    const restart = vi.fn(async (_projectId: number | null, _command: string) => undefined);
+    const section = await mountWith(
+      {
+        sources: [
+          source("stack", { status: "down", lastError: "the source process exited with code 101" }),
+          source("ok"),
+          source("att", { status: "down", origin: { kind: "attached", addr: "127.0.0.1:7000", token_file: "/t" } }),
+          source("ws", {
+            status: "down",
+            origin: { kind: "launched", project_id: null as unknown as number, project_path: "/w.yml", command: "ws-cmd" },
+          }),
+        ],
+        hiddenViews: [],
+      },
+      restart,
+    );
+    const [down, up, attached, ws] = rows(section);
+    const btn = down.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!;
+    expect(btn.textContent).toBe("Restart");
+    expect(up.querySelector('[data-action="restartSource"]')).toBeNull();
+    expect(attached.querySelector('[data-action="restartSource"]'), "an attached source runs elsewhere").toBeNull();
+    btn.click();
+    await FLUSH();
+    expect(restart).toHaveBeenCalledWith(1, "stack-cmd");
+    ws.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    await FLUSH();
+    expect(restart).toHaveBeenLastCalledWith(null, "ws-cmd");
+    section.dispose();
+  });
+
+  it("a refused restart says why, and without a restart handler there is no button", async () => {
+    const section = await mountWith(
+      { sources: [source("stack", { status: "down" })], hiddenViews: [] },
+      vi.fn(async () => {
+        throw new Error('Open its project to restart "stack-cmd".');
+      }),
+    );
+    rows(section)[0].querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    await FLUSH();
+    const error = section.element.querySelector<HTMLElement>('[data-role="sourcesError"]')!;
+    expect(error.style.display).toBe("");
+    expect(error.textContent).toContain("Open its project");
+    section.dispose();
+    const plain = await mountWith({ sources: [source("stack", { status: "down" })], hiddenViews: [] });
+    expect(rows(plain)[0].querySelector('[data-action="restartSource"]')).toBeNull();
+    plain.dispose();
+  });
+
+  it("a starting source shows how long it has been waiting, and the count moves", async () => {
+    const since = Date.now() - 75_000;
+    const section = await mountWith({
+      sources: [source("build", { status: "starting", waitingSinceMs: since }), source("quick", { status: "starting" })],
+      hiddenViews: [],
+    });
+    const [build, quick] = rows(section);
+    const chip = build.querySelector<HTMLElement>('[data-role="status"]')!;
+    expect(chip.textContent).toMatch(/^Starting… 1m 1[5-6]s$/);
+    expect(quick.querySelector('[data-role="status"]')?.textContent).toBe("Starting");
+    section.tick(since + 130_000);
+    expect(chip.textContent).toBe("Starting… 2m 10s");
+    expect(startingLabel(since, since + 9_000)).toBe("Starting… 9s");
+    expect(startingLabel(null, since)).toBe("Starting");
+    section.dispose();
   });
 });

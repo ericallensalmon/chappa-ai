@@ -61,7 +61,9 @@ use person_gate::authenticator::{Attachment, Authenticator};
 use person_gate::grant::{verify_grant, ActionKind, Grant, SignedGrant, SCOPE_KEPT, SCOPE_ONCE};
 use person_gate::ops::{self, OpError};
 use person_gate::roots::Roots;
-use person_gate::state::{verify_log, GateLog, StateBody, VerifiedState, MAX_TOUCH_WINDOW_MINUTES};
+use person_gate::state::{
+    verify_log, GateLog, PinPolicy, StateBody, VerifiedState, MAX_TOUCH_WINDOW_MINUTES,
+};
 use serde::{Deserialize, Serialize};
 use stack_core::gate_store::{GateProject, Scope};
 
@@ -222,6 +224,8 @@ pub struct StatusDto {
     pub keys: Vec<KeyDto>,
     pub touch_window_minutes: u32,
     pub require_security_key: bool,
+    /// Every approval asks for the key's PIN, not only security changes.
+    pub pin_always: bool,
     /// Seconds left in an open touch window.
     pub window_secs_left: Option<u64>,
     pub pending: Vec<PendingDto>,
@@ -914,6 +918,9 @@ impl TouchGate {
             require_security_key: body
                 .as_ref()
                 .is_some_and(|b| b.settings.require_security_key),
+            pin_always: body
+                .as_ref()
+                .is_some_and(|b| b.settings.pin == PinPolicy::Always),
             window_secs_left: if matches!(mode, Mode::On(_)) {
                 window_secs_left
             } else {
@@ -1044,12 +1051,14 @@ impl TouchGate {
         self.change(ops::without_key(&state, &id), Attachment::Any, true)
     }
 
-    /// Change the settings: a registered key approves; a change of the
-    /// security-key requirement also waits out the hold.
+    /// Change the settings: a registered key approves (with its PIN, except
+    /// for a change that only turns "ask for the PIN always" on); a change
+    /// of the security-key requirement also waits out the hold.
     pub fn set_settings(
         &self,
         touch_window_minutes: u32,
         require_security_key: bool,
+        pin_always: bool,
     ) -> Result<(), String> {
         let state = self.on_state()?;
         if touch_window_minutes > MAX_TOUCH_WINDOW_MINUTES {
@@ -1061,12 +1070,22 @@ impl TouchGate {
         let mut body = state.body.clone();
         body.settings.touch_window_minutes = touch_window_minutes;
         body.settings.require_security_key = require_security_key;
+        body.settings.pin = if pin_always {
+            PinPolicy::Always
+        } else {
+            PinPolicy::SecurityChanges
+        };
         if body == state.body {
             return Ok(());
         }
+        let pin_changed = body.settings.pin != state.body.settings.pin;
         self.change(body, Attachment::Any, hold)?;
-        if touch_window_minutes == 0 {
-            self.inner().window_until = None;
+        // A window opened by a touch only must not outlive "ask for the PIN
+        // always": the runner refuses it then, and so does the app.
+        if touch_window_minutes == 0 || pin_changed {
+            let mut inner = self.inner();
+            inner.window_until = None;
+            inner.window_grant = None;
         }
         Ok(())
     }
@@ -1237,10 +1256,16 @@ pub async fn gate_set_settings(
     window: tauri::Window,
     touch_window_minutes: u32,
     require_security_key: bool,
+    pin_always: Option<bool>,
 ) -> Result<StatusDto, String> {
     window_only(&window)?;
     blocking(move |g| {
-        g.set_settings(touch_window_minutes, require_security_key)?;
+        // An older window that does not send the PIN setting keeps it.
+        let pin_always = match pin_always {
+            Some(p) => p,
+            None => g.status().pin_always,
+        };
+        g.set_settings(touch_window_minutes, require_security_key, pin_always)?;
         Ok(g.status())
     })
     .await

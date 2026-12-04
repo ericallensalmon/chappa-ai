@@ -345,6 +345,12 @@ pub struct SoftAuthenticator {
     /// When set, every assertion signs with this credential whatever the
     /// request allows (a key that is not registered, for negative tests).
     force_cred: Mutex<Option<usize>>,
+    /// When set, an assertion reports user verification exactly when the
+    /// request required it, as a key with a PIN does (a touch only when the
+    /// request discourages it).
+    follows_request: Mutex<bool>,
+    /// What each assertion request asked for, oldest first.
+    asked: Mutex<Vec<crate::verify::Verification>>,
 }
 
 impl SoftAuthenticator {
@@ -356,7 +362,20 @@ impl SoftAuthenticator {
             verified: Mutex::new(true),
             calls: AtomicUsize::new(0),
             force_cred: Mutex::new(None),
+            follows_request: Mutex::new(false),
+            asked: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Answer assertions the way a key with a PIN does: user verification
+    /// only when the request requires it.
+    pub fn set_follows_request(&self, follows: bool) {
+        *self.follows_request.lock().unwrap() = follows;
+    }
+
+    /// What the assertion requests so far asked for, oldest first.
+    pub fn asked(&self) -> Vec<crate::verify::Verification> {
+        self.asked.lock().unwrap().clone()
     }
 
     pub fn set_mode(&self, mode: Mode) {
@@ -747,6 +766,10 @@ impl Authenticator for SoftAuthenticator {
 
     fn assert(&self, req: &AssertRequest) -> Result<Assertion, AuthError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.asked.lock().unwrap().push(req.user_verification);
+        if *self.follows_request.lock().unwrap() {
+            self.set_verified(req.user_verification == crate::verify::Verification::Required);
+        }
         let forced = *self.force_cred.lock().unwrap();
         let n = match forced {
             Some(n) => n,
