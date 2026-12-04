@@ -714,6 +714,10 @@ env_values_must_be_one_line_of_visible_text
 a_source_name_with_an_invisible_character_is_refused
 sources_whose_labels_look_alike_are_shown_apart
 a_mixed_script_label_shows_its_manifest_id
+# The security-key prompt names a source by the name it is shown by and its
+# project, never its registry hash, with its label's hidden characters
+# visible and its quotes escaped.
+the_trust_prompt_names_the_source_by_its_label_and_project_and_shows_hidden_characters
 # A command's `notify:` is display only and stays out of the trust hash,
 # but leaving it out never hides anything else: a `notify:` line that is
 # part of a command, a stack or the top level, or that comes with any other

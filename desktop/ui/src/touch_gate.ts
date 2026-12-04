@@ -33,8 +33,10 @@ const BTN_CSS = SECURE_GATE.button;
 const OK_CSS = SECURE_GATE.ok;
 const PILL_CSS = SECURE_GATE.pill;
 
-/** The in-app text while the system dialog is open (Windows' wording; the
- *  status names each platform's own, see `setPromptText`). */
+/** The in-app text while the system dialog is open, only until the gate
+ *  says better: the backend words it by what can answer (only security
+ *  keys, only Windows Hello, both; the PIN when asked) and each platform's
+ *  own (see `setPromptText`, `promptFor`). */
 export const TOUCH_PROMPT = "Touch your security key or confirm with Windows Hello";
 /** What a locked gated action says. */
 export const LOCKED_TEXT = "Set up confirmation of protected actions to trust projects";
@@ -85,6 +87,20 @@ let promptText = TOUCH_PROMPT;
 /** This platform's in-app prompt (from the gate's status). */
 export function setPromptText(text: string | undefined): void {
   if (text) promptText = text;
+}
+
+/** What the window says while the system dialog for `request` is open: the
+ *  request's own words from the backend, else the status's, else the
+ *  general wording. Pure apart from the remembered status prompt. */
+export function promptFor(request: Pick<ipc.GatePendingDto, "prompt">): string {
+  return request.prompt || promptText;
+}
+
+/** What the window says while the system dialog for a change of the gate is
+ *  open: the status's words for it, else its everyday ones, else the
+ *  general wording. Pure. */
+export function changePromptOf(status: ipc.GateStatusDto | null | undefined): string {
+  return status?.changePrompt || status?.prompt || TOUCH_PROMPT;
 }
 
 /** One way to set up the gate (or add a key) on a platform. */
@@ -213,7 +229,7 @@ export function askTouch(request: ipc.GatePendingDto, deps: TouchGateDeps = real
   box.appendChild(el("div", TITLE_CSS, request.verb));
   box.appendChild(el("p", LINE_CSS, request.description));
   if (request.waitsForApprove) box.appendChild(el("p", MUTED_CSS, `Asked by ${request.requester}.`));
-  box.appendChild(el("p", LINE_CSS, `${promptText}.`));
+  box.appendChild(el("p", LINE_CSS, `${promptFor(request)}.`));
   const row = el("div", ROW_CSS);
   const cancel = el("button", BTN_CSS, "Cancel");
   cancel.dataset.role = "touchCancel";
@@ -238,12 +254,18 @@ export function askTouch(request: ipc.GatePendingDto, deps: TouchGateDeps = real
 }
 
 /** The countdown after the touch before a high-impact change takes effect.
- *  `run` is the command (it returns after the hold); Cancel stops it. */
-export async function withHold<T>(what: string, run: () => Promise<T>, holdSecs = 5): Promise<T> {
+ *  `run` is the command (it returns after the hold); Cancel stops it.
+ *  `prompt`: what to say while the system dialog is open. */
+export async function withHold<T>(
+  what: string,
+  run: () => Promise<T>,
+  holdSecs = 5,
+  prompt: string = promptText,
+): Promise<T> {
   const { box, close } = overlay();
   box.dataset.role = "gateHold";
   box.appendChild(el("div", TITLE_CSS, what));
-  const line = el("p", LINE_CSS, `${promptText}.`);
+  const line = el("p", LINE_CSS, `${prompt}.`);
   box.appendChild(line);
   const row = el("div", ROW_CSS);
   const cancel = el("button", BTN_CSS, "Cancel");

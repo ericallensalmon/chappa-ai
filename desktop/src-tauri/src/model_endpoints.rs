@@ -73,11 +73,16 @@ pub struct Asked {
     pub port: u16,
 }
 
-/// What the person's key is asked to approve, in words: each endpoint's
-/// name inside, its exact address and port, and what it opens.
-pub fn describe(tool_id: u32, list: &[ModelEndpoint]) -> String {
+/// What the person's key is asked to approve, in words: the tool by its
+/// name (never its number), each endpoint's name inside, its exact address
+/// and port, and what it opens.
+pub fn describe(tool_name: &str, list: &[ModelEndpoint]) -> String {
+    let tool = format!(
+        "The agent tool \"{}\"",
+        crate::touch_gate::prompt_part(tool_name)
+    );
     if list.is_empty() {
-        return format!("Agent tool {tool_id} reaches no model server on your network");
+        return format!("{tool} reaches no model server on your network");
     }
     let each: Vec<String> = list
         .iter()
@@ -91,8 +96,8 @@ pub fn describe(tool_id: u32, list: &[ModelEndpoint]) -> String {
         })
         .collect();
     format!(
-        "Agent tool {tool_id} may reach {}. Each is a way into your network from inside its \
-         containers, limited to that one address and port.",
+        "{tool} may reach {}. Each is a way into your network from inside its containers, \
+         limited to that one address and port.",
         each.join(", ")
     )
 }
@@ -105,6 +110,7 @@ pub fn set(
     require: &dyn Fn(&Action<'_>) -> Result<(), String>,
     resolve: &models::Resolver,
     tool_id: u32,
+    tool_name: &str,
     asked: Vec<Asked>,
 ) -> Result<Vec<ModelEndpoint>, String> {
     let mut list: Vec<ModelEndpoint> = Vec::new();
@@ -123,7 +129,7 @@ pub fn set(
         kind: ActionKind::ModelEndpoints,
         target: &target(tool_id),
         content_hash: &list_hash(tool_id, &list),
-        description: &describe(tool_id, &list),
+        description: &describe(tool_name, &list),
     })?;
     store
         .write(
@@ -185,9 +191,10 @@ pub async fn set_model_endpoints(
     endpoints: Vec<Asked>,
 ) -> Result<EndpointsDto, String> {
     crate::sources::main_window_only(&window)?;
-    if tools.get(tool_id).is_none() {
-        return Err(format!("there is no agent tool {tool_id}"));
-    }
+    let tool_name = tools
+        .get(tool_id)
+        .ok_or_else(|| format!("there is no agent tool {tool_id}"))?
+        .name;
     // A name is resolved here: off the window's thread.
     tauri::async_runtime::spawn_blocking(move || {
         let store = app_store()?;
@@ -196,6 +203,7 @@ pub async fn set_model_endpoints(
             &crate::touch_gate::require,
             &contain::host::system_resolver(),
             tool_id,
+            &tool_name,
             endpoints,
         )?;
         dto(tool_id)
@@ -248,11 +256,16 @@ mod tests {
         assert!(effective(4, &[bad.clone()], &for_tool(4, vec![bad])).is_empty());
         // The prompt names the alias, the exact address and port, and what
         // it opens.
-        let d = describe(4, &list);
+        let d = describe("Local models", &list);
         assert!(
             d.contains("models.chappa") && d.contains("10.20.0.5:4000"),
             "{d}"
         );
         assert!(d.contains("way into your network"), "{d}");
+        // The tool by its name, never its number.
+        assert!(
+            d.starts_with("The agent tool \"Local models\" may reach"),
+            "{d}"
+        );
     }
 }

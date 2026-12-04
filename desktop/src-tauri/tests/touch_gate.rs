@@ -715,3 +715,78 @@ fn a_touch_only_answer_is_refused_for_a_security_change_and_for_relaxing_the_pin
     assert!(err.contains("PIN"), "{err}");
     assert!(f.gate.status().pin_always, "still asks for the PIN always");
 }
+
+/// What a waiting request says while the system dialog is open follows the
+/// registered keys that can answer it and whether it asks for the PIN: an
+/// everyday approval asks a touch, a security change the PIN as well, and a
+/// built-in authenticator stops being named once only security keys count.
+#[test]
+fn each_request_names_the_keys_that_can_answer_it_and_the_pin_only_when_asked() {
+    use touch_gate::{prompt_for, Answerers, PLATFORM};
+    let prompt_of = |err: &str| -> String {
+        let v: serde_json::Value =
+            serde_json::from_str(err.strip_prefix(TOUCH_REQUIRED).unwrap()).unwrap();
+        v["prompt"].as_str().unwrap().to_owned()
+    };
+    let asked = |gate: &TouchGate, kind: ActionKind| {
+        prompt_of(
+            &gate
+                .require(&kept_action(kind), &Requester::Window)
+                .unwrap_err(),
+        )
+    };
+    let keys = Answerers {
+        security_key: true,
+        platform: false,
+    };
+    let both = Answerers {
+        security_key: true,
+        platform: true,
+    };
+
+    let f = fixture();
+    // Not set up: the general wording.
+    assert_eq!(f.gate.status().prompt, touch_gate::TOUCH_PROMPT);
+    set_up(&f);
+    assert_eq!(
+        asked(&f.gate, ActionKind::TrustSource),
+        prompt_for(PLATFORM, keys, false)
+    );
+    assert_eq!(
+        asked(&f.gate, ActionKind::ModelEndpoints),
+        prompt_for(PLATFORM, keys, true)
+    );
+    let status = f.gate.status();
+    assert_eq!(status.prompt, prompt_for(PLATFORM, keys, false));
+    assert_eq!(status.change_prompt, prompt_for(PLATFORM, keys, true));
+
+    // A Windows Hello key beside it: either may answer.
+    f.auth.set_mode(SoftMode::Platform);
+    f.gate
+        .add_key("Windows Hello", Attachment::Platform)
+        .unwrap();
+    assert_eq!(
+        asked(&f.gate, ActionKind::TrustSource),
+        prompt_for(PLATFORM, both, false)
+    );
+    assert_eq!(
+        asked(&f.gate, ActionKind::ModelEndpoints),
+        prompt_for(PLATFORM, both, true)
+    );
+
+    // Only security keys accepted: Hello is not named again.
+    f.auth.set_mode(SoftMode::SecurityKey);
+    f.gate.set_settings(0, true, false).unwrap();
+    assert_eq!(
+        asked(&f.gate, ActionKind::TrustSource),
+        prompt_for(PLATFORM, keys, false)
+    );
+
+    // "Ask for the PIN always": every approval says so.
+    f.gate.set_settings(0, true, true).unwrap();
+    assert_eq!(
+        asked(&f.gate, ActionKind::TrustSource),
+        prompt_for(PLATFORM, keys, true)
+    );
+    assert_eq!(f.gate.status().prompt, prompt_for(PLATFORM, keys, true));
+}

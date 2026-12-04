@@ -10,7 +10,16 @@
 
 import * as ipc from "./ipc";
 import { secureStatusCss } from "./security_palette";
-import { UNATTESTED_TEXT, UNPROTECTED_TEXT, adminHelp, choiceLabel, setupChoices, withHold } from "./touch_gate";
+import {
+  TOUCH_PROMPT,
+  UNATTESTED_TEXT,
+  UNPROTECTED_TEXT,
+  adminHelp,
+  changePromptOf,
+  choiceLabel,
+  setupChoices,
+  withHold,
+} from "./touch_gate";
 import type { SetupChoice } from "./touch_gate";
 import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
@@ -170,15 +179,16 @@ export class GateSection {
     const setUpWith = (i: number) => () =>
       this.run(() => ipc.gateSetup(choiceLabel(choice(i), platform()), choice(i).attachment));
     const addWith = (i: number) => () =>
-      this.run(() => ipc.gateAddKey(addKeyLabel(choice(i), platform()), choice(i).attachment));
+      this.run(() => ipc.gateAddKey(addKeyLabel(choice(i), platform()), choice(i).attachment), this.changePrompt());
     this.setUp = this.button("Set up", "gateSetUp", setUpWith(0));
     this.setUpAlt = this.button("Use a security key", "gateSetUpAlt", setUpWith(1));
     this.addKey = this.button("Add a key", "gateAddKey", addWith(0));
     this.addKeyAlt = this.button("Add a security key", "gateAddKeyAlt", addWith(1));
     this.adminSlot = document.createElement("div");
-    this.disable = this.button("Turn off", "gateDisable", () =>
-      this.run(() => withHold("Turning the gate off", () => ipc.gateDisable())),
-    );
+    this.disable = this.button("Turn off", "gateDisable", () => {
+      const prompt = this.changePrompt();
+      void this.run(() => withHold("Turning the gate off", () => ipc.gateDisable(), undefined, prompt), prompt);
+    });
     const buttons = document.createElement("div");
     buttons.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
     buttons.append(this.setUp, this.setUpAlt, this.addKey, this.addKeyAlt, this.disable);
@@ -233,8 +243,15 @@ export class GateSection {
     return b;
   }
 
-  private async run(op: () => Promise<ipc.GateStatusDto>): Promise<void> {
-    this.error.textContent = `${this.current?.prompt ?? "Touch your security key or confirm with Windows Hello"}.`;
+  /** What to say while the system dialog for a change of the gate is open. */
+  private changePrompt(): string {
+    return changePromptOf(this.current);
+  }
+
+  /** `prompt`: what to say while the system dialog is open (by default the
+   *  status's words for an everyday approval). */
+  private async run(op: () => Promise<ipc.GateStatusDto>, prompt?: string): Promise<void> {
+    this.error.textContent = `${prompt || this.current?.prompt || TOUCH_PROMPT}.`;
     try {
       this.render(await op());
       this.error.textContent = "";
@@ -249,10 +266,27 @@ export class GateSection {
     const require = this.requireBox.checked;
     const pinAlways = this.pinSelect.value === "always";
     const op = () => ipc.gateSetSettings(minutes, require, pinAlways);
-    void this.run(() =>
-      requireChanged
-        ? withHold(require ? "Requiring a security key" : "Accepting every registered key again", op)
-        : op(),
+    // Every change of the gate asks a security key for its PIN, except one
+    // that only turns "ask for the PIN always" on: that takes a touch.
+    const cur = this.current;
+    const onlyTightens =
+      !!cur &&
+      pinAlways &&
+      !cur.pinAlways &&
+      minutes === cur.touchWindowMinutes &&
+      require === cur.requireSecurityKey;
+    const prompt = cur && onlyTightens ? cur.prompt || TOUCH_PROMPT : this.changePrompt();
+    void this.run(
+      () =>
+        requireChanged
+          ? withHold(
+              require ? "Requiring a security key" : "Accepting every registered key again",
+              op,
+              undefined,
+              prompt,
+            )
+          : op(),
+      prompt,
     );
   }
 
@@ -305,9 +339,10 @@ export class GateSection {
       row.appendChild(text);
       if (on && s.keys.length > 1) {
         row.appendChild(
-          this.button("Remove", "gateRemoveKey", () =>
-            this.run(() => withHold(`Removing ${k.label}`, () => ipc.gateRemoveKey(k.id))),
-          ),
+          this.button("Remove", "gateRemoveKey", () => {
+            const prompt = this.changePrompt();
+            void this.run(() => withHold(`Removing ${k.label}`, () => ipc.gateRemoveKey(k.id), undefined, prompt), prompt);
+          }),
         );
       }
       this.keys.appendChild(row);

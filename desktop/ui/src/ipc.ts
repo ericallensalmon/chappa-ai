@@ -2517,6 +2517,10 @@ export interface GatePendingDto {
   /** Not started in the app's window: it waits for Approve. */
   waitsForApprove: boolean;
   ageSecs: number;
+  /** The in-app text while the system dialog for this request is open:
+   *  only what can answer it, and the PIN when it asks for one. Absent from
+   *  an older backend: the status's prompt stands in. */
+  prompt?: string;
 }
 
 export interface GateKeyDto {
@@ -2547,8 +2551,12 @@ export interface GateStatusDto {
   pending: GatePendingDto[];
   /** Which platform's options and words apply. */
   platform: "windows" | "macos" | "linux" | "other";
-  /** The in-app text while the system dialog is open. */
+  /** The in-app text while the system dialog is open for an everyday
+   *  approval, naming only the registered keys that can answer. */
   prompt: string;
+  /** The same for a change of the gate (keys, settings, off), which asks a
+   *  security key for its PIN too. Absent from an older backend. */
+  changePrompt?: string;
   /** The administrator's command that turns the gate off for this machine
    *  (shown to the person, never run by the app). */
   adminCommand: string;

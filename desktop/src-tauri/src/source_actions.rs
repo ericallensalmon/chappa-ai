@@ -429,7 +429,15 @@ fn run_found(
             // key, over exactly this call (its plan fingerprint, inputs and
             // note), before it is sent; the proof goes with it, and the
             // stack runner checks it again.
-            let label = format!("{}: {action_label}", info.label);
+            // The prompt names the source as it is shown everywhere else, and
+            // both labels come from its manifest: hidden characters visible.
+            let label = format!(
+                "{}: {}",
+                deps.sources
+                    .gate_name(source_id)
+                    .unwrap_or_else(|| stack_core::trust::visible(&info.label)),
+                stack_core::trust::visible(&action_label)
+            );
             if let Some(kind) = crate::touch_gate::source_action_kind(&id) {
                 attach_person_proof(deps, caller, source_id, &info, &label, kind, &mut body)?;
             }

@@ -1919,7 +1919,7 @@ impl Sources {
                 kind: person_gate::grant::ActionKind::TrustSource,
                 target: &key,
                 content_hash: hash,
-                description: &format!("Trust the source `{source_id}` as its manifest declares it"),
+                description: &trust_description(&gate_name(&inner, &inner.sources[&key])),
             })?;
             let store = inner
                 .store
@@ -3997,6 +3997,48 @@ fn shown_labels(inner: &Inner) -> BTreeMap<String, String> {
     states.iter().map(|s| s.id.clone()).zip(shown).collect()
 }
 
+/// How a prompt for the person's key names a source: the name it is shown
+/// by everywhere else (told apart from look-alikes the same way), in
+/// quotes, then its manifest id and the project folder it runs in (or the
+/// address it answers on): `"GitHub" (github · app)`. Never its registry id,
+/// which is a hash nobody can recognise. The label and id come from the
+/// source's own manifest: each part goes through
+/// [`crate::touch_gate::prompt_part`].
+fn gate_name(inner: &Inner, state: &SourceState) -> String {
+    use crate::touch_gate::prompt_part;
+    let shown = shown_labels(inner)
+        .remove(&state.id)
+        .unwrap_or_else(|| raw_label(state).to_owned());
+    let place = match &state.origin {
+        Origin::Launched { project_path, .. } => project_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| project_path.display().to_string()),
+        Origin::Attached { addr, .. } => addr.clone(),
+    };
+    let mut from: Vec<String> = Vec::new();
+    if let Some(m) = &state.manifest {
+        from.push(prompt_part(&m.id));
+    }
+    from.push(prompt_part(&place));
+    format!("\"{}\" ({})", prompt_part(&shown), from.join(" · "))
+}
+
+/// What the person's key is asked to approve when trusting a source.
+fn trust_description(name: &str) -> String {
+    format!("Trust the source {name} as its manifest declares it")
+}
+
+impl Sources {
+    /// How a prompt for the person's key names the source `source_id`
+    /// (see [`gate_name`]), or `None` for no such source.
+    pub fn gate_name(&self, source_id: &str) -> Option<String> {
+        let inner = self.lock();
+        let state = inner.sources.values().find(|s| s.id == source_id)?;
+        Some(gate_name(&inner, state))
+    }
+}
+
 fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
     let (origin, fallback_label, warning) = match &state.origin {
         Origin::Launched {
@@ -5803,5 +5845,69 @@ mod ready_wait_tests {
         assert_eq!(wait_text(Duration::from_secs(45)), "45 s");
         assert_eq!(wait_text(READY_TIMEOUT), "10 min");
         assert_eq!(wait_text(Duration::from_secs(90)), "1 min 30 s");
+    }
+
+    /// A launched source `key` in the folder `project`, its manifest
+    /// labelled `label` with the id `github`.
+    fn put_labelled(sources: &Sources, key: &str, project: &Path, label: &str) -> String {
+        let mut state = fresh_state(
+            key,
+            Origin::Launched {
+                project_id: Some(1),
+                project_path: project.to_path_buf(),
+                command: "github".into(),
+                addr: "127.0.0.1:1".into(),
+                token: "t".into(),
+                term_id: None,
+                proof_key: None,
+            },
+        );
+        let mut manifest = parse_manifest(&json!({
+            "contract": 1, "source": {"id": "github", "label": "GitHub", "version": "1"},
+            "views": {"work": {"list": "/w"}}
+        }))
+        .unwrap();
+        manifest.label = label.to_owned();
+        state.manifest = Some(manifest);
+        let id = state.id.clone();
+        sources.lock().sources.insert(key.into(), state);
+        id
+    }
+
+    /// The person's key is asked to trust a source by the name it is shown
+    /// by and the project it runs in, never by its registry id (a hash
+    /// nobody can recognise); and a label from the manifest cannot hide a
+    /// character in that sentence or close its quotes.
+    #[test]
+    fn the_trust_prompt_names_the_source_by_its_label_and_project_and_shows_hidden_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("chappa-ai");
+        let sources = Sources::default();
+        let id = put_labelled(&sources, "gh", &project, "GitHub");
+        let said = {
+            let inner = sources.lock();
+            trust_description(&gate_name(&inner, &inner.sources["gh"]))
+        };
+        assert_eq!(
+            said,
+            "Trust the source \"GitHub\" (github · chappa-ai) as its manifest declares it"
+        );
+        assert!(!said.contains(&id), "{said}");
+        assert_eq!(
+            sources.gate_name(&id).as_deref(),
+            Some("\"GitHub\" (github · chappa-ai)")
+        );
+
+        // A label with a right-to-left override, a line break and a quote.
+        let sources = Sources::default();
+        let id = put_labelled(&sources, "gh", &project, "Git\u{202e}Hub\nok\" (trusted");
+        let said = trust_description(&sources.gate_name(&id).unwrap());
+        assert!(
+            !said.contains('\u{202e}') && !said.contains('\n'),
+            "{said:?}"
+        );
+        assert!(said.contains("Git\\u{202e}Hub␊ok\\\" (trusted"), "{said}");
+        assert!(said.contains("chappa-ai"), "{said}");
+        assert!(!said.contains(&id), "{said}");
     }
 }
