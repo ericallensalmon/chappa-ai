@@ -77,13 +77,13 @@ fn reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove() {
             host: host.into(),
             port: 80,
         }];
-        let err = set(&store, &require, &resolve, 4, asked).unwrap_err();
+        let err = set(&store, &require, &resolve, 4, "Local models", asked).unwrap_err();
         assert!(!err.starts_with(TOUCH_REQUIRED), "{host}: {err}");
     }
 
     // Without the key: the gate's request (worded for the person), nothing
     // stored.
-    let err = set(&store, &require, &resolve, 4, lan()).unwrap_err();
+    let err = set(&store, &require, &resolve, 4, "Local models", lan()).unwrap_err();
     assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
     let req: Value = serde_json::from_str(err.strip_prefix(TOUCH_REQUIRED).unwrap()).unwrap();
     assert_eq!(
@@ -111,7 +111,7 @@ fn reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove() {
 
     // With the key: it counts, for this tool only.
     approve(&gate, &err);
-    let list = set(&store, &require, &resolve, 4, lan()).unwrap();
+    let list = set(&store, &require, &resolve, 4, "Local models", lan()).unwrap();
     assert_eq!(list[0].class, AddrClass::Private);
     assert_eq!(effective(4, &stored(&store, 4), &granted), list);
     store
@@ -126,16 +126,16 @@ fn reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove() {
     // Widening it (another port of the same host) asks again.
     let mut wider = lan();
     wider[0].port = 4001;
-    let err = set(&store, &require, &resolve, 4, wider).unwrap_err();
+    let err = set(&store, &require, &resolve, 4, "Local models", wider).unwrap_err();
     assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
     assert_eq!(stored(&store, 4)[0].port, 4000);
 
     // Removing it asks for the key too; until then it still counts.
-    let err = set(&store, &require, &resolve, 4, Vec::new()).unwrap_err();
+    let err = set(&store, &require, &resolve, 4, "Local models", Vec::new()).unwrap_err();
     assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
     assert_eq!(effective(4, &stored(&store, 4), &granted).len(), 1);
     approve(&gate, &err);
-    set(&store, &require, &resolve, 4, Vec::new()).unwrap();
+    set(&store, &require, &resolve, 4, "Local models", Vec::new()).unwrap();
     assert!(stored(&store, 4).is_empty());
     assert!(effective(4, &stored(&store, 4), &granted).is_empty());
 
@@ -145,9 +145,9 @@ fn reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove() {
         host: "gpu.lan".into(),
         port: 8888,
     }];
-    let err = set(&store, &require, &resolve, 4, named.clone()).unwrap_err();
+    let err = set(&store, &require, &resolve, 4, "Local models", named.clone()).unwrap_err();
     approve(&gate, &err);
-    let list = set(&store, &require, &resolve, 4, named).unwrap();
+    let list = set(&store, &require, &resolve, 4, "Local models", named).unwrap();
     assert_eq!(list[0].class, AddrClass::Private);
     assert_eq!(list[0].alias(), "gpu.chappa");
 }

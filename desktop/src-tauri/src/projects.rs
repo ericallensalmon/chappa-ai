@@ -1308,8 +1308,8 @@ fn spawn_process(
     };
     proc.term_id = Some(term_id);
     if is_source {
-        // From here the source has READY_TIMEOUT to bind its port and answer
-        // the identity check; the registry row is just "starting" meanwhile.
+        // From here the source is retried while its process runs (up to
+        // READY_TIMEOUT); the registry row is just "starting" meanwhile.
         sources.launched(&root, name, term_id);
     }
     // A command: a stop gives it the grace period to clean up.

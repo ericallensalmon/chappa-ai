@@ -366,8 +366,13 @@ pub fn check_window_grant(
     if created > now + 60 || now > created + u64::from(minutes) * 60 {
         return Err(GateError::refused("the touch window has closed"));
     }
+    // The touch must be good enough for the action it covers as well as for
+    // the one it approved.
+    let need = state
+        .verification_for(kind)
+        .max(state.verification_for(sg.grant.kind));
     state
-        .verify_assertion(&sg.assertion, &sg.grant.challenge(), 0)
+        .verify_assertion(&sg.assertion, &sg.grant.challenge(), 0, need)
         .map(|_| ())
 }
 
@@ -389,7 +394,12 @@ pub fn check_record_grant(
         ));
     }
     state
-        .verify_assertion(&sg.assertion, &sg.grant.challenge(), 0)
+        .verify_assertion(
+            &sg.assertion,
+            &sg.grant.challenge(),
+            0,
+            state.verification_for(kind),
+        )
         .map(|_| ())
 }
 

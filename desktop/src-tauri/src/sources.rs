@@ -153,10 +153,23 @@ pub const PANEL_CACHE_CAP: usize = 8;
 /// dock) is a second webview with the same origin, and it must not reach
 /// the source commands just by existing.
 pub const MAIN_WINDOW_LABEL: &str = "main";
-/// How long a launched source has after its spawn to answer the identity
-/// check. Readiness is that answer, not the port being bound.
-pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
-const READY_POLL_STEP: Duration = Duration::from_millis(250);
+/// How long a launched source whose process is still running has to answer
+/// the identity check. Readiness is that answer, not the port being bound.
+/// Long, because a source may be a build-and-run command (`cargo run`,
+/// `npm run …`) that compiles for minutes before it listens; a process
+/// that exits meanwhile reports the source down at once
+/// ([`Sources::process_gone`] ends the wait), so the bound only catches a
+/// process that runs on without ever answering.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How often the identity check is retried while a launched source starts:
+/// quickly at first, then every few seconds for a long build.
+pub fn ready_retry_step(waited: Duration) -> Duration {
+    if waited < Duration::from_secs(15) {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(2)
+    }
+}
 /// An attached server may not be running yet: reconnect attempts back off
 /// between these bounds.
 const ATTACH_RETRY_MIN: Duration = Duration::from_secs(1);
@@ -307,6 +320,9 @@ struct SourceState {
     folder_changed: bool,
     /// Watches that folder while it runs (dropped on relaunch).
     folder_watch: Option<project_model::watcher::RestartWatcher>,
+    /// When this launch started waiting for its identity answer (epoch ms);
+    /// `None` once it answered, failed or ended.
+    waiting_since_ms: Option<u64>,
 }
 
 impl SourceState {
@@ -442,6 +458,9 @@ pub struct HoldSummary {
     pub refusal: Option<String>,
     /// The whole explanation as one text, for the exact details.
     pub exact: String,
+    /// `folder`: the build output folders left out of the trust (Cargo's
+    /// `target` beside a `Cargo.toml`), relative to the project folder.
+    pub skipped_build_output: Vec<String>,
 }
 
 /// The launch of a source as the person wrote it: its words, whether they
@@ -657,7 +676,29 @@ impl LaunchContent {
             needs,
             refusal: self.refusal(),
             exact: self.hold_entry(),
+            skipped_build_output: self.skipped_build_output(),
         }
+    }
+
+    /// The build output folders the folder walk left out, relative to the
+    /// project or workspace folder where they are inside it.
+    pub fn skipped_build_output(&self) -> Vec<String> {
+        let root_real = std::fs::canonicalize(&self.root).ok();
+        self.set
+            .build_output()
+            .map(|(key, real)| {
+                root_real
+                    .as_deref()
+                    .and_then(|r| real.strip_prefix(r).ok())
+                    .map(|rel| {
+                        rel.components()
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_else(|| key.to_owned())
+            })
+            .collect()
     }
 
     /// The trust prompt's entry saying how this source is held and why.
@@ -724,13 +765,23 @@ impl LaunchContent {
                     Some(r) => format!("\n    It cannot be trusted: {r}."),
                     None => String::new(),
                 };
+                let skipped = self.skipped_build_output();
+                let build = if skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\n    Build output left out (rebuilt from the files that are \
+                         covered, so a build does not ask again): {}.",
+                        skipped.join(", ")
+                    )
+                };
                 format!(
                     "How it is held: {by}.\n    The app cannot hold it to the files it was \
                      trusted with: {why}.\n    So every file in that folder is part of the trust \
-                     (not .git or .work, and of node_modules only the installed packages its \
-                     script reaches){also}, and any change there asks again.\n    Programs it \
-                     starts from outside this folder are not covered by this trust.{over}\n    \
-                     {declared}"
+                     (not .git or .work, nor a Cargo target folder beside its Cargo.toml, and of \
+                     node_modules only the installed packages its script reaches){also}, and any \
+                     change there asks again.{build}\n    Programs it starts from outside this \
+                     folder are not covered by this trust.{over}\n    {declared}"
                 )
             }
             guard::Hold::Runner => format!(
@@ -1086,6 +1137,8 @@ struct Inner {
     sources: BTreeMap<String, SourceState>,
     emitter: Arc<dyn SourcesEmitter>,
     shutting_down: bool,
+    /// [`READY_TIMEOUT`], shorter in tests.
+    ready_timeout: Duration,
 }
 
 /// The managed state. Cheap to clone (an `Arc`); worker threads hold one.
@@ -1105,6 +1158,7 @@ impl Default for Sources {
                     sources: BTreeMap::new(),
                     emitter: Arc::new(NullEmitter),
                     shutting_down: false,
+                    ready_timeout: READY_TIMEOUT,
                 }),
                 Condvar::new(),
             )),
@@ -1341,6 +1395,7 @@ impl Sources {
             state.generation += 1;
             state.origin = origin;
             state.status = SourceStatus::Starting;
+            state.waiting_since_ms = Some(epoch_ms());
             state.last_error = None;
             state.trusted = false;
             state.owner_sent.clear();
@@ -1369,6 +1424,12 @@ impl Sources {
             reserved_ports: reserved,
             proof_key,
         })
+    }
+
+    /// How long a launched source whose process runs may take to answer its
+    /// identity check ([`READY_TIMEOUT`] unless set). For launches from now on.
+    pub fn set_ready_timeout(&self, bound: Duration) {
+        self.lock().ready_timeout = bound;
     }
 
     /// The spawn succeeded: remember the terminal and start proving identity.
@@ -1409,7 +1470,17 @@ impl Sources {
                 .packages()
                 .flat_map(|(_, p)| p.dirs.iter().cloned())
                 .collect();
-            (content.root.clone(), watched_patterns(&content), packages)
+            let build: Vec<PathBuf> = content
+                .set
+                .build_output()
+                .map(|(_, p)| p.to_path_buf())
+                .collect();
+            (
+                content.root.clone(),
+                watched_patterns(&content),
+                packages,
+                build,
+            )
         });
         let generation = {
             let mut inner = self.lock();
@@ -1421,8 +1492,8 @@ impl Sources {
             state.folder_watch = None;
             state.generation
         };
-        if let Some((root, patterns, packages)) = whole {
-            self.watch_folder(key, generation, root, &patterns, &packages);
+        if let Some((root, patterns, packages, build)) = whole {
+            self.watch_folder(key, generation, root, &patterns, &packages, &build);
         }
     }
 
@@ -1479,28 +1550,34 @@ impl Sources {
         root: PathBuf,
         patterns: &[String],
         packages: &[PathBuf],
+        build_output: &[PathBuf],
     ) {
         use project_model::watcher::{escape_glob, ChangeMatcher, RestartWatcher};
         let root_real = std::fs::canonicalize(&root).ok();
-        let reached: Vec<String> = packages
-            .iter()
-            .filter_map(|dir| {
-                dir.strip_prefix(&root)
-                    .ok()
-                    .or_else(|| root_real.as_deref().and_then(|r| dir.strip_prefix(r).ok()))
-            })
-            .map(|rel| {
-                let parts: Vec<String> = rel
-                    .components()
-                    .map(|c| escape_glob(&c.as_os_str().to_string_lossy()))
-                    .collect();
-                format!("{}/**", parts.join("/"))
-            })
-            .collect();
+        let globs = |dirs: &[PathBuf]| -> Vec<String> {
+            dirs.iter()
+                .filter_map(|dir| {
+                    dir.strip_prefix(&root)
+                        .ok()
+                        .or_else(|| root_real.as_deref().and_then(|r| dir.strip_prefix(r).ok()))
+                })
+                .map(|rel| {
+                    let parts: Vec<String> = rel
+                        .components()
+                        .map(|c| escape_glob(&c.as_os_str().to_string_lossy()))
+                        .collect();
+                    format!("{}/**", parts.join("/"))
+                })
+                .collect()
+        };
+        let reached = globs(packages);
         let mut patterns = patterns.to_vec();
         patterns.extend(reached.iter().cloned());
-        let matcher = ChangeMatcher::new(root.clone(), &patterns)
-            .skipping(&["**/node_modules/**".to_owned()], &reached);
+        // Build output left out of the trust: a build writing there is not a
+        // change to read the folder again for.
+        let mut skip = vec!["**/node_modules/**".to_owned()];
+        skip.extend(globs(build_output));
+        let matcher = ChangeMatcher::new(root.clone(), &patterns).skipping(&skip, &reached);
         let (watcher, rx) = match RestartWatcher::start(root, matcher) {
             Ok(w) => w,
             Err(e) => {
@@ -1600,6 +1677,7 @@ impl Sources {
             };
             state.generation += 1;
             state.status = SourceStatus::Down;
+            state.waiting_since_ms = None;
             state.last_error = Some(format!("the source process {reason}"));
             for view in state.views.values_mut() {
                 view.refreshing = false;
@@ -1841,7 +1919,7 @@ impl Sources {
                 kind: person_gate::grant::ActionKind::TrustSource,
                 target: &key,
                 content_hash: hash,
-                description: &format!("Trust the source `{source_id}` as its manifest declares it"),
+                description: &trust_description(&gate_name(&inner, &inner.sources[&key])),
             })?;
             let store = inner
                 .store
@@ -1991,6 +2069,7 @@ impl Sources {
                 return;
             }
             state.status = status;
+            state.waiting_since_ms = None;
             state.last_error = Some(error);
             for view in state.views.values_mut() {
                 view.refreshing = false;
@@ -2074,10 +2153,13 @@ impl Sources {
             }
         };
 
-        // Identity. A launched source has READY_TIMEOUT to bind and answer;
-        // a wrong proof is final for this launch (someone else holds the
-        // port, or the source is broken), not something to wait out.
-        let deadline = Instant::now() + READY_TIMEOUT;
+        // Identity. A launched source is retried for as long as its process
+        // runs, up to the ready bound (its exit ends the wait at once, by
+        // moving the generation); a wrong proof is final for this launch
+        // (someone else holds the port, or the source is broken), not
+        // something to wait out.
+        let bound = self.lock().ready_timeout;
+        let started = Instant::now();
         loop {
             if self.cancelled(key, generation) {
                 return RunEnd::Cancelled;
@@ -2094,20 +2176,22 @@ impl Sources {
                         );
                         return RunEnd::Failed;
                     }
-                    if Instant::now() >= deadline {
+                    let waited = started.elapsed();
+                    if waited >= bound {
                         self.set_down(
                             key,
                             generation,
                             SourceStatus::Down,
                             format!(
-                                "did not answer the identity check at {} within {} s",
+                                "its process kept running but did not answer the identity check at {} within {}",
                                 origin.addr(),
-                                READY_TIMEOUT.as_secs()
+                                wait_text(bound)
                             ),
                         );
                         return RunEnd::Failed;
                     }
-                    if self.sleep_unless_cancelled(key, generation, READY_POLL_STEP) {
+                    let step = ready_retry_step(waited).min(bound - waited);
+                    if self.sleep_unless_cancelled(key, generation, step) {
                         return RunEnd::Cancelled;
                     }
                 }
@@ -2115,6 +2199,13 @@ impl Sources {
                     self.set_down(key, generation, SourceStatus::Down, e.to_string());
                     return RunEnd::Failed;
                 }
+            }
+        }
+
+        // Answered: no longer waiting for it.
+        if let Some(state) = self.lock().sources.get_mut(key) {
+            if !state.cancelled(generation) {
+                state.waiting_since_ms = None;
             }
         }
 
@@ -3657,6 +3748,17 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         launch_content: None,
         folder_changed: false,
         folder_watch: None,
+        waiting_since_ms: None,
+    }
+}
+
+/// A wait as people say it: "45 s", "10 min", "1 min 30 s".
+fn wait_text(d: Duration) -> String {
+    let secs = d.as_secs();
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
     }
 }
 
@@ -3782,6 +3884,10 @@ pub struct SourceDto {
     /// other rows' text link to its tracker (the webview applies it only
     /// while the source is trusted).
     pub issue_keys: Option<IssueKeys>,
+    /// While a launched source is starting and has not answered its
+    /// identity check yet: since when (epoch ms), so the list can say how
+    /// long it has been starting.
+    pub waiting_since_ms: Option<u64>,
 }
 
 /// One job a source started with a 202 reply: polled (`run: false`) or
@@ -3891,6 +3997,48 @@ fn shown_labels(inner: &Inner) -> BTreeMap<String, String> {
     states.iter().map(|s| s.id.clone()).zip(shown).collect()
 }
 
+/// How a prompt for the person's key names a source: the name it is shown
+/// by everywhere else (told apart from look-alikes the same way), in
+/// quotes, then its manifest id and the project folder it runs in (or the
+/// address it answers on): `"GitHub" (github · app)`. Never its registry id,
+/// which is a hash nobody can recognise. The label and id come from the
+/// source's own manifest: each part goes through
+/// [`crate::touch_gate::prompt_part`].
+fn gate_name(inner: &Inner, state: &SourceState) -> String {
+    use crate::touch_gate::prompt_part;
+    let shown = shown_labels(inner)
+        .remove(&state.id)
+        .unwrap_or_else(|| raw_label(state).to_owned());
+    let place = match &state.origin {
+        Origin::Launched { project_path, .. } => project_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| project_path.display().to_string()),
+        Origin::Attached { addr, .. } => addr.clone(),
+    };
+    let mut from: Vec<String> = Vec::new();
+    if let Some(m) = &state.manifest {
+        from.push(prompt_part(&m.id));
+    }
+    from.push(prompt_part(&place));
+    format!("\"{}\" ({})", prompt_part(&shown), from.join(" · "))
+}
+
+/// What the person's key is asked to approve when trusting a source.
+fn trust_description(name: &str) -> String {
+    format!("Trust the source {name} as its manifest declares it")
+}
+
+impl Sources {
+    /// How a prompt for the person's key names the source `source_id`
+    /// (see [`gate_name`]), or `None` for no such source.
+    pub fn gate_name(&self, source_id: &str) -> Option<String> {
+        let inner = self.lock();
+        let state = inner.sources.values().find(|s| s.id == source_id)?;
+        Some(gate_name(&inner, state))
+    }
+}
+
 fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
     let (origin, fallback_label, warning) = match &state.origin {
         Origin::Launched {
@@ -3966,6 +4114,9 @@ fn source_dto(state: &SourceState, store: Option<&SourceStore>) -> SourceDto {
             .as_ref()
             .and_then(LaunchContent::folder_line),
         issue_keys: state.manifest.as_ref().and_then(|m| m.issue_keys.clone()),
+        waiting_since_ms: state
+            .waiting_since_ms
+            .filter(|_| state.status == SourceStatus::Starting),
     }
 }
 
@@ -5667,5 +5818,96 @@ mod tests {
         let fifth = started(&config);
         launch(&fifth, &project, "stack");
         assert!(fifth.data_safety_blocks().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ready_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_launched_source_may_take_minutes_to_answer_while_its_process_runs() {
+        // A build-and-run command compiles for minutes before it listens.
+        assert!(READY_TIMEOUT >= Duration::from_secs(10 * 60));
+        assert_eq!(ready_retry_step(Duration::ZERO), Duration::from_millis(250));
+        assert_eq!(
+            ready_retry_step(Duration::from_secs(14)),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            ready_retry_step(Duration::from_secs(15)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            ready_retry_step(Duration::from_secs(500)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(wait_text(Duration::from_secs(45)), "45 s");
+        assert_eq!(wait_text(READY_TIMEOUT), "10 min");
+        assert_eq!(wait_text(Duration::from_secs(90)), "1 min 30 s");
+    }
+
+    /// A launched source `key` in the folder `project`, its manifest
+    /// labelled `label` with the id `github`.
+    fn put_labelled(sources: &Sources, key: &str, project: &Path, label: &str) -> String {
+        let mut state = fresh_state(
+            key,
+            Origin::Launched {
+                project_id: Some(1),
+                project_path: project.to_path_buf(),
+                command: "github".into(),
+                addr: "127.0.0.1:1".into(),
+                token: "t".into(),
+                term_id: None,
+                proof_key: None,
+            },
+        );
+        let mut manifest = parse_manifest(&json!({
+            "contract": 1, "source": {"id": "github", "label": "GitHub", "version": "1"},
+            "views": {"work": {"list": "/w"}}
+        }))
+        .unwrap();
+        manifest.label = label.to_owned();
+        state.manifest = Some(manifest);
+        let id = state.id.clone();
+        sources.lock().sources.insert(key.into(), state);
+        id
+    }
+
+    /// The person's key is asked to trust a source by the name it is shown
+    /// by and the project it runs in, never by its registry id (a hash
+    /// nobody can recognise); and a label from the manifest cannot hide a
+    /// character in that sentence or close its quotes.
+    #[test]
+    fn the_trust_prompt_names_the_source_by_its_label_and_project_and_shows_hidden_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("chappa-ai");
+        let sources = Sources::default();
+        let id = put_labelled(&sources, "gh", &project, "GitHub");
+        let said = {
+            let inner = sources.lock();
+            trust_description(&gate_name(&inner, &inner.sources["gh"]))
+        };
+        assert_eq!(
+            said,
+            "Trust the source \"GitHub\" (github · chappa-ai) as its manifest declares it"
+        );
+        assert!(!said.contains(&id), "{said}");
+        assert_eq!(
+            sources.gate_name(&id).as_deref(),
+            Some("\"GitHub\" (github · chappa-ai)")
+        );
+
+        // A label with a right-to-left override, a line break and a quote.
+        let sources = Sources::default();
+        let id = put_labelled(&sources, "gh", &project, "Git\u{202e}Hub\nok\" (trusted");
+        let said = trust_description(&sources.gate_name(&id).unwrap());
+        assert!(
+            !said.contains('\u{202e}') && !said.contains('\n'),
+            "{said:?}"
+        );
+        assert!(said.contains("Git\\u{202e}Hub␊ok\\\" (trusted"), "{said}");
+        assert!(said.contains("chappa-ai"), "{said}");
+        assert!(!said.contains(&id), "{said}");
     }
 }

@@ -4622,6 +4622,7 @@ export class App {
         projects: this.projectsSettingsApi(),
         workspace: this.workspaceSettingsApi(),
         sources: this.sources,
+        restartSource: (projectId, command) => this.restartSourceCommand(projectId, command),
         onClose: () => {
           this.gear.classList.remove("open");
           if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
@@ -6554,6 +6555,22 @@ export class App {
     const row = this.rowFor(projectId, name);
     if (row) await this.untilStopped(row);
     await this.startProcess(projectId, name);
+  }
+
+  /** Settings ▸ Sources' Restart on a launched source that is down: the
+   *  same restart as the command's own row (Rust starts nothing whose
+   *  content is not trusted). A project that is not open has no row to
+   *  restart, so it says so instead of doing nothing. */
+  private async restartSourceCommand(projectId: number | null, command: string): Promise<void> {
+    if (projectId === null) {
+      if (!this.wsCmds.has(command)) throw new Error(`The workspace command "${command}" is no longer listed.`);
+      await this.restartWorkspace(command);
+      return;
+    }
+    if (!this.rowFor(projectId, command)) {
+      throw new Error(`Open its project to restart "${command}".`);
+    }
+    await this.restartProcess(projectId, command);
   }
 
   // --- workspace commands -----------------------------------------
