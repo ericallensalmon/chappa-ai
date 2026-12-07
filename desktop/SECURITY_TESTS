@@ -391,6 +391,23 @@ a_workspace_file_command_with_an_escaping_path_never_runs
 unlinking_the_workspace_file_stops_its_commands_and_disconnects_its_sources
 an_in_app_save_of_a_workspace_file_command_never_trusts_an_external_edit
 an_agent_token_cannot_start_stop_or_remove_workspace_commands
+# A workspace file keeps its stacks in the chappa.stack.yml beside it: the
+# trust covers that file (with or without a runner serving the folder), so
+# an edit of it alone asks again, for a project sharing the folder too; the
+# runner runs a named command only as the trusted definition hash saw it.
+# One file is never read as both a project's and the workspace's; the rename
+# that frees chappa.yml writes nothing on refusal, leaves the folder as it was
+# on failure, and asks for trust again; one stack runner serves a folder.
+stacks_inside_a_workspace_file_are_read_only_while_it_is_named_chappa_yml
+an_edit_of_the_stack_file_beside_a_workspace_file_alone_asks_again
+a_workspace_file_and_its_stack_file_are_covered_like_a_project
+a_folder_serves_the_workspace_files_commands_and_the_project_wins_a_shared_name
+a_workspace_file_named_chappa_yml_moves_to_its_own_name_and_its_stacks_beside_it
+the_rename_refuses_when_the_stack_file_defines_stacks_or_the_new_file_exists
+a_rename_whose_setting_cannot_move_leaves_the_folder_as_it_was
+renaming_a_trusted_chappa_yml_workspace_file_moves_the_setting_and_asks_for_trust_again
+adding_a_folder_whose_chappa_yml_is_the_workspace_file_is_refused_with_the_rename
+a_second_stack_runner_on_a_served_folder_is_refused_and_names_the_first
 
 # What runs without a click is trusted by its bytes: the files an argv
 # names inside its folder (never followed out of it), a source's script
@@ -678,6 +695,10 @@ a_preview_answer_is_held_to_what_a_prompt_is_held_to
 a_job_summary_is_one_line_of_visible_text_or_nothing
 
 [ui]
+# The add-project clash with the workspace file is said, and the rename runs
+# only after the person confirms it.
+adding a folder whose chappa.yml is the workspace file says so and offers the rename
+offers to rename a file still named chappa.yml, and renames only after the confirm
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
 the line about a Hello key without hardware proof keeps the fixed palette in the window and Settings

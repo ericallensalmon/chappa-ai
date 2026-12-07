@@ -1,10 +1,12 @@
 // The Workspace tab of the settings pane: the shared workspace file and the
 // workspace commands.
 //
-// One file per app profile, chosen here (Choose / Change / Unlink). It has
-// the shape of a project's chappa.yml limited to name, processes, secretScan
-// and stacks;
-// its commands start at launch once its content is trusted, its sources are
+// One file per app profile, chosen here (Choose / Change / Unlink), named
+// chappa.workspace.yml so the folder's chappa.yml stays free for a project.
+// It has the shape of a project's chappa.yml limited to name, processes and
+// secretScan; its stacks live in the chappa.stack.yml beside it (a file still
+// named chappa.yml may hold them itself, and is offered a one-click rename).
+// Its commands start at launch once its content is trusted, its sources are
 // connected by the app, and its stacks serve every project that has none of
 // its own. Trust works as a project's: the prompt lists exactly what the file
 // runs, the person's key approves it, and any change of the file (or the
@@ -40,6 +42,10 @@ export interface WorkspaceSettingsApi {
   confirmTrust(prompt: TrustPromptData | null): Promise<boolean>;
   /** The unlink confirm; true = unlink. */
   confirmUnlink(path: string): Promise<boolean>;
+  /** Move a file still named chappa.yml to chappa.workspace.yml. */
+  rename(): Promise<WorkspaceFileStatusDto>;
+  /** The rename confirm; true = rename. */
+  confirmRename(path: string): Promise<boolean>;
   /** After a link, unlink or trust: the app re-reads its rows and starts what
    *  a trust answer names. */
   changed(start: string[]): Promise<void>;
@@ -77,6 +83,29 @@ export function scanConfigLine(s: WorkspaceFileStatusDto): string | null {
   return `${head}, not used: ${c.reason ?? "it cannot be read"}.`;
 }
 
+/** The workspace file's own name. */
+export const WORKSPACE_FILE_NAME = "chappa.workspace.yml";
+
+/** The start of the refusal to add a project whose chappa.yml is the linked
+ *  workspace file (the app's own wording). */
+export const WORKSPACE_FILE_CLASH = "this folder's chappa.yml is the linked workspace file";
+
+/** Whether an add-project failure is that clash, which the rename resolves. */
+export function isWorkspaceFileClash(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  return text.includes(WORKSPACE_FILE_CLASH);
+}
+
+/** What the rename does, for its confirm and its offer. */
+export function renameText(path: string): string {
+  return (
+    `Rename the workspace file ${path} to ${WORKSPACE_FILE_NAME}?\n\n` +
+    `Its commands move to ${WORKSPACE_FILE_NAME} and its stacks to chappa.stack.yml beside it, the setting ` +
+    `follows, and chappa.yml is removed so the folder can be a project. The new file is not trusted yet: ` +
+    `nothing in it starts until you review and trust it.`
+  );
+}
+
 /** The one-line state of the linked file. */
 export function fileStateLine(s: WorkspaceFileStatusDto): string {
   if (!s.path) return s.error ? "Not loaded." : "No workspace file is linked.";
@@ -99,9 +128,11 @@ export class WorkspaceSection {
     this.element.className = "chappa-workspace-section";
     const file = settingsSection(
       "Workspace file",
-      "A file shaped like chappa.yml (name, processes, secretScan, stacks) whose commands belong to no project: " +
-        "they start at launch, their sources feed the views, and its stacks serve every project without stacks of " +
-        "its own. Paths in it are relative to its folder and must stay inside it.",
+      `A file named ${WORKSPACE_FILE_NAME}, shaped like chappa.yml (name, processes, secretScan), whose commands ` +
+        "belong to no project: they start at launch, their sources feed the views, and its stacks (in the " +
+        "chappa.stack.yml beside it) serve every project without stacks of its own. Paths in it are relative to " +
+        `its folder and must stay inside it. Name a new one ${WORKSPACE_FILE_NAME}: the folder's chappa.yml stays ` +
+        "free for a project.",
     );
     const fileCmds = settingsSection(
       "From the workspace file",
@@ -166,6 +197,11 @@ export class WorkspaceSection {
     if (s.path && !s.trusted && s.trustHash) {
       buttons.appendChild(this.button("Review and trust…", "trustWorkspaceFile", () => this.review(s)));
     }
+    if (s.path && s.renameOffer) {
+      buttons.appendChild(
+        this.button(`Rename to ${WORKSPACE_FILE_NAME}…`, "renameWorkspaceFile", () => this.rename(s)),
+      );
+    }
     const state = hint(fileStateLine(s));
     state.dataset.role = "workspaceState";
     const problem = statusProblem(s);
@@ -181,6 +217,14 @@ export class WorkspaceSection {
       const line = hint(scan);
       line.dataset.role = "workspaceScanConfig";
       this.fileCard.appendChild(settingsBlock(line));
+    }
+    if (s.path && s.renameOffer) {
+      const offer = hint(
+        `This file is named chappa.yml, which keeps its folder from being a project. Rename it to ` +
+          `${WORKSPACE_FILE_NAME} (its stacks move to chappa.stack.yml beside it) to free the name.`,
+      );
+      offer.dataset.role = "workspaceRenameOffer";
+      this.fileCard.appendChild(settingsBlock(offer));
     }
     if (s.clashes.length > 0) {
       this.fileCard.appendChild(
@@ -237,6 +281,15 @@ export class WorkspaceSection {
   private async unlink(s: WorkspaceFileStatusDto): Promise<void> {
     if (!(await this.api.confirmUnlink(s.path ?? s.setting ?? ""))) return;
     await this.api.unlink();
+    await this.api.changed([]);
+    await this.refresh();
+  }
+
+  private async rename(s: WorkspaceFileStatusDto): Promise<void> {
+    if (!(await this.api.confirmRename(s.path ?? ""))) return;
+    // The app asks for trust as the change arrives; until then the file's
+    // Review button asks the same.
+    await this.api.rename();
     await this.api.changed([]);
     await this.refresh();
   }

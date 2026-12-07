@@ -13,7 +13,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::workspace_file::{refused_key, ALLOWED_KEYS};
+use crate::workspace_file::{refused_key, ALLOWED_KEYS, STACK_FILE_NAME};
 use crate::yml::{ProjectYml, CHAPPA_YML_NAME, MAX_YML_BYTES};
 
 /// Which kind of file did not load.
@@ -88,7 +88,8 @@ pub fn describe(kind: FileKind, path: &Path, message: &str) -> FileProblem {
 }
 
 /// The key a workspace file is refused for: a key it may not hold, or
-/// `stacks` in a file the stack runner does not read.
+/// `stacks` in a file the stack runner does not read (one not named
+/// `chappa.yml`).
 fn workspace_key(text: &str, file_name: &str) -> Option<String> {
     let yml = ProjectYml::parse(text).ok()?;
     refused_key(&yml).or_else(|| {
@@ -101,7 +102,7 @@ fn workspace_key(text: &str, file_name: &str) -> Option<String> {
 fn hint_for(kind: FileKind, key: Option<&str>, file_name: &str, message: &str) -> Option<String> {
     match (kind, key) {
         (FileKind::Workspace, Some("stacks")) => Some(format!(
-            "Rename {file_name} to {CHAPPA_YML_NAME} (the stack runner reads stacks only from a file of that name), or move the stacks into one."
+            "Move the `stacks:` key into {STACK_FILE_NAME} beside {file_name}: the stack runner reads a workspace file's stacks from there."
         )),
         (FileKind::Workspace, Some(key)) => Some(match key_home(key) {
             Some(home) => {
@@ -186,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn stacks_in_a_file_with_another_name_say_to_rename_it() {
+    fn stacks_in_a_file_with_another_name_say_to_move_them_to_the_stack_file() {
         let tmp = tempfile::tempdir().unwrap();
         let p = workspace(
             tmp.path(),
@@ -194,7 +195,10 @@ mod tests {
             "processes: {}\nstacks:\n  app:\n    components: {}\n",
         );
         assert_eq!((p.key.as_deref(), p.line), (Some("stacks"), Some(2)));
-        assert!(p.hint.unwrap().starts_with("Rename team.yml to chappa.yml"));
+        assert!(p
+            .hint
+            .unwrap()
+            .starts_with("Move the `stacks:` key into chappa.stack.yml beside team.yml"));
     }
 
     #[test]
