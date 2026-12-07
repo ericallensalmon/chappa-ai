@@ -50,6 +50,32 @@ describe("SettingsPane — About", () => {
     // The pane remembered About: later panes must open on their default.
     localStorage.removeItem("chappa.settings.tab");
   });
+
+  it("shows the app's version with the commit it was built from, and unknown when that cannot be read", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const pane = new SettingsPane({
+      store: harness.store,
+      buildInfo: async () => ({ version: "0.1.0", commit: "0123456789ab-dirty" }),
+    });
+    pane.open("about");
+    const text = () => pane.element.querySelector<HTMLElement>('[data-tab="about"] [data-role="buildVersion"]')!.textContent;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(text()).toBe("0.1.0 (commit 0123456789ab-dirty)");
+    pane.dispose();
+
+    const failing = new SettingsPane({
+      store: harness.store,
+      buildInfo: async () => {
+        throw new Error("no such command");
+      },
+    });
+    failing.open("about");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(failing.element.querySelector('[data-role="buildVersion"]')!.textContent).toBe("unknown");
+    failing.dispose();
+    localStorage.removeItem("chappa.settings.tab");
+  });
 });
 
 describe("SettingsPane — terminal section", () => {

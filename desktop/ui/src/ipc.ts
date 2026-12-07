@@ -214,6 +214,17 @@ export function openLogFolder(): Promise<void> {
   return call("open_log_folder");
 }
 
+/** Which build this is: the app's version and the commit it was built from
+ *  (a short hash, `-dirty` when the checkout had changes, or `unknown`). */
+export interface BuildInfo {
+  version: string;
+  commit: string;
+}
+
+export function buildInfo(): Promise<BuildInfo> {
+  return call<BuildInfo>("build_info");
+}
+
 /** The detail behind an internal error's reference, or null when the app
  *  no longer remembers it (it is still in the log file). */
 export function errorDetail(reference: string): Promise<string | null> {
