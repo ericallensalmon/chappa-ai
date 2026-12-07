@@ -622,6 +622,32 @@ impl Workspace {
         inner.settings.set_workspace_file("")
     }
 
+    /// Move the linked file, still named `chappa.yml`, to its own name
+    /// (`chappa.workspace.yml`, its stacks to `chappa.stack.yml` beside it;
+    /// see [`LinkedFile::move_to_own_name`]), freeing `chappa.yml` for a
+    /// project. Only at the person's request. The setting follows the file;
+    /// the old file's commands stop and its sources disconnect, and the new
+    /// file is another file with other content, so it asks for trust before
+    /// anything in it starts.
+    pub fn rename_to_own_name(
+        &self,
+        registry: &Registry,
+        app: Option<&AppHandle>,
+    ) -> Result<WorkspaceFileStatusDto, String> {
+        let mut inner = self.lock()?;
+        let file = inner
+            .file
+            .as_ref()
+            .map(|l| l.file.clone())
+            .ok_or_else(|| "no workspace file is linked".to_owned())?;
+        let settings = inner.settings.clone();
+        let moved =
+            file.move_to_own_name(|f| settings.set_workspace_file(&f.path.display().to_string()))?;
+        unlink_locked(&mut inner, registry, app);
+        link_locked(&mut inner, &self.inner, moved);
+        Ok(status_dto(&inner))
+    }
+
     /// The linked file's status: where it is, whether it loads, whether it
     /// is trusted, and the trust prompt when it is not.
     pub fn file_status(&self) -> Result<WorkspaceFileStatusDto, String> {
@@ -944,11 +970,23 @@ fn spawn_proc(
         spec.env.extend(launch.env());
         spec.handoff = launch.handoff();
         let cwd = spec.cwd.clone().unwrap_or_else(|| f.file.folder.clone());
-        f.sources.set_launch_folder(
-            &f.file.path,
-            name,
-            crate::sources::launch_folder_of(&cwd, &spec.args),
-        );
+        let folder = crate::sources::launch_folder_of(&cwd, &spec.args);
+        // One stack runner per folder: a project in the same folder may
+        // serve it already (the two share its chappa.stack.yml).
+        if crate::stack_trust::is_stack_serve(&proc.def) {
+            let who = format!(
+                "the stack runner `{name}` of the workspace file {}",
+                f.file.path.display()
+            );
+            if let Err(e) = f
+                .sources
+                .claim_stack_folder(&f.file.path, name, &who, &folder)
+            {
+                f.sources.launch_failed(&f.file.path, name, &e);
+                return Err(e);
+            }
+        }
+        f.sources.set_launch_folder(&f.file.path, name, folder);
         // As for a project's source: read what it runs and launch it held
         // to that; a malformed declaration starts nothing.
         let guarded = crate::sources::SourceCommand::of(&proc.def).and_then(|command| {
@@ -1377,15 +1415,23 @@ fn rewatch_content(inner: &mut WsInner, ws: &Arc<Mutex<WsInner>>) {
     });
 }
 
-/// Watch the linked file's folder for changes of the file itself (not
-/// recursive): each burst reloads it like a project reload.
+/// Watch the linked file's folder for changes of the file itself and of
+/// the files its stacks are read from (`chappa.stack.yml`, and the
+/// `chappa.yml` whose commands a component may name), not recursively:
+/// each burst reloads it like a project reload, so an edit of the stack
+/// file alone asks for trust again.
 fn watch_file(
     ws: &Arc<Mutex<WsInner>>,
     file: &LinkedFile,
     generation: u64,
 ) -> Option<RestartWatcher> {
-    let (watcher, rx) = match RestartWatcher::start_for_file(file.folder.clone(), &file.file_name())
-    {
+    let name = file.file_name();
+    let names = [
+        name.as_str(),
+        project_model::workspace_file::STACK_FILE_NAME,
+        project_model::yml::CHAPPA_YML_NAME,
+    ];
+    let (watcher, rx) = match RestartWatcher::start_for_files(file.folder.clone(), &names) {
         Ok(pair) => pair,
         Err(e) => {
             log::warn!(
@@ -1800,11 +1846,12 @@ fn carry_trust(
     let same_scripts =
         crate::stack_trust::command_scripts(&file.folder, written_defs) == before.scripts;
     if same_stacks && same_scripts {
-        let hash = crate::stack_trust::project_trust_hash(
+        let hash = wsfile::trust_hash(
             written,
             &before.stacks,
             before.scan.as_ref(),
             &before.scripts,
+            before.beside.as_deref(),
         );
         store.mark_file_trusted(target, &hash)?;
         // What was kept follows the app's own edit, so the next prompt
@@ -1867,6 +1914,7 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
             prompt: None,
             clashes: Vec::new(),
             scan_config: None,
+            rename_offer: false,
         };
     };
     let trusted = inner.file_trusted();
@@ -1899,6 +1947,7 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
         prompt,
         clashes: link.clashes.clone(),
         scan_config: scan_config_dto(inner),
+        rename_offer: link.file.has_project_name(),
     }
 }
 
@@ -2047,6 +2096,9 @@ pub struct WorkspaceFileStatusDto {
     /// The gitleaks config the file names, and whether its stack runner
     /// uses it.
     pub scan_config: Option<WorkspaceScanConfigDto>,
+    /// The file is still named `chappa.yml`: Settings offers to move it to
+    /// its own name ([`rename_workspace_file`]).
+    pub rename_offer: bool,
 }
 
 /// The gitleaks config a workspace file names (`secretScan.config`).
@@ -2324,6 +2376,21 @@ pub fn link_workspace_file(
         ));
     }
     workspace.link(&registry, Some(&app), &file.path)
+}
+
+/// Settings ▸ Workspace (or the add-project clash): move the linked file,
+/// still named `chappa.yml`, to `chappa.workspace.yml` with its stacks in
+/// `chappa.stack.yml`, freeing `chappa.yml` for a project. A person action
+/// from the main window only; the new content asks for trust.
+#[tauri::command]
+pub fn rename_workspace_file(
+    window: tauri::Window,
+    app: AppHandle,
+    registry: State<'_, Registry>,
+    workspace: State<'_, Workspace>,
+) -> Result<WorkspaceFileStatusDto, String> {
+    crate::sources::main_window_only(&window)?;
+    workspace.rename_to_own_name(&registry, Some(&app))
 }
 
 /// Settings ▸ Workspace: the native file picker for the workspace file

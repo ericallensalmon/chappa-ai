@@ -133,12 +133,13 @@ impl ChangeMatcher {
         m
     }
 
-    /// A matcher for exactly one file, `name`, in `folder` (the workspace
-    /// file's reload watcher). Glob characters in the name match only
-    /// themselves, and the name is matched even when it is the project
-    /// file's own name.
-    pub fn for_file(folder: PathBuf, name: &str) -> Self {
-        let mut m = Self::new(folder, &[escape_glob(name)]);
+    /// A matcher for exactly the files `names` in `folder` (the workspace
+    /// file's reload watcher: the file, and the files beside it its stacks
+    /// are read from). Glob characters in a name match only themselves, and
+    /// a name is matched even when it is the project file's own name.
+    pub fn for_files(folder: PathBuf, names: &[&str]) -> Self {
+        let patterns: Vec<String> = names.iter().map(|n| escape_glob(n)).collect();
+        let mut m = Self::new(folder, &patterns);
         m.skip_own_yml = false;
         m
     }
@@ -251,9 +252,12 @@ impl RestartWatcher {
 }
 
 impl RestartWatcher {
-    /// Watch one file: `name` in `folder`, not recursively.
-    pub fn start_for_file(folder: PathBuf, name: &str) -> Result<(Self, Receiver<()>), String> {
-        let matcher = ChangeMatcher::for_file(folder.clone(), name);
+    /// Watch the files `names` in `folder`, not recursively.
+    pub fn start_for_files(
+        folder: PathBuf,
+        names: &[&str],
+    ) -> Result<(Self, Receiver<()>), String> {
+        let matcher = ChangeMatcher::for_files(folder.clone(), names);
         Self::start_with_mode(folder, matcher, RecursiveMode::NonRecursive)
     }
 }
