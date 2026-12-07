@@ -4386,6 +4386,24 @@ export class App {
     this.renderFrozenStrip();
     this.syncCommandSelection();
     this.syncStackEmpty();
+    this.syncSwitcherLabel();
+  }
+
+  /** The switcher names whose pane is in front: the expanded project's, or
+   *  "Workspace" while a workspace pane is (it belongs to no project, so
+   *  naming the expanded one would claim it); "Project…" with no project
+   *  expanded. */
+  private syncSwitcherLabel(): void {
+    const id = this.expandedProjectId;
+    const shown: PagePrev =
+      this.paneFor !== null ? { pane: this.paneFor } : this.activeId !== null ? { termId: this.activeId } : null;
+    const label =
+      id === null
+        ? "Project…"
+        : this.isWorkspacePane(shown)
+          ? "Workspace"
+          : (this.projects.get(id)?.name ?? `project ${id}`);
+    if (this.switcher.textContent !== label) this.switcher.textContent = label;
   }
 
   /** Whether a command card's pane is the one on screen: its live pane is
@@ -5890,7 +5908,7 @@ export class App {
     if (this.expandedProjectId === id) {
       this.expandedProjectId = null;
       writeNavProject(null);
-      this.switcher.textContent = "Project…";
+      this.syncSwitcherLabel();
       this.renderProject();
     }
     this.renderProjectSummaries();
@@ -7535,7 +7553,7 @@ export class App {
     // The stopped-command pane is project-scoped: don't keep fronting a
     // collapsed project's empty state.
     if (this.paneFor?.kind === "command" && this.paneFor.projectId !== id) this.hideRecordPane();
-    this.switcher.textContent = this.projects.get(id)?.name ?? `project ${id}`;
+    this.syncSwitcherLabel();
     this.renderProject();
     this.renderProjectSummaries();
     // The workspace rail's exclusion of bound agents keys off the
@@ -7565,7 +7583,7 @@ export class App {
     writeNavProject(null);
     // A command's card is project-scoped; nothing is expanded now.
     if (this.paneFor?.kind === "command") this.hideRecordPane();
-    this.switcher.textContent = "Project…";
+    this.syncSwitcherLabel();
     this.renderProject();
     this.renderProjectSummaries();
     // Bound agents fall back to the workspace list when no project is
@@ -8972,7 +8990,7 @@ export class App {
     }
     this.projects.set(id, { ...current, name: trim });
     if (this.expandedProjectId === id) {
-      this.switcher.textContent = trim;
+      this.syncSwitcherLabel();
       this.refreshProjectHeader();
     }
     this.renderProjectSummaries(); // a collapsed row's name follows too

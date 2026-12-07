@@ -3054,12 +3054,17 @@ describe("App project terminals", () => {
     d.applyBell(bellEvent(700));
     expect(calls.osNotify).toEqual([["shell", "Bell"]]);
 
-    // "re-opening shows them again" — with the badge it earned while hidden.
+    // The badge it earned while hidden is there until it is looked at…
+    const entries = (app as unknown as { entries: Map<number, RailEntry> }).entries;
+    expect(entries.get(701)!.bell).toBe(true);
+    // …and "re-opening shows them again": switching back fronts the project's
+    // remembered pane, this terminal, and being shown clears the badge.
     await app.openProject(1);
     await FLUSH();
     const rows = termRows(root);
     expect(rows.length).toBe(1);
-    expect(rows[0].querySelector(".chappa-rail-bell")).not.toBeNull();
+    expect((app as unknown as { activeId: number | null }).activeId).toBe(701);
+    expect(entries.get(701)!.bell).toBe(false);
     panelDispose(app);
     root.remove();
   });
@@ -6156,6 +6161,11 @@ describe("App project switch: the pane follows the project", () => {
     await FLUSH();
     expect(peek(app).activeId).toBe(900);
     expect(emptyState(root).hidden).toBe(true);
+    expect(switcherText(root)).toBe("Workspace");
+    // Bringing a project's own pane forward names that project again.
+    const agent = await spawn(app, 2);
+    expect(peek(app).activeId).toBe(agent);
+    expect(switcherText(root)).toBe("beta");
     panelDispose(app);
     root.remove();
   });
@@ -6166,12 +6176,15 @@ describe("App project switch: the pane follows the project", () => {
     await FLUSH();
     const agent = await spawn(app, 1);
     app.activate(900); // the workspace shell, while alpha is expanded
-    expect(switcherText(root)).toBe("alpha");
+    // The header names whose pane is in front: the workspace's, not alpha's.
+    expect(switcherText(root)).toBe("Workspace");
     await app.openProject(2);
     await FLUSH();
     expect(peek(app).activeId).toBe(900);
+    expect(switcherText(root)).toBe("Workspace");
     switchTo(root, "alpha");
     expect(peek(app).activeId).toBe(agent);
+    expect(switcherText(root)).toBe("alpha");
     // Collapsing to the workspace overview brings the workspace's pane back.
     app.collapseProject();
     expect(switcherText(root)).toBe("Project…");
