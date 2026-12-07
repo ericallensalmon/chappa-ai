@@ -506,8 +506,13 @@ not part of the hash.
   and that is trusted like a command.
 
 **Secret scanning.** Before an agent starts in a folder, the folder is
-scanned with [gitleaks](https://github.com/gitleaks/gitleaks), untracked and
-git-ignored files included. A finding blocks the launch until it is fixed
+scanned with [gitleaks](https://github.com/gitleaks/gitleaks): in a git
+repository the tracked files, the untracked ones git does not ignore, and
+ignored files named like credential files (`.env*`, `*.pem`, `*.key`,
+`appsettings.*.json` and the like); outside git every file. Build output
+beside its build file (`target/` by a `Cargo.toml`, `bin/` and `obj/` by a
+.NET project file) and `node_modules/` are left out. A scan that reaches its
+size limit names the largest folders. A finding blocks the launch until it is fixed
 or acknowledged (or only warns, if you choose that). The stack runner also
 scans the worktrees it creates and their commits ahead of the base, every
 build context before a build, and env files and the instance environment

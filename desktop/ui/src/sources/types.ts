@@ -4,6 +4,8 @@
 // and changes within version 1 are additive only.
 
 /** ISO 8601 timestamp in UTC, ending in Z. */
+import type { SecretFindings } from "./secret_findings";
+
 export type Utc = string;
 
 /** A link the user can open. Its host must be one the user trusted for the source. */
@@ -504,6 +506,8 @@ export interface Banner {
   title: string;
   lines?: string[];
   actions?: Action[];
+  /** Secret-scan findings the banner lists itself (see `secret_findings`). */
+  findings?: SecretFindings;
 }
 
 /** Body of an endpoint action call. */

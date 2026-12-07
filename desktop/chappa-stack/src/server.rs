@@ -1194,8 +1194,8 @@ impl Source {
         // before anything is changed, so the refusals that say what to fix
         // come first and a proof is only spent on a call that would run.
         let gated = person_gate::proof::runner_action_kind(id);
-        if id == secret_scan::ACK_ACTION_ID {
-            return self.secret_ack(body, caller, &loaded);
+        if id == secret_scan::ACK_ACTION_ID || id.starts_with(secret_scan::FILE_ACK_PREFIX) {
+            return self.secret_ack(id, body, caller, &loaded);
         }
         if FirewallCheck::is_action(id) || id == relay_probe::TEST_ACTION_ID {
             return self.firewall_action(id, body, &loaded);
@@ -1584,9 +1584,32 @@ impl Source {
     /// acknowledge the worktree scans that did not finish. Offered while
     /// there is something to acknowledge; refused unconfirmed, without a
     /// note, or when what it would cover changed since the confirm.
-    fn secret_ack(&self, body: &Value, caller: &Caller, loaded: &Loaded) -> Reply {
+    ///
+    /// `secret-scan-ack:<digest>` (see [`secret_scan::file_ack_id`]) does
+    /// the same for the findings in the one file `params.file` names, which
+    /// must be the file the id was made for and still hold a finding.
+    fn secret_ack(&self, id: &str, body: &Value, caller: &Caller, loaded: &Loaded) -> Reply {
         let view = secret_scan::view_of(&self.world, loaded);
-        if view.ack_action().is_none() {
+        let only = if id == secret_scan::ACK_ACTION_ID {
+            None
+        } else {
+            let file = body
+                .pointer("/params/file")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if file.is_empty()
+                || secret_scan::file_ack_id(file) != id
+                || view.live_in(file).next().is_none()
+            {
+                return error(
+                    409,
+                    "not-offered",
+                    "there is nothing to acknowledge in that file now",
+                );
+            }
+            Some(file)
+        };
+        if only.is_none() && view.ack_action().is_none() {
             return error(
                 409,
                 "not-offered",
@@ -1604,14 +1627,15 @@ impl Source {
             );
         }
         let fingerprint = body.pointer("/params/fingerprint").and_then(Value::as_str);
-        if fingerprint != Some(view.ack_fingerprint().as_str()) {
+        let (expected, now_covers) = match only {
+            Some(file) => (view.file_ack_fingerprint(file), view.file_ack_confirm(file)),
+            None => (view.ack_fingerprint(), view.ack_confirm()),
+        };
+        if fingerprint != Some(expected.as_str()) {
             return error(
                 409,
                 "stale-plan",
-                format!(
-                    "the findings changed since this was shown; now: {}",
-                    view.ack_confirm()
-                ),
+                format!("the findings changed since this was shown; now: {now_covers}"),
             );
         }
         let note = data_safety::clean_text(
@@ -1633,7 +1657,7 @@ impl Source {
             .unwrap_or_else(|| DEFAULT_ACTOR.to_string());
         let proven = match self.prove(
             person_gate::grant::ActionKind::AckSecretScan,
-            secret_scan::ACK_ACTION_ID,
+            id,
             body,
             caller,
             loaded,
@@ -1641,8 +1665,19 @@ impl Source {
             Ok(p) => p,
             Err(r) => return r,
         };
-        let approval = proven.approval(body, view.ack_lines().to_vec());
-        match view.acknowledge(loaded, &who, &note, &self.world.clock.now_utc(), approval) {
+        let covers = match only {
+            Some(file) => view.file_ack_lines(file).to_vec(),
+            None => view.ack_lines().to_vec(),
+        };
+        let approval = proven.approval(body, covers);
+        match view.acknowledge(
+            loaded,
+            only,
+            &who,
+            &note,
+            &self.world.clock.now_utc(),
+            approval,
+        ) {
             Ok((findings, errors)) => {
                 let mut parts = Vec::new();
                 if findings > 0 {
@@ -2018,6 +2053,7 @@ pub fn disable_where(v: &mut Value, why: &str, pick: &dyn Fn(&str) -> bool) {
 fn stays_live(id: &str) -> bool {
     id == ACK_ACTION_ID
         || id == secret_scan::ACK_ACTION_ID
+        || id.starts_with(secret_scan::FILE_ACK_PREFIX)
         || id == relay_probe::TEST_ACTION_ID
         || id == CANCEL_ACTION_ID
         || FirewallCheck::is_action(id)

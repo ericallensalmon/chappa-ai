@@ -67,6 +67,33 @@ a_build_context_file_too_large_to_scan_leaves_the_scan_unfinished
 a_build_context_that_sends_git_warns_without_reading_it_or_failing
 real_gitleaks_uses_a_trusted_project_config_and_falls_back_when_it_changes
 
+# A working-tree scan reads what can leak: in git the tracked and
+# unignored files plus ignored credential files, never ignored build output;
+# outside git everything but build output beside its build file. It never
+# follows a link out of the folder, and a scan that reaches its size limit
+# names the folders that made it large.
+a_git_listing_reads_what_can_leak_and_ignored_credential_files_but_not_ignored_build_output
+without_the_git_file_set_ignored_output_is_read_and_only_build_output_is_left_out
+ignored_output_caps_a_walk_but_not_the_git_listing
+a_walk_skips_only_build_output_beside_its_build_file
+a_linked_build_file_does_not_make_a_folder_build_output @unix
+a_folder_its_repository_ignores_is_walked
+a_nested_repository_is_listed_by_its_own_git
+a_submodules_files_are_listed
+a_git_listing_never_follows_a_link_out_of_the_root @unix
+symlinks_are_reported_not_followed @unix
+sensitive_names_follow_the_documented_list
+selected_files_drop_outside_excluded_build_output_and_missing
+the_launch_scan_reads_an_ignored_env_but_not_ignored_build_output
+the_largest_folders_are_named_when_the_size_limit_is_reached
+a_scan_that_reaches_the_size_limit_names_the_largest_folders
+a_scan_stopped_by_the_size_limit_names_the_largest_folders
+
+# Secret-scan findings are listed once, by file; acknowledging one file
+# covers that file alone, only under the id made for it, and needs the
+# person like the whole acknowledgement.
+the_banner_lists_findings_by_file_once_and_one_file_can_be_acknowledged
+runner_actions_are_gated_by_id
 # Scan configs are layered, never swapped: the built-in rules (gitleaks'
 # defaults and the inline-credential rules) stay under a Settings, project
 # or workspace config, whose allowlists apply on top; a broken layer fails
@@ -794,6 +821,9 @@ warns when a source's name mixes look-alike scripts, and not otherwise
 # carries them, spaces or another scheme is refused rather than altered.
 copied text drops hidden characters and says how many; line breaks become spaces
 a link with hidden characters, spaces or another scheme is refused, never altered
+# A secret-scan finding's file name comes from the scanned tree: hidden
+# characters in it are drawn visibly, so it cannot read as another file.
+a file name that hides characters is drawn with them visible
 
 # A source's question written when clicked: asked first, shown as written
 # (hidden characters made visible), confirmed only after the answer.

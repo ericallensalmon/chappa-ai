@@ -17,6 +17,7 @@ import type { ActionTarget } from "./needs_you";
 import { oneLine, readBadges, type Chip, type Tone } from "./prs_model";
 import { nextSort, readCells, readColumns, readSort, ROWS_MAX, type SortState } from "./table";
 import { metricEl, tableEl } from "./table_view";
+import { readSecretFindings, secretFindingsEl, SECRET_FINDINGS_CSS } from "./secret_findings";
 import type { Action, Banner, Link, Placement, Section, SectionRow, SectionTone, Severity } from "./types";
 import { ActionsCell, chipEl, openChecked, type SourceViewDeps } from "./view_common";
 
@@ -158,12 +159,14 @@ export function readBanners(v: unknown): Banner[] {
     .filter((b): b is Record<string, unknown> => b !== null && !!str(b.id) && !!text(b.title))
     .map((b) => {
       const actions = readActions(b.actions);
+      const findings = readSecretFindings(b.findings, readActions);
       return {
         id: b.id as string,
         tone: (str(b.tone) && BANNER_TONES.has(b.tone as string) ? b.tone : "info") as Banner["tone"],
         title: text(b.title)!,
         lines: list(b.lines).map(text).filter((l): l is string => l !== null),
         ...(actions.length ? { actions } : {}),
+        ...(findings ? { findings } : {}),
       };
     });
 }
@@ -213,7 +216,7 @@ function injectStyles(): void {
   if (stylesInjected || typeof document === "undefined") return;
   stylesInjected = true;
   const el = document.createElement("style");
-  el.textContent = SECTIONS_CSS;
+  el.textContent = SECTIONS_CSS + SECRET_FINDINGS_CSS;
   document.head.appendChild(el);
 }
 
@@ -538,6 +541,7 @@ export function bannerEl(deps: SourceViewDeps, b: Banner, ctx: SectionsContext):
     l.textContent = line;
     el.appendChild(l);
   }
+  if (b.findings) el.appendChild(findingsList(deps, b, b.findings, ctx));
   const own = actionIds(b.actions);
   if (own.length) {
     if (ctx.target) {
@@ -549,6 +553,37 @@ export function bannerEl(deps: SourceViewDeps, b: Banner, ctx: SectionsContext):
     }
   }
   return el;
+}
+
+/** Banners whose findings list was unfolded, by source and banner id: a
+ *  redraw (the next poll) keeps it open. */
+const findingsOpen = new Set<string>();
+
+/** A banner's findings list; unfolding it redraws the list in place. Each
+ *  file's acknowledge runs through the view's own target like the
+ *  banner's actions. */
+function findingsList(deps: SourceViewDeps, b: Banner, f: NonNullable<Banner["findings"]>, ctx: SectionsContext): HTMLElement {
+  const key = `${ctx.sourceId}${b.id}`;
+  const draw = (): HTMLElement =>
+    secretFindingsEl(f, {
+      open: findingsOpen.has(key),
+      setOpen: (open) => {
+        if (open) findingsOpen.add(key);
+        else findingsOpen.delete(key);
+        const fresh = draw();
+        current.replaceWith(fresh);
+        current = fresh;
+      },
+      openFile: deps.openFile,
+      actionsCell: (actions) => {
+        if (!ctx.target) return inertActions(actions, ctx.reason ?? NO_TARGET);
+        const cell = new ActionsCell(deps);
+        cell.load([ctx.target], ctx.version, actionIds(actions));
+        return cell.el;
+      },
+    });
+  let current = draw();
+  return current;
 }
 
 const bannerSigs = new WeakMap<HTMLElement, string>();
