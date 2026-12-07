@@ -1760,6 +1760,26 @@ pub fn add_project(
 /// linked workspace file; the window recognises it and offers the rename.
 pub const WORKSPACE_FILE_CLASH: &str = "this folder's chappa.yml is the linked workspace file";
 
+/// Why `root` cannot become a project, or `Ok` when it can: it must be a
+/// whole path to a folder that exists. A bare name or other relative path
+/// would be stored as typed and later resolved against whatever the app's
+/// working directory happens to be, so the project would open as
+/// "unavailable" with nothing the person could fix but removing it.
+fn check_new_project_folder(root: &Path) -> Result<(), String> {
+    let shown = root.display();
+    if !root.is_absolute() {
+        return Err(format!(
+            "\"{shown}\" is not a full folder path: choose the folder with Browse…, or type its whole path"
+        ));
+    }
+    if !root.is_dir() {
+        return Err(format!(
+            "there is no folder at {shown}: create it first, or choose an existing folder with Browse…"
+        ));
+    }
+    Ok(())
+}
+
 /// The whole body of `add_project`, minus the `State` — so the name rule is
 /// testable against a tempdir store instead of a live Tauri app.
 /// `workspace` is the canonical path of the linked workspace file, if any.
@@ -1770,6 +1790,7 @@ fn add_to_store(
     workspace: Option<&Path>,
 ) -> Result<project_model::projects::Project, String> {
     let root = Path::new(path);
+    check_new_project_folder(root)?;
     // One file is never read under two meanings: a folder whose
     // `chappa.yml` is the workspace file would run its commands twice (once
     // as the workspace's, once as the project's) under two trusts.
@@ -6038,6 +6059,30 @@ mod tests {
             ProjectStore::new(store_path).get(p.id).unwrap().name,
             "notes companion"
         );
+    }
+
+    /// A bare name, a relative path or a missing folder is refused before
+    /// anything is stored, so no project row points at nowhere.
+    #[test]
+    fn add_refuses_a_relative_path_or_a_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("projects.json");
+        let mut store = ProjectStore::new(store_path.clone());
+
+        for relative in ["my-project", "./my-project", "sub/my-project"] {
+            let err = add_to_store(&mut store, relative, None, None).unwrap_err();
+            assert!(err.contains("not a full folder path"), "{relative}: {err}");
+        }
+        let missing = dir.path().join("not-there");
+        let err = add_to_store(&mut store, &missing.display().to_string(), None, None).unwrap_err();
+        assert!(err.contains("there is no folder at"), "{err}");
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "x").unwrap();
+        let err = add_to_store(&mut store, &file.display().to_string(), None, None).unwrap_err();
+        assert!(err.contains("there is no folder at"), "{err}");
+
+        assert!(store.list().is_empty());
+        assert!(ProjectStore::new(store_path).list().is_empty());
     }
 
     /// Without an explicit name the derivation is EXACTLY the old one:
