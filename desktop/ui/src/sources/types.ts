@@ -460,6 +460,10 @@ export interface SectionRow {
    *  stack whose facts carry any `severity` gets the quieter header. */
   severity?: Severity;
   placement?: Placement;
+  /** Actions about this row alone (a repo's terminal, adding a repo),
+   *  drawn on the row. They belong to whatever holds the section (its
+   *  item's key, or the view's own) like the section's actions. */
+  actions?: Action[];
 }
 
 /** A titled block of label/value rows. */

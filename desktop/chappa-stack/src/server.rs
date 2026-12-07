@@ -875,7 +875,7 @@ impl Source {
             banners.push(json!({
                 "id": secret_scan::CONFIG_REVIEW_BANNER,
                 "tone": "warn",
-                "title": "Review the project's secret-scan config",
+                "title": "Review the secret-scan config named in chappa.yml",
                 "lines": [why],
             }));
         }
@@ -1090,6 +1090,7 @@ impl Source {
         self.work.invalidate();
         match accepted {
             Accepted::Done(message) => (200, json!({ "message": message })),
+            Accepted::Preview(answer) => (200, answer),
             Accepted::Refused(status, kind, message) => error(status, kind, message),
             Accepted::Job { offered, mutates } => {
                 // A workspace job needs no observation; its record only
@@ -1917,7 +1918,16 @@ impl Source {
                 self.forget_jobs_view();
                 self.background.invalidate_facts();
                 self.work.invalidate();
-                (200, json!({}))
+                // What the job came to, for the app's "done" message.
+                let summary = JobRecord::load(&work_dir, id)
+                    .ok()
+                    .flatten()
+                    .filter(|_| body.get("exitCode").and_then(Value::as_i64) == Some(0))
+                    .and_then(|r| records::summary_of(&r));
+                match summary {
+                    Some(s) => (200, json!({ "summary": s })),
+                    None => (200, json!({})),
+                }
             }
             Err(e) => error(500, "job", e),
         }
@@ -2054,6 +2064,7 @@ fn stays_live(id: &str) -> bool {
 /// folder, which run alongside.
 fn changes_instance(id: &str) -> bool {
     id == workspaces::ACTIVATE_ID
+        || id == format!("{}{}", workspaces::ACTIVATE_ID, states::NO_SAVE_SUFFIX)
         || id == crate::bind::BIND_ID
         || id.starts_with(workspaces::REBUILD_PREFIX)
         || id == reviews::REVIEW_ENV_UP_ID

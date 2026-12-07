@@ -80,6 +80,11 @@ pub enum SourceAction {
         /// tooltip, and a call is refused before anything is sent.
         #[serde(skip_serializing_if = "Option::is_none")]
         disabled: Option<String>,
+        /// The source writes the confirm when it is clicked, from the row
+        /// as it is then (see [`Preview`]): the dialog shows that question
+        /// and its inputs, and the call cannot be made without it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        preview: bool,
     },
     Link {
         id: String,
@@ -572,6 +577,11 @@ pub fn parse_action(value: &Value) -> Result<SourceAction, String> {
                 Some(p @ Value::Object(_)) => Some(p.clone()),
                 Some(_) => return Err("`params` must be an object".into()),
             };
+            let preview = match obj.get("preview") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`preview` must be a boolean".into()),
+            };
             Ok(SourceAction::Endpoint {
                 id,
                 label,
@@ -581,6 +591,7 @@ pub fn parse_action(value: &Value) -> Result<SourceAction, String> {
                 note,
                 inputs: parse_inputs(obj)?,
                 disabled: disabled_reason(obj)?,
+                preview,
             })
         }
         "link" => Ok(SourceAction::Link {
@@ -595,6 +606,204 @@ pub fn parse_action(value: &Value) -> Result<SourceAction, String> {
         }),
         other => Err(format!("unknown action kind `{other}`")),
     }
+}
+
+/// The longest question a preview may ask, in characters.
+pub const PREVIEW_CONFIRM_MAX: usize = 4000;
+/// The most a preview's fixed params may hold, serialized.
+pub const PREVIEW_PARAMS_MAX: usize = 16 * 1024;
+
+/// What a source answers to a `preview: true` call of an endpoint action
+/// that declares `preview`: the question the dialog asks now (several lines
+/// allowed), the params the confirmed call carries (a plan fingerprint),
+/// and the inputs the dialog asks for, read like declared ones.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Preview {
+    pub confirm: String,
+    #[serde(skip)]
+    pub params: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<EndpointInput>,
+}
+
+/// Read a preview answer. The question is held to what a prompt is held
+/// to: line breaks only, nothing that does not show as itself, so what the
+/// person reads is what the source wrote.
+pub fn parse_preview_reply(reply: &Value) -> Result<Preview, String> {
+    let obj = reply
+        .as_object()
+        .ok_or("the preview answer is not an object")?;
+    let confirm = text(obj, "confirm")?;
+    if confirm.chars().count() > PREVIEW_CONFIRM_MAX {
+        return Err(format!(
+            "the preview's `confirm` is longer than {PREVIEW_CONFIRM_MAX} characters"
+        ));
+    }
+    reject_hidden("the preview's `confirm`", &confirm)?;
+    let params = match obj.get("params") {
+        None | Some(Value::Null) => None,
+        Some(p @ Value::Object(_)) => {
+            if p.to_string().len() > PREVIEW_PARAMS_MAX {
+                return Err("the preview's `params` are too large".into());
+            }
+            Some(p.clone())
+        }
+        Some(_) => return Err("the preview's `params` must be an object".into()),
+    };
+    Ok(Preview {
+        confirm,
+        params,
+        inputs: parse_inputs(obj)?,
+    })
+}
+
+/// `action` as the preview made it: its question, its inputs, and its
+/// params with the preview's on top. Only an endpoint that declares
+/// `preview` takes one; the result no longer asks for one.
+pub fn apply_preview(action: SourceAction, p: &Preview) -> Result<SourceAction, String> {
+    match action {
+        SourceAction::Endpoint {
+            id,
+            label,
+            mutates,
+            params,
+            note,
+            disabled,
+            preview: true,
+            ..
+        } => {
+            let mut merged = match params {
+                Some(Value::Object(map)) => map,
+                _ => serde_json::Map::new(),
+            };
+            if let Some(Value::Object(extra)) = &p.params {
+                for (k, v) in extra {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            Ok(SourceAction::Endpoint {
+                id,
+                label,
+                mutates,
+                confirm: Some(p.confirm.clone()),
+                params: (!merged.is_empty()).then_some(Value::Object(merged)),
+                note,
+                inputs: p.inputs.clone(),
+                disabled,
+                preview: false,
+            })
+        }
+        other => Err(format!("`{}` takes no preview", other.id())),
+    }
+}
+
+/// Whether an action can only run with the confirm its source writes when
+/// it is clicked.
+pub fn needs_preview(action: &SourceAction) -> bool {
+    matches!(action, SourceAction::Endpoint { preview: true, .. })
+}
+
+/// The most pull requests a Work call carries in `target.prs`.
+pub const JOINED_PRS_MAX: usize = 50;
+
+/// The pull requests of `prs_payloads` (the trusted sources' PRs views)
+/// that belong to the work item `owner_row` (keyed `key`), by the rules the
+/// Work view joins them with: the row's `prs` name it; one of the row's
+/// `branches` is its source branch on the same forge and repo
+/// (`refs/heads/` ignored); or, while `key_in_branch` (the owner source's
+/// key matching is on), the key is a whole word in its source branch or
+/// title. Each comes back with what a source acting on the item needs: its
+/// forge, repo, number, source branch, state and when it last moved.
+pub fn joined_prs<'a>(
+    owner_row: &Value,
+    key: &str,
+    key_in_branch: bool,
+    prs_payloads: impl IntoIterator<Item = &'a Value>,
+) -> Vec<Value> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let num = |v: &Value| match v.get("number") {
+        Some(Value::String(n)) => Some(n.trim_start_matches(['#', '!']).to_owned()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    let bare = |b: &str| b.strip_prefix("refs/heads/").unwrap_or(b).to_owned();
+    let same = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    let linked: Vec<(Option<String>, Option<String>, Option<String>)> = owner_row
+        .get("prs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|p| (s(p, "forge"), s(p, "repo"), num(p)))
+        .collect();
+    let branches: Vec<(Option<String>, Option<String>, String)> = owner_row
+        .get("branches")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| Some((s(b, "forge"), s(b, "repo"), bare(&s(b, "branch")?))))
+        .collect();
+    let whole_word = |text: &str| -> bool {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        text.match_indices(key).any(|(at, _)| {
+            !word(text[..at].chars().next_back()) && !word(text[at + key.len()..].chars().next())
+        })
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    for payload in prs_payloads {
+        for pr in payload
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (forge, repo, number) = (s(pr, "forge"), s(pr, "repo"), num(pr));
+            let (Some(f), Some(r), Some(n)) = (&forge, &repo, &number) else {
+                continue;
+            };
+            let id = (f.to_ascii_lowercase(), r.to_ascii_lowercase(), n.clone());
+            if seen.contains(&id) {
+                continue;
+            }
+            let branch = s(pr, "sourceBranch").map(|b| bare(&b));
+            let joins = linked
+                .iter()
+                .any(|(lf, lr, ln)| same(lf, &forge) && same(lr, &repo) && ln == &number)
+                || branches.iter().any(|(bf, br, b)| {
+                    same(bf, &forge) && same(br, &repo) && Some(b) == branch.as_ref()
+                })
+                || (key_in_branch
+                    && !key.is_empty()
+                    && (branch.as_deref().is_some_and(whole_word)
+                        || s(pr, "title").as_deref().is_some_and(whole_word)));
+            if !joins {
+                continue;
+            }
+            seen.push(id);
+            let mut entry = serde_json::Map::new();
+            for k in [
+                "forge",
+                "repo",
+                "number",
+                "sourceBranch",
+                "state",
+                "lastTouchedUtc",
+                "created",
+            ] {
+                if let Some(v) = pr.get(k).filter(|v| v.is_string() || v.is_number()) {
+                    entry.insert(k.to_owned(), v.clone());
+                }
+            }
+            out.push(Value::Object(entry));
+            if out.len() >= JOINED_PRS_MAX {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 /// One action found in a payload, with the key of the OUTERMOST keyed
@@ -1778,6 +1987,7 @@ mod tests {
             note: None,
             inputs: vec![],
             disabled: None,
+            preview: false,
         };
         let v = action_verdict(&hidden, &ctx);
         assert!(v.hidden && !v.enabled);
@@ -1790,6 +2000,7 @@ mod tests {
             note: None,
             inputs: vec![],
             disabled: None,
+            preview: false,
         };
         assert!(action_verdict(&shown, &ctx).enabled);
         let read_only = SourceAction::Endpoint {
@@ -1801,6 +2012,7 @@ mod tests {
             note: None,
             inputs: vec![],
             disabled: None,
+            preview: false,
         };
         assert!(
             action_verdict(&read_only, &ctx).enabled,
@@ -1961,5 +2173,103 @@ mod tests {
             assert!(broken.is_empty(), "{name}: {broken:?}");
             assert!(!found.is_empty(), "{name} has actions to exercise");
         }
+    }
+
+    #[test]
+    fn a_preview_answer_is_held_to_what_a_prompt_is_held_to() {
+        let ok = parse_preview_reply(&json!({
+            "confirm": "Activate ABC-1:\n1. check out api\n2. Up",
+            "params": {"fingerprint": "abc"},
+            "inputs": [{"name": "branch:api", "label": "api branch", "kind": "choice", "required": true,
+                        "default": "a", "options": [{"value": "a", "label": "a"}, {"value": "b", "label": "b"}]}]
+        }))
+        .unwrap();
+        assert_eq!(ok.inputs.len(), 1);
+        assert_eq!(ok.params, Some(json!({"fingerprint": "abc"})));
+        for bad in [
+            json!({}),
+            json!({"confirm": ""}),
+            json!({"confirm": "Fine\u{1b}[2Jreally"}),
+            json!({"confirm": "Fine\u{202e}gpj.exe"}),
+            json!({"confirm": "x".repeat(PREVIEW_CONFIRM_MAX + 1)}),
+            json!({"confirm": "ok", "params": "fingerprint"}),
+            json!({"confirm": "ok", "params": {"big": "x".repeat(PREVIEW_PARAMS_MAX)}}),
+            json!({"confirm": "ok", "inputs": [{"name": "a b", "label": "A", "kind": "text"}]}),
+            json!("ok"),
+        ] {
+            assert!(parse_preview_reply(&bad).is_err(), "{bad}");
+        }
+        // Only an action that declares a preview takes one, and it then
+        // asks exactly that question with the preview's params on top.
+        let action = parse_action(
+            &json!({"kind": "endpoint", "id": "activate", "label": "Activate",
+            "mutates": true, "confirm": "Activate (asked when clicked)", "preview": true,
+            "params": {"fingerprint": "old", "keep": 1}}),
+        )
+        .unwrap();
+        assert!(needs_preview(&action));
+        match apply_preview(action, &ok).unwrap() {
+            SourceAction::Endpoint {
+                confirm,
+                params,
+                inputs,
+                preview,
+                ..
+            } => {
+                assert_eq!(confirm.as_deref(), Some(ok.confirm.as_str()));
+                assert_eq!(params, Some(json!({"fingerprint": "abc", "keep": 1})));
+                assert_eq!(inputs, ok.inputs);
+                assert!(!preview);
+            }
+            other => panic!("{other:?}"),
+        }
+        let plain = parse_action(
+            &json!({"kind": "endpoint", "id": "p", "label": "P", "mutates": true, "confirm": "P?"}),
+        )
+        .unwrap();
+        assert!(!needs_preview(&plain));
+        assert!(apply_preview(plain, &ok).is_err());
+        assert!(parse_action(&json!({"kind": "endpoint", "id": "p", "label": "P", "mutates": false, "preview": "yes"})).is_err());
+    }
+
+    #[test]
+    fn a_work_item_gets_the_pull_requests_the_work_view_joins_to_it() {
+        let prs = json!({"items": [
+            {"forge": "github", "repo": "owner/web", "number": "#12", "sourceBranch": "refs/heads/feature/x", "state": "open",
+             "lastTouchedUtc": "2026-11-20T00:00:00Z", "title": "Web fix", "author": {"name": "someone"}},
+            {"forge": "github", "repo": "owner/api", "number": "#3", "sourceBranch": "ABC-1-api", "state": "draft", "title": "API"},
+            {"forge": "github", "repo": "owner/api", "number": "#4", "sourceBranch": "XABC-1-other", "title": "Mentions ABC-12"},
+            {"forge": "github", "repo": "owner/api", "number": "#5", "sourceBranch": "misc", "title": "Fixes ABC-1 at last"},
+            {"forge": "github", "repo": "owner/api", "number": 7, "sourceBranch": "linked-one"},
+            {"forge": "github", "repo": "other/x", "number": "#12", "sourceBranch": "unrelated"}
+        ]});
+        let row = json!({"key": "ABC-1",
+            "prs": [{"forge": "github", "repo": "Owner/API", "number": "#7"}],
+            "branches": [{"forge": "github", "repo": "owner/web", "branch": "feature/x"}]});
+        let got = joined_prs(&row, "ABC-1", true, [&prs, &prs]);
+        let numbers: Vec<String> = got
+            .iter()
+            .map(|p| format!("{}{}", p["repo"].as_str().unwrap(), p["number"]))
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                "owner/web\"#12\"",
+                "owner/api\"#3\"",
+                "owner/api\"#5\"",
+                "owner/api7"
+            ],
+            "{got:?}"
+        );
+        assert_eq!(got[0]["sourceBranch"], "refs/heads/feature/x");
+        assert_eq!(got[0]["state"], "open");
+        assert!(
+            got[0].get("author").is_none(),
+            "only what a branch choice needs"
+        );
+        // With key matching off for the owner, only links and branches join.
+        let got = joined_prs(&row, "ABC-1", false, [&prs]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(joined_prs(&json!({}), "", true, [&prs]).is_empty());
     }
 }

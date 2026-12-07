@@ -14,6 +14,7 @@
 
 pub mod atomic;
 pub mod backoff;
+pub mod file_problem;
 pub mod hash;
 pub mod link_hosts;
 pub mod native;

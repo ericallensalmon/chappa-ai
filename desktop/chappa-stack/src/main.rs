@@ -49,18 +49,22 @@ app (`none` when nothing was): scripts, hooks, scans and jobs run only while
 the definition still has it. Launched by the app without it, nothing runs;
 attached without it, the definition as read at startup is the trusted one.
 
---gitleaks-config is the gitleaks config the app's Settings name: every
-secret scan (worktrees, commits, build contexts, env files) uses it, and
-every job is started with it. Without it the built-in default is used, the
-same one the app uses. A config file inside a scanned folder is never read,
-except the project's own:
+Every secret scan (worktrees, commits, build contexts, env files) uses the
+built-in rules, the same the app uses: gitleaks' defaults and rules for
+credentials written inline. The configs below are added to them, never in
+place of them (their rules added, their allowlists applied on top).
 
---project-gitleaks-config is the config the project names in chappa.yml
-(`secretScan.config`), with the content hash the person trusted in the app
+--gitleaks-config is the gitleaks config the app's Settings name: every
+scan adds it, and every job is started with it. A config file inside a
+scanned folder is never read, except the one chappa.yml names:
+
+--project-gitleaks-config is the config the chappa.yml that starts this
+runner names (`secretScan.config`: the project's, or the workspace file's for
+the workspace's stack), with the content hash the person trusted in the app
 (`none` while it is not trusted). Before every scan the file is read and
-hashed again; it is used, ahead of the Settings config, only while the hash
-matches and it keeps gitleaks' defaults. Otherwise the scans fall back to the
-Settings config or the default, and the Environment view asks to review it.
+hashed again; it is added on top, after the Settings config, only while the
+hash matches and it keeps gitleaks' defaults. Otherwise the scans run
+without it, and the Environment view asks to review it.
 
 --state-dir is the folder of the app's private records: acknowledged
 findings, data-safety and secret-scan verdicts, job plans, workflow state and

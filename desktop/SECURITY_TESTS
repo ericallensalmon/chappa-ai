@@ -94,6 +94,15 @@ a_scan_stopped_by_the_size_limit_names_the_largest_folders
 # person like the whole acknowledgement.
 the_banner_lists_findings_by_file_once_and_one_file_can_be_acknowledged
 runner_actions_are_gated_by_id
+# Scan configs are layered, never swapped: the built-in rules (gitleaks'
+# defaults and the inline-credential rules) stay under a Settings, project
+# or workspace config, whose allowlists apply on top; a broken layer fails
+# the scan rather than being skipped.
+a_settings_config_and_a_project_config_extend_the_built_in_rules
+turned_off_rules_are_listed_and_the_composed_config_turns_them_off_below
+a_settings_config_is_read_with_the_files_it_extends_two_levels_deep
+real_gitleaks_keeps_the_built_in_rules_under_a_settings_config_and_honours_its_allowlists
+real_gitleaks_layers_a_project_config_on_the_app_config_or_the_settings_one
 
 # Session ids, prompts and terminal input cannot smuggle options or keys.
 session_id_shape_is_one_plain_word
@@ -363,7 +372,9 @@ a_bad_control_url_is_never_repeated_in_the_error
 # file or the setting changes; its paths stay inside its folder; agents read
 # its commands' status and nothing more; unlink stops and disconnects; an
 # in-app save never drops or trusts an external edit.
-a_workspace_file_holds_only_name_processes_and_stacks
+a_workspace_file_holds_only_name_processes_secret_scan_and_stacks
+a_workspace_files_scan_config_is_trusted_with_it_and_a_change_asks_again
+a_workspace_files_scan_config_is_trusted_with_it_and_used_by_its_stack_runner
 workspace_file_paths_must_stay_inside_its_folder
 workspace_file_paths_through_a_link_out_of_the_folder_are_refused @unix
 a_save_that_would_store_an_escaping_path_writes_nothing
@@ -646,6 +657,26 @@ a_reader_holding_the_file_does_not_stop_a_replace @windows
 a_brief_hold_on_the_file_is_waited_out @windows
 a_save_waits_out_a_brief_hold_on_the_file @windows
 
+# A work item's checkouts take only what the person saw: branch names from a
+# row are checked, a worktree with uncommitted changes is never moved (also
+# when it changed after the confirm), only a linked worktree of the clone is
+# taken over and never the clone itself, a choice outside what was offered
+# or a plan that moved since it was shown is refused, and asking for the
+# question changes nothing.
+the_newest_open_pull_request_comes_first_then_known_branches
+a_choice_outside_what_was_offered_and_moving_a_dirty_worktree_are_refused
+a_clean_worktree_can_be_moved_here_a_dirty_one_only_used
+a_branch_in_the_shared_clone_itself_is_never_taken_over
+activate_checks_out_the_items_pr_branch_then_binds_and_brings_the_slot_up
+activate_on_a_row_without_a_workspace_creates_it_first
+several_branches_ask_which_defaulting_to_the_newest_open_pr
+repository_aliases_parse_and_bad_or_shared_ones_are_refused
+# An action whose question its source writes when clicked runs only with
+# the question just shown, once; the question shows everything it holds.
+a_preview_action_runs_only_with_the_question_its_source_wrote_just_now
+a_preview_answer_is_held_to_what_a_prompt_is_held_to
+a_job_summary_is_one_line_of_visible_text_or_nothing
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -793,6 +824,12 @@ a link with hidden characters, spaces or another scheme is refused, never altere
 # A secret-scan finding's file name comes from the scanned tree: hidden
 # characters in it are drawn visibly, so it cannot read as another file.
 a file name that hides characters is drawn with them visible
+
+# A source's question written when clicked: asked first, shown as written
+# (hidden characters made visible), confirmed only after the answer.
+asks the source first, shows its question and choices, and sends confirmed only after the answer
+backing out of the question, or a source that refuses to ask it, sends nothing
+a question's lines are shown as lines, anything hidden in them made visible; other questions stay one line
 
 [node]
 gh missing gives an empty list and one clear error

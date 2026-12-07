@@ -3642,11 +3642,12 @@ fn relaunch_locked(
 }
 
 /// Emit `project://yml_reloaded` — the frontend re-fetches the rows on
-/// `error: null`, or shows the reason and disables mutations otherwise.
+/// `error: null`, or shows the reason and disables mutations otherwise
+/// (`problem` describes it: the line, a hint, the content hash that failed).
 fn emit_reloaded(
     app: &AppHandle,
     project_id: u32,
-    error: Option<&str>,
+    error: Option<&project_model::file_problem::FileProblem>,
     trust_pending: bool,
     trust_prompt: Option<&crate::trust_prompt::TrustPrompt>,
     trust_hash: &str,
@@ -3655,7 +3656,8 @@ fn emit_reloaded(
         "project://yml_reloaded",
         &serde_json::json!({
             "project_id": project_id,
-            "error": error,
+            "error": error.map(|p| p.message.as_str()),
+            "problem": error,
             "trust_pending": trust_pending,
             "trust_prompt": trust_prompt,
             "trust_hash": trust_hash,
@@ -3704,7 +3706,12 @@ fn reload_locked(
             if let Some(runtime) = inner.runtimes.get_mut(&id) {
                 runtime.load_error = Some(e.clone());
             }
-            emit_reloaded(app, id, Some(&e), false, None, "");
+            let problem = project_model::file_problem::describe(
+                project_model::file_problem::FileKind::Project,
+                &root.join(project_model::yml::CHAPPA_YML_NAME),
+                &e,
+            );
+            emit_reloaded(app, id, Some(&problem), false, None, "");
             return;
         }
     };

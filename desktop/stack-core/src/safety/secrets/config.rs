@@ -1,56 +1,62 @@
-//! Which gitleaks config a scan uses, and the rules a project's own config
-//! must pass.
+//! Which gitleaks config a scan uses, how the configs are layered, and the
+//! rules a project's (or workspace file's) own config must pass.
 //!
-//! A project may name a gitleaks config of its own in `chappa.yml`:
+//! A project may name a gitleaks config of its own in `chappa.yml`, and so
+//! may the shared workspace file:
 //!
 //! ```yaml
 //! secretScan:
-//!   config: tools/gitleaks.toml   # relative to the project folder
+//!   config: tools/gitleaks.toml   # relative to the file's folder
 //! ```
 //!
-//! That file is in the tree it helps scan, so anyone who can edit the tree
-//! can edit what the scan looks for. It is therefore treated like a
-//! command: its content hash is part of the project's trust, the trust
-//! prompt shows it (allowlisted `paths` called out as files the scan skips
+//! That config is in the tree it helps scan, so anyone who can edit the
+//! tree can edit what the scan looks for. It is therefore treated like a
+//! command: its content hash is part of the file's trust, the trust prompt
+//! shows it (allowlisted `paths` called out as files the scan skips
 //! entirely), and a scan uses it only while it is exactly the trusted
 //! content. Every scan re-reads the file and checks its hash, then hands
-//! gitleaks the bytes it checked (written into the scan's scratch folder),
+//! gitleaks the bytes it checked (composed into the scan's scratch folder),
 //! never the path, so a file changed between the check and the scan is
-//! never read.
+//! never read. Below, "the project config" is whichever file's config the
+//! scan was handed: a project's for the project's own runner and its
+//! pre-agent scans, the workspace file's for the stack runner the workspace
+//! file starts (and so for the worktrees of that stack).
 //!
-//! **Precedence** ([`choose`]): the project's config while trusted and
-//! valid, else the config Settings ▸ Security names, else the built-in
-//! default ([`super::gitleaks::DEFAULT_CONFIG`]). Both fallbacks keep
-//! gitleaks' default rules, and a project config is layered on top of them (it
-//! adds allowlists and rules, or turns rules off, all shown in the prompt), so falling back can only report more, never fewer,
-//! findings. While a named project config is not used, [`Chosen::review`]
-//! says why, and the gates show it as a banner asking the person to review
-//! it.
+//! **Precedence** ([`choose`]): the project config is used while trusted
+//! and valid; otherwise it is left out and [`Chosen::review`] says why, and
+//! the gates show it as a banner asking the person to review it. Whatever
+//! is chosen is layered on the same base, so leaving a project config out
+//! can only report more, never fewer, findings.
 //!
-//! **Layering** ([`layered`]): a project config adds to the rules a scan
-//! would use without it; it never replaces them. Its checked text is
-//! written into the scan's scratch folder with its `[extend]` rewritten to
-//! `path = <base>` (its `disabledRules` kept), where the base is:
+//! **Layering** ([`compose`]): every scan runs one generated config that
+//! holds, from the bottom up,
 //!
-//! - with no Settings config: the app's own config
-//!   ([`super::gitleaks::DEFAULT_CONFIG`], written beside it), which itself
-//!   extends gitleaks' defaults. So: project → app → gitleaks defaults, and
-//!   the app's extra rules (credentials written inline) still fire;
-//! - with a Settings config: that file. It is the person's replacement for
-//!   the app's config (it does not carry the app's extra rules when used on
-//!   its own either), so: project → Settings → whatever it extends. gitleaks
-//!   follows at most two levels of `[extend] path` and silently drops the
-//!   rest (measured with 8.30: a third level's defaults were not loaded), so
-//!   a Settings config that itself extends a file cannot be stacked on: the
-//!   project config is then not used, the Settings config is, and
-//!   [`Chosen::review`] says why.
+//! 1. gitleaks' default rules (`[extend] useDefault = true`, always);
+//! 2. the app's own rules ([`super::gitleaks::DEFAULT_CONFIG`]: credentials
+//!    written inline in commands), always;
+//! 3. the config Settings ▸ Security names, with any file it extends;
+//! 4. the project config.
 //!
-//! **Rules** ([`check`]), applied when the project is loaded and before
-//! trust is offered, and again before every scan: the file must keep
-//! gitleaks' defaults (`[extend] useDefault = true`), and `[extend] path`
-//! is refused, because it would pull in a second file the trust hash does
-//! not cover. The file is parsed as TOML; a file that fails a rule is shown
-//! as an error and never used.
+//! Each layer adds to those below it and never replaces them: its rules are
+//! added (one with the id of a rule below is merged into that rule the way
+//! gitleaks merges an extended config: its fields win, its allowlists are
+//! added), its allowlists are applied on top of everything, and its
+//! `[extend] disabledRules` switch off rules of the layers below (shown in
+//! the trust prompt for a project config). A Settings config that drops
+//! gitleaks' defaults (`useDefault = false`) does not drop them here.
+//! The layers are merged into one file rather than chained with
+//! `[extend] path`, because gitleaks follows at most two levels of
+//! `[extend] path` and silently drops the rest (measured with 8.30: a
+//! third level's defaults were not loaded).
+//!
+//! **Rules** ([`check`]) for a project config, applied when the file is
+//! loaded and before trust is offered, and again before every scan: it must
+//! keep gitleaks' defaults (`[extend] useDefault = true`), and
+//! `[extend] path` is refused, because it would pull in a second file the
+//! trust hash does not cover. The file is parsed as TOML; a file that fails
+//! a rule is shown as an error and never used. A Settings config is the
+//! person's own file, outside every project: it may extend another file
+//! (read relative to it, at most two files deep, as gitleaks would).
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -404,13 +410,13 @@ pub fn choose(project: &ProjectScanConfig, settings: Option<&Path>) -> Chosen {
         },
     };
     let uses = if settings.is_some() {
-        "the Settings ▸ Security config"
+        "the built-in rules and the Settings ▸ Security config"
     } else {
         "the built-in rules"
     };
     let review = |path: &Path, why: &str| {
         format!(
-            "The project's secret-scan config ({}) {why}, so scans use {uses} instead (which can only find more). Review it in the project's trust prompt in the app.",
+            "The secret-scan config named in chappa.yml ({}) {why}, so scans use {uses} without it (which can only find more). Review it in the trust prompt of the file that names it: the project's, or the workspace file's in Settings ▸ Workspace.",
             path.display()
         )
     };
@@ -423,14 +429,10 @@ pub fn choose(project: &ProjectScanConfig, settings: Option<&Path>) -> Chosen {
                 fallback(Some(review(path, "changed since it was trusted")))
             }
             Ok((_, _, Err(e))) => fallback(Some(review(path, &format!("is not used: {e}")))),
-            Ok((_, _, Ok(_))) if settings.is_some_and(extends_a_file) => fallback(Some(review(
-                path,
-                "cannot be stacked on the Settings ▸ Security config, which itself extends another file (gitleaks follows only two levels)",
-            ))),
             Ok((text, _, Ok(_))) => Chosen {
                 source: ConfigSource::Project,
                 text: Some(text),
-                // The base it is layered on (see `layered`).
+                // The Settings config it is layered above (see `compose`).
                 path: settings.map(Path::to_path_buf),
                 review: None,
             },
@@ -438,40 +440,202 @@ pub fn choose(project: &ProjectScanConfig, settings: Option<&Path>) -> Chosen {
     }
 }
 
-/// Whether the gitleaks config at `path` has an `[extend] path` of its own.
-/// One that cannot be read or parsed counts as extending (it is not
-/// stacked on; the scan with it alone reports its own error).
-fn extends_a_file(path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
-        return true;
-    };
-    match text.parse::<toml::Table>() {
-        Ok(t) => t
-            .get("extend")
-            .and_then(toml::Value::as_table)
-            .is_some_and(|e| e.contains_key("path")),
-        Err(_) => true,
+/// How many files a Settings config may span: itself and what it extends,
+/// two levels deep, as far as gitleaks itself would follow.
+const SETTINGS_DEPTH: usize = 3;
+
+/// The files a Settings ▸ Security config is made of, bottom first: the
+/// file and, through `[extend] path` (read relative to the file that names
+/// it), what it extends. Each is read whole and parsed; a file that cannot
+/// be read or parsed, or a chain deeper than gitleaks follows, is an error
+/// (the scan then fails rather than run without the person's rules).
+pub fn settings_files(path: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let mut chain: Vec<(PathBuf, String)> = Vec::new();
+    let mut next = Some(path.to_path_buf());
+    while let Some(p) = next.take() {
+        if chain.len() == SETTINGS_DEPTH {
+            return Err(format!(
+                "{} extends files more than two levels deep, which gitleaks does not follow",
+                path.display()
+            ));
+        }
+        let (text, _, _) = read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            format!("{}: it is not valid TOML: {}", p.display(), e.message())
+        })?;
+        if let Some(toml::Value::Table(extend)) = table.get("extend") {
+            if let Some(rel) = extend.get("path") {
+                let rel = rel
+                    .as_str()
+                    .ok_or_else(|| format!("{}: `[extend] path` must be text", p.display()))?;
+                let base = p.parent().unwrap_or(Path::new("."));
+                next = Some(base.join(rel));
+            }
+        }
+        chain.push((p, text));
     }
+    chain.reverse();
+    Ok(chain)
 }
 
-/// A checked project config's text with its `[extend]` pointing at `base`
-/// (see the module docs): `useDefault` dropped (the base brings gitleaks'
-/// defaults), `disabledRules` kept, everything else as written.
-pub fn layered(project_text: &str, base: &Path) -> Result<String, String> {
-    let mut table: toml::Table = project_text
+/// One config's part of a composed config (see [`compose`]).
+#[derive(Default)]
+struct Layer {
+    rules: Vec<toml::Table>,
+    allowlists: Vec<toml::Value>,
+    disabled: Vec<String>,
+}
+
+/// The rules, allowlists and turned-off rules of one config's text. The
+/// older single `[allowlist]` (top level or a rule's) becomes one entry of
+/// `allowlists`: gitleaks refuses a config that has both forms.
+fn layer_of(text: &str, what: &str) -> Result<Layer, String> {
+    let bad = |e: String| format!("{what}: {e}");
+    let mut table: toml::Table = text
         .parse()
-        .map_err(|e: toml::de::Error| format!("it is not valid TOML: {}", e.message()))?;
-    let mut extend = match table.remove("extend") {
-        Some(toml::Value::Table(t)) => t,
-        _ => toml::Table::new(),
-    };
-    extend.remove("useDefault");
-    extend.insert(
-        "path".into(),
-        toml::Value::String(base.to_string_lossy().into_owned()),
-    );
-    table.insert("extend".into(), toml::Value::Table(extend));
-    toml::to_string(&table).map_err(|e| e.to_string())
+        .map_err(|e: toml::de::Error| bad(format!("it is not valid TOML: {}", e.message())))?;
+    let mut layer = Layer::default();
+    if let Some(toml::Value::Table(extend)) = table.get("extend") {
+        match extend.get("disabledRules") {
+            None => {}
+            Some(toml::Value::Array(ids)) => {
+                for id in ids {
+                    let id = id
+                        .as_str()
+                        .ok_or_else(|| bad("`[extend] disabledRules` must list rule ids".into()))?;
+                    layer.disabled.push(id.to_owned());
+                }
+            }
+            Some(_) => return Err(bad("`[extend] disabledRules` must list rule ids".into())),
+        }
+    }
+    layer.allowlists = allowlists_of(&mut table).map_err(bad)?;
+    match table.remove("rules") {
+        None => {}
+        Some(toml::Value::Array(rules)) => {
+            for rule in rules {
+                let toml::Value::Table(mut rule) = rule else {
+                    return Err(bad("every `[[rules]]` entry must be a table".into()));
+                };
+                if !rule.get("id").is_some_and(toml::Value::is_str) {
+                    return Err(bad("every rule needs an `id`".into()));
+                }
+                let lists = allowlists_of(&mut rule).map_err(bad)?;
+                if !lists.is_empty() {
+                    rule.insert("allowlists".into(), toml::Value::Array(lists));
+                }
+                layer.rules.push(rule);
+            }
+        }
+        Some(_) => return Err(bad("`rules` must be a list of tables (`[[rules]]`)".into())),
+    }
+    Ok(layer)
+}
+
+/// `allowlist` and `allowlists` taken out of `t`, as one list.
+fn allowlists_of(t: &mut toml::Table) -> Result<Vec<toml::Value>, String> {
+    let mut out = Vec::new();
+    match t.remove("allowlist") {
+        None => {}
+        Some(v @ toml::Value::Table(_)) => out.push(v),
+        Some(_) => return Err("`allowlist` must be a table".into()),
+    }
+    match t.remove("allowlists") {
+        None => {}
+        Some(toml::Value::Array(all)) if all.iter().all(toml::Value::is_table) => out.extend(all),
+        Some(_) => return Err("`allowlists` must be a list of tables (`[[allowlists]]`)".into()),
+    }
+    Ok(out)
+}
+
+fn rule_id(rule: &toml::Table) -> &str {
+    rule.get("id").and_then(toml::Value::as_str).unwrap_or("")
+}
+
+/// The one config a scan runs (see the module docs): gitleaks' defaults, the
+/// app's own rules ([`super::gitleaks::DEFAULT_CONFIG`]), then the Settings
+/// config's files ([`settings_files`], bottom first) and the checked text of
+/// the project config, each layered on what is below it.
+pub fn compose(
+    settings: &[(PathBuf, String)],
+    project_text: Option<&str>,
+) -> Result<String, String> {
+    let mut layers = vec![layer_of(
+        super::gitleaks::DEFAULT_CONFIG,
+        "the app's own rules",
+    )?];
+    for (path, text) in settings {
+        layers.push(layer_of(
+            text,
+            &format!("the Settings ▸ Security config {}", path.display()),
+        )?);
+    }
+    if let Some(text) = project_text {
+        layers.push(layer_of(text, "the config named in chappa.yml")?);
+    }
+    let mut rules: Vec<toml::Table> = Vec::new();
+    let mut allowlists: Vec<toml::Value> = Vec::new();
+    let mut disabled: Vec<String> = Vec::new();
+    for layer in layers {
+        // A layer turns off rules of the layers below it, never its own (as
+        // gitleaks' `disabledRules` does).
+        rules.retain(|r| !layer.disabled.iter().any(|d| d == rule_id(r)));
+        for d in layer.disabled {
+            if !disabled.contains(&d) {
+                disabled.push(d);
+            }
+        }
+        for rule in layer.rules {
+            match rules.iter_mut().find(|r| rule_id(r) == rule_id(&rule)) {
+                Some(below) => merge_rule(below, rule),
+                None => rules.push(rule),
+            }
+        }
+        allowlists.extend(layer.allowlists);
+    }
+    let mut extend = toml::Table::new();
+    extend.insert("useDefault".into(), toml::Value::Boolean(true));
+    if !disabled.is_empty() {
+        extend.insert(
+            "disabledRules".into(),
+            toml::Value::Array(disabled.into_iter().map(toml::Value::String).collect()),
+        );
+    }
+    let mut out = toml::Table::new();
+    out.insert("title".into(), toml::Value::String("chappa layered".into()));
+    out.insert("extend".into(), toml::Value::Table(extend));
+    if !rules.is_empty() {
+        out.insert(
+            "rules".into(),
+            toml::Value::Array(rules.into_iter().map(toml::Value::Table).collect()),
+        );
+    }
+    if !allowlists.is_empty() {
+        out.insert("allowlists".into(), toml::Value::Array(allowlists));
+    }
+    toml::to_string(&out).map_err(|e| e.to_string())
+}
+
+/// `over` merged into the same-id rule `below`, as gitleaks merges a rule of
+/// an extending config into the one it extends: the fields `over` sets win,
+/// and its allowlists are added to those `below` has.
+fn merge_rule(below: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (key.as_str(), value) {
+            ("allowlists", toml::Value::Array(more)) => {
+                match below
+                    .entry("allowlists")
+                    .or_insert_with(|| toml::Value::Array(Vec::new()))
+                {
+                    toml::Value::Array(have) => have.extend(more),
+                    other => *other = toml::Value::Array(more),
+                }
+            }
+            (_, value) => {
+                below.insert(key, value);
+            }
+        }
+    }
 }
 
 /// Why a Settings ▸ Security config path cannot be used: it lies inside one
@@ -534,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn turned_off_rules_are_listed_and_the_layered_text_extends_the_base() {
+    fn turned_off_rules_are_listed_and_the_composed_config_turns_them_off_below() {
         let text = "[extend]\nuseDefault = true\ndisabledRules = [\"generic-api-key\", \"inline-url-password\"]\n\n[allowlist]\npaths = ['''^samples/''']\n";
         let facts = check(text).unwrap();
         assert_eq!(
@@ -545,16 +709,145 @@ mod tests {
             ]
         );
         assert!(check("[extend]\nuseDefault = true\ndisabledRules = \"x\"\n").is_err());
-        let base = Path::new("base dir").join("app.toml");
-        let out: toml::Table = layered(text, &base).unwrap().parse().unwrap();
+        let out = composed(&[], Some(text));
         let extend = out["extend"].as_table().unwrap();
+        assert_eq!(extend["useDefault"].as_bool(), Some(true));
+        assert!(!extend.contains_key("path"), "one file, no chain");
         assert_eq!(
-            extend.get("path").and_then(toml::Value::as_str),
-            Some(base.to_string_lossy().as_ref())
+            extend["disabledRules"].as_array().unwrap().len(),
+            2,
+            "gitleaks' own rules are turned off by gitleaks"
         );
-        assert!(!extend.contains_key("useDefault"));
-        assert_eq!(extend["disabledRules"].as_array().unwrap().len(), 2);
-        assert_eq!(out["allowlist"]["paths"][0].as_str(), Some("^samples/"));
+        let ids = rule_ids(&out);
+        assert!(
+            !ids.contains(&"inline-url-password".to_owned()),
+            "an app rule is turned off here: {ids:?}"
+        );
+        assert!(ids.contains(&"inline-credential-assignment".to_owned()));
+        assert_eq!(
+            out["allowlists"][0]["paths"][0].as_str(),
+            Some("^samples/"),
+            "the older single allowlist becomes one entry of the list"
+        );
+        assert!(!out.contains_key("allowlist"));
+    }
+
+    fn composed(settings: &[(PathBuf, String)], project: Option<&str>) -> toml::Table {
+        compose(settings, project).unwrap().parse().unwrap()
+    }
+
+    fn rule_ids(t: &toml::Table) -> Vec<String> {
+        t.get("rules")
+            .and_then(toml::Value::as_array)
+            .map(|rules| {
+                rules
+                    .iter()
+                    .map(|r| r["id"].as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The app's rules are never replaced: a Settings config (and a project
+    /// config above it) only add to them, and every allowlist ends up in the
+    /// one list gitleaks accepts.
+    #[test]
+    fn a_settings_config_and_a_project_config_extend_the_built_in_rules() {
+        let app_rules = rule_ids(&composed(&[], None));
+        assert!(app_rules.contains(&"inline-credential-assignment".to_owned()));
+        let settings = (
+            PathBuf::from("settings.toml"),
+            "[extend]\nuseDefault = false\n\n[allowlist]\nregexes = ['''^known$''']\n\n[[rules]]\nid = \"house\"\nregex = '''HOUSE-[0-9]{6}'''\n".to_owned(),
+        );
+        let out = composed(std::slice::from_ref(&settings), Some(GOOD));
+        assert_eq!(
+            out["extend"]["useDefault"].as_bool(),
+            Some(true),
+            "gitleaks' defaults stay, whatever the Settings config says"
+        );
+        let ids = rule_ids(&out);
+        for want in &app_rules {
+            assert!(ids.contains(want), "{want} kept: {ids:?}");
+        }
+        // The project's `house` rule merges into the Settings one: its
+        // allowlist is added, the regex stays.
+        assert_eq!(ids.iter().filter(|i| *i == "house").count(), 1, "{ids:?}");
+        let house = out["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"].as_str() == Some("house"))
+            .unwrap();
+        assert_eq!(house["allowlists"][0]["paths"][0].as_str(), Some("docs/"));
+        let lists = out["allowlists"].as_array().unwrap();
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        assert_eq!(lists[0]["regexes"][0].as_str(), Some("^known$"));
+        assert_eq!(lists[1]["paths"][0].as_str(), Some("fixtures/.*"));
+        // A Settings rule turned off by the project config goes; one the
+        // Settings config turns off for itself does not.
+        let off = "[extend]\nuseDefault = true\ndisabledRules = [\"house\"]\n";
+        assert!(
+            !rule_ids(&composed(std::slice::from_ref(&settings), Some(off)))
+                .contains(&"house".to_owned())
+        );
+        let self_off = (
+            PathBuf::from("s.toml"),
+            "[extend]\ndisabledRules = [\"own\"]\n[[rules]]\nid = \"own\"\nregex = '''OWN'''\n"
+                .to_owned(),
+        );
+        assert!(rule_ids(&composed(&[self_off], None)).contains(&"own".to_owned()));
+        // Broken text is an error naming the layer, never a silent skip.
+        for (bad, says) in [
+            ("[[rules]]\nregex = 'x'\n", "needs an `id`"),
+            ("rules = 1\n", "`rules` must be"),
+            ("allowlists = 1\n", "`allowlists` must be"),
+            ("[x\n", "not valid TOML"),
+        ] {
+            let e = compose(&[(PathBuf::from("bad.toml"), bad.to_owned())], None).unwrap_err();
+            assert!(e.contains("Settings ▸ Security config bad.toml"), "{e}");
+            assert!(e.contains(says), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_settings_config_is_read_with_the_files_it_extends_two_levels_deep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        fs::create_dir_all(d.join("base")).unwrap();
+        fs::write(d.join("top.toml"), "[extend]\npath = \"base/mid.toml\"\n").unwrap();
+        fs::write(
+            d.join("base").join("mid.toml"),
+            "[extend]\npath = \"low.toml\"\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("base").join("low.toml"),
+            "[extend]\nuseDefault = true\n",
+        )
+        .unwrap();
+        let files: Vec<PathBuf> = settings_files(&d.join("top.toml"))
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(
+            files,
+            [
+                d.join("base").join("low.toml"),
+                d.join("base").join("mid.toml"),
+                d.join("top.toml"),
+            ],
+            "bottom first, each read relative to the file naming it"
+        );
+        fs::write(
+            d.join("base").join("low.toml"),
+            "[extend]\npath = \"x.toml\"\n",
+        )
+        .unwrap();
+        let e = settings_files(&d.join("top.toml")).unwrap_err();
+        assert!(e.contains("more than two levels"), "{e}");
+        let e = settings_files(&d.join("missing.toml")).unwrap_err();
+        assert!(e.contains("cannot be read"), "{e}");
     }
 
     #[test]
@@ -618,12 +911,14 @@ mod tests {
         );
         assert_eq!(choose(&trusted, None).path, None, "layered on the app's");
 
-        // A Settings config that extends a file cannot be stacked on.
+        // A Settings config that extends a file is layered on like any other.
         let nested = tmp.path().join("nested.toml");
         fs::write(&nested, "[extend]\npath = \"settings.toml\"\n").unwrap();
         let c = choose(&trusted, Some(&nested));
-        assert_eq!(c.source, ConfigSource::Settings);
-        assert!(c.review.unwrap().contains("cannot be stacked"));
+        assert_eq!(
+            (c.source, c.review.as_deref()),
+            (ConfigSource::Project, None)
+        );
 
         // Changed on disk: Settings, then the default, each with the reason.
         fs::write(&path, GOOD.replace("fixtures", "src")).unwrap();

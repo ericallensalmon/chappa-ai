@@ -325,3 +325,101 @@ describe("checkInputValues", () => {
     for (const [values, expected] of table) expect(checkInputValues(inputs, values), JSON.stringify(values)).toBe(expected);
   });
 });
+
+describe("an action whose source writes its question when clicked", () => {
+  const press = (key: string) => document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const okButton = () => document.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!;
+  const activate = {
+    kind: "endpoint" as const,
+    id: "activate",
+    label: "Activate in slot 0",
+    mutates: true,
+    confirm: "Activate (the stand-in the list carries)",
+    params: { fingerprint: "listed" },
+    note: null,
+    preview: true,
+  };
+  const shown = {
+    confirm: "Activate ABC-1 in slot 0, in this order:\n1. web: check out one of `a` (from PR #12), `b` (known branch)\n2. Bind slot 0 to ABC-1\n3. Up: run web from a",
+    inputs: [
+      {
+        name: "branch:web",
+        label: "web branch",
+        kind: "choice" as const,
+        options: [
+          { value: "a", label: "a (from PR #12)" },
+          { value: "b", label: "b (known branch)" },
+        ],
+        required: true,
+        default: "a",
+        max: null,
+      },
+    ],
+  };
+
+  it("asks the source first, shows its question and choices, and sends confirmed only after the answer", async () => {
+    const run = vi.fn(async () => ({ kind: "job" as const, job_id: "j1" }));
+    const preview = vi.fn(async () => shown);
+    const pending = runAction("st", "Stack", "work", "ABC-1", entry(activate), { run, preview }, { owner: "tracker" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(preview).toHaveBeenCalledWith("st", "work", "ABC-1", "activate", "tracker");
+    expect(run).not.toHaveBeenCalled();
+    const dialog = document.querySelector<HTMLElement>(".chappa-dialog")!;
+    // The source's question, every step listed; never the stand-in.
+    expect(dialog.querySelector(".chappa-dialog-message")!.textContent).toBe(`Stack asks:\n${shown.confirm}`);
+    expect(dialog.textContent).not.toContain("stand-in");
+    const pick = dialog.querySelector<HTMLSelectElement>('select[data-name="branch:web"]')!;
+    expect(pick.value).toBe("a");
+    expect([...pick.options].map((o) => o.textContent)).toContain("b (known branch)");
+    pick.value = "b";
+    okButton().click();
+    await pending;
+    expect(run).toHaveBeenLastCalledWith("st", "work", "ABC-1", "activate", true, null, "tracker", { "branch:web": "b" });
+  });
+
+  it("a question's lines are shown as lines, anything hidden in them made visible; other questions stay one line", () => {
+    const q = "1. check out web\n2. Up\u202etxt";
+    const lines = endpointPrompt("Stack", q, { lines: true });
+    expect(lines.split("\n")).toHaveLength(3);
+    expect(lines).not.toContain("\u202e");
+    expect(lines).toContain("\\u{202e}");
+    const flat = endpointPrompt("Stack", q);
+    expect(flat.split("\n")).toHaveLength(2);
+    expect(flat).not.toContain("\u202e");
+  });
+
+  it("backing out of the question, or a source that refuses to ask it, sends nothing", async () => {
+    const run = vi.fn(async () => ({ kind: "done" as const, message: "ok" }));
+    const preview = vi.fn(async () => ({ confirm: "Add web to ABC-1: check out `a` (from PR #12)" }));
+    const cancelled = runAction("st", "Stack", "work", "ABC-1", entry(activate), { run, preview });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.querySelector(".chappa-dialog-message")!.textContent).toBe("Stack asks:\nAdd web to ABC-1: check out `a` (from PR #12)");
+    press("Escape");
+    expect(await cancelled).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+    const refusing = vi.fn(async () => {
+      throw new Error("ABC-1 has no branch or pull request in any repo of stack app");
+    });
+    await expect(runAction("st", "Stack", "work", "ABC-1", entry(activate), { run, preview: refusing })).rejects.toThrow("no branch or pull request");
+    expect(run).not.toHaveBeenCalled();
+    expect(document.querySelector(".chappa-dialog")).toBeNull();
+  });
+});
+
+describe("an activation of a stopped stack", () => {
+  it("its question says plainly that the stack stays stopped, on a line of its own", async () => {
+    const run = vi.fn(async () => ({ kind: "job" as const, job_id: "j2" }));
+    const confirm =
+      "Activate ABC-1 in slot 0, in this order:\n1. Bind slot 0 to ABC-1\n2. Record what runs from it: build api from x; others unchanged. The stack stays stopped: press Up afterwards.\nIt stops at the first step that fails and says what is left.";
+    const preview = vi.fn(async () => ({ confirm }));
+    const action = { kind: "endpoint" as const, id: "activate", label: "Activate in slot 0", mutates: true, confirm: "Activate", params: null, note: null, preview: true };
+    const pending = runAction("st", "Stack", "work", "ABC-1", entry(action), { run, preview });
+    await new Promise((r) => setTimeout(r, 0));
+    const lines = document.querySelector(".chappa-dialog-message")!.textContent!.split("\n");
+    expect(lines).toContain("2. Record what runs from it: build api from x; others unchanged. The stack stays stopped: press Up afterwards.");
+    expect(lines.some((l) => l.startsWith("Up:"))).toBe(false);
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await pending;
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});

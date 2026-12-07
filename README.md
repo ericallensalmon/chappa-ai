@@ -175,6 +175,21 @@ asking first with the plan as the question.
 - **Work items and review workspaces.** Starting work on an item creates
   its worktrees under `.work/<KEY>/`; a pull request can be checked out
   with its own environment for review.
+- **Activate in one confirm.** **Activate in slot N** on a work item (on
+  the tracker's row too, before it has a workspace) lists every step
+  first, then runs them in order and stops at the first that fails,
+  saying what is left: create the item's folder, check out each repo the
+  item has a branch or pull request in, save the item the slot leaves,
+  bind the slot, Up. The branch is the item's real one: its pull
+  request's head branch (the newest open one when there are several, and
+  the dialog asks), else a branch its source lists, and only then the
+  naming pattern; the dialog says where each came from. A stack repo
+  matches a pull request's repository by any of its clone's remotes, or
+  by the `aliases` listed under `work.repos.<name>`. A branch already
+  checked out in another worktree is used where it is or moved into the
+  item folder; one with uncommitted changes is only ever used, never
+  moved or reset. Start work and Add (on a repo's row) stay for doing it
+  a step at a time.
 - **Bind without Up.** Activate binds a slot to a work item and rebuilds
   what builds from its repos. Someone bringing the stack up piece by
   piece can instead record only the binding: **Bind to slot N without

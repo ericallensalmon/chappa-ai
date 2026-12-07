@@ -1338,6 +1338,16 @@ export interface ScannerInfoDto {
   /** Why the gitleaks config set here is not used (it lies inside an open
    *  project folder), when it is not. */
   configRefused?: string;
+  /** The gitleaks configs in effect, bottom layer first. */
+  configs?: ConfigInEffectDto[];
+}
+
+/** One layer of the gitleaks configs every scan is made of. */
+export interface ConfigInEffectDto {
+  layer: "built-in" | "settings" | "workspace" | "projects";
+  path: string | null;
+  state: "used" | "not-trusted" | "not-used";
+  detail: string;
 }
 
 export function secretScanInfo(): Promise<ScannerInfoDto> {
@@ -1713,6 +1723,8 @@ export type ActivityNotice = "output" | "prompts";
 export interface ProjectYmlReloadedEvent {
   project_id: number;
   error: string | null;
+  /** The same failure, described (null while it loads). */
+  problem?: FileProblemDto | null;
   /** The reloaded content's hash is not the trusted one (the gate is
    *  per content hash): Rust stopped any running process whose definition
    *  changed instead of executing the new command, and lists here what Run
@@ -1827,6 +1839,35 @@ export interface WorkspaceCommandDto {
 }
 
 /** The workspace file as Settings ▸ Workspace shows it. */
+/** A project's chappa.yml or the workspace file that does not load: nothing
+ *  new from it runs until it is fixed. */
+export interface FileProblemDto {
+  kind: "project" | "workspace";
+  /** The file's full path. */
+  file: string;
+  /** Why it does not load, as the loader says it. */
+  message: string;
+  /** How to fix it, when the app knows. */
+  hint: string | null;
+  /** The key at fault, when one is. */
+  key: string | null;
+  /** The 1-based line the problem is on, when known. */
+  line: number | null;
+  /** The content hash of the bytes that failed (null: unreadable). A
+   *  problem is announced once per content. */
+  contentHash: string | null;
+}
+
+/** The gitleaks config the workspace file names (`secretScan.config`). */
+export interface WorkspaceScanConfigDto {
+  rel: string;
+  path: string | null;
+  /** `used` by the file's stack runner, `not-trusted` (the file is not), or
+   *  `not-used` (it breaks a rule or cannot be read: `reason`). */
+  state: "used" | "not-trusted" | "not-used";
+  reason: string | null;
+}
+
 export interface WorkspaceFileStatusDto {
   /** What the setting holds (null = none). */
   setting: string | null;
@@ -1836,6 +1877,10 @@ export interface WorkspaceFileStatusDto {
   name: string | null;
   /** Why the file is not loaded. */
   error: string | null;
+  /** The same, described (absent from older answers). */
+  problem?: FileProblemDto | null;
+  /** The gitleaks config the file names. */
+  scanConfig?: WorkspaceScanConfigDto | null;
   trusted: boolean;
   /** The hash a trust answer must name. */
   trustHash: string | null;
@@ -2200,6 +2245,9 @@ export interface SourceJobDto {
   exitCode: number | null;
   endedUtc: string | null;
   log: string | null;
+  /** What a done job came to, when its source says more than "done"
+   *  ("Activated in slot 0; the stack is stopped — press Up"). */
+  summary?: string | null;
 }
 
 /** An action out of a cached payload with Rust's verdict on it. */
@@ -2231,6 +2279,9 @@ export type SourceActionShape =
       inputs?: EndpointInputDto[];
       /** Why the source will not take it now (absent when it will). */
       disabled?: string;
+      /** The source writes the question when it is clicked
+       *  (`sourcePreviewAction`); `confirm` is only its stand-in. */
+      preview?: boolean;
     }
   | { kind: "link"; id: string; label: string; url: string }
   | { kind: "panel"; id: string; label: string; endpoint: string };
@@ -2296,6 +2347,20 @@ export function sourceRunAction(
   if (values) args.values = values;
   if (promptHash) args.promptHash = promptHash;
   return gatedCall("source_run_action", args);
+}
+
+/** The question an action with `preview` asks now, and its inputs: what
+ *  `source_preview_action` answers (Rust keeps the rest for the run). */
+export interface PreviewDto {
+  confirm: string;
+  inputs?: EndpointInputDto[];
+}
+
+/** Ask the source for the question of an action that declares `preview`. */
+export function sourcePreviewAction(sourceId: string, view: string, key: string | null, actionId: string, owner?: string): Promise<PreviewDto> {
+  const args: Record<string, unknown> = { sourceId, view, key, actionId };
+  if (owner) args.owner = owner;
+  return call("source_preview_action", args);
 }
 
 export function sourceJob(sourceId: string, jobId: string): Promise<SourceJobDto> {
