@@ -901,13 +901,14 @@ fn canonical_value(value: &Value) -> String {
 /// and where it is offered.
 fn canonical_item_action(item: &ItemAction) -> String {
     let quoted = |s: &str| Value::String(s.to_owned()).to_string();
-    let (mutates, confirm, params, note, inputs) = match &item.action {
+    let (mutates, confirm, params, note, inputs, preview) = match &item.action {
         SourceAction::Endpoint {
             mutates,
             confirm,
             params,
             note,
             inputs,
+            preview,
             ..
         } => (
             *mutates,
@@ -915,8 +916,9 @@ fn canonical_item_action(item: &ItemAction) -> String {
             params.as_ref(),
             *note,
             inputs.as_slice(),
+            *preview,
         ),
-        _ => (false, None, None, None, &[][..]),
+        _ => (false, None, None, None, &[][..], false),
     };
     let note = note.map(|n| match n {
         NoteRule::Optional => "optional",
@@ -932,6 +934,14 @@ fn canonical_item_action(item: &ItemAction) -> String {
             ",\"inputs\":{}",
             canonical_value(&serde_json::to_value(inputs).unwrap_or(Value::Null))
         )
+    };
+    // An action whose question the source writes when it is clicked asks
+    // something the trust prompt cannot show; left out when it does not, so
+    // every item action trusted before keeps its form.
+    let inputs = if preview {
+        format!("{inputs},\"preview\":true")
+    } else {
+        inputs
     };
     format!(
         "{{\"id\":{},\"label\":{},\"mutates\":{},\"confirm\":{},\"note\":{},\"params\":{},\"view\":{},\"sources\":[{}]{}}}",

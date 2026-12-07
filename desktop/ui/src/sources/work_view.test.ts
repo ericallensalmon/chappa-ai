@@ -820,3 +820,74 @@ describe("WorkView: copying a row", () => {
     v.dispose();
   });
 });
+
+describe("a work item's stack block", () => {
+  // What the stack runner serves for an item: one slot button with its
+  // variants under it, each worktree's terminal on its row, the repos the
+  // item lacks folded with an Add each.
+  const stackItem = {
+    key: "ABC-7",
+    title: "Tidy the stack block",
+    status: { label: "In progress", category: "doing" },
+    actions: [
+      { kind: "endpoint", id: "activate", label: "Activate in slot 0", mutates: true, confirm: "Activate", preview: true },
+      { kind: "endpoint", id: "activate-no-save", label: "Activate in slot 0 without saving", mutates: true, confirm: "Activate", preview: true, menu: "activate" },
+      { kind: "endpoint", id: "bind", label: "Bind to slot 0 without Up", mutates: true, confirm: "Bind", menu: "activate" },
+      { kind: "endpoint", id: "archive", label: "Archive", mutates: true, confirm: "Archive" },
+    ],
+    sections: [
+      {
+        id: "repos",
+        title: "Repos",
+        rows: [{ label: "api", value: "task/ABC-7 · 1a2b3c4d", actions: [{ kind: "terminal", id: "terminal:api", label: "Terminal", cwd: "/w/api" }] }],
+        more: {
+          label: "+7 repositories not in this item",
+          rows: ["web", "docs", "cli", "jobs", "search", "mail", "auth"].map((r) => ({
+            label: r,
+            value: "not in this item",
+            actions: [{ kind: "endpoint", id: `add-repo:${r}`, label: "Add", mutates: true, confirm: `Add ${r}`, preview: true }],
+          })),
+        },
+      },
+    ],
+  };
+  const judged = (): ipc.SourceActionDto[] => [
+    ...stackItem.actions.map((a) => ({ action: { kind: "endpoint" as const, id: a.id, label: a.label, mutates: true, confirm: a.confirm, params: null, note: null }, verdict: ok, needsPrompt: false })),
+    { action: { kind: "terminal", id: "terminal:api", label: "Terminal", cwd: "/w/api", command: [], env: {} }, verdict: ok, needsPrompt: false },
+    ...stackItem.sections[0].more.rows.map((r) => ({
+      action: { kind: "endpoint" as const, id: `add-repo:${r.label}`, label: "Add", mutates: true, confirm: `Add ${r.label}`, params: null, note: null, preview: true },
+      verdict: ok,
+      needsPrompt: false,
+    })),
+  ];
+
+  it("one Activate with a ▾ for its variants, per-repo buttons on their rows, the rest folded", async () => {
+    const d = deps({ actions: vi.fn(async () => judged()) });
+    const v = new WorkView(d);
+    v.update(input({ payloads: [payload("st", { freshness: { asOf: null }, items: [stackItem] }, { sourceLabel: "Stack" })], versions: { st: 1 } }));
+    assigned(v).click();
+    row(v, "ABC-7").querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    await FLUSH();
+    const bar = detail(v).querySelector<HTMLElement>(":scope > .chappa-sv-actions")!;
+    // The bar: Activate (with its ▾) and Archive; nothing per repo.
+    const shown = [...bar.children].map((c) => (c.classList.contains("chappa-sv-split") ? `split:${(c.firstElementChild as HTMLElement).dataset.action}` : (c as HTMLElement).dataset.action));
+    expect(shown).toEqual(["split:activate", "archive"]);
+    expect([...bar.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((b) => b.dataset.action)).toEqual(["activate-no-save", "bind"]);
+    expect(bar.querySelector('[data-action^="terminal:"],[data-action^="add-repo:"]')).toBeNull();
+    // The terminal sits on api's row.
+    const repos = detail(v).querySelector<HTMLElement>('.chappa-sec[data-section="repos"]')!;
+    const apiRow = [...repos.querySelectorAll<HTMLElement>(".chappa-sec-row")].find((r) => r.querySelector(".chappa-sec-label")!.textContent === "api")!;
+    expect([...apiRow.querySelectorAll<HTMLButtonElement>(".chappa-sv-action")].map((b) => b.getAttribute("aria-label"))).toEqual(["Terminal (api)"]);
+    // The seven repos the item lacks: one line, opened on demand, an Add on each.
+    const fold = repos.querySelector<HTMLButtonElement>(".chappa-sec-more")!;
+    expect(fold.textContent).toBe("▸ +7 repositories not in this item");
+    expect(repos.querySelector(".chappa-sec-more-rows")!.classList.contains("folded")).toBe(true);
+    fold.click();
+    await FLUSH();
+    const adds = [...repos.querySelectorAll<HTMLButtonElement>(".chappa-sec-more-rows .chappa-sv-action")];
+    expect(adds.map((b) => [b.textContent, b.getAttribute("aria-label")])).toEqual(
+      ["web", "docs", "cli", "jobs", "search", "mail", "auth"].map((r) => ["Add", `Add (${r})`]),
+    );
+    v.dispose();
+  });
+});

@@ -630,6 +630,26 @@ a_reader_holding_the_file_does_not_stop_a_replace @windows
 a_brief_hold_on_the_file_is_waited_out @windows
 a_save_waits_out_a_brief_hold_on_the_file @windows
 
+# A work item's checkouts take only what the person saw: branch names from a
+# row are checked, a worktree with uncommitted changes is never moved (also
+# when it changed after the confirm), only a linked worktree of the clone is
+# taken over and never the clone itself, a choice outside what was offered
+# or a plan that moved since it was shown is refused, and asking for the
+# question changes nothing.
+the_newest_open_pull_request_comes_first_then_known_branches
+a_choice_outside_what_was_offered_and_moving_a_dirty_worktree_are_refused
+a_clean_worktree_can_be_moved_here_a_dirty_one_only_used
+a_branch_in_the_shared_clone_itself_is_never_taken_over
+activate_checks_out_the_items_pr_branch_then_binds_and_brings_the_slot_up
+activate_on_a_row_without_a_workspace_creates_it_first
+several_branches_ask_which_defaulting_to_the_newest_open_pr
+repository_aliases_parse_and_bad_or_shared_ones_are_refused
+# An action whose question its source writes when clicked runs only with
+# the question just shown, once; the question shows everything it holds.
+a_preview_action_runs_only_with_the_question_its_source_wrote_just_now
+a_preview_answer_is_held_to_what_a_prompt_is_held_to
+a_job_summary_is_one_line_of_visible_text_or_nothing
+
 [ui]
 a Hello key without hardware proof allowed by an administrator shows a permanent line in the window and Settings
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
@@ -774,6 +794,12 @@ warns when a source's name mixes look-alike scripts, and not otherwise
 # carries them, spaces or another scheme is refused rather than altered.
 copied text drops hidden characters and says how many; line breaks become spaces
 a link with hidden characters, spaces or another scheme is refused, never altered
+
+# A source's question written when clicked: asked first, shown as written
+# (hidden characters made visible), confirmed only after the answer.
+asks the source first, shows its question and choices, and sends confirmed only after the answer
+backing out of the question, or a source that refuses to ask it, sends nothing
+a question's lines are shown as lines, anything hidden in them made visible; other questions stay one line
 
 [node]
 gh missing gives an empty list and one clear error

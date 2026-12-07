@@ -74,6 +74,7 @@ function readRows(v: unknown, keys: readonly string[] | null = null): Row[] {
       const tone = sectionTone(r.tone);
       const metric = readMetric(r.metric);
       const cells = keys ? readCells(r.cells, keys) : {};
+      const actions = readActions(r.actions);
       return {
         label: text(r.label)!,
         ...(value !== null ? { value } : {}),
@@ -82,6 +83,7 @@ function readRows(v: unknown, keys: readonly string[] | null = null): Row[] {
         ...(tone ? { tone } : {}),
         ...(metric ? { metric } : {}),
         ...(Object.keys(cells).length ? { cells } : {}),
+        ...(actions.length ? { actions } : {}),
         ...marks(r),
       };
     });
@@ -171,6 +173,13 @@ export function actionIds(actions: readonly Action[] | undefined): string[] {
   return (actions ?? []).map((a) => a.id);
 }
 
+/** Whether a section carries actions anywhere: its own, or a row's (in
+ *  `more` too). */
+export function sectionHasActions(s: Section): boolean {
+  const rows = [...s.rows, ...(s.more?.rows ?? [])];
+  return (s.actions ?? []).length > 0 || rows.some((r) => (r.actions ?? []).length > 0);
+}
+
 // ---- drawing ----------------------------------------------------------------
 
 export const SECTIONS_CSS = `
@@ -189,6 +198,7 @@ export const SECTIONS_CSS = `
 .chappa-sec-more:hover{color:var(--ui-text);}
 .chappa-sec-more-rows{display:flex;flex-direction:column;gap:3px;}
 .chappa-sec-more-rows.folded{display:none;}
+.chappa-sec-row > .chappa-sec-row-actions{margin-left:auto;flex-wrap:nowrap;}
 .chappa-banner{padding:6px 10px;border:1px solid var(--ui-info-border);border-radius:var(--ui-radius-md);background:var(--ui-info-bg);color:var(--ui-info-fg);font:var(--ui-size-small) var(--ui-font-sans);margin-bottom:8px;display:flex;flex-direction:column;gap:3px;}
 .chappa-banner[data-tone="warn"]{border-color:var(--ui-warn-border);background:var(--ui-warn-bg);color:var(--ui-warn-fg);}
 .chappa-banner[data-tone="bad"]{border-color:var(--ui-bad-border);background:var(--ui-bad-bg);color:var(--ui-bad-fg);}
@@ -368,7 +378,9 @@ export class SectionsBlock {
     const own = actionIds(s.actions);
     if (ctx.target && own.length) refs.actions.load([ctx.target], ctx.version, own);
     const sort = s.columns ? this.sortOf(s) : null;
-    const sig = JSON.stringify([s, collapsed, open, sort, ctx.sourceId, ctx.target === null, ctx.reason, ctx.from]);
+    // Rows' own buttons are judged again when the payload is re-read.
+    const rowActions = [...s.rows, ...(s.more?.rows ?? [])].some((r) => (r.actions ?? []).length > 0);
+    const sig = JSON.stringify([s, collapsed, open, sort, ctx.sourceId, ctx.target === null, ctx.reason, ctx.from, rowActions ? ctx.version : null]);
     if (sig === refs.sig) return;
     refs.sig = sig;
     refs.el.classList.toggle("collapsed", collapsed);
@@ -401,7 +413,7 @@ export class SectionsBlock {
       refs.disposeTable = table.dispose;
       refs.body.appendChild(table.el);
     } else {
-      for (const row of s.rows) refs.body.appendChild(this.rowEl(row, ctx.sourceId));
+      for (const row of s.rows) refs.body.appendChild(this.rowEl(row, ctx));
     }
     if (s.more) {
       const toggle = document.createElement("button");
@@ -419,7 +431,7 @@ export class SectionsBlock {
         const more = document.createElement("div");
         more.className = "chappa-sec-more-rows";
         more.classList.toggle("folded", !open);
-        for (const row of s.more.rows) more.appendChild(this.rowEl(row, ctx.sourceId));
+        for (const row of s.more.rows) more.appendChild(this.rowEl(row, ctx));
         refs.body.appendChild(more);
       }
     }
@@ -432,7 +444,8 @@ export class SectionsBlock {
     }
   }
 
-  private rowEl(row: Row, sourceId: string): HTMLElement {
+  private rowEl(row: Row, ctx: SectionsContext): HTMLElement {
+    const sourceId = ctx.sourceId;
     const el = document.createElement("div");
     el.className = "chappa-sec-row";
     const label = document.createElement("span");
@@ -465,6 +478,21 @@ export class SectionsBlock {
       chips.className = "chappa-sv-chips";
       for (const b of row.badges) chips.appendChild(chipEl(badgeChip(b)));
       el.appendChild(chips);
+    }
+    // The row's own actions sit on it, named for it to a screen reader.
+    const own = actionIds(row.actions);
+    if (own.length) {
+      if (ctx.target) {
+        const cell = new ActionsCell(this.deps);
+        cell.context = row.label;
+        cell.el.classList.add("chappa-sec-row-actions");
+        cell.load([ctx.target], ctx.version, own);
+        el.appendChild(cell.el);
+      } else {
+        const inert = inertActions(row.actions!, ctx.reason ?? NO_TARGET);
+        inert.classList.add("chappa-sec-row-actions");
+        el.appendChild(inert);
+      }
     }
     return el;
   }

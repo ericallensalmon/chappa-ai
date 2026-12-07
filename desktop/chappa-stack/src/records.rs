@@ -107,6 +107,12 @@ pub enum JobWork {
     },
     /// A git change to an item workspace (see [`crate::workspaces`]).
     Workspace { op: crate::workspaces::WorkspaceOp },
+    /// Activate in one confirm: the item folder, its checkouts, the save of
+    /// the item the slot leaves, the binding, then Up, stopping at the first
+    /// failure (see [`crate::activate`]).
+    Activate {
+        op: Box<crate::activate::ActivateOp>,
+    },
 }
 
 impl JobWork {
@@ -241,6 +247,10 @@ pub struct JobResult {
     pub data_safety: IndexMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the job came to, in the person's terms, when "done" would say
+    /// too little ("Activated in slot 0; the stack is stopped — press Up").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// The folder of a stack's job logs, results and locks.
@@ -383,6 +393,13 @@ const REPORTED_ERROR_CAP: usize = 400;
 /// with `outcome` saying which (the protocol knows two end states). A
 /// running record whose runner is gone (`runner_alive` false) reads as
 /// interrupted.
+/// What a finished job came to in one line (its result's `summary`), when
+/// it says more than "done".
+pub fn summary_of(rec: &JobRecord) -> Option<String> {
+    let text = std::fs::read_to_string(&rec.result).ok()?;
+    serde_json::from_str::<JobResult>(&text).ok()?.summary
+}
+
 pub fn api_state(rec: &JobRecord, runner_alive: bool) -> serde_json::Value {
     let (state, error, outcome) = match rec.status {
         JobStatus::Done => ("done", None, None),
@@ -414,6 +431,11 @@ pub fn api_state(rec: &JobRecord, runner_alive: bool) -> serde_json::Value {
         }
         if let Some(e) = error {
             out["error"] = e.into();
+        }
+        if state == "done" {
+            if let Some(s) = summary_of(rec) {
+                out["summary"] = s.into();
+            }
         }
     }
     out

@@ -2245,6 +2245,9 @@ export interface SourceJobDto {
   exitCode: number | null;
   endedUtc: string | null;
   log: string | null;
+  /** What a done job came to, when its source says more than "done"
+   *  ("Activated in slot 0; the stack is stopped — press Up"). */
+  summary?: string | null;
 }
 
 /** An action out of a cached payload with Rust's verdict on it. */
@@ -2276,6 +2279,9 @@ export type SourceActionShape =
       inputs?: EndpointInputDto[];
       /** Why the source will not take it now (absent when it will). */
       disabled?: string;
+      /** The source writes the question when it is clicked
+       *  (`sourcePreviewAction`); `confirm` is only its stand-in. */
+      preview?: boolean;
     }
   | { kind: "link"; id: string; label: string; url: string }
   | { kind: "panel"; id: string; label: string; endpoint: string };
@@ -2341,6 +2347,20 @@ export function sourceRunAction(
   if (values) args.values = values;
   if (promptHash) args.promptHash = promptHash;
   return gatedCall("source_run_action", args);
+}
+
+/** The question an action with `preview` asks now, and its inputs: what
+ *  `source_preview_action` answers (Rust keeps the rest for the run). */
+export interface PreviewDto {
+  confirm: string;
+  inputs?: EndpointInputDto[];
+}
+
+/** Ask the source for the question of an action that declares `preview`. */
+export function sourcePreviewAction(sourceId: string, view: string, key: string | null, actionId: string, owner?: string): Promise<PreviewDto> {
+  const args: Record<string, unknown> = { sourceId, view, key, actionId };
+  if (owner) args.owner = owner;
+  return call("source_preview_action", args);
 }
 
 export function sourceJob(sourceId: string, jobId: string): Promise<SourceJobDto> {

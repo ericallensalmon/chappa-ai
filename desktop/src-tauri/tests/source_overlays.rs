@@ -362,10 +362,17 @@ fn a_second_source_adds_to_the_first_ones_items_and_acts_on_its_rows() {
     );
     let sent = echoed(item("start-work", "ABC-3", true, Some("for the demo")).unwrap());
     assert_eq!(
-        sent["target"],
+        without_prs(&sent["target"]),
         json!({"view": "work", "key": "ABC-3", "source": "fixture", "item": tracker_row("ABC-3")})
     );
     assert_eq!(sent["params"], json!({"from": "tracker", "slot": 0}));
+    // The PRs view's pull requests of the item ride along, with their head
+    // branches: what a workspace source checks out.
+    assert_eq!(
+        sent["target"]["prs"],
+        json!([{"forge": "github", "repo": "owner/repo", "number": "#5",
+                "sourceBranch": "feature/ABC-3-queue", "state": "merged"}])
+    );
     assert_eq!(sent["note"], "for the demo");
     let pr1 = json_file(&tracker_dir.join("prs.json"))["items"]
         .as_array()
@@ -408,7 +415,7 @@ fn a_second_source_adds_to_the_first_ones_items_and_acts_on_its_rows() {
         .unwrap(),
     );
     assert_eq!(
-        sent["target"],
+        without_prs(&sent["target"]),
         json!({"view": "work", "key": "ABC-2", "source": "fixture", "item": tracker_row("ABC-2")})
     );
     let sent = echoed(
@@ -466,7 +473,7 @@ fn a_second_source_adds_to_the_first_ones_items_and_acts_on_its_rows() {
         .unwrap(),
     );
     assert_eq!(
-        sent["target"],
+        without_prs(&sent["target"]),
         json!({"view": "work", "key": "ABC-2", "source": "fixture", "item": tracker_row("ABC-2")})
     );
     // The inputs' values merged into the fixed params (replacing `count`).
@@ -505,7 +512,7 @@ fn a_second_source_adds_to_the_first_ones_items_and_acts_on_its_rows() {
     let sent =
         echoed(run_action(&deps, &tracker, "work", Some("ABC-1"), "ping", false, None).unwrap());
     assert_eq!(
-        sent["target"],
+        without_prs(&sent["target"]),
         json!({"view": "work", "key": "ABC-1", "source": "fixture", "item": tracker_row("ABC-1")})
     );
     let sent = echoed(
@@ -570,4 +577,14 @@ fn a_second_source_adds_to_the_first_ones_items_and_acts_on_its_rows() {
     );
 
     sources.shutdown();
+}
+
+/// A call's target without the joined pull requests (`target.prs`), which
+/// follow the PRs view rather than the row.
+fn without_prs(target: &Value) -> Value {
+    let mut t = target.clone();
+    if let Some(o) = t.as_object_mut() {
+        o.remove("prs");
+    }
+    t
 }

@@ -51,6 +51,7 @@ import type { Chip, NeedsUpdate, PrRow, ViewPayload } from "./prs_model";
 import { SectionsBlock, paintBanners, type SectionsContext } from "./sections";
 import {
   ActionsCell,
+  type CellTarget,
   RowMenu,
   ViewFrame,
   chipEl,
@@ -227,6 +228,11 @@ const contributionTarget = (c: WorkContribution, ids: readonly string[] = c.acti
   key: c.key,
   only: ids,
 });
+
+/** {@link contributionTarget} with its ▾ menus, for an item's button bar
+ *  (a row's "⋯" menu lists everything flat). */
+const barTarget = (c: WorkContribution, ids: readonly string[]): CellTarget =>
+  c.menus ? { ...contributionTarget(c, ids), menus: c.menus } : contributionTarget(c, ids);
 
 /** A contributor's action ids without the moves its local status block
  *  draws (`localStatus.allowed`), when the status is that contributor's:
@@ -1032,7 +1038,7 @@ class WorkDetail {
     this.from.hidden = !many || !primary;
     this.from.textContent = primary ? primary.sourceLabel : "";
     const own = primary ? ownIds(primary) : [];
-    if (primary && own.length) this.actions.load([contributionTarget(primary, own)], v(primary.sourceId));
+    if (primary && own.length) this.actions.load([barTarget(primary, own)], v(primary.sourceId));
     else this.actions.load([], v(row.sourceId));
     this.status.update(row.localStatus, statusTarget, v(statusFrom.sourceId));
     const primaryTarget: ActionTarget = primary ? { sourceId: primary.sourceId, sourceLabel: primary.sourceLabel, view: "work", key: primary.key } : target;
@@ -1121,7 +1127,7 @@ class WorkDetail {
     for (const c of rest) {
       const b = block(`from:${c.sourceId}`, c.sourceLabel, "contributor");
       const ids = ownIds(c);
-      b.actions.load(ids.length ? [contributionTarget(c, ids)] : [], v(c.sourceId));
+      b.actions.load(ids.length ? [barTarget(c, ids)] : [], v(c.sourceId));
       const t: ActionTarget = { sourceId: c.sourceId, sourceLabel: c.sourceLabel, view: "work", key: c.key };
       b.sections.update(c.sections, { sourceId: c.sourceId, target: t, version: v(c.sourceId) });
     }

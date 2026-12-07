@@ -255,6 +255,37 @@ shared clone such as `../web` is refused unless the clone is listed in
 branch a clone happens to be on. The example has no work items, so it
 lists `web` (always `dev`) and `api` there.
 
+**Activate in slot 0** does the whole set-up in one confirm: on a
+tracker's row it creates `.work/<KEY>/` first, then checks out every repo
+the item has a pull request or a known branch in (asking which when a
+repo has several, the newest open pull request's branch first), saves the
+state of the item the slot had, binds the slot and brings it up, in that
+order, stopping at the first step that fails. A stopped stack stays
+stopped: the confirm says "The stack stays stopped: press Up afterwards",
+and the job ends with "Activated in slot 0; the stack is stopped — press
+Up" rather than a bare "done". Its ▾ holds **Activate
+without saving** and **Bind to slot 0 without Up**. In the item's Repos
+block, each worktree has its **Terminal** on its row, and the repos the
+item lacks fold into "+N repositories not in this item", each with an
+**Add**.
+
+A pull request names its repository the forge's way (`org/ShopNext`),
+the stack by the clone's folder (`shop`). A clone answers to the names
+its remotes give it (`git remote -v`, any of them, https or ssh), and to
+names listed in the definition:
+
+```yaml
+work:
+  repos:
+    shop: { aliases: ["org/ShopNextGeneration"] }
+```
+
+The confirm says which name matched. A branch someone already has
+checked out in another worktree of the clone is offered as "use the
+worktree at <path>" (recorded in the item like a checkout the app made;
+archiving the item forgets it and leaves it where it is) or, when nothing
+in it is uncommitted, "move it here".
+
 ## Local status
 
 The `workflow:` block gives every work item a status of its own, shown

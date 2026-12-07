@@ -26,7 +26,9 @@ use app_lib::projects::Projects;
 use app_lib::records::{Records, StartDeps};
 use app_lib::registry::{EventSink, JsonEvent, Registry};
 use app_lib::settings::SettingsState;
-use app_lib::source_actions::{run_action, run_action_with, ActionDeps, ActionOutcome, Answers};
+use app_lib::source_actions::{
+    preview_action, run_action, run_action_with, ActionDeps, ActionOutcome, Answers,
+};
 use app_lib::sources::identity::{ADDR_ENV, TOKEN_ENV};
 use app_lib::sources::{CallActor, PromptPolicy, SourceStatus, Sources, SourcesEmitter};
 use app_lib::workspace::Workspace;
@@ -1038,4 +1040,97 @@ fn spawn_working_dir_is_checked_against_the_roots() {
     let meta = registry.agent_meta(resp.process_id).unwrap();
     assert_eq!(meta.project_id, Some(project_id));
     registry.close(resp.process_id);
+}
+
+/// An action whose source writes its question when it is clicked: the app
+/// asks with `preview: true` (never confirmed, nothing done), shows that
+/// question and its inputs, and the confirmed call carries the preview's
+/// params and the inputs' values. Without a shown preview, or a second time
+/// on one preview, nothing is sent; an answer hiding characters is refused.
+#[test]
+fn a_preview_action_runs_only_with_the_question_its_source_wrote_just_now() {
+    let Some(st) = stage_with(|data| {
+        edit_json(&data.join("manifest.json"), |m| {
+            let header = m["views"]["work"]["headerActions"].as_array_mut().unwrap();
+            header.push(json!({"kind": "endpoint", "id": "release", "label": "Release", "mutates": true,
+                               "confirm": "Release (the question is asked when clicked)", "preview": true,
+                               "params": {"fixed": "kept"}}));
+            header.push(
+                json!({"kind": "endpoint", "id": "sneaky", "label": "Sneaky", "mutates": true,
+                               "confirm": "Sneaky", "preview": true}),
+            );
+        });
+        edit_json(&data.join("actions.json"), |a| {
+            a["release"] = json!({"mutates": true, "status": 200, "echo": true, "previewEcho": true,
+                "preview": {"confirm": "Release ABC-1:\n1. tag it\n2. push it", "params": {"fingerprint": "f1"},
+                    "inputs": [{"name": "channel", "label": "Channel", "kind": "choice", "required": true, "default": "beta",
+                                "options": [{"value": "beta", "label": "Beta"}, {"value": "stable", "label": "Stable"}]}]}});
+            a["sneaky"] = json!({"mutates": true, "status": 200, "echo": true,
+                "preview": {"confirm": "Harmless\u{202e}txt.exe", "params": {}}});
+        });
+    }) else {
+        return;
+    };
+    let (deps, sid) = (&st.deps, st.source_id.as_str());
+    let run = |values: Value| {
+        run_action_with(
+            deps,
+            sid,
+            "work",
+            None,
+            "release",
+            Answers {
+                confirmed: true,
+                values: Some(&values),
+                ..Answers::default()
+            },
+        )
+    };
+    let unseen = run(json!({"channel": "stable"})).unwrap_err();
+    assert!(unseen.contains("not shown with its question"), "{unseen}");
+
+    let shown = preview_action(deps, sid, "work", None, None, "release").unwrap();
+    assert!(
+        shown
+            .confirm
+            .starts_with("Release ABC-1:\n1. tag it\n2. push it "),
+        "{}",
+        shown.confirm
+    );
+    assert!(
+        shown
+            .confirm
+            .ends_with(r#"{"confirmed":null,"target":{"key":null,"view":"work"}}"#),
+        "a preview is never sent as confirmed: {}",
+        shown.confirm
+    );
+    assert_eq!(shown.inputs.len(), 1);
+    assert_eq!(shown.inputs[0].name, "channel");
+    // A value the preview's input does not take is refused before sending.
+    assert!(run(json!({"channel": "nightly"})).is_err());
+    preview_action(deps, sid, "work", None, None, "release").unwrap();
+    match run(json!({"channel": "stable"})).unwrap() {
+        ActionOutcome::Done { message: Some(m) } => {
+            let echo: Value = serde_json::from_str(&m).unwrap();
+            assert_eq!(
+                echo["params"],
+                json!({"fixed": "kept", "fingerprint": "f1", "channel": "stable"})
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // One question, one answer.
+    assert!(run(json!({"channel": "stable"}))
+        .unwrap_err()
+        .contains("not shown with its question"));
+    // Neither can a plain run skip the question.
+    assert!(run_action(deps, sid, "work", None, "release", true, None)
+        .unwrap_err()
+        .contains("question"));
+
+    let hidden = preview_action(deps, sid, "work", None, None, "sneaky").unwrap_err();
+    assert!(hidden.contains("does not show as itself"), "{hidden}");
+    assert!(preview_action(deps, sid, "work", None, None, "resync-work")
+        .unwrap_err()
+        .contains("does not ask"));
 }

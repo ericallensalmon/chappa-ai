@@ -159,3 +159,74 @@ describe("banners", () => {
     expect(parent.children.length).toBe(0);
   });
 });
+
+describe("actions on a section's rows", () => {
+  // A stack's Repos block: its worktrees with their own buttons, the repos
+  // the item lacks folded into one line, each with its Add.
+  const repos = (): ReturnType<typeof readSections> =>
+    readSections([
+      {
+        id: "repos",
+        title: "Repos",
+        rows: [{ label: "api", value: "task/ABC-1 · 1a2b3c4d", actions: [{ kind: "terminal", id: "terminal:api", label: "Terminal", cwd: "/w/api" }] }],
+        more: {
+          label: "+2 repositories not in this item",
+          rows: [
+            { label: "web", value: "not in this item", actions: [{ kind: "endpoint", id: "add-repo:web", label: "Add", mutates: true, confirm: "Add web", preview: true }] },
+            { label: "docs", value: "not in this item", actions: [{ kind: "endpoint", id: "add-repo:docs", label: "Add", mutates: true, confirm: "Add docs" }] },
+          ],
+        },
+      },
+    ]);
+  const judged = (): ipc.SourceActionDto[] => [
+    { action: { kind: "terminal", id: "terminal:api", label: "Terminal", cwd: "/w/api", command: [], env: {} }, verdict: ok, needsPrompt: false },
+    { action: { kind: "endpoint", id: "add-repo:web", label: "Add", mutates: true, confirm: "Add web", params: null, note: null, preview: true }, verdict: ok, needsPrompt: false },
+    { action: { kind: "endpoint", id: "add-repo:docs", label: "Add", mutates: true, confirm: "Add docs", params: null, note: null }, verdict: ok, needsPrompt: false },
+  ];
+
+  it("each row draws its own buttons, named for it, and the rest fold into one line that Enter opens", async () => {
+    const actions = vi.fn(async () => judged());
+    const b = new SectionsBlock(deps({ actions }));
+    b.update(repos(), ctx());
+    await FLUSH();
+    expect(actions).toHaveBeenCalledWith("fx", "work", "ABC-1");
+    const rows = [...b.el.querySelectorAll<HTMLElement>(".chappa-sec-row")];
+    const buttonsOf = (row: HTMLElement) => [...row.querySelectorAll<HTMLButtonElement>(".chappa-sec-row-actions .chappa-sv-action")];
+    expect(rows.map((r) => r.querySelector(".chappa-sec-label")!.textContent)).toEqual(["api", "web", "docs"]);
+    expect(buttonsOf(rows[0]).map((x) => [x.dataset.action, x.textContent, x.getAttribute("aria-label")])).toEqual([["terminal:api", "Terminal", "Terminal (api)"]]);
+    expect(buttonsOf(rows[1]).map((x) => [x.dataset.action, x.getAttribute("aria-label")])).toEqual([["add-repo:web", "Add (web)"]]);
+    expect(buttonsOf(rows[2]).map((x) => x.dataset.action)).toEqual(["add-repo:docs"]);
+    // No section-level button bar: the buttons are the rows'.
+    expect(b.el.querySelectorAll(".chappa-sec-body > .chappa-sv-actions")).toHaveLength(0);
+    // Folded by default; the toggle is a button (Enter and Space press it).
+    const toggle = b.el.querySelector<HTMLButtonElement>(".chappa-sec-more")!;
+    expect([toggle.tagName, toggle.textContent, toggle.getAttribute("aria-expanded")]).toEqual(["BUTTON", "▸ +2 repositories not in this item", "false"]);
+    expect(b.el.querySelector(".chappa-sec-more-rows")!.classList.contains("folded")).toBe(true);
+    toggle.click();
+    const opened = b.el.querySelector<HTMLButtonElement>(".chappa-sec-more")!;
+    expect([opened.textContent, opened.getAttribute("aria-expanded")]).toEqual(["▾ +2 repositories not in this item", "true"]);
+    expect(b.el.querySelector(".chappa-sec-more-rows")!.classList.contains("folded")).toBe(false);
+  });
+
+  it("without a target a row's buttons are drawn disabled with the reason, and Rust is not asked", () => {
+    const d = deps();
+    const b = new SectionsBlock(d);
+    b.update(repos(), ctx({ target: null, reason: "not here" }));
+    const btns = [...b.el.querySelectorAll<HTMLButtonElement>(".chappa-sec-row-actions .chappa-sv-action")];
+    expect(btns.map((x) => [x.textContent, x.disabled, x.title])).toEqual([
+      ["Terminal", true, "not here"],
+      ["Add", true, "not here"],
+      ["Add", true, "not here"],
+    ]);
+    expect(d.actions).not.toHaveBeenCalled();
+  });
+
+  it("reads a row's actions, and a section counts as carrying actions through its rows", async () => {
+    const [s] = repos();
+    expect(s.rows[0].actions?.map((a) => a.id)).toEqual(["terminal:api"]);
+    expect(s.more?.rows.map((r) => r.actions?.[0].id)).toEqual(["add-repo:web", "add-repo:docs"]);
+    const { sectionHasActions } = await import("./sections");
+    expect(sectionHasActions(s)).toBe(true);
+    expect(sectionHasActions(readSections([{ id: "x", title: "X", rows: [{ label: "a", value: "b" }] }])[0])).toBe(false);
+  });
+});

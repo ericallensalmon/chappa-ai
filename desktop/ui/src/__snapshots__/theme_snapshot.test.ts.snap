@@ -613,6 +613,13 @@ button.chappa-sv-group-head:hover{color:#e6e8ec;}
 .chappa-sv-action{border:1px solid #262a31;border-radius:4px;background:#16181d;color:#d6d8dc;font:11px system-ui,sans-serif;cursor:pointer;padding:1px 7px;}
 .chappa-sv-action:hover:not(:disabled){background:#1d232b;}
 .chappa-sv-action:disabled{color:#6b7280;cursor:default;}
+.chappa-sv-split{position:relative;display:inline-flex;}
+.chappa-sv-split > .chappa-sv-action:first-child{border-top-right-radius:0;border-bottom-right-radius:0;}
+.chappa-sv-split > .chappa-sv-more{margin-left:-1px;border-top-left-radius:0;border-bottom-left-radius:0;padding:1px 4px;}
+.chappa-sv-split > .chappa-sv-more[aria-expanded="true"]{background:#1d232b;}
+.chappa-sv-popup{position:absolute;top:100%;left:0;z-index:40;margin-top:2px;min-width:170px;max-width:320px;padding:4px;background:#16181d;border:1px solid #2a2e35;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:3px;}
+.chappa-sv-popup[hidden]{display:none;}
+.chappa-sv-popup .chappa-sv-action{text-align:left;white-space:nowrap;}
 .chappa-dt{min-width:0;}
 .chappa-dt-cols,.chappa-dt-row{display:grid;grid-template-columns:var(--dt-cols);column-gap:12px;}
 .chappa-dt-cols{position:sticky;top:-10px;z-index:2;background:#0d0e10;padding:6px 8px;border-bottom:1px solid #22252a;font:600 10px ui-monospace,monospace;letter-spacing:.06em;color:#8b949e;}
@@ -693,6 +700,7 @@ div.chappa-dt-group-head{cursor:default;}
 .chappa-sec-more:hover{color:#d6d8dc;}
 .chappa-sec-more-rows{display:flex;flex-direction:column;gap:3px;}
 .chappa-sec-more-rows.folded{display:none;}
+.chappa-sec-row > .chappa-sec-row-actions{margin-left:auto;flex-wrap:nowrap;}
 .chappa-banner{padding:6px 10px;border:1px solid #1f3a5c;border-radius:6px;background:#0e1724;color:#b8d4f5;font:12px system-ui,sans-serif;margin-bottom:8px;display:flex;flex-direction:column;gap:3px;}
 .chappa-banner[data-tone="warn"]{border-color:#5c4813;background:#1d1708;color:#f0d68a;}
 .chappa-banner[data-tone="bad"]{border-color:#5c1f1c;background:#1f0d0c;color:#f5b3ae;}

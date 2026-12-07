@@ -970,9 +970,10 @@ const tauriDataSafety: DataSafetyApi = {
  *  by adding its name here and its page to `ensureSourceView`. */
 const BUILT_VIEWS: readonly RailView[] = ["work", "prs", "attention", "environment"];
 
-const tauriSourceActions: Pick<SourceViewDeps, "actions" | "run" | "openLink" | "panel"> = {
+const tauriSourceActions: Pick<SourceViewDeps, "actions" | "run" | "preview" | "openLink" | "panel"> = {
   actions: (sourceId, view, key, owner) => ipc.sourceActions(sourceId, view, key, owner),
   run: ipc.sourceRunAction,
+  preview: ipc.sourcePreviewAction,
   openLink: ipc.openSourceLink,
   panel: ipc.sourcePanel,
 };
