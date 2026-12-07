@@ -129,8 +129,9 @@ fn cfg() -> ActorConfig {
 
 /// Wait until a predicate over the recorded payloads holds.
 fn wait_until<T>(mut pred: impl FnMut() -> Option<T>) -> T {
-    // Generous: a cold shell start on a loaded runner can take seconds.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Generous: a cold shell start on a loaded Windows runner has taken
+    // more than 15 s; a real hang still fails, only later.
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(value) = pred() {
             return value;
