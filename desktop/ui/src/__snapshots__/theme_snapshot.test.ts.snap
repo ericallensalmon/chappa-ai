@@ -282,6 +282,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-toast{background:#1b1d21;border:1px solid #f0b429;border-radius:6px;padding:7px 10px;color:#d6d8dc;font:12px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.5);cursor:pointer;}
 .chappa-rail-close:hover{color:#f85149;}
 .chappa-stack{flex:1 1 auto;display:flex;flex-direction:column;min-width:0;position:relative;}
+.chappa-stack-empty{margin:auto;padding:24px;max-width:420px;text-align:center;color:#8b949e;font:12px system-ui,sans-serif;}
 /* The project context menu's Remove entry is the destructive one. */
 .chappa-project-ctx-remove{color:#f85149;}
 .chappa-project-ctx-remove:hover{background:#2a1717;color:#ff7b72;}

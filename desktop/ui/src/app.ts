@@ -668,6 +668,20 @@ export type PaneTarget =
  *  opened from (which returns to what IT covered). */
 type PagePrev = { termId: number } | { pane: PaneTarget } | { view: RailView; prev: PagePrev } | null;
 
+/** The pane a scope last had on screen: a terminal, or a card. */
+type PaneMemo = { termId: number } | { pane: PaneTarget };
+
+/** `prev` with the pane it finally returns to swapped for `pane`; the views
+ *  it steps back through on the way stay. */
+function retarget(prev: PagePrev, pane: PagePrev): PagePrev {
+  return prev && "view" in prev ? { view: prev.view, prev: retarget(prev.prev, pane) } : pane;
+}
+
+/** The terminal or card `prev` finally returns to, past its views. */
+function innermostPane(prev: PagePrev): PagePrev {
+  return prev && "view" in prev ? innermostPane(prev.prev) : prev;
+}
+
 /**
  * Attention flag for an ACTIVE-section row — a small enum so task
  * 31's upgrade is additive:
@@ -1181,6 +1195,7 @@ const APP_CSS = `
 .chappa-toast{background:var(--ui-bg-menu);border:1px solid var(--ui-warn);border-radius:var(--ui-radius-md);padding:7px 10px;color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-sans);box-shadow:0 4px 16px var(--ui-shadow);cursor:pointer;}
 .chappa-rail-close:hover{color:var(--ui-danger);}
 .chappa-stack{flex:1 1 auto;display:flex;flex-direction:column;min-width:0;position:relative;}
+.chappa-stack-empty{margin:auto;padding:24px;max-width:420px;text-align:center;color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-sans);}
 /* The project context menu's Remove entry is the destructive one. */
 .chappa-project-ctx-remove{color:var(--ui-danger);}
 .chappa-project-ctx-remove:hover{background:var(--ui-danger-bg);color:var(--ui-danger-strong);}
@@ -1697,6 +1712,12 @@ export class App {
   /** Bumped per pane render, so a slow tail fetch never paints over the
    *  card of a row activated after it. */
   private paneSeq = 0;
+  /** The pane each scope (an open project's id, or null for the workspace)
+   *  last had on screen, so switching back to a project shows what was
+   *  being worked on there. Session only: term ids do not outlive the app. */
+  private readonly lastPane = new Map<number | null, PaneMemo>();
+  /** What the stack says while it shows no pane. */
+  private readonly stackEmpty: HTMLElement;
   /** The line above an exited panel: what happened + the start action. */
   private readonly frozenStrip: FrozenStrip;
   /** The project AGENTS header's add button + menu (Ctrl+T on a project
@@ -2244,6 +2265,10 @@ export class App {
     // the panel shrinks under it rather than being covered.
     this.frozenStrip = new FrozenStrip();
     this.stack.appendChild(this.frozenStrip.el);
+    this.stackEmpty = document.createElement("div");
+    this.stackEmpty.className = "chappa-stack-empty";
+    this.stackEmpty.hidden = true;
+    this.stack.appendChild(this.stackEmpty);
 
     // The per-command context menu. Built once, reused by every row;
     // it lives in the app root (not document.body) so it tears down with the
@@ -3141,7 +3166,9 @@ export class App {
     if (this.activeId === id) {
       // Same panel re-clicked: the click just moved DOM focus off the
       // terminal's textarea — give it back so typing works.
-      this.entries.get(id)?.panel.focusInput();
+      const again = this.entries.get(id);
+      again?.panel.focusInput();
+      if (again) this.showOwner(this.scopeOf(again));
       return;
     }
     this.hideRecordPane();
@@ -3181,7 +3208,158 @@ export class App {
         }
       }
     }
+    this.rememberShown(id);
     this.renderRail();
+  }
+
+  /** Terminal `id` is the pane on screen: its scope remembers it, and the
+   *  sidebar shows the project it belongs to. */
+  private rememberShown(id: number): void {
+    const shown = this.entries.get(id);
+    if (!shown) return;
+    const scope = this.scopeOf(shown);
+    this.lastPane.set(scope, { termId: id });
+    this.showOwner(scope);
+  }
+
+  // --- which project the pane on screen belongs to -----------------
+
+  /** The scope a pane lives in, the way the sidebar files it: its open
+   *  project, or null for the workspace (plain shells, workspace commands,
+   *  unbound agents, and anything of a project that is not open). */
+  private scopeOf(entry: RailEntry): number | null {
+    return this.openScope(this.centerAttribution(entry).projectId);
+  }
+
+  /** `projectId` when that project is open, else the workspace (null). */
+  private openScope(projectId: number | null): number | null {
+    return projectId !== null && this.openProjects.has(projectId) ? projectId : null;
+  }
+
+  /** The pane on screen belongs to `scope`: when that is an open project
+   *  other than the expanded one, expand it (without moving the pane), so
+   *  the sidebar header always names the project of the pane being typed
+   *  into. A workspace pane leaves the expanded project as it is. */
+  private showOwner(scope: number | null): void {
+    if (scope !== null && scope !== this.expandedProjectId) this.expandProject(scope, { follow: false });
+  }
+
+  /** What `scope` shows when it comes to the front: the pane it last had on
+   *  screen while that is still there, else its top running agent (the
+   *  first live row in its AGENTS order), else nothing. A remembered card
+   *  whose row has a terminal again answers that terminal. */
+  private scopePick(scope: number | null): { termId: number } | { pane: PaneTarget } | null {
+    const memo = this.lastPane.get(scope);
+    if (memo !== undefined) {
+      if ("termId" in memo) {
+        const entry = this.entries.get(memo.termId);
+        if (entry && this.scopeOf(entry) === scope) return memo;
+      } else if (this.paneView(memo.pane) && this.openScope(this.paneScope(memo.pane)) === scope) {
+        const termId = this.paneTerminal(memo.pane);
+        return termId !== null ? { termId } : memo;
+      }
+    }
+    const top = this.topRunningAgent(scope);
+    return top === null ? null : { termId: top };
+  }
+
+  /** The terminal attached to a card's row, or null. */
+  private paneTerminal(target: PaneTarget): number | null {
+    const termId =
+      target.kind === "command"
+        ? (this.rowFor(target.projectId, target.name)?.termId ?? null)
+        : target.kind === "workspace-command"
+          ? (this.wsCmds.get(target.name)?.termId ?? null)
+          : this.liveTermOf(target.recordId);
+    return termId !== null && this.entries.has(termId) ? termId : null;
+  }
+
+  /** The first running agent of `scope` in its AGENTS section's order
+   *  (favorites first, children under their parent), or null. */
+  private topRunningAgent(scope: number | null): number | null {
+    const rows: Array<[number, RailEntry]> = [];
+    for (const [id, entry] of this.entries) {
+      if (entry.kind === "agent" && this.scopeOf(entry) === scope) rows.push([id, entry]);
+    }
+    for (const { item } of forestRows(this.agentItems(rows, []), this.liveTermOf)) {
+      if (item.type === "entry" && isLive(item.entry.status)) return item.id;
+    }
+    return null;
+  }
+
+  /**
+   * Bring `scope`'s pane to the front after a switch (see {@link scopePick}).
+   * With nothing to show, a workspace pane on screen stays (it belongs to no
+   * project, so it is never another project's); any other pane steps back
+   * and the stack says so. A page on screen (the dashboard, a view) stays
+   * where it is; the same choice applies to what its back arrow returns to.
+   * Either way keyboard focus never stays in a terminal of another scope.
+   */
+  private followScope(scope: number | null): void {
+    const pick = this.scopePick(scope);
+    const settle = (shown: PagePrev): PagePrev => (pick === null && this.isWorkspacePane(shown) ? shown : pick);
+    if (this.dashboard?.active) {
+      this.dashboardPrev = retarget(this.dashboardPrev, settle(innermostPane(this.dashboardPrev)));
+      this.dashboard.setBackTo(this.backToText(this.dashboardPrev));
+    } else if (this.openViewName !== null) {
+      this.projectsPlace = settle(this.projectsPlace);
+      this.viewPrev = retarget(this.viewPrev, settle(innermostPane(this.viewPrev)));
+      this.sourcePage(this.openViewName)?.setBackTo(this.backToText(this.viewPrev));
+    } else {
+      const shown: PagePrev =
+        this.paneFor !== null ? { pane: this.paneFor } : this.activeId !== null ? { termId: this.activeId } : null;
+      const next = settle(shown);
+      if (next === null) {
+        this.stepBackForPage();
+        this.renderRail();
+      } else if (next !== shown) {
+        this.returnTo(next);
+      }
+    }
+    this.dropForeignFocus();
+  }
+
+  /** Whether `shown` is a terminal or card of the workspace. */
+  private isWorkspacePane(shown: PagePrev): boolean {
+    if (!shown || "view" in shown) return false;
+    if ("pane" in shown) return this.paneView(shown.pane) !== null && this.openScope(this.paneScope(shown.pane)) === null;
+    const entry = this.entries.get(shown.termId);
+    return entry !== undefined && this.scopeOf(entry) === null;
+  }
+
+  /** Blur a terminal that holds keyboard focus but is not the one on
+   *  screen: typing must never land in a pane the user cannot see. */
+  private dropForeignFocus(): void {
+    const focused = typeof document !== "undefined" ? document.activeElement : null;
+    if (!(focused instanceof HTMLElement)) return;
+    for (const [id, entry] of this.entries) {
+      if (id !== this.activeId && entry.host.contains(focused)) {
+        focused.blur();
+        return;
+      }
+    }
+  }
+
+  /** After the pane on screen went away: the newest other pane of what the
+   *  sidebar shows (the expanded project or the workspace), else nothing.
+   *  Never a pane of a collapsed project, which would switch projects. */
+  private showAfterClose(): void {
+    const ids: number[] = [];
+    for (const [id, entry] of this.entries) {
+      const scope = this.scopeOf(entry);
+      if (scope === null || scope === this.expandedProjectId) ids.push(id);
+    }
+    if (ids.length > 0) this.activate(ids[ids.length - 1]);
+  }
+
+  /** The stack's empty state: shown while no terminal, card or page is. */
+  private syncStackEmpty(): void {
+    const empty = this.activeId === null && this.paneFor === null && !this.dashboard?.active && this.openViewName === null;
+    this.stackEmpty.hidden = !empty;
+    if (!empty) return;
+    const id = this.expandedProjectId;
+    const where = id === null ? "the workspace" : `“${this.projects.get(id)?.name ?? `project ${id}`}”`;
+    this.stackEmpty.textContent = `Nothing open in ${where}. Pick a command, terminal or agent in the sidebar.`;
   }
 
   /** Ctrl+PgUp/PgDn cycle, wrapping. */
@@ -3398,11 +3576,11 @@ export class App {
     if (this.activeId === id) {
       this.activeId = null;
       if (rec) {
-        // The row is still there, so its pane stays in front: the card.
-        this.showRecordPane({ kind: "record", recordId: rec.recordId });
+        // The row is still there, so its pane stays in front: the card. Not
+        // remembered: a pane that was closed is gone for a later switch back.
+        this.showRecordPane({ kind: "record", recordId: rec.recordId }, { remember: false });
       } else {
-        const ids = [...this.entries.keys()];
-        if (ids.length > 0) this.activate(ids[ids.length - 1]);
+        this.showAfterClose();
       }
     }
     this.renderRail();
@@ -4023,7 +4201,7 @@ export class App {
       return;
     }
     if (entry.projectId !== null && this.openProjects.has(entry.projectId)) {
-      this.expandProject(entry.projectId);
+      this.expandProject(entry.projectId, { follow: !this.entries.has(entry.termId) });
     }
     if (this.entries.has(entry.termId)) this.activate(entry.termId);
   }
@@ -4207,6 +4385,7 @@ export class App {
     // The strip follows the shown entry's status the same way.
     this.renderFrozenStrip();
     this.syncCommandSelection();
+    this.syncStackEmpty();
   }
 
   /** Whether a command card's pane is the one on screen: its live pane is
@@ -4866,6 +5045,10 @@ export class App {
     // panel kinds so the rail row is right from the first render.
     const adopt = (id: number, panel: PanelHost): void => {
       const resp = response!;
+      // `onCreated` activates the pane while it still looks like a plain
+      // shell, which would file it as the workspace's; what the workspace
+      // remembered is put back below once the agent's project is known.
+      const workspacePane = this.lastPane.get(null);
       this.onCreated(id, panel, host, resp.name);
       const entry = this.entries.get(id);
       if (!entry) return;
@@ -4898,6 +5081,14 @@ export class App {
           parent_id: resp.agent.parent_process_id ?? null,
         });
       }
+      // The pane was activated before it was known to be this project's
+      // agent: file it under its project now.
+      const filed = this.entries.get(id);
+      if (filed && this.scopeOf(filed) !== null) {
+        if (workspacePane) this.lastPane.set(null, workspacePane);
+        else this.lastPane.delete(null);
+      }
+      if (this.activeId === id) this.rememberShown(id);
       this.renderRail();
       // The spawn's container probe carries the mounts: from here on the
       // agent's container paths map to the host. Synchronous with `onCreated`,
@@ -5867,8 +6058,10 @@ export class App {
 
   /** Front the record card: every real panel deactivates (the stack must not
    *  keep showing the previous row), the target's row takes the active
-   *  marker, and the newest run's tail is fetched under the card. */
-  private showRecordPane(target: PaneTarget): void {
+   *  marker, and the newest run's tail is fetched under the card. The card
+   *  is what its scope remembers having on screen unless `remember` is
+   *  false (a card that only stands in for a pane just closed). */
+  private showRecordPane(target: PaneTarget, opts: { remember?: boolean } = {}): void {
     const built = this.paneView(target);
     if (!built) return;
     this.hideDashboard();
@@ -5883,6 +6076,9 @@ export class App {
     const seq = ++this.paneSeq;
     pane.show(built.view);
     pane.setActive(true);
+    const scope = this.openScope(this.paneScope(target));
+    if (opts.remember !== false) this.lastPane.set(scope, { pane: target });
+    this.showOwner(scope);
     this.renderRail();
     if (built.recordId) void this.loadPaneRun(target, built.recordId, seq);
   }
@@ -6235,9 +6431,14 @@ export class App {
   /** Show what a page covered (its back arrow's target). A view that left
    *  the rail meanwhile is skipped for what it covered. */
   private returnTo(prev: PagePrev): void {
-    if (!prev) return;
+    if (!prev) {
+      // Nothing to return to: the stack's empty state, not a blank.
+      this.syncStackEmpty();
+      return;
+    }
     if ("termId" in prev) {
       if (this.entries.has(prev.termId)) this.activate(prev.termId);
+      else this.syncStackEmpty();
       return;
     }
     if ("pane" in prev) {
@@ -6464,7 +6665,7 @@ export class App {
     const target = parseDashKey(key);
     if (!target) return;
     if (target.kind === "cmd") {
-      this.expandProject(target.projectId);
+      this.expandProject(target.projectId, { follow: false });
       this.activateProcess(target.projectId, target.name);
     } else if (target.kind === "ws") {
       const row = this.wsCmds.get(target.name);
@@ -6474,13 +6675,13 @@ export class App {
     } else if (target.kind === "rec") {
       const rec = this.records.get(target.recordId);
       if (!rec) return;
-      if (rec.projectId !== null && this.openProjects.has(rec.projectId)) this.expandProject(rec.projectId);
+      if (rec.projectId !== null && this.openProjects.has(rec.projectId)) this.expandProject(rec.projectId, { follow: false });
       this.activateRecord(rec.recordId);
     } else {
       const entry = this.entries.get(target.termId);
       if (!entry) return;
       const project = entry.agent?.projectId ?? entry.projectShell?.projectId ?? null;
-      if (project !== null && this.openProjects.has(project)) this.expandProject(project);
+      if (project !== null && this.openProjects.has(project)) this.expandProject(project, { follow: false });
       this.activate(target.termId);
     }
   }
@@ -6870,8 +7071,7 @@ export class App {
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
-        const ids = [...this.entries.keys()];
-        if (ids.length > 0) this.activate(ids[ids.length - 1]);
+        this.showAfterClose();
       }
     }
     if (row.panel) {
@@ -7229,8 +7429,7 @@ export class App {
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
-        const ids = [...this.entries.keys()];
-        if (ids.length > 0) this.activate(ids[ids.length - 1]);
+        this.showAfterClose();
       }
     }
     if (row.panel) {
@@ -7314,8 +7513,14 @@ export class App {
    * Expand one OPEN project: it renders the full section, the previously
    * expanded one collapses to a summary row. Switching is expand/collapse
    * only, nothing stops — no lifecycle call anywhere on this path.
+   *
+   * The pane follows the project (see {@link followScope}): its remembered
+   * pane, else its top running agent, else nothing. `follow: false` is for
+   * a caller about to front a pane of this project itself (a jump from an
+   * ACTIVE row, the dashboard, a notification), so nothing else is shown —
+   * and activated, clearing its badges — on the way.
    */
-  expandProject(id: number): void {
+  expandProject(id: number, opts: { follow?: boolean } = {}): void {
     const state = this.openProjects.get(id);
     if (!state || this.expandedProjectId === id) return;
     this.expandedProjectId = id;
@@ -7340,6 +7545,7 @@ export class App {
     // project's AGENTS section) the moment the switch happens. The sig
     // guards make the re-derivation of the other subsections a no-op.
     this.renderRail();
+    if (opts.follow !== false) this.followScope(id);
   }
 
   /**
@@ -7349,7 +7555,9 @@ export class App {
    * place. Reached by clicking the ringed badge again (a pressed toggle);
    * clicking any badge or summary row expands again. Closing a project
    * still expands the most recently opened remaining one, so this is the
-   * one path to the no-project view while projects are open.
+   * one path to the no-project view while projects are open. The pane
+   * follows to the workspace's own (a project's pane is not left in front
+   * while no project is named).
    */
   collapseProject(): void {
     if (this.expandedProjectId === null) return;
@@ -7363,6 +7571,7 @@ export class App {
     // Bound agents fall back to the workspace list when no project is
     // expanded — the same re-derivation expandProject triggers.
     this.renderRail();
+    this.followScope(null);
   }
 
   /**
@@ -8327,7 +8536,7 @@ export class App {
    *  what clears the badge, so attention clears exactly here (rule,
    *  no parallel store). */
   private activateActiveRow(row: ActiveRow): void {
-    if (row.projectId !== null) this.expandProject(row.projectId);
+    if (row.projectId !== null) this.expandProject(row.projectId, { follow: false });
     if (row.kind === "process" && row.projectId !== null && row.processName !== null) {
       // Re-resolved by (projectId, name) — a captured termId could predate a
       // respawn (the keying rule).
