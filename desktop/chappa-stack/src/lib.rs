@@ -33,6 +33,7 @@
 //! | [`timeouts`] | the per-step time limits |
 //! | [`world`] | every outside tool as a shareable trait object, real or fake |
 //! | [`bind`] | `bind`: record the item a slot works on, without an up, with who asked |
+//! | [`activate`] | Activate in one confirm: the item's real branches, matched to the stack's repos by remote or alias, worktrees taken over, then bind and Up |
 //! | [`workspaces`] | item workspaces: Start work, worktrees, activate, archive, drift, served as overlays on a tracker's Work rows |
 //! | [`local_status`] | an item's local workflow on its overlay: the status block, moves, approvals, the tracker-status banner |
 //! | [`states`] | saved stack states: save (snapshot hooks), prune, resume (exists, restore, recipe replay), the automatic save before destructive verbs, the volume guard |
@@ -40,6 +41,7 @@
 //! | [`reviews`] | PR review workspaces: a PR head checked out under `reviews/`, a slot brought up from it, the panel |
 
 pub mod actions;
+pub mod activate;
 pub mod background;
 pub mod bind;
 pub mod commands;

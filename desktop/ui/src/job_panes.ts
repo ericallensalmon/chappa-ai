@@ -43,9 +43,12 @@ export function jobLabel(job: ipc.SourceJobDto): string {
   return job.label?.trim() || job.actionId;
 }
 
-/** The toast when a job ended `done`. */
+/** The toast when a job ended `done`: what it came to when its source says
+ *  (a stopped stack that stayed stopped must not read as one that came up),
+ *  else "done". */
 export function doneText(job: ipc.SourceJobDto): string {
-  return `${jobLabel(job)}: done. Its log stays in Environment ▸ Last job's log.`;
+  const what = job.summary?.trim() || "done";
+  return `${jobLabel(job)}: ${what}. Its log stays in Environment ▸ Last job's log.`;
 }
 
 /** The running job whose pane is `termId`, if any. */

@@ -4703,6 +4703,89 @@ describe("App chappa.yml write-back — the full command menu", () => {
     root.remove();
   });
 
+  it("a chappa.yml that stops loading is flagged on the page, the rail and Needs you, announced once per content, and cleared when it loads", async () => {
+    const { root, app } = await openedProject();
+    const d = ymlDrive(app);
+    const notices = () => centerOf(app).entries.filter((e) => e.title.endsWith("is not loaded"));
+    const needsYouRows = () =>
+      ((app as unknown as { needsYouModel: { sections: Array<{ id: string; rows: Array<{ counted: boolean; local?: { label: string } }> }> } | null })
+        .needsYouModel?.sections ?? []).find((sec) => sec.id === "file-problems")?.rows ?? [];
+    const problem: ipc.FileProblemDto = {
+      kind: "project",
+      file: "/p/chappa.yml",
+      message: "chappa.yml: processes.web: missing field `command` at line 3 column 5",
+      hint: "Every command needs a `command:` line.",
+      key: null,
+      line: 3,
+      contentHash: "h1",
+    };
+    await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem });
+    const block = root.querySelector<HTMLElement>(".chappa-project-yml-error .chappa-file-problem")!;
+    expect(block.getAttribute("role")).toBe("alert");
+    expect(block.textContent).toContain("This file is not loaded: nothing from it runs until it is fixed.");
+    expect(block.textContent).toContain("Every command needs a `command:` line.");
+    expect(block.textContent).toContain("/p/chappa.yml:3");
+    expect(block.querySelector('[data-action="openProblemFile"]')).not.toBeNull();
+    const tile = root.querySelector<HTMLElement>('.chappa-badge-bar-item[data-id="1"]')!;
+    expect(tile.classList.contains("file-problem")).toBe(true);
+    expect(tile.querySelector(".chappa-file-problem-marker")).not.toBeNull();
+    expect(needsYouRows().map((r) => [r.counted, r.local?.label])).toEqual([[true, "Open file"]]);
+    expect(notices().length).toBe(1);
+
+    // The same content again (another reload of the unchanged file): no
+    // second notification. Changed but still broken: one more.
+    await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem });
+    expect(notices().length).toBe(1);
+    await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem: { ...problem, contentHash: "h2" } });
+    expect(notices().length).toBe(2);
+
+    // A fixed version loads: everything clears.
+    await d.applyYmlReloaded({ project_id: 1, error: null });
+    await FLUSH();
+    expect(root.querySelector(".chappa-file-problem")).toBeNull();
+    expect(tile.isConnected ? tile.classList.contains("file-problem") : false).toBe(false);
+    expect(root.querySelector(".chappa-badge-bar-item .chappa-file-problem-marker")).toBeNull();
+    expect(needsYouRows()).toEqual([]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a workspace file that is not loaded marks the rail's Workspace title and is listed in Needs you", async () => {
+    const { root, app } = await openedProject();
+    const w = app as unknown as { applyWorkspaceFile(s: ipc.WorkspaceFileStatusDto): Promise<void> };
+    const problem: ipc.FileProblemDto = {
+      kind: "workspace",
+      file: "/w/team.yml",
+      message: "team.yml: a workspace file holds only name, processes, secretScan, stacks; `icon` is not allowed here",
+      hint: "`icon` belongs in a project's chappa.yml, not in a workspace file: move it there or remove it.",
+      key: "icon",
+      line: 4,
+      contentHash: "w1",
+    };
+    const status: ipc.WorkspaceFileStatusDto = {
+      setting: "/w/team.yml",
+      path: "/w/team.yml",
+      name: null,
+      error: problem.message,
+      problem,
+      trusted: false,
+      trustHash: null,
+      prompt: null,
+      clashes: [],
+    };
+    await w.applyWorkspaceFile(status);
+    const marker = root.querySelector<HTMLElement>(".chappa-workspace-header .chappa-file-problem-marker")!;
+    expect(marker.title).toContain("belongs in a project's chappa.yml");
+    const titles = centerOf(app).entries.map((e) => e.title);
+    expect(titles).toContain("The workspace file is not loaded");
+    await w.applyWorkspaceFile(status);
+    expect(centerOf(app).entries.filter((e) => e.title === "The workspace file is not loaded").length).toBe(1);
+    await w.applyWorkspaceFile({ ...status, error: null, problem: null, trustHash: "t", trusted: true });
+    expect(root.querySelector(".chappa-workspace-header .chappa-file-problem-marker")).toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
   it("a reload keeps surviving rows' panels, disposes vanished ones, and follows the file order", async () => {
     const { api, root, app } = await openedProject();
     const d = ymlDrive(app);

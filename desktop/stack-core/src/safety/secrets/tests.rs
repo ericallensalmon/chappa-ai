@@ -217,12 +217,44 @@ fn build_context_honours_dockerignore_only_when_asked() {
     assert_eq!(files.files.len(), 1, "no .dockerignore excludes nothing");
 }
 
+/// A scan stopped by the total cap carries the folders that made it that
+/// large; a scan that read everything carries none.
+#[test]
+fn a_scan_that_reaches_the_size_limit_names_the_largest_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "a.txt", "x\n");
+    write(root, "data/big.csv", &"x".repeat(300));
+    write(root, "out/gen.txt", &"x".repeat(200));
+    let target = ScanTarget::WorkingTree {
+        root: root.to_path_buf(),
+        excludes: vec![],
+    };
+    let capped = ListLimits {
+        max_total_bytes: 250,
+        ..no_git()
+    };
+    let report = scan(&Fake::default(), &target, &capped, &Baseline::default()).unwrap();
+    let named: Vec<&str> = report
+        .largest_folders
+        .iter()
+        .map(|f| f.folder.as_str())
+        .collect();
+    assert_eq!(named, ["data", "out", ""], "{report:?}");
+    let full = scan(&Fake::default(), &target, &no_git(), &Baseline::default()).unwrap();
+    assert!(full.largest_folders.is_empty());
+    assert!(!serde_json::to_string(&full)
+        .unwrap()
+        .contains("largestFolders"));
+}
+
 #[test]
 fn files_target_passes_only_the_surviving_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("r");
     write(&root, "a.txt", "x\n");
     write(&root, "b.log", "x\n");
+    write(&root, "Cargo.toml", "[package]\n");
     write(&root, "target/c.txt", "x\n");
     let fake = Fake {
         answer: vec![src("r", "a.txt", 2)],
@@ -767,7 +799,7 @@ fn leaky_repo(dir: &Path) -> PathBuf {
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     let token = planted_token();
-    write(&repo, ".gitignore", ".env\n");
+    write(&repo, ".gitignore", ".env\ntarget/\n");
     write(&repo, "src/main.rs", "fn main() {}\n");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "base"]);
@@ -1295,6 +1327,87 @@ fn real_gitleaks_layers_a_project_config_on_the_app_config_or_the_settings_one()
     assert!(found.contains(&("house-marker".into(), 4)), "{found:?}");
     assert!(found.contains(&("github-pat".into(), 2)), "{found:?}");
     assert!(!found.iter().any(|(_, l)| *l == 1), "{found:?}");
+    assert!(
+        found.contains(&("inline-credential-assignment".into(), 3)),
+        "the app's own rule stays under a Settings config too: {found:?}"
+    );
+}
+
+/// A Settings config extends the app's rules instead of replacing them: a
+/// repository's own `.gitleaks.toml` named there still lets the app's
+/// inline-credential rule fire, while its allowlist lets its known value and
+/// its fixtures through. Real gitleaks.
+#[test]
+fn real_gitleaks_keeps_the_built_in_rules_under_a_settings_config_and_honours_its_allowlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let Some(mut scanner) = real_gitleaks(&work) else {
+        return;
+    };
+    let root = dir.path().join("tree");
+    // Assembled at run time: no source line holds a credential.
+    let known = planted_token();
+    let pw = ["Zq", "84", "hk", "Lw"].concat();
+    write(
+        &root,
+        "f.txt",
+        &format!("sample = {known}\nDB_PASSWORD={pw}\n"),
+    );
+    write(&root, "fixtures/k.txt", &format!("DB_PASSWORD={pw}\n"));
+    let files = [PathBuf::from("f.txt"), PathBuf::from("fixtures/k.txt")];
+    let rules = |s: &GitleaksScanner| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = s
+            .scan_files(&root, &files)
+            .unwrap()
+            .into_iter()
+            .map(|f| match f.location {
+                Location::Source { file, line, .. } => (
+                    f.rule,
+                    format!("{}:{}", file.display(), line.unwrap_or(0)).replace('\\', "/"),
+                ),
+                _ => unreachable!(),
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    // The built-in rules alone find all three.
+    let alone = rules(&scanner);
+    assert!(
+        alone.contains(&(
+            "inline-credential-assignment".into(),
+            "fixtures/k.txt:1".into()
+        )),
+        "{alone:?}"
+    );
+    assert!(alone.iter().any(|(_, at)| at == "f.txt:1"), "{alone:?}");
+
+    // A repository's config, as a Settings config, in the older single
+    // allowlist form (gitleaks refuses it beside the app's list form, so
+    // layering must turn it into one entry of the list).
+    let settings = dir.path().join("repo.gitleaks.toml");
+    std::fs::write(
+        &settings,
+        format!(
+            "title = \"repo\"\n[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''^fixtures/''']\nregexes = ['''^{known}$''']\n"
+        ),
+    )
+    .unwrap();
+    scanner.config = Some(settings);
+    let found = rules(&scanner);
+    assert!(
+        found.contains(&("inline-credential-assignment".into(), "f.txt:2".into())),
+        "the app's inline-credential rule still fires: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, at)| at.starts_with("fixtures/")),
+        "the config's path allowlist is honoured: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, at)| at == "f.txt:1"),
+        "its allowlist lets the known value through: {found:?}"
+    );
 }
 
 // ------------------------------------------- what the scanned tree controls
@@ -1427,4 +1540,38 @@ fn the_commit_scan_log_options_turn_off_what_the_repository_configures() {
         super::gitleaks::commit_log_opts("abc1234..HEAD"),
         "--log-opts=--text --no-textconv --no-ext-diff --end-of-options abc1234..HEAD"
     );
+}
+
+#[test]
+fn rules_read_in_plain_words_and_unknown_ones_as_their_id() {
+    assert_eq!(rule_words("generic-api-key"), "API key");
+    assert_eq!(
+        rule_words("inline-credential-assignment"),
+        "credential in a setting"
+    );
+    assert_eq!(rule_words("github-fine-grained-pat"), "GitHub token");
+    assert_eq!(rule_words("private-key"), "private key");
+    assert_eq!(rule_words("house_marker-rule"), "house marker rule");
+}
+
+#[test]
+fn a_file_under_a_test_or_fixture_folder_is_marked_by_its_folders_only() {
+    for yes in [
+        "test/a.env",
+        "src/Tests/config.json",
+        "pkg/__fixtures__/key.pem",
+        "a/testdata/b/c.txt",
+        "spec/x.rb",
+    ] {
+        assert!(in_test_folder(yes), "{yes}");
+    }
+    for no in [
+        "test.env",
+        "src/main.rs",
+        "latest/a.txt",
+        "contest/a",
+        ".env",
+    ] {
+        assert!(!in_test_folder(no), "{no}");
+    }
 }

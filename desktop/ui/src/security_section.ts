@@ -2,16 +2,22 @@
 // agent launches. A credential in the folder an agent is about to read (a
 // committed key, an untracked .env, a token in a config file) is one `cat`
 // away from its context and its provider's logs, so the folder is scanned
-// first — untracked and ignored files included, values redacted.
+// first — what git would carry plus ignored files named like credential
+// files (.env, keys), build output left out, values redacted.
 //
 // Three controls, all committed on change like every other setting:
 // - the switch, three-valued: Automatic (on when gitleaks is installed, the
 //   default), Always on, Off — a project can override it from its own row;
 // - the policy: block the launch until fixed or acknowledged (default), or
 //   launch and warn;
-// - the gitleaks path, empty for the one on PATH.
+// - the gitleaks path, empty for the one on PATH;
+// - the gitleaks config, which is added to the built-in rules, never in
+//   place of them.
 // The hint under the switch says what Automatic resolves to right now,
-// which `secret_scan_info` answers from Rust (the webview cannot see PATH).
+// which `secret_scan_info` answers from Rust (the webview cannot see PATH),
+// and the list under the config says which configs are in effect: the
+// built-in rules always, then the Settings config, the workspace file's and
+// the projects' own, each added on top of the ones before it.
 
 import * as ipc from "./ipc";
 import { SECRET_SCAN_POLICIES, type Settings, type SettingsStore } from "./settings";
@@ -58,6 +64,19 @@ export function switchHint(setting: boolean | null, info: ipc.ScannerInfoDto | n
 export const CONFIG_REFUSED =
   "Not saved: this file is inside an open project folder. Use the project's own config through chappa.yml (secretScan: { config: <path> }), which is trusted like a command.";
 
+const LAYER_LABELS: Record<ipc.ConfigInEffectDto["layer"], string> = {
+  "built-in": "Built-in rules",
+  settings: "This setting",
+  workspace: "Workspace file",
+  projects: "Projects",
+};
+
+/** One line per config in effect: `Built-in rules: …`, `This setting
+ *  (/p/g.toml): …`. */
+export function configLines(configs: ipc.ConfigInEffectDto[]): string[] {
+  return configs.map((c) => `${LAYER_LABELS[c.layer]}${c.path ? ` (${c.path})` : ""}: ${c.detail}`);
+}
+
 export const POLICY_LABELS: Record<ipc.SecretScanPolicy, string> = {
   "block-agents": "Block the launch until fixed or acknowledged",
   warn: "Launch and warn",
@@ -80,6 +99,8 @@ export class SecuritySection {
   private readonly programInput: HTMLInputElement;
   private readonly configInput: HTMLInputElement;
   private readonly configHint: HTMLDivElement;
+  /** Which configs are in effect, bottom layer first. */
+  private readonly configsList: HTMLDivElement;
   /** Why the last config typed here was not saved, until the next change. */
   private configRefusedNow: string | null = null;
   private info: ipc.ScannerInfoDto | null = null;
@@ -96,8 +117,9 @@ export class SecuritySection {
     this.element.appendChild(this.gate.element);
     const section = settingsSection(
       "SECRETS",
-      "Before an agent launches, the folder it will work in is scanned for credentials — untracked and " +
-        "ignored files included, values never shown. A finding names the file and the rule.",
+      "Before an agent launches, the folder it will work in is scanned for credentials — tracked and " +
+        "untracked files, ignored ones named like credential files (.env, keys), not build output; " +
+        "values never shown. A finding names the file and the rule.",
     );
 
     this.switchSelect = document.createElement("select");
@@ -175,15 +197,22 @@ export class SecuritySection {
     const configRow = settingsRow(
       "gitleaks config",
       this.configInput,
-      "Empty uses gitleaks' default rules plus rules for passwords, tokens and keys written inline in commands. " +
+      "Every scan uses gitleaks' default rules plus rules for passwords, tokens and keys written inline in commands; " +
+        "a config named here is added to them (its rules added, its allowlists applied on top), never in place of them. " +
         "A .gitleaks.toml or .gitleaksignore inside a scanned folder is never used. " +
-        "A project keeps its own config through chappa.yml (secretScan: { config: <path> }), trusted like a command; it is used ahead of this one.",
+        "A project or the workspace file keeps its own config through secretScan: { config: <path> }, trusted like a command; it is added on top of this one.",
     );
     this.configHint = document.createElement("div");
     this.configHint.className = "chappa-security-config-hint";
     this.configHint.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-notice);line-height:1.45;flex:1 1 100%;";
     this.configHint.dataset.role = "configHint";
     configRow.appendChild(this.configHint);
+    this.configsList = document.createElement("div");
+    this.configsList.className = "chappa-security-configs";
+    this.configsList.dataset.role = "configsInEffect";
+    this.configsList.style.cssText =
+      "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.45;flex:1 1 100%;display:flex;flex-direction:column;gap:2px;";
+    configRow.appendChild(this.configsList);
     section.card.appendChild(configRow);
 
     this.element.appendChild(section.element);
@@ -232,5 +261,23 @@ export class SecuritySection {
     this.switchHint.textContent = switchHint(s.secretScanBeforeAgents, this.info);
     this.configHint.textContent =
       this.configRefusedNow ?? (this.info?.configRefused ? `Not used: ${this.info.configRefused}.` : "");
+    this.renderConfigs(this.info?.configs ?? []);
+  }
+
+  private renderConfigs(configs: ipc.ConfigInEffectDto[]): void {
+    this.configsList.textContent = "";
+    if (!configs.length) return;
+    const head = document.createElement("div");
+    head.textContent = "In effect, each added on top of the ones before it:";
+    head.style.cssText = "color:var(--ui-text-secondary);";
+    this.configsList.appendChild(head);
+    configLines(configs).forEach((text, i) => {
+      const line = document.createElement("div");
+      line.dataset.layer = configs[i].layer;
+      line.dataset.state = configs[i].state;
+      line.textContent = `• ${text}`;
+      if (configs[i].state !== "used") line.style.color = "var(--ui-notice)";
+      this.configsList.appendChild(line);
+    });
   }
 }

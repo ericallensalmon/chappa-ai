@@ -1,6 +1,13 @@
-//! The project's own gitleaks config (`chappa.yml` `secretScan.config`) as
-//! part of the project's trust, and which config the app's pre-agent scan
-//! and the stack runners use.
+//! The project's own gitleaks config (`chappa.yml` `secretScan.config`, and
+//! the same key in the shared workspace file) as part of that file's trust,
+//! and which config the app's pre-agent scan and the stack runners use.
+//!
+//! Where each applies: a project's config is used by the project's
+//! pre-agent scans and by the stack runner the project starts; the
+//! workspace file's by the stack runner the workspace file starts, so for
+//! the worktrees of the workspace's stacks. Both are layered on the
+//! built-in rules and the Settings config (see stack-core's
+//! `safety::secrets::config::compose`).
 //!
 //! The file sits in the tree it configures the scan of, so it is trusted
 //! like a command (see stack-core's `safety::secrets::config` for the rules
@@ -122,14 +129,21 @@ impl ScanConfigSource {
         }
     }
 
-    /// The trust prompt's entry: what the file is for, any rule it fails,
-    /// the files it skips entirely, then its text, or the lines that
-    /// changed since `last_trusted` (the text when the project was last
-    /// trusted).
+    /// The trust prompt's entry for a project's config (see
+    /// [`prompt_entry_as`](Self::prompt_entry_as)).
     pub fn prompt_entry(&self, last_trusted: Option<&str>) -> String {
+        self.prompt_entry_as(ConfigOwner::Project, last_trusted)
+    }
+
+    /// The trust prompt's entry: what the file is for (where it applies, by
+    /// `owner`), any rule it fails, the files it skips entirely, then its
+    /// text, or the lines that changed since `last_trusted` (the text when
+    /// the file naming it was last trusted).
+    pub fn prompt_entry_as(&self, owner: ConfigOwner, last_trusted: Option<&str>) -> String {
         let mut out = vec![format!(
-            "secretScan.config: {} (a gitleaks config: every secret scan of this project uses it, and it can let findings through)",
-            self.rel
+            "secretScan.config: {} (a gitleaks config, added to the built-in rules: {}, and it can let findings through)",
+            self.rel,
+            owner.uses()
         )];
         if let Some(p) = self.problem() {
             out.push(format!(
@@ -159,6 +173,55 @@ impl ScanConfigSource {
         }
         out.join("\n")
     }
+}
+
+/// Whose file names a config: it decides where the config applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigOwner {
+    /// A project's `chappa.yml`.
+    Project,
+    /// The shared workspace file.
+    Workspace,
+}
+
+impl ConfigOwner {
+    /// Where the config applies, as the trust prompt says it.
+    pub fn uses(self) -> &'static str {
+        match self {
+            ConfigOwner::Project => "every secret scan of this project uses it",
+            ConfigOwner::Workspace => {
+                "the stack runner this workspace file starts uses it for every secret scan of its stacks' worktrees (a project's own config still applies to the scans of that project's folder)"
+            }
+        }
+    }
+}
+
+/// The record name of the workspace file's config text as last trusted,
+/// kept in the workspace file's folder's store so the next prompt can show
+/// what changed. It decides nothing.
+pub const WORKSPACE_TRUSTED_RECORD: &str = "workspace-scan-config-trust";
+
+/// Keep `text` (the config as just trusted; `None` when the file names
+/// none) under `record` in `folder`'s store. Best effort.
+pub fn keep_trusted_text(folder: &Path, record: &str, text: Option<&str>) {
+    use stack_core::gate_store::{for_dir, Scope};
+    if let Err(e) = for_dir(folder).and_then(|g| g.write(Scope::Project, record, &text)) {
+        log::warn!(
+            "{}: the trusted scan config's record was not kept: {e}",
+            folder.display()
+        );
+    }
+}
+
+/// The config text kept under `record` in `folder`'s store, if any.
+pub fn kept_trusted_text(folder: &Path, record: &str) -> Option<String> {
+    use stack_core::gate_store::{for_dir, Scope};
+    for_dir(folder)
+        .ok()?
+        .read::<Option<String>>(Scope::Project, record)
+        .ok()
+        .flatten()
+        .flatten()
 }
 
 /// The lines that differ between `old` and `new`: `- ` removed, `+ ` added,

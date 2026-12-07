@@ -214,6 +214,28 @@ pub struct Answers<'a> {
     pub prompt_hash: Option<&'a str>,
 }
 
+/// An action that asks its source for its question when clicked, made
+/// into the one the person answered: the question, inputs and params the
+/// last preview of exactly this action on this row showed. Without one (or
+/// with one taken or too old) it is refused before anything is sent: the
+/// dialog never showed what the call would do.
+fn with_shown_preview(
+    deps: &ActionDeps,
+    action: SourceAction,
+    slot: &str,
+) -> Result<SourceAction, String> {
+    if !crate::sources::actions::needs_preview(&action) {
+        return Ok(action);
+    }
+    let shown = deps.sources.take_preview(slot).ok_or_else(|| {
+        format!(
+            "`{}` was not shown with its question just now; click it again",
+            action.id()
+        )
+    })?;
+    crate::sources::actions::apply_preview(action, &shown)
+}
+
 /// [`run_action`] with the dialog's input values.
 pub fn run_action_with(
     deps: &ActionDeps,
@@ -226,6 +248,11 @@ pub fn run_action_with(
     let (action, info, target) = deps
         .sources
         .action_for_call(source_id, view, key, action_id)?;
+    let action = with_shown_preview(
+        deps,
+        action,
+        &crate::sources::preview_slot(source_id, view, key, None, action_id),
+    )?;
     run_found(
         deps,
         &CallActor::human(),
@@ -252,6 +279,11 @@ pub fn run_item_action_with(
     let (action, info, target) = deps
         .sources
         .item_action(source_id, view, owner, key, action_id)?;
+    let action = with_shown_preview(
+        deps,
+        action,
+        &crate::sources::preview_slot(source_id, view, Some(key), Some(owner), action_id),
+    )?;
     run_found(
         deps,
         &CallActor::human(),
@@ -263,6 +295,74 @@ pub fn run_item_action_with(
         target,
         answers,
     )
+}
+
+/// What [`preview_action`] answers the dialog.
+pub type PreviewDto = crate::sources::actions::Preview;
+
+/// Ask the source for the question of an action that declares `preview`
+/// (`source_id`'s action `action_id` on `view` row `key`, or its item action
+/// there on `owner`'s row): `POST {actions}` with `preview: true` and the
+/// call's target, never `confirmed`. The answer is checked, kept for the
+/// confirmed call, and returned for the dialog. A source must change
+/// nothing for a preview; the app sends nothing that would let it.
+pub fn preview_action(
+    deps: &ActionDeps,
+    source_id: &str,
+    view: &str,
+    key: Option<&str>,
+    owner: Option<&str>,
+    action_id: &str,
+) -> Result<PreviewDto, String> {
+    let (action, info, target) = match (owner, key) {
+        (Some(owner), Some(key)) => deps
+            .sources
+            .item_action(source_id, view, owner, key, action_id)?,
+        (Some(_), None) => return Err("an item action needs the row's key".into()),
+        (None, key) => deps
+            .sources
+            .action_for_call(source_id, view, key, action_id)?,
+    };
+    let SourceAction::Endpoint {
+        id,
+        params,
+        mutates,
+        disabled,
+        preview: true,
+        ..
+    } = action
+    else {
+        return Err(format!(
+            "`{action_id}` does not ask its source for its question"
+        ));
+    };
+    if let Some(why) = disabled {
+        return Err(why);
+    }
+    if let Some(why) = untrusted_stack_refusal(&deps.projects, &info, mutates) {
+        return Err(why);
+    }
+    let mut body = json!({ "id": id, "target": target.body(view, key), "preview": true });
+    if let Some(params) = params {
+        body["params"] = params;
+    }
+    let reply = deps
+        .sources
+        .call_endpoint(source_id, &body, &CallActor::human())?;
+    if reply.status != 200 {
+        let why = reply.body["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("the source answered {}", reply.status));
+        return Err(why);
+    }
+    let shown = crate::sources::actions::parse_preview_reply(&reply.body)
+        .map_err(|why| format!("{}: {why}", info.label))?;
+    deps.sources.keep_preview(
+        crate::sources::preview_slot(source_id, view, key, owner, &id),
+        shown.clone(),
+    );
+    Ok(shown)
 }
 
 /// [`run_action`] on behalf of `caller` (sent to the source as its
@@ -385,11 +485,19 @@ fn run_found(
             note: rule,
             inputs,
             disabled,
+            preview,
         } => {
             // The verdict above refuses it already; said again here, next to
             // the call, so no later change to the verdict can send it.
             if let Some(why) = disabled {
                 return Err(why);
+            }
+            // Its question is the one its source writes when it is clicked;
+            // a run that did not go through that question is not sent.
+            if preview {
+                return Err(format!(
+                    "`{id}` must be shown with its question first; click it again"
+                ));
             }
             if mutates && confirm.is_none() {
                 return Err("a mutating action without a confirm text is not offered".into());
@@ -517,6 +625,7 @@ fn run_found(
                         exit_code: None,
                         ended_utc: None,
                         log: None,
+                        summary: None,
                     };
                     deps.sources.job_started(source_id, record);
                     match run {
@@ -1097,8 +1206,14 @@ fn report_job_exit(
     let ended = iso_utc(epoch_ms());
     let report = json!({ "exitCode": code, "endedUtc": ended, "output": output });
     let state = if code == 0 { "done" } else { "failed" };
+    let mut summary = None;
     let note = match sources.job_report(source_id, job_id, &report) {
-        Ok(reply) if (200..300).contains(&reply.status) => None,
+        Ok(reply) if (200..300).contains(&reply.status) => {
+            summary = (code == 0)
+                .then(|| crate::sources::job_summary(&reply.body))
+                .flatten();
+            None
+        }
         Ok(reply) => Some(format!("the exit report was refused: {}", reply.as_error())),
         Err(e) => Some(format!("the exit report did not reach the source: {e}")),
     };
@@ -1110,6 +1225,7 @@ fn report_job_exit(
         j.exit_code = Some(code);
         j.ended_utc = Some(ended.clone());
         j.log = note;
+        j.summary = summary;
     });
     // The view's last-job line and the verbs come back now.
     sources.refresh_soon(source_id);
@@ -1134,10 +1250,14 @@ fn poll_job(sources: Sources, source_id: String, job_id: String) {
                         let state = status["state"].as_str().unwrap_or("").to_owned();
                         let log = status["log"].as_str().map(str::to_owned);
                         if state == "done" || state == "failed" {
+                            let summary = (state == "done")
+                                .then(|| crate::sources::job_summary(&status))
+                                .flatten();
                             sources.job_update(&source_id, &job_id, |j| {
                                 j.state = state.clone();
                                 j.log = log.clone();
                                 j.ended_utc = Some(iso_utc(epoch_ms()));
+                                j.summary = summary.clone();
                             });
                             sources.refresh_soon(&source_id);
                             return;
@@ -1209,6 +1329,43 @@ pub fn source_actions(
         (Some(_), None) => Err("an item action needs the row's key".into()),
         (None, key) => sources.actions(&source_id, &view, key.as_deref(), &tools.list(), &roots),
     }
+}
+
+/// Ask a source for the question of an action that declares `preview`
+/// (see [`preview_action`]). Async: it calls the source.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn source_preview_action(
+    window: tauri::Window,
+    app: AppHandle,
+    registry: State<'_, Registry>,
+    tools: State<'_, AgentToolsState>,
+    settings: State<'_, SettingsState>,
+    projects: State<'_, Projects>,
+    records: State<'_, Records>,
+    sources: State<'_, Sources>,
+    source_id: String,
+    view: String,
+    key: Option<String>,
+    action_id: String,
+    owner: Option<String>,
+) -> Result<PreviewDto, String> {
+    main_window_only(&window)?;
+    let deps = deps_of(
+        &registry, &tools, &settings, &projects, &records, &sources, app,
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        preview_action(
+            &deps,
+            &source_id,
+            &view,
+            key.as_deref(),
+            owner.as_deref(),
+            &action_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Run one action. Async: it may call the source, spawn a process and
@@ -1426,6 +1583,7 @@ mod tests {
             exit_code: None,
             ended_utc: None,
             log: None,
+            summary: None,
         }
     }
 

@@ -312,11 +312,13 @@ impl WorkflowDef {
 ///   branch: "task/{key}-{slug}"     # the naming pattern Add repo creates or looks for
 ///   repos:
 ///     api: { remote: "https://example.com/owner/api.git", base: develop }
+///     shop: { aliases: ["org/ShopNextGeneration"] }
 /// ```
 ///
 /// A *repo* is a shared clone under `root:` that component `repo:` paths
 /// name; `repos:` only overrides what the clone says about itself (its
-/// `origin` and the base branch new item branches start from).
+/// `origin` and the base branch new item branches start from) and adds the
+/// names pull requests may know it by besides its remotes' (`aliases`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkDef {
@@ -343,8 +345,41 @@ pub struct WorkRepoDef {
     /// The branch new item branches start from; [`DEFAULT_BASE_BRANCH`] when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Forge repository names (`owner/name`, `org/project/name`) that also
+    /// mean this clone, on any forge, compared without regard to case: for
+    /// a clone whose remotes do not name it the way its pull requests do
+    /// (a mirror, a renamed repository). Its remotes are always tried too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
+}
+
+/// The longest repository alias accepted.
+pub const ALIAS_MAX: usize = 200;
+
+/// Why `alias` cannot name a forge repository, or `None`: at most
+/// [`ALIAS_MAX`] characters of printable ASCII without spaces, two or more
+/// `/`-separated parts, none empty.
+pub fn alias_problem(alias: &str) -> Option<String> {
+    if alias.is_empty() || alias.len() > ALIAS_MAX {
+        return Some(format!(
+            "an alias is 1 to {ALIAS_MAX} characters, like owner/name"
+        ));
+    }
+    if !alias.bytes().all(|b| b.is_ascii_graphic()) {
+        return Some(format!(
+            "`{}` has a space or a character outside printable ASCII",
+            alias.escape_debug()
+        ));
+    }
+    let parts: Vec<&str> = alias.split('/').collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+        return Some(format!(
+            "`{alias}` is not a repository name like owner/name or org/project/name"
+        ));
+    }
+    None
 }
 
 /// Every Work row offers Start work unless `work.sources` narrows it.
@@ -2600,6 +2635,34 @@ fn validate_stack(
                     );
                 }
             }
+            let mut seen: Vec<String> = Vec::new();
+            for (i, alias) in r.aliases.iter().enumerate() {
+                let at = format!("{base}.work.repos.{name}.aliases[{i}]");
+                if let Some(why) = alias_problem(alias) {
+                    err(Rule::InvalidKey, at, why);
+                    continue;
+                }
+                let lower = alias.to_ascii_lowercase();
+                if seen.contains(&lower) {
+                    warn(Rule::InvalidKey, at, format!("`{alias}` is listed twice"));
+                    continue;
+                }
+                seen.push(lower);
+                // One name meaning two clones would send one PR's branch
+                // to both: refused outright.
+                for (other, o) in &work.repos {
+                    if other != name
+                        && o.aliases.iter().any(|a| a.eq_ignore_ascii_case(alias))
+                        && other < name
+                    {
+                        err(
+                            Rule::InvalidKey,
+                            format!("{base}.work.repos.{name}.aliases[{i}]"),
+                            format!("`{alias}` is also an alias of `{other}`"),
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -4019,6 +4082,51 @@ stacks:
         let e = errors(&empty);
         let e = by_rule(&e, Rule::MissingField);
         assert_eq!(e[0].path, "stacks.app.workflow.states");
+    }
+
+    #[test]
+    fn repository_aliases_parse_and_bad_or_shared_ones_are_refused() {
+        let text = EXAMPLE.replace(
+            "    components:\n      db:",
+            "    work:\n      repos:\n        api: { aliases: [\"org/ApiNextGeneration\", \"org/project/api\"] }\n    components:\n      db:",
+        );
+        let doc = StacksDocument::parse(&text).unwrap();
+        let work = doc.stacks["app"].work_def();
+        assert_eq!(
+            work.repos["api"].aliases,
+            vec!["org/ApiNextGeneration", "org/project/api"]
+        );
+        let diags = validate(&doc, &ValidationContext::default());
+        assert!(diags.iter().all(|d| !d.path.contains(".work")), "{diags:?}");
+
+        let bad = EXAMPLE.replace(
+            "    components:\n      db:",
+            "    work:\n      repos:\n        api: { aliases: [\"noslash\", \"a b/c\", \"/x\", \"org//x\", \"org/Shop\", \"ORG/shop\"] }\n        web: { aliases: [\"org/shop\"] }\n    components:\n      db:",
+        );
+        let doc = StacksDocument::parse(&bad).unwrap();
+        let diags = validate(&doc, &ValidationContext::default());
+        let at =
+            |path: &str| -> Vec<&Diagnostic> { diags.iter().filter(|d| d.path == path).collect() };
+        for i in 0..4 {
+            let e = at(&format!("stacks.app.work.repos.api.aliases[{i}]"));
+            assert_eq!(
+                (e.len(), e[0].severity),
+                (1, Severity::Error),
+                "{i}: {diags:?}"
+            );
+        }
+        assert!(at("stacks.app.work.repos.api.aliases[4]").is_empty());
+        let twice = at("stacks.app.work.repos.api.aliases[5]");
+        assert_eq!((twice.len(), twice[0].severity), (1, Severity::Warning));
+        let shared = at("stacks.app.work.repos.web.aliases[0]");
+        assert_eq!((shared.len(), shared[0].severity), (1, Severity::Error));
+        assert!(
+            shared[0].message.contains("alias of `api`"),
+            "{}",
+            shared[0].message
+        );
+        assert!(alias_problem(&format!("o/{}", "n".repeat(ALIAS_MAX))).is_some());
+        assert!(alias_problem("org/project/api").is_none());
     }
 
     #[test]

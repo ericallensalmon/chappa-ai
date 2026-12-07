@@ -76,11 +76,12 @@ pub struct World {
     /// real scanner uses it, and every job is started with it
     /// ([`World::job_argv`]) so a job's scans use the same rules.
     pub gitleaks_config: Option<PathBuf>,
-    /// The project's own gitleaks config (`chappa.yml` `secretScan.config`)
-    /// with the hash the person trusted, as the app hands it over. Every
-    /// scan re-reads and re-hashes the file and uses it only while it
-    /// matches; otherwise the Settings config or the default, with a banner
-    /// (see [`stack_core::safety::secrets::config`]). Jobs get it too.
+    /// The gitleaks config the chappa.yml that starts this runner names
+    /// (`secretScan.config`: the project's, or the workspace file's) with the
+    /// hash the person trusted, as the app hands it over. Every scan
+    /// re-reads and re-hashes the file and adds it only while it matches;
+    /// otherwise the scans run without it, with a banner (see
+    /// [`stack_core::safety::secrets::config`]). Jobs get it too.
     pub project_scan_config: ProjectScanConfig,
 }
 
@@ -165,8 +166,8 @@ impl World {
         }
     }
 
-    /// The real world scanning with `config` (the app's Settings value) in
-    /// place of the built-in default.
+    /// The real world scanning with `config` (the app's Settings value)
+    /// added to the built-in rules.
     pub fn with_gitleaks_config(mut self, config: Option<PathBuf>) -> World {
         self.gitleaks_config = config;
         self.secrets = Arc::new(crate::secret_scan::GitleaksOnPath {

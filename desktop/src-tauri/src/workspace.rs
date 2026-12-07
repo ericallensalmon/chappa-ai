@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use project_model::backoff::RestartBackoff;
+use project_model::file_problem::{FileKind, FileProblem};
 use project_model::records::{RecordKind, Run, RunHead, TailKind};
 use project_model::settings::Settings;
 use project_model::status::{Lifecycle, ProcessEvent, RUNNING_AFTER_MS};
@@ -56,6 +57,7 @@ use project_model::workspace::{validate_workspace_def, WorkspaceStore};
 use project_model::workspace_file::LinkedFile;
 use project_model::yml::ProcessDef;
 use serde::Serialize;
+use stack_core::safety::secrets::config::ProjectScanConfig;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, State};
 use term_core::actor::epoch_ms;
@@ -99,6 +101,9 @@ struct WsProc {
     /// The stack definition hash a stack runner of the file is launched
     /// with (`None`: nothing trusted, it runs nothing).
     trusted_definition: Option<String>,
+    /// The gitleaks config the file names, as a stack runner of the file is
+    /// launched with it: pinned at the hash trusted with the file.
+    scan_config: ProjectScanConfig,
     /// Why this file command cannot run, if it cannot (a path outside the
     /// file's folder).
     problem: Option<String>,
@@ -123,6 +128,7 @@ fn fresh(def: ProcessDef) -> WsProc {
         from_file: false,
         spawned_def: None,
         trusted_definition: None,
+        scan_config: ProjectScanConfig::None,
         problem: None,
         started_once: false,
         stopping: false,
@@ -623,6 +629,27 @@ impl Workspace {
         Ok(status_dto(&inner))
     }
 
+    /// The definition the file command `name` is launched with now: a stack
+    /// runner's carries the trusted definition hash and the gitleaks configs
+    /// on its command line.
+    pub fn launch_definition(&self, name: &str) -> Option<ProcessDef> {
+        let inner = self.lock().ok()?;
+        let settings = inner.settings.snapshot();
+        inner
+            .procs
+            .get(name)
+            .filter(|p| p.from_file)
+            .map(|p| effective_def(p, &settings))
+    }
+
+    /// The gitleaks config the linked file names, and whether its stack
+    /// runner uses it (for Settings ▸ Security). `None` when no file is
+    /// linked, it does not load, or it names none.
+    pub fn scan_config(&self) -> Option<WorkspaceScanConfigDto> {
+        let inner = self.lock().ok()?;
+        scan_config_dto(&inner)
+    }
+
     /// The trust answer for the linked file's content as its prompt showed
     /// it (`shown`); see [`trust_locked`]. Answers the auto-start commands
     /// the window starts now.
@@ -755,7 +782,8 @@ fn build_file_spec(
 
 /// The spawn spec of `proc`, whichever group it is in. A stack runner of
 /// the file is launched with the definition hash the person trusted (it
-/// runs nothing under any other) and the gitleaks config from Settings.
+/// runs nothing under any other), the gitleaks config from Settings and the
+/// one the file names, pinned at its trusted hash.
 fn spec_for(
     proc: &WsProc,
     file: Option<&LinkedFile>,
@@ -770,7 +798,7 @@ fn spec_for(
             &proc.def,
             proc.trusted_definition.as_deref(),
             &settings.secret_scan_config,
-            &stack_core::safety::secrets::config::ProjectScanConfig::None,
+            &proc.scan_config,
         )?;
         return build_file_spec(file, &def, settings);
     }
@@ -786,7 +814,7 @@ fn effective_def(proc: &WsProc, settings: &Settings) -> ProcessDef {
             &proc.def,
             proc.trusted_definition.as_deref(),
             &settings.secret_scan_config,
-            &stack_core::safety::secrets::config::ProjectScanConfig::None,
+            &proc.scan_config,
         ) {
             return def;
         }
@@ -1320,7 +1348,14 @@ fn rewatch_content(inner: &mut WsInner, ws: &Arc<Mutex<WsInner>>) {
         return;
     };
     let paths = match &link.content {
-        Ok(c) => crate::projects::covered_paths(&link.file.folder, &c.scripts, &c.stacks),
+        Ok(c) => {
+            let mut paths =
+                crate::projects::covered_paths(&link.file.folder, &c.scripts, &c.stacks);
+            // The scan config is trusted by its bytes too: an edit reloads
+            // the file and asks again.
+            paths.extend(c.scan.as_ref().and_then(|s| s.path.clone().ok()));
+            paths
+        }
         Err(_) => Vec::new(),
     };
     let prev = std::mem::take(&mut link.content_watchers);
@@ -1491,7 +1526,7 @@ fn sync_file_procs(inner: &mut WsInner, registry: Option<&Registry>) {
 }
 
 /// The stack runners of trusted content run under the definition hash the
-/// person trusted.
+/// person trusted, with the scan config pinned at the hash trusted with it.
 fn pin_stack_runners(inner: &mut WsInner) {
     let Some(Ok(content)) = inner.file.as_ref().map(|l| &l.content) else {
         return;
@@ -1501,9 +1536,11 @@ fn pin_stack_runners(inner: &mut WsInner) {
         .iter()
         .map(|s| (s.name.clone(), s.runnable_hash()))
         .collect();
+    let scan = content.scan_pin(true);
     for (name, hash) in pins {
         if let Some(p) = inner.procs.get_mut(&name).filter(|p| p.from_file) {
             p.trusted_definition = hash;
+            p.scan_config = scan.clone();
         }
     }
 }
@@ -1763,8 +1800,12 @@ fn carry_trust(
     let same_scripts =
         crate::stack_trust::command_scripts(&file.folder, written_defs) == before.scripts;
     if same_stacks && same_scripts {
-        let hash =
-            crate::stack_trust::project_trust_hash(written, &before.stacks, None, &before.scripts);
+        let hash = crate::stack_trust::project_trust_hash(
+            written,
+            &before.stacks,
+            before.scan.as_ref(),
+            &before.scripts,
+        );
         store.mark_file_trusted(target, &hash)?;
         // What was kept follows the app's own edit, so the next prompt
         // names only changes made elsewhere.
@@ -1812,15 +1853,20 @@ fn delete_file_command(
 fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
     let setting = inner.settings.snapshot().workspace_file;
     let Some(link) = &inner.file else {
+        let problem = inner.file_error.as_ref().map(|e| {
+            project_model::file_problem::describe(FileKind::Workspace, Path::new(setting.trim()), e)
+        });
         return WorkspaceFileStatusDto {
             setting: (!setting.is_empty()).then_some(setting),
             path: None,
             name: None,
             error: inner.file_error.clone(),
+            problem,
             trusted: false,
             trust_hash: None,
             prompt: None,
             clashes: Vec::new(),
+            scan_config: None,
         };
     };
     let trusted = inner.file_trusted();
@@ -1839,16 +1885,38 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
         ),
         Err(e) => (None, Some(e.clone()), None, None),
     };
+    let problem = error
+        .as_ref()
+        .map(|e| project_model::file_problem::describe(FileKind::Workspace, &link.file.path, e));
     WorkspaceFileStatusDto {
         setting: (!setting.is_empty()).then_some(setting),
         path: Some(link.file.path.display().to_string()),
         name,
         error,
+        problem,
         trusted,
         trust_hash,
         prompt,
         clashes: link.clashes.clone(),
+        scan_config: scan_config_dto(inner),
     }
+}
+
+/// The linked file's gitleaks config as the status shows it.
+fn scan_config_dto(inner: &WsInner) -> Option<WorkspaceScanConfigDto> {
+    let link = inner.file.as_ref()?;
+    let scan = link.content.as_ref().ok()?.scan.as_ref()?;
+    let (state, reason) = match (scan.problem(), inner.file_trusted()) {
+        (Some(p), _) => ("not-used", Some(p)),
+        (None, true) => ("used", None),
+        (None, false) => ("not-trusted", None),
+    };
+    Some(WorkspaceScanConfigDto {
+        rel: scan.rel.clone(),
+        path: scan.path.as_ref().ok().map(|p| p.display().to_string()),
+        state,
+        reason,
+    })
 }
 
 fn dtos(inner: &WsInner) -> Vec<WorkspaceCommandDto> {
@@ -1965,6 +2033,9 @@ pub struct WorkspaceFileStatusDto {
     /// Why the file is not loaded (not found, does not parse, a key it may
     /// not hold, …).
     pub error: Option<String>,
+    /// The same, described: the key at fault and its line when known, how
+    /// to fix it, and the content hash of the bytes that failed.
+    pub problem: Option<FileProblem>,
     pub trusted: bool,
     /// The hash a trust answer must name.
     pub trust_hash: Option<String>,
@@ -1973,6 +2044,25 @@ pub struct WorkspaceFileStatusDto {
     pub prompt: Option<crate::trust_prompt::TrustPrompt>,
     /// File commands not run because an app-only command has their name.
     pub clashes: Vec<String>,
+    /// The gitleaks config the file names, and whether its stack runner
+    /// uses it.
+    pub scan_config: Option<WorkspaceScanConfigDto>,
+}
+
+/// The gitleaks config a workspace file names (`secretScan.config`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceScanConfigDto {
+    /// As written in the file.
+    pub rel: String,
+    /// Where it is, when the path is allowed.
+    pub path: Option<String>,
+    /// `used` (trusted with the file: the file's stack runner scans with
+    /// it), `not-trusted` (the file's content is not trusted) or `not-used`
+    /// (it breaks a rule, cannot be read, or its path is refused).
+    pub state: &'static str,
+    /// Why it is not used.
+    pub reason: Option<String>,
 }
 
 /// What a trust answer starts.

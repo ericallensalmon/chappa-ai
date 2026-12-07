@@ -157,6 +157,16 @@ async function handleAction(req, res) {
   if (dataSafetyMode && body.id === "data-safety-ack") return acknowledge(req, res, body);
   const spec = data("actions")[body.id];
   if (!spec) return fail(res, 404, "unknown-action", `No action ${JSON.stringify(body.id)}`);
+  // `preview`: the question an action asks when clicked (`{confirm, params?,
+  // inputs?}`), answered without doing anything. With `previewEcho`, the
+  // question carries whether the call claimed to be confirmed, and its
+  // target, so a test sees exactly what a preview call sends.
+  if (body.preview === true) {
+    if (!spec.preview) return fail(res, 409, "not-offered", `${body.id} has no preview`);
+    const answer = { ...spec.preview };
+    if (spec.previewEcho) answer.confirm = `${answer.confirm} ${JSON.stringify({ confirmed: body.confirmed ?? null, target: body.target ?? null })}`;
+    return send(res, 200, answer);
+  }
   if (spec.mutates && body.confirmed !== true) {
     return fail(res, 409, "confirmation-required", "A mutating action must be confirmed", "send confirmed: true after the user accepts");
   }

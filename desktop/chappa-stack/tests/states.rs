@@ -1215,6 +1215,8 @@ fn git_item(saved_commit: Option<&str>) -> Option<(Project, Fakes, PathBuf, Stri
             c8: first[..8].to_string(),
             base: "main".into(),
             created_utc: NOW.into(),
+            origin: None,
+            adopted: false,
         },
     );
     rec.save(&dir).unwrap();
@@ -1416,9 +1418,11 @@ fn a_moved_branch_offers_resume_at_tips_or_exact_commits_and_a_detached_worktree
         .unwrap()
         .iter()
         .any(|x| x["text"] == detached.as_str()));
-    let switch = find(&r["actions"], "switch-branch:api").expect("a way back");
+    // On the worktree's own row.
+    let switch = find(&repos["rows"][0]["actions"], "switch-branch:api").expect("a way back");
+    assert!(find(&r["actions"], "switch-branch:api").is_none());
     assert_eq!(switch["kind"], "terminal");
-    assert_eq!(switch["label"], "Switch api back to task/ABC-1");
+    assert_eq!(switch["label"], "Switch back to task/ABC-1");
     assert_eq!(switch["command"], json!(["git", "switch", "task/ABC-1"]));
     assert_eq!(
         Path::new(switch["cwd"].as_str().unwrap()),
@@ -1445,7 +1449,7 @@ fn a_moved_branch_offers_resume_at_tips_or_exact_commits_and_a_detached_worktree
         "task/ABC-1"
     );
     let r = refreshed_row(&src);
-    assert!(find(&r["actions"], "switch-branch:api").is_none(), "{r}");
+    assert!(!r.to_string().contains("switch-branch:api"), "{r}");
     assert!(
         !r["badges"].to_string().contains("detached at")
             && !section(&r, "repos")

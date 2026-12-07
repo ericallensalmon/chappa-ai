@@ -18,7 +18,7 @@
 //!
 //! | piece | where |
 //! |---|---|
-//! | what gets read | [`listing`] (git-listed or walked, ignored files included) |
+//! | what gets read | [`listing`] (what git would carry plus ignored credential files, or a walk; build output left out) |
 //! | `.dockerignore` and exclude patterns | [`pattern`] |
 //! | gitleaks | [`gitleaks::GitleaksScanner`] (directory mode over a staged list, git mode over a range) |
 //! | any other scanner | [`hook::HookScanner`] (gitleaks JSON or SARIF on stdout) |
@@ -48,7 +48,10 @@ pub use baseline::{
 };
 pub use gitleaks::{find_on_path, GitleaksScanner};
 pub use hook::HookScanner;
-pub use listing::{FileList, ListLimits, ListSource, ListedFile, SkipReason, SkippedFile};
+pub use listing::{
+    describe_folders, largest_folders, FileList, FolderSize, ListLimits, ListSource, ListedFile,
+    SkipReason, SkippedFile, LARGEST_FOLDERS_SHOWN,
+};
 pub use pattern::PatternSet;
 pub use report::UNNAMED_RULE;
 
@@ -65,9 +68,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ScanTarget {
-    /// Every file under `root`, untracked and ignored ones included, minus
-    /// the always-skipped directories and `excludes` (patterns as in
-    /// [`PatternSet::excludes`]).
+    /// The files under `root` that can leak (see [`listing`]): in a git
+    /// repository the tracked and untracked-not-ignored ones plus ignored
+    /// files named like credential files, elsewhere every file; build
+    /// output, the always-skipped directories and `excludes` (patterns as
+    /// in [`PatternSet::excludes`]) left out.
     WorkingTree {
         root: PathBuf,
         #[serde(default)]
@@ -94,7 +99,7 @@ pub enum ScanTarget {
     EnvFiles { paths: Vec<PathBuf> },
     /// The incremental rescan: changed paths (absolute, or relative to
     /// `root`). Paths outside the root, in an always-skipped directory or
-    /// excluded are dropped; deleted ones too.
+    /// build output, or excluded are dropped; deleted ones too.
     Files {
         root: PathBuf,
         paths: Vec<PathBuf>,
@@ -133,6 +138,11 @@ pub struct ScanReport {
     /// not read (see [`FileList::git_dirs`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub git_dirs: Vec<String>,
+    /// When the total size cap left files unread: the folders that hold
+    /// the most (see [`largest_folders`]), so the person sees what made
+    /// the scan that large.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub largest_folders: Vec<FolderSize>,
 }
 
 /// The list of files `target` would scan. Exposed so a gate can show it
@@ -228,6 +238,9 @@ pub fn scan(
             report.skipped = list.skipped.clone();
             report.outside_root = list.outside_root;
             report.git_dirs = list.git_dirs.clone();
+            if list.reached_total() {
+                report.largest_folders = largest_folders(&list, LARGEST_FOLDERS_SHOWN);
+            }
             if list.files.is_empty() {
                 Vec::new()
             } else {
@@ -369,6 +382,61 @@ impl Verdict {
     pub fn blocks_build(&self) -> bool {
         matches!(self, Verdict::BlockBuild(_))
     }
+}
+
+/// A scanner rule in plain words for a list a person reads ("API key",
+/// "credential in a setting"): the rules of the app's own config and the
+/// common families of gitleaks' defaults by name, anything else as its id
+/// with the dashes read as spaces. The id itself stays the finding's rule;
+/// this is only how it is shown.
+pub fn rule_words(rule: &str) -> String {
+    let known = match rule {
+        "generic-api-key" => Some("API key"),
+        "private-key" => Some("private key"),
+        "jwt" | "jwt-base64" => Some("JSON web token"),
+        "inline-credential-assignment" => Some("credential in a setting"),
+        "inline-authorization-header" => Some("credential in an Authorization header"),
+        "inline-user-password" => Some("user and password on a command line"),
+        "inline-mysql-password" => Some("database password on a command line"),
+        "inline-url-password" => Some("password in a URL"),
+        "aws-access-token" => Some("AWS access key"),
+        _ if rule.starts_with("github-") => Some("GitHub token"),
+        _ if rule.starts_with("gitlab-") => Some("GitLab token"),
+        _ if rule.starts_with("slack-") => Some("Slack token"),
+        _ => None,
+    };
+    match known {
+        Some(words) => words.to_string(),
+        None => rule.replace(['-', '_'], " "),
+    }
+}
+
+/// Folder names that usually hold test data: a finding under one is shown
+/// with a "test data?" hint, never passed on its own.
+pub const TEST_FOLDERS: [&str; 12] = [
+    "test",
+    "tests",
+    "__tests__",
+    "testing",
+    "testdata",
+    "test-data",
+    "test_data",
+    "fixture",
+    "fixtures",
+    "__fixtures__",
+    "spec",
+    "specs",
+];
+
+/// Whether a file (a `/`-separated path) sits under one of
+/// [`TEST_FOLDERS`], compared ignoring case. Only the folders count, not
+/// the file's own name.
+pub fn in_test_folder(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split(['/', '\\']).collect();
+    parts.pop();
+    parts
+        .iter()
+        .any(|p| TEST_FOLDERS.iter().any(|t| p.eq_ignore_ascii_case(t)))
 }
 
 /// The policy a stack declares, or the default when it declares none.

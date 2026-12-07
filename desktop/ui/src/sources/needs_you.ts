@@ -16,7 +16,9 @@
 //    action / draft / ready, reviews the author answered, and required
 //    reviews not yet voted; my PRs waiting on reviewers are shown folded,
 //    not counted; optional and team-only reviews never appear);
-//  - the attention items sources serve, grouped under their own headings.
+//  - the attention items sources serve, grouped under their own headings;
+//  - project and workspace files that are not loaded (nothing from them runs
+//    until they are fixed), first, each with Open file.
 // The stack's own state (components in a red state, data-safety blocks, the
 // relay's firewall findings, its banners) is not listed here: it lives in
 // Environment, whose tab carries the alert dot, so this page holds only
@@ -32,6 +34,7 @@
 // rail.
 
 import { attentionText, type CardAttention } from "../dashboard";
+import { NOT_LOADED, shortReason, whereText } from "../file_problems";
 import type * as ipc from "../ipc";
 import { visibleText } from "../visible";
 import { environmentNews } from "./environment_model";
@@ -150,6 +153,8 @@ export interface NeedsYouInput {
   agentSettings?: AgentSettingsWarning[];
   /** The broker's calls waiting for the person (the waiting pill's list). */
   brokerAsks?: readonly ipc.BrokerPendingDto[];
+  /** Project and workspace files that are not loaded. */
+  fileProblems?: FileProblemRow[];
 }
 
 /** "just now", "2 min", "1 h 5 min". */
@@ -190,6 +195,42 @@ export function brokerSection(asks: readonly ipc.BrokerPendingDto[]): NeedsYouSe
       actions: [],
       opens: null,
       brokerAsk: a.id,
+    })),
+  };
+}
+
+/** A file that is not loaded, as Needs you lists it. */
+export interface FileProblemRow {
+  /** Stable while the file is listed: `project:<id>` or `workspace`. */
+  key: string;
+  /** Whose file it is: "The workspace file", "chappa.yml of web". */
+  label: string;
+  problem: ipc.FileProblemDto;
+  /** Opens the file at its line. */
+  open?: () => void;
+}
+
+/** The section for files that are not loaded: one counted row each, bad
+ *  tone, with Open file. */
+export function fileProblemsSection(rows: FileProblemRow[]): NeedsYouSection | null {
+  if (!rows.length) return null;
+  return {
+    id: "file-problems",
+    title: "Files not loaded",
+    rows: rows.map((r) => ({
+      id: `file:${r.key}`,
+      kind: "attention",
+      title: r.label,
+      detail: `${whereText(r.problem)}: ${shortReason(r.problem)}`,
+      badge: { text: "not loaded", tone: "bad", title: NOT_LOADED },
+      tone: "bad",
+      folded: false,
+      counted: true,
+      sourceId: null,
+      sourceLabel: null,
+      actions: [],
+      opens: null,
+      ...(r.open ? { local: { label: "Open file", run: r.open } } : {}),
     })),
   };
 }
@@ -329,6 +370,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
     return true;
   };
 
+  const unloaded = fileProblemsSection(input.fileProblems ?? []);
+  if (unloaded) sections.push(unloaded);
   const broker = brokerSection(input.brokerAsks ?? []);
   if (broker) sections.push(broker);
 

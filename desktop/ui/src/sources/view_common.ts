@@ -27,9 +27,16 @@ export interface SourceViewDeps {
   actions(sourceId: string, view: string, key: string | null, owner?: string): Promise<ipc.SourceActionDto[]>;
   /** `source_run_action`; only ever called through `runAction`. */
   run: typeof ipc.sourceRunAction;
+  /** `source_preview_action`, for an action whose source writes its
+   *  question when clicked; only ever called through `runAction`. Absent:
+   *  the app's own. */
+  preview?: typeof ipc.sourcePreviewAction;
   /** Open a source's link after Rust's trusted-host check (https, or plain
    *  http to this machine). */
   openLink(sourceId: string, url: string): Promise<void>;
+  /** Open a file a source names (a finding's file) at a line, the way a
+   *  ctrl+clicked path in a terminal opens. Absent: nothing opens. */
+  openFile?(path: string, line?: number): void;
   /** Fetch a panel's page again (`source_panel`), to re-poll it while it
    *  is open. Absent where no page can be shown. */
   panel?(sourceId: string, path: string): Promise<unknown>;
@@ -100,6 +107,13 @@ button.chappa-sv-group-head:hover{color:var(--ui-text-strong);}
 .chappa-sv-action{border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text);font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:1px 7px;}
 .chappa-sv-action:hover:not(:disabled){background:var(--ui-bg-selected);}
 .chappa-sv-action:disabled{color:var(--ui-text-faint);cursor:default;}
+.chappa-sv-split{position:relative;display:inline-flex;}
+.chappa-sv-split > .chappa-sv-action:first-child{border-top-right-radius:0;border-bottom-right-radius:0;}
+.chappa-sv-split > .chappa-sv-more{margin-left:-1px;border-top-left-radius:0;border-bottom-left-radius:0;padding:1px 4px;}
+.chappa-sv-split > .chappa-sv-more[aria-expanded="true"]{background:var(--ui-bg-selected);}
+.chappa-sv-popup{position:absolute;top:100%;left:0;z-index:40;margin-top:2px;min-width:170px;max-width:320px;padding:4px;background:var(--ui-bg-control);border:1px solid var(--ui-border-chip);border-radius:var(--ui-radius-md);box-shadow:0 6px 18px var(--ui-shadow-menu);display:flex;flex-direction:column;gap:3px;}
+.chappa-sv-popup[hidden]{display:none;}
+.chappa-sv-popup .chappa-sv-action{text-align:left;white-space:nowrap;}
 .chappa-dt{min-width:0;}
 .chappa-dt-cols,.chappa-dt-row{display:grid;grid-template-columns:var(--dt-cols);column-gap:var(--ui-table-col-gap);}
 .chappa-dt-cols{position:sticky;top:-10px;z-index:2;background:var(--ui-colhead-bg);padding:var(--ui-table-head-pad-y) 8px;border-bottom:1px solid var(--ui-divider);font:var(--ui-colhead-weight) var(--ui-colhead-size) var(--ui-header-font);letter-spacing:.06em;color:var(--ui-colhead-fg);}
@@ -409,19 +423,30 @@ export class ViewFrame {
 
 /** One action as a row draws it: whose it is, Rust's verdict, the button. */
 interface Offer {
-  t: ActionTarget;
+  t: CellTarget;
   entry: ipc.SourceActionDto;
   state: ActionButtonState;
 }
 
+/** What a cell is loaded with per source: the target, the ids it draws
+ *  (`only`), and the actions a source tucks under another one's ▾ menu
+ *  (`menus`: action id → the id of the button it opens from). */
+export type CellTarget = ActionTarget & { only?: readonly string[]; menus?: Readonly<Record<string, string>> };
+
 /** The action buttons of one row, filled from Rust's verdicts. The row
  *  calls {@link ActionsCell.load} with its targets and a version; the same
  *  pair twice costs nothing, and a slow answer never paints over a newer
- *  load. */
+ *  load. An action a target's `menus` puts under another one is drawn in
+ *  that one's ▾ menu, when that one is drawn; otherwise as a button of its
+ *  own, so nothing a source offers is ever hidden by the grouping. */
 export class ActionsCell {
   readonly el: HTMLElement;
+  /** What the buttons act on, for a screen reader ("Add (web)"): set by a
+   *  cell drawn on a section row. */
+  context: string | null = null;
   private sig = "\u0000never";
   private seq = 0;
+  private closeMenu: (() => void) | null = null;
 
   constructor(private readonly deps: SourceViewDeps) {
     this.el = document.createElement("div");
@@ -432,7 +457,7 @@ export class ActionsCell {
    *  its item's list), in the order Rust lists them; a target's own `only`
    *  takes its place for that target (rows fed by several sources, whose
    *  ids are each source's own). */
-  load(targets: (ActionTarget & { only?: readonly string[] })[], version: string, only?: readonly string[]): void {
+  load(targets: CellTarget[], version: string, only?: readonly string[]): void {
     const sig = `${version}\u001e${JSON.stringify(targets)}\u001e${only ? JSON.stringify(only) : ""}`;
     if (sig === this.sig) return;
     this.sig = sig;
@@ -449,6 +474,7 @@ export class ActionsCell {
       ),
     ).then((lists) => {
       if (seq !== this.seq) return;
+      this.closeMenu?.();
       this.el.textContent = "";
       const links = new Set<string>();
       const ids = new Set<string>();
@@ -492,27 +518,132 @@ export class ActionsCell {
       const singles = order.map((item) => (Array.isArray(item) ? (item.length === 1 ? item[0] : null) : item));
       const sourcesOf = new Map<string, Set<string>>();
       for (const o of singles) if (o) sourcesOf.set(o.state.label, (sourcesOf.get(o.state.label) ?? new Set()).add(o.t.sourceId));
+      // A source's actions tucked under another of its own: into that one's
+      // menu, when that one is drawn here.
+      const at = (o: Offer, id: string): string => `${o.t.sourceId}\u001f${o.t.owner ?? ""}\u001f${o.t.key ?? ""}\u001f${id}`;
+      const drawn = new Set(singles.filter((o): o is Offer => o !== null).map((o) => at(o, o.entry.action.id)));
+      const menus = new Map<string, Offer[]>();
+      const tucked = new Set<Offer>();
+      for (const o of singles) {
+        const under = o?.t.menus?.[o.entry.action.id];
+        if (!o || !under || under === o.entry.action.id || !drawn.has(at(o, under))) continue;
+        tucked.add(o);
+        const list = menus.get(at(o, under));
+        if (list) list.push(o);
+        else menus.set(at(o, under), [o]);
+      }
+      const labelOf = (o: Offer): string => ((sourcesOf.get(o.state.label)?.size ?? 0) > 1 ? `${o.state.label} (${o.t.sourceLabel})` : o.state.label);
       for (const item of order) {
         if (Array.isArray(item) && item.length > 1) {
           this.el.appendChild(this.offerButton(item));
           continue;
         }
-        const { t, entry, state } = Array.isArray(item) ? item[0] : item;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "chappa-sv-action";
-        btn.dataset.action = entry.action.id;
-        btn.dataset.source = t.sourceId;
-        if (t.owner) btn.dataset.owner = t.owner;
-        const label = (sourcesOf.get(state.label)?.size ?? 0) > 1 ? `${state.label} (${t.sourceLabel})` : state.label;
-        btn.textContent = state.asksFirst ? `${label}…` : label;
-        btn.title = many ? `${state.title} (${t.sourceLabel})` : state.title;
-        btn.disabled = state.disabled;
-        btn.addEventListener("mousedown", (e) => e.preventDefault());
-        btn.addEventListener("click", () => void this.click(t, entry, btn));
-        this.el.appendChild(btn);
+        const o = Array.isArray(item) ? item[0] : item;
+        if (tucked.has(o)) continue;
+        const btn = this.button(o, labelOf(o), many);
+        const more = menus.get(at(o, o.entry.action.id));
+        this.el.appendChild(more ? this.split(btn, labelOf(o), more.map((m) => ({ o: m, label: labelOf(m) })), many) : btn);
       }
     });
+  }
+
+  /** One action's button. */
+  private button(o: Offer, label: string, many: boolean): HTMLButtonElement {
+    const { t, entry, state } = o;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chappa-sv-action";
+    btn.dataset.action = entry.action.id;
+    btn.dataset.source = t.sourceId;
+    if (t.owner) btn.dataset.owner = t.owner;
+    btn.textContent = state.asksFirst ? `${label}…` : label;
+    if (this.context) btn.setAttribute("aria-label", `${label} (${this.context})`);
+    btn.title = many ? `${state.title} (${t.sourceLabel})` : state.title;
+    btn.disabled = state.disabled;
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", () => void this.click(t, entry, btn));
+    return btn;
+  }
+
+  /** A button with a ▾ beside it that opens the actions tucked under it:
+   *  a menu reached by keyboard (Enter, Space or ↓ opens it on its first
+   *  entry; ↑ ↓ move; Escape closes it back to the ▾; Tab leaves it), closed
+   *  by a click elsewhere or by choosing an entry. */
+  private split(primary: HTMLButtonElement, label: string, more: { o: Offer; label: string }[], many: boolean): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "chappa-sv-split";
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", label);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "chappa-sv-action chappa-sv-more";
+    toggle.textContent = "▾";
+    toggle.title = `More: ${more.map((m) => m.label).join(", ")}`;
+    toggle.setAttribute("aria-label", `More ways to ${label}`);
+    toggle.setAttribute("aria-haspopup", "menu");
+    toggle.setAttribute("aria-expanded", "false");
+    const popup = document.createElement("div");
+    popup.className = "chappa-sv-popup";
+    popup.setAttribute("role", "menu");
+    popup.setAttribute("aria-label", `More ways to ${label}`);
+    popup.hidden = true;
+    const items = more.map(({ o, label: text }) => {
+      const b = this.button(o, text, many);
+      b.setAttribute("role", "menuitem");
+      b.tabIndex = -1;
+      // Chosen from the menu: the menu closes first, then it runs.
+      b.addEventListener("click", () => close(false), true);
+      return b;
+    });
+    popup.append(...items);
+    const live = (): HTMLButtonElement[] => items.filter((b) => !b.disabled);
+    const onOutside = (e: MouseEvent): void => {
+      if (!wrap.contains(e.target as Node)) close(false);
+    };
+    const close = (refocus: boolean): void => {
+      if (popup.hidden) return;
+      popup.hidden = true;
+      toggle.setAttribute("aria-expanded", "false");
+      document.removeEventListener("mousedown", onOutside, true);
+      if (this.closeMenu === closeThis) this.closeMenu = null;
+      if (refocus) toggle.focus();
+    };
+    const closeThis = (): void => close(false);
+    const open = (): void => {
+      if (!popup.hidden) return;
+      this.closeMenu?.();
+      popup.hidden = false;
+      toggle.setAttribute("aria-expanded", "true");
+      document.addEventListener("mousedown", onOutside, true);
+      this.closeMenu = closeThis;
+      (live()[0] ?? items[0])?.focus();
+    };
+    toggle.addEventListener("mousedown", (e) => e.preventDefault());
+    toggle.addEventListener("click", () => (popup.hidden ? open() : close(true)));
+    toggle.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        open();
+      }
+    });
+    popup.addEventListener("keydown", (e) => {
+      const list = live();
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        list[(i + step + list.length) % list.length]?.focus();
+      } else if (e.key === "Escape") {
+        // The menu, not the page behind it.
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+      } else if (e.key === "Tab") {
+        close(false);
+      }
+    });
+    wrap.append(primary, toggle, popup);
+    return wrap;
   }
 
   /** One button for the same action offered by several sources: a click
@@ -559,7 +690,8 @@ export class ActionsCell {
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
     try {
-      const outcome = await runAction(t.sourceId, t.sourceLabel, t.view, t.key, entry, { run: this.deps.run }, t.owner ? { owner: t.owner } : {});
+      const api = this.deps.preview ? { run: this.deps.run, preview: this.deps.preview } : { run: this.deps.run };
+      const outcome = await runAction(t.sourceId, t.sourceLabel, t.view, t.key, entry, api, t.owner ? { owner: t.owner } : {});
       if (!outcome) return;
       if (outcome.kind === "panel" && entry.action.kind === "panel") {
         this.deps.openPanel?.({ sourceId: t.sourceId, sourceLabel: t.sourceLabel, label: entry.action.label, endpoint: entry.action.endpoint }, outcome.payload);
@@ -615,7 +747,7 @@ export interface MenuEntry {
   title?: string;
 }
 
-type MenuTarget = ActionTarget & { only?: readonly string[] };
+type MenuTarget = CellTarget;
 
 /**
  * The one "⋯" menu of a table, moved to whichever row opened it: the app's

@@ -693,6 +693,37 @@ describe("EnvironmentView header", () => {
     expect([...v.host.querySelectorAll(".chappa-env-alert")].map((a) => a.textContent)).toEqual(["db: data not clean"]);
     v.dispose();
   });
+
+  it("a secret-scan alert that the notice lists shows its count once and points at the notice", () => {
+    const v = new EnvironmentView(deps());
+    const banners = [
+      {
+        id: "secret-scan",
+        tone: "bad",
+        title: "Agents are blocked on app/0: possible secrets in what they would read",
+        lines: [],
+        findings: {
+          summary: "1 possible secret in api (ABC-1's worktree) · agents are blocked until fixed or acknowledged",
+          total: 1,
+          groups: [{ title: "api (ABC-1's worktree)", files: [{ path: ".env", file: ".work/ABC-1/src/api/.env", hits: [{ line: 1, rule: "generic-api-key", ruleText: "API key" }] }] }],
+        },
+      },
+    ];
+    const alerts = [{ text: "secret scan: api worktree: 1 possible secret — agents blocked", severity: "bad", banner: "secret-scan" }];
+    v.update(input([fx(header({ banners, alerts }))]));
+    const alert = v.host.querySelector<HTMLElement>(".chappa-env-alert")!;
+    expect(alert.textContent).toBe("secret scan: api worktree: 1 possible secret — agents blocked listed above");
+    const notice = v.host.querySelector<HTMLElement>('.chappa-banner[data-banner="secret-scan"]')!;
+    expect(notice.querySelectorAll(".chappa-sf-file")).toHaveLength(1);
+    // The file appears once on the page: in the notice, not in the alert.
+    expect([...v.host.querySelectorAll(".chappa-env-alert, .chappa-banner-line")].some((e) => e.textContent?.includes(".env"))).toBe(false);
+    alert.querySelector<HTMLButtonElement>(".chappa-env-alert-show")!.click();
+    expect(notice.classList.contains("chappa-env-flash")).toBe(true);
+    // Without the notice (an older source's alert), no link.
+    v.update(input([fx(header({ alerts }))]));
+    expect(v.host.querySelector(".chappa-env-alert-show")).toBeNull();
+    v.dispose();
+  });
 });
 
 describe("EnvironmentView quieter header", () => {

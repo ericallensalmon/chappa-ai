@@ -4,8 +4,10 @@
 //! commands (and stacks) that belong to no project: they start at launch,
 //! feed views as sources, and can sit in a repository so a team shares
 //! them. The file has the same shape as a project's `chappa.yml`, limited
-//! to `name`, `processes` and `stacks`; any other top-level key is refused
-//! so nobody reads a key here as doing what it does in a project.
+//! to `name`, `processes`, `secretScan` and `stacks`; any other top-level
+//! key is refused so nobody reads a key here as doing what it does in a
+//! project. `secretScan.config` names the gitleaks config the stack runner
+//! this file starts scans with (trusted with the file, as a project's is).
 //!
 //! This module is the file half, pure and testable on its own: where the
 //! file is (its canonical path and folder), what it says, the containment
@@ -38,7 +40,7 @@ use crate::yml::{ProcessDef, ProjectYml, CHAPPA_YML_NAME, MAX_YML_BYTES};
 pub const TRUST_PREFIX: &str = "workspace:";
 
 /// The top-level keys a workspace file may hold.
-pub const ALLOWED_KEYS: [&str; 3] = ["name", "processes", "stacks"];
+pub const ALLOWED_KEYS: [&str; 4] = ["name", "processes", "secretScan", "stacks"];
 
 /// The concurrent-change refusal of a save, verbatim what the UI shows.
 pub const CHANGED_ON_DISK: &str = "the workspace file changed on disk — re-apply your edit";
@@ -214,23 +216,7 @@ pub fn trust_target(path: &Path) -> String {
 /// decides whether it may define stacks).
 pub fn parse(text: &str, file_name: &str) -> Result<ProjectYml, String> {
     let yml = ProjectYml::parse(text).map_err(|e| e.replacen(CHAPPA_YML_NAME, file_name, 1))?;
-    let mut refused: Vec<&str> = Vec::new();
-    if yml.icon.is_some() {
-        refused.push("icon");
-    }
-    if yml.icon_initials.is_some() {
-        refused.push("icon_initials");
-    }
-    if yml.secret_scan.is_some() {
-        refused.push("secretScan");
-    }
-    refused.extend(
-        yml.unknown
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !ALLOWED_KEYS.contains(k)),
-    );
-    if let Some(key) = refused.first() {
+    if let Some(key) = refused_key(&yml) {
         return Err(format!(
             "{file_name}: a workspace file holds only {}; `{key}` is not allowed here",
             ALLOWED_KEYS.join(", ")
@@ -242,6 +228,21 @@ pub fn parse(text: &str, file_name: &str) -> Result<ProjectYml, String> {
         ));
     }
     Ok(yml)
+}
+
+/// The first top-level key of `yml` a workspace file may not hold, if any:
+/// the project-only keys the parser models, then any key it does not know.
+pub fn refused_key(yml: &ProjectYml) -> Option<String> {
+    if yml.icon.is_some() {
+        return Some("icon".into());
+    }
+    if yml.icon_initials.is_some() {
+        return Some("icon_initials".into());
+    }
+    yml.unknown
+        .keys()
+        .find(|k| !ALLOWED_KEYS.contains(&k.as_str()))
+        .cloned()
 }
 
 /// Validate one workspace-file command against the file's folder: a
@@ -334,21 +335,28 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_file_holds_only_name_processes_and_stacks() {
+    fn a_workspace_file_holds_only_name_processes_secret_scan_and_stacks() {
         assert!(parse(
             "name: team\nprocesses:\n  a:\n    command: echo a\n",
             "team.yml"
         )
         .is_ok());
-        for bad in [
-            "icon: x.png\n",
-            "secretScan:\n  config: x.toml\n",
-            "extra: 1\n",
-            "icon_initials: AB\n",
+        for (bad, key) in [
+            ("icon: x.png\n", "icon"),
+            ("extra: 1\n", "extra"),
+            ("icon_initials: AB\n", "icon_initials"),
         ] {
             let e = parse(bad, "team.yml").unwrap_err();
             assert!(e.contains("not allowed"), "{bad}: {e}");
+            assert!(e.contains(&format!("`{key}`")), "{bad}: {e}");
         }
+        // The scan config of the stack runner the file starts is the
+        // workspace's own to name.
+        let yml = parse("secretScan:\n  config: tools/gitleaks.toml\n", "team.yml").unwrap();
+        assert_eq!(
+            yml.secret_scan.and_then(|s| s.config).as_deref(),
+            Some("tools/gitleaks.toml")
+        );
     }
 
     #[test]
@@ -484,12 +492,16 @@ mod tests {
     #[test]
     fn stacks_and_name_survive_a_save() {
         let tmp = tempfile::tempdir().unwrap();
-        let text = "name: team\nprocesses:\n  a:\n    command: echo a\nstacks:\n  app:\n    components: {}\n";
+        let text = "name: team\nprocesses:\n  a:\n    command: echo a\nsecretScan:\n  config: tools/gitleaks.toml\nstacks:\n  app:\n    components: {}\n";
         let file = linked(tmp.path(), CHAPPA_YML_NAME, text);
         file.mutate(None, |defs| crate::native::remove_process(defs, "a"))
             .unwrap();
         let (yml, _) = file.load().unwrap();
         assert!(LinkedFile::defines_stacks(&yml));
         assert!(yml.processes.is_empty());
+        assert_eq!(
+            yml.secret_scan.and_then(|s| s.config).as_deref(),
+            Some("tools/gitleaks.toml")
+        );
     }
 }

@@ -5,8 +5,11 @@
 //! from the agent's context and its provider's logs. So before ANY agent
 //! spawn with a working directory — from the rail, the control surface, a
 //! record start or a source action — that directory is scanned with the
-//! runner in `stack_core::safety::secrets` (untracked and ignored files
-//! included, values redacted) against the project's baseline, which lives
+//! runner in `stack_core::safety::secrets` (in a git repository what can
+//! leak: tracked and untracked-not-ignored files, plus ignored files named
+//! like credential files such as `.env` or `*.pem`; elsewhere every file;
+//! build output beside its build file left out either way; values
+//! redacted) against the project's baseline, which lives
 //! in the app's own gate storage (`stack_core::gate_store`), never in the
 //! project: anything working in the project could otherwise write an
 //! acknowledgement of its own. An acknowledgement is bound to the line it
@@ -306,10 +309,10 @@ pub fn evaluate(
         });
     }
     if over_total > 0 {
-        return GateOutcome::Incomplete(format!(
-            "the secret scan reached its size limit, so {over_total} file{} in the folder {} not read",
-            if over_total == 1 { "" } else { "s" },
-            if over_total == 1 { "was" } else { "were" }
+        return GateOutcome::Incomplete(size_limit_reason(
+            over_total,
+            &report.largest_folders,
+            &prefix,
         ));
     }
     if findings.is_empty() {
@@ -317,6 +320,28 @@ pub fn evaluate(
     } else {
         GateOutcome::Warn { findings, skipped }
     }
+}
+
+/// Why a scan stopped at its size limit, naming the folders that made it
+/// that large (from the project, like findings) so the person sees what to
+/// leave out: ignored in git, or moved out of the folder.
+fn size_limit_reason(
+    over_total: usize,
+    largest: &[stack_core::safety::secrets::FolderSize],
+    prefix: &str,
+) -> String {
+    let mut reason = format!(
+        "the secret scan reached its size limit, so {over_total} file{} in the folder {} not read",
+        if over_total == 1 { "" } else { "s" },
+        if over_total == 1 { "was" } else { "were" }
+    );
+    if !largest.is_empty() {
+        reason.push_str(&format!(
+            "; the largest folders: {}",
+            stack_core::safety::secrets::describe_folders(largest, prefix)
+        ));
+    }
+    reason
 }
 
 /// The folder `cwd` is in, relative to the project (`""` when it is the
@@ -641,18 +666,109 @@ pub struct ScannerInfo {
     /// inside an open project folder), when it is not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_refused: Option<String>,
+    /// The gitleaks configs in effect, bottom layer first: what every scan
+    /// is made of, and the configs a file may add on top.
+    pub configs: Vec<ConfigInEffect>,
+}
+
+/// One layer of the gitleaks configs a scan uses (see stack-core's
+/// `safety::secrets::config::compose`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigInEffect {
+    /// `built-in`, `settings`, `workspace` or `projects`.
+    pub layer: &'static str,
+    /// The file, when the layer is one.
+    pub path: Option<String>,
+    /// `used`, `not-trusted` (named, but the file naming it is not trusted)
+    /// or `not-used` (it cannot be used: why is in `detail`).
+    pub state: &'static str,
+    /// What it is and where it applies, in a sentence.
+    pub detail: String,
+}
+
+/// The layers as Settings ▸ Security lists them: the built-in rules
+/// (always), the Settings config, the workspace file's config, and a line
+/// for the projects' own configs.
+pub fn configs_in_effect(
+    settings: &Settings,
+    roots: &[PathBuf],
+    workspace: Option<&crate::workspace::WorkspaceScanConfigDto>,
+) -> Vec<ConfigInEffect> {
+    let mut out = vec![ConfigInEffect {
+        layer: "built-in",
+        path: None,
+        state: "used",
+        detail: "gitleaks' default rules and the app's rules for passwords, tokens and keys written inline: always used, by every scan.".into(),
+    }];
+    let set = settings.secret_scan_config.trim();
+    if !set.is_empty() {
+        let path = Path::new(set);
+        let refused = stack_core::safety::secrets::config::settings_path_refusal(
+            path,
+            roots.iter().map(PathBuf::as_path),
+        );
+        let problem = refused.or_else(|| {
+            stack_core::safety::secrets::config::settings_files(path)
+                .and_then(|files| {
+                    stack_core::safety::secrets::config::compose(&files, None).map(|_| ())
+                })
+                .err()
+        });
+        out.push(ConfigInEffect {
+            layer: "settings",
+            path: Some(set.to_owned()),
+            state: if problem.is_some() {
+                "not-used"
+            } else {
+                "used"
+            },
+            detail: match problem {
+                Some(p) => format!("Not used: {p}"),
+                None => {
+                    "Added to the built-in rules for every scan, its allowlists applied on top."
+                        .into()
+                }
+            },
+        });
+    }
+    if let Some(ws) = workspace {
+        out.push(ConfigInEffect {
+            layer: "workspace",
+            path: Some(ws.path.clone().unwrap_or_else(|| ws.rel.clone())),
+            state: ws.state,
+            detail: match (ws.state, &ws.reason) {
+                ("used", _) => "Named by the workspace file: added on top for the scans of the stack runner it starts (the worktrees of its stacks).".into(),
+                ("not-trusted", _) => "Named by the workspace file, which is not trusted: not used until you review and trust it in Settings ▸ Workspace.".into(),
+                (_, Some(why)) => format!("Named by the workspace file, not used: {why}"),
+                _ => "Named by the workspace file, not used.".into(),
+            },
+        });
+    }
+    out.push(ConfigInEffect {
+        layer: "projects",
+        path: None,
+        state: "used",
+        detail: "A project's own config (chappa.yml secretScan.config), once trusted, is added on top for the scans of that project's folder and of the stack runner it starts.".into(),
+    });
+    out
 }
 
 pub fn scanner_info(settings: &Settings) -> ScannerInfo {
-    scanner_info_with(settings, &[])
+    scanner_info_with(settings, &[], None)
 }
 
 /// [`scanner_info`], checking the settings' config against the open project
-/// folders `roots`.
-pub fn scanner_info_with(settings: &Settings, roots: &[PathBuf]) -> ScannerInfo {
+/// folders `roots`, with the workspace file's config (`workspace`).
+pub fn scanner_info_with(
+    settings: &Settings,
+    roots: &[PathBuf],
+    workspace: Option<&crate::workspace::WorkspaceScanConfigDto>,
+) -> ScannerInfo {
     let scanner = detect_scanner(settings);
     let set = settings.secret_scan_config.trim();
     ScannerInfo {
+        configs: configs_in_effect(settings, roots, workspace),
         found: scanner.is_some(),
         program: scanner.as_ref().map(|s| s.program.display().to_string()),
         effective_enabled: effective_enabled(
@@ -677,8 +793,13 @@ pub fn scanner_info_with(settings: &Settings, roots: &[PathBuf]) -> ScannerInfo 
 pub fn secret_scan_info(
     settings: tauri::State<'_, crate::settings::SettingsState>,
     projects: tauri::State<'_, crate::projects::Projects>,
+    workspace: tauri::State<'_, crate::workspace::Workspace>,
 ) -> ScannerInfo {
-    scanner_info_with(&settings.snapshot(), &projects.open_roots())
+    scanner_info_with(
+        &settings.snapshot(),
+        &projects.open_roots(),
+        workspace.scan_config().as_ref(),
+    )
 }
 
 /// "Add to .gitignore" for an exposed agent settings file (confirmed in the
@@ -1193,6 +1314,130 @@ mod tests {
         }
     }
 
+    /// A scan stopped by its size limit names the folders that made it
+    /// that large, from the project like findings, so the person sees what
+    /// to leave out.
+    #[test]
+    fn a_scan_stopped_by_the_size_limit_names_the_largest_folders() {
+        let (_dir, root) = tree();
+        let wt = root.join("work").join("api");
+        std::fs::create_dir_all(wt.join("data")).unwrap();
+        std::fs::create_dir_all(wt.join("out")).unwrap();
+        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("data").join("a.csv"), vec![b'x'; 3000]).unwrap();
+        std::fs::write(wt.join("out").join("gen.txt"), vec![b'x'; 2000]).unwrap();
+        std::fs::write(wt.join("docs").join("d.md"), vec![b'x'; 1500]).unwrap();
+        std::fs::write(wt.join("src").join("m.rs"), vec![b'x'; 10]).unwrap();
+        let total = ListLimits {
+            max_total_bytes: 1024,
+            ..no_git()
+        };
+        let GateOutcome::Incomplete(reason) = evaluate(
+            &Fake::with(vec![]),
+            SecretScanPolicy::BlockAgents,
+            &root,
+            &wt,
+            &total,
+        ) else {
+            panic!("the size limit is a scan that did not finish")
+        };
+        assert!(
+            reason.ends_with(
+                "the largest folders: work/api/data/ (1 file, 2 KB), \
+                 work/api/out/ (1 file, 1 KB), work/api/docs/ (1 file, 1 KB)"
+            ),
+            "{reason}"
+        );
+    }
+
+    /// Answers one finding for every file it is given whose text holds the
+    /// marker, so a test sees which files the launch scan read.
+    struct Marked;
+
+    const MARK: &str = "PLANTED-MARK";
+
+    impl SecretScanner for Marked {
+        fn scan_files(&self, root: &Path, files: &[PathBuf]) -> Result<Vec<Finding>, SafetyError> {
+            Ok(files
+                .iter()
+                .filter(|f| std::fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains(MARK)))
+                .map(|f| finding(&f.to_string_lossy().replace('\\', "/"), "marked", 1))
+                .collect())
+        }
+        fn scan_commits(&self, _repo: &Path, _range: &str) -> Result<Vec<Finding>, SafetyError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// In a git repository the launch scan reads tracked files, untracked
+    /// files git does not ignore and an ignored `.env`, but not ignored
+    /// .NET or Rust build output (where a large build would otherwise stop
+    /// the scan). Real git; skips when it is not installed.
+    #[test]
+    fn the_launch_scan_reads_an_ignored_env_but_not_ignored_build_output() {
+        stack_core::gate_store::install_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", dir.path().join("no-global-config"))
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            eprintln!("skipping: git is not on PATH");
+            return;
+        }
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let marked = format!("value {MARK}\n");
+        put(".gitignore", ".env\nbin/\nobj/\ntarget/\n");
+        put("Api.csproj", "<Project />\n");
+        put("Cargo.toml", "[package]\n");
+        put("tracked.txt", &marked);
+        put("untracked.txt", &marked);
+        put(".env", &marked);
+        put("bin/Debug/app.config", &marked);
+        put("obj/cache.json", &marked);
+        put("target/debug/build.log", &marked);
+        assert!(git(&[
+            "add",
+            ".gitignore",
+            "Api.csproj",
+            "Cargo.toml",
+            "tracked.txt"
+        ]));
+        let GateOutcome::Blocked(block) = evaluate(
+            &Marked,
+            SecretScanPolicy::BlockAgents,
+            &root,
+            &root,
+            &ListLimits::default(),
+        ) else {
+            panic!("the marked files block the launch")
+        };
+        let files: Vec<&str> = block.findings.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(files, [".env", "tracked.txt", "untracked.txt"]);
+    }
+
     #[test]
     fn findings_in_a_subfolder_are_named_from_the_project_so_one_baseline_entry_serves_both_sides()
     {
@@ -1250,6 +1495,67 @@ mod tests {
         assert_eq!(decide(&settings, None, &root, &root), GateOutcome::Skipped);
         let info = scanner_info(&settings);
         assert!(!info.found && !info.effective_enabled);
+    }
+
+    /// Settings ▸ Security lists what every scan is made of: the built-in
+    /// rules always, the Settings config when it can be used (or why not),
+    /// the workspace file's config with its trust, and the projects' line.
+    #[test]
+    fn the_configs_in_effect_list_the_built_in_rules_first_and_say_why_one_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let outside = dir.path().join("house.toml");
+        std::fs::write(&outside, "[extend]\nuseDefault = true\n").unwrap();
+        let mut settings = Settings::default();
+        let layers = |s: &Settings| {
+            configs_in_effect(s, std::slice::from_ref(&project), None)
+                .into_iter()
+                .map(|c| (c.layer, c.state))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            layers(&settings),
+            [("built-in", "used"), ("projects", "used")]
+        );
+        settings.secret_scan_config = outside.display().to_string();
+        assert_eq!(
+            layers(&settings),
+            [
+                ("built-in", "used"),
+                ("settings", "used"),
+                ("projects", "used")
+            ]
+        );
+        // Inside an open project, or not a readable config: not used.
+        let inside = project.join("g.toml");
+        std::fs::write(&inside, "[extend]\nuseDefault = true\n").unwrap();
+        settings.secret_scan_config = inside.display().to_string();
+        let c = &configs_in_effect(&settings, std::slice::from_ref(&project), None)[1];
+        assert_eq!((c.layer, c.state), ("settings", "not-used"));
+        assert!(
+            c.detail.contains("inside the project folder"),
+            "{}",
+            c.detail
+        );
+        settings.secret_scan_config = dir.path().join("missing.toml").display().to_string();
+        let c = &configs_in_effect(&settings, &[], None)[1];
+        assert_eq!(c.state, "not-used");
+        assert!(c.detail.contains("cannot be read"), "{}", c.detail);
+        // The workspace file's, with its state.
+        settings.secret_scan_config.clear();
+        let ws = crate::workspace::WorkspaceScanConfigDto {
+            rel: "tools/gitleaks.toml".into(),
+            path: Some("/w/tools/gitleaks.toml".into()),
+            state: "not-trusted",
+            reason: None,
+        };
+        let all = configs_in_effect(&settings, &[], Some(&ws));
+        assert_eq!(
+            (all[1].layer, all[1].state, all[1].path.as_deref()),
+            ("workspace", "not-trusted", Some("/w/tools/gitleaks.toml"))
+        );
+        assert!(all[1].detail.contains("not trusted"), "{}", all[1].detail);
     }
 
     /// With gitleaks installed: a planted token in a git-ignored `.env`

@@ -553,8 +553,8 @@ pub struct Settings {
     /// Consumed Rust-side at click time, so there is no broadcast work.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub editor_command: String,
-    /// Scan an agent's working tree for secrets (untracked and ignored
-    /// files included) before it launches. `None` = automatic: on when the
+    /// Scan an agent's working tree for secrets (what git would carry, and
+    /// ignored files named like credential files) before it launches. `None` = automatic: on when the
     /// scanner is installed, off otherwise. A project can override it in
     /// its own stored preferences.
     #[serde(deserialize_with = "deserialize_tristate")]

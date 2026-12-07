@@ -111,3 +111,25 @@ describe("job panes", () => {
     expect(quitQuestion([{ label: "a" }, { label: "b" }])).toContain("2 jobs are running in panes");
   });
 });
+
+describe("what a finished job says", () => {
+  it("an activation that left the stack stopped says so instead of a bare done; one that came up says it was activated", () => {
+    const stopped = job({ label: "Activate", state: "done", summary: "Activated in slot 0; the stack is stopped — press Up" });
+    expect(doneText(stopped)).toBe("Activate: Activated in slot 0; the stack is stopped — press Up. Its log stays in Environment ▸ Last job's log.");
+    expect(doneText(stopped)).not.toContain(": done");
+    expect(doneText(job({ label: "Activate", state: "done", summary: "Activated in slot 0" }))).toBe(
+      "Activate: Activated in slot 0. Its log stays in Environment ▸ Last job's log.",
+    );
+    // A source that says nothing more: done, as before.
+    expect(doneText(job({ state: "done" }))).toBe("stack: start: done. Its log stays in Environment ▸ Last job's log.");
+    expect(doneText(job({ state: "done", summary: "  " }))).toBe("stack: start: done. Its log stays in Environment ▸ Last job's log.");
+  });
+
+  it("the toast when the job ends reads the summary", () => {
+    const h = harness();
+    const running = job({ label: "Activate", actionId: "activate" });
+    h.closer.observe([source([running])]);
+    h.closer.observe([source([{ ...running, state: "done", summary: "Activated in slot 0; the stack is stopped — press Up" }])]);
+    expect(h.said).toEqual(["Activate: Activated in slot 0; the stack is stopped — press Up. Its log stays in Environment ▸ Last job's log."]);
+  });
+});

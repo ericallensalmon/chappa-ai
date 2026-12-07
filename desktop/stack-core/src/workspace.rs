@@ -379,6 +379,97 @@ pub fn override_hosts(remotes: impl IntoIterator<Item = impl AsRef<str>>) -> Vec
     out
 }
 
+/// Each remote of a clone with the URL it fetches from, from `git remote
+/// -v` (`name<TAB>url (fetch)`), in the order git lists them. Push URLs and
+/// lines that do not read are left out.
+pub fn parse_remotes(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(url) = rest.trim_end().strip_suffix("(fetch)") else {
+            continue;
+        };
+        let (name, url) = (name.trim(), url.trim());
+        if name.is_empty() || url.is_empty() || out.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        out.push((name.to_string(), url.to_string()));
+    }
+    out
+}
+
+/// One entry of `git worktree list --porcelain`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeEntry {
+    pub path: PathBuf,
+    pub head: Option<String>,
+    /// The branch checked out there, without `refs/heads/`.
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub detached: bool,
+    pub locked: bool,
+    /// git would prune it: its folder is gone.
+    pub prunable: bool,
+}
+
+/// The entries of `git worktree list --porcelain`, the clone's own working
+/// tree first (as git lists it).
+pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
+    let mut out: Vec<WorktreeEntry> = Vec::new();
+    let mut cur: Option<WorktreeEntry> = None;
+    for line in text.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            out.extend(cur.take());
+            continue;
+        }
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        if word == "worktree" {
+            out.extend(cur.take());
+            cur = Some(WorktreeEntry {
+                // git prints `C:/x/y` on Windows; shown and compared as
+                // the platform writes paths.
+                path: PathBuf::from(if cfg!(windows) {
+                    rest.replace('/', "\\")
+                } else {
+                    rest.to_string()
+                }),
+                ..WorktreeEntry::default()
+            });
+            continue;
+        }
+        let Some(e) = cur.as_mut() else {
+            continue;
+        };
+        match word {
+            "HEAD" => e.head = Some(rest.to_string()),
+            "branch" => {
+                e.branch = Some(rest.strip_prefix("refs/heads/").unwrap_or(rest).to_string())
+            }
+            "bare" => e.bare = true,
+            "detached" => e.detached = true,
+            "locked" => e.locked = true,
+            "prunable" => e.prunable = true,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether two paths name one folder: equal once resolved (links, `..`,
+/// and on Windows the case and separators git may print differently).
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (canon(a), canon(b));
+    if cfg!(windows) {
+        let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        norm(&a) == norm(&b)
+    } else {
+        a == b
+    }
+}
+
 /// Whether git on this machine accepts paths past 260 characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LongPaths {
@@ -452,6 +543,16 @@ pub struct ItemRepo {
     /// The branch it is compared against for ahead / behind.
     pub base: String,
     pub created_utc: String,
+    /// Where the branch came from when the item was activated ("from PR
+    /// #12", "known branch", "new from pattern"); absent for older records
+    /// and for checkouts made one repo at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// The worktree existed before (another session, a checkout by hand)
+    /// and was taken over where it is, outside the item folder: archiving
+    /// the item forgets it and never removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 /// `item.json`.
@@ -778,6 +879,51 @@ mod tests {
             vec!["git.example.com".to_string()]
         );
         assert!(RepoIdentity::new("github", "Owner/Repo".into()).matches("GitHub", "owner/repo"));
+    }
+
+    #[test]
+    fn remotes_and_worktree_lists_read_the_way_git_prints_them() {
+        let remotes = parse_remotes(concat!(
+            "origin\thttps://github.com/owner/api.git (fetch)\n",
+            "origin\thttps://github.com/owner/api.git (push)\n",
+            "mirror\tgit@git.example.com:org/ApiNext.git (fetch)\n",
+            "broken line\n",
+        ));
+        assert_eq!(
+            remotes,
+            vec![
+                (
+                    "origin".to_string(),
+                    "https://github.com/owner/api.git".to_string()
+                ),
+                (
+                    "mirror".to_string(),
+                    "git@git.example.com:org/ApiNext.git".to_string()
+                ),
+            ]
+        );
+        let list = parse_worktree_list(concat!(
+            "worktree /srv/clones/api\n",
+            "HEAD 1111111111111111111111111111111111111111\n",
+            "branch refs/heads/main\n",
+            "\n",
+            "worktree /srv/elsewhere/api-fix\n",
+            "HEAD 2222222222222222222222222222222222222222\n",
+            "branch refs/heads/feature/x\n",
+            "locked\n",
+            "\n",
+            "worktree /srv/gone\n",
+            "HEAD 3333333333333333333333333333333333333333\n",
+            "detached\n",
+            "prunable gitdir file points to non-existent location\n",
+        ));
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].path, PathBuf::from("/srv/clones/api"));
+        assert_eq!(list[0].branch.as_deref(), Some("main"));
+        assert_eq!(list[1].branch.as_deref(), Some("feature/x"));
+        assert!(list[1].locked && !list[1].detached);
+        assert!(list[2].detached && list[2].prunable && list[2].branch.is_none());
+        assert!(parse_worktree_list("").is_empty());
     }
 
     #[test]
