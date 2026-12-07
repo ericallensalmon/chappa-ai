@@ -1240,11 +1240,20 @@ fn spawn_process(
         spec.env.extend(launch.env());
         spec.handoff = launch.handoff();
         let cwd = spec.cwd.clone().unwrap_or_else(|| root.clone());
-        sources.set_launch_folder(
-            &root,
-            name,
-            crate::sources::launch_folder_of(&cwd, &spec.args),
-        );
+        let folder = crate::sources::launch_folder_of(&cwd, &spec.args);
+        // One stack runner per folder: a folder the workspace's runner (or
+        // another project's) serves now is refused, naming that runner.
+        if crate::stack_trust::is_stack_serve(&proc.def) {
+            let who = format!(
+                "the stack runner `{name}` of the project at {}",
+                root.display()
+            );
+            if let Err(e) = sources.claim_stack_folder(&root, name, &who, &folder) {
+                sources.launch_failed(&root, name, &e);
+                return Err(e);
+            }
+        }
+        sources.set_launch_folder(&root, name, folder);
         // What it runs is read now and the launch is turned into the
         // guarded one (Node's permission model, or the whole folder in the
         // trust); a malformed declaration starts nothing.
@@ -1847,18 +1856,68 @@ pub fn add_project(
     name: Option<String>,
 ) -> Result<ProjectInfoDto, String> {
     let mut inner = projects.store()?;
-    let project = add_to_store(inner.store.as_mut().unwrap(), &path, name)?;
+    let workspace = crate::workspace_file::linked_path(&inner.settings.snapshot().workspace_file);
+    let project = add_to_store(
+        inner.store.as_mut().unwrap(),
+        &path,
+        name,
+        workspace.as_deref(),
+    )?;
     Ok(ProjectInfoDto::from(&project))
+}
+
+/// The start of the refusal to add a folder whose `chappa.yml` is the
+/// linked workspace file; the window recognises it and offers the rename.
+pub const WORKSPACE_FILE_CLASH: &str = "this folder's chappa.yml is the linked workspace file";
+
+/// Why `root` cannot become a project, or `Ok` when it can: it must be a
+/// whole path to a folder that exists. A bare name or other relative path
+/// would be stored as typed and later resolved against whatever the app's
+/// working directory happens to be, so the project would open as
+/// "unavailable" with nothing the person could fix but removing it.
+fn check_new_project_folder(root: &Path) -> Result<(), String> {
+    let shown = root.display();
+    if !root.is_absolute() {
+        return Err(format!(
+            "\"{shown}\" is not a full folder path: choose the folder with Browse…, or type its whole path"
+        ));
+    }
+    if !root.is_dir() {
+        return Err(format!(
+            "there is no folder at {shown}: create it first, or choose an existing folder with Browse…"
+        ));
+    }
+    Ok(())
 }
 
 /// The whole body of `add_project`, minus the `State` — so the name rule is
 /// testable against a tempdir store instead of a live Tauri app.
+/// `workspace` is the canonical path of the linked workspace file, if any.
 fn add_to_store(
     store: &mut ProjectStore,
     path: &str,
     name: Option<String>,
+    workspace: Option<&Path>,
 ) -> Result<project_model::projects::Project, String> {
     let root = Path::new(path);
+    check_new_project_folder(root)?;
+    // One file is never read under two meanings: a folder whose
+    // `chappa.yml` is the workspace file would run its commands twice (once
+    // as the workspace's, once as the project's) under two trusts.
+    if let Some(ws) = workspace {
+        let own = std::fs::canonicalize(root.join(project_model::yml::CHAPPA_YML_NAME))
+            .ok()
+            .and_then(|p| project_model::workspace_file::LinkedFile::locate(&p).ok())
+            .map(|f| f.path);
+        if own.as_deref() == Some(ws) {
+            return Err(format!(
+                "{WORKSPACE_FILE_CLASH} ({}); rename the workspace file to {} (its stacks move to {}) to free chappa.yml for this project",
+                ws.display(),
+                project_model::workspace_file::WORKSPACE_FILE_NAME,
+                project_model::workspace_file::STACK_FILE_NAME,
+            ));
+        }
+    }
     // `chappa.yml` is the project file: a directory that carries one provides
     // the name/icon and becomes the project's store defs.
     let yml = ProjectYml::load(root);
@@ -6118,6 +6177,7 @@ mod tests {
             &mut store,
             &root.display().to_string(),
             Some("notes companion".to_owned()),
+            None,
         )
         .unwrap();
         assert_eq!(p.name, "notes companion");
@@ -6125,6 +6185,30 @@ mod tests {
             ProjectStore::new(store_path).get(p.id).unwrap().name,
             "notes companion"
         );
+    }
+
+    /// A bare name, a relative path or a missing folder is refused before
+    /// anything is stored, so no project row points at nowhere.
+    #[test]
+    fn add_refuses_a_relative_path_or_a_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("projects.json");
+        let mut store = ProjectStore::new(store_path.clone());
+
+        for relative in ["my-project", "./my-project", "sub/my-project"] {
+            let err = add_to_store(&mut store, relative, None, None).unwrap_err();
+            assert!(err.contains("not a full folder path"), "{relative}: {err}");
+        }
+        let missing = dir.path().join("not-there");
+        let err = add_to_store(&mut store, &missing.display().to_string(), None, None).unwrap_err();
+        assert!(err.contains("there is no folder at"), "{err}");
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "x").unwrap();
+        let err = add_to_store(&mut store, &file.display().to_string(), None, None).unwrap_err();
+        assert!(err.contains("there is no folder at"), "{err}");
+
+        assert!(store.list().is_empty());
+        assert!(ProjectStore::new(store_path).list().is_empty());
     }
 
     /// Without an explicit name the derivation is EXACTLY the old one:
@@ -6145,12 +6229,12 @@ mod tests {
             let name = resolve_add_name(blank.map(str::to_owned), &yml, &plain).unwrap();
             assert_eq!(name, "my-project", "blank case {i}");
         }
-        let p = add_to_store(&mut store, &plain.display().to_string(), None).unwrap();
+        let p = add_to_store(&mut store, &plain.display().to_string(), None, None).unwrap();
         assert_eq!(p.name, "my-project");
 
         // A yml that names itself still wins over the folder basename.
         let named = project_root(dir.path(), "checkout-dir", Some("chappa-ai"));
-        let q = add_to_store(&mut store, &named.display().to_string(), None).unwrap();
+        let q = add_to_store(&mut store, &named.display().to_string(), None, None).unwrap();
         assert_eq!(q.name, "chappa-ai");
         // …but an explicit name beats the yml name too.
         let third = project_root(dir.path(), "third", Some("from-yml"));
@@ -6158,6 +6242,7 @@ mod tests {
             &mut store,
             &third.display().to_string(),
             Some("  spaced out  ".to_owned()),
+            None,
         )
         .unwrap();
         assert_eq!(r.name, "spaced out", "explicit names are trimmed");
@@ -6174,17 +6259,17 @@ mod tests {
         let root = project_root(dir.path(), "chappa-ai", None);
         let path = root.display().to_string();
 
-        let first = add_to_store(&mut store, &path, Some("old name".to_owned())).unwrap();
+        let first = add_to_store(&mut store, &path, Some("old name".to_owned()), None).unwrap();
         assert_eq!(first.name, "old name");
 
         // Untouched field (None) — the existing row comes back unrenamed.
-        let same = add_to_store(&mut store, &path, None).unwrap();
+        let same = add_to_store(&mut store, &path, None, None).unwrap();
         assert_eq!(same.id, first.id);
         assert_eq!(same.name, "old name");
 
         // Dirty explicit name — the stored row is renamed and persisted, and
         // the answer carries the NEW name (the frontend adopts it verbatim).
-        let renamed = add_to_store(&mut store, &path, Some("new name".to_owned())).unwrap();
+        let renamed = add_to_store(&mut store, &path, Some("new name".to_owned()), None).unwrap();
         assert_eq!(renamed.id, first.id);
         assert_eq!(renamed.name, "new name");
         assert_eq!(
@@ -6198,8 +6283,45 @@ mod tests {
         );
 
         // Re-typing the CURRENT name is a no-op, not an error.
-        let unchanged = add_to_store(&mut store, &path, Some("new name".to_owned())).unwrap();
+        let unchanged = add_to_store(&mut store, &path, Some("new name".to_owned()), None).unwrap();
         assert_eq!(unchanged.name, "new name");
+    }
+
+    /// A folder whose chappa.yml is the linked workspace file is not added
+    /// as a project (its commands would run twice, under two trusts); the
+    /// refusal names the rename. Another folder, or the same folder once
+    /// the workspace file has its own name, is added.
+    #[test]
+    fn adding_a_folder_whose_chappa_yml_is_the_workspace_file_is_refused_with_the_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::new(dir.path().join("projects.json"));
+        let shared = project_root(dir.path(), "team", None);
+        let ws = project_model::workspace_file::LinkedFile::locate(
+            &std::fs::canonicalize(shared.join(project_model::yml::CHAPPA_YML_NAME)).unwrap(),
+        )
+        .unwrap();
+        // Spelled another way (a trailing `.`), it is still the same file.
+        let spelled = shared.join(".").display().to_string();
+        let e = add_to_store(&mut store, &spelled, None, Some(&ws.path)).unwrap_err();
+        assert!(e.starts_with(WORKSPACE_FILE_CLASH), "{e}");
+        assert!(e.contains("chappa.workspace.yml"), "{e}");
+        assert!(store.list().is_empty(), "nothing was added");
+        let other = project_root(dir.path(), "other", None);
+        assert!(add_to_store(
+            &mut store,
+            &other.display().to_string(),
+            None,
+            Some(&ws.path)
+        )
+        .is_ok());
+        // Renamed: the folder's chappa.yml is free, and the folder is added.
+        let moved = ws.move_to_own_name(|_| Ok(())).unwrap();
+        std::fs::write(
+            shared.join(project_model::yml::CHAPPA_YML_NAME),
+            "processes: {}\n",
+        )
+        .unwrap();
+        assert!(add_to_store(&mut store, &spelled, None, Some(&moved.path)).is_ok());
     }
 
     /// The enable toggle is scoped to the NEW-TERMINAL menu, as the settings

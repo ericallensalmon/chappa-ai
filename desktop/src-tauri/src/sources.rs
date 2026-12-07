@@ -1142,6 +1142,10 @@ struct Inner {
     /// The question each preview action was last shown with, by
     /// [`preview_slot`]: the confirmed call runs with exactly that, once.
     previews: BTreeMap<String, (std::time::Instant, actions::Preview)>,
+    /// The folders a launched stack runner serves now, by canonical path:
+    /// the source key of the runner and who it is, for messages (see
+    /// [`Sources::claim_stack_folder`]).
+    served: BTreeMap<PathBuf, (String, String)>,
 }
 
 /// The managed state. Cheap to clone (an `Arc`); worker threads hold one.
@@ -1163,6 +1167,7 @@ impl Default for Sources {
                     shutting_down: false,
                     ready_timeout: READY_TIMEOUT,
                     previews: BTreeMap::new(),
+                    served: BTreeMap::new(),
                 }),
                 Condvar::new(),
             )),
@@ -1661,6 +1666,42 @@ impl Sources {
         })
     }
 
+    /// Before a stack runner spawns: claim `folder` (the folder it serves)
+    /// for the runner `command` of `owner` (a project folder, or the
+    /// workspace file). Two runners on one folder would share its work
+    /// folder, instances and job records with neither knowing of the other,
+    /// so a folder another runner serves now is refused, naming that runner.
+    /// The same runner starting again keeps its claim. The claim ends when
+    /// its process is gone ([`Sources::process_gone`]) or the source is
+    /// forgotten. `who` names this runner in a later refusal.
+    pub fn claim_stack_folder(
+        &self,
+        owner: &Path,
+        command: &str,
+        who: &str,
+        folder: &Path,
+    ) -> Result<(), String> {
+        let key = SourceStore::launched_key(owner, command);
+        let canonical = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let mut inner = self.lock();
+        if let Some((holder, by)) = inner.served.get(&canonical) {
+            if *holder != key {
+                return Err(format!(
+                    "{} is already served by {by}; stop it first (one stack runner serves a folder)",
+                    folder.display()
+                ));
+            }
+        }
+        inner.served.retain(|_, (holder, _)| *holder != key);
+        inner.served.insert(canonical, (key, who.to_owned()));
+        Ok(())
+    }
+
+    /// End the folder claim of the runner with source key `key`, if any.
+    fn release_stack_folder(inner: &mut Inner, key: &str) {
+        inner.served.retain(|_, (holder, _)| holder != key);
+    }
+
     /// The spawn failed after [`Sources::prepare_launch`]: nothing to wait for.
     pub fn launch_failed(&self, project_path: &Path, command: &str, error: &str) {
         self.process_gone(
@@ -1676,6 +1717,7 @@ impl Sources {
         let key = SourceStore::launched_key(project_path, command);
         {
             let mut inner = self.lock();
+            Self::release_stack_folder(&mut inner, &key);
             let Some(state) = inner.sources.get_mut(&key) else {
                 return;
             };
@@ -1703,6 +1745,7 @@ impl Sources {
         let id = source_id_of(&key);
         {
             let mut inner = self.lock();
+            Self::release_stack_folder(&mut inner, &key);
             if let Some(mut state) = inner.sources.remove(&key) {
                 state.generation += 1;
             }
@@ -1727,6 +1770,7 @@ impl Sources {
         let id = source_id_of(&key);
         {
             let mut inner = self.lock();
+            Self::release_stack_folder(&mut inner, &key);
             if let Some(mut state) = inner.sources.remove(&key) {
                 state.generation += 1;
             }
@@ -5952,6 +5996,50 @@ mod tests {
         ] {
             assert_eq!(job_summary(&bad), None, "{bad}");
         }
+    }
+
+    /// One stack runner per folder: a second runner (another project, or
+    /// the workspace file's) on the same folder, however its path is
+    /// spelled, is refused and the refusal names the one serving it; the
+    /// same runner starting again keeps its claim, and the folder is free
+    /// again once that runner's process is gone or it is forgotten.
+    #[test]
+    fn a_second_stack_runner_on_a_served_folder_is_refused_and_names_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("team");
+        std::fs::create_dir_all(&folder).unwrap();
+        let ws_file = folder.join("chappa.workspace.yml");
+        let sources = Sources::default();
+        sources
+            .claim_stack_folder(&ws_file, "stack", "the workspace runner", &folder)
+            .unwrap();
+        // Restarting the same runner is not a second one.
+        sources
+            .claim_stack_folder(&ws_file, "stack", "the workspace runner", &folder)
+            .unwrap();
+        let e = sources
+            .claim_stack_folder(&folder, "stack", "the project runner", &folder.join("."))
+            .unwrap_err();
+        assert!(e.contains("already served by the workspace runner"), "{e}");
+        // Another folder is free.
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        sources
+            .claim_stack_folder(&other, "stack", "another runner", &other)
+            .unwrap();
+        // The first runner's process ends: the folder is free.
+        sources.process_gone(&ws_file, "stack", "exited");
+        sources
+            .claim_stack_folder(&folder, "stack", "the project runner", &folder)
+            .unwrap();
+        let e = sources
+            .claim_stack_folder(&ws_file, "stack", "the workspace runner", &folder)
+            .unwrap_err();
+        assert!(e.contains("already served by the project runner"), "{e}");
+        sources.forget_launched(&folder, "stack");
+        sources
+            .claim_stack_folder(&ws_file, "stack", "the workspace runner", &folder)
+            .unwrap();
     }
 }
 

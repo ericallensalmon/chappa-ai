@@ -13,7 +13,8 @@
 //! (component verbs and scripts including `plan`, data and snapshot hooks,
 //! data-safety `marker` / `sample`, catalog and resolve hooks), every `env`
 //! entry, every `cwd`, every build (repo, context, dockerfile), image,
-//! compose file and terraform folder; and the `chappa.yml` entry of every
+//! compose file and terraform folder; and the `chappa.yml` (or
+//! `chappa.workspace.yml`, see [`project_processes`]) entry of every
 //! project command a process component runs (`command:`, a dev mode's
 //! `command:` or `watch:`). It is computed over the parsed values written
 //! as canonical JSON (object keys sorted, no whitespace), so reformatting,
@@ -44,7 +45,9 @@ use std::path::{Path, PathBuf};
 
 use crate::content_trust::{ContentManifest, ContentSet, FileChange};
 use crate::credentials;
-use crate::definition::{ComponentDef, LoadError, StacksDocument, PROJECT_FILE_NAME};
+use crate::definition::{
+    ComponentDef, LoadError, StacksDocument, PROJECT_FILE_NAME, WORKSPACE_FILE_NAME,
+};
 
 /// The value a runner is started with when nothing was trusted.
 pub const UNTRUSTED: &str = "none";
@@ -283,14 +286,27 @@ pub fn content_summaries(
     out
 }
 
-/// The `processes:` entries of the project's `chappa.yml`, as written.
+/// The commands a component's `command:` may name, as written: the
+/// `processes:` entries of the folder's `chappa.yml`, over those of its
+/// `chappa.workspace.yml` (a project and the workspace file can share one
+/// folder and its `chappa.stack.yml`; on a name both define, the
+/// project's entry is the one that runs). The stack runner looks commands
+/// up by the same rule, so what this answers is exactly what can run.
 pub fn project_processes(dir: &Path) -> Result<IndexMap<String, YamlValue>, LoadError> {
-    let path = dir.join(PROJECT_FILE_NAME);
-    let Some(text) = crate::definition::read_capped(&path)? else {
+    let mut out = processes_of(&dir.join(WORKSPACE_FILE_NAME))?;
+    for (name, entry) in processes_of(&dir.join(PROJECT_FILE_NAME))? {
+        out.insert(name, entry);
+    }
+    Ok(out)
+}
+
+/// The `processes:` entries of the file at `path`, empty when it is absent.
+fn processes_of(path: &Path) -> Result<IndexMap<String, YamlValue>, LoadError> {
+    let Some(text) = crate::definition::read_capped(path)? else {
         return Ok(IndexMap::new());
     };
     let value: YamlValue = serde_yaml::from_str(&text).map_err(|e| LoadError::Parse {
-        path: path.clone(),
+        path: path.to_path_buf(),
         message: e.to_string(),
     })?;
     let mut out = IndexMap::new();
@@ -1139,6 +1155,46 @@ stacks:
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("chappa.yml"), "processes: {}\n").unwrap();
         assert!(definition_trust(tmp.path()).unwrap().is_none());
+    }
+
+    /// A workspace file beside the stack file: the commands its components
+    /// name are read from it, an edit of the stack file alone changes the
+    /// hash, and a project file in the same folder wins on a shared name.
+    #[test]
+    fn a_workspace_file_and_its_stack_file_are_covered_like_a_project() {
+        let (procs, stacks) = BASE.split_once("stacks:").unwrap();
+        let stack_file = format!("stacks:{stacks}");
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        std::fs::write(d.join(WORKSPACE_FILE_NAME), procs).unwrap();
+        std::fs::write(d.join("chappa.stack.yml"), &stack_file).unwrap();
+        let t = definition_trust(d).unwrap().unwrap();
+        assert_eq!(t.hash, hash_of(BASE, None), "the same definition");
+        assert!(t
+            .commands
+            .join("\n")
+            .contains("runs `web-dev`: [npm, run, dev]"));
+        std::fs::write(
+            d.join("chappa.stack.yml"),
+            stack_file.replace("scripts/up.js", "x.js"),
+        )
+        .unwrap();
+        let edited = definition_trust(d).unwrap().unwrap().hash;
+        assert_ne!(edited, t.hash, "an edit of the stack file alone");
+        std::fs::write(d.join("chappa.stack.yml"), &stack_file).unwrap();
+        std::fs::write(
+            d.join(WORKSPACE_FILE_NAME),
+            procs.replace("[npm, run, dev]", "[npm, run, evil]"),
+        )
+        .unwrap();
+        assert_ne!(definition_trust(d).unwrap().unwrap().hash, t.hash);
+        // The project's entry of the same name is the one that runs.
+        std::fs::write(d.join(PROJECT_FILE_NAME), procs).unwrap();
+        assert_eq!(definition_trust(d).unwrap().unwrap().hash, t.hash);
+        assert_eq!(
+            project_processes(d).unwrap()["web-dev"]["command"][2].as_str(),
+            Some("dev")
+        );
     }
 
     #[test]

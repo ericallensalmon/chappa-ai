@@ -69,6 +69,11 @@ use crate::safety::Policy;
 pub const PROJECT_FILE_NAME: &str = "chappa.yml";
 /// The optional stand-alone home of the same document.
 pub const STACK_FILE_NAME: &str = "chappa.stack.yml";
+/// The workspace file's own name: the folder's commands that belong to no
+/// project, beside a `chappa.yml` that stays free for a project. Its stacks
+/// live in [`STACK_FILE_NAME`]; a component's `command:` may name one of its
+/// commands (see [`crate::trust::project_processes`]).
+pub const WORKSPACE_FILE_NAME: &str = "chappa.workspace.yml";
 /// Hard cap on either file (larger documents are refused).
 pub const MAX_DOC_BYTES: usize = 1 << 20;
 /// The stack project's work folder, holding instances, items, jobs.

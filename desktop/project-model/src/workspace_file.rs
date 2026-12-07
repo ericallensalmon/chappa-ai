@@ -23,17 +23,25 @@
 //! climbs out with `..`, is refused: the file is shared between machines,
 //! and a path outside its folder is a path on someone else's disk.
 //!
-//! ## Stacks
-//! The stack runner serves a folder and reads `stacks:` from that folder's
-//! `chappa.yml`, so a workspace file that defines stacks must be named
-//! `chappa.yml`; any other name with a `stacks:` key is refused with that
-//! reason rather than silently serving nothing.
+//! ## Name and stacks
+//! The workspace file's own name is [`WORKSPACE_FILE_NAME`]
+//! (`chappa.workspace.yml`), which leaves the folder's `chappa.yml` free
+//! for a project. The stack runner serves a folder and reads its stacks
+//! from that folder's `chappa.stack.yml` (or the `stacks:` of its
+//! `chappa.yml`), so a workspace file of any name keeps its stacks in a
+//! `chappa.stack.yml` beside it. A `stacks:` key inside the workspace file
+//! is read only while the file is still named `chappa.yml`, as it had to be
+//! before; any other name with a `stacks:` key is refused with that reason
+//! rather than silently serving nothing. Such a file can be moved to its
+//! own name ([`LinkedFile::move_to_own_name`]) at the person's request.
 
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
 
 use crate::yml::{ProcessDef, ProjectYml, CHAPPA_YML_NAME, MAX_YML_BYTES};
+
+pub use stack_core::definition::{STACK_FILE_NAME, WORKSPACE_FILE_NAME};
 
 /// The trust key prefix: a workspace file is trusted as
 /// `workspace:<canonical file path>`, never as a project folder.
@@ -133,6 +141,130 @@ impl LinkedFile {
         yml.unknown.contains_key("stacks")
     }
 
+    /// Whether the file still has a project's name (`chappa.yml`) and can
+    /// be moved to its own ([`move_to_own_name`](Self::move_to_own_name)).
+    pub fn has_project_name(&self) -> bool {
+        self.file_name() == CHAPPA_YML_NAME
+    }
+
+    /// Move a workspace file named `chappa.yml` to its own name, freeing
+    /// `chappa.yml` for a project: its commands (and `name`, `secretScan`)
+    /// go to `chappa.workspace.yml` beside it, its `stacks:` to
+    /// `chappa.stack.yml`, `point` moves the setting to the new file, and
+    /// the old file is removed. Answers the new file.
+    ///
+    /// Refused, writing nothing, when `chappa.workspace.yml` exists, when
+    /// the file has stacks and `chappa.stack.yml` already exists (it would
+    /// be overwritten or define stacks twice), when the file does not load,
+    /// or when it changed on disk while this ran. The rewrite is the same as
+    /// any in-app save of the file (comments are not kept; the one-time
+    /// backup beside it keeps the file as it was before the app first wrote
+    /// it). Each file is written atomically, the old one is removed only
+    /// after the new ones are written, and a failure at any step undoes the
+    /// steps before it: the folder is left as it was.
+    pub fn move_to_own_name(
+        &self,
+        point: impl FnOnce(&LinkedFile) -> Result<(), String>,
+    ) -> Result<LinkedFile, String> {
+        if !self.has_project_name() {
+            return Err(format!(
+                "{} already has its own name; only a workspace file named {CHAPPA_YML_NAME} is renamed",
+                self.path.display()
+            ));
+        }
+        let bytes =
+            std::fs::read(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let (mut yml, loaded_hash) = self.load().map_err(|e| {
+            format!("refusing to rename the workspace file while it fails to load: {e}")
+        })?;
+        if crate::hash::content_hash(&bytes) != loaded_hash {
+            return Err(CHANGED_ON_DISK.to_owned());
+        }
+        let new_path = self.folder.join(WORKSPACE_FILE_NAME);
+        if std::fs::symlink_metadata(&new_path).is_ok() {
+            return Err(format!(
+                "{} already exists; move or remove it first",
+                new_path.display()
+            ));
+        }
+        let stack_path = self.folder.join(STACK_FILE_NAME);
+        let stacks = yml.unknown.shift_remove("stacks");
+        if stacks.is_some() && std::fs::symlink_metadata(&stack_path).is_ok() {
+            let defines = std::fs::read_to_string(&stack_path)
+                .ok()
+                .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+                .is_some_and(|v| v.get("stacks").is_some());
+            return Err(if defines {
+                format!(
+                    "{} already defines stacks; merge the workspace file's `stacks:` into it by hand, then rename",
+                    stack_path.display()
+                )
+            } else {
+                format!(
+                    "{} already exists; move or remove it first",
+                    stack_path.display()
+                )
+            });
+        }
+        let ws_text = yml.to_yaml_string().map_err(|e| e.to_string())?;
+        let stack_text = match &stacks {
+            Some(value) => {
+                let mut doc = serde_yaml::Mapping::new();
+                doc.insert("stacks".into(), value.clone());
+                Some(serde_yaml::to_string(&doc).map_err(|e| e.to_string())?)
+            }
+            None => None,
+        };
+        // What is written must load as what it is about to be.
+        parse(&ws_text, WORKSPACE_FILE_NAME)?;
+        self.ensure_backup()?;
+        if crate::hash::file_content_hash(&self.path).as_deref() != Some(loaded_hash.as_str()) {
+            return Err(CHANGED_ON_DISK.to_owned());
+        }
+        let undo = |written: &[&Path]| {
+            for p in written {
+                let _ = std::fs::remove_file(p);
+            }
+        };
+        crate::atomic::write_text_atomic(&new_path, &ws_text, "chappa-tmp")
+            .map_err(|e| format!("cannot write {}: {e}", new_path.display()))?;
+        let mut written: Vec<&Path> = vec![&new_path];
+        if let Some(text) = &stack_text {
+            if let Err(e) = crate::atomic::write_text_atomic(&stack_path, text, "chappa-tmp") {
+                undo(&written);
+                return Err(format!("cannot write {}: {e}", stack_path.display()));
+            }
+            written.push(&stack_path);
+        }
+        let moved = match LinkedFile::locate(&new_path) {
+            Ok(f) => f,
+            Err(e) => {
+                undo(&written);
+                return Err(e);
+            }
+        };
+        if let Err(e) = std::fs::remove_file(&self.path) {
+            undo(&written);
+            return Err(format!("cannot remove {}: {e}", self.path.display()));
+        }
+        if let Err(e) = point(&moved) {
+            // Put the old file back as it was, byte for byte, before the
+            // new ones go: the setting still names it.
+            if let Err(restore) = crate::atomic::write_text_atomic(
+                &self.path,
+                &String::from_utf8_lossy(&bytes),
+                "chappa-tmp",
+            ) {
+                return Err(format!(
+                    "{e}; the old file could not be put back ({restore}); the new files are kept"
+                ));
+            }
+            undo(&written);
+            return Err(e);
+        }
+        Ok(moved)
+    }
+
     /// The working folder of `def`: its contained `working_dir`, or the
     /// file's folder. Re-checked at every spawn, so a hand-edited file
     /// cannot slip a path through.
@@ -224,7 +356,7 @@ pub fn parse(text: &str, file_name: &str) -> Result<ProjectYml, String> {
     }
     if LinkedFile::defines_stacks(&yml) && file_name != CHAPPA_YML_NAME {
         return Err(format!(
-            "{file_name} defines `stacks:`, but the stack runner reads stacks only from a file named {CHAPPA_YML_NAME}; rename the workspace file to {CHAPPA_YML_NAME} or move the stacks into one"
+            "{file_name} defines `stacks:`, but a workspace file keeps its stacks in {STACK_FILE_NAME} beside it; move the `stacks:` key into {STACK_FILE_NAME}"
         ));
     }
     Ok(yml)
@@ -360,11 +492,128 @@ mod tests {
     }
 
     #[test]
-    fn stacks_are_read_only_from_a_file_named_like_a_project_file() {
+    fn stacks_inside_a_workspace_file_are_read_only_while_it_is_named_chappa_yml() {
         let text = "stacks:\n  app:\n    components: {}\n";
-        let e = parse(text, "team.yml").unwrap_err();
-        assert!(e.contains("rename the workspace file"), "{e}");
+        for name in ["team.yml", WORKSPACE_FILE_NAME] {
+            let e = parse(text, name).unwrap_err();
+            assert!(e.contains(STACK_FILE_NAME), "{e}");
+        }
         assert!(parse(text, CHAPPA_YML_NAME).is_ok());
+        // Without the key, any name loads (its stacks live beside it).
+        assert!(parse("processes: {}\n", WORKSPACE_FILE_NAME).is_ok());
+    }
+
+    const OLD: &str = "name: team\nprocesses:\n  stack:\n    command: chappa-stack serve\n    source: {}\nsecretScan:\n  config: tools/gitleaks.toml\nstacks:\n  app:\n    components:\n      web:\n        driver: script\n        up: [node, up.js]\n";
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.ends_with(BACKUP_SUFFIX))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_workspace_file_named_chappa_yml_moves_to_its_own_name_and_its_stacks_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = linked(tmp.path(), CHAPPA_YML_NAME, OLD);
+        assert!(file.has_project_name());
+        let mut pointed = None;
+        let moved = file
+            .move_to_own_name(|f| {
+                pointed = Some(f.path.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(pointed.as_ref(), Some(&moved.path));
+        assert_eq!(moved.file_name(), WORKSPACE_FILE_NAME);
+        assert!(!moved.has_project_name());
+        assert_eq!(
+            names_in(&file.folder),
+            [STACK_FILE_NAME, WORKSPACE_FILE_NAME]
+        );
+        // The new file loads under its own name with everything but stacks.
+        let (yml, _) = moved.load().unwrap();
+        assert_eq!(yml.name.as_deref(), Some("team"));
+        assert!(yml.processes.contains_key("stack"));
+        assert!(!LinkedFile::defines_stacks(&yml));
+        assert_eq!(
+            yml.secret_scan.and_then(|s| s.config).as_deref(),
+            Some("tools/gitleaks.toml")
+        );
+        // The stacks are the stack file's, as the runner reads them.
+        let (at, doc) = stack_core::definition::StacksDocument::load_from_project(&file.folder)
+            .unwrap()
+            .unwrap();
+        assert!(at.ends_with(STACK_FILE_NAME));
+        assert_eq!(
+            doc.stacks["app"].components.keys().collect::<Vec<_>>(),
+            ["web"]
+        );
+        // The old content is kept in the backup.
+        let backup = file
+            .folder
+            .join(format!("{CHAPPA_YML_NAME}{BACKUP_SUFFIX}"));
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), OLD);
+        // A file already under its own name is not renamed again.
+        assert!(moved.move_to_own_name(|_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn the_rename_refuses_when_the_stack_file_defines_stacks_or_the_new_file_exists() {
+        for (existing, text, needle) in [
+            (
+                STACK_FILE_NAME,
+                "stacks:\n  other: {}\n",
+                "already defines stacks",
+            ),
+            (STACK_FILE_NAME, "# empty\n", "already exists"),
+            (WORKSPACE_FILE_NAME, "processes: {}\n", "already exists"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = linked(tmp.path(), CHAPPA_YML_NAME, OLD);
+            std::fs::write(file.folder.join(existing), text).unwrap();
+            let before = names_in(&file.folder);
+            let mut pointed = false;
+            let e = file
+                .move_to_own_name(|_| {
+                    pointed = true;
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(e.contains(needle), "{existing}: {e}");
+            assert!(!pointed);
+            assert_eq!(names_in(&file.folder), before, "{existing}");
+            assert_eq!(std::fs::read_to_string(&file.path).unwrap(), OLD);
+            assert_eq!(
+                std::fs::read_to_string(file.folder.join(existing)).unwrap(),
+                text
+            );
+        }
+        // A workspace file without stacks renames beside an existing stack
+        // file, which it leaves alone.
+        let tmp = tempfile::tempdir().unwrap();
+        let file = linked(tmp.path(), CHAPPA_YML_NAME, "processes: {}\n");
+        std::fs::write(file.folder.join(STACK_FILE_NAME), "stacks: {}\n").unwrap();
+        file.move_to_own_name(|_| Ok(())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file.folder.join(STACK_FILE_NAME)).unwrap(),
+            "stacks: {}\n"
+        );
+    }
+
+    #[test]
+    fn a_rename_whose_setting_cannot_move_leaves_the_folder_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = linked(tmp.path(), CHAPPA_YML_NAME, OLD);
+        let e = file
+            .move_to_own_name(|_| Err("settings are read-only".into()))
+            .unwrap_err();
+        assert!(e.contains("read-only"), "{e}");
+        assert_eq!(names_in(&file.folder), [CHAPPA_YML_NAME]);
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), OLD);
     }
 
     #[test]

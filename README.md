@@ -59,18 +59,25 @@ what has and has not been tried by hand.
   can auto-start, auto-restart, and restart on file changes.
 - **A shared workspace file.** Commands that belong to no project (a status
   page, a source that feeds the views, a stack several repositories use)
-  live in one workspace file per profile, chosen in Settings ▸ Workspace. It
-  has the shape of `chappa.yml` limited to `name`, `processes` and `stacks`,
-  so it can sit in a repository and be shared. Its paths are relative to its
+  live in one workspace file per profile, chosen in Settings ▸ Workspace and
+  named `chappa.workspace.yml`, so the folder's `chappa.yml` stays free for a
+  project. It has the shape of `chappa.yml` limited to `name`, `processes`
+  and `secretScan`, so it can sit in a repository and be shared. Its paths are relative to its
   own folder and must stay inside it (absolute paths and escapes, also
   through links, are refused). At launch its trusted auto-start commands
   start and its sources are connected (the app hands them an address and a
   token, as it does a project's), before the open project is restored. A
   project with no `stacks:` of its own uses the workspace file's stacks; a
   project stack with the same name wins for that project, and the project
-  settings say which applies. To define stacks the file must be named
-  `chappa.yml`, because the stack runner serves a folder. Commands kept only
-  in the app stay in their own group.
+  settings say which applies. Its stacks live in the `chappa.stack.yml`
+  beside it (the stack runner serves a folder); a project in the same folder
+  shares that file, and only one stack runner may serve a folder at a time.
+  A workspace file still named `chappa.yml` keeps working, with `stacks:`
+  inside it, and Settings offers a one-click rename to
+  `chappa.workspace.yml` that moves its stacks into `chappa.stack.yml` (asking
+  for trust again, since the content changed); adding that folder as a
+  project offers the same rename. Commands kept only in the app stay in
+  their own group.
 - **Agents as first-class processes.** Registered agent tools spawn a CLI
   agent into a project, on the host or through `docker exec`, with identity
   environment variables, readiness-gated first prompts, busy limits, and
@@ -580,7 +587,9 @@ bypassed, or a script that opens files itself outside that sandbox.
 Settings ▸ Agents says per tool whether it applies.
 
 **The workspace file is trusted like a project's `chappa.yml`.** Its trust
-covers the file's content and the stack definitions its runners serve, is
+covers the file's content and the stack definitions its runners serve (the
+`chappa.stack.yml` beside it whether or not a runner serves it, so an edit
+of that file alone asks again), is
 keyed by the file's full path, and goes through the security key: until you
 trust it nothing in it starts, its sources are not connected and its stacks
 do not run, and any change of the file (or the setting pointing at another

@@ -1556,6 +1556,72 @@ describe("App projects", () => {
     panelDispose(app);
   });
 
+  it("adding a folder whose chappa.yml is the workspace file says so and offers the rename", async () => {
+    const { api, calls } = projectApi();
+    const clash =
+      "this folder's chappa.yml is the linked workspace file (/p/team/chappa.yml); rename the workspace file to chappa.workspace.yml";
+    const added = vi.mocked(api.addProject).getMockImplementation()!;
+    vi.mocked(api.addProject)
+      .mockImplementationOnce(async () => {
+        throw clash;
+      })
+      .mockImplementationOnce(async () => {
+        throw clash;
+      })
+      .mockImplementation(added);
+    const offers: string[] = [];
+    const errors: string[] = [];
+    let accept = false;
+    const renamed = vi.fn(async () => ({
+      setting: "/p/team/chappa.workspace.yml",
+      path: "/p/team/chappa.workspace.yml",
+      name: null,
+      error: null,
+      trusted: false,
+      trustHash: "h",
+      prompt: null,
+      clashes: [],
+    }));
+    const root = document.createElement("div");
+    const app = new App({
+      root,
+      api,
+      confirm: async () => false,
+      confirmProjectTrust: async () => false,
+      promptAddProject: async () => ({ path: "/p/team", name: null }),
+      confirmWorkspaceRename: async (message) => {
+        offers.push(message);
+        return accept;
+      },
+      renameWorkspaceFile: renamed,
+      showError: async (message) => void errors.push(message),
+    });
+    await app.mount();
+    // Declined: nothing is renamed, nothing is added, no second error box.
+    click(root.querySelector<HTMLButtonElement>(".chappa-project-switcher")!);
+    click(root.querySelector<HTMLButtonElement>(".chappa-project-add")!);
+    await FLUSH();
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toContain("is the linked workspace file");
+    expect(offers[0]).toContain("Rename the workspace file chappa.yml in /p/team to chappa.workspace.yml?");
+    expect(renamed).not.toHaveBeenCalled();
+    expect(calls.openProject).toEqual([]);
+    expect(errors).toEqual([]);
+    // Accepted: the add is refused once more, the workspace file is renamed,
+    // then the folder is added and opened.
+    accept = true;
+    click(root.querySelector<HTMLButtonElement>(".chappa-project-switcher")!);
+    click(root.querySelector<HTMLButtonElement>(".chappa-project-add")!);
+    await FLUSH();
+    await FLUSH();
+    expect(offers).toHaveLength(2);
+    expect(renamed).toHaveBeenCalledTimes(1);
+    expect(calls.addProject).toEqual([["/p/team", null]]);
+    expect(calls.openProject).toEqual([2]);
+    expect(errors).toEqual([]);
+    panelDispose(app);
+  });
+
   it("adds a folder without chappa.yml directly — no init offer", async () => {
     // add_project accepts a bare directory (no project file, no
     // chappa.yml), gains a file only once a command is added.

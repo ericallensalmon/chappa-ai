@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import type { FileProblemDto, WorkspaceCommandDto, WorkspaceFileStatusDto } from "./ipc";
-import { WorkspaceSection, fileStateLine, scanConfigLine, statusProblem, type WorkspaceSettingsApi } from "./workspace_section";
+import {
+  WorkspaceSection,
+  fileStateLine,
+  isWorkspaceFileClash,
+  renameText,
+  scanConfigLine,
+  statusProblem,
+  type WorkspaceSettingsApi,
+} from "./workspace_section";
 
 const FLUSH = async (): Promise<void> => {
   for (let i = 0; i < 6; i++) await Promise.resolve();
@@ -70,6 +78,17 @@ function fakeApi(status: WorkspaceFileStatusDto, rows: WorkspaceCommandDto[] = [
     }),
     confirmTrust: vi.fn(async () => true),
     confirmUnlink: vi.fn(async () => true),
+    rename: vi.fn(async () => {
+      current = {
+        ...current,
+        path: "/w/chappa.workspace.yml",
+        setting: "/w/chappa.workspace.yml",
+        trusted: false,
+        renameOffer: false,
+      };
+      return current;
+    }),
+    confirmRename: vi.fn(async (_path: string) => true),
     changed: vi.fn(async (_start: string[]) => {}),
   } satisfies WorkspaceSettingsApi;
   return api;
@@ -206,5 +225,58 @@ describe("Workspace settings section", () => {
     const s = new WorkspaceSection(fakeApi(used));
     await FLUSH();
     expect(s.element.querySelector('[data-role="workspaceScanConfig"]')?.textContent).toContain("secretScan.config: tools/g.toml");
+  });
+
+  it("offers to rename a file still named chappa.yml, and renames only after the confirm", async () => {
+    const legacy = { ...UNTRUSTED, path: "/w/chappa.yml", setting: "/w/chappa.yml", trusted: true, renameOffer: true };
+    const api = fakeApi(legacy);
+    const s = new WorkspaceSection(api);
+    await FLUSH();
+    expect(s.element.querySelector('[data-role="workspaceRenameOffer"]')?.textContent).toContain(
+      "keeps its folder from being a project",
+    );
+    const button = action(s, "renameWorkspaceFile")!;
+    expect(button.textContent).toBe("Rename to chappa.workspace.yml…");
+    api.confirmRename.mockResolvedValueOnce(false);
+    button.click();
+    await FLUSH();
+    expect(api.confirmRename).toHaveBeenCalledWith("/w/chappa.yml");
+    expect(api.rename).not.toHaveBeenCalled();
+    action(s, "renameWorkspaceFile")!.click();
+    await FLUSH();
+    expect(api.rename).toHaveBeenCalledTimes(1);
+    expect(api.changed).toHaveBeenCalledWith([]);
+    // The renamed file is not trusted yet and offers no second rename.
+    expect(s.element.querySelector('[data-role="workspacePath"]')?.textContent).toBe("/w/chappa.workspace.yml");
+    expect(action(s, "renameWorkspaceFile")).toBeNull();
+    expect(s.element.querySelector('[data-role="workspaceRenameOffer"]')).toBeNull();
+    expect(action(s, "trustWorkspaceFile")).not.toBeNull();
+  });
+
+  it("a file under its own name offers no rename", async () => {
+    const s = new WorkspaceSection(fakeApi({ ...UNTRUSTED, renameOffer: false }));
+    await FLUSH();
+    expect(action(s, "renameWorkspaceFile")).toBeNull();
+    // An older answer without the flag offers none either.
+    const old = new WorkspaceSection(fakeApi(UNTRUSTED));
+    await FLUSH();
+    expect(action(old, "renameWorkspaceFile")).toBeNull();
+  });
+
+  it("recognises the add-project clash and says what the rename does", () => {
+    const clash = "this folder's chappa.yml is the linked workspace file (/w/chappa.yml); rename it";
+    expect(isWorkspaceFileClash(clash)).toBe(true);
+    expect(isWorkspaceFileClash(new Error(clash))).toBe(true);
+    expect(isWorkspaceFileClash("a project named x already exists")).toBe(false);
+    const text = renameText("/w/chappa.yml");
+    expect(text).toContain("Rename the workspace file /w/chappa.yml to chappa.workspace.yml?");
+    expect(text).toContain("chappa.stack.yml");
+    expect(text).toContain("nothing in it starts until you review and trust it");
+  });
+
+  it("suggests the workspace file's own name for a new file", async () => {
+    const s = new WorkspaceSection(fakeApi(NONE));
+    await FLUSH();
+    expect(s.element.textContent).toContain("Name a new one chappa.workspace.yml");
   });
 });

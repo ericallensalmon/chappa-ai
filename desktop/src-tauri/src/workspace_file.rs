@@ -15,6 +15,14 @@
 //! built-in rules and the Settings config; a project's own config still
 //! applies to that project's pre-agent scans and to its own runner.
 //!
+//! A workspace file keeps its stacks in the `chappa.stack.yml` beside it
+//! (only a file still named `chappa.yml` may hold `stacks:` itself). That
+//! definition is covered whether or not a command of the file starts a
+//! stack runner on that folder: through the runner's definition hash when
+//! one does, else through [`Content::beside`] mixed into the trust hash
+//! ([`trust_hash`]), as stacks written inside the file are covered by its
+//! bytes. An edit of `chappa.stack.yml` alone asks again either way.
+//!
 //! The trust is keyed by `workspace:<canonical file path>`, so the same
 //! content at another path
 //! (the setting pointed somewhere else — settings are writable by anything
@@ -26,7 +34,7 @@
 use std::path::{Path, PathBuf};
 
 use project_model::workspace::WorkspaceStore;
-use project_model::workspace_file::LinkedFile;
+use project_model::workspace_file::{LinkedFile, STACK_FILE_NAME};
 use project_model::yml::{ProcessDef, ProjectYml};
 use serde::Serialize;
 use stack_core::content_trust::ContentSet;
@@ -48,6 +56,10 @@ pub struct Content {
     pub scripts: ContentSet,
     /// The gitleaks config `secretScan.config` names, as read now.
     pub scan: Option<ScanConfigSource>,
+    /// The definition hash of the `chappa.stack.yml` beside the file when no
+    /// stack runner of the file serves its folder (`None` when one does, or
+    /// there is no such file): covered all the same.
+    pub beside: Option<String>,
     /// What trusting this content records (and what a grant covers).
     pub trust_hash: String,
 }
@@ -73,16 +85,64 @@ pub fn read(file: &LinkedFile) -> Result<Content, String> {
     let stacks = crate::stack_trust::stack_sources(&file.folder, &yml.processes);
     let scripts = crate::stack_trust::command_scripts(&file.folder, &yml.processes);
     let scan = ScanConfigSource::of(&file.folder, &yml);
-    let trust_hash =
-        crate::stack_trust::project_trust_hash(&trust_file_hash, &stacks, scan.as_ref(), &scripts);
+    let beside = beside_stacks(&file.folder, &stacks);
+    let trust_hash = trust_hash(
+        &trust_file_hash,
+        &stacks,
+        scan.as_ref(),
+        &scripts,
+        beside.as_deref(),
+    );
     Ok(Content {
         yml,
         file_hash,
         stacks,
         scripts,
         scan,
+        beside,
         trust_hash,
     })
+}
+
+/// The workspace file's trust hash: a project's
+/// ([`crate::stack_trust::project_trust_hash`]), with the definition of
+/// the stack file beside it mixed in when no runner covers it.
+pub fn trust_hash(
+    file_hash: &str,
+    stacks: &[StackSource],
+    scan: Option<&ScanConfigSource>,
+    scripts: &ContentSet,
+    beside: Option<&str>,
+) -> String {
+    let base = crate::stack_trust::project_trust_hash(file_hash, stacks, scan, scripts);
+    match beside {
+        None => base,
+        Some(def) => project_model::hash::content_hash(
+            format!("chappa workspace trust v1\0{base}\0{STACK_FILE_NAME}\0{def}").as_bytes(),
+        ),
+    }
+}
+
+/// The hash of the stack definition in `folder` when `folder` holds a
+/// `chappa.stack.yml` and none of `stacks` serves `folder` (see
+/// [`Content::beside`]).
+fn beside_stacks(folder: &Path, stacks: &[StackSource]) -> Option<String> {
+    if std::fs::symlink_metadata(folder.join(STACK_FILE_NAME)).is_err() {
+        return None;
+    }
+    let same = |other: &Path| {
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        canon(other) == canon(folder)
+    };
+    if stacks.iter().any(|s| same(&s.folder)) {
+        return None;
+    }
+    let source = StackSource {
+        name: String::new(),
+        folder: folder.to_path_buf(),
+        definition: stack_core::trust::definition_trust(folder).map_err(|e| e.to_string()),
+    };
+    Some(source.hash())
 }
 
 /// Keep what was just trusted, so a later prompt names what changed.
@@ -290,12 +350,16 @@ pub fn stack_choice(project_root: &Path, workspace: Option<&Path>) -> StackChoic
     }
 }
 
-/// The stack names the workspace file defines.
+/// The stack names the workspace file defines: those its folder serves (its
+/// `chappa.stack.yml`, or the `stacks:` of a file still named `chappa.yml`),
+/// read by the rule the stack runner reads them by.
 fn workspace_stacks(path: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(StacksDocument::parse_from_project_file(&text)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .map(|doc| doc.stacks.keys().cloned().collect())
+    let folder = path
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", path.display()))?;
+    Ok(StacksDocument::load_from_project(folder)
+        .map_err(|e| e.to_string())?
+        .map(|(_, doc)| doc.stacks.keys().cloned().collect())
         .unwrap_or_default())
 }
 
@@ -592,6 +656,71 @@ mod tests {
             ProjectScanConfig::NotUsed { reason, .. } if reason.contains("useDefault")
         ));
         assert!(prompt(&f, &broken, true).notes[0].warn);
+    }
+
+    /// A workspace file under its own name keeps its stacks in the
+    /// chappa.stack.yml beside it, and the trust covers that file: with a
+    /// runner serving the folder (through its definition hash) and without
+    /// one (mixed in beside the file's bytes). An edit of chappa.stack.yml
+    /// alone asks again; so it does for a project in the same folder whose
+    /// runner serves it.
+    #[test]
+    fn an_edit_of_the_stack_file_beside_a_workspace_file_alone_asks_again() {
+        let stack_file = STACK.to_owned();
+        let edited = STACK.replace("status.js", "other.js");
+        for runner in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("ws");
+            let text = if runner {
+                "processes:\n  stack:\n    command: chappa-stack serve\n    source: {}\n"
+            } else {
+                "processes:\n  a:\n    command: echo a\n"
+            };
+            let f = file(
+                &folder,
+                project_model::workspace_file::WORKSPACE_FILE_NAME,
+                text,
+            );
+            let alone = read(&f).unwrap();
+            std::fs::write(folder.join(STACK_FILE_NAME), &stack_file).unwrap();
+            let before = read(&f).unwrap();
+            assert_eq!(before.stacks.len(), usize::from(runner));
+            assert_eq!(before.beside.is_some(), !runner, "covered once");
+            assert_ne!(before.trust_hash, alone.trust_hash, "runner {runner}");
+            std::fs::write(folder.join(STACK_FILE_NAME), &edited).unwrap();
+            let after = read(&f).unwrap();
+            assert_eq!(after.file_hash, before.file_hash, "the file is unchanged");
+            assert_ne!(after.trust_hash, before.trust_hash, "runner {runner}");
+            // The stacks are the workspace's for a project without its own.
+            let bare = tmp.path().join("bare");
+            file(&bare, "chappa.yml", "processes: {}\n");
+            let c = stack_choice(&bare, Some(&f.path));
+            assert_eq!(
+                (c.source, c.stacks.clone()),
+                ("workspace", vec!["app".to_owned()])
+            );
+        }
+        // A project in the same folder, whose runner serves it, shares the
+        // stack file: an edit of it alone changes the project's trust too.
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("team");
+        file(
+            &folder,
+            project_model::workspace_file::WORKSPACE_FILE_NAME,
+            "processes:\n  stack:\n    command: chappa-stack serve\n    source: {}\n",
+        );
+        file(
+            &folder,
+            "chappa.yml",
+            "processes:\n  stack:\n    command: chappa-stack serve\n    source: {}\n",
+        );
+        std::fs::write(folder.join(STACK_FILE_NAME), &stack_file).unwrap();
+        let project = crate::stack_trust::trust_hash_on_disk(&folder).unwrap();
+        std::fs::write(folder.join(STACK_FILE_NAME), &edited).unwrap();
+        assert_ne!(
+            crate::stack_trust::trust_hash_on_disk(&folder).unwrap(),
+            project
+        );
     }
 
     #[test]
