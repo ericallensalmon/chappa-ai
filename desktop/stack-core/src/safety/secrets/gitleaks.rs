@@ -34,12 +34,12 @@
 //! **Nothing in the scanned tree configures the scan.** A cloned repository
 //! or an agent could otherwise ship an allow-everything `.gitleaks.toml` or
 //! a `.gitleaksignore` and blind it. So every run passes an explicit
-//! `--config`: a trusted project config's checked text
-//! ([`GitleaksScanner::config_text`], see [`super::config`]) or
-//! [`DEFAULT_CONFIG`], either written into the run's scratch directory, or
-//! the caller's file ([`GitleaksScanner::config`], from the user's settings),
-//! which extends gitleaks' defaults with rules for credentials written
-//! inline in commands and settings files. `--gitleaks-ignore-path` names an
+//! `--config`, one file generated into the run's scratch directory
+//! ([`super::config::compose`]): gitleaks' defaults, [`DEFAULT_CONFIG`]'s
+//! rules for credentials written inline in commands and settings files,
+//! then the caller's file ([`GitleaksScanner::config`], from the user's
+//! settings) and a trusted project config's checked text
+//! ([`GitleaksScanner::config_text`]) layered on them. `--gitleaks-ignore-path` names an
 //! empty scratch directory, and gitleaks' config variables are removed from
 //! its environment ([`crate::child_env`]). gitleaks 8.30 also reads a
 //! `.gitleaksignore` from the folder it scans (measured, whatever
@@ -91,13 +91,13 @@ pub struct GitleaksScanner {
     pub work_dir: PathBuf,
     pub timeout: Duration,
     /// A gitleaks config file the user chose (never one from a scanned
-    /// tree). `None` uses [`DEFAULT_CONFIG`].
+    /// tree), layered on [`DEFAULT_CONFIG`] (see [`super::config::compose`]).
     pub config: Option<PathBuf>,
     /// A project config's exact text, checked by the caller (its hash
-    /// matched its trust, see [`super::config::choose`]). Written into the
-    /// run's scratch folder layered on [`Self::config`] (or on the app's own
-    /// config when that is `None`), so gitleaks reads the bytes that were
-    /// checked, never the file again, and never loses the rules below.
+    /// matched its trust, see [`super::config::choose`]). Layered on
+    /// [`Self::config`] and the app's own rules in the run's scratch folder,
+    /// so gitleaks reads the bytes that were checked, never the file again,
+    /// and never loses the rules below.
     pub config_text: Option<String>,
     /// A baseline in gitleaks' own report format that the user keeps for
     /// gitleaks itself, named in their settings (never taken from a
@@ -185,28 +185,19 @@ impl GitleaksScanner {
         };
         let ignore_dir = dir.path.join("ignore");
         fs::create_dir_all(&ignore_dir).map_err(|e| io(&ignore_dir, e))?;
-        let written = |name: &str, text: &str| -> Result<PathBuf, SafetyError> {
-            let c = dir.path.join(name);
-            fs::write(&c, text).map_err(|e| io(&c, e))?;
-            Ok(c)
+        // Every config is layered on the app's own rules, never in place of
+        // them (see `super::config::compose`): one generated file, read by
+        // gitleaks from the scratch folder.
+        let settings = match &self.config {
+            Some(c) => super::config::settings_files(c).map_err(|e| {
+                SafetyError::Scanner(format!("the gitleaks config in Settings ▸ Security: {e}"))
+            })?,
+            None => Vec::new(),
         };
-        let config = match (&self.config_text, &self.config) {
-            // A project config is layered on its base, never in place of it:
-            // the Settings config when there is one, else the app's own
-            // (see `super::config::layered`).
-            (Some(text), base) => {
-                let base = match base {
-                    Some(b) => std::path::absolute(b).unwrap_or_else(|_| b.clone()),
-                    None => written("app-gitleaks.toml", DEFAULT_CONFIG)?,
-                };
-                let layered = super::config::layered(text, &base).map_err(|e| {
-                    SafetyError::Scanner(format!("the project's gitleaks config: {e}"))
-                })?;
-                written("gitleaks.toml", &layered)?
-            }
-            (None, Some(c)) => c.clone(),
-            (None, None) => written("gitleaks.toml", DEFAULT_CONFIG)?,
-        };
+        let composed = super::config::compose(&settings, self.config_text.as_deref())
+            .map_err(|e| SafetyError::Scanner(format!("the gitleaks configs: {e}")))?;
+        let config = dir.path.join("gitleaks.toml");
+        fs::write(&config, composed).map_err(|e| io(&config, e))?;
         Ok(Scratch {
             dir,
             ignore_dir,

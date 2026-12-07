@@ -39,8 +39,9 @@ pub const TRUSTED_DEFINITION_ARG: &str = "--trusted-definition";
 /// Security in, so its scans and the app's pre-agent scan use one set of
 /// rules. A path the person chose; never one from a scanned tree.
 pub const GITLEAKS_CONFIG_ARG: &str = "--gitleaks-config";
-/// The arguments the runner takes the project's own gitleaks config in: the
-/// file, and the hash it was trusted at (`none` while it is not). The runner
+/// The arguments the runner takes the gitleaks config of the file starting
+/// it in (a project's own, or the workspace file's): the file, and the hash
+/// it was trusted at (`none` while it is not). The runner
 /// re-hashes the file before every scan and uses it only while it matches.
 pub const PROJECT_GITLEAKS_CONFIG_ARG: &str = "--project-gitleaks-config";
 pub const PROJECT_GITLEAKS_CONFIG_HASH_ARG: &str = "--project-gitleaks-config-hash";

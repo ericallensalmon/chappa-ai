@@ -7,9 +7,16 @@
 //! between, kept free of the window runtime so it is tested on its own.
 //!
 //! **Trust** works as a project's `chappa.yml` does: the hash covers the
-//! file's bytes and, for each stack-runner command, the stack definition it
-//! serves ([`crate::stack_trust::project_trust_hash`]). It is keyed by
-//! `workspace:<canonical file path>`, so the same content at another path
+//! file's bytes, for each stack-runner command the stack definition it
+//! serves, and the gitleaks config `secretScan.config` names (its path and
+//! content hash: an edit of the config alone asks again)
+//! ([`crate::stack_trust::project_trust_hash`]). That config is what the
+//! file's stack runner scans with ([`Content::scan_pin`]), layered on the
+//! built-in rules and the Settings config; a project's own config still
+//! applies to that project's pre-agent scans and to its own runner.
+//!
+//! The trust is keyed by `workspace:<canonical file path>`, so the same
+//! content at another path
 //! (the setting pointed somewhere else — settings are writable by anything
 //! running as the person) is another file and asks again. A record in the
 //! store counts only together with the person's signed grant for exactly
@@ -25,7 +32,9 @@ use serde::Serialize;
 use stack_core::content_trust::ContentSet;
 use stack_core::definition::StacksDocument;
 
+use crate::scan_config::{ConfigOwner, ScanConfigSource};
 use crate::stack_trust::StackSource;
+use stack_core::safety::secrets::config::ProjectScanConfig;
 
 /// What the workspace file says now.
 #[derive(Debug, Clone)]
@@ -37,8 +46,22 @@ pub struct Content {
     pub stacks: Vec<StackSource>,
     /// The files the commands run, by their bytes now.
     pub scripts: ContentSet,
+    /// The gitleaks config `secretScan.config` names, as read now.
+    pub scan: Option<ScanConfigSource>,
     /// What trusting this content records (and what a grant covers).
     pub trust_hash: String,
+}
+
+impl Content {
+    /// The config the file's stack runner is launched with: pinned at its
+    /// content hash while the content is `trusted` and the config passes
+    /// the rules, else named with why it is not used (the runner re-checks
+    /// the hash before every scan either way).
+    pub fn scan_pin(&self, trusted: bool) -> ProjectScanConfig {
+        self.scan
+            .as_ref()
+            .map_or(ProjectScanConfig::None, |s| s.pinned(trusted))
+    }
 }
 
 /// Read the file and hash what it can run: its bytes, each stack runner's
@@ -49,13 +72,15 @@ pub fn read(file: &LinkedFile) -> Result<Content, String> {
     let (yml, file_hash, trust_file_hash) = file.load_hashes()?;
     let stacks = crate::stack_trust::stack_sources(&file.folder, &yml.processes);
     let scripts = crate::stack_trust::command_scripts(&file.folder, &yml.processes);
+    let scan = ScanConfigSource::of(&file.folder, &yml);
     let trust_hash =
-        crate::stack_trust::project_trust_hash(&trust_file_hash, &stacks, None, &scripts);
+        crate::stack_trust::project_trust_hash(&trust_file_hash, &stacks, scan.as_ref(), &scripts);
     Ok(Content {
         yml,
         file_hash,
         stacks,
         scripts,
+        scan,
         trust_hash,
     })
 }
@@ -72,6 +97,11 @@ pub fn keep_trusted(file: &LinkedFile, content: &Content) {
         &file.folder,
         crate::trust_prompt::WORKSPACE_RECORD,
         &crate::trust_prompt::content_of(&content.yml.processes, &content.stacks),
+    );
+    crate::scan_config::keep_trusted_text(
+        &file.folder,
+        crate::scan_config::WORKSPACE_TRUSTED_RECORD,
+        content.scan.as_ref().and_then(ScanConfigSource::text),
     );
 }
 
@@ -131,8 +161,23 @@ pub fn prompt(
         stacks: &content.stacks,
         scripts: &content.scripts,
         scripts_record: crate::stack_trust::WORKSPACE_SCRIPTS_RECORD,
-        notes: Vec::new(),
+        notes: scan_note(file, content).into_iter().collect(),
         previous: tp::Previous::of(had_trust, tp::kept(&file.folder, tp::WORKSPACE_RECORD)),
+    })
+}
+
+/// The prompt's entry for the gitleaks config the file names: where it
+/// applies, what it skips, and its text or what changed since it was last
+/// trusted.
+fn scan_note(file: &LinkedFile, content: &Content) -> Option<crate::trust_prompt::PromptNote> {
+    let scan = content.scan.as_ref()?;
+    let last = crate::scan_config::kept_trusted_text(
+        &file.folder,
+        crate::scan_config::WORKSPACE_TRUSTED_RECORD,
+    );
+    Some(crate::trust_prompt::PromptNote {
+        warn: scan.problem().is_some(),
+        text: scan.prompt_entry_as(ConfigOwner::Workspace, last.as_deref()),
     })
 }
 
@@ -462,6 +507,91 @@ mod tests {
         let back = read(&f).unwrap();
         assert_eq!(back.trust_hash, trusted.trust_hash);
         assert!(is_trusted(&s, &f.trust_target(), &back.trust_hash, yes));
+    }
+
+    /// The gitleaks config a workspace file names is trusted with the file:
+    /// its content hash is part of the trust (an edit of the config alone
+    /// asks again), the prompt says where it applies and, once trusted,
+    /// what changed; the stack runner gets it pinned at the trusted hash
+    /// only while the content is trusted.
+    #[test]
+    fn a_workspace_files_scan_config_is_trusted_with_it_and_a_change_asks_again() {
+        stack_core::gate_store::install_for_tests();
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        let folder = tmp.path().join("ws");
+        std::fs::create_dir_all(folder.join("tools")).unwrap();
+        let config = "[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''^fixtures/''']\n";
+        std::fs::write(folder.join("tools").join("gitleaks.toml"), config).unwrap();
+        let f = file(
+            &folder,
+            "chappa.yml",
+            &format!(
+                "processes:\n  stack:\n    command: chappa-stack serve\n    source: {{}}\nsecretScan:\n  config: tools/gitleaks.toml\n{STACK}"
+            ),
+        );
+        let trusted = read(&f).unwrap();
+        let first = prompt(&f, &trusted, false);
+        let note = &first.notes[0].text;
+        assert!(
+            note.contains("secretScan.config: tools/gitleaks.toml"),
+            "{note}"
+        );
+        assert!(
+            note.contains("the stack runner this workspace file starts"),
+            "{note}"
+        );
+        assert!(
+            note.contains("skips these files entirely: ^fixtures/"),
+            "{note}"
+        );
+        match trusted.scan_pin(true) {
+            ProjectScanConfig::Trusted { path, hash } => {
+                assert!(path.ends_with(Path::new("tools").join("gitleaks.toml")));
+                assert_eq!(
+                    hash,
+                    stack_core::safety::secrets::config::content_hash(config.as_bytes())
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            trusted.scan_pin(false),
+            ProjectScanConfig::NotUsed { .. }
+        ));
+        s.mark_file_trusted(&f.trust_target(), &trusted.trust_hash)
+            .unwrap();
+        keep_trusted(&f, &trusted);
+        let yes = |_: &str, _: &str| true;
+
+        // The config alone is edited: the file is no longer the trusted
+        // content, and the prompt names the changed line.
+        std::fs::write(
+            folder.join("tools").join("gitleaks.toml"),
+            config.replace("^fixtures/", "^.*"),
+        )
+        .unwrap();
+        let now = read(&f).unwrap();
+        assert_eq!(now.file_hash, trusted.file_hash, "chappa.yml is unchanged");
+        assert_ne!(now.trust_hash, trusted.trust_hash);
+        assert!(!is_trusted(&s, &f.trust_target(), &now.trust_hash, yes));
+        let asked = prompt(&f, &now, true);
+        let note = &asked.notes[0].text;
+        assert!(note.contains("changed since it was last trusted"), "{note}");
+        assert!(note.contains("+ paths = ['''^.*''']"), "{note}");
+
+        // A config that breaks the rules is never pinned, and says so.
+        std::fs::write(
+            folder.join("tools").join("gitleaks.toml"),
+            "[allowlist]\npaths = ['''.*''']\n",
+        )
+        .unwrap();
+        let broken = read(&f).unwrap();
+        assert!(matches!(
+            broken.scan_pin(true),
+            ProjectScanConfig::NotUsed { reason, .. } if reason.contains("useDefault")
+        ));
+        assert!(prompt(&f, &broken, true).notes[0].warn);
     }
 
     #[test]
