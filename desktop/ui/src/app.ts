@@ -29,7 +29,12 @@ import { openFileTarget, tauriFileOpener, type FileOpenerApi } from "./open_file
 import { SettingsPane, type SettingsTab } from "./settings_pane";
 import { projectBadge } from "./project_badge";
 import type { ProjectsSettingsApi } from "./projects_section";
-import { statusProblem, type WorkspaceSettingsApi } from "./workspace_section";
+import {
+  isWorkspaceFileClash,
+  renameText,
+  statusProblem,
+  type WorkspaceSettingsApi,
+} from "./workspace_section";
 import { ProblemNotices, noticeText as fileProblemNotice, problemBlock, problemMarker } from "./file_problems";
 import { EditPane, type ProjectEditInfo } from "./edit_pane";
 import {
@@ -935,6 +940,12 @@ export interface AppOptions {
   /** A failed yml mutation's reason (name clash, containment, write error)
    *  shown to the user. Defaults to an in-app OK modal. */
   showError?: (message: string) => Promise<void>;
+  /** Adding a project whose chappa.yml is the linked workspace file: the
+   *  offer to rename the workspace file (`message` says why); true = rename.
+   *  Defaults to an in-app modal. */
+  confirmWorkspaceRename?: (message: string) => Promise<boolean>;
+  /** The rename itself. Defaults to the Tauri command. */
+  renameWorkspaceFile?: () => Promise<ipc.WorkspaceFileStatusDto>;
   /** Settings source. Defaults to the app-wide store; tests inject
    *  one built on a fake ipc so the gear/pane journeys are drivable. */
   settings?: SettingsStore;
@@ -1456,6 +1467,8 @@ export class App {
   private readonly promptAgentName: (current: string) => Promise<string | null>;
   private readonly confirmRemoveAgent: (name: string, live: boolean) => Promise<boolean>;
   private readonly showError: (message: string) => Promise<void>;
+  private readonly confirmWorkspaceRename: (message: string) => Promise<boolean>;
+  private readonly renameWorkspaceFile: () => Promise<ipc.WorkspaceFileStatusDto>;
   private readonly confirmClose: (name: string) => Promise<boolean>;
   private readonly confirmTrust: (prompt: ipc.TrustPromptData) => Promise<boolean>;
   private readonly confirmProjectClose: (name: string, running: string[]) => Promise<boolean>;
@@ -2527,6 +2540,10 @@ export class App {
         ));
     this.showError =
       opts.showError ?? (async (message) => void (await confirmDialog(message, { okLabel: "OK" })));
+    this.confirmWorkspaceRename =
+      opts.confirmWorkspaceRename ??
+      ((message) => confirmDialog(message, { okLabel: "Rename", safeDefault: true }));
+    this.renameWorkspaceFile = opts.renameWorkspaceFile ?? (() => ipc.renameWorkspaceFile());
   }
 
   /**
@@ -5433,9 +5450,36 @@ export class App {
     try {
       await this.registerAndOpen(path, name);
     } catch (err) {
+      // The folder's chappa.yml is the workspace file: one file is never
+      // read as both, so the add is refused; renaming the workspace file
+      // frees the name, and the add goes through.
+      if (isWorkspaceFileClash(err)) {
+        await this.offerWorkspaceRename(path, name, err);
+        return;
+      }
       // 2026-08-31 ("adding a project failed (nothing happened)"): this
       // used to be a console.error and nothing else. Surface the reason.
       await this.showError(`Could not add project: ${err}`);
+    }
+  }
+
+  /** The add-project clash with the workspace file: say so, offer the
+   *  rename, and add the folder once it is done. */
+  private async offerWorkspaceRename(
+    path: string,
+    name: string | null | undefined,
+    err: unknown,
+  ): Promise<void> {
+    const reason = err instanceof Error ? err.message : String(err);
+    const message = `Could not add project: ${reason}\n\n${renameText(`chappa.yml in ${path}`)}`;
+    if (!(await this.confirmWorkspaceRename(message))) return;
+    try {
+      await this.renameWorkspaceFile();
+      await this.reloadWorkspaceRows();
+      this.settingsPane?.refreshWorkspace();
+      await this.registerAndOpen(path, name);
+    } catch (again) {
+      await this.showError(`Could not add project: ${again}`);
     }
   }
 
@@ -6714,6 +6758,9 @@ export class App {
       pick: () => ipc.pickWorkspaceFile(),
       link: (path) => ipc.linkWorkspaceFile(path),
       unlink: () => ipc.unlinkWorkspaceFile(),
+      rename: () => this.renameWorkspaceFile(),
+      confirmRename: (path) =>
+        confirmDialog(renameText(path), { okLabel: "Rename", safeDefault: true }),
       trust: (hash) => ipc.trustWorkspaceFile(hash),
       confirmTrust: async (prompt) =>
         (await this.ask("trust:workspace", () => this.workspaceTrustDialog(prompt))) === true,

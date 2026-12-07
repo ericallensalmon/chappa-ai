@@ -627,3 +627,61 @@ fn a_workspace_files_scan_config_is_trusted_with_it_and_used_by_its_stack_runner
     assert_eq!(runnable(&next), [("stack".to_owned(), false)]);
     assert_eq!(status.scan_config.unwrap().state, "not-trusted");
 }
+
+/// A workspace file still named chappa.yml loads as before and offers the
+/// rename. The rename writes chappa.workspace.yml and chappa.stack.yml,
+/// removes the old file, points the setting at the new one (the next
+/// launch finds it), and the changed content starts nothing until the
+/// person trusts it again with the key.
+#[test]
+fn renaming_a_trusted_chappa_yml_workspace_file_moves_the_setting_and_asks_for_trust_again() {
+    let w = World::new();
+    let folder = w.dir.path().join("team");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("chappa.yml"),
+        "name: team\nprocesses:\n  stack:\n    command: chappa-stack serve\n    source: {}\nstacks:\n  app:\n    components: {}\n",
+    )
+    .unwrap();
+    let old = LinkedFile::locate(&folder.join("chappa.yml")).unwrap();
+    let ws = w.launch();
+    let status = ws.link(&w.registry, None, &old.path).unwrap();
+    assert!(status.rename_offer);
+    assert_eq!(
+        trust_with_the_key(&ws, &status.trust_hash.unwrap()),
+        ["stack"]
+    );
+    assert!(ws.file_status().unwrap().trusted);
+
+    let renamed = ws.rename_to_own_name(&w.registry, None).unwrap();
+    let new_path = folder.join("chappa.workspace.yml");
+    let canonical = LinkedFile::locate(&new_path).unwrap().path;
+    assert_eq!(
+        renamed.path.as_deref(),
+        Some(canonical.display().to_string().as_str())
+    );
+    assert!(!renamed.rename_offer);
+    assert!(!folder.join("chappa.yml").exists());
+    assert!(folder.join("chappa.stack.yml").is_file());
+    assert!(!renamed.trusted, "the moved content asks again");
+    assert!(renamed.prompt.is_some());
+    assert!(runnable(&ws).iter().all(|(_, r)| !*r));
+    let choice = app_lib::workspace_file::stack_choice(
+        &w.dir.path().join("bare"),
+        ws.linked_file().as_deref(),
+    );
+    assert_eq!(choice.stacks, ["app"]);
+
+    // The next launch reads the setting the rename wrote.
+    let next = w.launch();
+    let status = next.file_status().unwrap();
+    assert_eq!(
+        status.setting.as_deref(),
+        Some(canonical.display().to_string().as_str())
+    );
+    assert_eq!(status.name.as_deref(), Some("team"));
+    let hash = status.trust_hash.unwrap();
+    assert_eq!(trust_with_the_key(&next, &hash), ["stack"]);
+    // The folder's chappa.yml is free now; a second rename is refused.
+    assert!(next.rename_to_own_name(&w.registry, None).is_err());
+}

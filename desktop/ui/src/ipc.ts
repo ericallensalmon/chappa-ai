@@ -1889,6 +1889,9 @@ export interface WorkspaceFileStatusDto {
   prompt: TrustPromptData | null;
   /** File commands not run because an app-only command has their name. */
   clashes: string[];
+  /** The file is still named chappa.yml: offer to move it to its own name
+   *  (absent from older answers). */
+  renameOffer?: boolean;
 }
 
 /** What a trust answer starts. */
@@ -1912,6 +1915,13 @@ export function linkWorkspaceFile(path: string): Promise<WorkspaceFileStatusDto>
  *  sources disconnect. */
 export function unlinkWorkspaceFile(): Promise<void> {
   return call("unlink_workspace_file", {});
+}
+
+/** Move the linked workspace file, still named chappa.yml, to
+ *  chappa.workspace.yml (its stacks to chappa.stack.yml beside it), freeing
+ *  chappa.yml for a project. The new content asks for trust again. */
+export function renameWorkspaceFile(): Promise<WorkspaceFileStatusDto> {
+  return call("rename_workspace_file", {});
 }
 
 /** Trust the workspace file's content as its prompt showed it (`hash`).
