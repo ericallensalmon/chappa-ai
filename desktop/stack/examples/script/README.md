@@ -112,7 +112,8 @@ What the script has to provide:
 - **Status JSON on stdout**, nothing else there (write progress to
   stderr): `{"components": [{"name", "state", "since"?, "exitCode"?,
   "detail"?, "links"?}], "facts": [{"label", "value"}], "alerts": [{"tone",
-  "text"}]}`, at most 1 MiB, within the status limit (20 s by default).
+  "text", "fix"?}]}`, at most 1 MiB, within the status limit (20 s by
+  default).
   `state` is one of `up`, `starting`, `unhealthy`, `crashloop`,
   `stopped-problem`, `stopped-idle`, `oneshot-ok`, `oneshot-failed`,
   `not-deployed`. Links show only when they point at the stack's own host
@@ -161,6 +162,46 @@ cause once, as the fact; the alert line still shows and says why. Naming a
 fact that passes, or none at all, leaves the alert a cause of its own.
 
 A script whose facts carry none of these fields shows exactly as before.
+
+## Alerts that offer their fix
+
+An alert may name what fixes it, `"fix"`, as a reference to something the
+app already offers for this stack. The alert then shows a button next to
+its text:
+
+| `fix` | the button | runs |
+|---|---|---|
+| `{"verb": "start"}` | Start | the stack's own Start |
+| `{"verb": "restart", "component": "api"}` | Restart api | api's Restart (a component of the definition, or a row this script reports) |
+| `{"command": "allow-relay"}` | Run allow-relay | the command `allow-relay` of the same project's `chappa.yml` (the workspace file's, for the workspace's stack) |
+
+- `verb` is one of `up`, `start`, `stop`, `restart`, `rebuild`, `down`.
+  `status` and `plan` only report, so they are never a fix.
+- Exactly one of `verb` or `command`. `action` is kept for custom stack
+  actions: until they exist it reads as no fix.
+- The button's label is the app's, made from the verb and the component's
+  name or the command's: there is no label field, so a script cannot make
+  one action look like another.
+- Pressing it goes exactly the way the button it stands for goes: the same
+  confirm with the exact command (a plan script's preview included),
+  trust, one change to the stack at a time, the job record. A command asks
+  first with its command line, then starts like its row's start (an
+  untrusted project asks for trust first).
+- The button shows only while what the fix names is offered: the verb on
+  that component or the stack (a component with no `restart` script has
+  no Restart), the component reported or defined, the command in the file
+  and not already running. Otherwise, and for a fix of the wrong shape,
+  the alert shows without a button and the runner prints why once on its
+  output. A fix never fails the status report.
+- Agents do not press fix buttons; they keep their own gated ways to the
+  same verbs.
+
+```json
+"alerts": [
+  { "tone": "bad", "text": "auth keeps crashing", "fix": { "verb": "restart", "component": "auth" } },
+  { "tone": "warn", "text": "The relay's firewall rule is missing", "fix": { "command": "allow-relay" } }
+]
+```
 
 For example, a network section of three checks where the bridge is down:
 

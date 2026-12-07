@@ -955,6 +955,15 @@ a_preview_action_runs_only_with_the_question_its_source_wrote_just_now
 a_preview_answer_is_held_to_what_a_prompt_is_held_to
 a_job_summary_is_one_line_of_visible_text_or_nothing
 
+# An alert's fix adds no new way to run anything: it names a verb the stack
+# offers now, a project command or the podman machine, and runs through that
+# thing's own path; the label is the app's, never the script's; a fix that
+# names anything else (status, plan, a custom action, an unknown target, a
+# label) shows no button and keeps the alert.
+a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert
+an_alerts_fix_names_the_button_that_runs_it_now_or_shows_none
+a_verb_fix_names_only_an_action_that_is_drawn
+
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.
@@ -1183,6 +1192,18 @@ job registries show the public defaults when none are stored and a refused chang
 
 # The PIN setting is sent with the gate's settings and says what it covers.
 shows the PIN setting, sends it with the other settings, and says Windows Hello always verifies
+
+# An alert's fix: the app labels the button, draws it only while what it
+# names is offered, and pressing it makes the same call as that action's own
+# button (or the command's and the machine's own start); a source cannot
+# relabel one action as another.
+a fix is a button with the app's own label, only while what it names is offered
+pressing a fix makes the same call as the action's own button
+a fix whose action went away or is disabled meanwhile says so and runs nothing
+a command fix starts the command through the app's own start
+what another source adds keeps no fix: its alerts run through it alone
+reads the four shapes and nothing else
+labels come from the app: the verb, the component's name, the command
 
 [node]
 gh missing gives an empty list and one clear error

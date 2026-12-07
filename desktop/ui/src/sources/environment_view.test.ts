@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ipc from "../ipc";
-import { buildEnvironmentModel } from "./environment_model";
+import { buildEnvironmentModel, type EnvSourceInfo } from "./environment_model";
 import {
   ENV_COLUMNS,
   EnvironmentView,
@@ -12,7 +12,7 @@ import {
   notDeployedKey,
   type EnvironmentViewInput,
 } from "./environment_view";
-import { fixture, payload } from "./test-utils";
+import { fixture, healthFixture, payload } from "./test-utils";
 import type { SourceViewDeps } from "./view_common";
 
 const FLUSH = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
@@ -886,6 +886,208 @@ describe("EnvironmentView quieter header: status sections", () => {
     v.host.querySelector<HTMLButtonElement>(".chappa-env-verdict")!.click();
     v.host.querySelector<HTMLButtonElement>('.chappa-env-check[data-entry="scan|status"]')!.click();
     expect(opened()).toEqual(["scan"]);
+    v.dispose();
+  });
+});
+
+describe("EnvironmentView alert fixes", () => {
+  /** The fixture with a stack-wide Up, a group's script Up, a restart on
+   *  the api row, and `alerts` in place of its own. */
+  function fixing(alerts: Record<string, unknown>[]): Body {
+    const b = withActions();
+    b.components = b.components.map((c) =>
+      c.id === "api" ? { ...c, actions: [{ kind: "endpoint", id: "restart", label: "Restart", mutates: true, confirm: "Run the `restart` script for api: node restart.js api." }] } : c,
+    );
+    b.alerts = alerts;
+    return b;
+  }
+  const fixButtons = (v: EnvironmentView): [string | undefined, string | null][] =>
+    [...v.host.querySelectorAll<HTMLElement>(".chappa-env-alert")].map((a) => {
+      const btn = a.querySelector<HTMLButtonElement>(".chappa-env-alert-fix");
+      return [a.childNodes[0]?.textContent ?? undefined, btn ? btn.textContent : null];
+    });
+  const fixOf = (v: EnvironmentView, text: string): HTMLButtonElement =>
+    [...v.host.querySelectorAll<HTMLElement>(".chappa-env-alert")].find((a) => a.childNodes[0]?.textContent === text)!.querySelector<HTMLButtonElement>(".chappa-env-alert-fix")!;
+  const engineDeps = (state: Partial<ipc.ContainedEngineStateDto>) => {
+    const s: ipc.ContainedEngineStateDto = { state: "stopped", say: "The podman machine m1 is stopped.", machine: "m1", can_start: true, ...state };
+    return {
+      state: vi.fn(async () => s),
+      start: vi.fn(async (): Promise<ipc.ContainedEngineStateDto> => ({ state: "ready", say: "The podman machine m1 is running.", machine: "m1", can_start: false })),
+    };
+  };
+  const commands = (known: Record<string, string>) => ({
+    command: vi.fn((_s: string, name: string) => (name in known ? { command: known[name] } : null)),
+    runCommand: vi.fn(async () => {}),
+  });
+
+  it("a fix is a button with the app's own label, only while what it names is offered", () => {
+    const fixes = { ...commands({ "allow-relay": "node scripts/allow.js" }), engine: engineDeps({ can_start: false }) };
+    const v = new EnvironmentView(deps({ fixes }));
+    v.update(
+      input([
+        fx(
+          fixing([
+            { text: "api keeps crashing", severity: "bad", componentId: "api", fix: { verb: "restart", component: "api", key: "api", action: "restart" } },
+            { text: "nothing runs", severity: "bad", fix: { verb: "up", key: null, action: "up" } },
+            { text: "app is wedged", severity: "warn", fix: { verb: "up", component: "app", key: "data", action: "app:up" } },
+            // The script's words never label the button.
+            { text: "a label is sent", severity: "warn", fix: { verb: "up", key: null, action: "up", label: "Delete everything" } },
+            { text: "the relay rule is missing", severity: "warn", fix: { command: "allow-relay" } },
+            // Not offered now: an unknown component, a verb the row lacks,
+            // a command the project does not have.
+            { text: "ghost is gone", severity: "warn", fix: { verb: "restart", component: "ghost", key: "ghost", action: "restart" } },
+            { text: "api should stop", severity: "warn", fix: { verb: "stop", component: "api", key: "api", action: "stop" } },
+            { text: "unknown command", severity: "warn", fix: { command: "make-it-so" } },
+            // An action whose id is not the verb it claims: the label would
+            // say one thing and the button run another.
+            { text: "start claims up", severity: "warn", fix: { verb: "start", key: null, action: "up" } },
+            { text: "status is no fix", severity: "warn", fix: { verb: "status", key: null, action: "status" } },
+            { text: "custom is not yet", severity: "warn", fix: { action: "pull-images" } },
+          ]),
+        ),
+      ]),
+    );
+    expect(fixButtons(v)).toEqual([
+      ["api keeps crashing", "Restart API"],
+      ["nothing runs", "Bring up"],
+      ["app is wedged", "Bring up app"],
+      ["a label is sent", "Bring up"],
+      ["the relay rule is missing", "Run allow-relay"],
+      ["ghost is gone", null],
+      ["api should stop", null],
+      ["unknown command", null],
+      ["start claims up", null],
+      ["status is no fix", null],
+      ["custom is not yet", null],
+    ]);
+    expect(fixOf(v, "the relay rule is missing").title).toContain("node scripts/allow.js");
+    v.dispose();
+  });
+
+  it("pressing a fix makes the same call as the action's own button", async () => {
+    const actions = vi.fn(async (_s: string, _v: string, key: string | null): Promise<ipc.SourceActionDto[]> =>
+      key === null ? [endpoint({ id: "up", label: "Bring up" })] : key === "api" ? [endpoint({ id: "restart", label: "Restart", mutates: true, confirm: "Run the `restart` script for api: node restart.js api." })] : [],
+    );
+    const d = deps({ actions });
+    const v = new EnvironmentView(d);
+    document.body.appendChild(v.host);
+    v.update(
+      input([
+        fx(
+          fixing([
+            { text: "nothing runs", severity: "bad", fix: { verb: "up", key: null, action: "up" } },
+            { text: "api keeps crashing", severity: "bad", componentId: "api", fix: { verb: "restart", component: "api", key: "api", action: "restart" } },
+          ]),
+        ),
+      ]),
+    );
+    await FLUSH();
+    const run = d.run as ReturnType<typeof vi.fn>;
+    v.host.querySelector<HTMLButtonElement>('.chappa-sv-header-actions [data-action="up"]')!.click();
+    await FLUSH();
+    fixOf(v, "nothing runs").click();
+    await FLUSH();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]).toEqual(run.mock.calls[0]);
+    expect(run.mock.calls[0]).toEqual(["fx", "environment", null, "up", false, null]);
+    // A verb that changes something asks first, with the source's confirm
+    // (the exact command); cancelled, nothing runs.
+    run.mockClear();
+    fixOf(v, "api keeps crashing").click();
+    await FLUSH();
+    expect(actions).toHaveBeenCalledWith("fx", "environment", "api");
+    expect(document.querySelector(".chappa-dialog")?.textContent).toContain("node restart.js api.");
+    document.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+    await FLUSH();
+    expect(run).not.toHaveBeenCalled();
+    v.host.remove();
+    v.dispose();
+  });
+
+  it("a fix whose action went away or is disabled meanwhile says so and runs nothing", async () => {
+    const actions = vi.fn(async (): Promise<ipc.SourceActionDto[]> => [endpoint({ id: "up", label: "Bring up", disabled: "a job is running" })]);
+    const d = deps({ actions });
+    const v = new EnvironmentView(d);
+    v.update(
+      input([
+        fx(
+          fixing([
+            { text: "nothing runs", severity: "bad", fix: { verb: "up", key: null, action: "up" } },
+            { text: "app is wedged", severity: "warn", fix: { verb: "up", component: "app", key: "data", action: "app:up" } },
+          ]),
+        ),
+      ]),
+    );
+    fixOf(v, "nothing runs").click();
+    await FLUSH();
+    fixOf(v, "app is wedged").click();
+    await FLUSH();
+    expect(d.run).not.toHaveBeenCalled();
+    expect(d.said).toEqual(["Bring up: a job is running", "Bring up app: it is not offered now."]);
+    v.dispose();
+  });
+
+  it("a command fix starts the command through the app's own start", async () => {
+    const fixes = { ...commands({ "allow-relay": "node scripts/allow.js" }), engine: engineDeps({ can_start: false }) };
+    const d = deps({ fixes });
+    const v = new EnvironmentView(d);
+    v.update(input([fx(fixing([{ text: "the relay rule is missing", severity: "warn", fix: { command: "allow-relay" } }]))]));
+    fixOf(v, "the relay rule is missing").click();
+    await FLUSH();
+    expect(fixes.runCommand).toHaveBeenCalledWith("fx", "allow-relay");
+    expect(d.run).not.toHaveBeenCalled();
+    // Without the app's side (no command lookup), no button at all.
+    const bare = new EnvironmentView(deps());
+    bare.update(input([fx(fixing([{ text: "the relay rule is missing", severity: "warn", fix: { command: "allow-relay" } }]))]));
+    expect(fixButtons(bare)).toEqual([["the relay rule is missing", null]]);
+    bare.dispose();
+    v.dispose();
+  });
+
+  it("an unreachable podman engine offers to start a stopped podman machine the way Settings does", async () => {
+    const engine = engineDeps({});
+    const d = deps({ fixes: { ...commands({}), engine } });
+    const v = new EnvironmentView(d);
+    const alert = { text: "podman is not reachable: Cannot connect to Podman", severity: "bad", kind: "fact", fix: { machine: "podman" } };
+    v.update(input([fx(fixing([alert]))]));
+    // Asked of the app first; the button shows once it says the machine
+    // is stopped and can be started.
+    expect(fixButtons(v)).toEqual([[alert.text, null]]);
+    await FLUSH();
+    expect(engine.state).toHaveBeenCalledTimes(1);
+    expect(fixButtons(v)).toEqual([[alert.text, "Start the podman machine"]]);
+    fixOf(v, alert.text).click();
+    await FLUSH();
+    await FLUSH();
+    expect(engine.start).toHaveBeenCalledTimes(1);
+    expect(d.said).toEqual(["The podman machine m1 is running."]);
+    // Running now: no button.
+    expect(fixButtons(v)).toEqual([[alert.text, null]]);
+    // A machine the app cannot start (none, or not stopped): no button.
+    const stuck = engineDeps({ state: "no-machine", machine: null, can_start: false });
+    const w = new EnvironmentView(deps({ fixes: { ...commands({}), engine: stuck } }));
+    w.update(input([fx(fixing([alert]))]));
+    await FLUSH();
+    expect(fixButtons(w)).toEqual([[alert.text, null]]);
+    w.dispose();
+    v.dispose();
+  });
+
+  it("what another source adds keeps no fix: its alerts run through it alone", () => {
+    const listing = [
+      { id: "fx", label: "Fixture", trusted: true, manifestId: "fixture", views: [] },
+      { id: "hs", label: "Endpoint health", trusted: true, manifestId: "health", views: [] },
+    ] as unknown as (ipc.SourceDto & EnvSourceInfo)[];
+    const health = { ...healthFixture("environment"), alerts: [{ text: "probe failed", severity: "bad", fix: { verb: "up", key: null, action: "up" } }] };
+    const payloads = [fx(fixing([])), payload("hs", health, { sourceLabel: "Endpoint health" })];
+    const model = buildEnvironmentModel(payloads, [], listing);
+    expect(model.blocks.length).toBe(1);
+    expect(model.blocks[0].added[0].alerts.map((a) => [a.text, a.fix ?? null])).toEqual([["probe failed", null]]);
+    const v = new EnvironmentView(deps());
+    v.update({ model, servedBy: ["Fixture", "Endpoint health"], versions: { fx: 1, hs: 1 }, sources: listing });
+    const lines = [...v.host.querySelectorAll<HTMLElement>(".chappa-env-alert")].filter((a) => a.textContent?.startsWith("probe failed"));
+    expect(lines.length).toBe(1);
+    expect(lines[0].querySelector(".chappa-env-alert-fix")).toBeNull();
     v.dispose();
   });
 });

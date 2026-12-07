@@ -34,10 +34,14 @@ import { readCollapsed, writeCollapsed } from "../sidebar_sections";
 import type { ActionTarget } from "./needs_you";
 import {
   PROBLEMS_SHOWN,
+  fixComponentLabel,
+  fixLabel,
+  fixOffered,
   groupCountText,
   type EnvAdded,
   type EnvAlert,
   type EnvBlock,
+  type EnvFix,
   type EnvFrom,
   type EnvGroup,
   type EnvRow,
@@ -53,7 +57,9 @@ import { SectionsBlock, actionIds, fromChip, linkButton, paintBanners, type Sect
 import { StackJobsPage } from "./stack_jobs_page";
 import type { Section, Severity } from "./types";
 import { headerTargets, type LayoutSource } from "./view_layout";
-import { ActionsCell, ViewFrame, chipEl, openChecked, paintEmpty, placeAt, truncate, type SourceViewDeps, type Subpage } from "./view_common";
+import { ActionsCell, ViewFrame, chipEl, openChecked, paintEmpty, placeAt, pressAction, truncate, type SourceViewDeps, type Subpage } from "./view_common";
+import { actionButtonState } from "../source_actions";
+import type { ContainedEngineStateDto } from "../ipc";
 
 export interface EnvironmentViewInput {
   model: EnvironmentModel;
@@ -367,6 +373,9 @@ export class EnvironmentView {
   private factsPage: FactsPage | null = null;
   /** The deps every part of the page uses: panels stack over this view. */
   private readonly ui: SourceViewDeps;
+  /** The podman machine as last asked (for a `machine` fix): its state,
+   *  when it was asked, and whether a start is under way. */
+  private readonly machine: { state: ContainedEngineStateDto | null; asked: number | null; busy: boolean } = { state: null, asked: null, busy: false };
 
   constructor(private readonly deps: SourceViewDeps) {
     injectStyles();
@@ -666,7 +675,12 @@ export class EnvironmentView {
     const detailsOpen = this.detailsOpen.has(b.sourceId);
     if (quiet && detailsOpen) this.loadDetailActions(refs, quiet, own, version);
     const hosts = this.hostsOf(b.sourceId);
+    const alerts = [...b.alerts.filter((a) => !a.state), ...b.added.flatMap((a) => a.alerts)];
+    // A fix's button depends on more than the answer (a command that
+    // started, a machine that stopped): what it would do is in the sig.
+    const fixes = alerts.map((a) => this.fixFor(b, a));
     const sig = JSON.stringify([
+      fixes.map((f) => (f ? [f.kind, f.label, f.title] : null)),
       b.sourceLabel,
       b.title,
       b.note,
@@ -699,7 +713,6 @@ export class EnvironmentView {
     refs.source.textContent = b.title;
     refs.source.title = b.title === b.sourceLabel ? "" : `Served by ${b.sourceLabel}`;
     refs.note.textContent = b.note ?? "";
-    const alerts = [...b.alerts.filter((a) => !a.state), ...b.added.flatMap((a) => a.alerts)];
     const hasFacts = b.facts.length > 0 || b.added.some((a) => a.facts.length > 0);
     // The quieter header takes the place of the count chips, the facts
     // line, the meta line and the not-deployed checkbox.
@@ -717,7 +730,7 @@ export class EnvironmentView {
       this.paintQuiet(refs, b, quiet, { shown, checksOpen, detailsOpen, open: [...open, ...addedOpen], hasFacts });
       refs.wait.textContent = b.hasData ? "" : `Waiting for the first answer from ${b.sourceLabel}.`;
       this.paintProblems(refs.problems, b, problemsOpen);
-      paintAlerts(refs.alerts, alerts);
+      paintAlerts(refs.alerts, alerts, fixes);
       return;
     }
     refs.chips.textContent = "";
@@ -759,10 +772,110 @@ export class EnvironmentView {
     }
     refs.wait.textContent = b.hasData ? "" : `Waiting for the first answer from ${b.sourceLabel}.`;
     this.paintProblems(refs.problems, b, problemsOpen);
-    paintAlerts(refs.alerts, alerts);
+    paintAlerts(refs.alerts, alerts, fixes);
     refs.toggle.hidden = b.notDeployed === 0;
     refs.toggle.textContent = notDeployedToggleText(b.notDeployed);
     refs.toggle.setAttribute("aria-pressed", String(shown));
+  }
+
+  /** The button an alert's fix gets now, or null: only while what it
+   *  names is offered (the action drawn on that target, the command there
+   *  and idle, the machine stopped and startable), never for what another
+   *  source added. */
+  private fixFor(b: EnvBlock, a: EnvAlert): FixButton | null {
+    const fix = a.fix;
+    if (!fix || a.from) return null;
+    switch (fix.kind) {
+      case "action":
+      case "log": {
+        if (!fixOffered(b, fix)) return null;
+        const label = fixLabel(fix, fixComponentLabel(b, fix));
+        const title = fix.kind === "log" ? "Open the last job's log" : `Run the stack's own ${label} action, with its confirm`;
+        return { kind: fix.kind, label, title, press: () => this.pressFix(b, fix, label) };
+      }
+      case "command": {
+        const fx = this.deps.fixes;
+        const found = fx?.command(b.sourceId, fix.command);
+        if (!fx || !found) return null;
+        const label = fixLabel(fix);
+        const name = fix.command;
+        return {
+          kind: "command",
+          label,
+          title: `Start the command ${name}: ${found.command}`,
+          press: () => fx.runCommand(b.sourceId, name).catch((e) => this.ui.say(`${label}: ${e instanceof Error ? e.message : String(e)}`, "error")),
+        };
+      }
+      case "machine":
+        return this.machineFix();
+    }
+  }
+
+  /** Press an action fix: the source's judged action for that target,
+   *  run exactly as its button runs it; gone or disabled meanwhile, said. */
+  private async pressFix(b: EnvBlock, fix: Extract<EnvFix, { kind: "action" | "log" }>, label: string): Promise<void> {
+    const t: ActionTarget = { sourceId: b.sourceId, sourceLabel: b.sourceLabel, view: "environment", key: fix.key };
+    let entries: Awaited<ReturnType<SourceViewDeps["actions"]>>;
+    try {
+      entries = await this.ui.actions(t.sourceId, t.view, t.key);
+    } catch (e) {
+      this.ui.say(`${label}: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return;
+    }
+    const entry = entries.find((e) => e.action.id === fix.action);
+    if (!entry) {
+      this.ui.say(`${label}: it is not offered now.`, "error");
+      return;
+    }
+    const state = actionButtonState(entry);
+    if (state.hidden || state.disabled) {
+      this.ui.say(`${label}: ${state.title}`, "error");
+      return;
+    }
+    await pressAction(this.ui, t, entry);
+  }
+
+  /** The podman machine's button: asked of the app at most every
+   *  {@link MACHINE_RECHECK_MS} (it runs podman), shown while the machine
+   *  is stopped and the app can start it. */
+  private machineFix(): FixButton | null {
+    const engine = this.deps.fixes?.engine;
+    if (!engine) return null;
+    const now = this.deps.now();
+    if (!this.machine.busy && (this.machine.asked === null || now - this.machine.asked >= MACHINE_RECHECK_MS)) {
+      this.machine.asked = now;
+      engine
+        .state()
+        .then((s) => {
+          this.machine.state = s;
+        })
+        .catch(() => {
+          this.machine.state = null;
+        })
+        .finally(() => this.paint());
+    }
+    const s = this.machine.state;
+    if (!s?.can_start) return null;
+    const label = fixLabel({ kind: "machine" });
+    return {
+      kind: "machine",
+      label,
+      title: s.machine ? `${s.say} Start ${s.machine}.` : s.say,
+      press: async () => {
+        this.machine.busy = true;
+        try {
+          const after = await engine.start();
+          this.machine.state = after;
+          this.ui.say(after.say, after.state === "error" ? "error" : "info");
+        } catch (e) {
+          this.ui.say(`${label}: ${e instanceof Error ? e.message : String(e)}`, "error");
+        } finally {
+          this.machine.busy = false;
+          this.machine.asked = this.deps.now();
+          this.paint();
+        }
+      },
+    };
   }
 
   /** How the parts `a` added are drawn: as its own, labelled. */
@@ -1535,13 +1648,46 @@ class FactsPage implements Subpage {
   }
 }
 
-function paintAlerts(parent: HTMLElement, alerts: EnvAlert[]): void {
+/** An alert's fix as the view offers it now: the app's label, a tooltip,
+ *  and what pressing it does. */
+export interface FixButton {
+  kind: EnvFix["kind"];
+  label: string;
+  title: string;
+  press(btn: HTMLButtonElement): Promise<void>;
+}
+
+/** How long a podman machine's state is trusted before it is asked again
+ *  (asking runs podman). */
+export const MACHINE_RECHECK_MS = 30_000;
+
+function paintAlerts(parent: HTMLElement, alerts: EnvAlert[], fixes: (FixButton | null)[] = []): void {
   parent.textContent = "";
-  for (const a of alerts) {
+  alerts.forEach((a, i) => {
     const e = el("div", "chappa-env-alert");
     e.dataset.severity = a.severity;
     if (a.componentId) e.dataset.component = a.componentId;
     e.textContent = a.text;
+    const fix = fixes[i];
+    if (fix) {
+      // The app's own words and the existing action's own path: the button
+      // only saves finding where that action lives.
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chappa-sv-action chappa-env-alert-fix";
+      btn.dataset.fix = fix.kind;
+      btn.textContent = fix.label;
+      btn.title = fix.title;
+      btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        void fix.press(btn).finally(() => {
+          btn.disabled = false;
+        });
+      });
+      e.append(" ", btn);
+    }
     const banner = a.banner && !a.from ? bannerFor(parent, a.banner) : null;
     if (banner) {
       // The banner lists what this line only counts: point at it.
@@ -1562,7 +1708,7 @@ function paintAlerts(parent: HTMLElement, alerts: EnvAlert[]): void {
       e.appendChild(fromChip(a.from.sourceLabel));
     }
     parent.appendChild(e);
-  }
+  });
 }
 
 /** The stack's own banner `id` drawn beside the alerts `parent` holds (the

@@ -915,6 +915,105 @@ fn a_row_verb_runs_with_the_reported_name_and_refuses_a_name_not_reported() {
     assert_eq!(row(&e, "core/api")["state"], "up");
 }
 
+const FIXING_STATUS: &str = r#"{"groups": [{"id": "apis", "label": "APIs"}, {"id": "web", "label": "Web"}],
+  "components": [
+    {"name": "api", "group": "apis", "state": "up"},
+    {"name": "auth", "group": "apis", "state": "crashloop"},
+    {"name": "portal", "group": "web", "state": "up"}],
+  "alerts": [
+    {"tone": "bad", "text": "auth keeps crashing", "fix": {"verb": "restart", "component": "auth"}},
+    {"tone": "warn", "text": "core is wedged", "fix": {"verb": "stop", "component": "core"}},
+    {"tone": "warn", "text": "the database is down", "fix": {"verb": "up", "component": "db"}},
+    {"tone": "bad", "text": "nothing runs", "fix": {"verb": "up"}},
+    {"tone": "warn", "text": "stale build", "fix": {"verb": "rebuild", "component": "core"}},
+    {"tone": "warn", "text": "billing is gone", "fix": {"verb": "restart", "component": "billing"}},
+    {"tone": "warn", "text": "the relay rule is missing", "fix": {"command": "allow-relay"}},
+    {"tone": "warn", "text": "status says so", "fix": {"verb": "status"}},
+    {"tone": "warn", "text": "a custom one", "fix": {"action": "pull-images"}}]}"#;
+
+#[test]
+fn an_alerts_fix_names_the_button_that_runs_it_now_or_shows_none() {
+    let p = Project::with(GROUPED, &[]);
+    wanted_running(&p, &["core", "db"]);
+    let cli = FakeCli::new()
+        .on(&["node", "status.js"], FIXING_STATUS)
+        .on(&["node", "db-status.js"], DB_STATUS);
+    let f = fakes(cli, FakeHttp::default());
+    let src = source(f.world.clone(), &p.dir);
+    env(&src);
+    let e = look(&src, &f.world);
+    let alerts = script_alerts(&e, "core");
+    let fix_of = |text: &str| {
+        alerts
+            .iter()
+            .find(|a| a["text"] == text)
+            .unwrap_or_else(|| panic!("the alert `{text}` stays: {alerts:?}"))["fix"]
+            .clone()
+    };
+    // Each fix names the action exactly where its button is drawn: a row's
+    // `{row}` verb on that row, a script's verb drawn once with the stack or
+    // on its group's header, the stack's own verb.
+    assert_eq!(
+        fix_of("auth keeps crashing"),
+        json!({ "verb": "restart", "component": "auth", "key": "core/auth", "action": "restart" })
+    );
+    assert_eq!(
+        fix_of("core is wedged"),
+        json!({ "verb": "stop", "component": "core", "key": null, "action": "core:stop" })
+    );
+    assert_eq!(
+        fix_of("the database is down"),
+        json!({ "verb": "up", "component": "db", "key": "data", "action": "db:up" })
+    );
+    assert_eq!(
+        fix_of("nothing runs"),
+        json!({ "verb": "up", "key": null, "action": "up" })
+    );
+    // What is not offered now (core has no rebuild script, billing was not
+    // reported), status, and a custom action: no fix, the alert stays.
+    for text in [
+        "stale build",
+        "billing is gone",
+        "status says so",
+        "a custom one",
+    ] {
+        assert!(fix_of(text).is_null(), "{text}");
+    }
+    // A command is the app's to find in the project's own file.
+    assert_eq!(
+        fix_of("the relay rule is missing"),
+        json!({ "command": "allow-relay" })
+    );
+    // The fix's action is the drawn one, with its confirm and fingerprint:
+    // pressing it is pressing that button.
+    let restart = action(&row(&e, "core/auth")["actions"], "restart")
+        .unwrap()
+        .clone();
+    let (status, reply) = act(&src, "restart", Some("core/auth"), &restart["params"]);
+    assert_eq!(status, 202, "{reply}");
+    let (code, pane) = run(&f.world, &p.dir, &reply);
+    assert_eq!(code, EXIT_DONE, "{pane}");
+    let calls = f.cli.with(|c| c.calls_matching(&["node", "restart.js"]));
+    assert_eq!(calls[0].argv(), ["node", "restart.js", "auth"]);
+    // Negative control: with the definition's restart script gone, the
+    // same report's restart fix has nothing to name and drops.
+    let without = GROUPED.replace("        restart: [node, restart.js, \"{row}\"]\n", "");
+    let p = Project::with(&without, &[]);
+    wanted_running(&p, &["core", "db"]);
+    let cli = FakeCli::new()
+        .on(&["node", "status.js"], FIXING_STATUS)
+        .on(&["node", "db-status.js"], DB_STATUS);
+    let f = fakes(cli, FakeHttp::default());
+    let src = source(f.world.clone(), &p.dir);
+    env(&src);
+    let e = look(&src, &f.world);
+    let crashing = script_alerts(&e, "core")
+        .into_iter()
+        .find(|a| a["text"] == "auth keeps crashing")
+        .expect("the alert stays");
+    assert!(crashing["fix"].is_null(), "{crashing}");
+}
+
 // ------------------------------------------------------ picking what comes up
 
 const PICKED: &str = "stacks:\n  app:\n    selections: { core-only: [core] }\n    components:\n      core:\n        driver: script\n        up: [node, up.js, \"{rows}\"]\n        status: [node, status.js]\n      db:\n        driver: script\n        group: data\n        up: [node, db-up.js]\n        status: [node, db-status.js]\n";
