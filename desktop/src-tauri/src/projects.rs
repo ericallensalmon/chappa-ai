@@ -1783,7 +1783,7 @@ fn check_new_project_folder(root: &Path) -> Result<(), String> {
 /// The whole body of `add_project`, minus the `State` — so the name rule is
 /// testable against a tempdir store instead of a live Tauri app.
 /// `workspace` is the canonical path of the linked workspace file, if any.
-fn add_to_store(
+pub(crate) fn add_to_store(
     store: &mut ProjectStore,
     path: &str,
     name: Option<String>,
@@ -4751,7 +4751,7 @@ fn watcher_for(root: &Path, def: &ProcessDef) -> (Option<RestartWatcher>, Option
 ///
 /// `rename_all = "camelCase"` is a no-op for the four original single-word
 /// keys and makes the new one land as the wire key `notificationLevel`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectInfoDto {
     pub id: u32,

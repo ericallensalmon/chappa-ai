@@ -136,6 +136,8 @@ export function defaultSettings(): Settings {
     secretScanPolicy: "block-agents",
     secretScanProgram: "",
     secretScanConfig: "",
+    // Not chosen yet: the first Create project asks (matches `project_model`).
+    workItemFolder: "",
     // Today's look (matches `project_model`).
     theme: "dark",
     density: "comfortable",
@@ -333,6 +335,7 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     secretScanPolicy: clampSecretScanPolicy(s.secretScanPolicy),
     secretScanProgram: clampEditorCommand(s.secretScanProgram),
     secretScanConfig: clampConfigPath(s.secretScanConfig),
+    workItemFolder: clampConfigPath(s.workItemFolder),
     theme: clampThemeChoice(s.theme),
     density: clampDensity(s.density),
     themeName: clampThemeName(s.themeName),

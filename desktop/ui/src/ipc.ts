@@ -1253,6 +1253,10 @@ export interface SettingsDto {
   /** Seconds the run a restart (a file change, an auto-restart) replaces
    *  gets to stop (0..=60, default 1). */
   restartStopGraceS: number;
+  /** The folder a work item's own project is created in, as
+   *  `<folder>/<KEY>` (a full path; "" = not chosen yet, asked for on
+   *  first use). */
+  workItemFolder: string;
 }
 
 export type ThemeChoice = "dark" | "light" | "system";
@@ -1523,6 +1527,31 @@ export function setProjectIdentity(id: number, initials: string | null, color: s
 export function pickDirectory(title?: string, start?: string): Promise<string | null> {
   if (!inTauri()) return Promise.resolve(null);
   return call<string | null>("pick_directory", { title, start });
+}
+
+/** What a work item's project entry does now (`work_item_project`):
+ *  `unset` = no folder for work item projects is chosen yet; `refused` =
+ *  the entry cannot work for this item (`reason`); `open` = a project has
+ *  the item's folder already; `add` = the folder exists and is no project;
+ *  `create` = the folder does not exist yet. */
+export type WorkItemProjectDto =
+  | { state: "unset" }
+  | { state: "refused"; reason: string }
+  | { state: "open"; folder: string; project: ProjectInfoDto }
+  | { state: "add"; folder: string }
+  | { state: "create"; folder: string };
+
+/** What the item `key`'s project entry would do. Rust turns the key into
+ *  a folder name, or refuses it with the reason. */
+export function workItemProject(key: string): Promise<WorkItemProjectDto> {
+  return call("work_item_project", { key });
+}
+
+/** Create the item `key`'s folder when missing and add it as a project
+ *  named after the key; the project that already has the folder when one
+ *  does. Nothing is written into the folder and nothing runs. */
+export function createWorkItemProject(key: string): Promise<ProjectInfoDto> {
+  return call("create_work_item_project", { key });
 }
 
 export function removeProject(id: number): Promise<void> {

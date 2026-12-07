@@ -21,6 +21,7 @@ pub mod data_safety;
 pub mod delivery_hold;
 pub mod error_ref;
 pub mod event_ring;
+pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;
 pub mod open_path;
@@ -425,6 +426,8 @@ pub fn run() {
         open_path::open_in_editor,
         projects::list_projects,
         projects::add_project,
+        item_project::work_item_project,
+        item_project::create_work_item_project,
         projects::rename_project,
         projects::set_project_identity,
         projects::pick_directory,
@@ -548,6 +551,8 @@ pub fn run() {
         open_path::open_in_editor,
         projects::list_projects,
         projects::add_project,
+        item_project::work_item_project,
+        item_project::create_work_item_project,
         projects::rename_project,
         projects::set_project_identity,
         projects::pick_directory,
