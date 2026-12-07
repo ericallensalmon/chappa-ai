@@ -7962,9 +7962,7 @@ export class App {
       this.showToast(`The command ${name} is not here any more.`, "error");
       return;
     }
-    if (!(await confirmDialog(`Run ${name}?
-
-${row.command}`, { okLabel: "Run" }))) return;
+    if (!(await confirmDialog(`Run ${name}?\n\n${row.command}`, { okLabel: "Run" }))) return;
     const origin = this.sources.byId(sourceId)?.origin;
     if (origin?.kind !== "launched") return;
     const projectId: number | null = origin.project_id;

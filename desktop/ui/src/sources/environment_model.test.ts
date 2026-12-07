@@ -643,8 +643,7 @@ describe("alert fixes", () => {
       // A command name exactly, and nothing beside it.
       { command: "" },
       { command: " dev" },
-      { command: "dev
-rm -rf" },
+      { command: "dev\u000arm -rf" },
       { command: "c".repeat(FIX_COMMAND_CAP + 1) },
       { command: "dev", component: "api" },
       { command: 5 },
