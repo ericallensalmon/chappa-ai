@@ -308,10 +308,13 @@ pub enum ScriptVerb {
     Down,
     Status,
     Plan,
+    /// Runs the seeds a work item chose, their names appended; the app
+    /// runs it after up, resume and rebuild, never as a button.
+    Seed,
 }
 
 impl ScriptVerb {
-    pub const ALL: [ScriptVerb; 8] = [
+    pub const ALL: [ScriptVerb; 9] = [
         ScriptVerb::Up,
         ScriptVerb::Start,
         ScriptVerb::Stop,
@@ -320,6 +323,7 @@ impl ScriptVerb {
         ScriptVerb::Down,
         ScriptVerb::Status,
         ScriptVerb::Plan,
+        ScriptVerb::Seed,
     ];
 
     /// The verbs that change the stack, in the order they are offered.
@@ -342,6 +346,7 @@ impl ScriptVerb {
             ScriptVerb::Down => "down",
             ScriptVerb::Status => "status",
             ScriptVerb::Plan => "plan",
+            ScriptVerb::Seed => "seed",
         }
     }
 
@@ -353,7 +358,7 @@ impl ScriptVerb {
     pub fn default_timeout(self) -> Duration {
         let mins = |m: u64| Duration::from_secs(m * 60);
         match self {
-            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart => mins(15),
+            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart | ScriptVerb::Seed => mins(15),
             ScriptVerb::Stop | ScriptVerb::Down => mins(5),
             ScriptVerb::Rebuild => mins(60),
             ScriptVerb::Status => Duration::from_secs(20),
@@ -369,7 +374,7 @@ impl ScriptVerb {
             }
             ScriptVerb::Stop => Some(Desired::Stopped),
             ScriptVerb::Down => Some(Desired::Absent),
-            ScriptVerb::Status | ScriptVerb::Plan => None,
+            ScriptVerb::Status | ScriptVerb::Plan | ScriptVerb::Seed => None,
         }
     }
 
@@ -397,6 +402,7 @@ pub fn argv(def: &ComponentDef, verb: ScriptVerb) -> Option<&[String]> {
         ScriptVerb::Down => def.down.as_deref(),
         ScriptVerb::Status => def.status.as_deref(),
         ScriptVerb::Plan => def.plan.as_deref(),
+        ScriptVerb::Seed => def.seed.as_deref(),
     }
 }
 
@@ -511,6 +517,9 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
         if !c.repos.is_empty() {
             unused.push("repos");
         }
+        if !c.seeds.is_empty() {
+            unused.push("seeds");
+        }
         for key in unused {
             push(
                 Severity::Warning,
@@ -570,7 +579,7 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             );
         }
     }
-    for verb in [ScriptVerb::Status, ScriptVerb::Plan] {
+    for verb in [ScriptVerb::Status, ScriptVerb::Plan, ScriptVerb::Seed] {
         if takes_row(c, verb) {
             push(
                 Severity::Error,
@@ -610,7 +619,7 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
                 Severity::Error,
                 Rule::UnknownKey,
                 path,
-                format!("`{key}` is not a script verb (up, start, stop, restart, rebuild, down, status, plan)"),
+                format!("`{key}` is not a script verb (up, start, stop, restart, rebuild, down, status, plan, seed)"),
             );
             continue;
         };
@@ -637,6 +646,42 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             ),
             Some(_) => {}
         }
+    }
+    for name in c.seeds.keys() {
+        if row_name_problem(name).is_some() {
+            push(
+                Severity::Error,
+                Rule::InvalidKey,
+                format!("{cpath}.seeds.{name}"),
+                format!("seed `{name}` must be [A-Za-z0-9._-], at most 40 characters, and must not start with `-`"),
+            );
+        }
+    }
+    for (name, line) in &c.seeds {
+        if line.chars().count() > SEED_LINE_CAP || line.chars().any(char::is_control) {
+            push(
+                Severity::Error,
+                Rule::OutOfRange,
+                format!("{cpath}.seeds.{name}"),
+                format!("a seed's description is one line of at most {SEED_LINE_CAP} characters"),
+            );
+        }
+    }
+    match (c.seed.is_some(), c.seeds.is_empty()) {
+        (true, true) => push(
+            Severity::Warning,
+            Rule::MissingField,
+            format!("{cpath}.seeds"),
+            "the `seed` script offers no seeds; list them under `seeds:` (name: what it puts in)"
+                .into(),
+        ),
+        (false, false) => push(
+            Severity::Error,
+            Rule::MissingField,
+            format!("{cpath}.seed"),
+            "`seeds:` needs a `seed` script to run them".into(),
+        ),
+        _ => {}
     }
     if !c.modes.is_empty() {
         push(
@@ -1030,10 +1075,20 @@ pub enum AlertFix {
     /// A command of the same project's `chappa.yml` (the workspace file's,
     /// for the workspace's stack), by name.
     Command { command: String },
+    /// A custom action of the stack (`component` `None`) or of one
+    /// component, by name: what a script writes as `"action"`. Its button
+    /// is labelled from the definition, never from the script.
+    Custom {
+        custom: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<String>,
+    },
 }
 
 /// Most characters of a command name a fix may give.
 pub const FIX_COMMAND_CAP: usize = 100;
+/// Most characters of a seed's one-line description.
+pub const SEED_LINE_CAP: usize = 200;
 
 /// Read an alert's `fix`. `Ok(None)` when there is none; `Err` says why one
 /// was given but cannot be used, and the alert then shows without a
@@ -1044,23 +1099,39 @@ pub fn parse_fix(v: Option<&Value>) -> Result<Option<AlertFix>, String> {
         Some(Value::Object(o)) => o,
         Some(_) => return Err("`fix` is not an object".into()),
     };
-    // `action` is kept for custom stack actions, which are not offered yet:
-    // a fix naming one reads as no fix until they are.
-    if o.contains_key("action") {
-        return Err("`fix.action` names a custom stack action, which is not offered yet".into());
-    }
     if let Some(k) = o
         .keys()
-        .find(|k| !matches!(k.as_str(), "verb" | "component" | "command"))
+        .find(|k| !matches!(k.as_str(), "verb" | "component" | "command" | "action"))
     {
         return Err(format!(
             "`fix` has an unknown field `{}`",
             clean_text(k, 40)
         ));
     }
+    let component = || match o.get("component") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(c)) if is_valid_key(c) => Ok(Some(c.clone())),
+        Some(_) => Err(
+            "`fix.component` must match [A-Za-z0-9._-] and be at most 40 characters".to_string(),
+        ),
+    };
+    if let Some(action) = o.get("action") {
+        if o.contains_key("verb") || o.contains_key("command") {
+            return Err("`fix` names an `action` and a `verb` or `command`; name one".into());
+        }
+        // Matched exactly against the definition's action names.
+        let name = action
+            .as_str()
+            .filter(|n| is_valid_key(n))
+            .ok_or("`fix.action` must be an action name ([A-Za-z0-9._-], at most 40 characters)")?;
+        return Ok(Some(AlertFix::Custom {
+            custom: name.to_string(),
+            component: component()?,
+        }));
+    }
     match (o.get("verb"), o.get("command")) {
         (Some(_), Some(_)) => Err("`fix` names both a `verb` and a `command`".into()),
-        (None, None) => Err("`fix` names neither a `verb` nor a `command`".into()),
+        (None, None) => Err("`fix` names neither a `verb`, a `command` nor an `action`".into()),
         (Some(verb), None) => {
             let Some(word) = verb.as_str() else {
                 return Err("`fix.verb` is not a string".into());

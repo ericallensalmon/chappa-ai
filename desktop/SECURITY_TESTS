@@ -985,6 +985,32 @@ an_alerts_fix_names_the_button_that_runs_it_now_or_shows_none
 a_verb_fix_names_only_an_action_that_is_drawn
 a_data_safety_fix_stays_only_while_its_row_offers_the_check
 
+# Custom stack actions: a parameter is a fixed choice, substituted as one
+# whole argv word (never split, never expanded, never free text); the
+# actions are part of the trusted definition (a changed one runs nothing
+# until trusted again, and the files an agent-enabled one runs are pinned);
+# a run is one change of the instance at a time; an agent runs only an
+# action that lets agents ask, and only with the person's approval of that
+# call; an alert's action fix is labelled from the definition.
+choose_refuses_a_value_off_the_list_or_a_parameter_it_lacks
+a_custom_action_parameter_must_be_a_whole_word_with_fixed_choices
+a_changed_custom_action_changes_the_trusted_hash
+an_agent_enabled_actions_files_are_pinned_and_a_click_only_ones_checked_on_click
+a_custom_action_refuses_a_choice_outside_its_list
+a_custom_action_parameter_is_one_argv_word_never_split_or_expanded
+a_custom_action_is_refused_while_another_change_runs
+an_agent_runs_a_custom_action_only_when_it_lets_agents_ask_and_the_person_approves
+a_changed_custom_action_is_refused_until_trusted_again
+an_alert_may_offer_a_declared_custom_action_labelled_from_the_definition
+parameter_values_are_text_choices_by_parameter_name
+
+# A script stack's seeds: only a name the definition offers is accepted
+# from the person and passed to the seed script (never one the item holds
+# that the definition does not offer); seed names follow the row-name rule.
+the_item_page_lists_a_scripts_seeds_and_refuses_an_unknown_seed_name
+after_up_the_seed_script_runs_with_only_the_offered_names_the_item_chose
+a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them
+
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.

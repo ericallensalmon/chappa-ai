@@ -684,9 +684,13 @@ fn a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert() {
         r#"{}"#,
         r#"{"component":"api"}"#,
         r#"{"command":"x","component":"api"}"#,
-        // `action` is kept for custom stack actions: not offered yet.
-        r#"{"action":"pull-images"}"#,
+        // An action is named alone, by a name of the definition's shape.
         r#"{"action":"pull-images","verb":"start"}"#,
+        r#"{"action":"pull-images","command":"x"}"#,
+        r#"{"action":"pull images"}"#,
+        r#"{"action":7}"#,
+        r#"{"action":"pull","label":"Make it all better"}"#,
+        r#"{"action":"pull","component":"api/../db"}"#,
         // A label is the app's to give, never the script's.
         r#"{"verb":"start","label":"Make it all better"}"#,
         // Names bounded like every other field.
@@ -706,9 +710,29 @@ fn a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert() {
         assert_eq!(got, None, "{b}");
     }
     // Each says why (the runner prints it once).
-    assert!(parse_fix(Some(&serde_json::json!({"action": "x"})))
-        .unwrap_err()
-        .contains("not offered yet"));
+    assert!(
+        parse_fix(Some(&serde_json::json!({"action": "x", "verb": "start"})))
+            .unwrap_err()
+            .contains("name one")
+    );
+    // A custom action, for the stack or one component, is a fix.
+    assert_eq!(
+        parse_fix(Some(&serde_json::json!({"action": "pull-images"}))).unwrap(),
+        Some(AlertFix::Custom {
+            custom: "pull-images".into(),
+            component: None
+        })
+    );
+    assert_eq!(
+        parse_fix(Some(
+            &serde_json::json!({"action": "reindex", "component": "api"})
+        ))
+        .unwrap(),
+        Some(AlertFix::Custom {
+            custom: "reindex".into(),
+            component: Some("api".into())
+        })
+    );
     assert!(parse_fix(Some(&serde_json::json!({"verb": "status"})))
         .unwrap_err()
         .contains("`fix.verb` is not one of up, start, stop, restart, rebuild, down"));
@@ -1811,4 +1835,46 @@ fn a_rows_own_desired_state_judges_it_until_the_whole_component_is_asked_again()
     intent.record_plan(&whole, NOW);
     assert_eq!(intent.components["stack"].desired, Desired::Running);
     assert!(intent.components["stack"].rows.is_empty());
+}
+
+// ---------------------------------------------------------------- seeds
+
+const SEED_BASE: &str = "stacks:\n  app:\n    components:\n      s:\n        driver: script\n";
+const SEED_UP: &str = "        up: [node, up.js]\n";
+const SEED_RUN: &str = "        seed: [node, seed.js]\n";
+
+fn seed_errors(extra: &str) -> Vec<String> {
+    diags(&format!("{SEED_BASE}{SEED_UP}{extra}"))
+        .into_iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.path)
+        .collect()
+}
+
+#[test]
+fn a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them() {
+    let offered = "        seeds:\n          demo: A demo user\n          empty: Just the schema\n";
+    let ok = format!("{SEED_RUN}{offered}");
+    assert!(seed_errors(&ok).is_empty(), "{:?}", seed_errors(&ok));
+    // The seed verb runs with the names appended; it is never a button.
+    let stack = stack_of(&format!("{SEED_BASE}{SEED_UP}{ok}"));
+    let def = &stack.components["s"];
+    let seed = argv(def, ScriptVerb::Seed).unwrap();
+    assert_eq!(seed, words(&["node", "seed.js"]));
+    assert!(!ScriptVerb::MUTATING.contains(&ScriptVerb::Seed));
+    assert_eq!(ScriptVerb::Seed.desired_after(), None);
+    // Seeds with nothing to run them.
+    let path = "stacks.app.components.s";
+    assert_eq!(seed_errors(offered), [format!("{path}.seed")]);
+    // A name that could read as an option, or is not a plain key.
+    for bad in ["-rf", "a b", "../x"] {
+        let text = format!("{SEED_RUN}        seeds:\n          \"{bad}\": x\n");
+        assert_eq!(seed_errors(&text), [format!("{path}.seeds.{bad}")], "{bad}");
+    }
+    // One line each.
+    let text = format!("{SEED_RUN}        seeds:\n          demo: \"a\\nb\"\n");
+    assert_eq!(seed_errors(&text), [format!("{path}.seeds.demo")]);
+    // `{row}` names a row; a seed run is for the whole component.
+    let row = "        seed: [node, seed.js, \"{row}\"]\n        seeds:\n          demo: x\n";
+    assert_eq!(seed_errors(row), [format!("{path}.seed")]);
 }

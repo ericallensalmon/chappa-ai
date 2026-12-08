@@ -142,3 +142,59 @@ describe("an action's ▾ menu", () => {
     expect([...el.querySelectorAll<HTMLButtonElement>(".chappa-sv-action")].map((b) => b.dataset.action)).toEqual(["activate", "activate-no-save", "bind", "archive"]);
   });
 });
+
+describe("a stack's custom actions", () => {
+  const stackActions = (): ipc.SourceActionDto[] => [
+    endpoint("up", "Bring up"),
+    endpoint("action:pull", "Pull images"),
+    endpoint("down", "Take down"),
+    endpoint("action:reseed", "Reseed", { enabled: false, reason: "busy" }),
+    endpoint("db:action:wipe", "Wipe db"),
+  ];
+  const onStack: CellTarget = { sourceId: "st", sourceLabel: "Stack", view: "environment", key: null };
+
+  it("go in one Actions ▾ menu where the first would be, the verbs unchanged", async () => {
+    const d = deps(stackActions());
+    const cell = new ActionsCell(d);
+    const el = mounted(cell);
+    cell.load([onStack], "st:1");
+    await FLUSH();
+    const bar = [...el.children].map((c) => (c.classList.contains("chappa-sv-split") ? "menu" : (c as HTMLElement).dataset.action));
+    expect(bar).toEqual(["up", "menu", "down"]);
+    const toggle = el.querySelector<HTMLButtonElement>(".chappa-sv-split > button")!;
+    expect([toggle.textContent, toggle.getAttribute("aria-label"), toggle.getAttribute("aria-haspopup")]).toEqual(["Actions ▾", "Actions", "menu"]);
+    const items = [...el.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(items.map((b) => [b.dataset.action, b.textContent, b.disabled])).toEqual([
+      ["action:pull", "Pull images", false],
+      ["action:reseed", "Reseed", true],
+      ["db:action:wipe", "Wipe db", false],
+    ]);
+    toggle.click();
+    items[0].click();
+    await FLUSH();
+    expect(d.run).toHaveBeenCalledWith("st", "environment", null, "action:pull", false, null);
+  });
+
+  it("on a work item's page too; on a component's row they stay buttons of the row", async () => {
+    const cell = new ActionsCell(deps([endpoint("archive", "Archive"), endpoint("action:pull", "Pull images")]));
+    const el = mounted(cell);
+    cell.load([target()], "st:1");
+    await FLUSH();
+    expect(el.querySelector(".chappa-sv-split > button")!.textContent).toBe("Actions ▾");
+
+    const row = new ActionsCell(deps([endpoint("restart", "Restart"), endpoint("action:reindex", "Reindex")]));
+    const rowEl = mounted(row);
+    row.load([{ sourceId: "st", sourceLabel: "Stack", view: "environment", key: "api" }], "st:1");
+    await FLUSH();
+    expect(rowEl.querySelector(".chappa-sv-split")).toBeNull();
+    expect([...rowEl.querySelectorAll<HTMLButtonElement>(".chappa-sv-action")].map((b) => b.dataset.action)).toEqual(["restart", "action:reindex"]);
+  });
+
+  it("an id that only looks like one is drawn as itself", async () => {
+    const cell = new ActionsCell(deps([endpoint("transaction:pull", "Pull"), endpoint("action:", "Empty"), endpoint("actions:pull", "Plural")]));
+    const el = mounted(cell);
+    cell.load([onStack], "st:1");
+    await FLUSH();
+    expect(el.querySelector(".chappa-sv-split")).toBeNull();
+  });
+});

@@ -51,6 +51,7 @@ pub mod settings;
 pub mod source_actions;
 pub mod sources;
 pub mod spawn_gate;
+pub mod stack_actions;
 pub mod stack_bind;
 pub mod stack_jobs;
 pub mod stack_trust;

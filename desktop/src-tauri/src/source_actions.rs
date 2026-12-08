@@ -398,6 +398,37 @@ pub fn run_action_as(
     )
 }
 
+/// Run `action_id` under `key` in `source_id`'s cached `view` for
+/// `caller`, with `answers` (the confirm and the input values): what the
+/// control surface's stack-action route runs for the person or an agent.
+pub fn run_action_for(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    view: &str,
+    key: Option<&str>,
+    action_id: &str,
+    answers: Answers<'_>,
+) -> Result<ActionOutcome, String> {
+    let (action, info, target) = deps
+        .sources
+        .action_for_call(source_id, view, key, action_id)?;
+    run_found(
+        deps, caller, source_id, view, key, action, info, target, answers,
+    )
+}
+
+/// Whether `id` is a stack's custom action: `action:<name>`, or a
+/// several-row script's `<component>:action:<name>`.
+pub fn is_custom_action_id(id: &str) -> bool {
+    let rest = match id.split_once(':') {
+        Some(("action", _)) => id,
+        Some((_, rest)) => rest,
+        None => return false,
+    };
+    rest.strip_prefix("action:").is_some_and(|n| !n.is_empty())
+}
+
 /// Run the item action `action_id` that `source_id` offers on the `view`
 /// row `key` of the source `owner`. The call goes to `source_id` and its
 /// target names the owner and carries the owner's row.
@@ -565,6 +596,27 @@ fn run_found(
                     &info,
                     &label,
                     person_gate::grant::ActionKind::PersonMove,
+                    &mut body,
+                )?;
+                reply = deps.sources.call_endpoint(source_id, &body, caller)?;
+            }
+            // A custom stack action an agent asked for, which its definition
+            // lets agents ask for: the runner wants the person's approval of
+            // exactly this run. Until they give it, this raises the gate's
+            // request and the agent's call ends waiting for it.
+            if reply.status == 403
+                && reply.body["kind"] == PERSON_PROOF_KIND
+                && body.get(person_gate::proof::PROOF_FIELD).is_none()
+                && matches!(caller, CallActor::Agent(_))
+                && is_custom_action_id(&id)
+            {
+                attach_person_proof(
+                    deps,
+                    caller,
+                    source_id,
+                    &info,
+                    &label,
+                    person_gate::grant::ActionKind::AgentStackAction,
                     &mut body,
                 )?;
                 reply = deps.sources.call_endpoint(source_id, &body, caller)?;

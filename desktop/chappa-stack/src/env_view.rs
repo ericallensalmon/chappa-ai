@@ -1414,6 +1414,49 @@ fn fix_target(
     }
 }
 
+/// The drawn endpoint action `id` in `list`, if any.
+fn drawn_in<'a>(list: &'a [Value], id: &str) -> Option<&'a Value> {
+    list.iter()
+        .find(|x| x["kind"] == "endpoint" && x["id"] == id)
+}
+
+/// Where a custom-action fix is drawn right now: the target key, the action
+/// id and the button's label (the definition's, never the script's).
+fn custom_fix_target(
+    name: &str,
+    component: Option<&str>,
+    reporter: &str,
+    components: &[Value],
+    groups: &[Value],
+    actions: &[Value],
+) -> Option<(Option<String>, String, String)> {
+    let id = stack_core::custom_actions::action_id(name);
+    let label = |v: &Value| v["label"].as_str().unwrap_or(name).to_string();
+    let on_row = |row: &str| {
+        components
+            .iter()
+            .find(|c| c["id"] == row)
+            .and_then(|c| c["actions"].as_array())
+            .and_then(|a| drawn_in(a, &id))
+            .map(|v| (Some(row.to_string()), id.clone(), label(v)))
+    };
+    let Some(c) = component else {
+        return drawn_in(actions, &id).map(|v| (None, id.clone(), label(v)));
+    };
+    if let Some(found) = on_row(c).or_else(|| on_row(&script::row_id(reporter, c))) {
+        return Some(found);
+    }
+    // A several-row script's action, drawn once as `<component>:action:<name>`.
+    let once = script_action_id(c, &id);
+    if let Some(v) = drawn_in(actions, &once) {
+        return Some((None, once.clone(), label(v)));
+    }
+    groups.iter().find_map(|g| {
+        let v = g["actions"].as_array().and_then(|a| drawn_in(a, &once))?;
+        Some((g["id"].as_str().map(str::to_string), once.clone(), label(v)))
+    })
+}
+
 /// Match each alert's verb fix to the action that runs it now, or drop the
 /// fix (never the alert) when nothing offers it. The alert then carries
 /// `fix: {verb, component?, key, action}`: what it is, for the app's own
@@ -1443,10 +1486,39 @@ fn resolve_fixes(
             }
             continue;
         }
+        let reporter = a["componentId"].as_str().unwrap_or_default().to_string();
+        // A custom action the definition declares, by name: drawn where its
+        // button is, labelled as the button is.
+        if let Some(name) = fix["custom"].as_str().map(str::to_string) {
+            let component = fix["component"].as_str().map(str::to_string);
+            match custom_fix_target(
+                &name,
+                component.as_deref(),
+                &reporter,
+                components,
+                groups,
+                actions,
+            ) {
+                Some((key, action, label)) => {
+                    a["fix"]["key"] = key.map(Value::from).unwrap_or(Value::Null);
+                    a["fix"]["action"] = action.into();
+                    a["fix"]["label"] = label.into();
+                }
+                None => {
+                    script::note_unused_fix(
+                        &reporter,
+                        &format!("the action `{name}` is not offered now"),
+                    );
+                    if let Some(o) = a.as_object_mut() {
+                        o.remove("fix");
+                    }
+                }
+            }
+            continue;
+        }
         let Some(verb) = fix["verb"].as_str().and_then(ScriptVerb::parse) else {
             continue;
         };
-        let reporter = a["componentId"].as_str().unwrap_or_default().to_string();
         let component = fix["component"].as_str();
         match fix_target(
             verb, component, &reporter, components, groups, actions, sole,
