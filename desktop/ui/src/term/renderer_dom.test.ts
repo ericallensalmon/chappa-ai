@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { CELL_FLAGS, type Frame, type FrameCursor, type Range } from "./protocol";
 import { DomRenderer, type DomRendererOptions } from "./renderer_dom";
+import { contrastRatio } from "./contrast";
 
 const DEFAULT_FG = 0xd8d8d8ff;
 const DEFAULT_BG = 0x181818ff;
@@ -555,5 +556,32 @@ describe("scrolled pill + scrollbar", () => {
     r.render(makeFrame({ rows: [], historyLen: 0 }));
     const thumb = container.querySelector(".chappa-term-scrollbar .thumb") as HTMLElement;
     expect(thumb.style.display).toBe("none");
+  });
+});
+
+describe("minimum contrast", () => {
+  /** The packed colour of a span's inline `rgba(r,g,b,a)`. */
+  function packed(span: HTMLElement): number {
+    const [r, g, b] = (span.style.color.match(/\d+/g) ?? []).map(Number);
+    return ((r << 24) | (g << 16) | (b << 8) | 0xff) >>> 0;
+  }
+
+  it("redraws every row with low-contrast text lifted to the ratio, and back", () => {
+    const LOW = 0x303030ff;
+    const { container, r } = makeRenderer();
+    r.render(makeFrame({ rows: [{ row: 0, cells: [{ ch: "a", fg: LOW }, { ch: "b" }] }, { row: 1, cells: [{ ch: "c", fg: LOW }] }] }));
+    const span = (row: number): HTMLElement => container.querySelector(`.term-row[data-row="${row}"] span`) as HTMLElement;
+    expect(packed(span(0))).toBe(LOW);
+
+    r.setTextStyle({ coverageExponent: 1.45, minimumContrast: 4.5 });
+    for (const row of [0, 1]) {
+      expect(contrastRatio(packed(span(row)), DEFAULT_BG)).toBeGreaterThanOrEqual(4.5);
+    }
+    // Text that already reads keeps its colour.
+    const plain = container.querySelectorAll('.term-row[data-row="0"] span')[1] as HTMLElement;
+    expect(packed(plain)).toBe(DEFAULT_FG);
+
+    r.setTextStyle({ coverageExponent: 1.45, minimumContrast: 1 });
+    expect(packed(span(0))).toBe(LOW);
   });
 });

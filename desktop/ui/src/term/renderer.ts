@@ -34,6 +34,18 @@ export interface RendererMetrics {
   letterSpacing?: number;
 }
 
+/** How text is drawn over its colours (the terminal settings). */
+export interface TextStyle {
+  /** Coverage exponent of the GPU glyph shader (1 = coverage as rasterized).
+   *  The DOM renderer has no coverage to shape and ignores it. */
+  coverageExponent: number;
+  /** The contrast ratio a cell's foreground keeps against its background;
+   *  1 = colours drawn as sent. */
+  minimumContrast: number;
+}
+
+export const DEFAULT_TEXT_STYLE: TextStyle = Object.freeze({ coverageExponent: 1.45, minimumContrast: 1 });
+
 export interface TermRenderer {
   /**
    * Paint one decoded frame. `cells` is the panel's retained store: the
@@ -49,6 +61,8 @@ export interface TermRenderer {
   /** The palette's default background and cursor changed (a theme switch).
    *  The Full frame Rust sends with the new palette does the repaint. */
   setLook?(look: TermLook): void;
+  /** The text contrast settings changed: repaint with them. */
+  setTextStyle?(style: TextStyle): void;
   /** Release DOM/GPU resources and detach from the container. */
   dispose(): void;
 }

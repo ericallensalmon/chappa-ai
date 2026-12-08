@@ -228,3 +228,32 @@ fn a_terminal_starts_with_the_palette_it_was_given() {
     }
     handle.shutdown();
 }
+
+#[test]
+fn inverse_video_is_drawn_with_its_colours_swapped() {
+    let (handle, rx, _sink) = actor(TerminalTheme::default());
+    handle.feed(b"N\x1b[7mI\x1b[31mR\x1b[0m");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = next_frame(&rx);
+        handle.ack(frame.seq);
+        if let (Some(n), Some(i), Some(r)) = (
+            find_cell(&frame, 'N'),
+            find_cell(&frame, 'I'),
+            find_cell(&frame, 'R'),
+        ) {
+            let fg = Rgba::rgb(0xD8, 0xD8, 0xD8);
+            let bg = Rgba::rgb(0x18, 0x18, 0x18);
+            assert_eq!((n.fg, n.bg), (fg, bg), "plain text keeps its colours");
+            assert_eq!((i.fg, i.bg), (bg, fg), "inverse swaps fg and bg");
+            assert_eq!(
+                (r.fg, r.bg),
+                (bg, Rgba::rgb(0xAC, 0x42, 0x42)),
+                "an inverse red is red behind the default background colour"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "the fed text never arrived");
+    }
+    handle.shutdown();
+}
