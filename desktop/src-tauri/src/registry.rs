@@ -1742,6 +1742,7 @@ impl Registry {
             None => SpawnKind::Terminal,
         };
         let outcome = gate.check(&GateRequest {
+            free_folder: None,
             caller: &origin.caller,
             kind,
             project_id: agent.and_then(|m| m.project_id),

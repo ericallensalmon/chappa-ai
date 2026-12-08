@@ -4,8 +4,9 @@
 //! - **The person's terminals** are not gated: a terminal the person opens
 //!   is the person at a keyboard.
 //! - **Agents the person starts** get the folder check when a folder other
-//!   than the project root is named (for a workspace agent, with no
-//!   project, any existing folder: see [`crate::start_folder`]), then the
+//!   than the project root is named (a workspace agent started from the
+//!   app's window may use any existing folder outside the app's own, see
+//!   [`crate::start_folder`]), then the
 //!   data-safety and secret-scan checks (the person may launch past an
 //!   unfinished scan from the app's own dialog).
 //! - **Anything an agent starts**, terminal or agent alike, must start
@@ -51,6 +52,11 @@ pub struct GateRequest<'a> {
     pub working_dir: Option<&'a str>,
     /// The person's note from the launch dialog's "Launch anyway".
     pub launch_anyway: Option<&'a str>,
+    /// A person's workspace agent may start outside every project: the
+    /// folder was chosen in the app's own window, or is the agents' scratch
+    /// folder. Carries the app's private folders, which stay refused.
+    /// `None` keeps the project-folder rule.
+    pub free_folder: Option<&'a [PathBuf]>,
 }
 
 /// What a gate decided: the folder to start in, and a notice to raise.
@@ -137,13 +143,14 @@ impl SpawnGate for AppSpawnGate {
             ),
             None => None,
         };
-        let cwd: Option<PathBuf> = match (working_dir, &project) {
-            // The person's workspace agent: the folder they chose, wherever
-            // it is (the spawn path keeps it out of the app's own folders).
-            (Some(dir), None) if !agent_caller => {
-                Some(crate::start_folder::person_folder(dir, &[])?)
+        let free_folder = if agent_caller { None } else { req.free_folder };
+        let cwd: Option<PathBuf> = match (working_dir, &project, free_folder) {
+            // The person's workspace agent from the app's window, or its
+            // scratch folder: wherever it is, outside the app's own folders.
+            (Some(dir), None, Some(private)) => {
+                Some(crate::start_folder::person_folder(dir, private)?)
             }
-            (Some(dir), _) => Some(
+            (Some(dir), _, _) => Some(
                 check_cwd(&self.projects.cwd_roots(project_id, None), dir)
                     .into_result()
                     .map_err(|why| {
@@ -154,15 +161,15 @@ impl SpawnGate for AppSpawnGate {
                         }
                     })?,
             ),
-            (None, Some((_, root))) => Some(root.clone()),
-            (None, None) if agent_caller => {
+            (None, Some((_, root)), _) => Some(root.clone()),
+            (None, None, _) if agent_caller => {
                 return Err(
                     "refused: an agent with no project must name a working folder \
                             inside an open project"
                         .into(),
                 )
             }
-            (None, None) => None,
+            (None, None, _) => None,
         };
         let Some(dir) = cwd.as_deref() else {
             return Ok(GateOutcome::default());

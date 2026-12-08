@@ -64,6 +64,8 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        // The app installs its gate storage at startup; these tests share one.
+        stack_core::gate_store::install_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().to_path_buf();
         let tools = AgentToolsState::with_path(base.join("agent_tools.json"));
@@ -152,9 +154,9 @@ fn a_workspace_agent_with_no_folder_starts_in_its_scratch_folder() {
     let _ = w.registry.shutdown_all();
 }
 
-/// The person may start a workspace agent in any folder they chose, but not
-/// inside the app's own folders; an agent token still may not name a
-/// folder outside its project.
+/// From the app's window the person may start a workspace agent in any
+/// folder they chose, but not inside the app's own folders; an agent token
+/// still may not name a folder outside its project.
 #[test]
 fn a_workspace_agent_starts_where_the_person_chose_but_never_in_the_apps_folders() {
     let w = World::new();
@@ -172,6 +174,7 @@ fn a_workspace_agent_starts_where_the_person_chose_but_never_in_the_apps_folders
             Caller::Person,
             SpawnAgentRequest {
                 working_dir: Some(chosen.display().to_string()),
+                from_window: true,
                 ..SpawnAgentRequest::default()
             },
         )
@@ -183,6 +186,7 @@ fn a_workspace_agent_starts_where_the_person_chose_but_never_in_the_apps_folders
             Caller::Person,
             SpawnAgentRequest {
                 working_dir: Some(inside.display().to_string()),
+                from_window: true,
                 ..SpawnAgentRequest::default()
             },
         )
@@ -229,4 +233,37 @@ fn an_agent_at_a_root_is_refused_and_the_confirmation_is_not_on_the_wire() {
     }))
     .unwrap();
     assert!(!req.start_in_home);
+}
+
+/// The control surface, person token included, cannot start a workspace
+/// agent in a folder outside every project: the token is readable by
+/// anything running as the person. The same request from the app's window
+/// starts there, and the window flag never comes off the wire.
+#[test]
+fn a_control_surface_spawn_cannot_name_a_folder_outside_the_projects() {
+    let w = World::new();
+    let outside = w.base.join("outside-folder");
+    std::fs::create_dir(&outside).unwrap();
+    let body = serde_json::json!({
+        "agent_tool_id": w.tool.id,
+        "working_dir": outside.display().to_string(),
+        "from_window": true,
+    });
+    let req: SpawnAgentRequest = serde_json::from_value(body).unwrap();
+    assert!(!req.from_window);
+    let err = w.spawn(Caller::Person, req.clone()).unwrap_err();
+    assert!(err.contains("outside-folder"), "{err}");
+    assert!(w.registry.list().is_empty(), "nothing started");
+
+    let id = w
+        .spawn(
+            Caller::Person,
+            SpawnAgentRequest {
+                from_window: true,
+                ..req
+            },
+        )
+        .expect("the window's spawn");
+    w.screen_shows(id, "outside-folder");
+    let _ = w.registry.shutdown_all();
 }

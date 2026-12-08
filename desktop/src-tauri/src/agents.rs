@@ -1989,10 +1989,11 @@ pub struct SpawnAgentRequest {
     /// inside a cwd root (the project's directory or one of its git
     /// worktrees — every open project's when an agent token asks with no
     /// `project_id` — or a folder a trusted source may use); anything else
-    /// refuses the spawn with the reason. The person's workspace agent (no
-    /// `project_id`) may name any existing folder outside the app's own, and
-    /// starts in its scratch folder when it names none. The home folder or
-    /// a root is refused unless the person confirmed it in the app (see
+    /// refuses the spawn with the reason. A workspace agent (no
+    /// `project_id`) the person starts starts in its scratch folder when it
+    /// names none, and only from the app's own window may name any existing
+    /// folder outside the app's own. The home folder or a root is refused
+    /// unless the person confirmed it in the app (see
     /// [`crate::start_folder`]). Remembered on the record, so a start of the
     /// stopped row lands in the same folder.
     #[serde(default)]
@@ -2021,6 +2022,14 @@ pub struct SpawnAgentRequest {
     /// caller of the control surface sends can start an agent there.
     #[serde(skip)]
     pub start_in_home: bool,
+    /// Internal: the spawn comes from the app's own window (the person
+    /// picked the folder there, or clicked a record of theirs), so a
+    /// workspace agent may start in a folder outside every project. Set
+    /// only by the Tauri commands, never by the control surface or MCP: the
+    /// person token is readable by anything running as the person, so a
+    /// caller of the control surface keeps the project-folder rule.
+    #[serde(skip)]
+    pub from_window: bool,
     /// Internal: continue a saved provider session instead of starting a
     /// fresh one (`records::Records::resume` sets it). Never on the wire.
     #[serde(skip)]
@@ -2183,28 +2192,36 @@ pub fn spawn_agent_with(
         .map(str::trim)
         .filter(|w| !w.is_empty())
         .map(str::to_owned);
+    let scratch = ctx.registry.agent_scratch();
+    // Whether the gate may take a folder outside every project for this
+    // workspace agent: one the person chose in the app's window, or the
+    // scratch folder (named again when its stopped record starts).
+    let mut free_folder = false;
     if !caller.is_agent() && req.project_id.is_none() {
         match &named {
-            // The person's workspace agent: any folder outside the app's own.
             Some(dir) => {
-                let private = ctx
-                    .registry
-                    .launch_files()
-                    .config()
-                    .map(|c| c.private)
-                    .unwrap_or_default();
-                crate::start_folder::person_folder(dir, &private)?;
+                free_folder = req.from_window
+                    || scratch
+                        .as_deref()
+                        .is_some_and(|s| crate::start_folder::same_folder(s, Path::new(dir)));
             }
             // None named: its scratch folder, not the home folder.
             None if host => {
-                if let Some(scratch) = ctx.registry.agent_scratch() {
-                    crate::start_folder::ensure_scratch(&scratch)?;
-                    req.working_dir = Some(crate::roots::display(&scratch));
+                if let Some(scratch) = &scratch {
+                    crate::start_folder::ensure_scratch(scratch)?;
+                    req.working_dir = Some(crate::roots::display(scratch));
+                    free_folder = true;
                 }
             }
             None => {}
         }
     }
+    let private = ctx
+        .registry
+        .launch_files()
+        .config()
+        .map(|c| c.private)
+        .unwrap_or_default();
     let folder = req
         .working_dir
         .as_deref()
@@ -2241,6 +2258,7 @@ pub fn spawn_agent_with(
             project_id: req.project_id,
             working_dir: req.working_dir.as_deref(),
             launch_anyway: req.launch_anyway.as_deref(),
+            free_folder: free_folder.then_some(private.as_slice()),
         },
     )?;
     let cwd: Option<PathBuf> = pass.cwd().map(Path::to_path_buf);
@@ -3150,6 +3168,7 @@ pub async fn spawn_agent(
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty());
     req.start_in_home = start_in_home.unwrap_or(false);
+    req.from_window = true;
     let (registry, tools, settings, projects, records) = (
         registry.inner().clone(),
         tools.inner().clone(),

@@ -8,9 +8,11 @@
 //! - **A workspace agent** (one the person starts with no project) starts
 //!   in the folder the person chose for it, or, when none was named, in a
 //!   scratch folder of its own ([`ensure_scratch`]), never in home by
-//!   default. The person may name any existing folder for it outside the
-//!   app's own folders ([`person_folder`]); the person can open a terminal
-//!   anywhere, and an agent they start is theirs in the same way.
+//!   default. From the app's own window the person may name any existing
+//!   folder for it outside the app's own folders ([`person_folder`]); a
+//!   caller of the control surface, person token included, keeps the rule
+//!   that a named folder lies inside an open project (the token is readable
+//!   by anything running as the person).
 //! - **Any agent** whose folder would be the home folder or a root is
 //!   refused ([`exposed_refusal`]) unless the person confirmed exactly that
 //!   in the app's own dialog. The control surface and agents cannot
@@ -57,6 +59,12 @@ pub fn exposed(dir: &Path, home: Option<&Path>) -> Option<Exposed> {
     let same = same_or_inside(&home, &resolved, CASE_INSENSITIVE)
         && same_or_inside(&resolved, &home, CASE_INSENSITIVE);
     same.then_some(Exposed::Home)
+}
+
+/// Whether `a` and `b` name the same folder, as both resolve.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let (a, b) = (resolve_best_effort(a), resolve_best_effort(b));
+    same_or_inside(&a, &b, CASE_INSENSITIVE) && same_or_inside(&b, &a, CASE_INSENSITIVE)
 }
 
 /// The refusal for an agent about to start in `dir`, `None` when `dir` is
