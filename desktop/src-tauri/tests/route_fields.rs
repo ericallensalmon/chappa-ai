@@ -255,11 +255,19 @@ fn no_route_refuses_a_field_it_lists() {
     }
 }
 
+/// One MCP tool: its name, the routes it calls (method, path), and the
+/// arguments that never travel as a field.
+type ToolRoute = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static [&'static str],
+);
+
 /// Which route(s) each MCP tool calls, and which of its arguments never
 /// travel as a field: the parts of the route's path, and what the tool
 /// handles itself (`all_projects` drops the project scope, `process_id`
 /// picks the target row).
-const TOOL_ROUTES: &[(&str, &[(&str, &str)], &[&str])] = &[
+const TOOL_ROUTES: &[ToolRoute] = &[
     ("whoami", &[("GET", "/whoami")], &[]),
     ("list_processes", &[("GET", "/processes")], &[]),
     ("get_process_status", &[("GET", "/processes/{id}")], &["id"]),

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 import { agentResumeEntries, recordLabel, type RecordRow } from "./app";
 import {
