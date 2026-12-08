@@ -221,8 +221,24 @@ describe("unservedText", () => {
   it("says which source never answered, with its error", () => {
     const dead = source("stack", { status: "down", manifestId: null, views: [], trusted: false, trust: null, lastError: "the source process could not be started: program not found" });
     expect(unservedText(listing(dead), "environment", "an environment")).toBe(
-      "No trusted source serves an environment. A source did not start (stack: the source process could not be started: program not found).",
+      "No trusted source serves an environment. A source did not start (stack: the source process could not be started: program not found). Settings ▸ Sources shows its output, with Restart.",
     );
+  });
+
+  it("puts only the first line of a start-up error in the sentence", () => {
+    const dead = source("feed", {
+      status: "down",
+      manifestId: null,
+      views: [],
+      trusted: false,
+      trust: null,
+      lastError: "the source process exited with code 1 before answering the identity check
+Last output:
+Error: boom",
+    });
+    const text = unservedText(listing(dead), "work", "work items");
+    expect(text).toContain("(feed: the source process exited with code 1 before answering the identity check).");
+    expect(text).not.toContain("boom");
   });
 
   it("falls back to the general line, saying when a project's source starts", () => {

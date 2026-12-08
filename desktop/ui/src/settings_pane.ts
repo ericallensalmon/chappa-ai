@@ -37,7 +37,7 @@ import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
-import { sourcesStore, type SourcesStore } from "./sources_store";
+import { sourcesStore, type Source, type SourcesStore } from "./sources_store";
 import { StopGraceSection } from "./stop_grace_section";
 import type { ActivityNotice, AtLaunchMode, ClipboardWritesMode, Density, ThemeChoice } from "./ipc";
 import { DENSITIES, THEME_CHOICES } from "./theme";
@@ -179,6 +179,9 @@ export interface SettingsPaneOptions {
   agentTools?: AgentToolsStore;
   /** The sources listing behind the Sources tab. Same default and seam. */
   sources?: SourcesStore;
+  /** Restarts a launched source's command (the Sources tab's Restart).
+   *  Absent: no Restart there. */
+  restartSource?: (source: Source) => Promise<void>;
   /** Where the pane attaches. Defaults to document.body. */
   container?: HTMLElement;
   /** Fired after a close so the caller can hand focus back to the terminal. */
@@ -694,6 +697,7 @@ export class SettingsPane {
     this.sources = new SourcesSection({
       store: opts.sources ?? sourcesStore,
       modalContainer: opts.container,
+      ...(opts.restartSource ? { restart: opts.restartSource } : {}),
     });
     this.panels.get("sources")!.appendChild(this.sources.element);
 
