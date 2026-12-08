@@ -232,9 +232,7 @@ describe("unservedText", () => {
       views: [],
       trusted: false,
       trust: null,
-      lastError: "the source process exited with code 1 before answering the identity check
-Last output:
-Error: boom",
+      lastError: "the source process exited with code 1 before answering the identity check\nLast output:\nError: boom",
     });
     const text = unservedText(listing(dead), "work", "work items");
     expect(text).toContain("(feed: the source process exited with code 1 before answering the identity check).");

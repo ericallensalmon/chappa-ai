@@ -108,8 +108,7 @@ export function unservedText(listing: SourcesListing, view: RailView, what: stri
   if (silent.length > 0) {
     // The first line of each error: its output, and Restart, are in
     // Settings ▸ Sources.
-    const lines = silent.map((s) => (s.lastError ? `${s.label}: ${s.lastError.split("
-")[0]}` : `${s.label} has not answered`));
+    const lines = silent.map((s) => (s.lastError ? `${s.label}: ${s.lastError.split("\n")[0]}` : `${s.label} has not answered`));
     return `No trusted source serves ${what}. ${silent.length === 1 ? "A source did not start" : "Some sources did not start"} (${lines.join("; ")}). Settings ▸ Sources shows its output, with Restart.`;
   }
   return `No trusted source serves ${what}. Add one as a source command in a project's chappa.yml (it starts once the project is open and trusted), or attach one in Settings ▸ Sources.`;

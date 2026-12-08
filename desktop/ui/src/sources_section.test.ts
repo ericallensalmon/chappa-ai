@@ -120,9 +120,7 @@ describe("SourcesSection", () => {
 
   it("shows a failed start with its output and offers Restart through the command's restart", async () => {
     const lastError =
-      "the source process exited with code 3 before answering the identity check (it was retried once, 2 s after it first exited)
-Last output:
-Error: listen EADDRINUSE";
+      "the source process exited with code 3 before answering the identity check (it was retried once, 2 s after it first exited)\nLast output:\nError: listen EADDRINUSE";
     const api = fakeApi({
       sources: [
         source("feed", { status: "down", lastError, trusted: false, trust: null, manifestId: null, views: [] }),
