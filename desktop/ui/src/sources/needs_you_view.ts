@@ -108,6 +108,7 @@ function injectStyles(): void {
 export function opensTitle(row: NeedsYouRow): string {
   if (row.kind === "terminal") return `Go to ${row.title}`;
   if (row.kind === "broker") return "Open the approval window";
+  if (row.kind === "push") return "Open the review";
   const o = row.opens;
   if (!o) return row.title;
   if ("url" in o) return `Open ${o.url}`;
@@ -304,6 +305,7 @@ export class NeedsYouView {
 
   private canOpen(row: NeedsYouRow): boolean {
     if (row.kind === "broker") return !!row.brokerAsk && !!this.deps.openBrokerAsk;
+    if (row.kind === "push") return !!row.local;
     return row.kind === "terminal" ? !!row.terminalKey : row.opens !== null && !!row.sourceId;
   }
 
@@ -324,6 +326,10 @@ export class NeedsYouView {
     }
     if (row.kind === "broker") {
       if (row.brokerAsk) this.deps.openBrokerAsk?.(row.brokerAsk);
+      return;
+    }
+    if (row.kind === "push") {
+      row.local?.run();
       return;
     }
     const o: Opens = row.opens;

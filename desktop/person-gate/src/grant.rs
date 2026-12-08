@@ -60,10 +60,13 @@ pub enum ActionKind {
     /// Add, replace or remove a credential the credential broker holds
     /// (a GitHub App's private key).
     BrokerCredential,
+    /// Commit an agent's worktree and push it, as the person, over the
+    /// hash of exactly the reviewed change, message, branch and remote.
+    PushReview,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 16] = [
+    pub const ALL: [ActionKind; 17] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -80,6 +83,7 @@ impl ActionKind {
         ActionKind::JobRegistries,
         ActionKind::ModelEndpoints,
         ActionKind::BrokerCredential,
+        ActionKind::PushReview,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -100,6 +104,7 @@ impl ActionKind {
             ActionKind::JobRegistries => "job-registries",
             ActionKind::ModelEndpoints => "model-endpoints",
             ActionKind::BrokerCredential => "broker-credential",
+            ActionKind::PushReview => "push-review",
         }
     }
 
@@ -110,7 +115,8 @@ impl ActionKind {
     /// PIN or fingerprint as well as a touch. Everything else is an
     /// everyday approval of one thing the person is looking at (trusting
     /// content they reviewed, acknowledging a finding, one call, one job,
-    /// one move, one destructive stack action), which a touch approves.
+    /// one move, one destructive stack action, one reviewed push of an
+    /// agent's work), which a touch approves.
     ///
     /// An exhaustive match, so a new kind cannot be added without deciding.
     pub fn is_security_change(self) -> bool {
@@ -122,7 +128,8 @@ impl ActionKind {
             | ActionKind::DestructiveStack
             | ActionKind::PersonMove
             | ActionKind::BrokerCall
-            | ActionKind::HostJob => false,
+            | ActionKind::HostJob
+            | ActionKind::PushReview => false,
             ActionKind::ToolArgs
             | ActionKind::ChangeGate
             | ActionKind::BrokerLoosen
@@ -155,6 +162,7 @@ impl ActionKind {
                 "Let this agent tool reach a model server on your network"
             }
             ActionKind::BrokerCredential => "Change a credential the credential broker holds",
+            ActionKind::PushReview => "Commit and push an agent's work as you",
         }
     }
 }

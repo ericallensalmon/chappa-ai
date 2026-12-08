@@ -40,6 +40,7 @@ pub mod open_path;
 pub mod person_draft;
 pub mod profile;
 pub mod projects;
+pub mod push_review;
 pub mod quit_guard;
 pub mod records;
 pub mod registry;
@@ -307,6 +308,9 @@ pub fn run() {
                     log::error!("[broker] {err}");
                 }
             }
+            // Review and push: scratch repositories under the config
+            // folder; the window refreshes Needs you when an ask arrives.
+            push_review::install(&config_dir, app.handle().clone());
             let records = app.state::<Records>();
             records.init(
                 app.state::<Projects>().inner().clone(),
@@ -582,6 +586,12 @@ pub fn run() {
         broker_app::broker_remove_override,
         broker_app::broker_set_option,
         broker_app::broker_audit,
+        push_review::push_review_waiting,
+        push_review::push_review_open,
+        push_review::push_review_page,
+        push_review::push_review_close,
+        push_review::push_review_push,
+        push_review::push_review_decide,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -727,6 +737,12 @@ pub fn run() {
         broker_app::broker_remove_override,
         broker_app::broker_set_option,
         broker_app::broker_audit,
+        push_review::push_review_waiting,
+        push_review::push_review_open,
+        push_review::push_review_page,
+        push_review::push_review_close,
+        push_review::push_review_push,
+        push_review::push_review_decide,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

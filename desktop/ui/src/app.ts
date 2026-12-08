@@ -83,13 +83,14 @@ import {
   type RunSummary,
 } from "./record_pane";
 import { firstLine } from "./markdown";
+import { PushReviewPage } from "./push_review";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
 import { tauriStackJobs, type StackJobsApi } from "./sources/stack_jobs_page";
 import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type Source, type SourcesStore } from "./sources_store";
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
-import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
+import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
 import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
@@ -261,6 +262,7 @@ export type AgentMenuAction =
   | "auto-rename"
   | "dismiss"
   | "resume"
+  | "review-push"
   | "remove";
 
 /** One entry of the agent row menu, in display order: a plain item, a
@@ -286,6 +288,9 @@ export interface AgentMenuTerminal {
   status: RailStatus;
   exitCode: number | null;
   bell: boolean;
+  /** It runs in a container with a worktree of its own: its work reaches
+   *  the remote only through Review and push. */
+  contained?: boolean;
 }
 
 /**
@@ -346,6 +351,9 @@ export function agentMenuEntries(
   return [
     ...lifecycle,
     ...agentResumeEntries(record, terminal),
+    // A contained agent cannot commit or push from its container: the
+    // person reviews its worktree and pushes it from here.
+    ...(terminal?.contained ? [item("review-push", "Review and push…", false)] : []),
     { type: "separator" },
     item("favorite", favorite ? "Remove from favorites" : "Add to favorites"),
     item("rename", "Rename agent…"),
@@ -1676,6 +1684,10 @@ export class App {
   /** The page of cards, built lazily on first open and mounted in the stack
    *  like the record pane. */
   private dashboard: Dashboard | null = null;
+  /** The review-and-push page, built on first use. */
+  private pushReviewPage: PushReviewPage | null = null;
+  /** Contained agents' asks to have their work pushed (Needs you rows). */
+  private pushAsks: ipc.PushReviewAskDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
   private dashboardPrev: PagePrev = null;
   // --- the source views -------------------------------------------
@@ -3809,6 +3821,9 @@ export class App {
     // The clean stop of a pane that stays (a cancelled job's) is over: it
     // shows how its run ended, and its × closes it again.
     on<ipc.TerminalStoppingEvent>("term://stopped", (p) => this.applyStopped(p.term_id));
+    // An agent's ask to review and push its work started or stopped waiting.
+    on<unknown>("push-reviews-changed", () => void this.refreshPushAsks());
+    void this.refreshPushAsks();
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
     // A run learned its provider session: keep it on the record's newest
@@ -7080,6 +7095,46 @@ export class App {
 
   /** The files not loaded, as Needs you lists them: the workspace file
    *  first, then the open projects in open order. */
+  /** Read the waiting push asks again and repaint Needs you. */
+  private async refreshPushAsks(): Promise<void> {
+    try {
+      this.pushAsks = await ipc.pushReviewWaiting();
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private pushReviewRows(): PushReviewRow[] {
+    return this.pushAsks.map((ask) => ({
+      ask,
+      project: ask.projectId !== null ? (this.projects.get(ask.projectId)?.name ?? null) : null,
+      open: () => void this.openPushReview(ask.processId),
+    }));
+  }
+
+  /** Open the review page for agent `termId`'s worktree. */
+  private async openPushReview(termId: number): Promise<void> {
+    if (!this.pushReviewPage) {
+      this.pushReviewPage = new PushReviewPage({
+        onClose: () => {
+          if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
+        },
+        onDone: (text) => this.showToast(text),
+      });
+      this.root.appendChild(this.pushReviewPage.host);
+    }
+    const entry = this.entries.get(termId);
+    const ask = this.pushAsks.find((a) => a.processId === termId);
+    const agent = entry ? this.entryLabel(entry) : (ask?.agent ?? `agent ${termId}`);
+    const backTo = this.needsYouView?.active
+      ? VIEW_LABELS.attention
+      : this.activeId !== null && this.entries.has(this.activeId)
+        ? `“${this.entryLabel(this.entries.get(this.activeId)!)}”`
+        : "the workspace";
+    await this.pushReviewPage.open(termId, agent, backTo);
+  }
+
   private fileProblemRows(): FileProblemRow[] {
     const rows: FileProblemRow[] = [];
     const open = (p: ipc.FileProblemDto) => () => this.openProblemFile(p);
@@ -8473,6 +8528,7 @@ export class App {
       agentSettings: [...this.agentSettings.values()],
       brokerAsks: this.brokerAsks?.pending ?? [],
       fileProblems: this.fileProblemRows(),
+      pushReviews: this.pushReviewRows(),
     });
     this.needsYouModel = model;
     this.renderRailViews();
@@ -9734,7 +9790,9 @@ export class App {
           canResume: this.resumeFacts(rec).canResume,
         }
       : null;
-    const terminal = entry ? { status: entry.status, exitCode: entry.exitCode, bell: entry.bell } : null;
+    const terminal = entry
+      ? { status: entry.status, exitCode: entry.exitCode, bell: entry.bell, contained: entry.agent?.runtime.kind === "contained" }
+      : null;
     for (const item of agentMenuEntries(record, terminal)) {
       if (item.type === "separator") {
         const sep = document.createElement("div");
@@ -9890,6 +9948,9 @@ export class App {
         return;
       case "resume":
         if (rec) void this.startRecordRow(rec.recordId, { resume: true });
+        return;
+      case "review-push":
+        if (termId !== null) void this.openPushReview(termId);
         return;
       case "remove":
         if (rec) void this.removeAgent(rec.recordId);
