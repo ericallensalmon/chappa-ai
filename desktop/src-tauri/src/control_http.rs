@@ -545,6 +545,22 @@ pub const ROUTES: &[Route] = &[
         access: Access::Any,
     },
     Route {
+        method: "POST",
+        path: "/push-reviews",
+        fields: &["message", "reason?", "process_id?", "branch?", "remote?"],
+        description: "Ask the person to commit and push the calling contained agent's worktree. `message` is the commit message the agent proposes; `reason` is shown to the person as the agent's own unverified words. The commit and the push happen on the host, from the app, with the person's git identity and credentials, after the person has read the whole change (tracked and untracked files, binary files named) and approved exactly that change and message with the security key; nothing of it reaches the container, and no hook or command from the worktree's or the clone's config runs. The branch and the remote are the ones the app recorded from the clone when the agent started: `branch` and `remote`, when given, must name those (403 otherwise); the push is never forced and never goes to the remote's default branch. An agent token asks for its own worktree only (a `process_id` naming another row is 403) and only as a contained agent (403 for an agent on the host, which commits and pushes itself); the person's token names the agent's `process_id`. Answers 202 {id, outcome: waiting, branch, remote}; 404 when the app keeps no record of the agent's worktree (it was not started as a contained agent in this run of the app); 409 with the reason when the worktree cannot be pushed from the app (not a linked worktree of the project's clone, not on a branch, no remote URL). A newer ask replaces a waiting older one of the same agent. Follow it with `GET /push-reviews/{name}`.",
+        handler: crate::push_review::route_ask,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/push-reviews/{name}",
+        fields: &["wait_ms?"],
+        description: "The outcome of a push review ask, for the agent that made it only. Another caller gets 404, as for an unknown id. Answers 202 {outcome: waiting} until the person decides, then 200 {outcome: pushed, commit, branch, remote}, {outcome: refused, reason} or {outcome: changes-requested, note} (the person's own words). `wait_ms` (at most 5000) waits that long for a decision before answering.",
+        handler: crate::push_review::route_poll,
+        access: Access::Any,
+    },
+    Route {
         method: "GET",
         path: "/projects/{project}",
         fields: &[],

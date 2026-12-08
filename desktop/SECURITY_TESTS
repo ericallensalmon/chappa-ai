@@ -985,6 +985,24 @@ an_alerts_fix_names_the_button_that_runs_it_now_or_shows_none
 a_verb_fix_names_only_an_action_that_is_drawn
 a_data_safety_fix_stays_only_while_its_row_offers_the_check
 
+# Review and push: a contained agent's work is committed and pushed on the
+# host, from a scratch repository, with nothing of the worktree's or the
+# clone's own git setup in effect: no hook, no filter, no fsmonitor, no
+# command from an include. It goes only to the remote and branch recorded
+# when the agent started, never forced and never to the default branch, and
+# only as the exact change and message the person approved. An agent asks
+# with its own token, for its own recorded worktree only.
+a_pushed_review_runs_no_hook_the_repository_sets
+config_the_clone_or_the_worktree_sets_runs_no_command_in_a_review_or_push
+a_push_goes_only_to_the_remote_recorded_when_the_agent_started
+a_change_after_the_review_needs_a_new_review
+the_default_branch_and_a_forced_push_are_refused
+a_remote_helper_url_is_refused
+a_token_for_another_agents_worktree_is_refused
+a_foreign_remote_or_branch_in_an_ask_is_refused
+an_agent_on_the_host_cannot_ask_for_a_push_review
+a_change_after_the_approval_is_refused_and_the_agent_reads_the_outcome
+
 # Custom stack actions: a parameter is a fixed choice, substituted as one
 # whole argv word (never split, never expanded, never free text); the
 # actions are part of the trusted definition (a changed one runs nothing
@@ -1018,6 +1036,10 @@ run_seeds_again_runs_only_offered_failed_names_and_only_while_the_item_is_active
 a_seeds_again_job_runs_nothing_once_the_item_left_the_slot
 
 [ui]
+# Review and push shows the whole change, and the agent's words and the
+# patch only ever as text: what the person approves is what they read.
+shows the whole change: every path with binary files named, the patch paged, agent text as text
+shows the agent's message with its invisible characters made visible, first line only
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.
 adding a folder whose chappa.yml is the workspace file says so and offers the rename

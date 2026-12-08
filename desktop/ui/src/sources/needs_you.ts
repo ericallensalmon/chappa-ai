@@ -6,6 +6,8 @@
 //    credential broker (the same list the waiting pill counts), read by
 //    their sentence, never by the raw command; a click opens that call's
 //    approval window, as its notification does, and nothing opens it unasked;
+//  - contained agents asking the person to commit and push their work: one
+//    row each, its click (and its "Review and push") opening the review page;
 //  - terminals and agents that want the user: the attention the rail and the
 //    dashboard already derive (an agent waiting or a program reporting
 //    `blocked` outranks a bell; `done` / `failed` sit at bell rank until the
@@ -86,7 +88,7 @@ export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -155,6 +157,57 @@ export interface NeedsYouInput {
   brokerAsks?: readonly ipc.BrokerPendingDto[];
   /** Project and workspace files that are not loaded. */
   fileProblems?: FileProblemRow[];
+  /** Agents asking the person to review and push their work. */
+  pushReviews?: readonly PushReviewRow[];
+}
+
+/** One agent's ask to review and push its work, as Needs you lists it. */
+export interface PushReviewRow {
+  ask: ipc.PushReviewAskDto;
+  /** The agent's project's name, or null. */
+  project: string | null;
+  /** Opens the review page for the agent. */
+  open: () => void;
+}
+
+/** The section for agents asking to have their work committed and pushed:
+ *  one counted row each, leading with the agent, the branch and remote the
+ *  app recorded, and the message it proposes (its own words, made visible
+ *  character for character). */
+export function pushReviewSection(rows: readonly PushReviewRow[]): NeedsYouSection | null {
+  if (!rows.length) return null;
+  return {
+    id: "push-reviews",
+    title: "Work to review and push",
+    rows: rows.map((r) => ({
+      id: `push:${r.ask.id}`,
+      kind: "push",
+      title: `${visibleText(r.ask.agent)} asks to push ${visibleText(r.ask.branch)}`,
+      detail: [
+        r.project ? `project ${visibleText(r.project)}` : null,
+        `to ${visibleText(r.ask.remote)}`,
+        `"${visibleText(firstLine(r.ask.message))}"`,
+        `waiting ${waitedText(r.ask.ageSecs)}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      badge: { text: "review", tone: "warn" },
+      tone: "warn",
+      folded: false,
+      counted: true,
+      sourceId: null,
+      sourceLabel: null,
+      actions: [],
+      opens: null,
+      local: { label: "Review and push", run: r.open },
+    })),
+  };
+}
+
+/** A commit message's subject line. */
+function firstLine(text: string): string {
+  const end = text.search(/\r?\n/);
+  return end < 0 ? text : text.slice(0, end);
 }
 
 /** "just now", "2 min", "1 h 5 min". */
@@ -374,6 +427,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   if (unloaded) sections.push(unloaded);
   const broker = brokerSection(input.brokerAsks ?? []);
   if (broker) sections.push(broker);
+  const pushes = pushReviewSection(input.pushReviews ?? []);
+  if (pushes) sections.push(pushes);
 
   const settingsFiles = agentSettingsSection(input.agentSettings ?? []);
   if (settingsFiles) sections.push(settingsFiles);

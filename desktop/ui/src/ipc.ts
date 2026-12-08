@@ -3252,3 +3252,97 @@ export function brokerAudit(query: BrokerAuditQuery): Promise<BrokerAuditEntryDt
 export function onBrokerPendingChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("broker-pending-changed", () => handler());
 }
+
+// --- Review and push ---------------------------------------------------------------
+//
+// A contained agent cannot commit or push from its container. It asks the
+// app (its ask waits in Needs you), the person reads the whole change on the
+// review page and commits and pushes it as themselves, approving exactly that
+// change and message with the security key; or refuses, or asks for changes
+// with a note the agent reads.
+
+/** One ask waiting for the person. Text from the agent and the clone is shown
+ *  through `visibleText`. */
+export interface PushReviewAskDto {
+  id: string;
+  processId: number;
+  projectId: number | null;
+  agent: string;
+  branch: string;
+  remote: string;
+  message: string;
+  /** The agent's own words, unverified. */
+  reason: string | null;
+  ageSecs: number;
+}
+
+/** One changed path. `added` / `deleted` are null for a binary file. */
+export interface PushReviewFileDto {
+  path: string;
+  status: string;
+  added: number | null;
+  deleted: number | null;
+  binary: boolean;
+}
+
+export interface PushReviewDto {
+  reviewId: string;
+  processId: number;
+  agent: string;
+  worktree: string;
+  branch: string;
+  remote: string;
+  remoteName: string;
+  base: string;
+  /** The message the agent proposed ("" when it asked for nothing). */
+  message: string;
+  reason: string | null;
+  files: PushReviewFileDto[];
+  patchLines: number;
+  pageLines: number;
+}
+
+export interface PushReviewPageDto {
+  page: number;
+  pages: number;
+  lines: string[];
+}
+
+export interface PushedDto {
+  commit: string;
+  branch: string;
+  remoteUrl: string;
+  /** What did not follow on this computer after the push. */
+  notes: string[];
+}
+
+export function pushReviewWaiting(): Promise<PushReviewAskDto[]> {
+  return call("push_review_waiting");
+}
+
+export function pushReviewOpen(termId: number): Promise<PushReviewDto> {
+  return call("push_review_open", { termId });
+}
+
+export function pushReviewPage(reviewId: string, page: number): Promise<PushReviewPageDto> {
+  return call("push_review_page", { reviewId, page });
+}
+
+export function pushReviewClose(reviewId: string): Promise<void> {
+  return call("push_review_close", { reviewId });
+}
+
+/** Asks for the security key for exactly this change and message (gate
+ *  permitting). */
+export function pushReviewPush(reviewId: string, message: string): Promise<PushedDto> {
+  return gatedCall("push_review_push", { reviewId, message });
+}
+
+export function pushReviewDecide(termId: number, decision: "refuse" | "changes", note: string): Promise<void> {
+  return call("push_review_decide", { termId, decision, note });
+}
+
+/** `push-reviews-changed`: an ask started or stopped waiting. */
+export function onPushReviewsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("push-reviews-changed", () => handler());
+}

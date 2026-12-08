@@ -2445,6 +2445,9 @@ pub fn spawn_agent_with(
         })?;
         plan.command = command;
         plan.args = args;
+        // Where its work goes, read now from the clone's git folder (out
+        // of the agent's reach): review and push uses this record only.
+        crate::push_review::record_launch(ctx.projects, id, req.project_id, &tool.name, &worktree);
     }
     let mut relay = None;
     match run_as {

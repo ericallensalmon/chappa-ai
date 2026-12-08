@@ -41,6 +41,7 @@
 //! | [`owner_only`] | files and folders only the current user can open: mode bits on Unix, a single access entry on Windows |
 //! | [`workdir`] | the work folder's own `.gitignore` and the sweep of stale scanner scratch |
 //! | [`component_jobs`] | a component's `jobs:` (build, run, test in a container): the settings, their defaults and caps, and the refusals (writable source, private mounts, shell strings) |
+//! | [`push`] | committing and pushing an agent's worktree as the person: the recorded target, a scratch repository that reads no config of the clone's, the review and the hash its approval covers |
 //! | [`snapshot`] | the snapshot a job builds from: a worktree's commit and changes, read without following a link out, with the patch hash a job record keeps |
 //! | [`workflow`] | an item's local status flow: moves, human gates, pending approvals, rounds, history, the tracker mismatch, the status block the app shows |
 //!
@@ -98,6 +99,7 @@ pub mod ports;
 pub mod probe;
 pub mod process;
 pub mod provenance;
+pub mod push;
 pub mod runner;
 pub mod safety;
 pub mod script;
