@@ -376,6 +376,12 @@ export function rendererFromQuery(): RendererKind {
  *  often nothing: text then runs into the pane's edge. */
 export const TERM_INSET = 6;
 
+/** How long a pane stays hidden before its WebGL context and every GPU
+ *  object it holds are released. Switching back within this window is
+ *  instant; after it the pane rebuilds its pipeline on reveal (a FULL frame
+ *  repaints it), so terminals nobody is looking at hold no GPU memory. */
+export const HIDDEN_GL_RELEASE_MS = 30_000;
+
 /** Grid from a container size at the given cell metrics (CSS px). `inset`
  *  is taken off each of the four sides before the cells are counted, so the
  *  right and bottom margins are never smaller than the left and top ones. */
@@ -508,9 +514,12 @@ export class TerminalPanel {
   private hidden = false;
   /** Not the active panel = the third hidden condition. */
   private active = true;
-  /** GL context released for the >8-context LRU; rendering is
-   *  skipped until restoreGlContext recreates the pipeline. */
+  /** GL context released (the >8-context LRU, or hidden longer than
+   *  HIDDEN_GL_RELEASE_MS); rendering is skipped until restoreGlContext
+   *  recreates the pipeline. */
   private glReleased = false;
+  /** Pending release of a hidden pane's GL context. */
+  private hiddenReleaseTimer: ReturnType<typeof setTimeout> | null = null;
   /** Local resync counter (seq gaps + decode failures) for the HUD. */
   private resyncs = 0;
   private ro: ResizeObserver | null = null;
@@ -759,9 +768,37 @@ export class TerminalPanel {
       !this.active;
     if (nowHidden === this.hidden) return;
     this.hidden = nowHidden;
-    if (!nowHidden && this.termId >= 0) {
+    if (nowHidden) {
+      if (!this.glReleased) this.renderer.setHidden?.(true);
+      this.scheduleHiddenRelease();
+      return;
+    }
+    this.cancelHiddenRelease();
+    if (this.glReleased) {
+      // Rebuilds the pipeline and requests the FULL that repaints it.
+      this.restoreGlContext();
+      return;
+    }
+    this.renderer.setHidden?.(false);
+    if (this.termId >= 0) {
       this.lastSeq = null;
       void this.api.requestFull(this.termId);
+    }
+  }
+
+  private scheduleHiddenRelease(): void {
+    if (this.glReleased || !(this.renderer instanceof WebGLRenderer)) return;
+    this.cancelHiddenRelease();
+    this.hiddenReleaseTimer = setTimeout(() => {
+      this.hiddenReleaseTimer = null;
+      if (this.hidden) this.releaseGlContext();
+    }, HIDDEN_GL_RELEASE_MS);
+  }
+
+  private cancelHiddenRelease(): void {
+    if (this.hiddenReleaseTimer !== null) {
+      clearTimeout(this.hiddenReleaseTimer);
+      this.hiddenReleaseTimer = null;
     }
   }
 
@@ -1081,6 +1118,9 @@ export class TerminalPanel {
     if (this.rendererKind !== "gl" || !this.glReleased) return;
     this.renderer = this.buildRenderer("gl");
     this.renderer.focus(true);
+    // Restored while still off screen (activation runs this before the
+    // hidden flag flips): the new pipeline waits, drawing nothing.
+    if (this.hidden) this.renderer.setHidden?.(true);
     this.glReleased = false;
     if (this.termId >= 0) {
       this.lastSeq = null;
@@ -1188,6 +1228,7 @@ export class TerminalPanel {
     this.input.destroy();
     this.lookUnbind();
     this.settingsUnbind();
+    this.cancelHiddenRelease();
     if (!this.glReleased) this.renderer.dispose();
     this.hud.dispose();
     this.searchBar.dispose();
