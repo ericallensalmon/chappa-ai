@@ -414,7 +414,7 @@ export class WorkTextDialog {
 
   /** Read the agent's events until its answer, a failure or the time
    *  limit; null when the draft was replaced or the dialog closed. */
-  private async follow(id: number, seq: number): Promise<DraftProgress | null> {
+  private async follow(id: number, seq: number): Promise<Exclude<DraftProgress, { state: "working" }> | null> {
     const deadline = this.deps.now() + DRAFT_TIMEOUT_MS;
     const events: ipc.AgentEventDto[] = [];
     let since = 0;

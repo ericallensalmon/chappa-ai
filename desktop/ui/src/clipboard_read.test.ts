@@ -23,7 +23,8 @@ describe("clipboard reads", () => {
     const calls: string[] = [];
     for (const f of sources()) {
       const text = readFileSync(f, "utf8");
-      for (const m of text.matchAll(/readClipboardText\(|"read_clipboard_text"|clipboard\.readText\(|clipboard\.read\(/g)) calls.push(rel(f));
+      const found = [...text.matchAll(/readClipboardText\(|"read_clipboard_text"|clipboard\.readText\(|clipboard\.read\(/g)].length;
+      for (let i = 0; i < found; i++) calls.push(rel(f));
     }
     // ipc.ts defines the call (its name and its command), app.ts calls it
     // once, and the terminal panel's Paste reads once.

@@ -60,7 +60,7 @@ describe("start work from text: finding work items", () => {
   // pattern a backtracking engine could stall on finds nothing, at once.
   it("a key pattern outside the bounded grammar is never run", () => {
     for (const pattern of ["(a+)+$", "[A-Z]+-\\d+", "(A|AA)*B", "\\w+"]) {
-      const s = source({ issueKeys: { pattern, url: "https://tracker.example/browse/{key}", host: "tracker.example" } });
+      const s = source({ issueKeys: { pattern, url: "https://tracker.example/browse/{key}" } });
       expect(issueLinkRules([s])).toEqual([]);
       const t = performance.now();
       expect(findWorkRefs(`${"a".repeat(SCAN_TEXT_MAX)}!`, [s], [])).toEqual([]);
@@ -93,7 +93,7 @@ describe("start work from text: finding work items", () => {
       "not https://tracker.example/browse/LM-8x",
       "not https://user@tracker.example/browse/NO-9",
     ].join("\n");
-    const refs = findWorkRefs(text, [source({ issueKeys: { pattern: "[A-Z]{2,5}-\\d{1,6}", url: "https://tracker.example/browse/{key}", host: "tracker.example" } })], []);
+    const refs = findWorkRefs(text, [source({ issueKeys: { pattern: "[A-Z]{2,5}-\\d{1,6}", url: "https://tracker.example/browse/{key}" } })], []);
     const links = refs.filter((r) => r.how === "link").map((r) => r.key);
     expect(links).toEqual(["ABC-12", "DE-4"]);
     // The keys in the text that are not tracker links are still found as
