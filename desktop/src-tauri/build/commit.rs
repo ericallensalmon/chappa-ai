@@ -51,12 +51,19 @@ pub fn watched_files(git_dir: &Path, common_dir: &Path, head_ref: Option<&str>) 
 }
 
 /// Run git in `dir`; its trimmed output, or `None` when git is missing,
-/// fails or answers with something that is not text.
+/// fails or answers with something that is not text. Only read-only
+/// commands run here (none of them runs hooks); the repository's fsmonitor
+/// is turned off so its config cannot make `status` run a program, optional
+/// locks are off so `status` never rewrites the index (which would make
+/// cargo rerun this script on every build), and git never prompts.
 pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
+        .args(["-c", "core.fsmonitor=false"])
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .ok()?;
     if !out.status.success() {

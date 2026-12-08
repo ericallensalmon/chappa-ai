@@ -11,9 +11,12 @@ pub mod appearance;
 pub mod boundary;
 #[cfg(test)]
 mod branding_build;
-// Run by build.rs; here only for its tests, which leave the git runners unused.
+// Build-time code, run only by build.rs (so it lives outside `src/`, which
+// is what the app runs); here only for its tests, which leave the git
+// runner unused.
 #[cfg(test)]
 #[allow(dead_code)]
+#[path = "../build/commit.rs"]
 mod build_commit;
 pub mod build_info;
 pub mod caller;

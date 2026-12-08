@@ -2,8 +2,8 @@
 // embedded; see `src/branding_build.rs`.
 #[path = "src/branding_build.rs"]
 mod branding_build;
-// The commit the build was made from; see `src/build_commit.rs`.
-#[path = "src/build_commit.rs"]
+// The commit the build was made from; see `build/commit.rs`.
+#[path = "build/commit.rs"]
 mod build_commit;
 
 fn main() {

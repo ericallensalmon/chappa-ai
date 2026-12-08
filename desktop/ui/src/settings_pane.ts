@@ -737,18 +737,17 @@ export class SettingsPane {
     versionText.style.cssText = "font:var(--ui-size-small) var(--ui-font-mono);user-select:text;";
     versionText.textContent = "…";
     version.card.appendChild(settingsRow("Build", versionText));
-    // Read through a promise chain so a missing command (or a test that never
-    // wired one) only leaves the text unknown.
+    // Read through a promise chain so a missing command, an odd answer (or a
+    // test that never wired one) only leaves the text unknown.
     void Promise.resolve()
       .then(() => (opts.buildInfo ?? buildInfo)())
-      .then(
-        (info) => {
-          versionText.textContent = `${info.version} (commit ${info.commit})`;
-        },
-        () => {
-          versionText.textContent = "unknown";
-        },
-      );
+      .then((info: Partial<BuildInfo> | null | undefined) => {
+        if (typeof info?.version !== "string" || typeof info.commit !== "string") throw new Error("no build info");
+        versionText.textContent = `${info.version} (commit ${info.commit})`;
+      })
+      .catch(() => {
+        versionText.textContent = "unknown";
+      });
     this.brandingCard = new BrandingCard(opts.themeCatalog);
     this.panels.get("about")!.append(this.brandingCard.element, version.element, diagnostics.element);
 
