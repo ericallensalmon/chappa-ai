@@ -1011,6 +1011,15 @@ the_item_page_lists_a_scripts_seeds_and_refuses_an_unknown_seed_name
 after_up_the_seed_script_runs_with_only_the_offered_names_the_item_chose
 a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them
 
+# Copies of trusted files only explain a change: they are read only from the
+# app-private store, a copy that does not hash to what was trusted is
+# ignored, one that is not owner-only is refused, and they go with the
+# project.
+copies_are_read_only_from_the_app_private_store_never_from_the_project
+a_kept_copy_that_does_not_hash_to_what_was_trusted_is_ignored
+a_kept_copy_that_is_not_owner_only_is_not_read @unix
+copies_of_trusted_files_go_with_the_removed_project
+
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.
@@ -1252,6 +1261,10 @@ a data-safety check that has not run offers the row's own check, pressed as the 
 what another source adds keeps no fix: its alerts run through it alone
 reads the four shapes and nothing else
 labels come from the app: the verb, the component's name, the command
+
+# A trusted file's line diff is drawn as text, its control and invisible
+# characters made visible.
+draws diff lines as inert text with invisible and control characters made visible
 
 [node]
 gh missing gives an empty list and one clear error

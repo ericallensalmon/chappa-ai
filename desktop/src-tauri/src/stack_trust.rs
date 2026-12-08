@@ -19,14 +19,16 @@
 //! The same trust covers what the commands run by its bytes: the files
 //! every command names inside the project ([`command_scripts`]), and
 //! through the definition hash the files a runner runs on its own. A
-//! copy of what was trusted (file hashes and salted line hashes, never the
-//! text) is kept in the app-private store ([`keep_trusted_content`]) so the
-//! next prompt can list the changed files first with the lines added and
-//! removed; it decides nothing.
+//! record of what was trusted (file hashes and salted line hashes) and,
+//! in a record of its own, a copy of each text file's content are kept in
+//! the app-private store ([`keep_trusted_content`]) so the next prompt can
+//! list the changed files first with the lines added and removed and show
+//! them; neither decides anything.
 
 use std::path::{Path, PathBuf};
 
 use project_model::yml::{CommandLine, ProcessDef, ProjectYml};
+use stack_core::content_diff::ContentCopies;
 use stack_core::content_trust::{ContentManifest, ContentSet};
 use stack_core::safety::secrets::config::ProjectScanConfig;
 use stack_core::trust::{definition_trust, DefinitionTrust, UNTRUSTED};
@@ -242,6 +244,12 @@ pub fn keep_trusted_content(
             folder.display()
         );
     }
+    if let Err(e) = stack_core::content_diff::keep_copies(folder, record, &scripts.copies()) {
+        log::warn!(
+            "{}: the copies of the trusted files were not kept: {e}",
+            folder.display()
+        );
+    }
     for s in stacks {
         if let Ok(Some(t)) = &s.definition {
             if let Err(e) = stack_core::trust::save_baseline(&s.folder, t) {
@@ -262,6 +270,35 @@ pub fn trusted_scripts(folder: &Path, record: &str) -> Option<ContentManifest> {
         .read(Scope::Project, record)
         .ok()
         .flatten()
+}
+
+/// The copies of the commands' files kept with the record `record`, if any.
+pub fn trusted_copies(folder: &Path, record: &str) -> Option<ContentCopies> {
+    stack_core::content_diff::kept_copies(folder, record)
+}
+
+/// Remove the copies of trusted files kept for the project at `root`: its
+/// own, its sources' and those of the stacks its `processes` serve. Called
+/// when the project is removed, which takes its trust with it; the copies
+/// are file contents and must not outlive the decision they explain.
+pub fn forget_kept_text<'a>(
+    root: &Path,
+    processes: impl IntoIterator<Item = (&'a str, &'a ProcessDef)>,
+) {
+    let mut folders = vec![root.to_path_buf()];
+    for (_, def) in processes {
+        if is_stack_serve(def) {
+            folders.push(served_folder(root, def));
+        }
+    }
+    for folder in folders {
+        if let Err(e) = stack_core::content_diff::forget_copies(&folder) {
+            log::warn!(
+                "{}: the copies of trusted files were not removed: {e}",
+                folder.display()
+            );
+        }
+    }
 }
 
 /// Why this content cannot be trusted at all: a covered set over its cap
@@ -538,7 +575,7 @@ mod tests {
             "a command started by a click is covered by content too"
         );
         // The prompt lists what it covers.
-        let listed = scripts.summary("x", true, None).unwrap();
+        let listed = scripts.summary("x", true, None, None).unwrap();
         assert_eq!(listed.total, 2);
         assert_eq!(listed.files, ["scripts/manual.mjs", "scripts/serve.mjs"]);
     }

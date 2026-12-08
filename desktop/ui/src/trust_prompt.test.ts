@@ -236,6 +236,99 @@ describe("what changed since the last trust", () => {
     });
     expect(text).toContain("Files the auto-start commands run: scripts/serve.mjs: changed (+1 −0 lines)");
   });
+
+  function withDiff(diff: ipc.FileDiffDto): TrustModel {
+    return {
+      kind: "file",
+      data: fileData({
+        commands: [web],
+        previous: { state: "recorded", content: { commands: [web] } },
+        files: [
+          {
+            what: "Files the commands run",
+            partOfTrust: true,
+            total: 1,
+            changes: [{ text: "scripts/serve.mjs: changed (+1 −1 lines)", diff }],
+            files: ["scripts/serve.mjs"],
+          },
+        ],
+      }),
+    };
+  }
+
+  it("folds a changed file's line changes behind Show changes, collapsed until opened", () => {
+    const { root } = render(
+      withDiff({
+        hunks: [
+          {
+            lines: [
+              { kind: "context", old: 9, new: 9, text: "start();" },
+              { kind: "removed", old: 10, text: "serve();" },
+              { kind: "added", new: 10, text: "steal();" },
+            ],
+          },
+          { lines: [{ kind: "added", new: 40, text: "x".repeat(12), cut: 5 }] },
+        ],
+        hidden: 3,
+        notes: ["3 more changed lines not shown: a file shows at most 400 diff lines."],
+      }),
+    );
+    const toggle = [...root.querySelectorAll<HTMLButtonElement>(".chappa-trust-fold-toggle")].find((t) =>
+      t.textContent?.includes("Show changes"),
+    )!;
+    expect(toggle.textContent).toBe("▸ Show changes");
+    const body = toggle.parentElement!.querySelector<HTMLElement>(".chappa-trust-fold-body")!;
+    expect(body.hidden).toBe(true);
+    toggle.click();
+    expect(body.hidden).toBe(false);
+    const rows = [...body.querySelectorAll(".chappa-trust-line")].map((r) => r.textContent);
+    expect(rows).toEqual([
+      "3 more changed lines not shown: a file shows at most 400 diff lines.",
+      "   9 │ start();",
+      "- 10 │ serve();",
+      "+ 10 │ steal();",
+      "⋯",
+      `+ 40 │ ${"x".repeat(12)} …(5 more characters not shown)`,
+    ]);
+  });
+
+  it("draws diff lines as inert text with invisible and control characters made visible", () => {
+    const { root } = render(
+      withDiff({
+        hunks: [
+          {
+            lines: [
+              { kind: "added", new: 1, text: '<img src=x onerror="alert(1)"><a href="https://example.invalid">x</a>' },
+              { kind: "added", new: 2, text: "ok‮​\u001b[2K\u0007\tend" },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(root.querySelector("img")).toBeNull();
+    expect(root.querySelector("a")).toBeNull();
+    const rows = [...root.querySelectorAll(".chappa-trust-diff-line")].map((r) => r.textContent);
+    expect(rows).toEqual([
+      '+ 1 │ <img src=x onerror="alert(1)"><a href="https://example.invalid">x</a>',
+      "+ 2 │ ok\\u{202e}\\u{200b}␛[2K␇␉end",
+    ]);
+  });
+
+  it("says why no diff is shown, and that an older decision's removed lines can't be shown", () => {
+    const none = render(withDiff({ notes: ["The file is not UTF-8 text now, so no diff is shown."] }));
+    expect(none.text).toContain("The file is not UTF-8 text now, so no diff is shown.");
+    expect(none.text).not.toContain("Show changes");
+    const older = render(
+      withDiff({
+        addedOnly: true,
+        hunks: [{ lines: [{ kind: "added", new: 2, text: "steal();" }] }],
+        notes: ["This decision was recorded before copies of trusted files were kept, so removed lines can't be shown."],
+      }),
+    );
+    expect(older.text).toContain("▸ Show changes (added lines only)");
+    expect(older.text).toContain("removed lines can't be shown");
+    expect(older.text).toContain("+ 2 │ steal();");
+  });
 });
 
 describe("the summary line", () => {

@@ -790,6 +790,36 @@ function filesEntry(f: ipc.FilesSummaryDto, ctx: RenderContext): HTMLElement {
   return box;
 }
 
+/** One line of a file's diff: `+`/`-`/space, its line number, the text.
+ *  Drawn like every other line here (as text, control and invisible
+ *  characters shown as glyphs, long lines wrapped or folded). */
+function diffLine(l: ipc.DiffLineDto, width: number, ctx: RenderContext): HTMLElement {
+  const sign = l.kind === "added" ? "+" : l.kind === "removed" ? "-" : " ";
+  const num = String((l.kind === "removed" ? l.old : l.new) ?? "").padStart(width);
+  const cut = l.cut ? ` …(${l.cut} more characters not shown)` : "";
+  const css = l.kind === "added" ? SECURE_TRUST.added : l.kind === "removed" ? SECURE_TRUST.removed : SECURE_TRUST.code;
+  const row = approvalLine(`${sign} ${num} │ ${l.text}${cut}`, ctx, css);
+  row.classList.add("chappa-trust-diff-line");
+  return row;
+}
+
+/** A changed file's line changes, folded behind "Show changes" (the row
+ *  above already says what changed). Without lines to show, only why. */
+function diffEntry(diff: ipc.FileDiffDto, ctx: RenderContext): HTMLElement[] {
+  const notes = (diff.notes ?? []).map((n) => approvalLine(n, ctx, SECURE_TRUST.note));
+  const hunks = diff.hunks ?? [];
+  if (!hunks.length) return notes;
+  let top = 0;
+  for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
+  const width = String(top).length;
+  const rows: HTMLElement[] = [...notes];
+  hunks.forEach((h, i) => {
+    if (i > 0) rows.push(approvalLine("⋯", ctx, SECURE_TRUST.note));
+    for (const l of h.lines) rows.push(diffLine(l, width, ctx));
+  });
+  return [fold(diff.addedOnly ? "Show changes (added lines only)" : "Show changes", rows, ctx)];
+}
+
 /** The section of what changed since the last trust. */
 function changesSection(
   previous: ipc.PreviousDto<unknown> | undefined,
@@ -820,6 +850,7 @@ function changesSection(
     for (const c of f.changes ?? []) {
       box.appendChild(approvalLine(`${f.what}: ${c.text}`, ctx, SECURE_TRUST.changed));
       for (const l of c.files ?? []) box.appendChild(approvalLine(`  ${l}`, ctx, SECURE_TRUST.changed));
+      if (c.diff) box.append(...diffEntry(c.diff, ctx));
     }
   }
   if (previous?.state === "recorded" && lines.length === 0 && fileChanges.length === 0) {

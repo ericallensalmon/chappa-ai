@@ -245,7 +245,12 @@ pub fn stack_parts(
                     c
                 }));
                 let baseline = stack_core::trust::load_baseline(&s.folder);
-                files.extend(stack_core::trust::content_summaries(t, baseline.as_ref()));
+                let copies = stack_core::trust::load_baseline_copies(&s.folder);
+                files.extend(stack_core::trust::content_summaries(
+                    t,
+                    baseline.as_ref(),
+                    copies.as_ref(),
+                ));
             }
             Ok(None) => runners.push(StackRunner {
                 name: s.name.clone(),
@@ -309,6 +314,7 @@ pub fn file_prompt(i: FileInputs<'_>) -> TrustPrompt {
             "Files the commands run",
             true,
             crate::stack_trust::trusted_scripts(i.root, i.scripts_record).as_ref(),
+            crate::stack_trust::trusted_copies(i.root, i.scripts_record).as_ref(),
         )
         .into_iter()
         .collect();

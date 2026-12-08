@@ -1653,10 +1653,34 @@ export interface FilesSummaryDto {
   what: string;
   partOfTrust: boolean;
   total: number;
-  changes?: { text: string; files?: string[] }[];
+  /** What changed since it was last trusted; a changed file outside an
+   *  installed package carries its line diff. */
+  changes?: { text: string; files?: string[]; diff?: FileDiffDto }[];
   files?: string[];
   packages?: string[];
   refusal?: string;
+}
+
+/** A changed file's line changes. Every text is the file's own, raw. */
+export interface FileDiffDto {
+  hunks?: { lines: DiffLineDto[] }[];
+  /** Only the added lines are known: no usable copy of the trusted text. */
+  addedOnly?: boolean;
+  /** Changed lines not shown (past the caps). */
+  hidden?: number;
+  /** Why the diff is partial or absent. */
+  notes?: string[];
+}
+
+export interface DiffLineDto {
+  kind: "context" | "added" | "removed";
+  /** Its number in the trusted text. */
+  old?: number;
+  /** Its number in the current text. */
+  new?: number;
+  text: string;
+  /** Characters of the line not sent. */
+  cut?: number;
 }
 
 /** A stack runner of a file and the definition it serves. */

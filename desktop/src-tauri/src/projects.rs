@@ -2153,7 +2153,20 @@ pub fn remove_project(
     projects: State<'_, Projects>,
     id: u32,
 ) -> Result<(), String> {
-    let mut inner = projects.store()?;
+    projects.remove_project(&registry, id)
+}
+
+impl Projects {
+    /// [`remove_project`]: the project's row, its running commands, and
+    /// what the app kept for it (its sources' records, the copies of its
+    /// trusted files, its run history).
+    pub fn remove_project(&self, registry: &Registry, id: u32) -> Result<(), String> {
+        let mut inner = self.store()?;
+        remove_locked(&mut inner, registry, id)
+    }
+}
+
+fn remove_locked(inner: &mut Inner, registry: &Registry, id: u32) -> Result<(), String> {
     // Removing a project is the user's own explicit act: what the app kept
     // for its sources goes with it at once (open or not, a saved verdict
     // would block its folder forever otherwise), including the records of
@@ -2196,6 +2209,9 @@ pub fn remove_project(
             inner.sources.forget_launched(&root, &name);
         }
         inner.sources.forget_project(&root);
+        // The trust decision goes with the row, so the copies of the files
+        // it trusted go too.
+        crate::stack_trust::forget_kept_text(&root, declared.iter().map(|(n, d)| (n.as_str(), d)));
     }
     // The project's records go with its row; their run history goes with
     // them (the one removal path every record takes).

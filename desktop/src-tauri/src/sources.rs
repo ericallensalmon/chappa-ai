@@ -1086,22 +1086,27 @@ fn summary_of(
     summary.hash = hash;
     summary.previous = previous;
     if let Some(c) = &state.launch_content {
-        let kept = match &state.origin {
-            Origin::Launched { project_path, .. } => stack_core::gate_store::for_dir(project_path)
-                .ok()
-                .and_then(|g| {
-                    g.read(
-                        stack_core::gate_store::Scope::Project,
-                        &content_record(&state.key),
-                    )
-                    .ok()
-                    .flatten()
-                }),
-            Origin::Attached { .. } => None,
+        let (kept, copies) = match &state.origin {
+            Origin::Launched { project_path, .. } => {
+                let record = content_record(&state.key);
+                let kept: Option<stack_core::content_trust::ContentManifest> =
+                    stack_core::gate_store::for_dir(project_path)
+                        .ok()
+                        .and_then(|g| {
+                            g.read(stack_core::gate_store::Scope::Project, &record)
+                                .ok()
+                                .flatten()
+                        });
+                (
+                    kept,
+                    stack_core::content_diff::kept_copies(project_path, &record),
+                )
+            }
+            Origin::Attached { .. } => (None, None),
         };
         summary.files = c
             .set
-            .summary("The files it runs", true, kept.as_ref())
+            .summary("The files it runs", true, kept.as_ref(), copies.as_ref())
             .into_iter()
             .collect();
         summary.hold = Some(c.hold_summary());
@@ -2092,6 +2097,15 @@ impl Sources {
                 });
                 if let Err(e) = kept {
                     log::warn!("[sources] {key}: the trusted files' record was not kept: {e}");
+                }
+                if let Err(e) = stack_core::content_diff::keep_copies(
+                    project_path,
+                    &content_record(&key),
+                    &content.set.copies(),
+                ) {
+                    log::warn!(
+                        "[sources] {key}: the copies of the trusted files were not kept: {e}"
+                    );
                 }
             }
             state.trusted = true;
