@@ -2058,7 +2058,7 @@ export class App {
     // The section spawner names the project explicitly; the
     // workspace spawner keeps the fallback chain.
     const agentsSpawner = this.buildAgentSpawner((toolId) =>
-      void this.spawnAgent(toolId, this.expandedProjectId ?? undefined),
+      void this.spawnAgent(toolId, this.expandedProjectId),
     );
     this.projectAgentSpawner = agentsSpawner;
     agentsHeader.append(agentsLabel, this.projectAgentCount, agentsSpawner.btn, agentsSpawner.menu);
@@ -2112,12 +2112,11 @@ export class App {
     this.newTermMenu.className = "chappa-new-term-menu";
     this.newTermMenu.style.display = "none";
     // The workspace New agent spawner (it rides the workspace AGENTS header
-    // built below): the ENABLED agent tools; a pick spawns into the expanded
-    // project (cwd + identity env) with an empty prompt. Built by the SHARED
-    // spawner builder — the project AGENTS section's spawner is the other
-    // instance — and the workspace one keeps its current binding behavior
-    // (the explicit project id is the section spawner's difference).
-    this.newAgentSpawner = this.buildAgentSpawner((toolId) => void this.spawnAgent(toolId), () => {
+    // built below): the ENABLED agent tools; a pick spawns a WORKSPACE agent
+    // (no project, whichever project is expanded) with an empty prompt. Built
+    // by the SHARED spawner builder — the project AGENTS section's spawner is
+    // the other instance, and the scope it passes is the only difference.
+    this.newAgentSpawner = this.buildAgentSpawner((toolId) => void this.spawnAgent(toolId, null), () => {
       this.hideNewTermMenu();
     });
     header.append(headerLabel, this.railCount, newTerm, this.newTermMenuBtn, this.newTermMenu);
@@ -5042,19 +5041,20 @@ export class App {
   }
 
   /**
-   * Spawn an agent from tool `toolId` into `projectId` — or, when omitted,
-   * the expanded project (cwd + the identity env's CHAPPA_AI_PROJECT_ID) —
-   * with an EMPTY prompt. Same panel path as a shell; the `spawn` seam (the
-   * project-process precedent) calls `spawn_agent` with the frames channel
-   * and keeps the response so the entry carries the agent block from the
-   * first render. The project AGENTS section's spawner names the
-   * project explicitly; the workspace spawner omits it (the
-   * fallback chain, unchanged).
+   * Spawn an agent from tool `toolId` into project `projectId` (cwd + the
+   * identity env's CHAPPA_AI_PROJECT_ID), or into the workspace when it is
+   * null, with an EMPTY prompt. Same panel path as a shell; the `spawn` seam
+   * (the project-process precedent) calls `spawn_agent` with the frames
+   * channel and keeps the response so the entry carries the agent block from
+   * the first render. Every caller names its scope: the project AGENTS
+   * section's spawner its project, the workspace spawner none. There is no
+   * fallback to the expanded project — an agent added from the workspace
+   * must not land in whichever project happens to be open.
    */
-  async spawnAgent(toolId: number, projectId?: number, launchAnyway?: string): Promise<ipc.SpawnAgentResponseDto | null> {
+  async spawnAgent(toolId: number, projectId: number | null = null, launchAnyway?: string): Promise<ipc.SpawnAgentResponseDto | null> {
     const tool = this.agentTools.byId(toolId);
     if (!tool) return null;
-    const project = projectId ?? this.expandedProjectId ?? undefined;
+    const project = projectId ?? undefined;
     const host = document.createElement("div");
     host.className = "chappa-panel-host";
     this.stack.appendChild(host);
@@ -9590,7 +9590,7 @@ export class App {
       btn.dataset.toolId = String(tool.id);
       btn.addEventListener("click", () => {
         this.hideAgentMenu();
-        void this.spawnAgent(tool.id, projectId ?? undefined);
+        void this.spawnAgent(tool.id, projectId);
       });
     }
     if (tools.length === 0) {

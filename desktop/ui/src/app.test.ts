@@ -5436,9 +5436,9 @@ describe("App agents", () => {
     await app.mount();
     await app.openProject(1);
     await FLUSH();
-    const resp = await app.spawnAgent(3);
+    const resp = await app.spawnAgent(3, 1);
     await FLUSH();
-    // The request named the expanded project and the entry remembers it.
+    // The request named the project and the entry remembers it.
     const req = (api.spawnAgent as ReturnType<typeof vi.fn>).mock.calls[0][0] as ipc.SpawnAgentRequestDto;
     expect(req.project_id).toBe(1);
     const agentId = resp!.term_id;
@@ -5783,7 +5783,7 @@ describe("App project AGENTS section", () => {
     const { root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
-    const resp = await app.spawnAgent(3);
+    const resp = await app.spawnAgent(3, 1);
     await FLUSH();
     const agentId = resp!.term_id;
 
@@ -5828,7 +5828,7 @@ describe("App project AGENTS section", () => {
     const { root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
-    await app.spawnAgent(3);
+    await app.spawnAgent(3, 1);
     await FLUSH();
     expect(agentRows(root).length).toBe(1);
     expect(railRows(root).some((r) => r.classList.contains("agent"))).toBe(false);
@@ -5888,7 +5888,7 @@ describe("App project AGENTS section", () => {
     root.remove();
   });
 
-  it("the section spawner spawns with THAT project's id; the workspace spawner keeps its current binding", async () => {
+  it("the section spawner spawns with THAT project's id; the workspace spawner adds an unbound workspace agent", async () => {
     const { api, root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
@@ -5918,17 +5918,24 @@ describe("App project AGENTS section", () => {
     expect(agentsSection(root).querySelector<HTMLElement>(".chappa-new-agent-menu")!.style.display).toBe("none");
     const wsMenu = root.querySelector<HTMLElement>(".chappa-workspace-agents .chappa-new-agent-menu")!;
     expect(wsMenu.style.display).toBe("block");
-    // The workspace spawner keeps the binding (the expanded project,
-    // via its fallback chain) — the same id, a different code path.
+    // The workspace spawner adds a WORKSPACE agent: no project, even with
+    // one expanded — it must not land in whichever project is open.
     wsMenu.querySelector<HTMLButtonElement>(".chappa-new-agent-option")!.click();
     await FLUSH();
     const req2 = (api.spawnAgent as ReturnType<typeof vi.fn>).mock.calls[1][0] as ipc.SpawnAgentRequestDto;
     expect(req2.agent_tool_id).toBe(3);
-    expect(req2.project_id).toBe(1);
-    // Both bound agents listed under the section; both counts follow.
-    expect(agentRows(root).length).toBe(2);
-    expect(agentsSection(root).querySelector(".chappa-subsection-count")?.textContent).toBe("2/2");
-    expect(railRows(root).some((r) => r.classList.contains("agent"))).toBe(false);
+    expect(req2.project_id ?? null).toBeNull();
+    // The section keeps only its own agent; the new one sits in the
+    // workspace AGENTS list, unbound.
+    expect(agentRows(root).length).toBe(1);
+    expect(agentsSection(root).querySelector(".chappa-subsection-count")?.textContent).toBe("1/1");
+    const wsAgents = root.querySelectorAll<HTMLElement>(".chappa-workspace-agent-list .chappa-rail-item");
+    expect(wsAgents.length).toBe(1);
+    const entries = (app as unknown as { entries: Map<number, RailEntry> }).entries;
+    const unbound = [...entries.values()].filter((e) => e.kind === "agent" && e.agent?.projectId === null);
+    expect(unbound.length).toBe(1);
+    // And it is the pane in front, so the switcher names the workspace.
+    expect(root.querySelector(".chappa-project-switcher")?.textContent).toBe("Workspace");
     panelDispose(app);
     root.remove();
   });
@@ -5957,7 +5964,7 @@ describe("App project AGENTS section", () => {
     const { root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
-    const resp = await app.spawnAgent(3);
+    const resp = await app.spawnAgent(3, 1);
     await FLUSH();
     const agentId = resp!.term_id;
     // The badge rule: shown while HIDDEN — activate the mount shell
