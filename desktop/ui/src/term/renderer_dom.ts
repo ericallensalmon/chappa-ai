@@ -22,7 +22,8 @@
 import { CELL_FLAGS, type Frame, type Range, type CellStore } from "./protocol";
 import { cssFontFamily } from "./atlas";
 import type { TermLook } from "./look";
-import type { RendererMetrics, TermRenderer } from "./renderer";
+import type { RendererMetrics, TermRenderer, TextStyle } from "./renderer";
+import { ContrastCache } from "./contrast";
 
 export interface DomRendererOptions {
   /** The container is turned into the terminal viewport. */
@@ -169,6 +170,8 @@ export class DomRenderer implements TermRenderer {
   private focused = true;
   /** Last frame, kept so focus() can repaint the cursor immediately. */
   private lastFrame: Frame | null = null;
+  /** The minimum-contrast memo cell colours are drawn through. */
+  private readonly contrast = new ContrastCache();
 
   constructor(opts: DomRendererOptions) {
     this.opts = opts;
@@ -246,6 +249,16 @@ export class DomRenderer implements TermRenderer {
 
   setLook(look: TermLook): void {
     this.opts.defaultBg = look.defaultBg;
+  }
+
+  /** A new minimum contrast repaints every row from the retained cells. The
+   *  coverage exponent shapes GPU glyph coverage; the browser's own text
+   *  stack draws these glyphs, so it does not apply here. */
+  setTextStyle(style: TextStyle): void {
+    if (!this.contrast.setRatio(style.minimumContrast)) return;
+    for (let row = 0; row < this.store.rows; row++) {
+      if (this.rowEls[row]) this.rebuildRow(row);
+    }
   }
 
   dispose(): void {
@@ -353,7 +366,8 @@ export class DomRenderer implements TermRenderer {
     for (let col = 0; col < this.store.cols; col++) {
       const idx = base + col;
       if (this.store.flags[idx] & CELL_FLAGS.wideSpacer) continue;
-      const s = styleFromFlags(this.store.fg[idx], this.store.bg[idx], this.store.flags[idx], this.opts);
+      const bg = this.store.bg[idx];
+      const s = styleFromFlags(this.contrast.adjust(this.store.fg[idx], bg), bg, this.store.flags[idx], this.opts);
       if (!current || !styleEquals(s, current.style)) {
         flush();
         const span = document.createElement("span");

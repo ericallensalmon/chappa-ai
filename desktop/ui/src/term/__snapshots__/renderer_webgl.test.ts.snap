@@ -89,6 +89,9 @@ in vec2 v_uv;
 flat in float f_page;
 flat in vec4 f_fg;
 flat in float f_flags;
+// The text-contrast setting: 1.0 draws coverage as rasterized, larger values
+// sharpen it (see below).
+uniform float u_coverage_exp;
 out vec4 fragColor;
 void main() {
   vec4 texel = texture(u_atlas, vec3(v_uv, f_page));
@@ -101,11 +104,11 @@ void main() {
   } else {
     // Grayscale-AA coverage composited with naive sRGB alpha blending makes
     // light-on-dark text bloom about a weight step bolder than the same
-    // font in the DOM (whose text stack gamma-corrects). Sharpen the
-    // coverage curve to compensate — the ghostty/kitty-style correction
-    // (host-run: GL text read a weight step bolder than the same
-    // font rendered by the DOM path).
-    a = pow(a, 1.45);
+    // font in the DOM (whose text stack gamma-corrects). Sharpening the
+    // coverage curve compensates; how much is the text-contrast setting,
+    // because thin faces at small sizes come out too light under the
+    // steepest curve while heavier ones need it.
+    a = pow(a, u_coverage_exp);
     // The page holds premultiplied white (r=g=b=a), so premultiplying the
     // straight fg tint by the corrected coverage gives the tinted glyph.
     fragColor = vec4(f_fg.rgb * a, a);

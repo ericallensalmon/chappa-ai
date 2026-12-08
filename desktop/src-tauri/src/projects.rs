@@ -1182,6 +1182,7 @@ fn spawn_process(
         project_id,
         name.to_owned(),
         proc.generation,
+        is_source,
     );
     let record_id = record.as_ref().map(|r| r.record_id.clone());
     // The entry is this project's command from birth (never a plain
@@ -1268,8 +1269,12 @@ fn make_exit_handler(
     project_id: u32,
     process_name: String,
     spawn_generation: u32,
+    is_source: bool,
 ) -> ExitHandler {
-    Arc::new(move |_term_id, code, success| {
+    Arc::new(move |term_id, code, success| {
+        // A source's last output, read before any lock is taken: a start
+        // that failed shows it in its error.
+        let tail = is_source.then(|| source_exit_tail(&registry, term_id));
         let restart_plan = {
             let mut inner = match projects.lock() {
                 Ok(inner) => inner,
@@ -1299,27 +1304,28 @@ fn make_exit_handler(
                 .lifecycle
                 .on(ProcessEvent::Exited { success }, now_ms());
             emit_status(&app, project_id, &process_name, status, code, proc.term_id);
-            source_gone(
-                &sources,
-                &root,
-                &process_name,
-                &proc.def,
-                &match code {
-                    Some(code) => format!("exited with code {code}"),
-                    None => "exited".to_owned(),
-                },
-            );
             // Restartable: auto_restart is set, this exit is not a user stop
             // (term_id would already be gone — stop takes it), and the process
             // isn't in the stopped state. The generation captured here is the
             // contract the scheduled respawn checks after the backoff sleep.
-            let plan = if proc.def.auto_restart
-                && proc.lifecycle.status() != ProcessStatus::Stopped
-                && proc.term_id.is_some()
-            {
+            let restartable =
+                proc.lifecycle.status() != ProcessStatus::Stopped && proc.term_id.is_some();
+            let auto = proc.def.auto_restart && restartable;
+            // A source that failed to start is started once more, through
+            // the same respawn an auto_restart takes.
+            let retry = match &tail {
+                Some(tail) if proc.def.is_source() => {
+                    sources.process_exited(&root, &process_name, code, tail, !auto && restartable)
+                        == crate::sources::ExitOutcome::Retry
+                }
+                _ => false,
+            };
+            let plan = if auto {
                 let delay = proc.backoff.delay();
                 proc.backoff.record_failure();
                 Some((delay, proc.generation))
+            } else if retry {
+                Some((crate::sources::START_RETRY_DELAY, proc.generation))
             } else {
                 None
             };
@@ -3341,6 +3347,16 @@ fn stop_locked(inner: &mut Inner, registry: &Registry, app: &AppHandle, id: u32,
     let exit_code = proc.exit_code;
     inner.notify_changed();
     emit_status(app, id, name, status, exit_code, None);
+}
+
+/// The last lines a source's terminal shows after its process exited (its
+/// error output and normal output are one stream there), bounded.
+pub(crate) fn source_exit_tail(registry: &Registry, term_id: TermId) -> crate::sources::OutputTail {
+    let rows = registry
+        .handle(term_id)
+        .map(|handle| handle.dump_text(crate::sources::start_exit::EXIT_TAIL_LINES * 2))
+        .unwrap_or_default();
+    crate::sources::OutputTail::from_rows(rows)
 }
 
 /// Tell the source registry that a `source:` command's process is gone, so

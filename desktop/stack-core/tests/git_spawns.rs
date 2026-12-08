@@ -5,6 +5,11 @@
 //!
 //! Test code is exempt (it sets repositories up with a plain git on
 //! purpose): `tests/` folders, `tests.rs` files and `#[cfg(test)]` modules.
+//!
+//! The check covers each crate's `src/`, which is what the app runs. Build
+//! scripts and their helpers under a crate's `build/` folder are out of
+//! scope: they run at build time, on the builder's own checkout, never in
+//! a folder an agent can write while the app runs.
 
 use regex::Regex;
 use std::fs;

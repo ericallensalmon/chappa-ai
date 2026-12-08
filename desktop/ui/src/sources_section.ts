@@ -2,7 +2,7 @@
 // label, where it comes from, its status and last error, the views it
 // serves with their freshness), a Trust button that opens the trust dialog
 // for a source awaiting review, Detach for attached ones, the per-view hide
-// switches, and the attach line (address + token file) for a server started
+// switches, Restart for a launched source that is down, and the attach line (address + token file) for a server started
 // elsewhere. A trusted source serving Work also gets its key-match line:
 // whether its item keys join pull requests that mention them in a branch
 // or title, and the pattern that finds them.
@@ -60,12 +60,16 @@ export interface SourcesSectionOptions {
   store: SourcesStore;
   /** Where the trust dialog mounts. Defaults to document.body. */
   modalContainer?: HTMLElement;
+  /** Restart a launched source's command the way its row's Restart does.
+   *  Absent: a source that is down offers no Restart here. */
+  restart?: (source: Source) => Promise<void>;
 }
 
 export class SourcesSection {
   readonly element: HTMLDivElement;
   private readonly store: SourcesStore;
   private readonly modalContainer: HTMLElement;
+  private readonly restartSource: ((source: Source) => Promise<void>) | null;
   private readonly list: HTMLDivElement;
   private readonly error: HTMLDivElement;
   private readonly hideToggles = new Map<RailView, HTMLInputElement>();
@@ -78,6 +82,7 @@ export class SourcesSection {
   constructor(opts: SourcesSectionOptions) {
     this.store = opts.store;
     this.modalContainer = opts.modalContainer ?? document.body;
+    this.restartSource = opts.restart ?? null;
     this.element = document.createElement("div");
     this.element.className = "chappa-sources-section";
 
@@ -336,6 +341,26 @@ export class SourcesSection {
       err.textContent = source.lastError;
       err.dataset.role = "lastError";
       row.appendChild(err);
+      // A launched source that is down is started again from here, by its
+      // command's own restart: the error offers what fixes it.
+      const restart = this.restartSource;
+      if (restart && source.status === "down" && source.origin.kind === "launched") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Restart";
+        btn.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
+        btn.dataset.action = "restartSource";
+        btn.addEventListener("click", () => {
+          btn.disabled = true;
+          void restart(source)
+            .then(() => this.showError(""))
+            .catch((e) => this.showError(String(e instanceof Error ? e.message : e)))
+            .finally(() => {
+              btn.disabled = false;
+            });
+        });
+        row.appendChild(btn);
+      }
     }
     if (source.warning) {
       const warn = document.createElement("div");

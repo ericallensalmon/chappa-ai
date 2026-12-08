@@ -118,6 +118,60 @@ describe("SourcesSection", () => {
     section.dispose();
   });
 
+  it("shows a failed start with its output and offers Restart through the command's restart", async () => {
+    const lastError =
+      "the source process exited with code 3 before answering the identity check (it was retried once, 2 s after it first exited)\nLast output:\nError: listen EADDRINUSE";
+    const api = fakeApi({
+      sources: [
+        source("feed", { status: "down", lastError, trusted: false, trust: null, manifestId: null, views: [] }),
+        source("ws", {
+          status: "down",
+          lastError: "the source process exited with code 1",
+          origin: { kind: "launched", project_id: null, project_path: "/code/chappa.workspace.yml", command: "ws-cmd" },
+        }),
+        source("starting", { status: "starting", lastError: "the source process exited with code 3 before answering the identity check; starting it once more in 2 s" }),
+        source("att", { status: "down", lastError: "not reachable", origin: { kind: "attached", addr: "127.0.0.1:7000", token_file: "/t" } }),
+        source("fine", {}),
+      ],
+      hiddenViews: [],
+    });
+    const store = new SourcesStore(api);
+    const restart = vi.fn(async (_s: Source) => {});
+    const section = new SourcesSection({ store, restart });
+    document.body.appendChild(section.element);
+    section.activate();
+    await FLUSH();
+    const [feed, ws, starting, att, fine] = rows(section);
+    expect(feed.querySelector('[data-role="lastError"]')?.textContent).toBe(lastError);
+    expect(feed.querySelector('[data-role="lastError"]')?.textContent).toContain("retried once");
+    expect(feed.querySelector('[data-role="lastError"]')?.textContent).toContain("Error: listen EADDRINUSE");
+    // Only a launched source that is down offers it: one starting again
+    // already restarts, an attached one runs elsewhere, a running one has
+    // no error.
+    expect(starting.querySelector('[data-action="restartSource"]')).toBeNull();
+    expect(att.querySelector('[data-action="restartSource"]')).toBeNull();
+    expect(fine.querySelector('[data-action="restartSource"]')).toBeNull();
+    feed.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    ws.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    await FLUSH();
+    expect(restart).toHaveBeenCalledTimes(2);
+    expect(restart.mock.calls[0][0].id).toBe("feed");
+    expect(restart.mock.calls[1][0].origin).toEqual({ kind: "launched", project_id: null, project_path: "/code/chappa.workspace.yml", command: "ws-cmd" });
+    // A restart that fails says why, inline.
+    restart.mockRejectedValueOnce(new Error("the project is not open"));
+    feed.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(section.element.querySelector('[data-role="sourcesError"]')?.textContent).toBe("the project is not open");
+    section.dispose();
+  });
+
+  it("offers no Restart when the pane has no way to restart", async () => {
+    const { section } = await mount({ sources: [source("broken", { status: "down", lastError: "the source process exited with code 1" })], hiddenViews: [] });
+    expect(rows(section)[0].querySelector('[data-action="restartSource"]')).toBeNull();
+    section.dispose();
+  });
+
   it("names the folder a source's trust covers on its row", async () => {
     const { section } = await mount({
       sources: [source("narrow", { trustFolder: "Trusted by the folder tools/status" }), source("plain")],

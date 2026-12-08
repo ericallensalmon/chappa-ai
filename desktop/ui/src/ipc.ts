@@ -214,6 +214,17 @@ export function openLogFolder(): Promise<void> {
   return call("open_log_folder");
 }
 
+/** Which build this is: the app's version and the commit it was built from
+ *  (a short hash, `-dirty` when the checkout had changes, or `unknown`). */
+export interface BuildInfo {
+  version: string;
+  commit: string;
+}
+
+export function buildInfo(): Promise<BuildInfo> {
+  return call<BuildInfo>("build_info");
+}
+
 /** The detail behind an internal error's reference, or null when the app
  *  no longer remembers it (it is still in the log file). */
 export function errorDetail(reference: string): Promise<string | null> {
@@ -1168,6 +1179,12 @@ export interface SettingsDto {
   /** Cell-height multiplier, 1.0..=1.8 in 0.1 steps (default 1.2). Cell height
    *  in CSS px = fontSize × lineHeight. */
   lineHeight: number;
+  /** How hard the GPU renderer sharpens glyph coverage (default "strong",
+   *  the curve it has always used). */
+  textContrast: TextContrast;
+  /** The contrast ratio terminal text keeps against its background, 1..=21
+   *  (default 1 = off). */
+  minimumContrast: number;
   /** Plant a prompt mark on every unmodified Enter outside the alt screen.
    *  Default FALSE — deliberately opt-in, it guesses. */
   syntheticPromptMarks: boolean;
@@ -1745,6 +1762,9 @@ export interface ProcessDefDto {
  *  with an error. */
 export type ActivityNotice = "output" | "prompts";
 
+/** Glyph coverage sharpening steps, weakest first. */
+export type TextContrast = "none" | "light" | "medium" | "strong";
+
 /** A `project://yml_reloaded` event: the project's chappa.yml was re-read
  *  (external edit, or our own write-back). `error` null = reloaded, re-fetch
  *  the rows; a string = the file no longer parses — show it, and every
@@ -2107,10 +2127,11 @@ export function readScratchpad(id: number): Promise<ScratchpadDto> {
 
 export type SourceStatusDto = "starting" | "needs_review" | "needs_update" | "up" | "down";
 
-/** Where a source comes from: a `source:` command of a project, or a server
- *  started elsewhere that was attached in Settings. */
+/** Where a source comes from: a `source:` command of a project (or of the
+ *  workspace file: `project_id` null), or a server started elsewhere that
+ *  was attached in Settings. */
 export type SourceOriginDto =
-  | { kind: "launched"; project_id: number; project_path: string; command: string }
+  | { kind: "launched"; project_id: number | null; project_path: string; command: string }
   | { kind: "attached"; addr: string; token_file: string };
 
 /** What the trust dialog shows. Trust covers exactly `hash`. */
