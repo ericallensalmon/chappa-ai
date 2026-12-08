@@ -358,9 +358,7 @@ impl ScriptVerb {
     pub fn default_timeout(self) -> Duration {
         let mins = |m: u64| Duration::from_secs(m * 60);
         match self {
-            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart | ScriptVerb::Seed => {
-                mins(15)
-            }
+            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart | ScriptVerb::Seed => mins(15),
             ScriptVerb::Stop | ScriptVerb::Down => mins(5),
             ScriptVerb::Rebuild => mins(60),
             ScriptVerb::Status => Duration::from_secs(20),
@@ -674,7 +672,8 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             Severity::Warning,
             Rule::MissingField,
             format!("{cpath}.seeds"),
-            "the `seed` script offers no seeds; list them under `seeds:` (name: what it puts in)".into(),
+            "the `seed` script offers no seeds; list them under `seeds:` (name: what it puts in)"
+                .into(),
         ),
         (false, false) => push(
             Severity::Error,

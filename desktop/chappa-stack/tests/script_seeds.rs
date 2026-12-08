@@ -148,7 +148,11 @@ fn the_item_page_lists_a_scripts_seeds_and_refuses_an_unknown_seed_name() {
     );
     for bad in ["app/bogus", "app/demo; rm -rf /", "app/-rf", "other/demo"] {
         let (status, body) = work_act(&src, "set-seeds", &json!({ "seeds": [bad] }));
-        assert_eq!((status, body["kind"].as_str()), (400, Some("bad-input")), "{bad}: {body}");
+        assert_eq!(
+            (status, body["kind"].as_str()),
+            (400, Some("bad-input")),
+            "{bad}: {body}"
+        );
     }
     assert!(item(&item_dir).data_seeds.is_empty());
     let (status, body) = work_act(&src, "set-seeds", &json!({ "seeds": ["app/demo"] }));
@@ -206,7 +210,10 @@ fn a_failing_seed_is_reported_on_the_item_and_leaves_the_stack_up() {
     let run = &item(&item_dir).seeds_run["app"];
     assert!(!run.ok);
     assert!(
-        run.error.as_deref().unwrap_or("").contains("exited with code 3"),
+        run.error
+            .as_deref()
+            .unwrap_or("")
+            .contains("exited with code 3"),
         "{run:?}"
     );
     let r = work_row(&src);

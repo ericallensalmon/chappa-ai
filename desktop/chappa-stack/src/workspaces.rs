@@ -2126,7 +2126,10 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
     // How each script component's seed script last went for this item.
     for (c, run) in &rec.seeds_run {
         if run.ok {
-            badges.push(badge(format!("{c}: seeds {}", run.seeds.join(", ")), "muted"));
+            badges.push(badge(
+                format!("{c}: seeds {}", run.seeds.join(", ")),
+                "muted",
+            ));
         } else {
             let mut b = badge(format!("{c}: seeds failed"), "bad");
             if let Some(why) = &run.error {

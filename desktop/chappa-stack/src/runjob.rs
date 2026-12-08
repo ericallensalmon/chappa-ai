@@ -1323,7 +1323,15 @@ fn run_script_seeds(
         }
         out.say(&format!("seeds for {component}: {}", names.join(", ")));
         let outcome = runner
-            .script_run_on(inst, &cache, &component, ScriptVerb::Seed, None, &[], &names)
+            .script_run_on(
+                inst,
+                &cache,
+                &component,
+                ScriptVerb::Seed,
+                None,
+                &[],
+                &names,
+            )
             .map_err(|e| e.to_string())
             .and_then(|run| {
                 run_script(
