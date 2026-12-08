@@ -475,11 +475,23 @@ mod windows {
             run_as: None,
         };
         let mut session = PtySession::spawn(&spec).expect("spawn");
-        // Keep the console's output moving.
+        // Keep the console's output moving, and answer its cursor-position
+        // query the way a terminal does: the console holds the child back
+        // until it has an answer.
         let mut reader = session.take_reader().unwrap();
+        let mut writer = session.writer().unwrap();
         std::thread::spawn(move || {
+            use std::io::Write as _;
             let mut buf = [0u8; 4096];
-            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                    let _ = writer.flush();
+                }
+            }
         });
         let root = session.process_id().expect("the child's pid");
         let job = session.job().expect("the child is in a job");
