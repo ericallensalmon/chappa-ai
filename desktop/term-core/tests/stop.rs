@@ -209,6 +209,104 @@ sleep 300;
         term.shutdown();
     }
 
+    /// A child whose parent exits (so it is re-parented away from the root)
+    /// and that clears its environment (so it no longer carries the run's
+    /// marker), but never leaves the session, ignoring the interrupt and the
+    /// hangup. Only its session still ties it to the run, and the stop
+    /// reaches it there.
+    #[test]
+    fn a_child_that_left_the_tree_and_its_marker_but_not_the_session_is_stopped() {
+        let dir = scratch("session");
+        let script = dir.join("orphan.pl");
+        let pidfile = dir.join("orphan.pid");
+        // The pid is written by the program that runs with the cleared
+        // environment, so the stop never meets the child still carrying
+        // the marker.
+        std::fs::write(
+            &script,
+            r#"my $pidfile = shift;
+defined(my $p = fork) or die "fork: $!"; exit 0 if $p;
+$SIG{INT} = 'IGNORE';
+$SIG{HUP} = 'IGNORE';
+exec('/usr/bin/env', '-i', '/bin/sh', '-c',
+     'echo $$ > "$0.tmp" && mv "$0.tmp" "$0"; exec sleep 300', $pidfile)
+    or die "exec: $!";
+"#,
+        )
+        .unwrap();
+        let (term, _rx) = spawn(
+            "sh",
+            &[
+                "-c",
+                "perl \"$0\" \"$1\"; echo ready; exec sleep 300",
+                &script.display().to_string(),
+                &pidfile.display().to_string(),
+            ],
+            marker("session"),
+        );
+        wait_for_text(&term, "ready");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let orphan = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the child never wrote its pid");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(identity_of(orphan).is_some(), "the child is running");
+        let end = term.stop(&Plan::native(), &StopControl::new());
+        let gone = gone_soon(orphan);
+        // Clean up after the test whatever it found.
+        unsafe { libc::kill(orphan as i32, libc::SIGKILL) };
+        assert!(
+            gone,
+            "the child still in the run's session outlived the stop"
+        );
+        // The root ends on the interrupt; the child only on the terminate.
+        assert_eq!(end, StopEnd::Terminate);
+        term.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pid guard against real processes: a run whose root is recorded
+    /// with another start time than the process now holding that pid (the
+    /// pid was reused) kills nothing, and the same run with the true
+    /// identity kills it.
+    #[test]
+    fn a_running_process_whose_identity_differs_from_the_runs_root_is_never_killed() {
+        use std::process::{Command, Stdio};
+        use term_core::stop::{kill_owned, Found};
+
+        let mut child = Command::new("sleep")
+            .arg("300")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let start = identity_of(pid).expect("the child's identity");
+        let impostor = Found {
+            pid,
+            start: start + 1,
+        };
+        kill_owned(&[(Some(impostor), None)]);
+        std::thread::sleep(Duration::from_millis(300));
+        if child.try_wait().unwrap().is_some() {
+            panic!("a process whose identity did not match was killed");
+        }
+        kill_owned(&[(Some(Found { pid, start }), None)]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("the process with the matching identity was not killed");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// What the stop counts as gone must hold nothing any more: a killed
     /// process that can no longer be read (on macOS that happens a little
     /// before its files are closed) reads as still exiting until its
@@ -354,6 +452,55 @@ mod windows {
             "the detached grandchild outlived the job"
         );
         term.shutdown();
+    }
+
+    /// The child is in its job from the start, and so is what it starts;
+    /// this process (the app) is not.
+    #[test]
+    fn a_child_and_what_it_starts_are_in_its_job() {
+        use std::io::Read as _;
+        use term_core::pty::PtySession;
+
+        let spec = PtySpec {
+            command: "cmd.exe".into(),
+            args: ["/c", "ping", "-n", "30", "127.0.0.1"]
+                .iter()
+                .map(|a| a.to_string())
+                .collect(),
+            cwd: None,
+            env: marker("job-member"),
+            cols: 100,
+            rows: 30,
+            handoff: None,
+            run_as: None,
+        };
+        let mut session = PtySession::spawn(&spec).expect("spawn");
+        // Keep the console's output moving.
+        let mut reader = session.take_reader().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let root = session.process_id().expect("the child's pid");
+        let job = session.job().expect("the child is in a job");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let held = loop {
+            let held = job.pids();
+            if held.contains(&root) && held.iter().any(|pid| *pid != root) {
+                break held;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the job holds {held:?}, the child is {root}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(
+            !held.contains(&std::process::id()),
+            "the app itself is in its child's job"
+        );
+        job.terminate();
+        let _ = session.wait();
     }
 
     #[test]

@@ -509,12 +509,21 @@ an_unconfirmed_enter_is_retried_once_and_never_onto_a_question_or_the_persons_ty
 a_swallowed_enter_is_retried_once_but_never_onto_a_question_or_the_persons_typing @unix
 # A stop signals only processes the run owns: never a pid whose identity
 # changed since it was found, never this app or pid 1; a child that left the
-# tree is found by the run's marker; agents and plain terminals get no grace.
+# tree is found by the run's marker, or on Unix by the session the root
+# leads, but a session is followed only while its leader is still the run's
+# root and never into a detached tree; on Windows the child and what it
+# starts are in its job and the app is not; agents and plain terminals get
+# no grace.
 a_reused_pid_is_never_signalled
 ownership_follows_the_tree_and_the_marker_and_rejects_reused_pids
 pid_one_is_never_owned
 a_child_that_left_the_session_is_found_by_its_marker_and_stopped @unix
 without_the_marker_an_escaped_child_is_out_of_reach @unix
+a_session_is_followed_only_while_its_leader_is_the_runs_root
+a_detached_tree_in_the_roots_session_is_not_the_runs
+a_child_that_left_the_tree_and_its_marker_but_not_the_session_is_stopped @unix
+a_running_process_whose_identity_differs_from_the_runs_root_is_never_killed @unix
+a_child_and_what_it_starts_are_in_its_job @windows
 agents_and_plain_terminals_stop_at_once
 # A source's cancel stops only the pane of its own running job, as the
 # app's job records name it: never another terminal, whatever the source
