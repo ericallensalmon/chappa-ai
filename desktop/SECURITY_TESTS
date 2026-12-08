@@ -134,6 +134,16 @@ a_file_link_outside_the_safe_types_gets_only_the_edit_verb
 a_type_without_an_edit_action_is_revealed_never_opened
 passive_types_open_and_other_platforms_reveal
 an_unregistered_type_reports_no_edit_action @windows
+# An agent never starts in the home folder or at a root without the person
+# confirming it in the app; a workspace agent starts in its own scratch
+# folder or one the person chose, never inside the app's own folders.
+an_agent_in_the_home_folder_or_a_root_is_refused
+only_the_persons_confirmation_starts_an_agent_in_home
+a_workspace_agent_folder_must_exist_and_stay_out_of_the_apps_folders
+the_scratch_folder_is_outside_the_apps_folders_and_owner_only
+a_workspace_agent_with_no_folder_starts_in_its_scratch_folder
+a_workspace_agent_starts_where_the_person_chose_but_never_in_the_apps_folders
+an_agent_at_a_root_is_refused_and_the_confirmation_is_not_on_the_wire
 plans_refuse_public_gateways_and_the_apps_own_ports
 the_relay_listens_only_for_a_trusted_definition_and_never_on_the_apps_port
 launch_env_carries_the_address_token_and_reserved_ports
@@ -726,6 +736,10 @@ sessions_are_listed_newest_first_and_only_plain_ids
 an_agent_records_known_sessions_come_from_its_tools_folder
 
 [ui]
+# The home-folder warning: Cancel is the default, and only its Start anyway
+# lets the launch start there.
+warns with Choose folder / Start anyway / Cancel, Cancel first
+reads what the refusal names and ignores other errors
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.
 adding a folder whose chappa.yml is the workspace file says so and offers the rename

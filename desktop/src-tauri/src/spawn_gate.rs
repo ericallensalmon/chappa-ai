@@ -4,9 +4,10 @@
 //! - **The person's terminals** are not gated: a terminal the person opens
 //!   is the person at a keyboard.
 //! - **Agents the person starts** get the folder check when a folder other
-//!   than the project root is named, then the data-safety and secret-scan
-//!   checks (the person may launch past an unfinished scan from the app's
-//!   own dialog).
+//!   than the project root is named (for a workspace agent, with no
+//!   project, any existing folder: see [`crate::start_folder`]), then the
+//!   data-safety and secret-scan checks (the person may launch past an
+//!   unfinished scan from the app's own dialog).
 //! - **Anything an agent starts**, terminal or agent alike, must start
 //!   inside the calling agent's own project roots (with no folder named it
 //!   starts in that project's root; an agent with no project must name a
@@ -137,6 +138,11 @@ impl SpawnGate for AppSpawnGate {
             None => None,
         };
         let cwd: Option<PathBuf> = match (working_dir, &project) {
+            // The person's workspace agent: the folder they chose, wherever
+            // it is (the spawn path keeps it out of the app's own folders).
+            (Some(dir), None) if !agent_caller => {
+                Some(crate::start_folder::person_folder(dir, &[])?)
+            }
             (Some(dir), _) => Some(
                 check_cwd(&self.projects.cwd_roots(project_id, None), dir)
                     .into_result()

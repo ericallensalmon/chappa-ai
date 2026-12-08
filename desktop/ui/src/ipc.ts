@@ -484,7 +484,9 @@ export interface SpawnAgentRequestDto {
   ephemeral?: boolean;
   /** Start in this folder instead of the project root. Must resolve inside
    *  a cwd root (the project's directory or one of its git worktrees, or a
-   *  trusted source's root); Rust refuses anything else with the reason. */
+   *  trusted source's root); a workspace agent (no project) may name any
+   *  existing folder outside the app's own. Rust refuses anything else, and
+   *  the home folder or a root unless confirmed, with the reason. */
   working_dir?: string;
   /** Extra environment over the tool's env (names `[A-Z_][A-Z0-9_]*`). */
   env?: Record<string, string>;
@@ -604,12 +606,22 @@ export function parseAgentCommand(line: string): Promise<ParsedAgentCommandDto> 
 /** `launchAnyway` is the person's note from the launch dialog's "Launch
  *  anyway": it lets this one launch past a secret scan that did not finish
  *  (Rust records it in the agent's journal; it is never an acknowledgement). */
+/** `startInHome` is the person's "Start anyway" from the home-folder
+ *  warning: it lets this one launch start in the home folder or at a root,
+ *  which Rust otherwise refuses. */
 export function spawnAgent(
   req: SpawnAgentRequestDto,
   frames: Channel<ArrayBuffer | number[]>,
   launchAnyway?: string | null,
+  startInHome?: boolean,
 ): Promise<SpawnAgentResponseDto> {
-  return call("spawn_agent", { req, frames, launchAnyway: launchAnyway ?? null });
+  return call("spawn_agent", { req, frames, launchAnyway: launchAnyway ?? null, startInHome: startInHome ?? null });
+}
+
+/** The folder a workspace agent starts in when none is chosen (the app's
+ *  scratch folder for agents), or null when the app has none. */
+export function agentStartFolder(): Promise<string | null> {
+  return call("agent_start_folder");
 }
 
 // --- durable records ------------------------------------------------

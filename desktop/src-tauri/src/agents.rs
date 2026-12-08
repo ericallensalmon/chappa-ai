@@ -1987,10 +1987,14 @@ pub struct SpawnAgentRequest {
     pub ephemeral: bool,
     /// The folder to start in instead of the project root. It must resolve
     /// inside a cwd root (the project's directory or one of its git
-    /// worktrees — every open project's when there is no `project_id` — or
-    /// a folder a trusted source may use); anything else refuses the spawn
-    /// with the reason. Remembered on the record, so a start of the stopped
-    /// row lands in the same folder.
+    /// worktrees — every open project's when an agent token asks with no
+    /// `project_id` — or a folder a trusted source may use); anything else
+    /// refuses the spawn with the reason. The person's workspace agent (no
+    /// `project_id`) may name any existing folder outside the app's own, and
+    /// starts in its scratch folder when it names none. The home folder or
+    /// a root is refused unless the person confirmed it in the app (see
+    /// [`crate::start_folder`]). Remembered on the record, so a start of the
+    /// stopped row lands in the same folder.
     #[serde(default)]
     pub working_dir: Option<String>,
     /// Extra environment for the child, applied over the tool's own env
@@ -2011,6 +2015,12 @@ pub struct SpawnAgentRequest {
     /// Only the Tauri command sets it (never the control surface or MCP).
     #[serde(skip)]
     pub launch_anyway: Option<String>,
+    /// Internal: the person confirmed, in the app's own dialog, starting
+    /// THIS agent in the home folder or at a root. Only the Tauri command
+    /// sets it (never the control surface or MCP), so nothing an agent or a
+    /// caller of the control surface sends can start an agent there.
+    #[serde(skip)]
+    pub start_in_home: bool,
     /// Internal: continue a saved provider session instead of starting a
     /// fresh one (`records::Records::resume` sets it). Never on the wire.
     #[serde(skip)]
@@ -2162,6 +2172,54 @@ pub fn spawn_agent_with(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
     )?;
+    // The folder it starts in, decided before the launch gate scans it.
+    // A host agent's folder is what it reads (a container agent reads the
+    // container's), so only a host agent gets a scratch default and the
+    // home-folder check.
+    let host = tool.runtime.container().is_none();
+    let named = req
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned);
+    if !caller.is_agent() && req.project_id.is_none() {
+        match &named {
+            // The person's workspace agent: any folder outside the app's own.
+            Some(dir) => {
+                let private = ctx
+                    .registry
+                    .launch_files()
+                    .config()
+                    .map(|c| c.private)
+                    .unwrap_or_default();
+                crate::start_folder::person_folder(dir, &private)?;
+            }
+            // None named: its scratch folder, not the home folder.
+            None if host => {
+                if let Some(scratch) = ctx.registry.agent_scratch() {
+                    crate::start_folder::ensure_scratch(&scratch)?;
+                    req.working_dir = Some(crate::roots::display(&scratch));
+                }
+            }
+            None => {}
+        }
+    }
+    let folder = req
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| project.as_ref().map(|(_, root)| root.clone()));
+    if let Some(why) = crate::start_folder::start_refusal(
+        folder.as_deref(),
+        host,
+        req.start_in_home,
+        crate::start_folder::home_dir().as_deref(),
+    ) {
+        return Err(why);
+    }
     // The launch gate, keyed on the folder and the caller: the folder
     // check, then no new agent next to data that may be real (a stack
     // source's data-safety or secret-scan block covering the folder), then
@@ -3083,12 +3141,15 @@ pub async fn spawn_agent(
     mut req: SpawnAgentRequest,
     frames: Channel<InvokeResponseBody>,
     launch_anyway: Option<String>,
+    start_in_home: Option<bool>,
 ) -> Result<SpawnAgentResponse, String> {
-    // The launch dialog's "Launch anyway" (a confirm with a required note):
-    // only this webview command carries it.
+    // The launch dialog's "Launch anyway" (a confirm with a required note)
+    // and the home-folder dialog's "Start anyway": only this webview
+    // command carries them.
     req.launch_anyway = launch_anyway
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty());
+    req.start_in_home = start_in_home.unwrap_or(false);
     let (registry, tools, settings, projects, records) = (
         registry.inner().clone(),
         tools.inner().clone(),

@@ -764,6 +764,9 @@ pub struct Registry {
     /// Where this run's control surface answers (`http://ip:port`), once it
     /// is serving: handed to every row given an agent token, beside it.
     control_url: Arc<Mutex<Option<String>>>,
+    /// The folder a workspace agent starts in when the person names none
+    /// (set once at app setup; see [`crate::start_folder`]).
+    agent_scratch: Arc<Mutex<Option<PathBuf>>>,
 }
 
 /// Who a spawn is for and what the launch gate said about it.
@@ -814,6 +817,7 @@ impl Registry {
             launch_files: LaunchFiles::default(),
             spawn_gate: Arc::default(),
             control_url: Arc::default(),
+            agent_scratch: Arc::default(),
         }
     }
 
@@ -844,6 +848,19 @@ impl Registry {
     /// The launch files of live agent rows ([`crate::launch_deny`]).
     pub fn launch_files(&self) -> &LaunchFiles {
         &self.launch_files
+    }
+
+    /// Set the workspace agents' scratch folder ([`crate::start_folder`]).
+    pub fn set_agent_scratch(&self, dir: PathBuf) {
+        *self.agent_scratch.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    /// The workspace agents' scratch folder, `None` until the app set one.
+    pub fn agent_scratch(&self) -> Option<PathBuf> {
+        self.agent_scratch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The gate the spawn path runs for a spawn that brings no pass.

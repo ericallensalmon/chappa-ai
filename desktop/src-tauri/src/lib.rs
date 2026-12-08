@@ -51,6 +51,7 @@ pub mod sources;
 pub mod spawn_gate;
 pub mod stack_bind;
 pub mod stack_trust;
+pub mod start_folder;
 pub mod startup_questions;
 pub mod stats;
 pub mod stop_plans;
@@ -227,6 +228,15 @@ pub fn run() {
                 dirs.private.clone(),
                 dirs.data.join(launch_deny::LAUNCH_SUBDIR),
             );
+            // Where a workspace agent starts when the person names no
+            // folder: its own scratch folder, never the home folder.
+            match start_folder::scratch_for(&dirs.data, &dirs.private) {
+                Some(dir) => app.state::<Registry>().set_agent_scratch(dir),
+                None => log::error!(
+                    "[agents] no scratch folder for workspace agents beside {}",
+                    dirs.data.display()
+                ),
+            }
             // Load `<app-config>/settings.json` BEFORE the projects
             // store: project spawns read the execution profile out of it.
             let settings = app.state::<SettingsState>();
@@ -439,6 +449,7 @@ pub fn run() {
         open_path::home_dir,
         open_path::resolve_path,
         open_path::open_in_editor,
+        start_folder::agent_start_folder,
         projects::list_projects,
         projects::add_project,
         item_project::work_item_project,
@@ -566,6 +577,7 @@ pub fn run() {
         open_path::home_dir,
         open_path::resolve_path,
         open_path::open_in_editor,
+        start_folder::agent_start_folder,
         projects::list_projects,
         projects::add_project,
         item_project::work_item_project,
