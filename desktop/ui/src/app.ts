@@ -84,7 +84,7 @@ import {
 } from "./record_pane";
 import { firstLine } from "./markdown";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
-import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type SourcesStore } from "./sources_store";
+import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type Source, type SourcesStore } from "./sources_store";
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
@@ -4826,6 +4826,7 @@ export class App {
         projects: this.projectsSettingsApi(),
         workspace: this.workspaceSettingsApi(),
         sources: this.sources,
+        restartSource: (source) => this.restartSource(source),
         onClose: () => {
           this.gear.classList.remove("open");
           if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
@@ -6783,6 +6784,15 @@ export class App {
       this.stopWaiters.set(row, waiters);
       setTimeout(resolve, STOP_WAIT_MS);
     });
+  }
+
+  /** Settings ▸ Sources' Restart: the source's command restarts the way its
+   *  row's Restart does (a workspace command, or a project's process). */
+  private async restartSource(source: Source): Promise<void> {
+    const o = source.origin;
+    if (o.kind !== "launched") return;
+    if (o.project_id === null) await this.restartWorkspace(o.command);
+    else await this.restartProcess(o.project_id, o.command);
   }
 
   /** Restart = stop if live, then start (a stopped process just starts).
