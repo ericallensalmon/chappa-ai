@@ -77,6 +77,17 @@ export class NotifyCenter {
     return this.ring;
   }
 
+  /** Rewrite a recorded entry in place with a newer event that is the same
+   *  moment (a text notification right after its bell): it keeps its place
+   *  and its read state, so the unread count does not move. False when the
+   *  entry is no longer held (cleared, or fallen off the ring). */
+  replace(entry: CenterEntry, input: CenterEntryInput): boolean {
+    if (!this.ring.includes(entry)) return false;
+    Object.assign(entry, input, { ts: this.now(), read: entry.read });
+    this.notify();
+    return true;
+  }
+
   get unread(): number {
     let n = 0;
     for (const e of this.ring) if (!e.read) n += 1;

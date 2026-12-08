@@ -2434,7 +2434,19 @@ function levelOptions(app: App): HTMLButtonElement[] {
   ];
 }
 
-async function openedProject(over?: Parameters<typeof projectApi>[0]) {
+/** A hand-moved clock for tests that send several bells or notifications to
+ *  one terminal: events closer than the merge window are one event. */
+function testClock(): { now: () => number; advance: (ms: number) => void } {
+  let t = Date.now();
+  return {
+    now: () => t,
+    advance: (ms) => {
+      t += ms;
+    },
+  };
+}
+
+async function openedProject(over?: Parameters<typeof projectApi>[0], now?: () => number) {
   const { api, calls } = projectApi(over);
   const root = document.createElement("div");
   document.body.appendChild(root);
@@ -2443,6 +2455,7 @@ async function openedProject(over?: Parameters<typeof projectApi>[0]) {
     api,
     confirm: async () => false,
     confirmProjectTrust: async () => false,
+    ...(now ? { now } : {}),
   });
   await app.mount();
   await app.newShell(); // blank start: spawn the mount shell explicitly
@@ -2786,7 +2799,8 @@ describe("App notification levels — the event path", () => {
   });
 
   it("resolves a process terminal override → project default → 'all'", async () => {
-    const { calls, root, app } = await openedProject();
+    const clock = testClock();
+    const { calls, root, app } = await openedProject(undefined, clock.now);
     const rows = projectRows(root);
     click(rowButton(rows[1], "Start"));
     await FLUSH();
@@ -2805,6 +2819,7 @@ describe("App notification levels — the event path", () => {
     contextMenu(rows[0]);
     root.querySelector<HTMLButtonElement>(".chappa-row-submenu-toggle")!.click();
     submenuItems(root)[1].click(); // "All"
+    clock.advance(3000); // a separate bell, not the tail of the last one
     d.applyBell(bellEvent(1));
     expect(calls.osNotify).toEqual([["import + summarize on open", "Bell"]]);
 
@@ -2813,8 +2828,11 @@ describe("App notification levels — the event path", () => {
     root.querySelector<HTMLButtonElement>(".chappa-row-submenu-toggle")!.click();
     submenuItems(root)[2].click(); // "Important"
     calls.osNotify.length = 0;
+    clock.advance(3000);
     d.applyBell(bellEvent(1));
     expect(calls.osNotify).toEqual([]);
+    // Right after the bell: one event, and the text still toasts (the bell
+    // did not).
     d.applyNotify(notifyEvent(1, "", "tests failed"));
     expect(calls.osNotify).toEqual([["import + summarize on open", "tests failed"]]);
     panelDispose(app);
@@ -2824,9 +2842,11 @@ describe("App notification levels — the event path", () => {
   it("a PLAIN SHELL resolves to the active project's default (chappa-ai decision)", async () => {
     // Project-less terminals resolve to the open project's default, so
     // silencing a project silences the shell sitting next to it.
-    const { calls, root, app } = await openedProject({
-      projects: [{ id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: "none" }],
-    });
+    const clock = testClock();
+    const { calls, root, app } = await openedProject(
+      { projects: [{ id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: "none" }] },
+      clock.now,
+    );
     const d = drive(app);
     // Unfocused = the OS-toast path (focused banners instead).
     d.windowFocused = false;
@@ -2840,6 +2860,7 @@ describe("App notification levels — the event path", () => {
     // Raise the project default to All: the same shell now toasts.
     app.openEditPane(1);
     levelOptions(app)[0].click();
+    clock.advance(3000);
     d.applyBell(bellEvent(900));
     expect(calls.osNotify).toEqual([["shell", "Bell"]]);
     panelDispose(app);
@@ -3185,6 +3206,7 @@ async function multiProject(opts: {
   processes?: ipc.ProjectProcessDto[];
   confirmProjectClose?: (name: string, running: string[]) => Promise<boolean>;
   settings?: AppOptions["settings"];
+  now?: () => number;
 } = {}) {
   const projects = opts.projects ?? [
     { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
@@ -3210,6 +3232,7 @@ async function multiProject(opts: {
     confirmProjectTrust: async () => false,
     confirmProjectClose: opts.confirmProjectClose,
     ...(opts.settings ? { settings: opts.settings } : {}),
+    ...(opts.now ? { now: opts.now } : {}),
   });
   await app.mount();
   await app.newShell(); // blank start: the mount shell (900)
@@ -3304,7 +3327,9 @@ describe("App multi-project rail", () => {
   });
 
   it("plain workspace shells re-resolve to the newly EXPANDED project's default", async () => {
+    const clock = testClock();
     const { calls, root, app } = await multiProject({
+      now: clock.now,
       projects: [
         { id: 1, name: "quiet", path: "/p/quiet", icon: null, notificationLevel: "none" },
         { id: 2, name: "loud", path: "/p/loud", icon: null, notificationLevel: null },
@@ -3326,6 +3351,7 @@ describe("App multi-project rail", () => {
     // resolves 'none': badge only.
     await app.openProject(1);
     expect(calls.openProject).toEqual([1, 2]);
+    clock.advance(3000);
     d.applyBell(bellEvent(900));
     expect(calls.osNotify).toEqual([["shell", "Bell"]]);
     panelDispose(app);
@@ -4077,6 +4103,186 @@ const drawerRows = (root: HTMLElement): HTMLElement[] => [
   ...root.querySelectorAll<HTMLElement>(".chappa-drawer-row"),
 ];
 
+describe("App notifications — a bell and a text sent together are one event", () => {
+  /** Term 1 (the auto-started process) is active; the mount shell 900 and
+   *  the started second command's terminal are hidden. */
+  async function merging(level: ipc.ProjectInfoDto["notificationLevel"] = null) {
+    const clock = testClock();
+    const opened = await openedProject(
+      { projects: [{ id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: level }] },
+      clock.now,
+    );
+    const d = drive(opened.app);
+    d.windowFocused = false;
+    return { ...opened, clock, d };
+  }
+
+  it("text right after a bell replaces the bell's entry: one entry, one toast, one unread", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    clock.advance(1500);
+    d.applyNotify(notifyEvent(900, "cargo", "waiting for your input"));
+    // All: the bell already toasted, so the text does not toast again.
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    const entries = centerOf(app).entries;
+    expect(entries.length).toBe(1);
+    expect(entries[0]).toMatchObject({ kind: "notify", title: "cargo", body: "waiting for your input", read: false });
+    expect(bellCount(root).textContent).toBe("1");
+    expect(root.querySelectorAll(".chappa-rail-bell").length).toBe(1);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a bell right after text adds nothing", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    clock.advance(1999);
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["cargo", "done"]]);
+    expect(centerOf(app).entries.map((e) => e.title)).toEqual(["cargo"]);
+    expect(bellCount(root).textContent).toBe("1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("repeated bells collapse into the first; a lone bell still reads Bell", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    clock.advance(500);
+    d.applyBell(bellEvent(900));
+    clock.advance(500);
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    expect(centerOf(app).entries.map((e) => [e.kind, e.body])).toEqual([["bell", "Bell"]]);
+    expect(bellCount(root).textContent).toBe("1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("at the window's edge they are two events again", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    clock.advance(2000);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(calls.osNotify).toEqual([
+      ["shell", "Bell"],
+      ["cargo", "done"],
+    ]);
+    expect(centerOf(app).entries.map((e) => e.kind)).toEqual(["notify", "bell"]);
+    clock.advance(2000);
+    d.applyBell(bellEvent(900));
+    expect(centerOf(app).entries.length).toBe(3);
+    expect(bellCount(root).textContent).toBe("3");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("different terminals never merge", async () => {
+    const { calls, root, app, d } = await merging();
+    const rows = projectRows(root);
+    click(rowButton(rows[1], "Start")); // term 2 takes the view; term 1 hides
+    await FLUSH();
+    d.applyBell(bellEvent(900));
+    d.applyNotify(notifyEvent(1, "cargo", "done"));
+    d.applyBell(bellEvent(1));
+    expect(calls.osNotify).toEqual([
+      ["shell", "Bell"],
+      ["cargo", "done"],
+    ]);
+    expect(centerOf(app).entries.map((e) => [e.termId, e.kind])).toEqual([
+      [1, "notify"],
+      [900, "bell"],
+    ]);
+    expect(bellCount(root).textContent).toBe("2");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("Important: the bell only badges, so the text that follows it is the one toast", async () => {
+    const { calls, root, app, clock, d } = await merging("important");
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([]);
+    clock.advance(800);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(calls.osNotify).toEqual([["cargo", "done"]]);
+    clock.advance(800);
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["cargo", "done"]]);
+    expect(centerOf(app).entries.map((e) => e.title)).toEqual(["cargo"]);
+    expect(bellCount(root).textContent).toBe("1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("None: no toast either way, still one silent entry", async () => {
+    const { calls, root, app, clock, d } = await merging("none");
+    d.applyBell(bellEvent(900));
+    clock.advance(100);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(calls.osNotify).toEqual([]);
+    expect(centerOf(app).entries.map((e) => e.kind)).toEqual(["notify"]);
+    expect(bellCount(root).textContent).toBe("1");
+    expect(root.querySelector(".chappa-rail-bell")).not.toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("focused window: the bell's banner turns into the text, no second banner", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.windowFocused = true;
+    d.applyBell(bellEvent(900));
+    expect(banners(root).length).toBe(1);
+    clock.advance(300);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    const cards = banners(root);
+    expect(cards.length).toBe(1);
+    expect(cards[0].querySelector(".chappa-banner-title")?.textContent).toBe("cargo");
+    expect(cards[0].querySelector(".chappa-banner-body")?.textContent).toBe("done");
+    expect(calls.osNotify).toEqual([]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("keeps the bell entry's place and read state", async () => {
+    const { root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    const center = centerOf(app);
+    const bell = center.entries[0];
+    center.markRead(bell);
+    clock.advance(500);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(center.entries[0]).toBe(bell);
+    expect(bell).toMatchObject({ title: "cargo", read: true });
+    expect(center.unread).toBe(0);
+    expect(bellCount(root).style.display).toBe("none");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a cleared center has nothing to replace: the text is recorded anew", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    centerOf(app).clear();
+    clock.advance(500);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(centerOf(app).entries.map((e) => e.title)).toEqual(["cargo"]);
+    // The bell's toast already went out; this is still the same moment.
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a program's notification title reads without its status symbol", async () => {
+    const { calls, root, app, d } = await merging();
+    d.applyNotify(notifyEvent(900, "✳ Fixing the parser", "waiting for your input"));
+    expect(calls.osNotify).toEqual([["Fixing the parser", "waiting for your input"]]);
+    expect(centerOf(app).entries[0].title).toBe("Fixing the parser");
+    panelDispose(app);
+    root.remove();
+  });
+});
+
 describe("App notifications — banners + center", () => {
   it("maps osNotify onto banner (focused) vs OS toast (unfocused); the center records both", async () => {
     // The routing matrix extension: decide() is unchanged; the CALLER splits
@@ -4255,7 +4461,8 @@ describe("App notifications — banners + center", () => {
   });
 
   it("the drawer opens from the footer bell, marks read, clears, and dismisses via the helper", async () => {
-    const { root, app } = await openedProject();
+    const clock = testClock();
+    const { root, app } = await openedProject(undefined, clock.now);
     // The bell sits in the rail footer NEXT TO the settings gear.
     expect(bellBtn(root).closest(".chappa-rail-footer")).toBe(
       root.querySelector(".chappa-rail-gear")!.closest(".chappa-rail-footer"),
@@ -4263,6 +4470,7 @@ describe("App notifications — banners + center", () => {
     const d = drive(app);
     d.windowFocused = false;
     d.applyBell(bellEvent(900));
+    clock.advance(3000); // two separate events, not one bell-and-text pair
     d.applyNotify(notifyEvent(900, "cargo", "done"));
     expect(bellCount(root).textContent).toBe("2");
     expect(bellCount(root).style.display).toBe("block");

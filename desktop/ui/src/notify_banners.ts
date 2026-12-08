@@ -96,20 +96,7 @@ export class NotifyBanners {
   show(entry: CenterEntry): void {
     const el = document.createElement("button");
     el.className = "chappa-banner";
-    const title = document.createElement("div");
-    title.className = "chappa-banner-title";
-    title.textContent = entry.title;
-    el.appendChild(title);
-    if (entry.body.trim() !== "" && entry.body !== entry.title) {
-      const body = document.createElement("div");
-      body.className = "chappa-banner-body";
-      body.textContent = entry.body;
-      el.appendChild(body);
-    }
-    const attrib = document.createElement("div");
-    attrib.className = "chappa-banner-attrib";
-    attrib.textContent = attributionText(entry, this.opts.projectLabel);
-    el.appendChild(attrib);
+    this.fill(el, entry);
 
     const card: BannerCard = { entry, el, timer: null };
     // preventDefault keeps the terminal textarea focused (the rail pattern);
@@ -138,6 +125,32 @@ export class NotifyBanners {
       this.overflow += 1;
     }
     this.renderMore();
+  }
+
+  /** Re-render the visible card for `entry` after its center entry was
+   *  rewritten in place (a text notification taking over its bell's
+   *  entry). No second card; nothing when the card is not showing. */
+  update(entry: CenterEntry): void {
+    const card = this.cards.find((c) => c.entry === entry);
+    if (card) this.fill(card.el, entry);
+  }
+
+  private fill(el: HTMLElement, entry: CenterEntry): void {
+    el.replaceChildren();
+    const title = document.createElement("div");
+    title.className = "chappa-banner-title";
+    title.textContent = entry.title;
+    el.appendChild(title);
+    if (entry.body.trim() !== "" && entry.body !== entry.title) {
+      const body = document.createElement("div");
+      body.className = "chappa-banner-body";
+      body.textContent = entry.body;
+      el.appendChild(body);
+    }
+    const attrib = document.createElement("div");
+    attrib.className = "chappa-banner-attrib";
+    attrib.textContent = attributionText(entry, this.opts.projectLabel);
+    el.appendChild(attrib);
   }
 
   /** Visible card count (tests). */
