@@ -983,6 +983,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "button[fontSizeUp] => width: 22px; height: 22px; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(214, 216, 220); font: 12px ui-monospace, monospace; cursor: pointer; padding: 0px; border: 1px solid rgb(38, 42, 49);",
     "div.chappa-segmented[lineHeight] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[textContrast] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "button.chappa-segmented-option => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(139, 148, 158); border-width: 0px 0px 2px; border-style: none none solid;",
     "div.chappa-segmented[minimumContrast] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-settings-block => padding: 10px 16px 12px;",
     "div.chappa-term-preview[termPreview] => position: relative; overflow: hidden; border-radius: 6px; background: rgb(24, 24, 24); max-width: 100%; width: 460px; height: 247.20000000000002px; border: 1px solid rgb(42, 44, 49);",

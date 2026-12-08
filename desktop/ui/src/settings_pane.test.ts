@@ -188,7 +188,7 @@ describe("SettingsPane — text contrast and the live preview", () => {
     const { pane, harness } = await makePane({ minimumContrast: 5 });
     const tc = control<HTMLElement>(pane, "textContrast");
     expect([...tc.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["None", "Light", "Medium", "Strong"]);
-    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Strong");
+    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Medium");
     tc.querySelectorAll<HTMLButtonElement>("button")[1].click();
     await Promise.resolve();
     expect(harness.saved()!.textContrast).toBe("light");

@@ -1209,11 +1209,11 @@ export interface SettingsDto {
   /** Cell-height multiplier, 1.0..=1.8 in 0.1 steps (default 1.2). Cell height
    *  in CSS px = fontSize × lineHeight. */
   lineHeight: number;
-  /** How hard the GPU renderer sharpens glyph coverage (default "strong",
-   *  the curve it has always used). */
+  /** How hard the GPU renderer sharpens glyph coverage (default "medium";
+   *  "strong" is the sharpest step). */
   textContrast: TextContrast;
   /** The contrast ratio terminal text keeps against its background, 1..=21
-   *  (default 1 = off). */
+   *  (1 = off, default 4.5). */
   minimumContrast: number;
   /** Plant a prompt mark on every unmodified Enter outside the alt screen.
    *  Default FALSE — deliberately opt-in, it guesses. */

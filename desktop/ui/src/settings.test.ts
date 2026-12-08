@@ -8,9 +8,11 @@ import {
   nearestMinimumContrast,
   TEXT_CONTRAST_EXPONENT,
   terminalFontStack,
+  textStyleOf,
   type Settings,
   type SettingsApi,
 } from "./settings";
+import { DEFAULT_TEXT_STYLE } from "./term/renderer";
 
 /** A fake Rust side. `canonical` models the clamping `set_settings` does — the
  *  whole point of the full-struct set contract is that its ANSWER wins. */
@@ -29,24 +31,34 @@ function fakeApi(
 }
 
 describe("text contrast and minimum contrast", () => {
-  it("default to today's curve and colours as sent", () => {
-    expect(defaultSettings().textContrast).toBe("strong");
-    expect(defaultSettings().minimumContrast).toBe(1);
+  // The same defaults are pinned on the Rust side (project_model settings).
+  it("default to the medium step and the 4.5:1 text ratio", () => {
+    expect(defaultSettings().textContrast).toBe("medium");
+    expect(defaultSettings().minimumContrast).toBe(4.5);
+    expect(TEXT_CONTRAST_EXPONENT.medium).toBe(1.3);
     expect(TEXT_CONTRAST_EXPONENT.strong).toBe(1.45);
     expect(TEXT_CONTRAST_EXPONENT.none).toBe(1);
+    // A renderer drawn before the settings arrive starts at the same style.
+    expect(DEFAULT_TEXT_STYLE).toEqual(textStyleOf(defaultSettings()));
+  });
+
+  it("load a saved strong step and a saved off ratio as saved", () => {
+    const s = clampSettings({ textContrast: "strong", minimumContrast: 1 });
+    expect(s.textContrast).toBe("strong");
+    expect(s.minimumContrast).toBe(1);
   });
 
   it("keep known steps, load anything else as the default, and clamp the ratio", () => {
     for (const step of ["none", "light", "medium", "strong"] as const) {
       expect(clampSettings({ textContrast: step }).textContrast).toBe(step);
     }
-    expect(clampSettings({ textContrast: "bold" as never }).textContrast).toBe("strong");
+    expect(clampSettings({ textContrast: "bold" as never }).textContrast).toBe("medium");
     expect(clampSettings({ minimumContrast: 4.5 }).minimumContrast).toBe(4.5);
     expect(clampSettings({ minimumContrast: 5.2 }).minimumContrast).toBe(5.2);
     expect(clampSettings({ minimumContrast: 0.5 }).minimumContrast).toBe(1);
     expect(clampSettings({ minimumContrast: 40 }).minimumContrast).toBe(21);
-    expect(clampSettings({ minimumContrast: NaN }).minimumContrast).toBe(1);
-    expect(clampSettings({ minimumContrast: "high" as never }).minimumContrast).toBe(1);
+    expect(clampSettings({ minimumContrast: NaN }).minimumContrast).toBe(4.5);
+    expect(clampSettings({ minimumContrast: "high" as never }).minimumContrast).toBe(4.5);
     expect(nearestMinimumContrast(5.2)).toBe(4.5);
     expect(nearestMinimumContrast(6)).toBe(7);
   });
