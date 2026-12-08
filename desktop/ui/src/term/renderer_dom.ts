@@ -22,7 +22,7 @@
 import { CELL_FLAGS, type Frame, type Range, type CellStore } from "./protocol";
 import { cssFontFamily } from "./atlas";
 import type { TermLook } from "./look";
-import type { RendererMetrics, TermRenderer, TextStyle } from "./renderer";
+import { DEFAULT_TEXT_STYLE, type RendererMetrics, type TermRenderer, type TextStyle } from "./renderer";
 import { ContrastCache } from "./contrast";
 
 export interface DomRendererOptions {
@@ -171,7 +171,7 @@ export class DomRenderer implements TermRenderer {
   /** Last frame, kept so focus() can repaint the cursor immediately. */
   private lastFrame: Frame | null = null;
   /** The minimum-contrast memo cell colours are drawn through. */
-  private readonly contrast = new ContrastCache();
+  private readonly contrast = new ContrastCache(DEFAULT_TEXT_STYLE.minimumContrast);
 
   constructor(opts: DomRendererOptions) {
     this.opts = opts;

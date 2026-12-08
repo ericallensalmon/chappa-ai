@@ -177,6 +177,9 @@ export interface TerminalApi {
     frames: ipc.Channel<ArrayBuffer | number[]>,
     sessionId?: string,
   ): Promise<ipc.ResumeRecordDto>;
+  /** The sessions an agent record's tool keeps for its folder, with the id
+   *  its last run saved (the session picker reads it). */
+  agentSessions?(recordId: string): Promise<ipc.AgentSessionsDto>;
   /** Remove a record and its run history (an attached terminal is closed
    *  first). */
   removeRecord(recordId: string): Promise<ipc.RemoveRecordDto>;
@@ -246,6 +249,7 @@ export const tauriApi: TerminalApi = {
   getRecordRuns: (recordId, limit) => ipc.getRecordRuns(recordId, limit),
   startRecord: (recordId, frames) => ipc.startRecord(recordId, frames),
   resumeRecord: (recordId, frames, sessionId) => ipc.resumeRecord(recordId, frames, sessionId),
+  agentSessions: (recordId) => ipc.agentSessions(recordId),
   removeRecord: (recordId) => ipc.removeRecord(recordId),
   updateAgentRecord: (recordId, patch) => ipc.updateAgentRecord(recordId, patch),
 };

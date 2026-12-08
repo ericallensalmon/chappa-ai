@@ -682,6 +682,11 @@ export interface RunHeadDto {
   summary?: string | null;
   summary_source?: SummarySource | null;
   session?: SessionDto | null;
+  /** The title the row's program last gave it (status symbols off). */
+  title?: string | null;
+  /** The run ended because the app quit or crashed, not because the
+   *  program exited or someone stopped it. */
+  interrupted?: boolean;
 }
 
 /** How a run summary arrived: the process printed `OSC 777;summary`, or
@@ -750,6 +755,31 @@ export interface RemoveRecordDto {
   kind: RecordKind;
   removed: boolean;
   runs_deleted: number;
+}
+
+/** One session a tool knows for an agent's folder. */
+export interface KnownSession {
+  session_id: string;
+  modified_ms: number;
+  /** The conversation's first prompt, shortened; empty when unknown. */
+  preview: string;
+}
+
+/** What the session list answers for one record. */
+export interface AgentSessionsDto {
+  /** False when the app cannot read this tool's sessions (another tool
+   *  type, an agent in a container or under another account). */
+  listable: boolean;
+  /** Newest first. */
+  sessions: KnownSession[];
+  /** The id the record's last run saved, if any. */
+  saved: string | null;
+}
+
+/** The sessions an agent record's tool keeps for the folder it works in,
+ *  with the id its last run saved. */
+export function agentSessions(recordId: string): Promise<AgentSessionsDto> {
+  return call("agent_sessions", { recordId });
 }
 
 /** Every stored record (project ones first) with its live binding. */
@@ -1186,11 +1216,11 @@ export interface SettingsDto {
   /** Cell-height multiplier, 1.0..=1.8 in 0.1 steps (default 1.2). Cell height
    *  in CSS px = fontSize × lineHeight. */
   lineHeight: number;
-  /** How hard the GPU renderer sharpens glyph coverage (default "strong",
-   *  the curve it has always used). */
+  /** How hard the GPU renderer sharpens glyph coverage (default "medium";
+   *  "strong" is the sharpest step). */
   textContrast: TextContrast;
   /** The contrast ratio terminal text keeps against its background, 1..=21
-   *  (default 1 = off). */
+   *  (1 = off, default 4.5). */
   minimumContrast: number;
   /** Plant a prompt mark on every unmodified Enter outside the alt screen.
    *  Default FALSE — deliberately opt-in, it guesses. */
@@ -1277,6 +1307,10 @@ export interface SettingsDto {
   /** Seconds the run a restart (a file change, an auto-restart) replaces
    *  gets to stop (0..=60, default 1). */
   restartStopGraceS: number;
+  /** The folder a work item's own project is created in, as
+   *  `<folder>/<KEY>` (a full path; "" = not chosen yet, asked for on
+   *  first use). */
+  workItemFolder: string;
 }
 
 export type ThemeChoice = "dark" | "light" | "system";
@@ -1549,6 +1583,31 @@ export function setProjectIdentity(id: number, initials: string | null, color: s
 export function pickDirectory(title?: string, start?: string): Promise<string | null> {
   if (!inTauri()) return Promise.resolve(null);
   return call<string | null>("pick_directory", { title, start });
+}
+
+/** What a work item's project entry does now (`work_item_project`):
+ *  `unset` = no folder for work item projects is chosen yet; `refused` =
+ *  the entry cannot work for this item (`reason`); `open` = a project has
+ *  the item's folder already; `add` = the folder exists and is no project;
+ *  `create` = the folder does not exist yet. */
+export type WorkItemProjectDto =
+  | { state: "unset" }
+  | { state: "refused"; reason: string }
+  | { state: "open"; folder: string; project: ProjectInfoDto }
+  | { state: "add"; folder: string }
+  | { state: "create"; folder: string };
+
+/** What the item `key`'s project entry would do. Rust turns the key into
+ *  a folder name, or refuses it with the reason. */
+export function workItemProject(key: string): Promise<WorkItemProjectDto> {
+  return call("work_item_project", { key });
+}
+
+/** Create the item `key`'s folder when missing and add it as a project
+ *  named after the key; the project that already has the folder when one
+ *  does. Nothing is written into the folder and nothing runs. */
+export function createWorkItemProject(key: string): Promise<ProjectInfoDto> {
+  return call("create_work_item_project", { key });
 }
 
 export function removeProject(id: number): Promise<void> {

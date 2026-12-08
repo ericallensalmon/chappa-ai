@@ -15,7 +15,7 @@
 //! (`source` is `startup`, `resume`, `clear` or `compact`; other fields come
 //! and go between versions and are ignored.) The app exports
 //! `CHAPPA_AI_PROCESS_ID` to every process it spawns, so the hook posts
-//! `{session_id, provider}` to `POST /processes/{id}/session` through the
+//! `{session_id}` to `POST /processes/{id}/session` through the
 //! same verified client the MCP tools use: the identity check from the
 //! endpoint file first, the token only after it. Each report replaces the
 //! last, so after `/clear` the saved id is the new conversation.
@@ -44,8 +44,6 @@ use crate::{Client, Target};
 
 /// The subcommand word.
 pub const SUBCOMMAND: &str = "session-hook";
-/// The provider named in the report.
-pub const PROVIDER: &str = "claude";
 /// How long the connect may take.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long any single read may stall.
@@ -133,7 +131,7 @@ pub fn run(process_id: Option<u64>, client: &Client, input: &mut dyn Read) -> Ho
     let Some(session_id) = parse_session_id(&text) else {
         return HookOutcome::NoSessionId;
     };
-    let body = json!({"session_id": session_id, "provider": PROVIDER});
+    let body = json!({"session_id": session_id});
     match client.request(
         "POST",
         &format!("/processes/{process_id}/session"),

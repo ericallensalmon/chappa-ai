@@ -2,6 +2,7 @@ use tauri::{Manager, RunEvent};
 
 pub mod agent_delivery;
 pub mod agent_json;
+pub mod agent_sessions;
 pub mod agent_settings;
 pub mod agent_tools;
 pub mod agents;
@@ -29,6 +30,7 @@ pub mod data_safety;
 pub mod delivery_hold;
 pub mod error_ref;
 pub mod event_ring;
+pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;
 pub mod open_path;
@@ -39,6 +41,7 @@ pub mod quit_guard;
 pub mod records;
 pub mod registry;
 pub mod roots;
+pub mod row_title;
 pub mod run_as;
 pub mod scan_config;
 pub mod secret_scan;
@@ -438,6 +441,8 @@ pub fn run() {
         open_path::open_in_editor,
         projects::list_projects,
         projects::add_project,
+        item_project::work_item_project,
+        item_project::create_work_item_project,
         projects::rename_project,
         projects::set_project_identity,
         projects::pick_directory,
@@ -485,6 +490,7 @@ pub fn run() {
         records::get_record_runs,
         records::start_record,
         records::resume_record,
+        records::agent_sessions,
         records::remove_record,
         records::update_agent_record,
         sources::list_sources,
@@ -562,6 +568,8 @@ pub fn run() {
         open_path::open_in_editor,
         projects::list_projects,
         projects::add_project,
+        item_project::work_item_project,
+        item_project::create_work_item_project,
         projects::rename_project,
         projects::set_project_identity,
         projects::pick_directory,
@@ -596,6 +604,7 @@ pub fn run() {
         records::get_record_runs,
         records::start_record,
         records::resume_record,
+        records::agent_sessions,
         records::remove_record,
         records::update_agent_record,
         sources::list_sources,

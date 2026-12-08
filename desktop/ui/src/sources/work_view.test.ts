@@ -891,3 +891,86 @@ describe("a work item's stack block", () => {
     v.dispose();
   });
 });
+
+describe("a work item's own project", () => {
+  const created: ipc.ProjectInfoDto = { id: 7, name: "ABC-1", path: "/work/items/ABC-1", icon: null, notificationLevel: null };
+  const stateFor = (state: ipc.WorkItemProjectDto) => vi.fn(async () => state);
+  const entries = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLButtonElement>(".chappa-dt-menu-entry")];
+  const projectBtn = (v: WorkView) => detail(v).querySelector<HTMLButtonElement>(".chappa-work-project")!;
+
+  it("the row menu offers Create project until a project has the item's folder, then Open project", async () => {
+    let state: ipc.WorkItemProjectDto = { state: "create", folder: "/work/items/ABC-1" };
+    const project = { state: vi.fn(async () => state), run: vi.fn() };
+    const v = new WorkView(deps({ itemProject: project }));
+    v.update(input());
+    let menu = await menuOf(v, "ABC-1");
+    expect(project.state).toHaveBeenCalledWith("ABC-1");
+    expect(entries(menu).map((b) => b.textContent)).toEqual(["Open details", "Create project"]);
+    expect(entries(menu)[1].title).toBe("Create /work/items/ABC-1 and add it as a project");
+    entries(menu)[1].click();
+    expect(project.run).toHaveBeenCalledWith("ABC-1");
+    expect(v.host.querySelector(".chappa-dt-menu")).toBeNull();
+    state = { state: "open", folder: "/work/items/ABC-1", project: created };
+    menu = await menuOf(v, "ABC-1");
+    expect(entries(menu).map((b) => b.textContent)).toEqual(["Open details", "Open project"]);
+    // A second click closes it at once, without asking again.
+    const asked = project.state.mock.calls.length;
+    row(v, "ABC-1").querySelector<HTMLButtonElement>(".chappa-dt-more")!.click();
+    expect(v.host.querySelector(".chappa-dt-menu")).toBeNull();
+    expect(project.state.mock.calls.length).toBe(asked);
+    v.dispose();
+  });
+
+  it("an existing folder, an unset base or a refused key still read Create project, with why in the tooltip", async () => {
+    for (const [state, title] of [
+      [{ state: "add", folder: "/work/items/ABC-1" }, "Add /work/items/ABC-1 as a project"],
+      [{ state: "unset" }, "Asks for the folder for work item projects first"],
+      [{ state: "refused", reason: "the key \"NUL\" cannot be a folder name" }, "the key \"NUL\" cannot be a folder name"],
+    ] as [ipc.WorkItemProjectDto, string][]) {
+      const v = new WorkView(deps({ itemProject: { state: stateFor(state), run: vi.fn() } }));
+      v.update(input());
+      const menu = await menuOf(v, "ABC-1");
+      expect(entries(menu)[1].textContent).toBe("Create project");
+      expect(entries(menu)[1].title).toBe(title);
+      v.dispose();
+      document.body.textContent = "";
+    }
+  });
+
+  it("a failed ask still opens the menu, with Create project", async () => {
+    const v = new WorkView(deps({ itemProject: { state: vi.fn(async () => Promise.reject(new Error("gone"))), run: vi.fn() } }));
+    v.update(input());
+    const menu = await menuOf(v, "ABC-1");
+    expect(entries(menu).map((b) => b.textContent)).toEqual(["Open details", "Create project"]);
+    v.dispose();
+  });
+
+  it("without the seam there is no entry and the menu opens at once", () => {
+    const v = new WorkView(deps());
+    v.update(input());
+    row(v, "ABC-1").querySelector<HTMLButtonElement>(".chappa-dt-more")!.click();
+    const menu = v.host.querySelector<HTMLElement>(".chappa-dt-menu")!;
+    expect(entries(menu).map((b) => b.textContent)).toEqual(["Open details"]);
+    expect(detail(v).querySelector<HTMLElement>(".chappa-work-project-bar")!.hidden).toBe(true);
+    v.dispose();
+  });
+
+  it("the details page carries the same entry, relabelled when the projects change", async () => {
+    let state: ipc.WorkItemProjectDto = { state: "create", folder: "/work/items/ABC-1" };
+    const project = { state: vi.fn(async () => state), run: vi.fn() };
+    const v = new WorkView(deps({ itemProject: project }));
+    v.update(input());
+    row(v, "ABC-1").querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    await FLUSH();
+    expect(detail(v).querySelector<HTMLElement>(".chappa-work-project-bar")!.hidden).toBe(false);
+    expect(projectBtn(v).textContent).toBe("Create project");
+    projectBtn(v).click();
+    expect(project.run).toHaveBeenCalledWith("ABC-1");
+    state = { state: "open", folder: "/work/items/ABC-1", project: created };
+    v.projectsChanged();
+    await FLUSH();
+    expect(projectBtn(v).textContent).toBe("Open project");
+    expect(projectBtn(v).title).toBe("Switch to ABC-1 (/work/items/ABC-1)");
+    v.dispose();
+  });
+});

@@ -108,6 +108,14 @@ import {
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
+import {
+  needsSessionPicker,
+  readOffered,
+  rememberOffered,
+  resumeCandidates,
+  resumeOfferMessage,
+  sessionChoiceLabel,
+} from "./resume_offer";
 import { ActivityBar, NAV_BAR_CSS, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
 
 /** The process-status vocabulary. */
@@ -277,6 +285,9 @@ export interface AgentMenuRecord {
   sessionId?: string | null;
   /** The tool has a way to continue a saved session. */
   canResume?: boolean;
+  /** The app can list the tool's sessions for the agent's folder, so a
+   *  record without a saved id can still continue one, picked from them. */
+  canPickSession?: boolean;
 }
 
 /** The live-terminal half: absent for a stopped row. */
@@ -292,13 +303,19 @@ export interface AgentMenuTerminal {
  * offers to continue it — the provider restores the whole conversation,
  * nothing is replayed — labelled by the id's last four characters; it is
  * disabled when the tool has no resume command. A live agent has nothing to
- * resume, and a record without a saved session shows no entry at all.
+ * resume. A record without a saved session offers to pick one of the
+ * sessions its tool keeps for the folder when the app can list them, and
+ * shows no entry otherwise.
  */
 export function agentResumeEntries(
   record: AgentMenuRecord | null,
   terminal: AgentMenuTerminal | null,
 ): AgentMenuEntry[] {
-  if (!record?.sessionId) return [];
+  if (!record?.sessionId) {
+    if (!record?.canPickSession || !record.canResume) return [];
+    if (paneState(record, terminal).kind === "live") return [];
+    return [{ type: "item", action: "resume", label: "Resume a session…", disabled: false }];
+  }
   if (paneState(record, terminal).kind === "live") return [];
   const id = record.sessionId;
   const short = id.length <= 4 ? id : id.slice(-4);
@@ -639,6 +656,10 @@ export interface RecordRow {
   termId: number | null;
   /** The newest run as last seen (head from the list, or a fetched run). */
   lastRun: PaneRun | null;
+  /** The title the row's program last gave it (status symbols already
+   *  off), kept once the run ends so a stopped agent row reads the way the
+   *  live one did. */
+  lastTitle?: string | null;
   /** An agent record's facts and its own row state (stored on the record,
    *  so a stopped row keeps them): favorites sort first and wear the star,
    *  a renaming-disabled row ignores OSC titles, and the RAW level override
@@ -758,6 +779,16 @@ export function isWaiting(entry: Pick<RailEntry, "attention" | "programStatus" |
 export function activeRowKey(row: Pick<ActiveRow, "kind" | "projectId" | "processName" | "termId">): string {
   if (row.kind === "terminal") return `term:${row.termId}`;
   return row.projectId === null ? `ws:${row.processName}` : `cmd:${row.projectId}:${row.processName}`;
+}
+
+/** A stopped row's label. An agent row reads the title its program last
+ *  gave it (status symbols already off), the way its live row read, unless
+ *  automatic renaming is off for it; otherwise, and for every other row,
+ *  its name. */
+export function recordLabel(rec: Pick<RecordRow, "kind" | "name" | "lastTitle" | "agent">): string {
+  const title = rec.lastTitle?.trim();
+  if (rec.kind !== "agent" || !title || rec.agent?.disableAutoRename) return rec.name;
+  return title;
 }
 
 /** A terminal title that is only a program's path (what a console reports
@@ -952,6 +983,13 @@ export interface AppOptions {
   /** `Remove agent` confirm; `live` says the agent is running and will be
    *  stopped. Defaults to an in-app modal. */
   confirmRemoveAgent?: (name: string, live: boolean) => Promise<boolean>;
+  /** The once-per-start offer to resume agents the app's quit or crash cut
+   *  off: true = Resume all. Defaults to an in-app modal whose safe answer
+   *  is Not now. */
+  confirmResumeAll?: (message: string) => Promise<boolean>;
+  /** Which of a tool's sessions to continue (newest first); null cancels.
+   *  Defaults to an in-app modal listing them. */
+  chooseSession?: (message: string, sessions: ipc.KnownSession[]) => Promise<string | null>;
   /** A failed yml mutation's reason (name clash, containment, write error)
    *  shown to the user. Defaults to an in-app OK modal. */
   showError?: (message: string) => Promise<void>;
@@ -979,6 +1017,45 @@ export interface AppOptions {
   /** What data safety holds back (blocks in force, agents inside them,
    *  held deliveries). Defaults to the Tauri command and its broadcast. */
   dataSafety?: DataSafetyApi;
+  /** A work item's own project (its Create project / Open project entry).
+   *  Defaults to the Tauri commands and in-app dialogs. */
+  workItemProjects?: WorkItemProjectsApi;
+}
+
+/** The work-item project seam: what Rust says the entry does, the create
+ *  itself, and the question asked before a folder is created or added. */
+export interface WorkItemProjectsApi {
+  state(key: string): Promise<ipc.WorkItemProjectDto>;
+  create(key: string): Promise<ipc.ProjectInfoDto>;
+  confirm(message: string, okLabel: string): Promise<boolean>;
+}
+
+const tauriWorkItemProjects: WorkItemProjectsApi = {
+  state: ipc.workItemProject,
+  create: ipc.createWorkItemProject,
+  confirm: (message, okLabel) => confirmDialog(message, { okLabel }),
+};
+
+/** The question before a work item's project is made: which folder, and
+ *  whether it is new or already there (its files are kept as they are). */
+export function workItemProjectQuestion(key: string, state: ipc.WorkItemProjectDto): string {
+  if (state.state === "add") {
+    return (
+      `${state.folder} already exists. Add it as the project ${key} and switch to it?
+
+` +
+      "Nothing in the folder is changed and nothing runs."
+    );
+  }
+  if (state.state === "create") {
+    return (
+      `Create the folder ${state.folder} and add it as the project ${key}?
+
+` +
+      "The project starts empty: no chappa.yml is written and nothing runs."
+    );
+  }
+  return "";
 }
 
 /** The data-safety seam: the state now, and its changes. */
@@ -1358,6 +1435,11 @@ export const CLOSE_SHORTCUT_REPEAT_MS = 200;
  *  with room to spare. A lost end event cannot hang a restart past it. */
 const STOP_WAIT_MS = 75_000;
 
+/** How many sessions the picker lists, newest first: the conversations a
+ *  person might mean are the recent ones, and a long row of buttons is
+ *  harder to read than to rule out. */
+const SESSION_CHOICES = 6;
+
 /** The header-line add glyph (fullwidth plus: it centres in a 20px square
  *  where the ASCII plus sits low). */
 const PLUS_GLYPH = "＋";
@@ -1434,6 +1516,10 @@ interface AgentSpawner {
 export class App {
   private readonly root: HTMLElement;
   private readonly api: TerminalApi;
+  private readonly confirmResumeAll: (message: string) => Promise<boolean>;
+  private readonly chooseSession: (message: string, sessions: ipc.KnownSession[]) => Promise<string | null>;
+  /** The resume offer was considered for this start (it is made once). */
+  private resumeOfferDone = false;
   private readonly railList: HTMLElement;
   private readonly railCount: HTMLElement;
   private readonly stack: HTMLElement;
@@ -1487,6 +1573,7 @@ export class App {
   private readonly showError: (message: string) => Promise<void>;
   private readonly confirmWorkspaceRename: (message: string) => Promise<boolean>;
   private readonly renameWorkspaceFile: () => Promise<ipc.WorkspaceFileStatusDto>;
+  private readonly workItemProjects: WorkItemProjectsApi;
   private readonly confirmClose: (name: string) => Promise<boolean>;
   private readonly confirmTrust: (prompt: ipc.TrustPromptData) => Promise<boolean>;
   private readonly confirmProjectClose: (name: string, running: string[]) => Promise<boolean>;
@@ -2567,10 +2654,23 @@ export class App {
         ));
     this.showError =
       opts.showError ?? (async (message) => void (await confirmDialog(message, { okLabel: "OK" })));
+    this.confirmResumeAll =
+      opts.confirmResumeAll ??
+      ((message) =>
+        choiceDialog<boolean>(message, { label: "Not now", value: false }, [{ label: "Resume all", value: true }]));
+    this.chooseSession =
+      opts.chooseSession ??
+      ((message, sessions) =>
+        choiceDialog<string | null>(
+          message,
+          { label: "Cancel", value: null },
+          sessions.slice(0, SESSION_CHOICES).map((s) => ({ label: sessionChoiceLabel(s, this.now()), value: s.session_id })),
+        ));
     this.confirmWorkspaceRename =
       opts.confirmWorkspaceRename ??
       ((message) => confirmDialog(message, { okLabel: "Rename", safeDefault: true }));
     this.renameWorkspaceFile = opts.renameWorkspaceFile ?? (() => ipc.renameWorkspaceFile());
+    this.workItemProjects = opts.workItemProjects ?? tauriWorkItemProjects;
   }
 
   /**
@@ -2623,6 +2723,75 @@ export class App {
     void this.sources.listen();
     void this.startDataSafety();
     this.restoreNav();
+    void this.offerResumeAll();
+  }
+
+  /** After the app quit or crashed with agents running: offer, once per
+   *  start, to resume the ones that can be continued exactly (see
+   *  `resumeCandidates`). Every agent offered is remembered whatever the
+   *  answer, so the same ones are never offered again. */
+  private async offerResumeAll(): Promise<void> {
+    if (this.resumeOfferDone) return;
+    this.resumeOfferDone = true;
+    const candidates = resumeCandidates(
+      this.records.values(),
+      (recordId) => {
+        const rec = this.records.get(recordId);
+        return rec ? this.resumeFacts(rec).canResume : false;
+      },
+      readOffered(),
+    );
+    if (candidates.length === 0) return;
+    rememberOffered(candidates.map((c) => c.runUuid));
+    const yes = await this.ask("resume-all", () => this.confirmResumeAll(resumeOfferMessage(candidates)));
+    if (!yes) return;
+    for (const c of candidates) {
+      // Started meanwhile (by hand, or from elsewhere): nothing to resume.
+      if (this.liveTermOf(c.recordId) !== null) continue;
+      await this.startRecordRow(c.recordId, { resume: true, sessionId: c.sessionId });
+    }
+  }
+
+  /** Whether the app can list the sessions of `rec`'s tool for its folder:
+   *  a claude tool running on the host as the person. */
+  private canPickSession(rec: RecordRow): boolean {
+    const tool = rec.agent ? this.agentTools.byId(rec.agent.toolId) : undefined;
+    return (
+      this.api.agentSessions !== undefined &&
+      tool?.tool_type === "claude" &&
+      tool.runtime.kind === "host" &&
+      !tool.run_as
+    );
+  }
+
+  /** Before a resume with no session named: when the record's saved id is
+   *  missing, or is not among the sessions its tool keeps for the folder,
+   *  ask which one to continue. Answers the picked id, `undefined` when no
+   *  question was needed (the resume goes on as asked), or null when it
+   *  was cancelled or there was nothing to pick. Only an id from the list
+   *  is ever passed on; the resume checks its shape again. */
+  private async pickSession(rec: RecordRow): Promise<string | null | undefined> {
+    const list = this.api.agentSessions;
+    if (!list) return undefined;
+    let dto: ipc.AgentSessionsDto;
+    try {
+      dto = await list(rec.recordId);
+    } catch {
+      return undefined;
+    }
+    const name = recordLabel(rec);
+    if (dto.saved === null && (!dto.listable || dto.sessions.length === 0)) {
+      await this.showError(`"${name}" has no saved session, and none of its tool's sessions were found for its folder.`);
+      return null;
+    }
+    if (!needsSessionPicker(dto)) return undefined;
+    const message =
+      dto.saved === null
+        ? `"${name}" has no saved session. Choose the conversation to continue:`
+        : `The session "${name}" saved (…${dto.saved.slice(-8)}) is not among its tool's sessions for this folder. Choose the conversation to continue:`;
+    const choice = await this.ask(`pick-session:${rec.recordId}`, () => this.chooseSession(message, dto.sessions));
+    if (!choice) return null;
+    return dto.sessions.some((s) => s.session_id === choice) ? choice : null;
   }
 
   /** Come back where the last run left off: its tab selected and, as the
@@ -3585,6 +3754,9 @@ export class App {
     if (rec && rec.termId === id) {
       rec.termId = null;
       rec.status = isLive(entry.status) ? "stopped" : entry.status;
+      // The stored run takes the same title when its end is recorded; the
+      // row reads it now rather than after the next listing.
+      if (entry.title?.trim()) rec.lastTitle = entry.title.trim();
     }
     if (this.activeId === id) {
       this.activeId = null;
@@ -4523,7 +4695,7 @@ export class App {
 
   /** What a stopped row renders, for the sections' repaint signatures. */
   private recordSig(rec: RecordRow): string {
-    return [rec.recordId, rec.name, rec.status, rec.agent?.favorite, this.isPaneFor(rec.recordId)].join("\u001f");
+    return [rec.recordId, recordLabel(rec), rec.status, rec.agent?.favorite, this.isPaneFor(rec.recordId)].join("\u001f");
   }
 
   private isPaneFor(recordId: string): boolean {
@@ -4548,14 +4720,15 @@ export class App {
       if (lastChild) row.classList.add("chappa-rail-child-last");
       row.style.setProperty("--chappa-sub-depth", String(Math.min(depth, 3)));
     }
-    row.title = `${rec.name} (${rec.status})`;
+    const label = recordLabel(rec);
+    row.title = `${label} (${rec.status})`;
     row.addEventListener("click", () => this.activateRecord(rec.recordId));
     const dot = document.createElement("span");
     dot.className = `chappa-status-dot ${rec.status} dim`;
     dot.title = rec.status;
     const name = document.createElement("span");
     name.className = "chappa-rail-name";
-    name.textContent = rec.name;
+    name.textContent = label;
     row.append(dot, name);
     // The last run left a summary: a quiet marker, its first line as the
     // tooltip (the card shows the whole thing).
@@ -5644,6 +5817,7 @@ export class App {
     // Settings Projects tab follow it.
     this.renderProjectBar();
     this.settingsPane?.refreshProjects();
+    this.workView?.projectsChanged();
   }
 
   private toggleProjectMenu(): void {
@@ -5709,6 +5883,74 @@ export class App {
       // used to be a console.error and nothing else. Surface the reason.
       await this.showError(`Could not add project: ${err}`);
     }
+  }
+
+  /** A work item's Create project / Open project: the folder for work item
+   *  projects is asked for first when none is set; then the project that
+   *  has the item's folder opens, or (after a confirm) the folder is
+   *  created or added as a project named after the key. Either way the
+   *  window switches to it. Rust decides every step and refuses a key that
+   *  cannot be a folder name. */
+  private async workItemProjectFlow(key: string): Promise<void> {
+    const api = this.workItemProjects;
+    try {
+      let state = await api.state(key);
+      if (state.state === "unset") {
+        const picked = this.canBrowseDirectories
+          ? await this.api.pickDirectory("Choose the folder for work item projects", readLastProjectDir())
+          : null;
+        if (!picked) {
+          if (!this.canBrowseDirectories) {
+            await this.showError("Set the folder for work item projects in Settings ▸ Sources first.");
+          }
+          return;
+        }
+        await this.settings.update({ workItemFolder: picked });
+        state = await api.state(key);
+        // The store kept something else (a refused value): say so rather
+        // than asking again in a loop.
+        if (state.state === "unset") {
+          await this.showError("The folder for work item projects was not saved.");
+          return;
+        }
+      }
+      if (state.state === "refused") {
+        await this.showError(`Could not make a project for ${key}: ${state.reason}`);
+        return;
+      }
+      let project: ipc.ProjectInfoDto;
+      if (state.state === "open") {
+        project = state.project;
+      } else {
+        const ok = await api.confirm(
+          workItemProjectQuestion(key, state),
+          state.state === "add" ? "Add project" : "Create project",
+        );
+        if (!ok) return;
+        try {
+          project = await api.create(key);
+        } catch (err) {
+          if (isWorkspaceFileClash(err)) {
+            await this.offerWorkspaceRename(state.folder, key, err);
+            return;
+          }
+          throw err;
+        }
+      }
+      await this.switchToProject(project);
+    } catch (err) {
+      await this.showError(`Could not make a project for ${key}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Bring `project` up: adopt its row, go back to the Projects tab from
+   *  the page on screen, and open (or just expand) it. */
+  private async switchToProject(project: ipc.ProjectInfoDto): Promise<void> {
+    this.projects.set(project.id, project);
+    this.renderProjectMenu();
+    this.showProjectsTab();
+    this.hideDashboard();
+    await this.openProject(project.id);
   }
 
   /** The add-project clash with the workspace file: say so, offer the
@@ -6090,7 +6332,7 @@ export class App {
     if (!rec) return null;
     const { canResume, captures } = this.resumeFacts(rec);
     return {
-      view: recordView({ kind: rec.kind, name: rec.name, lastRun: rec.lastRun, canResume, captures, job: rec.job }, now),
+      view: recordView({ kind: rec.kind, name: recordLabel(rec), lastRun: rec.lastRun, canResume, captures, job: rec.job }, now),
       recordId: rec.recordId,
     };
   }
@@ -6204,6 +6446,14 @@ export class App {
     if (attachedId !== null && attached && isLive(attached.status)) {
       this.activate(attachedId);
       return;
+    }
+    if (opts.resume && opts.sessionId === undefined && rec.kind === "agent") {
+      rec.starting = true;
+      const picked = await this.pickSession(rec).finally(() => {
+        rec.starting = false;
+      });
+      if (picked === null) return;
+      if (picked !== undefined) opts = { ...opts, sessionId: picked };
     }
     rec.starting = true;
     if (attachedId !== null) this.dropEntry(attachedId, false);
@@ -6581,7 +6831,7 @@ export class App {
       place(rec.projectId, {
         key: `rec:${rec.recordId}`,
         kind: rec.kind,
-        name: entry ? this.entryLabel(entry) : rec.name,
+        name: entry ? this.entryLabel(entry) : recordLabel(rec),
         recordId: rec.recordId,
         lastRun: rec.lastRun,
         canResume,
@@ -8098,7 +8348,14 @@ export class App {
     };
     if (view === "work") {
       if (!this.workView) {
-        this.workView = new WorkView({ ...deps, openView: (target, key) => this.openViewAt(target, key) });
+        this.workView = new WorkView({
+          ...deps,
+          openView: (target, key) => this.openViewAt(target, key),
+          itemProject: {
+            state: (key) => this.workItemProjects.state(key),
+            run: (key) => void this.ask("workItemProject", () => this.workItemProjectFlow(key)),
+          },
+        });
         mount(this.workView);
       }
       return this.workView;
@@ -9520,6 +9777,7 @@ export class App {
           agent: rec.agent,
           sessionId: rec.lastRun?.session?.session_id ?? null,
           canResume: this.resumeFacts(rec).canResume,
+          canPickSession: this.canPickSession(rec),
         }
       : null;
     const terminal = entry ? { status: entry.status, exitCode: entry.exitCode, bell: entry.bell } : null;
@@ -9883,6 +10141,7 @@ function recordRowFromDto(r: ipc.RecordDto): RecordRow {
     status: isLive(status) ? "stopped" : status,
     termId: null,
     lastRun: r.last_run,
+    lastTitle: r.last_run?.title ?? null,
     agent: r.agent
       ? {
           toolId: r.agent.tool_id,

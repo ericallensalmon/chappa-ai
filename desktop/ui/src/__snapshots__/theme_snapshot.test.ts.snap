@@ -942,6 +942,8 @@ button.chappa-env-check{cursor:pointer;}
 .chappa-work-detail-safety:empty{display:none;}
 .chappa-work-safety-open{align-self:flex-start;margin-top:4px;border:1px solid #5c1f1c;border-radius:5px;background:#2a1110;color:#f5b3ae;font:12px system-ui,sans-serif;cursor:pointer;padding:2px 10px;}
 .chappa-work-detail-banners{margin-bottom:10px;}
+.chappa-work-project-bar{display:flex;gap:4px;margin-bottom:10px;}
+.chappa-work-project-bar[hidden]{display:none;}
 .chappa-work-from{margin:12px 0 6px;font:600 11px system-ui,sans-serif;color:#8b949e;text-transform:uppercase;letter-spacing:.04em;}
 .chappa-work-from[hidden]{display:none;}
 .chappa-work-pr[data-how="branch"],.chappa-work-pr[data-how="key in branch"],.chappa-work-pr[data-how="key in title"]{border-style:dashed;}",
@@ -993,6 +995,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "button[fontSizeUp] => width: 22px; height: 22px; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(214, 216, 220); font: 12px ui-monospace, monospace; cursor: pointer; padding: 0px; border: 1px solid rgb(38, 42, 49);",
     "div.chappa-segmented[lineHeight] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[textContrast] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "button.chappa-segmented-option => border-radius: 4px 4px 0 0; padding: 3px 9px 2px; font: 12px ui-monospace, monospace; cursor: pointer; color: rgb(139, 148, 158); border-width: 0px 0px 2px; border-style: none none solid;",
     "div.chappa-segmented[minimumContrast] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-settings-block => padding: 10px 16px 12px;",
     "div.chappa-term-preview[termPreview] => position: relative; overflow: hidden; border-radius: 6px; background: rgb(24, 24, 24); max-width: 100%; width: 460px; height: 247.20000000000002px; border: 1px solid rgb(42, 44, 49);",
@@ -1119,6 +1122,8 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "button[attachSource] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
     "div[attachError] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); white-space: pre-wrap; display: none;",
     "input => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div => display: flex; align-items: center; gap: 6px;",
+    "input[workItemFolder] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 280px; border: 1px solid rgb(42, 44, 49);",
     "div[gateStatus] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",
     "div[gateUnattested] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); padding: 2px 0px 6px; display: none;",
     "div => display: flex; gap: 8px; flex-wrap: wrap;",

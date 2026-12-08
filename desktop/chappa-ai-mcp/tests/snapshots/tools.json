@@ -865,6 +865,10 @@
         "include_archived": {
           "type": "boolean"
         },
+        "include_global": {
+          "description": "With a project scope, also list the global pads (default false).",
+          "type": "boolean"
+        },
         "limit": {
           "description": "Maximum rows (default 50, max 200).",
           "minimum": 0,

@@ -919,7 +919,7 @@ impl ProjectStore {
     }
 
     /// Locate a project by its canonical directory path (dedupe helper).
-    fn find_by_path(&self, path: &Path) -> Option<&Project> {
+    pub fn find_by_path(&self, path: &Path) -> Option<&Project> {
         let canon = path.canonicalize().ok();
         self.projects.iter().find(|p| {
             if let (Some(a), Some(b)) = (canon.as_deref(), p.path.canonicalize().ok().as_deref()) {
@@ -1717,6 +1717,7 @@ mod tests {
         let run = crashed.record("agent-1").unwrap().1.last_run.unwrap();
         assert_eq!(run.status, term_core::status::ProcessStatus::Exited);
         assert_eq!((run.exit_code, run.success), (None, None));
+        assert!(run.interrupted, "a crash cut it off");
         // After the reconcile the run is closed: a late exit for it is stale.
         assert_eq!(
             crashed

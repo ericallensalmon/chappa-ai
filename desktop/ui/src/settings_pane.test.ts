@@ -188,7 +188,7 @@ describe("SettingsPane — text contrast and the live preview", () => {
     const { pane, harness } = await makePane({ minimumContrast: 5 });
     const tc = control<HTMLElement>(pane, "textContrast");
     expect([...tc.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["None", "Light", "Medium", "Strong"]);
-    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Strong");
+    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Medium");
     tc.querySelectorAll<HTMLButtonElement>("button")[1].click();
     await Promise.resolve();
     expect(harness.saved()!.textContrast).toBe("light");
@@ -1029,6 +1029,53 @@ describe("SettingsPane — sidebar parts", () => {
     expect(active(control(pane, "sidebarShows"))).toBe("Workspace only");
     expect(active(control(pane, "sidebarOrder"))).toBe("Workspace on top");
     expect(control(pane, "sidebarOrder").closest<HTMLElement>(".chappa-settings-row")!.style.display).toBe("none");
+    pane.dispose();
+  });
+});
+
+describe("SettingsPane — the folder for work item projects", () => {
+  it("is typed or picked with Browse…, and shows what is stored", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const picks: Array<[string, string | undefined]> = [];
+    let answer: string | null = "/work/items";
+    const pane = new SettingsPane({
+      store: harness.store,
+      pickDirectory: async (title, start) => {
+        picks.push([title, start]);
+        return answer;
+      },
+    });
+    pane.open("sources");
+    const field = control<HTMLInputElement>(pane, "workItemFolder");
+    expect(field.value).toBe("");
+    const browse = pane.element.querySelector<HTMLButtonElement>('[data-tab="sources"] [data-action="browseWorkItemFolder"]')!;
+    expect(browse.textContent).toBe("Browse…");
+    browse.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(picks).toEqual([["Choose the folder for work item projects", undefined]]);
+    expect(harness.store.get().workItemFolder).toBe("/work/items");
+    expect(field.value).toBe("/work/items");
+    // Cancelled: nothing changes; the picker starts at the stored folder.
+    answer = null;
+    browse.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(picks[1]).toEqual(["Choose the folder for work item projects", "/work/items"]);
+    expect(harness.store.get().workItemFolder).toBe("/work/items");
+    field.value = "  /elsewhere ";
+    field.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.store.get().workItemFolder).toBe("/elsewhere");
+    pane.dispose();
+    localStorage.removeItem("chappa.settings.tab");
+  });
+
+  it("offers no Browse… where there is no picker", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const pane = new SettingsPane({ store: harness.store, pickDirectory: null });
+    expect(pane.element.querySelector('[data-action="browseWorkItemFolder"]')).toBeNull();
+    expect(control<HTMLInputElement>(pane, "workItemFolder")).not.toBeNull();
     pane.dispose();
   });
 });

@@ -717,7 +717,7 @@ describe("text contrast", () => {
     const cells = store(2, 1);
     put(cells, 0, 0, 0x41);
     renderer.apply(makeFrame({ store: cells, kind: "full", rows: [span(0, 0, 2)] }), cells);
-    expect(uniform1f).toHaveBeenCalledWith("u_coverage_exp", 1.45);
+    expect(uniform1f).toHaveBeenCalledWith("u_coverage_exp", 1.3);
 
     uniform1f.mockClear();
     (mockGl.texSubImage3D as ReturnType<typeof vi.fn>).mockClear();
