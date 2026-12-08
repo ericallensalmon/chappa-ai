@@ -103,6 +103,19 @@ pub fn is_unattended(path: &str) -> bool {
     ) || (path.starts_with("modes.") && (path.ends_with(".catalog") || path.ends_with(".resolve")))
 }
 
+/// Whether `c`'s hook at `path` runs without the person clicking it: an
+/// unattended verb, or a custom action agents may ask for (an agent's run
+/// is approved by the person, but its files are not looked at again, so a
+/// changed file must be trusted again first).
+pub fn component_hook_unattended(c: &ComponentDef, path: &str) -> bool {
+    is_unattended(path)
+        || path
+            .strip_prefix("actions.")
+            .and_then(|r| r.strip_suffix(".run"))
+            .and_then(|n| c.actions.get(n))
+            .is_some_and(|a| a.agents)
+}
+
 /// The project files the definition's hooks name, split into those the
 /// runner runs on its own (with every stack's data-safety rules file) and
 /// those a click runs. Each hook's words are read against the component's
@@ -114,6 +127,14 @@ pub fn definition_content(dir: &Path, doc: &StacksDocument) -> (ContentSet, Cont
         if let Some(rules) = stack.data_safety.as_ref().and_then(|d| d.rules.as_ref()) {
             unattended.add_named(dir, dir, rules);
         }
+        // The stack's own custom actions run in the project folder.
+        for a in stack.actions.values() {
+            if a.agents {
+                unattended.add_argv(dir, dir, &a.run);
+            } else {
+                on_click.add_argv(dir, dir, &a.run);
+            }
+        }
         for c in stack.components.values() {
             let cwd = c
                 .cwd
@@ -121,7 +142,7 @@ pub fn definition_content(dir: &Path, doc: &StacksDocument) -> (ContentSet, Cont
                 .map(|d| dir.join(d))
                 .unwrap_or_else(|| dir.to_path_buf());
             for (path, argv) in c.hooks() {
-                if is_unattended(&path) {
+                if component_hook_unattended(c, &path) {
                     unattended.add_argv(dir, &cwd, argv);
                 } else {
                     on_click.add_argv(dir, &cwd, argv);
@@ -527,6 +548,17 @@ pub fn definition_commands(
             }
             out.push(entry);
         }
+        if !stack.actions.is_empty() {
+            let mut entry = format!("stack `{}`: its custom actions", visible(stack_name));
+            for (name, a) in &stack.actions {
+                entry.push_str(&format!(
+                    "\n    {}: {}",
+                    visible(&format!("actions.{name}.run")),
+                    prompt_argv(&a.run)
+                ));
+            }
+            out.push(entry);
+        }
         for (name, c) in &stack.components {
             let mut lines: Vec<String> = Vec::new();
             for (path, argv) in c.hooks() {
@@ -796,6 +828,21 @@ pub fn definition_cards(
             card.env = stack.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
             out.push(card);
         }
+        for (name, a) in &stack.actions {
+            let runs = if a.agents {
+                RunWhen::Unattended
+            } else {
+                RunWhen::Click
+            };
+            let mut card = PromptCommand::argv(
+                format!("stack/{stack_name}/actions/{name}"),
+                format!("actions.{name}.run"),
+                runs,
+                &a.run,
+            );
+            card.group = Some(format!("stack {stack_name}"));
+            out.push(card);
+        }
         for (name, c) in &stack.components {
             let driver = format!("{:?}", c.driver).to_lowercase();
             let group = format!(
@@ -805,7 +852,7 @@ pub fn definition_cards(
             let cwd = c.cwd.as_ref().map(|d| d.display().to_string());
             let env: Vec<PromptEnv> = c.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
             for (path, argv) in c.hooks() {
-                let runs = if is_unattended(&path) {
+                let runs = if component_hook_unattended(c, &path) {
                     RunWhen::Unattended
                 } else {
                     RunWhen::Click
@@ -995,6 +1042,68 @@ stacks:
         cwd: tools
         env: { API: "http://localhost:{port:app}" }
 "#;
+
+    const ACTIONS: &str = r#"
+stacks:
+  app:
+    actions:
+      pull:
+        label: Pull images
+        run: [node, scripts/pull.js, "{param:env}"]
+        params:
+          env: { choices: [qa, staging], default: qa }
+    components:
+      api:
+        driver: script
+        up: [node, scripts/up.js]
+        actions:
+          reindex:
+            run: [node, scripts/reindex.js]
+            agents: true
+"#;
+
+    /// A custom action is part of what the person trusts: its argv, its
+    /// choices, its default and whether agents may ask each change the
+    /// hash, so a changed action runs nothing until it is trusted again.
+    #[test]
+    fn a_changed_custom_action_changes_the_trusted_hash() {
+        let base = hash_of(ACTIONS, None);
+        for (from, to) in [
+            ("scripts/pull.js", "scripts/other.js"),
+            ("[qa, staging]", "[qa, staging, prod]"),
+            ("default: qa", "default: staging"),
+            ("agents: true", "agents: false"),
+            ("scripts/reindex.js", "scripts/wipe.js"),
+            ("label: Pull images", "label: Pull"),
+        ] {
+            assert_ne!(
+                hash_of(&ACTIONS.replace(from, to), None),
+                base,
+                "{from} -> {to}"
+            );
+        }
+        // Negative control: the same document hashes the same.
+        assert_eq!(hash_of(ACTIONS, None), base);
+    }
+
+    /// The files an action an agent may ask for runs are pinned with the
+    /// definition (no click shows them again); a click-only action's files
+    /// are checked when it is clicked.
+    #[test]
+    fn an_agent_enabled_actions_files_are_pinned_and_a_click_only_ones_checked_on_click() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("scripts")).unwrap();
+        for f in ["pull.js", "up.js", "reindex.js"] {
+            std::fs::write(tmp.path().join("scripts").join(f), "x").unwrap();
+        }
+        let doc = StacksDocument::parse(ACTIONS).unwrap();
+        let (unattended, on_click) = definition_content(tmp.path(), &doc);
+        let has = |set: &ContentSet, f: &str| set.entries().any(|(k, _)| k.ends_with(f));
+        assert!(has(&unattended, "reindex.js"));
+        assert!(!has(&on_click, "reindex.js"));
+        assert!(has(&on_click, "pull.js"));
+        assert!(!has(&unattended, "pull.js"));
+    }
 
     #[test]
     fn the_hash_ignores_formatting_comments_and_key_order() {

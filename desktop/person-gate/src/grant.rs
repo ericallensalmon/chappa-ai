@@ -63,10 +63,13 @@ pub enum ActionKind {
     /// Commit an agent's worktree and push it, as the person, over the
     /// hash of exactly the reviewed change, message, branch and remote.
     PushReview,
+    /// One run of a custom stack action an agent asked for (one whose
+    /// definition lets agents ask), over exactly that call.
+    AgentStackAction,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 17] = [
+    pub const ALL: [ActionKind; 18] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -84,6 +87,7 @@ impl ActionKind {
         ActionKind::ModelEndpoints,
         ActionKind::BrokerCredential,
         ActionKind::PushReview,
+        ActionKind::AgentStackAction,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -105,6 +109,7 @@ impl ActionKind {
             ActionKind::ModelEndpoints => "model-endpoints",
             ActionKind::BrokerCredential => "broker-credential",
             ActionKind::PushReview => "push-review",
+            ActionKind::AgentStackAction => "agent-stack-action",
         }
     }
 
@@ -129,7 +134,8 @@ impl ActionKind {
             | ActionKind::PersonMove
             | ActionKind::BrokerCall
             | ActionKind::HostJob
-            | ActionKind::PushReview => false,
+            | ActionKind::PushReview
+            | ActionKind::AgentStackAction => false,
             ActionKind::ToolArgs
             | ActionKind::ChangeGate
             | ActionKind::BrokerLoosen
@@ -163,6 +169,7 @@ impl ActionKind {
             }
             ActionKind::BrokerCredential => "Change a credential the credential broker holds",
             ActionKind::PushReview => "Commit and push an agent's work as you",
+            ActionKind::AgentStackAction => "Run a stack action an agent asked for",
         }
     }
 }

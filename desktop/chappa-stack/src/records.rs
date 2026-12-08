@@ -113,6 +113,15 @@ pub enum JobWork {
     Activate {
         op: Box<crate::activate::ActivateOp>,
     },
+    /// A custom action of the stack or of one component, resolved with the
+    /// parameter values the call chose (see [`stack_core::custom_actions`]).
+    Custom {
+        run: Box<stack_core::custom_actions::ActionRun>,
+        /// What its confirm asks for (one choice per parameter); offered
+        /// with it, never kept in the record.
+        #[serde(skip)]
+        inputs: serde_json::Value,
+    },
 }
 
 impl JobWork {

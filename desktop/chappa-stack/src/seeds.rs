@@ -6,6 +6,11 @@
 //! the component's data is rebuilt from its recipe, and every saved state
 //! records them.
 //!
+//! A script component offers seeds of its own: its `seeds:` (name → one
+//! line), run by its `seed` script with the chosen names appended after
+//! up, resume and a rebuild of it. They are chosen the same way; only a
+//! name it offers is ever passed to the script.
+//!
 //! | action | where | does |
 //! |---|---|---|
 //! | `set-seeds` | overlay, when a component of the stack defines state seeds | an endpoint with inputs: a `multi` listing every `<component>/<seed>`, and one `text` input per `{param:x}` of each seed; the call writes `dataSeeds` (nothing runs) |
@@ -41,6 +46,8 @@ pub struct SeedDef {
     pub component: String,
     pub name: String,
     pub params: Vec<String>,
+    /// A script component's one line saying what the seed puts in.
+    pub description: Option<String>,
 }
 
 impl SeedDef {
@@ -76,10 +83,33 @@ pub fn seed_defs(loaded: &Loaded) -> Vec<SeedDef> {
                 component: component.clone(),
                 name: name.clone(),
                 params,
+                description: None,
+            });
+        }
+    }
+    // A script component's own seeds, which its `seed` script runs.
+    for (component, def) in &loaded.stack.components {
+        if def.driver != stack_core::definition::DriverKind::Script || def.seed.is_none() {
+            continue;
+        }
+        for (name, line) in &def.seeds {
+            out.push(SeedDef {
+                component: component.clone(),
+                name: name.clone(),
+                params: Vec::new(),
+                description: Some(line.clone()).filter(|l| !l.trim().is_empty()),
             });
         }
     }
     out
+}
+
+/// How `d` is listed: `component: name`, and a script seed's line.
+fn option_label(d: &SeedDef) -> String {
+    match &d.description {
+        Some(line) => format!("{}: {} — {line}", d.component, d.name),
+        None => format!("{}: {}", d.component, d.name),
+    }
 }
 
 /// "db: three-categories (count 3)", per chosen seed; "none".
@@ -130,7 +160,7 @@ pub fn overlay_action(loaded: &Loaded, rec: &ItemRecord) -> Option<Value> {
         "kind": "multi",
         "options": defs
             .iter()
-            .map(|d| json!({ "value": d.value(), "label": format!("{}: {}", d.component, d.name) }))
+            .map(|d| json!({ "value": d.value(), "label": option_label(d) }))
             .collect::<Vec<_>>(),
         "default": defs
             .iter()
@@ -158,7 +188,7 @@ pub fn overlay_action(loaded: &Loaded, rec: &ItemRecord) -> Option<Value> {
         "label": "State seeds",
         "mutates": true,
         "confirm": format!(
-            "Set the state seeds {} asks for (now: {}). They run after scrub and seed whenever a component's data is rebuilt from its recipe (a resume, or an up while the item is active), and every saved state records them. A parameter is needed only for a seed that is chosen.",
+            "Set the state seeds {} asks for (now: {}). They run after scrub and seed whenever a component's data is rebuilt from its recipe (a resume, or an up while the item is active); a script component's run through its seed script after up, resume or a rebuild of it. Every saved state records them. A parameter is needed only for a seed that is chosen.",
             rec.item_ref.key,
             describe(rec)
         ),

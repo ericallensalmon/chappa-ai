@@ -803,6 +803,9 @@ fn execute(
                 }
                 runner.gc_apply(&plans)
             }
+            JobWork::Custom { run, .. } => {
+                return run_custom(world, work_dir, &runner, &inst, run, out);
+            }
             _ => return Ok(()),
         },
     };
@@ -978,6 +981,13 @@ fn execute(
         out,
         result,
     );
+    // A script component brought up or rebuilt runs its own seed script
+    // with the seeds the item chose; one that fails is reported on the
+    // item and fails the job at the end, the stack left running.
+    let script_seed_failures = match &the_plan {
+        Some(plan) => run_script_seeds(world, &loaded, &runner, &inst, work_dir, plan, out),
+        None => Vec::new(),
+    };
     let cache = ProvenanceCache::load(work_dir, &inst.id);
     for (c, p) in &cache.components {
         result.provenance.insert(
@@ -997,6 +1007,15 @@ fn execute(
             format!(
                 "the item's state seeds did not all run: {}",
                 seed_failures.join("; ")
+            ),
+        ));
+    }
+    if !script_seed_failures.is_empty() {
+        return Err((
+            EXIT_FAILED,
+            format!(
+                "the item's seeds did not all run (the stack is up): {}",
+                script_seed_failures.join("; ")
             ),
         ));
     }
@@ -1225,6 +1244,140 @@ fn seeded_by_item(
         }
     }
     out
+}
+
+/// The script components `plan` brought up or rebuilt whose `seed` script
+/// the bound work item asks seeds of, each with the seed names to pass:
+/// only names the component offers (`seeds:`), in the item's order, each
+/// once. A name the item holds that the definition does not offer is
+/// never passed on.
+pub fn script_seeds_for(
+    loaded: &Loaded,
+    work_dir: &Path,
+    plan: &Plan,
+) -> Vec<(String, Vec<String>)> {
+    let Some(item) = states::bound_item(loaded) else {
+        return Vec::new();
+    };
+    let Ok(Some(rec)) = ItemRecord::load(&ItemRecord::dir(work_dir, item)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for step in &plan.steps {
+        let Step::Script {
+            component, verb, ..
+        } = step
+        else {
+            continue;
+        };
+        if !matches!(verb, ScriptVerb::Up | ScriptVerb::Rebuild)
+            || out.iter().any(|(c, _)| c == component)
+        {
+            continue;
+        }
+        let Some(def) = loaded
+            .stack
+            .components
+            .get(component)
+            .filter(|d| d.seed.is_some())
+        else {
+            continue;
+        };
+        let mut names: Vec<String> = Vec::new();
+        for s in rec.data_seeds.get(component).into_iter().flatten() {
+            if def.seeds.contains_key(&s.name) && !names.contains(&s.name) {
+                names.push(s.name.clone());
+            }
+        }
+        if !names.is_empty() {
+            out.push((component.clone(), names));
+        }
+    }
+    out
+}
+
+/// Run each seed script [`script_seeds_for`] names, and record on the
+/// item how it went. Returns what failed.
+fn run_script_seeds(
+    world: &World,
+    loaded: &Loaded,
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    work_dir: &Path,
+    plan: &Plan,
+    out: &mut Out<'_>,
+) -> Vec<String> {
+    let wanted = script_seeds_for(loaded, work_dir, plan);
+    let Some(item) = states::bound_item(loaded).map(str::to_string) else {
+        return Vec::new();
+    };
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let cache = ProvenanceCache::load(work_dir, &inst.id);
+    let mut failures = Vec::new();
+    let mut ran: Vec<(String, stack_core::workspace::SeedsRun)> = Vec::new();
+    for (component, names) in wanted {
+        if out.cancel.is_set() {
+            break;
+        }
+        out.say(&format!("seeds for {component}: {}", names.join(", ")));
+        let outcome = runner
+            .script_run_on(
+                inst,
+                &cache,
+                &component,
+                ScriptVerb::Seed,
+                None,
+                &[],
+                &names,
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|run| {
+                run_script(
+                    world,
+                    work_dir,
+                    &inst.id,
+                    &run.run_block(),
+                    &component,
+                    ScriptVerb::Seed,
+                    run.timeout_secs,
+                    out,
+                )
+                .map(|_| ())
+                .map_err(|(_, why)| why)
+            });
+        let error = outcome.err();
+        match &error {
+            None => out.say(&format!("✓ {component}: seeds {}", names.join(", "))),
+            Some(why) => {
+                out.say(&format!("✗ {component}: seeds: {why}"));
+                failures.push(format!("{component}: {why}"));
+            }
+        }
+        ran.push((
+            component,
+            stack_core::workspace::SeedsRun {
+                seeds: names,
+                ok: error.is_none(),
+                ended_utc: utc_now(),
+                error,
+            },
+        ));
+    }
+    let dir = ItemRecord::dir(work_dir, &item);
+    match ItemRecord::load(&dir) {
+        Ok(Some(mut rec)) => {
+            for (c, r) in ran {
+                rec.seeds_run.insert(c, r);
+            }
+            if let Err(e) = rec.save(&dir) {
+                out.say(&format!("cannot record on {item} how its seeds went: {e}"));
+            }
+        }
+        _ => out.say(&format!("cannot record on {item} how its seeds went")),
+    }
+    failures
 }
 
 /// Bring data back after the steps ran: each snapshot checked with
@@ -1834,6 +1987,11 @@ fn run_script(
         }
     };
     let (ok, exit_code, error) = last;
+    // A seed run says nothing about whether the component runs: what the
+    // Environment assumes stays what the last verb left.
+    if verb == ScriptVerb::Seed {
+        return result;
+    }
     let record = LastRun {
         verb,
         ok,
@@ -1845,6 +2003,66 @@ fn run_script(
         out.say(&format!("  cannot record how the script went: {e}"));
     }
     result
+}
+
+/// Run a custom action as it was confirmed. It is resolved again from the
+/// definition (whose hash the record was accepted under) with the values
+/// the call chose; when that no longer gives exactly the command the
+/// person confirmed (the binding or the ports moved), nothing runs.
+fn run_custom(
+    world: &World,
+    work_dir: &Path,
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    run: &stack_core::custom_actions::ActionRun,
+    out: &mut Out<'_>,
+) -> Result<(), Failure> {
+    let table = ProcessTable::load(work_dir, &inst.id);
+    let obs = runner
+        .observe(inst, &table.statuses(&*world.procs))
+        .map_err(|e| (EXIT_REFUSED, e.to_string()))?;
+    let now = runner
+        .custom_action_run(
+            inst,
+            &obs.cache,
+            run.component.as_deref(),
+            &run.action,
+            &run.params,
+        )
+        .map_err(|e| (EXIT_REFUSED, format!("the action cannot run: {e}")))?;
+    if now.argv != run.argv || now.cwd != run.cwd {
+        return Err((
+            EXIT_REFUSED,
+            format!(
+                "the action's command is no longer the one confirmed (now: {}); look again",
+                now.command_line()
+            ),
+        ));
+    }
+    let limit = now.timeout();
+    let who = match &now.component {
+        Some(c) => format!("{c}: {}", now.label),
+        None => now.label.clone(),
+    };
+    out.say(&format!("▶ {who} (limit {})", timeouts::describe(limit)));
+    out.say(&format!(
+        "  $ {}  (in {})",
+        now.command_line(),
+        now.cwd.display()
+    ));
+    let cancel = out.cancel.clone();
+    match world
+        .steps
+        .run_tree(&now.run_block(), limit, &cancel, &mut |l| {
+            out.say(&format!("  {l}"))
+        }) {
+        Ok(0) => {
+            out.say(&format!("✓ {who}"));
+            Ok(())
+        }
+        Ok(code) => Err((EXIT_FAILED, format!("{who} exited with code {code}"))),
+        Err(e) => Err((EXIT_FAILED, format!("{who}: {e}"))),
+    }
 }
 
 /// Start a process component detached, remember it, and make sure it

@@ -167,6 +167,10 @@ pub struct StackDef {
     /// local status at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<WorkflowDef>,
+    /// Custom actions of the whole stack, by name (see
+    /// [`crate::custom_actions`]).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub actions: IndexMap<String, crate::custom_actions::ActionDef>,
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
 }
@@ -517,6 +521,7 @@ impl Default for StackDef {
             secrets: None,
             selections: IndexMap::new(),
             env: IndexMap::new(),
+            actions: IndexMap::new(),
             provenance: None,
             stop: None,
             ttl_hours: None,
@@ -1211,6 +1216,18 @@ pub struct ComponentDef {
     /// [`crate::component_jobs`]).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub jobs: IndexMap<String, crate::component_jobs::JobDef>,
+    /// A script component's seed verb: run with the names of the seeds a
+    /// work item chose appended, after up, resume and rebuild.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<Vec<String>>,
+    /// The seeds a script component's `seed` verb offers: name → one line
+    /// saying what it puts in.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub seeds: IndexMap<String, String>,
+    /// Custom actions of this component, by name (see
+    /// [`crate::custom_actions`]).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub actions: IndexMap<String, crate::custom_actions::ActionDef>,
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
 }
@@ -1255,6 +1272,9 @@ impl ComponentDef {
             persistence: None,
             data_safety: None,
             jobs: IndexMap::new(),
+            seed: None,
+            seeds: IndexMap::new(),
+            actions: IndexMap::new(),
             unknown: IndexMap::new(),
         }
     }
@@ -1333,6 +1353,10 @@ impl ComponentDef {
         push(&mut out, "restart", &self.restart);
         push(&mut out, "rebuild", &self.rebuild);
         push(&mut out, "plan", &self.plan);
+        push(&mut out, "seed", &self.seed);
+        for (name, a) in &self.actions {
+            out.push((format!("actions.{name}.run"), a.run.as_slice()));
+        }
         if let Some(d) = &self.data {
             push(&mut out, "data.scrub", &d.scrub);
             push(&mut out, "data.seed", &d.seed);
@@ -1978,6 +2002,25 @@ fn validate_stack(
             format!("unknown key `{key}` (kept, ignored)"),
         );
     }
+    for d in crate::custom_actions::validate(&stack.actions, &format!("{base}.actions")) {
+        match d.severity {
+            Severity::Error => err(d.rule, d.path, d.message),
+            Severity::Warning => warn(d.rule, d.path, d.message),
+        }
+    }
+    {
+        let known: HashSet<&str> = stack.components.keys().map(|k| k.as_str()).collect();
+        for (name, a) in &stack.actions {
+            for (i, word) in a.run.iter().enumerate() {
+                check_template(
+                    word,
+                    &known,
+                    &format!("{base}.actions.{name}.run[{i}]"),
+                    &mut err,
+                );
+            }
+        }
+    }
     for (g, def) in &stack.groups {
         if !is_valid_key(g) {
             err(
@@ -2265,6 +2308,12 @@ fn validate_stack(
             }
         }
         for d in crate::script::validate_component(c, &cpath) {
+            match d.severity {
+                Severity::Error => err(d.rule, d.path, d.message),
+                Severity::Warning => warn(d.rule, d.path, d.message),
+            }
+        }
+        for d in crate::custom_actions::validate(&c.actions, &format!("{cpath}.actions")) {
             match d.severity {
                 Severity::Error => err(d.rule, d.path, d.message),
                 Severity::Warning => warn(d.rule, d.path, d.message),

@@ -465,6 +465,14 @@ pub const ROUTES: &[Route] = &[
         access: Access::OwnProjectBody,
     },
     Route {
+        method: "POST",
+        path: crate::stack_actions::PATH,
+        fields: &["action", "component?", "values?", "confirmed?", "project?", "path?", "stack?", "source_id?"],
+        description: "Run a custom action of a project's stack: one its stack definition declares under `actions:` (for the whole stack, or for `component`), as its button on the Environment runs it: a job with a record and a streamed log, one change of the instance at a time. `values` gives each parameter one of its choices by name ({param: choice}); a parameter left out takes its default. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks and `source_id` one runner when several run (409 several-runners). The person's token runs any action, with `confirmed: true`. An agent token asks only in its own project (403 otherwise) and only for an action whose definition says `agents: true`; each such run waits for the person's approval with their security key: until they give it the call answers 202 {status: waiting-for-approval, pending}, and once they have, the same call runs it. An action the stack does not offer now is 404 not-offered; the runner's refusals (a value off the list, an action agents may not ask for, a definition that is not the trusted one, another change running) answer 409 {error: refused, message} with its reason. Answers the run's outcome (kind, job_id, term_id when the app runs it in a pane) and source_id.",
+        handler: stack_actions_route,
+        access: Access::OwnProjectBody,
+    },
+    Route {
         method: "GET",
         path: "/stack/jobs",
         fields: &["project?"],
@@ -2877,6 +2885,146 @@ struct StackBindBody {
     project: Option<u32>,
     path: Option<String>,
     stack: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StackActionBody {
+    action: String,
+    component: Option<String>,
+    values: Option<Value>,
+    #[serde(default)]
+    confirmed: bool,
+    project: Option<u32>,
+    path: Option<String>,
+    stack: Option<String>,
+    source_id: Option<String>,
+}
+
+/// `POST /stack/actions`: see [`crate::stack_actions`].
+fn stack_actions_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    use crate::stack_actions;
+    let req: StackActionBody = match serde_json::from_str(body) {
+        Ok(b) => b,
+        Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+    };
+    let values = match stack_actions::input_values(req.values.as_ref()) {
+        Ok(v) => v,
+        Err(why) => return json(400, json!({"error": why})),
+    };
+    let projects: Vec<(u32, PathBuf)> = match state.projects.control_list() {
+        Ok(list) => list
+            .into_iter()
+            .map(|p| (p.id, PathBuf::from(p.path)))
+            .collect(),
+        Err(err) => return json(500, json!({"error": err.to_string()})),
+    };
+    let project_id = match crate::stack_bind::resolve_project(
+        &projects,
+        req.project,
+        req.path.as_deref().map(Path::new),
+        &params.caller,
+    ) {
+        Ok(id) => id,
+        Err((status, message)) => return json(status, json!({"error": message})),
+    };
+    let row_name = params
+        .caller
+        .grant()
+        .and_then(|g| state.registry.name_of(g.process_id));
+    let actor = match stack_actions::authorize(&params.caller, project_id, row_name) {
+        Ok(a) => a,
+        Err((status, message)) => return json(status, json!({"error": message})),
+    };
+    // The person confirms with the call; an agent's run is approved by the
+    // person at the gate instead (the runner asks for it).
+    let confirmed = match &actor {
+        crate::sources::CallActor::Human(_) => req.confirmed,
+        crate::sources::CallActor::Agent(_) => true,
+    };
+    if !confirmed {
+        return json(
+            409,
+            json!({"error": "confirmation-required", "message": "a stack action changes something: send `confirmed: true`"}),
+        );
+    }
+    let Some((_, root)) = projects.iter().find(|(id, _)| *id == project_id) else {
+        return json(404, json!({"error": format!("no project {project_id}")}));
+    };
+    let mut runners =
+        crate::stack_bind::runners_of(&state.sources.trusted_infos(), root, req.stack.as_deref());
+    if let Some(wanted) = &req.source_id {
+        runners.retain(|r| r == wanted);
+    }
+    let runner = match runners.as_slice() {
+        [] => {
+            return json(
+                404,
+                json!({"error": "no stack runner of this project is running and trusted; start the project's stack source first"}),
+            )
+        }
+        [one] => one.clone(),
+        many => {
+            return json(
+                409,
+                json!({"error": "several-runners", "message": format!("the project runs several stack runners; name one as `source_id`: {}", many.join(", "))}),
+            )
+        }
+    };
+    let payload = match state.sources.view(&runner, "environment") {
+        Ok(v) => v.payload.unwrap_or(Value::Null),
+        Err(err) => return json(404, json!({"error": err})),
+    };
+    let Some((key, action_id)) =
+        stack_actions::locate(&payload, req.component.as_deref(), req.action.trim())
+    else {
+        return json(
+            404,
+            json!({"error": "not-offered", "message": format!("the stack offers no action `{}`{} now", req.action.trim(), req.component.as_deref().map(|c| format!(" on `{c}`")).unwrap_or_default())}),
+        );
+    };
+    let deps = crate::source_actions::ActionDeps {
+        registry: state.registry.clone(),
+        tools: state.agent_tools.clone(),
+        settings: state.settings.clone(),
+        projects: state.projects.clone(),
+        records: state.records.clone(),
+        sources: state.sources.clone(),
+        app: state.app.clone(),
+    };
+    let outcome = crate::source_actions::run_action_for(
+        &deps,
+        &actor,
+        &runner,
+        "environment",
+        key.as_deref(),
+        &action_id,
+        crate::source_actions::Answers {
+            confirmed: true,
+            values: values.as_ref(),
+            ..Default::default()
+        },
+    );
+    log::info!(
+        "[stack] action `{action_id}` in project {project_id} by {}: {}",
+        actor.header_value(),
+        if outcome.is_ok() {
+            "accepted"
+        } else {
+            "refused"
+        }
+    );
+    match outcome {
+        Ok(o) => {
+            let mut v = serde_json::to_value(&o).unwrap_or(Value::Null);
+            v["source_id"] = Value::String(runner);
+            json(200, v)
+        }
+        Err(e) => match e.strip_prefix(crate::touch_gate::TOUCH_REQUIRED) {
+            Some(pending) => json(202, stack_actions::waiting_answer(pending)),
+            None => json(409, json!({"error": "refused", "message": e})),
+        },
+    }
 }
 
 /// `POST /stack/bind`: see [`crate::stack_bind`].

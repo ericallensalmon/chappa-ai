@@ -460,6 +460,22 @@ export type CellTarget = ActionTarget & { only?: readonly string[]; menus?: Read
  *  load. An action a target's `menus` puts under another one is drawn in
  *  that one's ▾ menu, when that one is drawn; otherwise as a button of its
  *  own, so nothing a source offers is ever hidden by the grouping. */
+/** The menu a stack's custom actions are drawn in. */
+export const CUSTOM_MENU_LABEL = "Actions";
+
+/** Whether an action id is a stack's custom action: `action:<name>`, or a
+ *  several-row script's `<component>:action:<name>`. */
+export function isCustomActionId(id: string): boolean {
+  return /^(?:[A-Za-z0-9._-]{1,40}:)?action:[A-Za-z0-9._-]{1,40}$/.test(id);
+}
+
+/** A custom action of the whole stack: on the Environment's stack (no
+ *  key), or on a work item's page. */
+function isStackCustomAction(o: Offer): boolean {
+  if (o.entry.action.kind !== "endpoint" || !isCustomActionId(o.entry.action.id)) return false;
+  return o.t.view !== "environment" || o.t.key === null;
+}
+
 export class ActionsCell {
   readonly el: HTMLElement;
   /** What the buttons act on, for a screen reader ("Add (web)"): set by a
@@ -554,6 +570,11 @@ export class ActionsCell {
         else menus.set(at(o, under), [o]);
       }
       const labelOf = (o: Offer): string => ((sourcesOf.get(o.state.label)?.size ?? 0) > 1 ? `${o.state.label} (${o.t.sourceLabel})` : o.state.label);
+      // A stack's custom actions (on the stack, or on a work item's page)
+      // go in one "Actions ▾" menu where the first of them would be; a
+      // component's stay with its row (its ⋯ menu).
+      const customs = singles.filter((o): o is Offer => o !== null && !tucked.has(o) && isStackCustomAction(o));
+      let customsDrawn = false;
       for (const item of order) {
         if (Array.isArray(item) && item.length > 1) {
           this.el.appendChild(this.offerButton(item));
@@ -561,6 +582,13 @@ export class ActionsCell {
         }
         const o = Array.isArray(item) ? item[0] : item;
         if (tucked.has(o)) continue;
+        if (customs.includes(o)) {
+          if (!customsDrawn) {
+            customsDrawn = true;
+            this.el.appendChild(this.split(null, CUSTOM_MENU_LABEL, customs.map((m) => ({ o: m, label: labelOf(m) })), many));
+          }
+          continue;
+        }
         const btn = this.button(o, labelOf(o), many);
         const more = menus.get(at(o, o.entry.action.id));
         this.el.appendChild(more ? this.split(btn, labelOf(o), more.map((m) => ({ o: m, label: labelOf(m) })), many) : btn);
@@ -590,23 +618,26 @@ export class ActionsCell {
    *  a menu reached by keyboard (Enter, Space or ↓ opens it on its first
    *  entry; ↑ ↓ move; Escape closes it back to the ▾; Tab leaves it), closed
    *  by a click elsewhere or by choosing an entry. */
-  private split(primary: HTMLButtonElement, label: string, more: { o: Offer; label: string }[], many: boolean): HTMLElement {
+  private split(primary: HTMLButtonElement | null, label: string, more: { o: Offer; label: string }[], many: boolean): HTMLElement {
     const wrap = document.createElement("span");
     wrap.className = "chappa-sv-split";
     wrap.setAttribute("role", "group");
     wrap.setAttribute("aria-label", label);
     const toggle = document.createElement("button");
     toggle.type = "button";
-    toggle.className = "chappa-sv-action chappa-sv-more";
-    toggle.textContent = "▾";
-    toggle.title = `More: ${more.map((m) => m.label).join(", ")}`;
-    toggle.setAttribute("aria-label", `More ways to ${label}`);
+    toggle.className = primary ? "chappa-sv-action chappa-sv-more" : "chappa-sv-action chappa-sv-menu";
+    // With no button of its own it is a menu by name ("Actions ▾").
+    toggle.textContent = primary ? "▾" : `${label} ▾`;
+    toggle.title = primary ? `More: ${more.map((m) => m.label).join(", ")}` : more.map((m) => m.label).join(", ");
+    const menuName = primary ? `More ways to ${label}` : label;
+    toggle.setAttribute("aria-label", menuName);
     toggle.setAttribute("aria-haspopup", "menu");
     toggle.setAttribute("aria-expanded", "false");
+    if (!primary) toggle.dataset.menu = "custom";
     const popup = document.createElement("div");
     popup.className = "chappa-sv-popup";
     popup.setAttribute("role", "menu");
-    popup.setAttribute("aria-label", `More ways to ${label}`);
+    popup.setAttribute("aria-label", menuName);
     popup.hidden = true;
     const items = more.map(({ o, label: text }) => {
       const b = this.button(o, text, many);
@@ -663,7 +694,8 @@ export class ActionsCell {
         close(false);
       }
     });
-    wrap.append(primary, toggle, popup);
+    if (primary) wrap.append(primary);
+    wrap.append(toggle, popup);
     return wrap;
   }
 

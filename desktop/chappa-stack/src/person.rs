@@ -219,7 +219,11 @@ impl PersonCheck {
         now: u64,
     ) -> Result<Proven, Refusal> {
         let actor = actor.unwrap_or("");
-        if !stack_core::workflow::is_human(actor) {
+        // An agent's ask for a stack action that lets agents ask is the one
+        // call made for someone else: the person's approval below is what
+        // lets it run.
+        let for_an_agent = kind == ActionKind::AgentStackAction;
+        if !for_an_agent && !stack_core::workflow::is_human(actor) {
             return Err(refuse(format!(
                 "only a person may {}; the call came from {}",
                 kind.verb().to_lowercase(),

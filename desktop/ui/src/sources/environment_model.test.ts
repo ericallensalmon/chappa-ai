@@ -618,6 +618,22 @@ describe("alert fixes", () => {
     expect(readFix({ command: "allow-relay" })).toEqual({ kind: "command", command: "allow-relay" });
     expect(readFix({ machine: "podman" })).toEqual({ kind: "machine" });
     expect(readFix({ check: "data-safety", key: "db", action: "data-safety-check" })).toEqual({ kind: "check", key: "db", action: "data-safety-check" });
+    expect(readFix({ custom: "pull", key: null, action: "action:pull", label: "Pull images" })).toEqual({
+      kind: "custom",
+      name: "pull",
+      component: null,
+      key: null,
+      action: "action:pull",
+      label: "Pull images",
+    });
+    expect(readFix({ custom: "reseed", component: "db", key: "data", action: "db:action:reseed", label: "Reseed" })).toEqual({
+      kind: "custom",
+      name: "reseed",
+      component: "db",
+      key: "data",
+      action: "db:action:reseed",
+      label: "Reseed",
+    });
     for (const bad of [
       undefined,
       null,
@@ -648,8 +664,19 @@ describe("alert fixes", () => {
       { command: "c".repeat(FIX_COMMAND_CAP + 1) },
       { command: "dev", component: "api" },
       { command: 5 },
-      // Custom actions are not offered yet; machine is podman's only.
+      // A custom action as the script wrote it, before the runner matched it
+      // to a drawn button and its label, is nothing; machine is podman's only.
       { action: "pull-images" },
+      // A custom action's id is its own, its label one plain line.
+      { custom: "pull", key: null, action: "up", label: "Pull" },
+      { custom: "pull", key: null, action: "action:push", label: "Pull" },
+      { custom: "pull", key: null, action: "a/b:action:pull", label: "Pull" },
+      { custom: "pull", key: null, action: "action:pull" },
+      { custom: "pull", key: null, action: "action:pull", label: "" },
+      { custom: "pull", key: null, action: "action:pull", label: "Pull\nnow" },
+      { custom: "pull", key: null, action: "action:pull", label: "P".repeat(61) },
+      { custom: "pull images", key: null, action: "action:pull images", label: "Pull" },
+      { custom: "pull", component: "../x", key: null, action: "action:pull", label: "Pull" },
       { machine: "docker" },
       { machine: "podman", label: "Fix it" },
       // A data-safety check is the component's own check, on its row.
@@ -672,6 +699,9 @@ describe("alert fixes", () => {
     expect(fixLabel({ kind: "machine" })).toBe("Start the podman machine");
     expect(fixLabel({ kind: "log", key: null, action: "job-log" })).toBe("Open the job's log");
     expect(fixLabel({ kind: "check", key: "db", action: "data-safety-check" }, "Database")).toBe("Run Database's data-safety check");
+    // A custom action: the label the stack definition gives it (the runner
+    // passes it with the drawn button), whatever component it is drawn for.
+    expect(fixLabel({ kind: "custom", name: "pull", component: null, key: null, action: "action:pull", label: "Pull images" }, "API")).toBe("Pull images");
   });
 
   it("an alert carries its fix into the model, offered only where its action is drawn", () => {

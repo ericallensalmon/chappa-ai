@@ -160,6 +160,9 @@ pub fn is_valid_name(name: &str) -> bool {
 /// component's templates and hook argv.
 pub fn names(stack: &StackDef) -> BTreeSet<String> {
     let mut words: Vec<&str> = stack.env.values().map(String::as_str).collect();
+    for a in stack.actions.values() {
+        words.extend(a.run.iter().map(String::as_str));
+    }
     for c in stack.components.values() {
         words.extend(c.templates().into_iter().map(|(_, t)| t));
         for (_, argv) in c.hooks() {

@@ -523,6 +523,13 @@ pub fn save_state(
                 StateComponent {
                     desired: cur.desired,
                     script: true,
+                    // What its seed script last applied for this item.
+                    seeds: rec
+                        .seeds_run
+                        .get(name)
+                        .filter(|r| r.ok)
+                        .map(|r| r.seeds.clone())
+                        .unwrap_or_default(),
                     ..Default::default()
                 },
             );
@@ -547,6 +554,7 @@ pub fn save_state(
                     .filter(|m| m.uses_repo())
                     .and_then(|m| cx.loaded.stack.repo_of(name, m)),
                 script: false,
+                seeds: Vec::new(),
             },
         );
     }
@@ -2105,10 +2113,41 @@ pub fn offered(
     with_changed_since_trusted(loaded, with_auto_save(loaded, all))
 }
 
+/// The stack's own custom actions (not a component's), exactly as the
+/// Environment offers them: the active item's page offers them too.
+pub fn stack_custom_offered(
+    loaded: &Loaded,
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    obs: &Observation,
+) -> Vec<Offered> {
+    let all = crate::actions::custom_actions(runner, inst, obs)
+        .into_iter()
+        .filter(|o| o.key.is_none())
+        .collect();
+    with_changed_since_trusted(loaded, all)
+}
+
 /// The files the script steps of `work` run: every project file named in
 /// the argv of each step's verb, read against the component's `cwd`.
 pub fn clicked_content(loaded: &Loaded, work: &JobWork) -> ContentSet {
     let mut set = ContentSet::new();
+    // A custom action: the files its own argv names.
+    if let JobWork::Custom { run, .. } = work {
+        let def =
+            stack_core::custom_actions::find(&loaded.stack, run.component.as_deref(), &run.action);
+        if let Some(def) = def {
+            let cwd = run
+                .component
+                .as_deref()
+                .and_then(|c| loaded.stack.components.get(c))
+                .and_then(|c| c.cwd.as_ref())
+                .map(|d| loaded.dir.join(d))
+                .unwrap_or_else(|| loaded.dir.clone());
+            set.add_argv(&loaded.dir, &cwd, &def.run);
+        }
+        return set;
+    }
     let JobWork::Plan { plan, .. } = work else {
         return set;
     };
@@ -2131,6 +2170,15 @@ pub fn clicked_content(loaded: &Loaded, work: &JobWork) -> ContentSet {
             .map(|d| loaded.dir.join(d))
             .unwrap_or_else(|| loaded.dir.clone());
         set.add_argv(&loaded.dir, &cwd, argv);
+        // Up and rebuild run the component's seed script after it.
+        if matches!(
+            verb,
+            stack_core::script::ScriptVerb::Up | stack_core::script::ScriptVerb::Rebuild
+        ) {
+            if let Some(seed) = c.seed.as_deref() {
+                set.add_argv(&loaded.dir, &cwd, seed);
+            }
+        }
     }
     set
 }
