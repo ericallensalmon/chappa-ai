@@ -1004,6 +1004,13 @@ a_changed_custom_action_is_refused_until_trusted_again
 an_alert_may_offer_a_declared_custom_action_labelled_from_the_definition
 parameter_values_are_text_choices_by_parameter_name
 
+# A script stack's seeds: only a name the definition offers is accepted
+# from the person and passed to the seed script (never one the item holds
+# that the definition does not offer); seed names follow the row-name rule.
+the_item_page_lists_a_scripts_seeds_and_refuses_an_unknown_seed_name
+after_up_the_seed_script_runs_with_only_the_offered_names_the_item_chose
+a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them
+
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.

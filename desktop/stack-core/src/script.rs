@@ -308,10 +308,13 @@ pub enum ScriptVerb {
     Down,
     Status,
     Plan,
+    /// Runs the seeds a work item chose, their names appended; the app
+    /// runs it after up, resume and rebuild, never as a button.
+    Seed,
 }
 
 impl ScriptVerb {
-    pub const ALL: [ScriptVerb; 8] = [
+    pub const ALL: [ScriptVerb; 9] = [
         ScriptVerb::Up,
         ScriptVerb::Start,
         ScriptVerb::Stop,
@@ -320,6 +323,7 @@ impl ScriptVerb {
         ScriptVerb::Down,
         ScriptVerb::Status,
         ScriptVerb::Plan,
+        ScriptVerb::Seed,
     ];
 
     /// The verbs that change the stack, in the order they are offered.
@@ -342,6 +346,7 @@ impl ScriptVerb {
             ScriptVerb::Down => "down",
             ScriptVerb::Status => "status",
             ScriptVerb::Plan => "plan",
+            ScriptVerb::Seed => "seed",
         }
     }
 
@@ -353,7 +358,9 @@ impl ScriptVerb {
     pub fn default_timeout(self) -> Duration {
         let mins = |m: u64| Duration::from_secs(m * 60);
         match self {
-            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart => mins(15),
+            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart | ScriptVerb::Seed => {
+                mins(15)
+            }
             ScriptVerb::Stop | ScriptVerb::Down => mins(5),
             ScriptVerb::Rebuild => mins(60),
             ScriptVerb::Status => Duration::from_secs(20),
@@ -369,7 +376,7 @@ impl ScriptVerb {
             }
             ScriptVerb::Stop => Some(Desired::Stopped),
             ScriptVerb::Down => Some(Desired::Absent),
-            ScriptVerb::Status | ScriptVerb::Plan => None,
+            ScriptVerb::Status | ScriptVerb::Plan | ScriptVerb::Seed => None,
         }
     }
 
@@ -397,6 +404,7 @@ pub fn argv(def: &ComponentDef, verb: ScriptVerb) -> Option<&[String]> {
         ScriptVerb::Down => def.down.as_deref(),
         ScriptVerb::Status => def.status.as_deref(),
         ScriptVerb::Plan => def.plan.as_deref(),
+        ScriptVerb::Seed => def.seed.as_deref(),
     }
 }
 
@@ -511,6 +519,9 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
         if !c.repos.is_empty() {
             unused.push("repos");
         }
+        if !c.seeds.is_empty() {
+            unused.push("seeds");
+        }
         for key in unused {
             push(
                 Severity::Warning,
@@ -570,7 +581,7 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             );
         }
     }
-    for verb in [ScriptVerb::Status, ScriptVerb::Plan] {
+    for verb in [ScriptVerb::Status, ScriptVerb::Plan, ScriptVerb::Seed] {
         if takes_row(c, verb) {
             push(
                 Severity::Error,
@@ -610,7 +621,7 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
                 Severity::Error,
                 Rule::UnknownKey,
                 path,
-                format!("`{key}` is not a script verb (up, start, stop, restart, rebuild, down, status, plan)"),
+                format!("`{key}` is not a script verb (up, start, stop, restart, rebuild, down, status, plan, seed)"),
             );
             continue;
         };
@@ -637,6 +648,41 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             ),
             Some(_) => {}
         }
+    }
+    for name in c.seeds.keys() {
+        if row_name_problem(name).is_some() {
+            push(
+                Severity::Error,
+                Rule::InvalidKey,
+                format!("{cpath}.seeds.{name}"),
+                format!("seed `{name}` must be [A-Za-z0-9._-], at most 40 characters, and must not start with `-`"),
+            );
+        }
+    }
+    for (name, line) in &c.seeds {
+        if line.chars().count() > SEED_LINE_CAP || line.chars().any(char::is_control) {
+            push(
+                Severity::Error,
+                Rule::OutOfRange,
+                format!("{cpath}.seeds.{name}"),
+                format!("a seed's description is one line of at most {SEED_LINE_CAP} characters"),
+            );
+        }
+    }
+    match (c.seed.is_some(), c.seeds.is_empty()) {
+        (true, true) => push(
+            Severity::Warning,
+            Rule::MissingField,
+            format!("{cpath}.seeds"),
+            "the `seed` script offers no seeds; list them under `seeds:` (name: what it puts in)".into(),
+        ),
+        (false, false) => push(
+            Severity::Error,
+            Rule::MissingField,
+            format!("{cpath}.seed"),
+            "`seeds:` needs a `seed` script to run them".into(),
+        ),
+        _ => {}
     }
     if !c.modes.is_empty() {
         push(
@@ -1042,6 +1088,8 @@ pub enum AlertFix {
 
 /// Most characters of a command name a fix may give.
 pub const FIX_COMMAND_CAP: usize = 100;
+/// Most characters of a seed's one-line description.
+pub const SEED_LINE_CAP: usize = 200;
 
 /// Read an alert's `fix`. `Ok(None)` when there is none; `Err` says why one
 /// was given but cannot be used, and the alert then shows without a

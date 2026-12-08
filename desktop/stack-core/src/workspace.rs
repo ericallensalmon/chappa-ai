@@ -584,6 +584,23 @@ pub struct ItemRecord {
     /// in every saved state.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub data_seeds: IndexMap<String, Vec<crate::states::SeedChoice>>,
+    /// Per script component: the last time its `seed` script ran the
+    /// seeds the item chose, and how that went.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub seeds_run: IndexMap<String, SeedsRun>,
+}
+
+/// How a script component's `seed` script last went for an item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedsRun {
+    /// The seed names it was given, in order.
+    pub seeds: Vec<String>,
+    pub ok: bool,
+    pub ended_utc: String,
+    /// Why it failed, in the runner's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl ItemRecord {
@@ -600,6 +617,7 @@ impl ItemRecord {
             updated_utc: now_utc.to_string(),
             archived_utc: None,
             data_seeds: IndexMap::new(),
+            seeds_run: IndexMap::new(),
         }
     }
 

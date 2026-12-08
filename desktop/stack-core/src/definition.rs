@@ -1216,6 +1216,14 @@ pub struct ComponentDef {
     /// [`crate::component_jobs`]).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub jobs: IndexMap<String, crate::component_jobs::JobDef>,
+    /// A script component's seed verb: run with the names of the seeds a
+    /// work item chose appended, after up, resume and rebuild.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<Vec<String>>,
+    /// The seeds a script component's `seed` verb offers: name → one line
+    /// saying what it puts in.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub seeds: IndexMap<String, String>,
     /// Custom actions of this component, by name (see
     /// [`crate::custom_actions`]).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -1264,6 +1272,8 @@ impl ComponentDef {
             persistence: None,
             data_safety: None,
             jobs: IndexMap::new(),
+            seed: None,
+            seeds: IndexMap::new(),
             actions: IndexMap::new(),
             unknown: IndexMap::new(),
         }
@@ -1343,6 +1353,7 @@ impl ComponentDef {
         push(&mut out, "restart", &self.restart);
         push(&mut out, "rebuild", &self.rebuild);
         push(&mut out, "plan", &self.plan);
+        push(&mut out, "seed", &self.seed);
         for (name, a) in &self.actions {
             out.push((format!("actions.{name}.run"), a.run.as_slice()));
         }

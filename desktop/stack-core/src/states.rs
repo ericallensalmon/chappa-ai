@@ -120,6 +120,10 @@ pub struct StateComponent {
     /// restorable beyond running its `up` script again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub script: bool,
+    /// A script component: the seeds its `seed` script last applied for
+    /// the item, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeds: Vec<String>,
 }
 
 /// What a saved state says of a script component, in its file and in the
@@ -141,6 +145,12 @@ impl StateComponent {
     /// `source task/ABC-1 @1a2b3c4d`, `prebuilt 16 @sha256:111111111111`,
     /// `script (not restorable beyond re-running `up`)`.
     pub fn describe(&self) -> String {
+        if self.script && !self.seeds.is_empty() {
+            return format!(
+                "script ({SCRIPT_RESTORE_NOTE}; seeds {})",
+                self.seeds.join(", ")
+            );
+        }
         if self.script {
             return format!("script ({SCRIPT_RESTORE_NOTE})");
         }

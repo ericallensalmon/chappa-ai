@@ -49,12 +49,12 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 use stack_core::cli::engine_argv;
+use stack_core::custom_actions as custom;
 use stack_core::definition::{DriverKind, Mode};
 use stack_core::driver::ResolvedInstance;
 use stack_core::placeholders::PlaceholderError;
 use stack_core::planner::{Change, Plan, Selection, Step, Verb};
 use stack_core::runner::{Observation, RunnerError, ScriptConfirm, StackRunner};
-use stack_core::custom_actions as custom;
 use stack_core::script::{self, ScriptError, ScriptVerb};
 
 use crate::records::JobWork;
@@ -950,6 +950,7 @@ fn script_label(verb: ScriptVerb) -> &'static str {
         ScriptVerb::Down => "Down",
         ScriptVerb::Status => "Status",
         ScriptVerb::Plan => "Plan",
+        ScriptVerb::Seed => "Seed",
     }
 }
 
@@ -1016,7 +1017,7 @@ fn custom_offered(
     let disabled = runs
         .iter()
         .find_map(|r| r.as_ref().err())
-        .map(|e| capitalize(e));
+        .map(|e| capitalize(e.as_str()));
     let ok: Vec<custom::ActionRun> = runs.into_iter().filter_map(Result::ok).collect();
     let run = runner
         .custom_action_run(inst, &obs.cache, component, name, &def.defaults())

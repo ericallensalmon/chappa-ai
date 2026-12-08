@@ -297,6 +297,39 @@ stacks:
   `{"action": "reindex", "component": "app"}` for a component's (see
   [Alerts that offer their fix](#alerts-that-offer-their-fix)).
 
+## Data seeds a work item chooses
+
+A script component may offer seeds: named sets of data its own `seed`
+script puts in, each with one line saying what it is.
+
+```yaml
+      app:
+        driver: script
+        up: [node, scripts/up.js]
+        seed: [node, scripts/seed.js]
+        seeds:
+          demo: A demo user and two orders
+          empty: Only the schema
+```
+
+- A work item's page lists the seeds every component offers under
+  **State seeds**, each with its line; the person picks the ones the item
+  wants (the item's `dataSeeds`). Only a name the definition offers is
+  accepted.
+- After an up, a resume or a rebuild of the component, while the item is
+  the slot's, the app runs the `seed` script with the chosen names
+  appended, one argv word each, in the item's order:
+  `node scripts/seed.js demo empty`. A name the item holds that the
+  definition does not offer (an older definition, an edited file) is never
+  passed on. Its default limit is 15 minutes (`timeouts: { seed: 5m }`).
+- A seed script that fails is reported on the item ("app: seeds failed",
+  with why) and fails the job once everything else ran; the stack it
+  followed stays up. One that works is shown on the item too.
+- A saved state records the seeds the script last applied for the item.
+- `seeds:` without a `seed` script is an error; names follow the row-name
+  rule (letters, digits, `.`, `_`, `-`, not starting with `-`), the line
+  is one line of at most 200 characters.
+
 ## The relay for a stack no project defines
 
 When the stack is a machine-wide service run by its own scripts and shared

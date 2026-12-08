@@ -2123,6 +2123,18 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
         inp.now_utc,
     );
     badges.extend(saved.badges);
+    // How each script component's seed script last went for this item.
+    for (c, run) in &rec.seeds_run {
+        if run.ok {
+            badges.push(badge(format!("{c}: seeds {}", run.seeds.join(", ")), "muted"));
+        } else {
+            let mut b = badge(format!("{c}: seeds failed"), "bad");
+            if let Some(why) = &run.error {
+                b["title"] = Value::String(why.chars().take(300).collect());
+            }
+            badges.push(b);
+        }
+    }
     actions.extend(saved.actions);
     actions.extend(crate::seeds::overlay_action(loaded, rec));
     // The item the slot runs: the stack's custom actions, as on the
