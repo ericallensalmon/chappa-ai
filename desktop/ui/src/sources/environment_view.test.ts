@@ -1027,6 +1027,31 @@ describe("EnvironmentView alert fixes", () => {
     v.dispose();
   });
 
+  it("a data-safety check that has not run offers the row's own check, pressed as the row's button", async () => {
+    const check = endpoint({ id: "data-safety-check", label: "Run data-safety check" });
+    const actions = vi.fn(async (_s: string, _v: string, key: string | null): Promise<ipc.SourceActionDto[]> => (key === "db" ? [check] : []));
+    const d = deps({ actions });
+    const v = new EnvironmentView(d);
+    document.body.appendChild(v.host);
+    const b = fixing([
+      { text: "db has a data-safety check that has not run since it started", severity: "warn", componentId: "db", kind: "fact", fix: { check: "data-safety", key: "db", action: "data-safety-check" } },
+      // The queue row offers no check: no button.
+      { text: "queue has a data-safety check that has not run since it started", severity: "warn", componentId: "queue", kind: "fact", fix: { check: "data-safety", key: "queue", action: "data-safety-check" } },
+    ]);
+    b.components = b.components.map((c) => (c.id === "db" ? { ...c, actions: [{ kind: "endpoint", id: "data-safety-check", label: "Run data-safety check" }] } : c));
+    v.update(input([fx(b)]));
+    expect(fixButtons(v)).toEqual([
+      ["db has a data-safety check that has not run since it started", "Run Database's data-safety check"],
+      ["queue has a data-safety check that has not run since it started", null],
+    ]);
+    fixOf(v, "db has a data-safety check that has not run since it started").click();
+    await FLUSH();
+    expect(actions).toHaveBeenCalledWith("fx", "environment", "db");
+    expect(d.run).toHaveBeenLastCalledWith("fx", "environment", "db", "data-safety-check", false, null);
+    v.host.remove();
+    v.dispose();
+  });
+
   it("a command fix starts the command through the app's own start", async () => {
     const fixes = { ...commands({ "allow-relay": "node scripts/allow.js" }), engine: engineDeps({ can_start: false }) };
     const d = deps({ fixes });

@@ -54,7 +54,10 @@
 //! unreachable podman engine on its default connection outside Linux,
 //! where a stopped podman machine is the usual cause; and `{log: "job",
 //! key: null, action: "job-log"}` on the last job's alert while the
-//! stack's log action opens that job's log.
+//! stack's log action opens that job's log; and `{check: "data-safety",
+//! key: <component>, action: "data-safety-check"}` on a component whose
+//! data-safety check has not run since it started, while its row offers
+//! that check.
 //!
 //! A status script marks its own facts the same way (see
 //! [`stack_core::script`], "Facts and their marks"): its marked facts become
@@ -1231,14 +1234,27 @@ fn data_safety_alerts(s: &InstanceSafety) -> Vec<Value> {
             .unwrap_or_default();
         // The Data status says it once for the verdict; each line still
         // names its component.
-        out.push(json!({
+        let mut alert = json!({
             "text": format!("{text}{effect}"),
             "severity": severity,
             "componentId": c.id,
             "kind": "fact",
-        }));
+        });
+        // A check that has not run since the component started is fixed by
+        // running it: the row's own check action, kept only while the row
+        // offers it ([`resolve_fixes`]).
+        if c.state == SafetyState::Unscanned && c.has_check {
+            alert["fix"] = data_safety_check_fix(&c.id);
+        }
+        out.push(alert);
     }
     out
+}
+
+/// The fix of a data-safety check that has not run: the component's own
+/// check action, on its row.
+fn data_safety_check_fix(component: &str) -> Value {
+    json!({ "check": "data-safety", "key": component, "action": data_safety::CHECK_ACTION_ID })
 }
 
 /// What one component's data safety has to say, without the policy's
@@ -1414,6 +1430,19 @@ fn resolve_fixes(
         let Some(fix) = a.get("fix").cloned() else {
             continue;
         };
+        if fix["check"] == "data-safety" {
+            let row = fix["key"].as_str().unwrap_or_default();
+            let drawn = components
+                .iter()
+                .any(|c| c["id"] == row && offers(&c["actions"], data_safety::CHECK_ACTION_ID));
+            if !drawn {
+                script::note_unused_fix(row, "its data-safety check is not offered now");
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("fix");
+                }
+            }
+            continue;
+        }
         let Some(verb) = fix["verb"].as_str().and_then(ScriptVerb::parse) else {
             continue;
         };
@@ -2041,5 +2070,30 @@ mod tests {
         assert_eq!(t(ScriptVerb::Start, Some("web"), false), None);
         assert_eq!(t(ScriptVerb::Restart, Some("billing"), false), None);
         assert_eq!(t(ScriptVerb::Down, None, false), None);
+    }
+
+    #[test]
+    fn a_data_safety_fix_stays_only_while_its_row_offers_the_check() {
+        let check = json!({ "kind": "endpoint", "id": data_safety::CHECK_ACTION_ID });
+        let components = vec![
+            json!({ "id": "db", "actions": [check] }),
+            json!({ "id": "cache", "actions": [] }),
+        ];
+        let mut alerts = vec![
+            json!({ "text": "db", "componentId": "db", "fix": data_safety_check_fix("db") }),
+            json!({ "text": "cache", "componentId": "cache", "fix": data_safety_check_fix("cache") }),
+            json!({ "text": "gone", "componentId": "gone", "fix": data_safety_check_fix("gone") }),
+        ];
+        resolve_fixes(&mut alerts, &components, &[], &[], false);
+        assert_eq!(
+            alerts[0]["fix"],
+            json!({ "check": "data-safety", "key": "db", "action": "data-safety-check" })
+        );
+        // Negative control: a row without the check, or no row at all,
+        // keeps the alert and loses the fix.
+        for a in &alerts[1..] {
+            assert!(a.get("fix").is_none(), "{a}");
+            assert!(a["text"].is_string());
+        }
     }
 }

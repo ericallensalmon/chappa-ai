@@ -787,10 +787,12 @@ export class EnvironmentView {
     if (!fix || a.from) return null;
     switch (fix.kind) {
       case "action":
-      case "log": {
+      case "log":
+      case "check": {
         if (!fixOffered(b, fix)) return null;
         const label = fixLabel(fix, fixComponentLabel(b, fix));
-        const title = fix.kind === "log" ? "Open the last job's log" : `Run the stack's own ${label} action, with its confirm`;
+        const title =
+          fix.kind === "log" ? "Open the last job's log" : fix.kind === "check" ? "Run the component's own data-safety check now" : `Run the stack's own ${label} action, with its confirm`;
         return { kind: fix.kind, label, title, press: () => this.pressFix(b, fix, label) };
       }
       case "command": {
@@ -813,7 +815,7 @@ export class EnvironmentView {
 
   /** Press an action fix: the source's judged action for that target,
    *  run exactly as its button runs it; gone or disabled meanwhile, said. */
-  private async pressFix(b: EnvBlock, fix: Extract<EnvFix, { kind: "action" | "log" }>, label: string): Promise<void> {
+  private async pressFix(b: EnvBlock, fix: Extract<EnvFix, { kind: "action" | "log" | "check" }>, label: string): Promise<void> {
     const t: ActionTarget = { sourceId: b.sourceId, sourceLabel: b.sourceLabel, view: "environment", key: fix.key };
     let entries: Awaited<ReturnType<SourceViewDeps["actions"]>>;
     try {

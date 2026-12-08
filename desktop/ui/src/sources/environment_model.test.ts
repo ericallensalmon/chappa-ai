@@ -617,6 +617,7 @@ describe("alert fixes", () => {
     expect(readFix({ log: "job", key: null, action: "job-log" })).toEqual({ kind: "log", key: null, action: "job-log" });
     expect(readFix({ command: "allow-relay" })).toEqual({ kind: "command", command: "allow-relay" });
     expect(readFix({ machine: "podman" })).toEqual({ kind: "machine" });
+    expect(readFix({ check: "data-safety", key: "db", action: "data-safety-check" })).toEqual({ kind: "check", key: "db", action: "data-safety-check" });
     for (const bad of [
       undefined,
       null,
@@ -651,6 +652,11 @@ describe("alert fixes", () => {
       { action: "pull-images" },
       { machine: "docker" },
       { machine: "podman", label: "Fix it" },
+      // A data-safety check is the component's own check, on its row.
+      { check: "data-safety", key: null, action: "data-safety-check" },
+      { check: "data-safety", key: "db", action: "up" },
+      { check: "secrets", key: "db", action: "data-safety-check" },
+      { check: "data-safety", key: "../db", action: "data-safety-check" },
     ]) {
       expect(readFix(bad), JSON.stringify(bad)).toBeUndefined();
     }
@@ -665,6 +671,7 @@ describe("alert fixes", () => {
     expect(fixLabel({ kind: "command", command: "allow-relay" })).toBe("Run allow-relay");
     expect(fixLabel({ kind: "machine" })).toBe("Start the podman machine");
     expect(fixLabel({ kind: "log", key: null, action: "job-log" })).toBe("Open the job's log");
+    expect(fixLabel({ kind: "check", key: "db", action: "data-safety-check" }, "Database")).toBe("Run Database's data-safety check");
   });
 
   it("an alert carries its fix into the model, offered only where its action is drawn", () => {

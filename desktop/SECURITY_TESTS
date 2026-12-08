@@ -963,6 +963,7 @@ a_job_summary_is_one_line_of_visible_text_or_nothing
 a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert
 an_alerts_fix_names_the_button_that_runs_it_now_or_shows_none
 a_verb_fix_names_only_an_action_that_is_drawn
+a_data_safety_fix_stays_only_while_its_row_offers_the_check
 
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
@@ -1201,6 +1202,7 @@ a fix is a button with the app's own label, only while what it names is offered
 pressing a fix makes the same call as the action's own button
 a fix whose action went away or is disabled meanwhile says so and runs nothing
 a command fix starts the command through the app's own start
+a data-safety check that has not run offers the row's own check, pressed as the row's button
 what another source adds keeps no fix: its alerts run through it alone
 reads the four shapes and nothing else
 labels come from the app: the verb, the component's name, the command

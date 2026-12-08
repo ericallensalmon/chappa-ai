@@ -777,7 +777,9 @@ The view draws it as a header over a dense table:
   `action` the verb, or `<component>:<verb>`; the verb one of `up`,
   `start`, `stop`, `restart`, `rebuild`, `down`), pressed exactly as that
   action's button; `{log: "job", key: null, action: "job-log"}` opens the
-  last job's log the same way; `{command}` starts that command of the
+  last job's log the same way; `{check: "data-safety", key, action:
+  "data-safety-check"}` runs that row's own data-safety check the same
+  way; `{command}` starts that command of the
   project (or workspace file) the source is launched from, after a confirm
   that shows it, like its row's start; `{machine: "podman"}` starts a
   stopped podman machine the way Settings does. Any other shape, and any

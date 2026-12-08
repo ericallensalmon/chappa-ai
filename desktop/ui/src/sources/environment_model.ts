@@ -246,22 +246,27 @@ export type FixVerb = (typeof FIX_VERBS)[number];
  *    target it is drawn on: null for the stack, a group or a row id;
  *    `action` its id, which is the verb or `<component>:<verb>`);
  *  - `log`: the last job's log, the stack's own `job-log` action;
+ *  - `check`: a component's own data-safety check, on its row (`key` the
+ *    row, `action` always `data-safety-check`);
  *  - `command`: a command of the stack's project file (or the workspace
  *    file's), started like its row's ▶ after a confirm with its command;
  *  - `machine`: the podman machine, started like Settings ▸ Agents does. */
 export type EnvFix =
   | { kind: "action"; verb: FixVerb; component: string | null; key: string | null; action: string }
   | { kind: "log"; key: null; action: string }
+  | { kind: "check"; key: string; action: string }
   | { kind: "command"; command: string }
   | { kind: "machine" };
 
 /** The job-log action a `log` fix may name. */
 export const JOB_LOG_ACTION = "job-log";
+/** The data-safety check action a `check` fix may name. */
+export const CHECK_ACTION = "data-safety-check";
 /** Most characters of a command name a fix may give. */
 export const FIX_COMMAND_CAP = 100;
 const KEY_RE = /^[A-Za-z0-9._-]{1,40}$/;
 
-/** An alert's `fix` read strictly: anything off the four shapes is no fix
+/** An alert's `fix` read strictly: anything off the five shapes is no fix
  *  (the alert still shows). An action's id must be the verb it claims, or
  *  that verb drawn for one component, so the app's label always says what
  *  the button runs. */
@@ -283,6 +288,9 @@ export function readFix(v: unknown): EnvFix | undefined {
   const action = str(f.action);
   if (action === null) return undefined;
   if (f.log === "job") return key === null && action === JOB_LOG_ACTION ? { kind: "log", key: null, action } : undefined;
+  if (f.check !== undefined) {
+    return f.check === "data-safety" && key !== null && KEY_RE.test(key) && action === CHECK_ACTION ? { kind: "check", key, action } : undefined;
+  }
   const verb = str(f.verb);
   if (verb === null || !(FIX_VERBS as readonly string[]).includes(verb)) return undefined;
   let component: string | null = null;
@@ -316,6 +324,8 @@ export function fixLabel(fix: EnvFix, component?: string | null): string {
     }
     case "log":
       return "Open the job's log";
+    case "check":
+      return component ? `Run ${component}'s data-safety check` : "Run the data-safety check";
     case "command":
       return `Run ${fix.command}`;
     case "machine":
@@ -326,17 +336,20 @@ export function fixLabel(fix: EnvFix, component?: string | null): string {
 /** Whether `block` offers the action a fix names now: drawn on the stack
  *  (key null), on a group's header, or on a row, with that id. */
 export function fixOffered(block: EnvBlock, fix: EnvFix): boolean {
-  if (fix.kind !== "action" && fix.kind !== "log") return false;
+  if (fix.kind !== "action" && fix.kind !== "log" && fix.kind !== "check") return false;
   if (fix.key === null) return block.actionIds.includes(fix.action);
   const key = fix.key;
+  // A component's check is drawn on its row only.
+  if (fix.kind === "check") return block.groups.some((g) => g.rows.some((r) => r.id === key && r.actionIds.includes(fix.action)));
   return block.groups.some((g) => (g.id === key && g.actionIds.includes(fix.action)) || g.rows.some((r) => r.id === key && r.actionIds.includes(fix.action)));
 }
 
 /** How the view names the component a verb fix acts on: the row it is
  *  drawn on, else the row of that name, else the name as sent. */
 export function fixComponentLabel(block: EnvBlock, fix: EnvFix): string | null {
-  if (fix.kind !== "action" || fix.component === null) return null;
   const rows = block.groups.flatMap((g) => g.rows);
+  if (fix.kind === "check") return rows.find((r) => r.id === fix.key)?.label ?? fix.key;
+  if (fix.kind !== "action" || fix.component === null) return null;
   const row = rows.find((r) => r.id === fix.key) ?? rows.find((r) => r.id === fix.component);
   return row?.label ?? fix.component;
 }
