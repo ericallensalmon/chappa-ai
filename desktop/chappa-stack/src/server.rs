@@ -1268,6 +1268,29 @@ impl Source {
             .pointer("/target/view")
             .and_then(Value::as_str)
             .unwrap_or("environment");
+        // The active item's page offers the stack's custom actions: a call
+        // from there is the Environment's call on the stack.
+        if view == "work" && stack_core::custom_actions::parse_id(id).is_some() {
+            let loaded = match self.load_trusted() {
+                Ok(l) => l,
+                Err(r) => return r,
+            };
+            let item = body.pointer("/target/key").and_then(Value::as_str);
+            let active = loaded.binding.without_up_by.is_none()
+                && item.is_some()
+                && loaded.binding.item.as_deref() == item;
+            if !active {
+                return error(
+                    409,
+                    "not-offered",
+                    format!("`{id}` runs on the item the slot runs only; look again"),
+                );
+            }
+            let mut on_stack = body.clone();
+            on_stack["target"] = json!({ "view": "environment", "key": Value::Null });
+            drop(_one_at_a_time);
+            return self.action_as(&on_stack, caller);
+        }
         if view == "work" || view == "prs" || view.starts_with("panel:") {
             return self.work_action(body, caller);
         }
@@ -1379,6 +1402,35 @@ impl Source {
                 format!("`{id}` is not offered for {what} now (the stack changed, or there is nothing to do); look again"),
             );
         };
+        // A custom action runs what the definition says on this computer, so
+        // only a person runs one, unless the action lets agents ask; each
+        // such run then needs the person's approval (below).
+        let agent_asks = match &chosen.work {
+            JobWork::Custom { run, .. } => {
+                let by_person = caller
+                    .actor
+                    .as_deref()
+                    .is_some_and(stack_core::workflow::is_human);
+                let opted_in = stack_core::custom_actions::find(
+                    &loaded.stack,
+                    run.component.as_deref(),
+                    &run.action,
+                )
+                .is_some_and(|d| d.agents);
+                if !by_person && !opted_in {
+                    return error(
+                        403,
+                        "agents-not-allowed",
+                        format!(
+                            "`{}` is run by a person only; its definition does not let agents ask for it (`agents: true`)",
+                            run.action
+                        ),
+                    );
+                }
+                !by_person
+            }
+            _ => false,
+        };
         // Offered disabled while a plan preview is pending: nobody has seen
         // what it would run, so it is not accepted (the app refuses it too).
         // Disabled for any other reason (a script that cannot be resolved
@@ -1434,6 +1486,13 @@ impl Source {
             Ok(None) => chosen,
             Err(e) => return error(409, "bad-selection", e),
         };
+        // A custom action's parameters: each value one of its choices, or
+        // the call is refused (nothing else ever reaches its argv).
+        let chosen = match crate::actions::with_choices(&runner, &inst, &obs, &chosen, &params) {
+            Ok(Some(picked)) => picked,
+            Ok(None) => chosen,
+            Err(e) => return error(400, "bad-input", e),
+        };
         if let JobWork::Plan { plan, .. } = &chosen.work {
             if let Err(e) = runner.guard_plan(&inst, &obs, plan) {
                 return error(409, "shared-checkout", e.to_string());
@@ -1442,6 +1501,11 @@ impl Source {
                 return error(409, "script", e.to_string());
             }
         }
+        let gated = if agent_asks {
+            Some(person_gate::grant::ActionKind::AgentStackAction)
+        } else {
+            gated
+        };
         if let Some(kind) = gated {
             let original = body.get("id").and_then(Value::as_str).unwrap_or("");
             if let Err(r) = self.prove(kind, original, body, caller, &loaded) {

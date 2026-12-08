@@ -60,10 +60,13 @@ pub enum ActionKind {
     /// Add, replace or remove a credential the credential broker holds
     /// (a GitHub App's private key).
     BrokerCredential,
+    /// One run of a custom stack action an agent asked for (one whose
+    /// definition lets agents ask), over exactly that call.
+    AgentStackAction,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 16] = [
+    pub const ALL: [ActionKind; 17] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -80,6 +83,7 @@ impl ActionKind {
         ActionKind::JobRegistries,
         ActionKind::ModelEndpoints,
         ActionKind::BrokerCredential,
+        ActionKind::AgentStackAction,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -100,6 +104,7 @@ impl ActionKind {
             ActionKind::JobRegistries => "job-registries",
             ActionKind::ModelEndpoints => "model-endpoints",
             ActionKind::BrokerCredential => "broker-credential",
+            ActionKind::AgentStackAction => "agent-stack-action",
         }
     }
 
@@ -122,7 +127,8 @@ impl ActionKind {
             | ActionKind::DestructiveStack
             | ActionKind::PersonMove
             | ActionKind::BrokerCall
-            | ActionKind::HostJob => false,
+            | ActionKind::HostJob
+            | ActionKind::AgentStackAction => false,
             ActionKind::ToolArgs
             | ActionKind::ChangeGate
             | ActionKind::BrokerLoosen
@@ -155,6 +161,7 @@ impl ActionKind {
                 "Let this agent tool reach a model server on your network"
             }
             ActionKind::BrokerCredential => "Change a credential the credential broker holds",
+            ActionKind::AgentStackAction => "Run a stack action an agent asked for",
         }
     }
 }

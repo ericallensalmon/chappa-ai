@@ -174,14 +174,18 @@ its text:
 | `{"verb": "start"}` | Start | the stack's own Start |
 | `{"verb": "restart", "component": "api"}` | Restart api | api's Restart (a component of the definition, or a row this script reports) |
 | `{"command": "allow-relay"}` | Run allow-relay | the command `allow-relay` of the same project's `chappa.yml` (the workspace file's, for the workspace's stack) |
+| `{"action": "pull"}` | Pull images (the action's own label) | the stack's custom action `pull` (see [Custom actions](#custom-actions)) |
+| `{"action": "reindex", "component": "api"}` | Reindex | api's custom action `reindex` |
 
 - `verb` is one of `up`, `start`, `stop`, `restart`, `rebuild`, `down`.
   `status` and `plan` only report, so they are never a fix.
-- Exactly one of `verb` or `command`. `action` is kept for custom stack
-  actions: until they exist it reads as no fix.
+- Exactly one of `verb`, `command` or `action`. `action` names a custom
+  action the stack definition declares, matched exactly by name; one it
+  does not declare reads as no fix.
 - The button's label is the app's, made from the verb and the component's
-  name or the command's: there is no label field, so a script cannot make
-  one action look like another.
+  name or the command's, or for an `action` the label the definition gives
+  it: there is no label field, so a script cannot make one action look
+  like another.
 - Pressing it goes exactly the way the button it stands for goes: the same
   confirm with the exact command (a plan script's preview included),
   trust, one change to the stack at a time, the job record. A command asks
@@ -231,6 +235,67 @@ verdict.
 
 This example's `status.js` reports one such section, "Ports", a check per
 service that the instance gave it a port.
+
+## Custom actions
+
+Besides its verbs, a stack may offer actions of its own: for the whole
+stack under the stack's `actions:`, or for one component under that
+component's `actions:`.
+
+```yaml
+stacks:
+  app:
+    actions:
+      pull:
+        label: Pull images
+        say: Pull fresh images from the chosen environment's registry
+        run: [node, scripts/pull.js, "{param:env}"]
+        params:
+          env: { choices: [qa, staging], default: qa, label: Environment }
+        timeout: 30m          # default 15m
+    components:
+      app:
+        driver: script
+        up: [node, scripts/up.js]
+        actions:
+          reindex:
+            label: Reindex
+            run: [node, scripts/reindex.js, "{slot}"]
+            agents: true
+```
+
+- `run` is an argv, never a shell line, with the usual placeholders
+  (`{slot}`, `{instance}`, `{port:<c>}`, `{item}`, `{worktree:<repo>}` …;
+  `{row}` and `{rows}` belong to a script's own verbs). It runs in the
+  project folder, or in the component's `cwd`, with the instance's
+  environment (and a script component's `env:`).
+- `label` is the button's text (else the action's name); `say` is the one
+  sentence its confirm starts with.
+- A parameter has a fixed list of `choices` (at most 20) and may name a
+  `default` among them; there is no free text. It appears in `run` only as
+  a whole word, `"{param:<name>}"`, and the value chosen replaces that word
+  as one argv element: never inside a longer word, never split at a space,
+  never read for placeholders. A value that is not one of the choices is
+  refused. An action has at most 12 ways to run (its parameters' choices
+  multiplied), so its confirm can list each exact command.
+- The actions are part of the definition, so the stack's trust covers
+  them: a changed action (its argv, its choices, its default, `agents`) is
+  a changed definition, and nothing runs until the person trusts it again.
+  The files an action runs are checked like a verb's: when it is clicked,
+  or, for an action agents may ask for, pinned with the definition.
+- Each run asks first with its confirm (the exact command, for each way it
+  may run), then runs as a job with a record and a streamed log, like a
+  verb. It is a change of the instance: one at a time, refused while
+  another change runs.
+- The stack's own actions are in its **Actions ▾** menu on the
+  Environment, and on the page of the work item the slot runs; a
+  component's are in its row's ⋯ menu.
+- Agents may not run an action unless it says `agents: true`; each run an
+  agent asks for (`POST /stack/actions` on the app's control surface)
+  waits for the person's approval with their security key.
+- A status alert may offer one as its fix: `"fix": {"action": "pull"}`, or
+  `{"action": "reindex", "component": "app"}` for a component's (see
+  [Alerts that offer their fix](#alerts-that-offer-their-fix)).
 
 ## The relay for a stack no project defines
 

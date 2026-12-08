@@ -1030,6 +1030,14 @@ pub enum AlertFix {
     /// A command of the same project's `chappa.yml` (the workspace file's,
     /// for the workspace's stack), by name.
     Command { command: String },
+    /// A custom action of the stack (`component` `None`) or of one
+    /// component, by name: what a script writes as `"action"`. Its button
+    /// is labelled from the definition, never from the script.
+    Custom {
+        custom: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<String>,
+    },
 }
 
 /// Most characters of a command name a fix may give.
@@ -1044,23 +1052,39 @@ pub fn parse_fix(v: Option<&Value>) -> Result<Option<AlertFix>, String> {
         Some(Value::Object(o)) => o,
         Some(_) => return Err("`fix` is not an object".into()),
     };
-    // `action` is kept for custom stack actions, which are not offered yet:
-    // a fix naming one reads as no fix until they are.
-    if o.contains_key("action") {
-        return Err("`fix.action` names a custom stack action, which is not offered yet".into());
-    }
     if let Some(k) = o
         .keys()
-        .find(|k| !matches!(k.as_str(), "verb" | "component" | "command"))
+        .find(|k| !matches!(k.as_str(), "verb" | "component" | "command" | "action"))
     {
         return Err(format!(
             "`fix` has an unknown field `{}`",
             clean_text(k, 40)
         ));
     }
+    let component = || match o.get("component") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(c)) if is_valid_key(c) => Ok(Some(c.clone())),
+        Some(_) => Err(
+            "`fix.component` must match [A-Za-z0-9._-] and be at most 40 characters".to_string(),
+        ),
+    };
+    if let Some(action) = o.get("action") {
+        if o.contains_key("verb") || o.contains_key("command") {
+            return Err("`fix` names an `action` and a `verb` or `command`; name one".into());
+        }
+        // Matched exactly against the definition's action names.
+        let name = action
+            .as_str()
+            .filter(|n| is_valid_key(n))
+            .ok_or("`fix.action` must be an action name ([A-Za-z0-9._-], at most 40 characters)")?;
+        return Ok(Some(AlertFix::Custom {
+            custom: name.to_string(),
+            component: component()?,
+        }));
+    }
     match (o.get("verb"), o.get("command")) {
         (Some(_), Some(_)) => Err("`fix` names both a `verb` and a `command`".into()),
-        (None, None) => Err("`fix` names neither a `verb` nor a `command`".into()),
+        (None, None) => Err("`fix` names neither a `verb`, a `command` nor an `action`".into()),
         (Some(verb), None) => {
             let Some(word) = verb.as_str() else {
                 return Err("`fix.verb` is not a string".into());

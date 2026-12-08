@@ -2125,6 +2125,16 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
     badges.extend(saved.badges);
     actions.extend(saved.actions);
     actions.extend(crate::seeds::overlay_action(loaded, rec));
+    // The item the slot runs: the stack's custom actions, as on the
+    // Environment (a call to one runs there).
+    if active {
+        if let (Some(obs), Ok((inst, _))) = (inp.obs, inp.runner.instance(loaded.slot)) {
+            let fingerprint = obs.state.fingerprint();
+            for o in crate::states::stack_custom_offered(loaded, inp.runner, &inst, obs) {
+                actions.push(o.to_json(&fingerprint));
+            }
+        }
+    }
     for v in archive_variants(loaded, dir, rec) {
         actions.push(endpoint(&v.id, &v.label, true, Some(v.confirm), json!({})));
     }

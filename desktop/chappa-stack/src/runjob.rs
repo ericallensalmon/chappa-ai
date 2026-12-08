@@ -803,6 +803,9 @@ fn execute(
                 }
                 runner.gc_apply(&plans)
             }
+            JobWork::Custom { run, .. } => {
+                return run_custom(world, work_dir, &runner, &inst, run, out);
+            }
             _ => return Ok(()),
         },
     };
@@ -1845,6 +1848,66 @@ fn run_script(
         out.say(&format!("  cannot record how the script went: {e}"));
     }
     result
+}
+
+/// Run a custom action as it was confirmed. It is resolved again from the
+/// definition (whose hash the record was accepted under) with the values
+/// the call chose; when that no longer gives exactly the command the
+/// person confirmed (the binding or the ports moved), nothing runs.
+fn run_custom(
+    world: &World,
+    work_dir: &Path,
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    run: &stack_core::custom_actions::ActionRun,
+    out: &mut Out<'_>,
+) -> Result<(), Failure> {
+    let table = ProcessTable::load(work_dir, &inst.id);
+    let obs = runner
+        .observe(inst, &table.statuses(&*world.procs))
+        .map_err(|e| (EXIT_REFUSED, e.to_string()))?;
+    let now = runner
+        .custom_action_run(
+            inst,
+            &obs.cache,
+            run.component.as_deref(),
+            &run.action,
+            &run.params,
+        )
+        .map_err(|e| (EXIT_REFUSED, format!("the action cannot run: {e}")))?;
+    if now.argv != run.argv || now.cwd != run.cwd {
+        return Err((
+            EXIT_REFUSED,
+            format!(
+                "the action's command is no longer the one confirmed (now: {}); look again",
+                now.command_line()
+            ),
+        ));
+    }
+    let limit = now.timeout();
+    let who = match &now.component {
+        Some(c) => format!("{c}: {}", now.label),
+        None => now.label.clone(),
+    };
+    out.say(&format!("▶ {who} (limit {})", timeouts::describe(limit)));
+    out.say(&format!(
+        "  $ {}  (in {})",
+        now.command_line(),
+        now.cwd.display()
+    ));
+    let cancel = out.cancel.clone();
+    match world
+        .steps
+        .run_tree(&now.run_block(), limit, &cancel, &mut |l| {
+            out.say(&format!("  {l}"))
+        }) {
+        Ok(0) => {
+            out.say(&format!("✓ {who}"));
+            Ok(())
+        }
+        Ok(code) => Err((EXIT_FAILED, format!("{who} exited with code {code}"))),
+        Err(e) => Err((EXIT_FAILED, format!("{who}: {e}"))),
+    }
 }
 
 /// Start a process component detached, remember it, and make sure it

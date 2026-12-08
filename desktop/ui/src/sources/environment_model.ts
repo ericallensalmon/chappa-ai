@@ -248,6 +248,10 @@ export type FixVerb = (typeof FIX_VERBS)[number];
  *  - `log`: the last job's log, the stack's own `job-log` action;
  *  - `check`: a component's own data-safety check, on its row (`key` the
  *    row, `action` always `data-safety-check`);
+ *  - `custom`: a custom action the stack's definition declares (`name`),
+ *    as the button drawn for it now (`action` its id, `action:<name>` or
+ *    `<component>:action:<name>`); `label` is that button's label, from
+ *    the definition, never from what the script printed;
  *  - `command`: a command of the stack's project file (or the workspace
  *    file's), started like its row's ▶ after a confirm with its command;
  *  - `machine`: the podman machine, started like Settings ▸ Agents does. */
@@ -255,6 +259,7 @@ export type EnvFix =
   | { kind: "action"; verb: FixVerb; component: string | null; key: string | null; action: string }
   | { kind: "log"; key: null; action: string }
   | { kind: "check"; key: string; action: string }
+  | { kind: "custom"; name: string; component: string | null; key: string | null; action: string; label: string }
   | { kind: "command"; command: string }
   | { kind: "machine" };
 
@@ -264,6 +269,8 @@ export const JOB_LOG_ACTION = "job-log";
 export const CHECK_ACTION = "data-safety-check";
 /** Most characters of a command name a fix may give. */
 export const FIX_COMMAND_CAP = 100;
+/** Most characters of a custom action's label. */
+export const FIX_LABEL_CAP = 60;
 const KEY_RE = /^[A-Za-z0-9._-]{1,40}$/;
 
 /** An alert's `fix` read strictly: anything off the five shapes is no fix
@@ -290,6 +297,22 @@ export function readFix(v: unknown): EnvFix | undefined {
   if (f.log === "job") return key === null && action === JOB_LOG_ACTION ? { kind: "log", key: null, action } : undefined;
   if (f.check !== undefined) {
     return f.check === "data-safety" && key !== null && KEY_RE.test(key) && action === CHECK_ACTION ? { kind: "check", key, action } : undefined;
+  }
+  if (f.custom !== undefined) {
+    const name = str(f.custom);
+    const label = str(f.label);
+    if (name === null || !KEY_RE.test(name) || label === null) return undefined;
+    if (!label.trim() || [...label].length > FIX_LABEL_CAP || /\p{Cc}/u.test(label)) return undefined;
+    let component: string | null = null;
+    if (f.component !== undefined && f.component !== null) {
+      if (typeof f.component !== "string" || !KEY_RE.test(f.component)) return undefined;
+      component = f.component;
+    }
+    // The id must be that action's, on the stack or drawn for one component.
+    const own = `action:${name}`;
+    const prefix = action.slice(0, -own.length - 1);
+    if (action !== own && !(action.endsWith(`:${own}`) && KEY_RE.test(prefix))) return undefined;
+    return { kind: "custom", name, component, key, action, label };
   }
   const verb = str(f.verb);
   if (verb === null || !(FIX_VERBS as readonly string[]).includes(verb)) return undefined;
@@ -326,6 +349,8 @@ export function fixLabel(fix: EnvFix, component?: string | null): string {
       return "Open the job's log";
     case "check":
       return component ? `Run ${component}'s data-safety check` : "Run the data-safety check";
+    case "custom":
+      return fix.label;
     case "command":
       return `Run ${fix.command}`;
     case "machine":
@@ -336,7 +361,7 @@ export function fixLabel(fix: EnvFix, component?: string | null): string {
 /** Whether `block` offers the action a fix names now: drawn on the stack
  *  (key null), on a group's header, or on a row, with that id. */
 export function fixOffered(block: EnvBlock, fix: EnvFix): boolean {
-  if (fix.kind !== "action" && fix.kind !== "log" && fix.kind !== "check") return false;
+  if (fix.kind !== "action" && fix.kind !== "log" && fix.kind !== "check" && fix.kind !== "custom") return false;
   if (fix.key === null) return block.actionIds.includes(fix.action);
   const key = fix.key;
   // A component's check is drawn on its row only.

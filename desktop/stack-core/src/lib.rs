@@ -79,6 +79,7 @@ pub mod component_jobs;
 pub mod compose;
 pub mod content_trust;
 pub mod credentials;
+pub mod custom_actions;
 pub mod definition;
 pub mod driver;
 pub mod gate_store;

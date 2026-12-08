@@ -684,9 +684,13 @@ fn a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert() {
         r#"{}"#,
         r#"{"component":"api"}"#,
         r#"{"command":"x","component":"api"}"#,
-        // `action` is kept for custom stack actions: not offered yet.
-        r#"{"action":"pull-images"}"#,
+        // An action is named alone, by a name of the definition's shape.
         r#"{"action":"pull-images","verb":"start"}"#,
+        r#"{"action":"pull-images","command":"x"}"#,
+        r#"{"action":"pull images"}"#,
+        r#"{"action":7}"#,
+        r#"{"action":"pull","label":"Make it all better"}"#,
+        r#"{"action":"pull","component":"api/../db"}"#,
         // A label is the app's to give, never the script's.
         r#"{"verb":"start","label":"Make it all better"}"#,
         // Names bounded like every other field.
@@ -706,9 +710,24 @@ fn a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert() {
         assert_eq!(got, None, "{b}");
     }
     // Each says why (the runner prints it once).
-    assert!(parse_fix(Some(&serde_json::json!({"action": "x"})))
+    assert!(parse_fix(Some(&serde_json::json!({"action": "x", "verb": "start"})))
         .unwrap_err()
-        .contains("not offered yet"));
+        .contains("name one"));
+    // A custom action, for the stack or one component, is a fix.
+    assert_eq!(
+        parse_fix(Some(&serde_json::json!({"action": "pull-images"}))).unwrap(),
+        Some(AlertFix::Custom {
+            custom: "pull-images".into(),
+            component: None
+        })
+    );
+    assert_eq!(
+        parse_fix(Some(&serde_json::json!({"action": "reindex", "component": "api"}))).unwrap(),
+        Some(AlertFix::Custom {
+            custom: "reindex".into(),
+            component: Some("api".into())
+        })
+    );
     assert!(parse_fix(Some(&serde_json::json!({"verb": "status"})))
         .unwrap_err()
         .contains("`fix.verb` is not one of up, start, stop, restart, rebuild, down"));

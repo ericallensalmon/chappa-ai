@@ -54,6 +54,7 @@ use stack_core::driver::ResolvedInstance;
 use stack_core::placeholders::PlaceholderError;
 use stack_core::planner::{Change, Plan, Selection, Step, Verb};
 use stack_core::runner::{Observation, RunnerError, ScriptConfirm, StackRunner};
+use stack_core::custom_actions as custom;
 use stack_core::script::{self, ScriptError, ScriptVerb};
 
 use crate::records::JobWork;
@@ -86,6 +87,12 @@ impl Offered {
         if let Some(why) = &self.disabled {
             v["disabled"] = why.clone().into();
         }
+        // A custom action asks for one choice per parameter.
+        if let JobWork::Custom { inputs, .. } = &self.work {
+            if inputs.as_array().is_some_and(|a| !a.is_empty()) {
+                v["inputs"] = inputs.clone();
+            }
+        }
         v
     }
 
@@ -95,7 +102,10 @@ impl Offered {
     pub fn fingerprint_for(&self, state: &str) -> String {
         let runs_scripts = matches!(&self.work, JobWork::Plan { plan, .. }
             if plan.steps.iter().any(|s| matches!(s, Step::Script { .. })));
-        if runs_scripts {
+        // A custom action's confirm is the commands it may run, resolved
+        // now (the bound item, the ports): a call made after they moved is
+        // refused like a moved plan.
+        if runs_scripts || matches!(&self.work, JobWork::Custom { .. }) {
             crate::workspaces::fingerprint(state, &self.confirm)
         } else {
             state.to_string()
@@ -925,7 +935,9 @@ pub fn script_action_id(component: &str, verb: &str) -> String {
 /// The component and verb of a [`script_action_id`], if `id` is one.
 pub fn parse_script_action_id(id: &str) -> Option<(&str, &str)> {
     let (component, verb) = id.split_once(':')?;
-    (!component.is_empty() && ScriptVerb::parse(verb).is_some()).then_some((component, verb))
+    // A script component's custom action is drawn with its verbs too.
+    let known = ScriptVerb::parse(verb).is_some() || custom::parse_id(verb).is_some();
+    (!component.is_empty() && known).then_some((component, verb))
 }
 
 fn script_label(verb: ScriptVerb) -> &'static str {
@@ -952,7 +964,125 @@ pub fn all_actions(
     for name in inst.components.keys() {
         out.extend(component_actions(runner, inst, obs, name, channel));
     }
+    out.extend(custom_actions(runner, inst, obs));
     out
+}
+
+/// The custom actions of the stack (no key) and of each component (keyed
+/// to it), as endpoint actions `action:<name>`. Each confirm lists every
+/// exact command the action may run; its work is the run with each
+/// parameter's default, which the call's choices replace
+/// ([`with_choices`]). One that cannot be resolved now (an argv naming
+/// `{item}` with no item bound) is offered disabled, with why.
+pub fn custom_actions(
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    obs: &Observation,
+) -> Vec<Offered> {
+    let mut out = Vec::new();
+    for (name, def) in &runner.stack.actions {
+        out.push(custom_offered(runner, inst, obs, None, name, def));
+    }
+    for (component, c) in &runner.stack.components {
+        if !inst.components.contains_key(component) {
+            continue;
+        }
+        for (name, def) in &c.actions {
+            out.push(custom_offered(
+                runner,
+                inst,
+                obs,
+                Some(component),
+                name,
+                def,
+            ));
+        }
+    }
+    out
+}
+
+fn custom_offered(
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    obs: &Observation,
+    component: Option<&str>,
+    name: &str,
+    def: &custom::ActionDef,
+) -> Offered {
+    let runs: Vec<Result<custom::ActionRun, String>> = custom::combinations(def)
+        .iter()
+        .map(|vals| runner.custom_action_run(inst, &obs.cache, component, name, vals))
+        .collect();
+    let disabled = runs
+        .iter()
+        .find_map(|r| r.as_ref().err())
+        .map(|e| capitalize(e));
+    let ok: Vec<custom::ActionRun> = runs.into_iter().filter_map(Result::ok).collect();
+    let run = runner
+        .custom_action_run(inst, &obs.cache, component, name, &def.defaults())
+        .ok()
+        .or_else(|| ok.first().cloned())
+        .unwrap_or_else(|| custom::ActionRun {
+            action: name.to_string(),
+            component: component.map(str::to_string),
+            label: def.label_or(name),
+            argv: Vec::new(),
+            cwd: runner.project_dir.to_path_buf(),
+            env: IndexMap::new(),
+            timeout_secs: 1,
+            params: IndexMap::new(),
+        });
+    let mut confirm = custom::confirm(def, name, &ok);
+    if let Some(why) = &disabled {
+        confirm.push_str(&format!("\nIt cannot run now: {why}."));
+    }
+    Offered {
+        id: custom::action_id(name),
+        key: component.map(str::to_string),
+        label: def.label_or(name),
+        confirm,
+        work: JobWork::Custom {
+            run: Box::new(run),
+            inputs: custom::inputs(def),
+        },
+        disabled,
+    }
+}
+
+/// A custom action as it was called: the call's parameter values checked
+/// against the definition's choices (anything else is refused, never
+/// passed on), and its run resolved with them. `Ok(None)` for every other
+/// action.
+pub fn with_choices(
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    obs: &Observation,
+    chosen: &Offered,
+    params: &Value,
+) -> Result<Option<Offered>, String> {
+    let JobWork::Custom { run, inputs } = &chosen.work else {
+        return Ok(None);
+    };
+    let component = run.component.as_deref();
+    let def = custom::find(runner.stack, component, &run.action)
+        .ok_or_else(|| format!("the action `{}` is no longer defined", run.action))?;
+    let values = custom::choose(def, params)?;
+    let run = runner.custom_action_run(inst, &obs.cache, component, &run.action, &values)?;
+    let mut picked = chosen.clone();
+    if !values.is_empty() {
+        let shown: Vec<String> = values.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        picked.confirm = format!(
+            "{}\nChosen: {}: {}",
+            chosen.confirm,
+            shown.join(", "),
+            run.command_line()
+        );
+    }
+    picked.work = JobWork::Custom {
+        run: Box::new(run),
+        inputs: inputs.clone(),
+    };
+    Ok(Some(picked))
 }
 
 /// The flag `follow` and `follow-command` take the work folder in: the
