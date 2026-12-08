@@ -1342,7 +1342,10 @@ mod tests {
         .unwrap();
         assert_eq!(s.sidebar_shows, SidebarShows::Both);
         assert_eq!(s.sidebar_order, SidebarOrder::ProjectsFirst);
-        assert_eq!(s.font_size, 16, "a bad sidebar value must not reset other fields");
+        assert_eq!(
+            s.font_size, 16,
+            "a bad sidebar value must not reset other fields"
+        );
     }
 
     #[test]
