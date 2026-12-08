@@ -11,8 +11,8 @@
 //! | `GET /api/work/archived` | bearer | the Archived panel |
 //! | `GET /api/work/reviews` | bearer | the Review workspaces panel (see [`crate::reviews`]) |
 //! | `POST /api/work/owner` | bearer | an owner row the app polled, `{source, key, item}` (the manifest's `ownerUpdates`): refreshes the workspace's copy of it; `200` also for rows with no workspace |
-//! | `GET /api/jobs/{id}` | bearer | `{state: running\|done\|failed, log?, exitCode?, error?}` |
-//! | `POST /api/jobs/{id}` | bearer | the pane's exit report, recorded; `200 {}` |
+//! | `GET /api/jobs/{id}` | bearer | `{state: running\|done\|failed, outcome?, log?, exitCode?, error?, summary?, warnings?}`; a job done with warnings is `done` with `outcome: "warnings"` and its `warnings` |
+//! | `POST /api/jobs/{id}` | bearer | the pane's exit report, recorded; `200 {summary?, outcome?, warnings?}` |
 //!
 //! `X-Chappa-Actor` on an actions call names who acted (an acknowledgement
 //! records it, and so does a `bind`: the Work view's "bind without Up",
@@ -1573,6 +1573,7 @@ impl Source {
             content: states::ran_with(&states::clicked_content(loaded, &chosen.work)),
             report: None,
             error: None,
+            warnings: Vec::new(),
             actor: caller
                 .actor
                 .as_deref()
@@ -2095,16 +2096,23 @@ impl Source {
                 self.forget_jobs_view();
                 self.background.invalidate_facts();
                 self.work.invalidate();
-                // What the job came to, for the app's "done" message.
-                let summary = JobRecord::load(&work_dir, id)
+                // What the job came to, for the app's "done" message, and
+                // whether it ended with warnings (the app marks it so).
+                let done = JobRecord::load(&work_dir, id)
                     .ok()
                     .flatten()
-                    .filter(|_| body.get("exitCode").and_then(Value::as_i64) == Some(0))
-                    .and_then(|r| records::summary_of(&r));
-                match summary {
-                    Some(s) => (200, json!({ "summary": s })),
-                    None => (200, json!({})),
+                    .filter(|_| body.get("exitCode").and_then(Value::as_i64) == Some(0));
+                let mut answer = json!({});
+                if let Some(r) = &done {
+                    if let Some(s) = records::summary_of(r) {
+                        answer["summary"] = s.into();
+                    }
+                    if r.status == JobStatus::DoneWithWarnings {
+                        answer["outcome"] = records::WARNINGS_OUTCOME.into();
+                        answer["warnings"] = r.warnings.clone().into();
+                    }
                 }
+                (200, answer)
             }
             Err(e) => error(500, "job", e),
         }

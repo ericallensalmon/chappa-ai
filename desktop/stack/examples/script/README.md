@@ -322,10 +322,22 @@ script puts in, each with one line saying what it is.
   `node scripts/seed.js demo empty`. A name the item holds that the
   definition does not offer (an older definition, an edited file) is never
   passed on. Its default limit is 15 minutes (`timeouts: { seed: 5m }`).
-- A seed script that fails is reported on the item ("app: seeds failed",
-  with why) and fails the job once everything else ran; the stack it
-  followed stays up. One that works is shown on the item too.
-- A saved state records the seeds the script last applied for the item.
+- A seed script that fails is a warning, not a failed job: the stack it
+  followed stays up and the job ends **done with warnings** (exit code 0,
+  status `done-with-warnings`), marked amber in the Environment's last-job
+  line and alert, on the job's pane (which stays open, with a warning
+  toast) and on its run record (a summary that lists the warnings). The
+  job's answer to agents (`GET /api/jobs/{id}`) is `done` with
+  `outcome: "warnings"` and the `warnings` list.
+- The item raises an alert: an amber "app: seeds failed" badge and a
+  banner naming each failed seed and why, with **Seed log** (the job's
+  log) and, while the item is the slot's, **Run seeds again**. That runs
+  only the seeds that failed (confirmed like other runs, one change of the
+  stack at a time), through the same `seed` script, with only names the
+  definition offers and the item still chooses. One that works is shown
+  on the item too.
+- A saved state records the seeds the script last applied for the item
+  (`seeds`) and the ones that failed (`seedsFailed`) apart.
 - `seeds:` without a `seed` script is an error; names follow the row-name
   rule (letters, digits, `.`, `_`, `-`, not starting with `-`), the line
   is one line of at most 200 characters.

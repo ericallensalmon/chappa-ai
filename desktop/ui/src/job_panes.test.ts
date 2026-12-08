@@ -7,6 +7,7 @@ import {
   doneText,
   quitQuestion,
   runningJobInPane,
+  warnedText,
 } from "./job_panes";
 
 function job(over: Partial<ipc.SourceJobDto> = {}): ipc.SourceJobDto {
@@ -48,6 +49,34 @@ function harness(opts: { enabled?: boolean; closable?: (id: number) => boolean }
 }
 
 describe("job panes", () => {
+  it("keeps the pane of a job done with warnings open and says so as a warning, once", () => {
+    const warned: string[] = [];
+    const timers: number[] = [];
+    const closer = new JobPaneCloser({
+      enabled: () => true,
+      closable: () => true,
+      close: () => {},
+      say: () => {},
+      warn: (t) => warned.push(t),
+      setTimer: (_fn, ms) => timers.push(ms),
+    });
+    const summary = "Done with warnings: app: seeds demo failed: exited with code 3";
+    closer.observe([source([job()])]);
+    closer.observe([source([job({ state: "warnings", exitCode: 0, summary })])]);
+    closer.observe([source([job({ state: "warnings", exitCode: 0, summary })])]);
+    expect(warned).toEqual([warnedText(job({ summary }))]);
+    expect(warned[0]).toContain("app: seeds demo failed");
+    expect(warned[0]).toContain("Run seeds again");
+    expect(timers).toEqual([]);
+    // Without a warning channel it is still said, and still not closed.
+    const h = harness();
+    h.closer.observe([source([job()])]);
+    h.closer.observe([source([job({ state: "warnings", exitCode: 0 })])]);
+    expect(h.said).toEqual([warnedText(job())]);
+    expect(h.said[0]).toContain("done with warnings");
+    expect(h.timers).toEqual([]);
+  });
+
   it("closes a done job's pane after the delay and says so", () => {
     const h = harness();
     h.closer.observe([source([job()])]);

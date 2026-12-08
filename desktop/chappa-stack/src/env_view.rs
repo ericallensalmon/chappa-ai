@@ -19,7 +19,7 @@
 //! | `banners` | definition warnings or errors; the hosts-file fix; the relay's Windows Firewall findings (added by the server, see [`crate::relay_firewall`]); agents blocked by data safety (with the acknowledge action); a slot binding read from an older version's work-folder file |
 //! | `dataSafety` | the instance's data-safety block the app enforces on (see [`crate::data_safety`]) |
 //! | `secretScan` | the instance's secret-scan block, added by the server with its alerts, banner and facts section (see [`crate::secret_scan`]) |
-//! | `job` | the instance's changing jobs, added by the server ([`decorate_jobs`]): `active` (pending or running: label, action, target, actor, times, `cancelling`, the log) and `last` (the newest that ended: its status `done` / `failed` / `cancelled` / `interrupted`, exit code, error line, the log); with an active job the `cancel-job` and `job-log` actions, a `running: <verb>` badge on the row it acts on and, for script stacks, a notice that status waits; a last job that did not end `done` is an alert (`bad`, `warn` when cancelled) with its `job-log` action |
+//! | `job` | the instance's changing jobs, added by the server ([`decorate_jobs`]): `active` (pending or running: label, action, target, actor, times, `cancelling`, the log) and `last` (the newest that ended: its status `done` / `done-with-warnings` / `failed` / `cancelled` / `interrupted`, exit code, error line, `warnings`, the log); with an active job the `cancel-job` and `job-log` actions, a `running: <verb>` badge on the row it acts on and, for script stacks, a notice that status waits; a last job that did not end `done` is an alert (`bad`; `warn` when cancelled or done with warnings, which names them) with its `job-log` action |
 //!
 //! A script component shows as one row, or, when its status script reports
 //! several components (a wrapped whole stack), as one row per reported
@@ -1931,6 +1931,9 @@ fn job_json(rec: &crate::records::JobRecord) -> Value {
     if let Some(c) = rec.exit_code {
         j["exitCode"] = c.into();
     }
+    if !rec.warnings.is_empty() {
+        j["warnings"] = rec.warnings.clone().into();
+    }
     j
 }
 
@@ -2011,14 +2014,23 @@ pub fn decorate_jobs(v: &mut Value, jobs: &crate::lease::JobsView, cx: &JobsCont
                 .as_deref()
                 .map(crate::lease::clock_of)
                 .unwrap_or_default();
-            let mut text = format!("{} {} at {when}", l.label, l.status.as_str());
-            if let Some(c) = l.exit_code {
+            let warned = l.status == crate::records::JobStatus::DoneWithWarnings;
+            let mut text = if warned {
+                format!("{} done with warnings at {when}", l.label)
+            } else {
+                format!("{} {} at {when}", l.label, l.status.as_str())
+            };
+            if let (Some(c), false) = (l.exit_code, warned) {
                 text.push_str(&format!(" (exit code {c})"));
             }
             if let Some(e) = &l.error {
                 text.push_str(&format!(": {e}"));
             }
-            let severity = if l.status == crate::records::JobStatus::Cancelled {
+            if warned {
+                text.push_str(&format!(": {}", l.warnings.join("; ")));
+            }
+            // A warning or a cancel left the stack as it is: amber, not red.
+            let severity = if warned || l.status == crate::records::JobStatus::Cancelled {
                 "warn"
             } else {
                 "bad"

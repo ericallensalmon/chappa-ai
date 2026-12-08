@@ -39,7 +39,10 @@
 //! 7. `<id>.result.json`, then the record's final status; the exit code is
 //!    0 done, 1 a step failed (or data safety stopped something), 2
 //!    refused before running anything, 3 cancelled (130 when a third
-//!    Ctrl+C ended the runner while it was cancelling).
+//!    Ctrl+C ended the runner while it was cancelling). A job that did
+//!    what it was asked but had a data seed fail is 0 too, with the status
+//!    `done-with-warnings`, the warnings in the record and the result, and
+//!    (in a pane) a run summary that lists them.
 //!
 //! **Cancel.** A cancel request (`<id>.cancel`, written by the source) is
 //! picked up within a fraction of a second: the step running then is
@@ -58,7 +61,10 @@
 //! When the slot's work item asks state seeds for a recipe component the
 //! plan creates or recreates, that component's recipe is replayed after
 //! the steps (scrub, check, seed, the item's state seeds, check), as a
-//! resume replays a saved state's.
+//! resume replays a saved state's. A data seed that fails (a state seed,
+//! a script component's seed script) is a warning, not a failure: the
+//! stack stays up, the item records which failed, and its `Run seeds
+//! again` job runs only those (see [`crate::seeds`]).
 //!
 //! A `data-safety-check` job runs the checks of the components it names
 //! that are running, records the verdicts, applies `stop` / `block-up`
@@ -95,7 +101,7 @@ use stack_core::runner::{ApplyOptions, RunnerError, StackRunner};
 use stack_core::safety::Policy;
 use stack_core::script::{LastRun, ScriptRuns, ScriptVerb};
 use stack_core::states::{DataSnapshot, RecipeRecord, SavedState, SeedChoice};
-use stack_core::workspace::{c8, ItemRecord};
+use stack_core::workspace::{c8, ItemRecord, SeedsRun};
 
 use crate::data_safety::{self, CheckEntry, SafetyState, Trigger, AFTER_UP_ATTEMPTS};
 use crate::interrupt::{self, Interrupts};
@@ -142,6 +148,19 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
+    /// Post `text` as the pane's run summary (`OSC 777;summary`), which the
+    /// app keeps on the job's record. Only the pane gets it, never the log;
+    /// controls other than newlines are dropped so it cannot end early.
+    fn summary(&mut self, text: &str) {
+        let shown = stack_core::instance_secrets::existing(&self.work_dir).hide(text);
+        let clean: String = shown
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect();
+        let _ = write!(self.pane, "\x1b]777;summary;{clean}\x07");
+        let _ = self.pane.flush();
+    }
+
     fn say(&mut self, text: &str) {
         let shown = stack_core::instance_secrets::existing(&self.work_dir).hide(text);
         crate::world::line(self.pane, &shown);
@@ -311,6 +330,7 @@ fn run_job_inner(
         notes: Vec::new(),
         data_safety: IndexMap::new(),
         error: None,
+        warnings: Vec::new(),
         summary: None,
     };
     let outcome = execute(world, project_dir, &work_dir, &rec, &mut out, &mut result);
@@ -339,8 +359,27 @@ fn run_job_inner(
     watcher.stop();
     result.ok = code == EXIT_DONE;
     result.exit_code = code;
+    // Done, but with something that did not stop it: still exit code 0
+    // (the stack is as asked), its own status, and a summary that says so.
+    let warned = code == EXIT_DONE && !result.warnings.is_empty();
+    if warned {
+        result.summary = Some(warned_summary(result.summary.as_deref(), &result.warnings));
+    } else {
+        result.warnings.clear();
+    }
     let secs = t0.elapsed().as_secs_f64();
     match code {
+        EXIT_DONE if warned => {
+            for w in &result.warnings {
+                out.say(&format!("⚠ {w}"));
+            }
+            out.say(&format!(
+                "⚠ done with warnings in {secs:.1} s: the stack is up; Run seeds again on the work item retries the seeds that failed"
+            ));
+            if !rec.headless {
+                out.summary(&warned_markdown(&result.warnings));
+            }
+        }
         EXIT_DONE => match &result.summary {
             Some(s) => out.say(&format!("✓ {s} (done in {secs:.1} s)")),
             None => out.say(&format!("✓ done in {secs:.1} s")),
@@ -356,13 +395,55 @@ fn run_job_inner(
         &serde_json::to_string_pretty(&result).expect("result serializes"),
     );
     let status = match code {
+        EXIT_DONE if warned => JobStatus::DoneWithWarnings,
         EXIT_DONE => JobStatus::Done,
         EXIT_CANCELLED => JobStatus::Cancelled,
         _ => JobStatus::Failed,
     };
     end_record(&work_dir, id, status, code, result.error.clone());
+    if warned {
+        let warnings = result.warnings.clone();
+        let _ = JobRecord::update(&work_dir, id, |r| r.warnings = warnings);
+    }
     let _ = std::fs::remove_file(lease::cancel_path(&work_dir, id));
     code
+}
+
+/// The most characters of a job's one-line summary (what the app keeps).
+const SUMMARY_CAP: usize = 200;
+
+/// A done job's one-line summary when it has warnings: what it came to,
+/// "with warnings", and the first of them.
+fn warned_summary(summary: Option<&str>, warnings: &[String]) -> String {
+    let lead = match summary {
+        Some(s) => format!("{s}; done with warnings"),
+        None => "Done with warnings".to_string(),
+    };
+    let first = warnings.first().map(String::as_str).unwrap_or_default();
+    let more = match warnings.len() {
+        0 | 1 => String::new(),
+        n => format!(" (+{} more)", n - 1),
+    };
+    let text: String = format!("{lead}: {first}{more}")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.chars().count() <= SUMMARY_CAP {
+        return text;
+    }
+    let mut cut: String = text.chars().take(SUMMARY_CAP - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// The run summary a job done with warnings leaves on its pane's record.
+fn warned_markdown(warnings: &[String]) -> String {
+    let mut text = String::from("**Done with warnings.** The stack is up.\n");
+    for w in warnings {
+        text.push_str(&format!("\n- {w}"));
+    }
+    text.push_str("\n\nThe work item offers Run seeds again for the seeds that failed.");
+    text
 }
 
 /// How far a cancelled job's steps got, for its last line: "step 2/3
@@ -469,6 +550,9 @@ fn execute(
     }
     if let JobWork::SaveState { spec } = &rec.work {
         return save_now(world, project_dir, rec, spec, out).map(|_| ());
+    }
+    if let JobWork::Seeds { item, seeds } = &rec.work {
+        return seeds_again(world, &loaded, work_dir, rec, item, seeds, out, result);
     }
     // Activate in one confirm: the folder and the checkouts, the save of
     // the item the slot leaves, the binding, then the Up below, planned
@@ -975,19 +1059,23 @@ fn execute(
         &inst,
         work_dir,
         rec,
+        states::bound_item(&loaded),
         &[],
         &seeded,
+        false,
         (Trigger::AfterUp, "after up"),
         out,
         result,
     );
     // A script component brought up or rebuilt runs its own seed script
     // with the seeds the item chose; one that fails is reported on the
-    // item and fails the job at the end, the stack left running.
-    let script_seed_failures = match &the_plan {
-        Some(plan) => run_script_seeds(world, &loaded, &runner, &inst, work_dir, plan, out),
-        None => Vec::new(),
-    };
+    // item and is a warning of the job: the stack stays up, and the item
+    // offers to run the failed seeds again.
+    if let Some(plan) = &the_plan {
+        let warnings =
+            run_script_seeds(world, &loaded, &runner, &inst, work_dir, plan, &rec.id, out);
+        result.warnings.extend(warnings);
+    }
     let cache = ProvenanceCache::load(work_dir, &inst.id);
     for (c, p) in &cache.components {
         result.provenance.insert(
@@ -1005,17 +1093,8 @@ fn execute(
         return Err((
             EXIT_FAILED,
             format!(
-                "the item's state seeds did not all run: {}",
+                "the item's data was not rebuilt: {}",
                 seed_failures.join("; ")
-            ),
-        ));
-    }
-    if !script_seed_failures.is_empty() {
-        return Err((
-            EXIT_FAILED,
-            format!(
-                "the item's seeds did not all run (the stack is up): {}",
-                script_seed_failures.join("; ")
             ),
         ));
     }
@@ -1182,8 +1261,10 @@ fn resume_data(
         inst,
         work_dir,
         rec,
+        Some(&r.item),
         &snapshots,
         &recipes,
+        false,
         (Trigger::AfterRestore, "after the resume"),
         out,
         result,
@@ -1239,6 +1320,7 @@ fn seeded_by_item(
                     base_image: None,
                     scripts: Vec::new(),
                     seeds,
+                    seeds_failed: Vec::new(),
                 }),
             ));
         }
@@ -1297,7 +1379,9 @@ pub fn script_seeds_for(
 }
 
 /// Run each seed script [`script_seeds_for`] names, and record on the
-/// item how it went. Returns what failed.
+/// item how it went. What failed is returned as warnings: the stack they
+/// followed stays up.
+#[allow(clippy::too_many_arguments)]
 fn run_script_seeds(
     world: &World,
     loaded: &Loaded,
@@ -1305,6 +1389,7 @@ fn run_script_seeds(
     inst: &ResolvedInstance,
     work_dir: &Path,
     plan: &Plan,
+    job_id: &str,
     out: &mut Out<'_>,
 ) -> Vec<String> {
     let wanted = script_seeds_for(loaded, work_dir, plan);
@@ -1314,9 +1399,24 @@ fn run_script_seeds(
     if wanted.is_empty() {
         return Vec::new();
     }
+    let ran = run_seed_scripts(world, runner, inst, work_dir, wanted, job_id, out);
+    record_seed_runs(work_dir, &item, &ran, false, out);
+    seed_warnings(&ran)
+}
+
+/// Run each component's `seed` script with its names, one run per
+/// component; how each went.
+fn run_seed_scripts(
+    world: &World,
+    runner: &StackRunner<'_>,
+    inst: &ResolvedInstance,
+    work_dir: &Path,
+    wanted: Vec<(String, Vec<String>)>,
+    job_id: &str,
+    out: &mut Out<'_>,
+) -> Vec<(String, SeedsRun)> {
     let cache = ProvenanceCache::load(work_dir, &inst.id);
-    let mut failures = Vec::new();
-    let mut ran: Vec<(String, stack_core::workspace::SeedsRun)> = Vec::new();
+    let mut ran: Vec<(String, SeedsRun)> = Vec::new();
     for (component, names) in wanted {
         if out.cancel.is_set() {
             break;
@@ -1350,26 +1450,48 @@ fn run_script_seeds(
         let error = outcome.err();
         match &error {
             None => out.say(&format!("✓ {component}: seeds {}", names.join(", "))),
-            Some(why) => {
-                out.say(&format!("✗ {component}: seeds: {why}"));
-                failures.push(format!("{component}: {why}"));
-            }
+            Some(why) => out.say(&format!(
+                "⚠ {component}: seeds {} failed: {why}",
+                names.join(", ")
+            )),
         }
         ran.push((
             component,
-            stack_core::workspace::SeedsRun {
+            SeedsRun {
                 seeds: names,
                 ok: error.is_none(),
                 ended_utc: utc_now(),
                 error,
+                failed: Vec::new(),
+                job: Some(job_id.to_string()),
             },
         ));
     }
-    let dir = ItemRecord::dir(work_dir, &item);
+    ran
+}
+
+/// Keep on `item` how each component's seeds went. `again`: they were
+/// some of its seeds run once more, which update the last run's record
+/// rather than replace it.
+fn record_seed_runs(
+    work_dir: &Path,
+    item: &str,
+    ran: &[(String, SeedsRun)],
+    again: bool,
+    out: &mut Out<'_>,
+) {
+    if ran.is_empty() {
+        return;
+    }
+    let dir = ItemRecord::dir(work_dir, item);
     match ItemRecord::load(&dir) {
         Ok(Some(mut rec)) => {
             for (c, r) in ran {
-                rec.seeds_run.insert(c, r);
+                let kept = match rec.seeds_run.get(c) {
+                    Some(before) if again => before.with_rerun(r),
+                    _ => r.clone(),
+                };
+                rec.seeds_run.insert(c.clone(), kept);
             }
             if let Err(e) = rec.save(&dir) {
                 out.say(&format!("cannot record on {item} how its seeds went: {e}"));
@@ -1377,15 +1499,94 @@ fn run_script_seeds(
         }
         _ => out.say(&format!("cannot record on {item} how its seeds went")),
     }
-    failures
+}
+
+/// The job's warning line per component whose seeds did not all apply.
+fn seed_warnings(ran: &[(String, SeedsRun)]) -> Vec<String> {
+    ran.iter()
+        .filter(|(_, r)| !r.ok)
+        .map(|(c, r)| {
+            let names = r.failed_seeds().join(", ");
+            match &r.error {
+                Some(why) => format!("{c}: seeds {names} failed: {why}"),
+                None => format!("{c}: seeds {names} failed"),
+            }
+        })
+        .collect()
+}
+
+/// `Run seeds again` on an item: only the seeds that failed, through the
+/// same seed path as after an up (a script component's `seed` script with
+/// the names; a recipe component's state seeds, then its check), and only
+/// names the definition offers now. The item must still be the slot's.
+#[allow(clippy::too_many_arguments)]
+fn seeds_again(
+    world: &World,
+    loaded: &Loaded,
+    work_dir: &Path,
+    rec: &JobRecord,
+    item: &str,
+    wanted: &IndexMap<String, Vec<String>>,
+    out: &mut Out<'_>,
+    result: &mut JobResult,
+) -> Result<(), Failure> {
+    if states::bound_item(loaded) != Some(item) {
+        return Err((
+            EXIT_REFUSED,
+            format!(
+                "{item} is no longer active in slot {}; no seed was run",
+                rec.slot
+            ),
+        ));
+    }
+    let item_rec = ItemRecord::load(&ItemRecord::dir(work_dir, item))
+        .map_err(|e| (EXIT_REFUSED, e))?
+        .ok_or_else(|| (EXIT_REFUSED, format!("no workspace {item}")))?;
+    let now = utc_now();
+    let runner = loaded.runner(world, &now);
+    let (inst, _) = runner
+        .instance(rec.slot)
+        .map_err(|e| (EXIT_REFUSED, e.to_string()))?;
+    let (scripts, recipes) = crate::seeds::rerun_split(loaded, &item_rec, wanted);
+    if scripts.is_empty() && recipes.is_empty() {
+        return Err((
+            EXIT_REFUSED,
+            "the item no longer chooses these seeds, or the stack no longer offers them; no seed was run".to_string(),
+        ));
+    }
+    let ran = run_seed_scripts(world, &runner, &inst, work_dir, scripts, &rec.id, out);
+    record_seed_runs(work_dir, item, &ran, true, out);
+    result.warnings.extend(seed_warnings(&ran));
+    let failures = rebuild_data(
+        world,
+        loaded,
+        &runner,
+        &inst,
+        work_dir,
+        rec,
+        Some(item),
+        &[],
+        &recipes,
+        true,
+        (Trigger::AfterUp, "after the seeds"),
+        out,
+        result,
+    );
+    if !failures.is_empty() {
+        return Err((EXIT_FAILED, failures.join("; ")));
+    }
+    Ok(())
 }
 
 /// Bring data back after the steps ran: each snapshot checked with
 /// `exists` and restored, then checked; each recipe replayed (scrub,
-/// check, seed, state seeds, check). A component that fails is listed;
-/// the others go on. A component whose check comes out not clean under
-/// `stop` / `block-up` is stopped, its volume kept. `when` names the
-/// check's trigger and the moment, for the failure line.
+/// check, seed, state seeds, check), or with `only_seeds` just its state
+/// seeds and the check after them. A component that fails is listed;
+/// the others go on. A state seed that fails is a warning of the job,
+/// not a failure, and how the seeds went is kept on `item`. A component
+/// whose check comes out not clean under `stop` / `block-up` is stopped,
+/// its volume kept. `when` names the check's trigger and the moment, for
+/// the failure line.
 #[allow(clippy::too_many_arguments)]
 fn rebuild_data(
     world: &World,
@@ -1394,8 +1595,10 @@ fn rebuild_data(
     inst: &ResolvedInstance,
     work_dir: &Path,
     rec: &JobRecord,
+    item: Option<&str>,
     snapshots: &[(String, DataSnapshot)],
     recipes: &[(String, Option<RecipeRecord>)],
+    only_seeds: bool,
     when: (Trigger, &str),
     out: &mut Out<'_>,
     result: &mut JobResult,
@@ -1474,15 +1677,51 @@ fn rebuild_data(
             }
         }
     }
+    let mut seed_runs: Vec<(String, SeedsRun)> = Vec::new();
     for (c, record) in recipes {
         let record = record.as_ref();
+        let seeds = record.map(|r| r.seeds.as_slice()).unwrap_or_default();
         let mut gate = |x: &str| check(x);
-        let replayed =
-            states::replay_recipe(&cx, c, record, &mut gate, &mut |l| out.borrow_mut().say(l));
+        let mut say = |l: &str| out.borrow_mut().say(l);
+        let replayed = if only_seeds {
+            states::rerun_state_seeds(&cx, c, seeds, &mut gate, &mut say)
+        } else {
+            states::replay_recipe(&cx, c, record, &mut gate, &mut say)
+        };
         match replayed {
-            Ok(()) => out
-                .borrow_mut()
-                .say(&format!("✓ {c}: data rebuilt from its recipe")),
+            Ok(failed) => {
+                let done = if only_seeds {
+                    "state seeds ran"
+                } else {
+                    "data rebuilt from its recipe"
+                };
+                if failed.is_empty() {
+                    out.borrow_mut().say(&format!("✓ {c}: {done}"));
+                } else {
+                    let names: Vec<&str> = failed.iter().map(|(n, _)| n.as_str()).collect();
+                    out.borrow_mut().say(&format!(
+                        "⚠ {c}: {done}, except the state seeds {}",
+                        names.join(", ")
+                    ));
+                }
+                if !seeds.is_empty() {
+                    let whys: Vec<String> = failed
+                        .iter()
+                        .map(|(n, why)| format!("{n}: {why}"))
+                        .collect();
+                    seed_runs.push((
+                        c.clone(),
+                        SeedsRun {
+                            seeds: seeds.iter().map(|s| s.name.clone()).collect(),
+                            ok: failed.is_empty(),
+                            ended_utc: utc_now(),
+                            error: (!whys.is_empty()).then(|| whys.join("; ")),
+                            failed: failed.into_iter().map(|(n, _)| n).collect(),
+                            job: Some(rec.id.clone()),
+                        },
+                    ));
+                }
+            }
             Err(e) => {
                 out.borrow_mut().say(&format!("✗ {e}"));
                 failures.push(e);
@@ -1490,6 +1729,10 @@ fn rebuild_data(
         }
     }
     let out = out.into_inner();
+    if let Some(item) = item {
+        record_seed_runs(work_dir, item, &seed_runs, only_seeds, out);
+    }
+    result.warnings.extend(seed_warnings(&seed_runs));
     let mut to_stop = Vec::new();
     for (c, entry) in checked.into_inner() {
         let (st, policy) = data_safety::judged(loaded, &entry);

@@ -41,6 +41,11 @@ pub enum JobStatus {
     Pending,
     Running,
     Done,
+    /// Done, and the stack is as asked, but something that does not stop
+    /// it went wrong (a data seed that failed): the job says what, and the
+    /// views mark it amber, never green only.
+    #[serde(rename = "done-with-warnings")]
+    DoneWithWarnings,
     Failed,
     /// Stopped on request: the step running then was ended with every
     /// process it started, the steps after it were skipped.
@@ -60,6 +65,7 @@ impl JobStatus {
             JobStatus::Pending => "pending",
             JobStatus::Running => "running",
             JobStatus::Done => "done",
+            JobStatus::DoneWithWarnings => "done-with-warnings",
             JobStatus::Failed => "failed",
             JobStatus::Cancelled => "cancelled",
             JobStatus::Interrupted => "interrupted",
@@ -112,6 +118,14 @@ pub enum JobWork {
     /// failure (see [`crate::activate`]).
     Activate {
         op: Box<crate::activate::ActivateOp>,
+    },
+    /// Run a work item's data seeds that failed once more, through the
+    /// same seed path as after an up (see [`crate::seeds`]): only these
+    /// names, which the definition offered when the call was accepted.
+    Seeds {
+        item: String,
+        /// Per component, the seed names, in the item's order.
+        seeds: IndexMap<String, Vec<String>>,
     },
     /// A custom action of the stack or of one component, resolved with the
     /// parameter values the call chose (see [`stack_core::custom_actions`]).
@@ -213,6 +227,10 @@ pub struct JobRecord {
     /// Why it failed, in one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What went wrong without failing it (`done-with-warnings`), one line
+    /// each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Who asked for it: the actions call's `X-Chappa-Actor`, as kept
     /// (printable ASCII, capped). `None` for a job nobody asked for (the
     /// data-safety schedule) or a call that named no actor. A state the
@@ -256,6 +274,10 @@ pub struct JobResult {
     pub data_safety: IndexMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What went wrong without failing the job (a data seed that failed),
+    /// one line each: the job ends `done-with-warnings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// What the job came to, in the person's terms, when "done" would say
     /// too little ("Activated in slot 0; the stack is stopped — press Up").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,11 +419,6 @@ pub const NEVER_STARTED: &str =
 /// The longest error line kept from an exit report.
 const REPORTED_ERROR_CAP: usize = 400;
 
-/// What `GET jobs/{id}` answers: `running` until the job ends, then `done`
-/// or `failed` with the log. A cancelled or interrupted job is `failed`
-/// with `outcome` saying which (the protocol knows two end states). A
-/// running record whose runner is gone (`runner_alive` false) reads as
-/// interrupted.
 /// What a finished job came to in one line (its result's `summary`), when
 /// it says more than "done".
 pub fn summary_of(rec: &JobRecord) -> Option<String> {
@@ -409,9 +426,17 @@ pub fn summary_of(rec: &JobRecord) -> Option<String> {
     serde_json::from_str::<JobResult>(&text).ok()?.summary
 }
 
+/// What `GET jobs/{id}` answers: `running` until the job ends, then `done`
+/// or `failed` with the log. A cancelled or interrupted job is `failed`
+/// with `outcome` saying which (the protocol knows two end states); a job
+/// done with warnings is `done` with `outcome: "warnings"` and its
+/// `warnings`, so a caller that knows only the two states still reads
+/// the stack as up. A running record whose runner is gone (`runner_alive`
+/// false) reads as interrupted.
 pub fn api_state(rec: &JobRecord, runner_alive: bool) -> serde_json::Value {
     let (state, error, outcome) = match rec.status {
         JobStatus::Done => ("done", None, None),
+        JobStatus::DoneWithWarnings => ("done", None, Some(WARNINGS_OUTCOME)),
         JobStatus::Failed => ("failed", rec.error.clone(), None),
         JobStatus::Cancelled | JobStatus::Interrupted => {
             ("failed", rec.error.clone(), Some(rec.status.as_str()))
@@ -446,9 +471,15 @@ pub fn api_state(rec: &JobRecord, runner_alive: bool) -> serde_json::Value {
                 out["summary"] = s.into();
             }
         }
+        if !rec.warnings.is_empty() {
+            out["warnings"] = rec.warnings.clone().into();
+        }
     }
     out
 }
+
+/// The `outcome` of a job that ended `done-with-warnings`.
+pub const WARNINGS_OUTCOME: &str = "warnings";
 
 /// One line of at most [`REPORTED_ERROR_CAP`] characters, controls dropped.
 fn one_line(text: &str) -> String {

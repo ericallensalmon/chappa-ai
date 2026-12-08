@@ -1010,6 +1010,12 @@ parameter_values_are_text_choices_by_parameter_name
 the_item_page_lists_a_scripts_seeds_and_refuses_an_unknown_seed_name
 after_up_the_seed_script_runs_with_only_the_offered_names_the_item_chose
 a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them
+# Run seeds again runs only the seeds that failed, only names the
+# definition offers and the item still chooses (checked when it is
+# accepted and again when it runs), only while the item is the slot's; a
+# call's own params add nothing.
+run_seeds_again_runs_only_offered_failed_names_and_only_while_the_item_is_active
+a_seeds_again_job_runs_nothing_once_the_item_left_the_slot
 
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs

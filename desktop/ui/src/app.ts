@@ -1869,6 +1869,7 @@ export class App {
       closable: (termId) => this.jobPaneClosable(termId),
       close: (termId) => this.forceClosePanel(termId),
       say: (text) => this.showToast(text),
+      warn: (text) => this.showToast(text, "warn"),
       setTimer: (fn, ms) => void setTimeout(fn, ms),
     });
     this.sources.subscribe?.((listing) => this.jobPanes.observe(listing.sources));

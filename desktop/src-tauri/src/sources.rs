@@ -4156,7 +4156,9 @@ pub struct JobRecord {
     pub view: String,
     pub key: Option<String>,
     pub started_utc: String,
-    /// `running` | `done` | `failed` | `lost` (the source stopped answering).
+    /// `running` | `done` | `warnings` (done, with warnings the source
+    /// named: the stack is as asked, yet something did not apply) |
+    /// `failed` | `lost` (the source stopped answering).
     pub state: String,
     pub run: bool,
     pub term_id: Option<u32>,
@@ -4169,6 +4171,18 @@ pub struct JobRecord {
     /// the done message reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+}
+
+/// How a finished job ended, from `state` (`done` / `failed`, as the exit
+/// code or the poll says) and the source's answer: `warnings` for a done
+/// job whose answer has `outcome: "warnings"`, so it is never shown as a
+/// plain success; anything else is `state` as it was.
+pub fn job_end_state<'a>(state: &'a str, answer: &Value) -> &'a str {
+    if state == "done" && answer.get("outcome").and_then(Value::as_str) == Some("warnings") {
+        "warnings"
+    } else {
+        state
+    }
 }
 
 /// The longest job summary kept, in characters.
@@ -6094,6 +6108,21 @@ mod tests {
         let fifth = started(&config);
         launch(&fifth, &project, "stack");
         assert!(fifth.data_safety_blocks().is_empty());
+    }
+
+    #[test]
+    fn a_done_job_with_warnings_ends_as_warnings_and_nothing_else_does() {
+        let warned = json!({"outcome": "warnings", "warnings": ["app: seeds demo failed"]});
+        assert_eq!(job_end_state("done", &warned), "warnings");
+        // Only a done job: a failed one stays failed whatever it says.
+        assert_eq!(job_end_state("failed", &warned), "failed");
+        for other in [
+            json!({}),
+            json!({"outcome": "cancelled"}),
+            json!({"outcome": 1}),
+        ] {
+            assert_eq!(job_end_state("done", &other), "done", "{other}");
+        }
     }
 
     #[test]
