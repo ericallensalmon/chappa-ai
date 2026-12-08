@@ -65,6 +65,9 @@ export interface TermRenderer {
   setLook?(look: TermLook): void;
   /** The text contrast settings changed: repaint with them. */
   setTextStyle?(style: TextStyle): void;
+  /** The pane went off screen (true) or came back (false). A renderer may
+   *  stop drawing while hidden; the panel requests a FULL frame on reveal. */
+  setHidden?(hidden: boolean): void;
   /** Release DOM/GPU resources and detach from the container. */
   dispose(): void;
 }
