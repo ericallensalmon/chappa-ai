@@ -69,6 +69,8 @@ export interface PaneRun {
   /** What the process said its run was about (markdown), and how. */
   summary?: string | null;
   summary_source?: ipc.SummarySource | null;
+  /** The app quit or crashed while the run was going. */
+  interrupted?: boolean;
 }
 
 /** A run summary as posted: the markdown and how it arrived. */

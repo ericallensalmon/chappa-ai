@@ -7210,9 +7210,19 @@ describe("App record rows and the record pane", () => {
 
   async function mounted(
     records: ipc.RecordDto[],
-    opts: { project?: boolean; app?: Partial<AppOptions>; tools?: ipc.AgentToolDto[] } = {},
+    opts: {
+      project?: boolean;
+      app?: Partial<AppOptions>;
+      tools?: ipc.AgentToolDto[];
+      /** What the session list answers (no list at all when absent). */
+      sessions?: ipc.AgentSessionsDto;
+    } = {},
   ): Promise<{ api: TerminalApi; root: HTMLElement; app: App }> {
     const { api } = stubApi();
+    if (opts.sessions) {
+      const sessions = opts.sessions;
+      api.agentSessions = vi.fn(async () => sessions);
+    }
     if (opts.tools) {
       vi.mocked(api.listAgentTools).mockResolvedValue({ tools: opts.tools, machine_mode_types: ["claude", "opencode"] });
     }
@@ -7304,6 +7314,188 @@ describe("App record rows and the record pane", () => {
     expect(vi.mocked(api.startRecord).mock.calls[0][0]).toBe("a1");
     panelDispose(app);
     root.remove();
+  });
+
+  /** A record whose last run the app's quit cut off, with its own id. */
+  function cutOff(id: string, name: string, over: Partial<ipc.RunHeadDto> = {}): ipc.RecordDto {
+    const base = resumableRecord();
+    return {
+      ...base,
+      record_id: id,
+      name,
+      last_run: {
+        ...base.last_run!,
+        run_uuid: `run-${id}`,
+        status: "stopped",
+        interrupted: true,
+        session: { provider: "claude", session_id: `sess-${id}`, captured_at_ms: 5, source: "json" },
+        ...over,
+      },
+    };
+  }
+
+  it("a start after a quit offers once to resume the agents it cut off, each with its own id, and never offers them again", async () => {
+    window.localStorage.removeItem("chappa-ai.resumeOffered");
+    const records = [
+      cutOff("a1", "alpha"),
+      cutOff("a2", "beta", { title: "Fixing the parser" }),
+      cutOff("a3", "stopped on purpose", { interrupted: false }),
+      cutOff("a4", "no id", { session: null }),
+      cutOff("a5", "asked id", { session: { provider: "claude", session_id: "sess-a5", captured_at_ms: 5, source: "resume" } }),
+    ];
+    const asked: string[] = [];
+    const { api, root, app } = await mounted(records, {
+      tools: [resumableTool()],
+      app: {
+        confirmResumeAll: async (message) => {
+          asked.push(message);
+          return true;
+        },
+      },
+    });
+    for (let i = 0; i < 6; i++) await FLUSH();
+    expect(asked.length).toBe(1);
+    expect(asked[0]).toContain("• alpha");
+    expect(asked[0]).toContain("• Fixing the parser");
+    for (const skipped of ["stopped on purpose", "no id", "asked id"]) expect(asked[0]).not.toContain(skipped);
+    expect(vi.mocked(api.resumeRecord).mock.calls.map((c) => [c[0], c[2]])).toEqual([
+      ["a1", "sess-a1"],
+      ["a2", "sess-a2"],
+    ]);
+    expect(api.startRecord).not.toHaveBeenCalled();
+    panelDispose(app);
+    root.remove();
+
+    // The next start sees the same cut-off runs: no second offer.
+    const again: string[] = [];
+    const second = await mounted(records, {
+      tools: [resumableTool()],
+      app: {
+        confirmResumeAll: async (message) => {
+          again.push(message);
+          return true;
+        },
+      },
+    });
+    for (let i = 0; i < 3; i++) await FLUSH();
+    expect(again).toEqual([]);
+    expect(second.api.resumeRecord).not.toHaveBeenCalled();
+    panelDispose(second.app);
+    second.root.remove();
+  });
+
+  it("Not now starts nothing, and the agents offered are not offered again", async () => {
+    window.localStorage.removeItem("chappa-ai.resumeOffered");
+    let asked = 0;
+    const answer = { app: { confirmResumeAll: async () => (asked++, false) }, tools: [resumableTool()] };
+    const first = await mounted([cutOff("a1", "alpha")], answer);
+    for (let i = 0; i < 3; i++) await FLUSH();
+    expect(asked).toBe(1);
+    expect(first.api.resumeRecord).not.toHaveBeenCalled();
+    expect(first.api.startRecord).not.toHaveBeenCalled();
+    panelDispose(first.app);
+    first.root.remove();
+    const second = await mounted([cutOff("a1", "alpha")], answer);
+    for (let i = 0; i < 3; i++) await FLUSH();
+    expect(asked).toBe(1);
+    panelDispose(second.app);
+    second.root.remove();
+  });
+
+  const hostClaude = (): ipc.AgentToolDto =>
+    dockerTool(3, { tool_type: "claude", program: "claude", transport: "json", runtime: { kind: "host" }, resume_argv: ["--resume", "{session_id}"] });
+  const known = (saved: string | null): ipc.AgentSessionsDto => ({
+    listable: true,
+    saved,
+    sessions: [
+      { session_id: "newer-1", modified_ms: 170_000, preview: "write the docs" },
+      { session_id: "older-2", modified_ms: 100_000, preview: "" },
+    ],
+  });
+
+  it("resuming an agent whose saved id its tool does not know asks which session to continue and passes only the one picked", async () => {
+    window.localStorage.removeItem("chappa-ai.resumeOffered");
+    const shown: string[] = [];
+    let pick: string | null = "older-2";
+    const { api, root, app } = await mounted([resumableRecord()], {
+      tools: [hostClaude()],
+      sessions: known("abcd1234wxyz"),
+      app: {
+        chooseSession: async (message, sessions) => {
+          shown.push(message, ...sessions.map((s) => s.session_id));
+          return pick;
+        },
+      },
+    });
+    recordRows(root)[0].click();
+    await FLUSH();
+    // Cancelled: nothing starts.
+    pick = null;
+    root.querySelector<HTMLButtonElement>(".chappa-record-action[data-action=resume]")!.click();
+    for (let i = 0; i < 4; i++) await FLUSH();
+    expect(shown[0]).toContain("is not among");
+    expect(shown.slice(1, 3)).toEqual(["newer-1", "older-2"]);
+    expect(api.resumeRecord).not.toHaveBeenCalled();
+    expect(api.startRecord).not.toHaveBeenCalled();
+    // Picked: that id, and only that, goes to the resume.
+    pick = "older-2";
+    root.querySelector<HTMLButtonElement>(".chappa-record-action[data-action=resume]")!.click();
+    for (let i = 0; i < 4; i++) await FLUSH();
+    expect(api.resumeRecord).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.resumeRecord).mock.calls[0][2]).toBe("older-2");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a saved id its tool knows resumes without a question", async () => {
+    window.localStorage.removeItem("chappa-ai.resumeOffered");
+    let asked = 0;
+    const { api, root, app } = await mounted([resumableRecord()], {
+      tools: [hostClaude()],
+      sessions: { ...known(null), saved: "abcd1234wxyz", sessions: [{ session_id: "abcd1234wxyz", modified_ms: 1, preview: "" }] },
+      app: { chooseSession: async () => (asked++, null) },
+    });
+    recordRows(root)[0].click();
+    await FLUSH();
+    root.querySelector<HTMLButtonElement>(".chappa-record-action[data-action=resume]")!.click();
+    for (let i = 0; i < 4; i++) await FLUSH();
+    expect(asked).toBe(0);
+    expect(api.resumeRecord).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.resumeRecord).mock.calls[0][2]).toBeUndefined();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("an agent with no saved id offers Resume a session… when its tool's sessions can be listed", async () => {
+    window.localStorage.removeItem("chappa-ai.resumeOffered");
+    let picked = 0;
+    const { api, root, app } = await mounted([agentRecord()], {
+      tools: [hostClaude()],
+      sessions: known(null),
+      app: { chooseSession: async () => (picked++, "newer-1") },
+    });
+    recordRows(root)[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    const entry = root.querySelector<HTMLButtonElement>(".chappa-agent-menu [data-action=resume]");
+    expect(entry?.textContent).toContain("Resume a session…");
+    entry!.click();
+    for (let i = 0; i < 4; i++) await FLUSH();
+    expect(picked).toBe(1);
+    expect(vi.mocked(api.resumeRecord).mock.calls[0][2]).toBe("newer-1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a stopped agent row reads the title its program last gave it, unless automatic renaming is off", async () => {
+    const titled = agentRecord({ last_run: { ...agentRecord().last_run!, title: "Fixing the parser" } });
+    const first = await mounted([titled]);
+    expect(recordRows(first.root)[0].querySelector(".chappa-rail-name")?.textContent).toBe("Fixing the parser");
+    panelDispose(first.app);
+    first.root.remove();
+    const off = { ...titled, agent: { ...titled.agent!, disable_auto_rename: true } };
+    const second = await mounted([off]);
+    expect(recordRows(second.root)[0].querySelector(".chappa-rail-name")?.textContent).toBe("claude");
+    panelDispose(second.app);
+    second.root.remove();
   });
 
   it("a saved session resumes through resume_record and binds the new terminal to the row", async () => {

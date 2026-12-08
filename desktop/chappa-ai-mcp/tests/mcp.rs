@@ -1746,8 +1746,8 @@ fn http_errors_surface_the_apps_message() {
 
 /// Launching an agent past a secret scan that did not finish is a person's
 /// choice in the app's own dialog. No tool offers it, and `spawn_agent`
-/// forwards only the fields it declares, so an argument naming it never
-/// reaches the app.
+/// refuses an argument it does not declare, so one naming it never reaches
+/// the app; the fields it does declare are all it would forward.
 #[test]
 fn no_tool_can_launch_an_agent_past_an_unfinished_scan() {
     let listed = serde_json::to_string(&tools())
@@ -1756,17 +1756,16 @@ fn no_tool_can_launch_an_agent_past_an_unfinished_scan() {
     assert!(!listed.contains("anyway"), "a tool mentions it");
     let server = FakeControlServer::start();
     let client = server.client();
-    let _ = call_tool(
-        &client,
-        "spawn_agent",
-        &json!({
-            "agent_tool_id": 3,
-            "launch_anyway": "a note",
-            "launchAnyway": "a note",
-            "record_id": "r1",
-            "resume": {"session_id": "s"},
-        }),
-    );
+    for internal in ["launch_anyway", "launchAnyway", "record_id", "resume"] {
+        let mut args = json!({"agent_tool_id": 3});
+        args[internal] = json!("a note");
+        match call_tool(&client, "spawn_agent", &args) {
+            Err(ToolError::Invalid(why)) => assert!(why.contains(internal), "{why}"),
+            other => panic!("`{internal}` must be refused, got {other:?}"),
+        }
+    }
+    assert!(server.requests().is_empty(), "nothing reached the app");
+    let _ = call_tool(&client, "spawn_agent", &json!({"agent_tool_id": 3}));
     let sent = server.requests();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].path, "/agents");
@@ -1956,7 +1955,7 @@ fn the_session_hook_reports_the_id_after_the_identity_check() {
     assert_eq!(reqs[0].actor.as_deref(), Some("12"));
     assert_eq!(
         reqs[0].body,
-        json!({"session_id": "9e93b89b-6d27-456e-8591-58f578689d2e", "provider": "claude"})
+        json!({"session_id": "9e93b89b-6d27-456e-8591-58f578689d2e"})
     );
 
     // Input without an id sends nothing.
