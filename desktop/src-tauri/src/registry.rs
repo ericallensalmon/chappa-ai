@@ -363,6 +363,10 @@ pub trait RunRecorder: Send + Sync + 'static {
     /// The process posted a summary of the run (a later post replaces an
     /// earlier one). Same run-uuid rule as every other late fact.
     fn run_summary(&self, record_id: &str, run_uuid: &str, text: &str, source: SummarySource);
+    /// The row's last title (status symbols already taken off), reported
+    /// just before the run's end so the stopped row keeps it. A recorder
+    /// that does not name rows ignores it.
+    fn run_title(&self, _record_id: &str, _run_uuid: &str, _title: &str) {}
 }
 
 /// What became of a posted run summary ([`Registry::record_summary`]).
@@ -666,6 +670,10 @@ struct Entry {
     session: Option<Session>,
     /// The run's summary as last posted — the live row's `last_run.summary`.
     summary: Option<(String, SummarySource)>,
+    /// The program's last title with its status symbols taken off (see
+    /// [`crate::row_title`]); what the run records as its title when it
+    /// ends. `None` until the program sets one.
+    title: Option<String>,
     /// What the program last reported about itself (`OSC 777;status`).
     /// Cleared at exit; a new run is a new entry, so it starts empty.
     program_status: Option<ProgramStatus>,
@@ -1817,6 +1825,7 @@ impl Registry {
             success: None,
             session: None,
             summary: None,
+            title: None,
             program_status: None,
             cwd: cfg.spec.cwd.clone(),
             spawned_by,
@@ -1937,6 +1946,26 @@ impl Registry {
                     // run recorded its exit.)
                     .filter(|e| e.ended_at_ms.is_none() || e.stopping.load(Ordering::SeqCst))
                     .filter_map(|e| e.record.clone().map(|r| (r, e.uuid.clone())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// [`Registry::open_runs`] with each row's last title, for a quit that
+    /// records how every open run's row was titled before it stops them.
+    pub fn open_runs_with_titles(&self) -> Vec<(String, String, Option<String>)> {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .entries
+                    .values()
+                    .filter(|e| e.ended_at_ms.is_none() || e.stopping.load(Ordering::SeqCst))
+                    .filter_map(|e| {
+                        e.record
+                            .clone()
+                            .map(|r| (r, e.uuid.clone(), e.title.clone()))
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -2161,12 +2190,17 @@ impl Registry {
         }
         // The exit the root reported, if it was seen, and the screen as the
         // stop left it.
-        let (exit_code, success) = self
+        let (exit_code, success, title) = self
             .inner
             .lock()
             .ok()
-            .and_then(|inner| inner.entries.get(&id).map(|e| (e.exit_code, e.success)))
-            .unwrap_or((None, None));
+            .and_then(|inner| {
+                inner
+                    .entries
+                    .get(&id)
+                    .map(|e| (e.exit_code, e.success, e.title.clone()))
+            })
+            .unwrap_or((None, None, None));
         let tail = binding
             .as_ref()
             .map(|_| text_tail(handle.dump_text(TAIL_LINES)))
@@ -2190,6 +2224,9 @@ impl Registry {
             }
         }
         if let (Some(binding), Some(recorder)) = (binding, self.run_recorder()) {
+            if let Some(title) = &title {
+                recorder.run_title(&binding.record_id, &binding.run_uuid, title);
+            }
             recorder.run_stop_ended(
                 &binding.record_id,
                 &binding.run_uuid,
@@ -2796,6 +2833,9 @@ fn spawn_pump(
         // True once this run's exit reached the recorder, so the pump's end
         // (a close) does not also report a stop for it.
         let mut exit_recorded = false;
+        // The row's last title (status symbols off), kept here as well as on
+        // the entry: the entry is gone by the time a close ends the pump.
+        let mut last_title: Option<String> = None;
         while let Ok(event) = rx.recv() {
             seq += 1;
             // Read the CURRENT sink once per event. A mid-life swap
@@ -2850,13 +2890,26 @@ fn spawn_pump(
                         });
                     }
                 }
-                TermEvent::Title(title) => push(
-                    term_id,
-                    seq,
-                    "term://title",
-                    &sink,
-                    json_map(&[("title", json!(title))]),
-                ),
+                TermEvent::Title(title) => {
+                    // A row named after its title reads without the
+                    // program's status symbol in front (`✳ Fixing the
+                    // parser`): the symbol says what the program is doing
+                    // right now, the row's dot already says that.
+                    let title = crate::row_title::strip_status_symbols(&title).to_owned();
+                    last_title = Some(title.clone()).filter(|t| !t.trim().is_empty());
+                    if let Ok(mut inner) = registry.lock() {
+                        if let Some(entry) = inner.entries.get_mut(&term_id) {
+                            entry.title = last_title.clone();
+                        }
+                    }
+                    push(
+                        term_id,
+                        seq,
+                        "term://title",
+                        &sink,
+                        json_map(&[("title", json!(title))]),
+                    )
+                }
                 TermEvent::Bell => push(term_id, seq, "term://bell", &sink, json_map(&[])),
                 // Removed the unconditional OS notification that used
                 // to fire here: "pump keeps emitting raw events — filtering
@@ -3096,6 +3149,7 @@ fn spawn_pump(
                                         tail_kind,
                                         tail,
                                     },
+                                    last_title.clone(),
                                 ));
                             }
                         }
@@ -3109,7 +3163,14 @@ fn spawn_pump(
                     // those locks (a stop) never waits on itself.
                     if late_exit.is_some() || on_exit.is_some() {
                         std::thread::spawn(move || {
-                            if let Some((recorder, binding, exit)) = late_exit {
+                            if let Some((recorder, binding, exit, title)) = late_exit {
+                                if let Some(title) = title {
+                                    recorder.run_title(
+                                        &binding.record_id,
+                                        &binding.run_uuid,
+                                        &title,
+                                    );
+                                }
                                 recorder.run_exited(&binding.record_id, &binding.run_uuid, exit);
                             }
                             if let Some(on_exit) = on_exit {
@@ -3154,6 +3215,9 @@ fn spawn_pump(
         if let (Some(binding), false) = (record, exit_recorded || stopped_cleanly) {
             if let Some(recorder) = registry_owned.run_recorder() {
                 std::thread::spawn(move || {
+                    if let Some(title) = last_title {
+                        recorder.run_title(&binding.record_id, &binding.run_uuid, &title);
+                    }
                     recorder.run_stopped(&binding.record_id, &binding.run_uuid, epoch_ms());
                 });
             }
@@ -3386,6 +3450,8 @@ fn run_head(entry: &Entry) -> RunHead {
         summary_source: entry.summary.as_ref().map(|(_, source)| *source),
         session: entry.session.clone(),
         stopped_by: None,
+        title: entry.title.clone(),
+        interrupted: false,
     }
 }
 

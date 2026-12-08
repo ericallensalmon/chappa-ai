@@ -682,6 +682,11 @@ export interface RunHeadDto {
   summary?: string | null;
   summary_source?: SummarySource | null;
   session?: SessionDto | null;
+  /** The title the row's program last gave it (status symbols off). */
+  title?: string | null;
+  /** The run ended because the app quit or crashed, not because the
+   *  program exited or someone stopped it. */
+  interrupted?: boolean;
 }
 
 /** How a run summary arrived: the process printed `OSC 777;summary`, or
@@ -750,6 +755,31 @@ export interface RemoveRecordDto {
   kind: RecordKind;
   removed: boolean;
   runs_deleted: number;
+}
+
+/** One session a tool knows for an agent's folder. */
+export interface KnownSession {
+  session_id: string;
+  modified_ms: number;
+  /** The conversation's first prompt, shortened; empty when unknown. */
+  preview: string;
+}
+
+/** What the session list answers for one record. */
+export interface AgentSessionsDto {
+  /** False when the app cannot read this tool's sessions (another tool
+   *  type, an agent in a container or under another account). */
+  listable: boolean;
+  /** Newest first. */
+  sessions: KnownSession[];
+  /** The id the record's last run saved, if any. */
+  saved: string | null;
+}
+
+/** The sessions an agent record's tool keeps for the folder it works in,
+ *  with the id its last run saved. */
+export function agentSessions(recordId: string): Promise<AgentSessionsDto> {
+  return call("agent_sessions", { recordId });
 }
 
 /** Every stored record (project ones first) with its live binding. */

@@ -713,6 +713,11 @@ a_missing_base_folder_is_refused_and_not_created
 # allowed inline or eval'd.
 release_builds_leave_styles_unhashed_and_keep_scripts_strict
 the_csp_check_rejects_inline_scripts_and_a_wider_exemption
+# A session picked to resume becomes a word on the agent's command line:
+# only files named as plain ids are listed, and only for a tool whose files
+# are the person's own.
+sessions_are_listed_newest_first_and_only_plain_ids
+an_agent_records_known_sessions_come_from_its_tools_folder
 
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
@@ -871,6 +876,10 @@ a file name that hides characters is drawn with them visible
 asks the source first, shows its question and choices, and sends confirmed only after the answer
 backing out of the question, or a source that refuses to ask it, sends nothing
 a question's lines are shown as lines, anything hidden in them made visible; other questions stay one line
+
+# The session picker passes on only an id it listed, and only plain ids.
+resuming an agent whose saved id its tool does not know asks which session to continue and passes only the one picked
+only plain ids pass the shape check
 
 [node]
 gh missing gives an empty list and one clear error

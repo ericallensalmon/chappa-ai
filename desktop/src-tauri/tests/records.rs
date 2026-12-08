@@ -602,6 +602,88 @@ fn agent_record(id: &str, name: &str) -> AgentRecord {
     }
 }
 
+/// The session list for an agent record reads its claude tool's sessions
+/// for the folder the agent works in, says which id the record saved, and
+/// reads nothing for a tool whose files are not the person's (a container)
+/// or another tool type.
+#[test]
+fn an_agent_records_known_sessions_come_from_its_tools_folder() {
+    let w = world();
+    let config = tempfile::tempdir().unwrap();
+    let folder = config.path().join("work");
+    let sessions = config
+        .path()
+        .join("projects")
+        .join(app_lib::agent_sessions::claude_folder_key(&folder));
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("sess-1.jsonl"), "{}\n").unwrap();
+    std::fs::write(sessions.join("--flag.jsonl"), "{}\n").unwrap();
+
+    let mut claude = host_tool(&w.tools, "claude");
+    claude.tool_type = ToolType::Claude;
+    claude.env.insert(
+        "CLAUDE_CONFIG_DIR".into(),
+        config.path().to_string_lossy().into_owned(),
+    );
+    let claude = w.tools.upsert(claude).unwrap();
+    let mut record = agent_record("a-sessions", "claude");
+    record.tool_id = claude.id;
+    record.working_dir = Some(folder.to_string_lossy().into_owned());
+    let mut run = Run::begin("r1", 1, TailKind::Text);
+    run.stop(2);
+    run.session = Some(project_model::records::Session::new(
+        "claude",
+        "gone-0",
+        project_model::records::SessionSource::Json,
+        3,
+    ));
+    record.last_run = Some(run);
+    w.records
+        .add_agent_record(Scope::Workspace, record.clone())
+        .unwrap();
+
+    let listed = w
+        .records
+        .agent_sessions(&w.tools, None, "a-sessions")
+        .unwrap();
+    assert!(listed.listable);
+    assert_eq!(listed.saved.as_deref(), Some("gone-0"));
+    assert_eq!(
+        listed
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["sess-1"],
+        "a name that would read as an option is never listed"
+    );
+
+    // A tool in a container: its files are not the person's to read.
+    let mut boxed = claude.clone();
+    boxed.runtime = Runtime::DockerExec {
+        container: "c".into(),
+        user: None,
+        workdir: None,
+        tty: true,
+        max_busy_in_container: None,
+    };
+    w.tools.upsert(boxed).unwrap();
+    let listed = w
+        .records
+        .agent_sessions(&w.tools, None, "a-sessions")
+        .unwrap();
+    assert!(!listed.listable && listed.sessions.is_empty());
+    assert_eq!(listed.saved.as_deref(), Some("gone-0"));
+    // Not an agent record.
+    w.records
+        .add_terminal_record(Scope::Workspace, terminal_record("t-sessions"))
+        .unwrap();
+    assert!(w
+        .records
+        .agent_sessions(&w.tools, None, "t-sessions")
+        .is_err());
+}
+
 /// The row-state edit finds the agent in its bucket (project or workspace),
 /// persists it, answers the listed record, renames an attached terminal,
 /// and refuses a non-agent record, an unknown id and an invalid patch.
@@ -776,6 +858,10 @@ fn a_run_left_open_by_a_crash_is_reconciled_at_launch() {
     let run = agent.last_run.unwrap();
     assert_eq!(run.status, ProcessStatus::Exited);
     assert_eq!((run.exit_code, run.success), (None, None));
+    assert!(
+        run.interrupted,
+        "the crash cut it off: it may be offered for resuming"
+    );
     assert_eq!(run.tail.len(), 1, "whatever tail it had");
     let (_, terminal) = records.get("t-crash").unwrap();
     assert_eq!(terminal.last_run.unwrap().status, ProcessStatus::Exited);
@@ -792,6 +878,100 @@ fn a_run_left_open_by_a_crash_is_reconciled_at_launch() {
     assert!(listed
         .iter()
         .all(|r| r.status == ProcessStatus::Exited && r.term_id.is_none()));
+}
+
+/// A terminal for `record_id` whose program titles itself `✳ <title>` and
+/// then lingers; answers its id once the title reached the sink (with the
+/// status symbol already taken off).
+#[cfg(not(windows))]
+fn spawn_titled(w: &World, record_id: &str, run_uuid: &str, title: &str) -> u32 {
+    w.records
+        .add_terminal_record(Scope::Workspace, terminal_record(record_id))
+        .unwrap();
+    w.records
+        .begin_run(
+            Scope::Workspace,
+            RecordKind::Terminal,
+            record_id,
+            &Run::begin(run_uuid, 1, TailKind::Text),
+        )
+        .unwrap();
+    let sink = Arc::new(MockSink::default());
+    // `\342\234\263` is ✳ in UTF-8: the idle mark an agent CLI puts in
+    // front of its title.
+    let script = format!("printf '\\033]0;\\342\\234\\263 {title}\\007'; sleep 30");
+    let spec = PtySpec {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        cwd: None,
+        env: Vec::new(),
+        cols: 40,
+        rows: 6,
+        handoff: None,
+        run_as: None,
+    };
+    let id = w
+        .registry
+        .create_recorded_terminal(
+            cfg(spec),
+            sink.clone(),
+            None,
+            "shell".into(),
+            RecordBinding {
+                record_id: record_id.into(),
+                run_uuid: run_uuid.into(),
+            },
+        )
+        .expect("spawn");
+    wait_until(|| {
+        sink.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.event == "term://title" && e.data["title"] == title)
+            .then_some(())
+    });
+    id
+}
+
+/// A quit stops every open run as interrupted (the app ended it, not the
+/// person or the program), which is what an offer to resume after the next
+/// start is built from; a row the person closed is stopped but not
+/// interrupted. Both keep the row's last title, status symbol taken off.
+#[cfg(not(windows))]
+#[test]
+fn a_quit_marks_open_runs_interrupted_and_rows_keep_their_last_title() {
+    let w = world();
+    let quit = spawn_titled(&w, "t-quit", "q1", "Fixing the parser");
+    w.records.stop_open_runs(&w.registry);
+    let (_, record) = w.records.get("t-quit").unwrap();
+    let run = record.last_run.unwrap();
+    assert_eq!(run.status, ProcessStatus::Stopped);
+    assert!(run.interrupted);
+    assert_eq!(run.title.as_deref(), Some("Fixing the parser"));
+    // The pump's own stop report after the close is stale: the mark stays.
+    w.registry.close(quit);
+    std::thread::sleep(Duration::from_millis(200));
+    let (_, record) = w.records.get("t-quit").unwrap();
+    assert!(record.last_run.unwrap().interrupted);
+
+    let closed = spawn_titled(&w, "t-closed", "c1", "Reading the logs");
+    w.registry.close(closed);
+    let run = wait_until(|| {
+        w.records
+            .get("t-closed")
+            .and_then(|(_, r)| r.last_run)
+            .filter(|run| run.status == ProcessStatus::Stopped)
+    });
+    assert!(!run.interrupted, "the person closed it");
+    assert_eq!(run.title.as_deref(), Some("Reading the logs"));
+    // The listing carries the title on the row's head.
+    let listed = w.records.list(&w.registry);
+    let row = listed.iter().find(|r| r.record_id == "t-closed").unwrap();
+    assert_eq!(
+        row.last_run.as_ref().and_then(|h| h.title.as_deref()),
+        Some("Reading the logs")
+    );
 }
 
 /// The ledger keeps the newest [`RUNS_RETAINED`] runs per record.

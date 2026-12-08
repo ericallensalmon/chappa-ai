@@ -37,7 +37,8 @@ Path placeholders: `{id}` = terminal id, `{project}` = project id, `{name}` =
 percent-encoded process name, `{rid}` = scratchpad / todo / comment id, `{record_id}` =
 a durable row record's uuid, `{ref}` = an internal error's reference.
 Fields marked `?` are optional; POST fields are JSON body keys, GET fields are
-query parameters (comma-separated for list fields).
+query parameters (comma-separated for list fields). A field a route does not list
+is `invalid` (400): the answer names it and the fields the route accepts.
 
 This is the MCP server's transport (`chappa-ai-mcp`) and a curl interface —
 not a public API. Localhost only, no CLI binary.
@@ -213,8 +214,7 @@ Typed errors (JSON `error` word, HTTP status): `revision_conflict` (409, carries
 append/append_section. Archive does not bump the revision. The leading-H1 title override
 applies on create and full overwrite only — edit never renames.
 Write routes answer slim receipts (`{id, project_id, revision}` + the changed fields);
-`response_mode: "rich"` answers the full row. Timestamps are unix ms. A write route's
-body holds only the fields the route lists: any other key is `invalid` (400), naming it.
+`response_mode: "rich"` answers the full row. Timestamps are unix ms.
 
 Trust model: with the person's token `X-Chappa-Actor` is UNAUTHENTICATED attribution — any
 of the person's tools can claim any actor id. With an agent token the actor is the agent's

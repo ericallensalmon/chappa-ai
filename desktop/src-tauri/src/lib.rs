@@ -2,6 +2,7 @@ use tauri::{Manager, RunEvent};
 
 pub mod agent_delivery;
 pub mod agent_json;
+pub mod agent_sessions;
 pub mod agent_settings;
 pub mod agent_tools;
 pub mod agents;
@@ -40,6 +41,7 @@ pub mod quit_guard;
 pub mod records;
 pub mod registry;
 pub mod roots;
+pub mod row_title;
 pub mod run_as;
 pub mod scan_config;
 pub mod secret_scan;
@@ -488,6 +490,7 @@ pub fn run() {
         records::get_record_runs,
         records::start_record,
         records::resume_record,
+        records::agent_sessions,
         records::remove_record,
         records::update_agent_record,
         sources::list_sources,
@@ -601,6 +604,7 @@ pub fn run() {
         records::get_record_runs,
         records::start_record,
         records::resume_record,
+        records::agent_sessions,
         records::remove_record,
         records::update_agent_record,
         sources::list_sources,

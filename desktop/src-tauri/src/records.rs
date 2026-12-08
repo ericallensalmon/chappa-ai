@@ -49,6 +49,7 @@
 //! `workspace.rs` directly while they hold their own lock (they cannot call
 //! back in here), and they hold a [`RunLedger`] for the ledger half.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use std::time::{Duration, Instant};
@@ -70,7 +71,8 @@ const SESSION_ID_SHAPE_MESSAGE: &str = "session_id must be one plain word: a let
 then up to 127 letters, digits, '.', '_', ':' or '-'";
 
 use crate::agent_json::machine_mode;
-use crate::agent_tools::{AgentToolsState, Transport};
+use crate::agent_sessions::AgentSessionsDto;
+use crate::agent_tools::{AgentToolsState, Runtime, ToolType, Transport};
 use crate::agents::{
     readiness, spawn_agent_with, IoView, Readiness, ReadyGate, ResumeSpec, SpawnAgentRequest,
     SpawnContext,
@@ -320,6 +322,8 @@ impl RunLedger {
                     summary_source: summary_source.as_deref().and_then(SummarySource::parse),
                     session: session.and_then(|s| serde_json::from_str(&s).ok()),
                     stopped_by: None,
+                    title: None,
+                    interrupted: false,
                 })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
@@ -831,6 +835,10 @@ impl Records {
             }
             LateFact::Session(session) => parts.ledger.set_session(run_uuid, session),
             LateFact::Summary(text, source) => parts.ledger.set_summary(run_uuid, text, *source),
+            // The title lives on the record's head only: it names the row,
+            // the run history has no use for it.
+            LateFact::Title(_) => Ok(false),
+            LateFact::Interrupted(ended_at_ms) => parts.ledger.stop(run_uuid, *ended_at_ms),
         };
         if let Err(e) = ledger {
             log::warn!("[records] ledger update for run {run_uuid} failed: {e}");
@@ -839,11 +847,16 @@ impl Records {
 
     /// App exit: every open run becomes `stopped` NOW, synchronously, before
     /// the actors are killed — the pumps' own detached stop reports may not
-    /// get to run before the process ends.
+    /// get to run before the process ends. Each is marked interrupted (the
+    /// app ended it, not the person or the program), and keeps the title
+    /// its row had.
     pub fn stop_open_runs(&self, registry: &Registry) {
         let now = epoch_ms();
-        for (record_id, run_uuid) in registry.open_runs() {
-            self.run_stopped(&record_id, &run_uuid, now);
+        for (record_id, run_uuid, title) in registry.open_runs_with_titles() {
+            if let Some(title) = title {
+                self.run_title(&record_id, &run_uuid, &title);
+            }
+            self.apply_late_fact(&record_id, &run_uuid, &LateFact::Interrupted(now));
         }
     }
 
@@ -1193,6 +1206,10 @@ enum LateFact {
     StopEnded(RunStop),
     Session(Session),
     Summary(String, SummarySource),
+    /// The row's last title, taken just before its end is recorded.
+    Title(String),
+    /// The app quit with the run still going.
+    Interrupted(u64),
 }
 
 impl LateFact {
@@ -1217,6 +1234,8 @@ impl LateFact {
             ),
             LateFact::Session(session) => run.set_session(session.clone()),
             LateFact::Summary(text, source) => run.set_summary(text.clone(), *source),
+            LateFact::Title(title) => run.title = Some(title.clone()),
+            LateFact::Interrupted(ended_at_ms) => run.interrupt(*ended_at_ms),
         }
     }
 }
@@ -1265,6 +1284,11 @@ impl RunRecorder for Records {
 
     fn run_stopped(&self, record_id: &str, run_uuid: &str, ended_at_ms: u64) {
         self.apply_late_fact(record_id, run_uuid, &LateFact::Stopped(ended_at_ms));
+    }
+
+    fn run_title(&self, record_id: &str, run_uuid: &str, title: &str) {
+        let title = stack_core::credentials::mask_text(title);
+        self.apply_late_fact(record_id, run_uuid, &LateFact::Title(title));
     }
 
     fn run_session(&self, record_id: &str, run_uuid: &str, session: Session) {
@@ -1607,6 +1631,87 @@ fn record_dto(registry: &Registry, scope: Scope, record: StoredRecord) -> Record
             cwd: j.cwd,
         }),
     }
+}
+
+// ---- known sessions -------------------------------------------------------
+
+impl Records {
+    /// The sessions agent record `record_id`'s tool keeps for the folder the
+    /// agent works in, with the id its last run saved: what the choice of a
+    /// session to continue is made from when that id is missing or is not
+    /// among them. `home` is the person's home folder.
+    pub fn agent_sessions(
+        &self,
+        tools: &AgentToolsState,
+        home: Option<&Path>,
+        record_id: &str,
+    ) -> Result<AgentSessionsDto, RecordError> {
+        let (scope, record) = self
+            .get(record_id)
+            .ok_or_else(|| RecordError::NotFound(format!("no such record: {record_id}")))?;
+        let agent = record
+            .agent
+            .ok_or_else(|| RecordError::Invalid(format!("not an agent record: {record_id}")))?;
+        let saved = record
+            .last_run
+            .as_ref()
+            .and_then(|run| run.session.as_ref())
+            .map(|s| s.session_id.clone());
+        let unlisted = AgentSessionsDto {
+            listable: false,
+            sessions: Vec::new(),
+            saved: saved.clone(),
+        };
+        let Some(tool) = tools.get(agent.tool_id) else {
+            return Ok(unlisted);
+        };
+        // A container's or another account's files are not the person's to
+        // read: only a claude tool on the host as the person is listed.
+        if tool.tool_type != ToolType::Claude
+            || tool.runtime != Runtime::Host
+            || tool.run_as.is_some()
+        {
+            return Ok(unlisted);
+        }
+        let folder = agent
+            .working_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| {
+                scope
+                    .project_id()
+                    .and_then(|id| self.parts().projects.project_root(id))
+                    .map(|(_, root)| root)
+            })
+            .or_else(|| home.map(Path::to_path_buf));
+        let config = crate::agent_sessions::claude_config_dir(
+            tool.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            home,
+        );
+        let (Some(folder), Some(config)) = (folder, config) else {
+            return Ok(unlisted);
+        };
+        Ok(AgentSessionsDto {
+            listable: true,
+            sessions: crate::agent_sessions::claude_sessions(&config, &folder),
+            saved,
+        })
+    }
+}
+
+/// The sessions an agent record's tool keeps for its folder (see
+/// [`Records::agent_sessions`]).
+#[tauri::command]
+pub fn agent_sessions(
+    app: AppHandle,
+    tools: State<'_, AgentToolsState>,
+    records: State<'_, Records>,
+    record_id: String,
+) -> Result<AgentSessionsDto, String> {
+    use tauri::Manager as _;
+    let home = app.path().home_dir().ok();
+    Ok(records.agent_sessions(&tools, home.as_deref(), &record_id)?)
 }
 
 // ---- control routes -------------------------------------------------------
