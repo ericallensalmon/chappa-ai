@@ -401,7 +401,7 @@ fn added_rows<'a>(lines: &[&'a str], old: &[u64], salt: &str) -> Vec<Row<'a>> {
                 },
                 old: None,
                 new: Some(i + 1),
-                text: *text,
+                text,
             }
         })
         .collect()
@@ -980,8 +980,8 @@ mod tests {
         }
         fs::write(root.join("big.txt"), format!("{mib}x")).unwrap();
         fs::write(root.join("bin.dat"), b"a\0b").unwrap();
-        fs::write(root.join("latin1.txt"), b"caf\xe9").unwrap();
-        names.extend(["big.txt", "bin.dat", "latin1.txt"].map(String::from));
+        fs::write(root.join("a-latin1.txt"), b"caf\xe9").unwrap();
+        names.extend(["big.txt", "bin.dat", "a-latin1.txt"].map(String::from));
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let then = set_of(root, &refs);
         let copies = then.copies();
@@ -991,7 +991,7 @@ mod tests {
         };
         assert_eq!(why("big.txt"), Some(NotKept::Large));
         assert_eq!(why("bin.dat"), Some(NotKept::Binary));
-        assert_eq!(why("latin1.txt"), Some(NotKept::Binary));
+        assert_eq!(why("a-latin1.txt"), Some(NotKept::Binary));
         let kept: Vec<&str> = names[..17]
             .iter()
             .map(String::as_str)
