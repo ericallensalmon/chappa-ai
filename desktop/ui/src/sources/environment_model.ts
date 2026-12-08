@@ -698,7 +698,8 @@ function clockOf(utc: string): string {
 /** The stack's changing jobs (the payload's `job`) as header chips:
  *  "running: <label> since 10:02" while one holds the stack ("cancelling"
  *  once asked to stop), and the last one that ended, toned by how it
- *  ended, with its error line as the title. */
+ *  ended, with its error line as the title. A job done with warnings is
+ *  amber (never green only) and its title lists them. */
 export function jobChips(job: unknown): Chip[] {
   const j = obj(job);
   if (!j) return [];
@@ -715,15 +716,19 @@ export function jobChips(job: unknown): Chip[] {
   }
   const last = obj(j.last);
   if (!active && last && text(last.label)) {
-    const status = text(last.status) || "ended";
+    const raw = text(last.status) || "ended";
+    const warned = raw === "done-with-warnings";
+    const status = warned ? "done with warnings" : raw;
     const when = clockOf(text(last.endedUtc));
-    const tone: Tone = status === "done" ? "ok" : status === "cancelled" ? "warn" : "bad";
+    const tone: Tone = raw === "done" ? "ok" : warned || raw === "cancelled" ? "warn" : "bad";
     const code = num(last.exitCode);
     const error = text(last.error);
+    const warnings = Array.isArray(last.warnings) ? last.warnings.map(text).filter(Boolean) : [];
     const title = [
       `Last change: ${text(last.label)}, ${status}${when ? ` at ${when}` : ""}`,
-      code !== null && status !== "done" ? `exit code ${code}` : "",
+      code !== null && raw !== "done" && !warned ? `exit code ${code}` : "",
       error,
+      ...warnings,
       "Last job's log shows its output",
     ]
       .filter(Boolean)

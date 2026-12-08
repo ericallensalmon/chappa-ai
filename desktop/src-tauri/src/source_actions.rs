@@ -1257,13 +1257,14 @@ fn report_job_exit(
     let code = exit_code.unwrap_or(-1);
     let ended = iso_utc(epoch_ms());
     let report = json!({ "exitCode": code, "endedUtc": ended, "output": output });
-    let state = if code == 0 { "done" } else { "failed" };
+    let mut state = if code == 0 { "done" } else { "failed" };
     let mut summary = None;
     let note = match sources.job_report(source_id, job_id, &report) {
         Ok(reply) if (200..300).contains(&reply.status) => {
             summary = (code == 0)
                 .then(|| crate::sources::job_summary(&reply.body))
                 .flatten();
+            state = crate::sources::job_end_state(state, &reply.body);
             None
         }
         Ok(reply) => Some(format!("the exit report was refused: {}", reply.as_error())),
@@ -1302,7 +1303,8 @@ fn poll_job(sources: Sources, source_id: String, job_id: String) {
                         let state = status["state"].as_str().unwrap_or("").to_owned();
                         let log = status["log"].as_str().map(str::to_owned);
                         if state == "done" || state == "failed" {
-                            let summary = (state == "done")
+                            let state = crate::sources::job_end_state(&state, &status).to_owned();
+                            let summary = (state != "failed")
                                 .then(|| crate::sources::job_summary(&status))
                                 .flatten();
                             sources.job_update(&source_id, &job_id, |j| {

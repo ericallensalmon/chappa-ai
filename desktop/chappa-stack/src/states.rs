@@ -52,7 +52,7 @@ use stack_core::runner::{Observation, StackRunner};
 use stack_core::states::{
     age, diff_lines, host_data_dir, list_states, prune_plan, snapshot_name, snapshots_in_volumes,
     unique_state_id, ComponentOverride, DataSnapshot, RecipeRecord, SaveReason, SavedState,
-    ScriptRecord, StateComponent, StateData, StateItem, STATE_FORMAT,
+    ScriptRecord, SeedChoice, StateComponent, StateData, StateItem, STATE_FORMAT,
 };
 use stack_core::workspace::{c8, ItemRecord};
 
@@ -368,10 +368,20 @@ fn recipe_record(
             &d.state_seeds[&s.name],
         ));
     }
+    // The ones that failed when they last ran are kept apart from the ones
+    // that applied: the data holds only the latter.
+    let failed = rec
+        .seeds_run
+        .get(component)
+        .map(|r| r.failed_seeds())
+        .unwrap_or_default();
+    let (seeds_failed, seeds): (Vec<_>, Vec<_>) =
+        seeds.into_iter().partition(|s| failed.contains(&s.name));
     RecipeRecord {
         base_image: saved.and_then(|c| c.image.clone()),
         scripts,
         seeds,
+        seeds_failed,
     }
 }
 
@@ -518,18 +528,16 @@ pub fn save_state(
         }
         let prov = cx.obs.cache.components.get(name);
         if cx.loaded.stack.components[name].driver == DriverKind::Script {
+            // What its seed script last applied for this item, and what it
+            // failed to, apart.
+            let run = rec.seeds_run.get(name);
             components.insert(
                 name.clone(),
                 StateComponent {
                     desired: cur.desired,
                     script: true,
-                    // What its seed script last applied for this item.
-                    seeds: rec
-                        .seeds_run
-                        .get(name)
-                        .filter(|r| r.ok)
-                        .map(|r| r.seeds.clone())
-                        .unwrap_or_default(),
+                    seeds: run.map(|r| r.applied_seeds()).unwrap_or_default(),
+                    seeds_failed: run.map(|r| r.failed_seeds()).unwrap_or_default(),
                     ..Default::default()
                 },
             );
@@ -555,6 +563,7 @@ pub fn save_state(
                     .and_then(|m| cx.loaded.stack.repo_of(name, m)),
                 script: false,
                 seeds: Vec::new(),
+                seeds_failed: Vec::new(),
             },
         );
     }
@@ -997,92 +1006,150 @@ pub fn restore_snapshot(
     .map_err(|e| e.text().to_string())
 }
 
+/// A state seed that did not apply: its name and why.
+pub type SeedFailure = (String, String);
+
 /// Rebuild a recipe component's data in its fresh container: scrub, the
 /// data-safety check, the general seed, the state seeds, the check again.
 /// `check` runs the component's check and says whether it came out clean
 /// (`None`: the component has no check, so nothing gates the seeds).
+///
+/// A state seed that fails does not stop the replay: it is a warning, the
+/// others still run, and the check after the seeds still decides. They
+/// come back as `Ok` with the failed ones; `Err` is a replay that did not
+/// go through (scrub, the general seed, a check that is not clean).
 pub fn replay_recipe(
     cx: &Ctx<'_, '_>,
     component: &str,
     record: Option<&RecipeRecord>,
     check: &mut dyn FnMut(&str) -> Option<bool>,
     say: &mut dyn FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Vec<SeedFailure>, String> {
+    let d = recipe_of(cx, component)?;
+    let none = IndexMap::new();
+    if let Some(a) = &d.scrub {
+        recipe_step(cx, component, record, "scrub", a, &none, say)?;
+    }
+    recipe_gate(component, "after scrub", check, say)?;
+    if let Some(a) = &d.seed {
+        recipe_step(cx, component, record, "seed", a, &none, say)?;
+    }
+    let seeds = record.map(|r| r.seeds.as_slice()).unwrap_or_default();
+    state_seeds_then_check(cx, component, record, seeds, check, say)
+}
+
+/// Run only `seeds` of a recipe component's state seeds on its data as it
+/// is, then its check: the ones that failed, run again. What comes back is
+/// as [`replay_recipe`]'s.
+pub fn rerun_state_seeds(
+    cx: &Ctx<'_, '_>,
+    component: &str,
+    seeds: &[SeedChoice],
+    check: &mut dyn FnMut(&str) -> Option<bool>,
+    say: &mut dyn FnMut(&str),
+) -> Result<Vec<SeedFailure>, String> {
+    recipe_of(cx, component)?;
+    state_seeds_then_check(cx, component, None, seeds, check, say)
+}
+
+fn recipe_of<'a>(cx: &Ctx<'a, '_>, component: &str) -> Result<&'a DataDef, String> {
     let def = cx
         .loaded
         .stack
         .components
         .get(component)
         .ok_or_else(|| format!("the stack no longer has {component}"))?;
-    let Some(d) = def.data.as_ref() else {
-        return Err(format!("{component} no longer declares a recipe"));
-    };
-    let git = Git::new(&*cx.world.git_cli, cx.loaded);
-    let changed = |hook: &str, argv: &[String]| {
-        let now = script_record(&git, &cx.loaded.dir, hook, argv);
-        record
-            .and_then(|r| r.scripts.iter().find(|s| s.hook == hook))
-            .is_some_and(|was| was.hash != now.hash)
-    };
-    let step = |hook: &str,
-                argv: &[String],
-                params: &IndexMap<String, String>,
-                say: &mut dyn FnMut(&str)|
-     -> Result<(), String> {
-        if changed(hook, argv) {
-            say(&format!(
-                "note: {component}'s {hook} script changed since the state was saved"
-            ));
-        }
-        let ctx = hook_context(cx.inst, cx.obs, component, None, params);
-        let argv = fill(argv, &ctx, hook, component)?;
-        say(&format!("▶ {component}: {hook}"));
-        run_hook(
-            cx.world,
-            &argv,
-            &cx.loaded.dir,
-            AFTER_START_ATTEMPTS,
-            hook,
-            say,
-        )
-        .map(|_| ())
-        .map_err(|e| format!("{component}: {}", e.text()))
-    };
-    let none = IndexMap::new();
-    let gate = |when: &str,
-                check: &mut dyn FnMut(&str) -> Option<bool>,
-                say: &mut dyn FnMut(&str)|
-     -> Result<(), String> {
-        match check(component) {
-            Some(true) => Ok(()),
-            Some(false) => Err(format!(
-                "data safety: {component} is not clean {when}, so the recipe stops there"
-            )),
-            None => {
-                say(&format!(
-                    "· {component}: no data-safety check {when}; its data counts as sensitive"
-                ));
-                Ok(())
-            }
-        }
-    };
-    if let Some(a) = &d.scrub {
-        step("scrub", a, &none, say)?;
-    }
-    gate("after scrub", check, say)?;
-    if let Some(a) = &d.seed {
-        step("seed", a, &none, say)?;
-    }
-    for s in record.map(|r| r.seeds.as_slice()).unwrap_or_default() {
+    def.data
+        .as_ref()
+        .ok_or_else(|| format!("{component} no longer declares a recipe"))
+}
+
+/// Each state seed in turn, a failed one noted and passed over, then the
+/// check after the seeds.
+fn state_seeds_then_check(
+    cx: &Ctx<'_, '_>,
+    component: &str,
+    record: Option<&RecipeRecord>,
+    seeds: &[SeedChoice],
+    check: &mut dyn FnMut(&str) -> Option<bool>,
+    say: &mut dyn FnMut(&str),
+) -> Result<Vec<SeedFailure>, String> {
+    let d = recipe_of(cx, component)?;
+    let mut failed = Vec::new();
+    for s in seeds {
         match d.state_seeds.get(&s.name) {
-            Some(a) => step(&format!("stateSeeds.{}", s.name), a, &s.params, say)?,
+            Some(a) => {
+                let hook = format!("stateSeeds.{}", s.name);
+                if let Err(why) = recipe_step(cx, component, record, &hook, a, &s.params, say) {
+                    say(&format!(
+                        "⚠ {component}: state seed {} failed: {why}",
+                        s.name
+                    ));
+                    failed.push((s.name.clone(), why));
+                }
+            }
             None => say(&format!(
                 "· {component}: state seed {} is no longer defined; skipped",
                 s.name
             )),
         }
     }
-    gate("after the seeds", check, say)
+    recipe_gate(component, "after the seeds", check, say)?;
+    Ok(failed)
+}
+
+/// One hook of a recipe, saying when its script changed since `record`.
+fn recipe_step(
+    cx: &Ctx<'_, '_>,
+    component: &str,
+    record: Option<&RecipeRecord>,
+    hook: &str,
+    argv: &[String],
+    params: &IndexMap<String, String>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    if let Some(was) = record.and_then(|r| r.scripts.iter().find(|s| s.hook == hook)) {
+        let git = Git::new(&*cx.world.git_cli, cx.loaded);
+        if was.hash != script_record(&git, &cx.loaded.dir, hook, argv).hash {
+            say(&format!(
+                "note: {component}'s {hook} script changed since the state was saved"
+            ));
+        }
+    }
+    let ctx = hook_context(cx.inst, cx.obs, component, None, params);
+    let argv = fill(argv, &ctx, hook, component)?;
+    say(&format!("▶ {component}: {hook}"));
+    run_hook(
+        cx.world,
+        &argv,
+        &cx.loaded.dir,
+        AFTER_START_ATTEMPTS,
+        hook,
+        say,
+    )
+    .map(|_| ())
+    .map_err(|e| format!("{component}: {}", e.text()))
+}
+
+/// The data-safety check at one point of a recipe: not clean stops it.
+fn recipe_gate(
+    component: &str,
+    when: &str,
+    check: &mut dyn FnMut(&str) -> Option<bool>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    match check(component) {
+        Some(true) => Ok(()),
+        Some(false) => Err(format!(
+            "data safety: {component} is not clean {when}, so the recipe stops there"
+        )),
+        None => {
+            say(&format!(
+                "· {component}: no data-safety check {when}; its data counts as sensitive"
+            ));
+            Ok(())
+        }
+    }
 }
 
 /// A worktree to put on a saved commit before the plan runs.
@@ -2145,6 +2212,23 @@ pub fn clicked_content(loaded: &Loaded, work: &JobWork) -> ContentSet {
                 .map(|d| loaded.dir.join(d))
                 .unwrap_or_else(|| loaded.dir.clone());
             set.add_argv(&loaded.dir, &cwd, &def.run);
+        }
+        return set;
+    }
+    // Seeds run again: each script component's seed script.
+    if let JobWork::Seeds { seeds, .. } = work {
+        for c in seeds.keys() {
+            let Some(def) = loaded.stack.components.get(c) else {
+                continue;
+            };
+            if let Some(seed) = def.seed.as_deref() {
+                let cwd = def
+                    .cwd
+                    .as_ref()
+                    .map(|d| loaded.dir.join(d))
+                    .unwrap_or_else(|| loaded.dir.clone());
+                set.add_argv(&loaded.dir, &cwd, seed);
+            }
         }
         return set;
     }

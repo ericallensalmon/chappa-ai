@@ -5,6 +5,9 @@
 //   result stays reachable: the job record and its log, and the stack's
 //   last-job line in the Environment view. A pane the person typed or
 //   scrolled in, or is looking at, stays (marked done like any exited pane).
+// - Done with warnings (the source said something did not apply, such as a
+//   data seed): a warning toast says what, and the pane stays open so the
+//   output is in front of the person; it never closes as a success.
 // - Failed or interrupted on its own: the pane stays, marked by its exit
 //   code.
 // - Closing a running job's pane asks to cancel the job instead: the source
@@ -24,6 +27,8 @@ export const CLOSE_DELAY_MS = 5000;
 export interface JobPaneDeps {
   /** The setting. Read when the job ends and again when the delay is up. */
   enabled(): boolean;
+  /** Say a warning (a job done with warnings). Plain `say` when absent. */
+  warn?(text: string): void;
   /** Whether the pane `termId` still exists and may be closed now: nobody
    *  typed or scrolled in it, and it is not the pane on screen. */
   closable(termId: number): boolean;
@@ -49,6 +54,13 @@ export function jobLabel(job: ipc.SourceJobDto): string {
 export function doneText(job: ipc.SourceJobDto): string {
   const what = job.summary?.trim() || "done";
   return `${jobLabel(job)}: ${what}. Its log stays in Environment ▸ Last job's log.`;
+}
+
+/** The toast when a job ended done with warnings: what its source said
+ *  (it names them), and where to retry. */
+export function warnedText(job: ipc.SourceJobDto): string {
+  const what = job.summary?.trim() || "done with warnings";
+  return `${jobLabel(job)}: ${what}. Its pane stays open; the work item offers Run seeds again.`;
 }
 
 /** The running job whose pane is `termId`, if any. */
@@ -82,8 +94,9 @@ export function quitQuestion(jobs: readonly { label: string }[]): string {
 }
 
 /** Watches the sources listing for jobs that end, and closes the panes of
- *  the ones that ended `done`. The first listing only primes it: a job
- *  that had ended before the app looked is not acted on. */
+ *  the ones that ended `done`; one done with warnings is told as a warning
+ *  and its pane stays. The first listing only primes it: a job that had
+ *  ended before the app looked is not acted on. */
 export class JobPaneCloser {
   private seen = new Map<string, string>();
   private primed = false;
@@ -98,7 +111,14 @@ export class JobPaneCloser {
         const key = `${s.id}\u001f${job.jobId}`;
         const before = this.seen.get(key);
         this.seen.set(key, job.state);
-        if (first || before === job.state || job.state !== "done" || !job.run) continue;
+        if (first || before === job.state || !job.run) continue;
+        if (job.state === "warnings") {
+          const text = warnedText(job);
+          if (this.deps.warn) this.deps.warn(text);
+          else this.deps.say(text);
+          continue;
+        }
+        if (job.state !== "done") continue;
         this.deps.say(doneText(job));
         const termId = job.termId;
         if (termId == null || !this.deps.enabled()) continue;

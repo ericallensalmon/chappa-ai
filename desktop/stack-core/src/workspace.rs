@@ -584,13 +584,16 @@ pub struct ItemRecord {
     /// in every saved state.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub data_seeds: IndexMap<String, Vec<crate::states::SeedChoice>>,
-    /// Per script component: the last time its `seed` script ran the
-    /// seeds the item chose, and how that went.
+    /// Per component: the last time the seeds the item chose ran (a script
+    /// component's `seed` script, a recipe component's state seeds), and
+    /// how that went.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub seeds_run: IndexMap<String, SeedsRun>,
 }
 
-/// How a script component's `seed` script last went for an item.
+/// How the item's seeds of one component last went. A failed seed is a
+/// warning: the stack stays up, and the item offers to run the failed
+/// ones again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeedsRun {
@@ -601,6 +604,79 @@ pub struct SeedsRun {
     /// Why it failed, in the runner's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The seeds that failed, when the run could tell them apart (a
+    /// recipe's state seeds run one by one). Empty with `ok` false: all
+    /// of `seeds` count as failed (one script run took them all).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    /// The job that ran them: its log says why one failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+}
+
+impl SeedsRun {
+    /// The seeds that did not apply, in order.
+    pub fn failed_seeds(&self) -> Vec<String> {
+        if self.ok {
+            return Vec::new();
+        }
+        if self.failed.is_empty() {
+            return self.seeds.clone();
+        }
+        self.seeds
+            .iter()
+            .filter(|s| self.failed.contains(s))
+            .cloned()
+            .collect()
+    }
+
+    /// The seeds that applied, in order.
+    pub fn applied_seeds(&self) -> Vec<String> {
+        let failed = self.failed_seeds();
+        self.seeds
+            .iter()
+            .filter(|s| !failed.contains(s))
+            .cloned()
+            .collect()
+    }
+
+    /// This run after `again` ran some of its seeds once more: a seed
+    /// `again` ran counts as it went there, the others as they went here.
+    pub fn with_rerun(&self, again: &SeedsRun) -> SeedsRun {
+        let failed_again = again.failed_seeds();
+        let mut seeds = self.seeds.clone();
+        for s in &again.seeds {
+            if !seeds.contains(s) {
+                seeds.push(s.clone());
+            }
+        }
+        let failed: Vec<String> = seeds
+            .iter()
+            .filter(|s| {
+                if again.seeds.contains(s) {
+                    failed_again.contains(s)
+                } else {
+                    self.failed_seeds().contains(s)
+                }
+            })
+            .cloned()
+            .collect();
+        let error = if !failed_again.is_empty() {
+            again.error.clone()
+        } else if !failed.is_empty() {
+            self.error.clone()
+        } else {
+            None
+        };
+        SeedsRun {
+            seeds,
+            ok: failed.is_empty(),
+            ended_utc: again.ended_utc.clone(),
+            error,
+            failed,
+            job: again.job.clone(),
+        }
+    }
 }
 
 impl ItemRecord {

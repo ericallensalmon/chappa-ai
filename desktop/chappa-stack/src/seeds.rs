@@ -14,6 +14,14 @@
 //! | action | where | does |
 //! |---|---|---|
 //! | `set-seeds` | overlay, when a component of the stack defines state seeds | an endpoint with inputs: a `multi` listing every `<component>/<seed>`, and one `text` input per `{param:x}` of each seed; the call writes `dataSeeds` (nothing runs) |
+//! | `seeds-again` | the item's failed-seeds banner, while the item is the slot's | a job (it holds the instance, confirmed like other runs) that runs only the seeds that failed, through the same seed path; only names the item still chooses and the definition offers |
+//! | `seed-log` | the same banner | a terminal following the log of the job that ran them |
+//!
+//! **A failed seed is a warning.** The job it ran in ends `done with
+//! warnings` (never `failed`): the stack stays up. The item carries an
+//! amber `<component>: seeds failed` badge and a banner naming each failed
+//! seed and why; a saved state records the seeds that applied and the
+//! ones that failed apart.
 //!
 //! Input names: `seeds` for the choice; `param:<component>/<seed>/<name>`
 //! for a parameter. Every value is checked here again (the app checks it
@@ -25,14 +33,19 @@ use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::path::Path;
 
+use stack_core::definition::{DataStrategy, DriverKind};
 use stack_core::placeholders::{references, Placeholder};
-use stack_core::states::SeedChoice;
+use stack_core::states::{RecipeRecord, SeedChoice};
 use stack_core::workspace::ItemRecord;
 
 use crate::project::Loaded;
 use crate::workspaces::{refused, Accepted};
 
 pub const SET_SEEDS_ID: &str = "set-seeds";
+/// The failed-seeds alert's action that runs them once more.
+pub const SEEDS_AGAIN_ID: &str = "seeds-again";
+/// The failed-seeds alert's terminal that follows the job's log.
+pub const SEED_LOG_ID: &str = "seed-log";
 /// The `multi` input's name.
 pub const SEEDS_INPUT: &str = "seeds";
 /// The prefix of a parameter input's name.
@@ -89,7 +102,7 @@ pub fn seed_defs(loaded: &Loaded) -> Vec<SeedDef> {
     }
     // A script component's own seeds, which its `seed` script runs.
     for (component, def) in &loaded.stack.components {
-        if def.driver != stack_core::definition::DriverKind::Script || def.seed.is_none() {
+        if def.driver != DriverKind::Script || def.seed.is_none() {
             continue;
         }
         for (name, line) in &def.seeds {
@@ -287,4 +300,212 @@ pub fn accept(
         rec.item_ref.key,
         describe(rec)
     ))
+}
+
+// ------------------------------------------------------- failed seeds
+
+/// The seeds of `rec` that failed when they last ran and may run again:
+/// per component, the names the item still chooses and the definition
+/// still offers, in the item's order, each once.
+pub fn failed_offered(loaded: &Loaded, rec: &ItemRecord) -> IndexMap<String, Vec<String>> {
+    let defs = seed_defs(loaded);
+    let mut out: IndexMap<String, Vec<String>> = IndexMap::new();
+    for (c, run) in &rec.seeds_run {
+        let failed = run.failed_seeds();
+        let mut names: Vec<String> = Vec::new();
+        for s in rec.data_seeds.get(c).into_iter().flatten() {
+            let offered = defs.iter().any(|d| &d.component == c && d.name == s.name);
+            if offered && failed.contains(&s.name) && !names.contains(&s.name) {
+                names.push(s.name.clone());
+            }
+        }
+        if !names.is_empty() {
+            out.insert(c.clone(), names);
+        }
+    }
+    out
+}
+
+/// What a `Run seeds again` job runs, checked against the definition and
+/// the item as they are when it runs: the script components' seed names,
+/// and the recipe components' state seeds (with the item's parameters).
+/// A name the definition no longer offers, or the item no longer chooses,
+/// is left out.
+#[allow(clippy::type_complexity)]
+pub fn rerun_split(
+    loaded: &Loaded,
+    rec: &ItemRecord,
+    wanted: &IndexMap<String, Vec<String>>,
+) -> (
+    Vec<(String, Vec<String>)>,
+    Vec<(String, Option<RecipeRecord>)>,
+) {
+    let mut scripts = Vec::new();
+    let mut recipes = Vec::new();
+    for (c, names) in wanted {
+        let Some(def) = loaded.stack.components.get(c) else {
+            continue;
+        };
+        let chosen: Vec<&SeedChoice> = rec
+            .data_seeds
+            .get(c)
+            .into_iter()
+            .flatten()
+            .filter(|s| names.contains(&s.name))
+            .collect();
+        if def.driver == DriverKind::Script && def.seed.is_some() {
+            let mut list: Vec<String> = Vec::new();
+            for s in chosen {
+                if def.seeds.contains_key(&s.name) && !list.contains(&s.name) {
+                    list.push(s.name.clone());
+                }
+            }
+            if !list.is_empty() {
+                scripts.push((c.clone(), list));
+            }
+            continue;
+        }
+        let Some(d) = def
+            .data
+            .as_ref()
+            .filter(|d| d.strategy == DataStrategy::Recipe)
+        else {
+            continue;
+        };
+        let mut seeds: Vec<SeedChoice> = Vec::new();
+        for s in chosen {
+            if d.state_seeds.contains_key(&s.name) && !seeds.iter().any(|x| x.name == s.name) {
+                seeds.push(s.clone());
+            }
+        }
+        if !seeds.is_empty() {
+            recipes.push((
+                c.clone(),
+                Some(RecipeRecord {
+                    seeds,
+                    ..Default::default()
+                }),
+            ));
+        }
+    }
+    (scripts, recipes)
+}
+
+/// "app: demo, empty — exited with code 3", per component whose seeds did
+/// not all apply.
+fn failed_lines(rec: &ItemRecord) -> Vec<String> {
+    rec.seeds_run
+        .iter()
+        .filter(|(_, r)| !r.ok)
+        .map(|(c, r)| {
+            let names = r.failed_seeds().join(", ");
+            let why: String = r
+                .error
+                .as_deref()
+                .unwrap_or("it failed")
+                .chars()
+                .take(300)
+                .collect();
+            format!("{c}: {names} — {why}")
+        })
+        .collect()
+}
+
+/// The `Run seeds again` confirm.
+fn again_confirm(rec: &ItemRecord, wanted: &IndexMap<String, Vec<String>>) -> String {
+    let list: Vec<String> = wanted
+        .iter()
+        .map(|(c, names)| format!("{c}: {}", names.join(", ")))
+        .collect();
+    format!(
+        "Run the seeds of {} that failed once more: {}. Only these run, through the same seed scripts as after an up, on the data as it is now; nothing is stopped or rebuilt.",
+        rec.item_ref.key,
+        list.join("; ")
+    )
+}
+
+/// The item's alert while some of its seeds failed: an amber banner that
+/// says which and why, with the log of the job that ran them and, while
+/// the item is the slot's, `Run seeds again`.
+pub fn failed_banner(exe: &Path, loaded: &Loaded, rec: &ItemRecord, active: bool) -> Option<Value> {
+    let lines = failed_lines(rec);
+    if lines.is_empty() {
+        return None;
+    }
+    let mut actions = Vec::new();
+    let wanted = failed_offered(loaded, rec);
+    if active && !wanted.is_empty() {
+        actions.push(json!({
+            "kind": "endpoint",
+            "id": SEEDS_AGAIN_ID,
+            "label": "Run seeds again",
+            "mutates": true,
+            "confirm": again_confirm(rec, &wanted),
+            "params": { "item": rec.key },
+        }));
+    }
+    let work_dir = loaded.work_dir();
+    let job = rec
+        .seeds_run
+        .values()
+        .filter(|r| !r.ok)
+        .filter_map(|r| r.job.as_deref())
+        .find(|j| crate::records::is_job_id(j));
+    if let Some(job) = job {
+        let log = crate::records::JobRecord::log_path(&work_dir, job);
+        actions.push(json!({
+            "kind": "terminal",
+            "id": SEED_LOG_ID,
+            "label": "Seed log",
+            "cwd": loaded.dir.display().to_string(),
+            "command": [exe.display().to_string(), "follow", log.display().to_string()],
+        }));
+    }
+    Some(json!({
+        "id": format!("seeds-{}", rec.key),
+        "tone": "warn",
+        "title": format!("{}: seeds failed; the stack is up without their data", rec.item_ref.key),
+        "lines": lines,
+        "actions": actions,
+    }))
+}
+
+/// Accept (or refuse) `Run seeds again`: a job that runs only the seeds
+/// that failed, the ones offered now, while the item is the slot's.
+pub fn accept_again(loaded: &Loaded, rec: &ItemRecord, confirmed: bool) -> Accepted {
+    if loaded.binding.item.as_deref() != Some(rec.key.as_str()) {
+        return refused(
+            409,
+            "not-offered",
+            format!(
+                "{} is not active in slot {}; its seeds run on the stack the slot runs for it",
+                rec.item_ref.key, loaded.slot
+            ),
+        );
+    }
+    let wanted = failed_offered(loaded, rec);
+    if wanted.is_empty() {
+        return refused(
+            409,
+            "not-offered",
+            format!("{} has no failed seed to run again", rec.item_ref.key),
+        );
+    }
+    if !confirmed {
+        return refused(
+            409,
+            "confirmation-required",
+            "a mutating action must be confirmed",
+        );
+    }
+    crate::workspaces::job(
+        SEEDS_AGAIN_ID,
+        &rec.key,
+        "Run seeds again",
+        again_confirm(rec, &wanted),
+        crate::records::JobWork::Seeds {
+            item: rec.key.clone(),
+            seeds: wanted,
+        },
+    )
 }

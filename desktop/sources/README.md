@@ -311,6 +311,13 @@ visible text, at most 200 characters, else it is not shown). Say it when
 "done" would mislead: an activation that left a stopped stack stopped
 answers "Activated in slot 0; the stack is stopped — press Up".
 
+A job that did what it was asked but had something not apply (a data seed
+that failed) answers `{state: "done", outcome: "warnings", warnings:
+[...]}`, in the poll or in the answer to the exit report: the app shows it
+as done with warnings, a warning toast with its `summary`, and keeps its
+pane open. A caller that knows only `done` and `failed` still reads it as
+done.
+
 An endpoint action with `note: "required"` asks the user for a note
 before it is sent; the source refuses the call without one.
 

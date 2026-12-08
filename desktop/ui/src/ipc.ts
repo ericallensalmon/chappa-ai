@@ -2320,7 +2320,10 @@ export interface SourceJobDto {
   view: string;
   key: string | null;
   startedUtc: string;
-  state: "running" | "done" | "failed" | "lost" | string;
+  /** `warnings`: done, but something its source named did not apply (a
+   *  data seed that failed); the stack is as asked. Never shown as a plain
+   *  success. */
+  state: "running" | "done" | "warnings" | "failed" | "lost" | string;
   /** True when the job's CLI runs in a pane of this app. */
   run: boolean;
   termId: number | null;

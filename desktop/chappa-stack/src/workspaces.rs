@@ -22,6 +22,7 @@
 //! | `rebuild-changed:<KEY>` / `keep-as-built:<KEY>` | the drift banner on the item | rebuild what the moved branches feed / dismiss until HEAD moves again |
 //! | `move:<state>` / `approve` / `send-back` | overlay (and the tracker-status banner), with a `workflow:` | the item's local status, see [`crate::local_status`] |
 //! | `set-seeds` | overlay, when the stack defines state seeds | which state seeds the item asks for, see [`crate::seeds`] |
+//! | `seeds-again` / `seed-log` | the item's failed-seeds banner | run only the seeds that failed once more / follow the log of the job they failed in, see [`crate::seeds`] |
 //! | `save-state` / `resume:<state>` | overlay (the Saved states section) | the item's saved stack states, see [`crate::states`] |
 //! | `activate-no-save` / `archive-no-save` / `archive-keep-data` | overlay | activate saves the item the slot leaves first, archive saves the item itself first when it is the one the slot runs; these twins skip the save, or keep the host copies of sensitive states' snapshots |
 //!
@@ -2123,7 +2124,8 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
         inp.now_utc,
     );
     badges.extend(saved.badges);
-    // How each script component's seed script last went for this item.
+    // How each component's seeds last went for this item. A failed seed
+    // is a warning, never a failure: amber, the stack stays up.
     for (c, run) in &rec.seeds_run {
         if run.ok {
             badges.push(badge(
@@ -2131,7 +2133,7 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
                 "muted",
             ));
         } else {
-            let mut b = badge(format!("{c}: seeds failed"), "bad");
+            let mut b = badge(format!("{c}: seeds failed"), "warn");
             if let Some(why) = &run.error {
                 b["title"] = Value::String(why.chars().take(300).collect());
             }
@@ -2169,6 +2171,12 @@ pub fn overlay(inp: &WorkInputs<'_, '_>, dir: &Path, rec: &ItemRecord) -> Value 
     actions_all.extend(actions);
     let mut banners = Vec::new();
     banners.extend(drift_banner(inp, rec));
+    banners.extend(crate::seeds::failed_banner(
+        &inp.world.exe,
+        loaded,
+        rec,
+        bound,
+    ));
     banners.extend(status.banners);
 
     let mut entry = json!({
@@ -2512,6 +2520,9 @@ pub fn accept(
     }
     if id == crate::seeds::SET_SEEDS_ID {
         return crate::seeds::accept(inp.loaded, &dir, &mut rec, &params, confirmed, inp.now_utc);
+    }
+    if id == crate::seeds::SEEDS_AGAIN_ID {
+        return crate::seeds::accept_again(inp.loaded, &rec, confirmed);
     }
     if crate::states::handles(id) {
         return crate::states::accept(

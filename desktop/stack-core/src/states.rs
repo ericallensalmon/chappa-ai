@@ -124,6 +124,10 @@ pub struct StateComponent {
     /// the item, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seeds: Vec<String>,
+    /// A script component: the seeds its `seed` script last failed to
+    /// apply for the item, kept apart from the applied ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeds_failed: Vec<String>,
 }
 
 /// What a saved state says of a script component, in its file and in the
@@ -145,11 +149,15 @@ impl StateComponent {
     /// `source task/ABC-1 @1a2b3c4d`, `prebuilt 16 @sha256:111111111111`,
     /// `script (not restorable beyond re-running `up`)`.
     pub fn describe(&self) -> String {
-        if self.script && !self.seeds.is_empty() {
-            return format!(
-                "script ({SCRIPT_RESTORE_NOTE}; seeds {})",
-                self.seeds.join(", ")
-            );
+        if self.script && !(self.seeds.is_empty() && self.seeds_failed.is_empty()) {
+            let mut parts = vec![SCRIPT_RESTORE_NOTE.to_string()];
+            if !self.seeds.is_empty() {
+                parts.push(format!("seeds {}", self.seeds.join(", ")));
+            }
+            if !self.seeds_failed.is_empty() {
+                parts.push(format!("seeds failed {}", self.seeds_failed.join(", ")));
+            }
+            return format!("script ({})", parts.join("; "));
         }
         if self.script {
             return format!("script ({SCRIPT_RESTORE_NOTE})");
@@ -232,8 +240,13 @@ pub struct RecipeRecord {
     pub base_image: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<ScriptRecord>,
+    /// The state seeds that applied: a resume replays these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seeds: Vec<SeedChoice>,
+    /// The state seeds the item chose that last failed, kept apart: a
+    /// resume does not replay them (the state never had their data).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeds_failed: Vec<SeedChoice>,
 }
 
 /// Where one snapshot went. The state points at it; the artifact lives

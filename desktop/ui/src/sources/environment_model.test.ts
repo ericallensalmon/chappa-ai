@@ -457,6 +457,11 @@ describe("the stack's jobs in the header", () => {
     expect(jobChips({ last: { label: "s", status: "done" } })[0].tone).toBe("ok");
     expect(jobChips({ last: { label: "s", status: "cancelled" } })[0].tone).toBe("warn");
     expect(jobChips({ last: { label: "s", status: "interrupted" } })[0].tone).toBe("bad");
+    // Done with warnings: amber, never green, and the title lists them.
+    const warned = jobChips({ last: { label: "s", status: "done-with-warnings", exitCode: 0, warnings: ["app: seeds demo failed: exited with code 3"] } });
+    expect(warned[0]).toMatchObject({ text: "last: s done with warnings", tone: "warn" });
+    expect(warned[0].title).toContain("app: seeds demo failed: exited with code 3");
+    expect(warned[0].title).not.toContain("exit code 0");
     // While one runs, the last one is not shown.
     expect(jobChips({ active: { label: "a", status: "running" }, last: { label: "b", status: "done" } }).length).toBe(1);
   });
