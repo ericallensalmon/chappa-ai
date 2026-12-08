@@ -60,8 +60,7 @@ pub fn authorize(
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 40
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
@@ -125,7 +124,9 @@ pub fn input_values(values: Option<&Value>) -> Result<Option<Value>, String> {
             return Err(format!("`{k}` is not a parameter name"));
         }
         let Some(s) = v.as_str() else {
-            return Err(format!("the value for `{k}` must be one of its choices, as text"));
+            return Err(format!(
+                "the value for `{k}` must be one of its choices, as text"
+            ));
         };
         out.insert(format!("{INPUT_PREFIX}{k}"), Value::String(s.to_owned()));
     }

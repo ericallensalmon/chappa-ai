@@ -2992,7 +2992,11 @@ fn stack_actions_route(state: &ControlState, params: &Params, _: &str, body: &st
     log::info!(
         "[stack] action `{action_id}` in project {project_id} by {}: {}",
         actor.header_value(),
-        if outcome.is_ok() { "accepted" } else { "refused" }
+        if outcome.is_ok() {
+            "accepted"
+        } else {
+            "refused"
+        }
     );
     match outcome {
         Ok(o) => {

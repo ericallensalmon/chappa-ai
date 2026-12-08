@@ -155,7 +155,9 @@ fn a_custom_action_is_offered_with_every_command_it_may_run_and_runs_the_chosen_
     let (status, reply) = act(&src, &call("action:pull", None, params));
     assert_eq!(status, 202, "{reply}");
     // The job record: the action, its confirm with what was chosen.
-    let rec = JobRecord::load(&p.work(), reply["jobId"].as_str().unwrap()).unwrap().unwrap();
+    let rec = JobRecord::load(&p.work(), reply["jobId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(rec.action, "action:pull");
     assert!(
         rec.confirm
@@ -165,9 +167,17 @@ fn a_custom_action_is_offered_with_every_command_it_may_run_and_runs_the_chosen_
     );
     let (code, pane) = run(&f.world, &p.dir, &reply);
     assert_eq!(code, EXIT_DONE, "{pane}");
-    assert!(pane.contains("$ node scripts/pull.js staging --slot 0"), "{pane}");
-    assert_eq!(pulls(&f), [["node", "scripts/pull.js", "staging", "--slot", "0"]]);
-    let rec = JobRecord::load(&p.work(), reply["jobId"].as_str().unwrap()).unwrap().unwrap();
+    assert!(
+        pane.contains("$ node scripts/pull.js staging --slot 0"),
+        "{pane}"
+    );
+    assert_eq!(
+        pulls(&f),
+        [["node", "scripts/pull.js", "staging", "--slot", "0"]]
+    );
+    let rec = JobRecord::load(&p.work(), reply["jobId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(rec.status, JobStatus::Done);
 
     // Nothing chosen: the default.
@@ -176,7 +186,10 @@ fn a_custom_action_is_offered_with_every_command_it_may_run_and_runs_the_chosen_
     let (status, reply) = act(&src, &call("action:pull", None, pull["params"].clone()));
     assert_eq!(status, 202, "{reply}");
     run(&f.world, &p.dir, &reply);
-    assert_eq!(pulls(&f)[1], ["node", "scripts/pull.js", "qa", "--slot", "0"]);
+    assert_eq!(
+        pulls(&f)[1],
+        ["node", "scripts/pull.js", "qa", "--slot", "0"]
+    );
 }
 
 /// A value is one argv word, exactly the choice: one with a space is not
@@ -217,14 +230,25 @@ fn a_custom_action_refuses_a_choice_outside_its_list() {
         let mut params = base.clone();
         params["param:env"] = bad.clone();
         let (status, body) = act(&src, &call("action:pull", None, params));
-        assert_eq!((status, body["kind"].as_str()), (400, Some("bad-input")), "{bad}: {body}");
+        assert_eq!(
+            (status, body["kind"].as_str()),
+            (400, Some("bad-input")),
+            "{bad}: {body}"
+        );
     }
     // A parameter the action does not have.
     let mut params = base.clone();
     params["param:other"] = json!("x");
     let (status, body) = act(&src, &call("action:pull", None, params));
-    assert_eq!((status, body["kind"].as_str()), (400, Some("bad-input")), "{body}");
-    assert!(!p.work().join("jobs").exists() || fs::read_dir(p.work().join("jobs")).unwrap().count() == 0);
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (400, Some("bad-input")),
+        "{body}"
+    );
+    assert!(
+        !p.work().join("jobs").exists()
+            || fs::read_dir(p.work().join("jobs")).unwrap().count() == 0
+    );
     assert!(pulls(&f).is_empty());
     // Negative control: a listed value goes through.
     let mut params = base;
@@ -245,7 +269,11 @@ fn a_custom_action_is_refused_while_another_change_runs() {
     let e = env(&src);
     let pull = action(&e["actions"], "action:pull").unwrap().clone();
     let (status, body) = act(&src, &call("action:pull", None, pull["params"].clone()));
-    assert_eq!((status, body["kind"].as_str()), (409, Some("busy")), "{body}");
+    assert_eq!(
+        (status, body["kind"].as_str()),
+        (409, Some("busy")),
+        "{body}"
+    );
 }
 
 /// An agent (or a call naming no one) never runs an action that does not
@@ -265,8 +293,13 @@ fn an_agent_runs_a_custom_action_only_when_it_lets_agents_ask_and_the_person_app
             "{actor:?}: {reply}"
         );
         // Not even with an approval attached.
-        let (status, reply) =
-            post_as(&src, "/api/actions", &approved_for_agent(&src, &body), true, actor);
+        let (status, reply) = post_as(
+            &src,
+            "/api/actions",
+            &approved_for_agent(&src, &body),
+            true,
+            actor,
+        );
         assert_eq!(status, 403, "{reply}");
     }
 
@@ -284,7 +317,13 @@ fn an_agent_runs_a_custom_action_only_when_it_lets_agents_ask_and_the_person_app
     let hash = proof::call_hash(&body);
     let nonce = proof::new_nonce().unwrap();
     other[PROOF_FIELD] = serde_json::to_value(PersonProof {
-        mac: Some(proof::launch_mac(&LAUNCH_KEY, "action:tidy", &hash, &nonce, &src.addr)),
+        mac: Some(proof::launch_mac(
+            &LAUNCH_KEY,
+            "action:tidy",
+            &hash,
+            &nonce,
+            &src.addr,
+        )),
         grant: Some(shared_gate().approve(
             ActionKind::DestructiveStack,
             &proof::call_target(&manifest_id(&stack_of(&src)), &body),
@@ -297,8 +336,13 @@ fn an_agent_runs_a_custom_action_only_when_it_lets_agents_ask_and_the_person_app
     let (status, reply) = post_as(&src, "/api/actions", &other, true, agent);
     assert_eq!(status, 403, "{reply}");
     // With the person's approval of exactly this call: a job.
-    let (status, reply) =
-        post_as(&src, "/api/actions", &approved_for_agent(&src, &body), true, agent);
+    let (status, reply) = post_as(
+        &src,
+        "/api/actions",
+        &approved_for_agent(&src, &body),
+        true,
+        agent,
+    );
     assert_eq!(status, 202, "{reply}");
 }
 

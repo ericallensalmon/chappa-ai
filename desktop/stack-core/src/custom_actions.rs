@@ -383,7 +383,9 @@ pub fn validate(actions: &IndexMap<String, ActionDef>, path: &str) -> Vec<Diagno
                     Severity::Error,
                     Rule::InvalidDuration,
                     format!("{apath}.timeout"),
-                    format!("`{t}` is not a duration; write a whole number and s, m, h or d (`30m`)"),
+                    format!(
+                        "`{t}` is not a duration; write a whole number and s, m, h or d (`30m`)"
+                    ),
                 ),
                 Some(d) if d.is_zero() => push(
                     Severity::Error,
@@ -424,9 +426,10 @@ pub fn choose(def: &ActionDef, given: &Value) -> Result<IndexMap<String, String>
     let mut out = IndexMap::new();
     for (name, p) in &def.params {
         let value = match given.get(input_name(name)) {
-            None | Some(Value::Null) => p.default.clone().ok_or_else(|| {
-                format!("choose a value for `{name}` ({})", p.choices.join(", "))
-            })?,
+            None | Some(Value::Null) => p
+                .default
+                .clone()
+                .ok_or_else(|| format!("choose a value for `{name}` ({})", p.choices.join(", ")))?,
             Some(Value::String(s)) => s.clone(),
             Some(_) => return Err(format!("the value for `{name}` must be one of its choices")),
         };
@@ -572,7 +575,10 @@ pub fn prepare(
             continue;
         }
         if mentions(word, &|r| {
-            matches!(r, Placeholder::Param(_) | Placeholder::Row | Placeholder::Rows)
+            matches!(
+                r,
+                Placeholder::Param(_) | Placeholder::Row | Placeholder::Rows
+            )
         }) {
             return Err(format!(
                 "`{word}` uses a parameter or a row inside a longer word, which an action does not take"
@@ -702,8 +708,11 @@ mod tests {
         let d = pull();
         let err = choose(&d, &json!({ "param:env": "prod", "param:tag": "latest" })).unwrap_err();
         assert!(err.contains("not one of the choices"), "{err}");
-        let err = choose(&d, &json!({ "param:env": "qa", "param:tag": "latest; rm -rf /" }))
-            .unwrap_err();
+        let err = choose(
+            &d,
+            &json!({ "param:env": "qa", "param:tag": "latest; rm -rf /" }),
+        )
+        .unwrap_err();
         assert!(err.contains("not one of the choices"), "{err}");
         let err = choose(&d, &json!({ "param:env": 3, "param:tag": "latest" })).unwrap_err();
         assert!(err.contains("one of its choices"), "{err}");
@@ -747,7 +756,11 @@ mod tests {
     #[test]
     fn a_custom_action_parameter_must_be_a_whole_word_with_fixed_choices() {
         let e = errors("pull:\n  run: [node, pull.js, \"--env={param:env}\"]\n  params:\n    env: { choices: [qa] }\n");
-        assert!(e.iter().any(|m| m.contains("run[2]") && m.contains("whole argv word")), "{e:?}");
+        assert!(
+            e.iter()
+                .any(|m| m.contains("run[2]") && m.contains("whole argv word")),
+            "{e:?}"
+        );
         let e = errors("pull:\n  run: [node, pull.js, \"{param:nope}\"]\n");
         assert!(e.iter().any(|m| m.contains("names no parameter")), "{e:?}");
         let e = errors("pull:\n  run: [node, pull.js, \"{param:env}\"]\n  params:\n    env: { choices: [qa], default: prod }\n");

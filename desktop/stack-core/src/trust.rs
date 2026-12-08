@@ -1076,7 +1076,11 @@ stacks:
             ("scripts/reindex.js", "scripts/wipe.js"),
             ("label: Pull images", "label: Pull"),
         ] {
-            assert_ne!(hash_of(&ACTIONS.replace(from, to), None), base, "{from} -> {to}");
+            assert_ne!(
+                hash_of(&ACTIONS.replace(from, to), None),
+                base,
+                "{from} -> {to}"
+            );
         }
         // Negative control: the same document hashes the same.
         assert_eq!(hash_of(ACTIONS, None), base);
