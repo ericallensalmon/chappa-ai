@@ -584,8 +584,19 @@ pub fn push(
         "reading the remote",
     )?;
     let remote = parse_ls_remote(&listed, &t.branch);
-    if remote.default_branch.as_deref() == Some(t.branch.as_str()) {
-        return Err(default_branch_refusal(t));
+    // A remote that names no default (an empty repository, or a HEAD that
+    // points at a branch not created yet) could take this very push as its
+    // default branch: refused rather than guessed.
+    match remote.default_branch.as_deref() {
+        None => {
+            return Err(bad(
+                "the remote does not say which branch is its default (it is empty, or its \
+                 default branch does not exist yet), so this push could become it; push that \
+                 first another way",
+            ))
+        }
+        Some(d) if d == t.branch => return Err(default_branch_refusal(t)),
+        Some(_) => {}
     }
     if let Some(tip) = remote.tip.as_deref().filter(|tip| *tip != base) {
         let builds_on = git::is_commit_shaped(tip)

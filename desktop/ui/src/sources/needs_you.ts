@@ -186,8 +186,7 @@ export function pushReviewSection(rows: readonly PushReviewRow[]): NeedsYouSecti
       detail: [
         r.project ? `project ${visibleText(r.project)}` : null,
         `to ${visibleText(r.ask.remote)}`,
-        `"${visibleText(r.ask.message.split("
-")[0] ?? "")}"`,
+        `"${visibleText(firstLine(r.ask.message))}"`,
         `waiting ${waitedText(r.ask.ageSecs)}`,
       ]
         .filter(Boolean)
@@ -203,6 +202,12 @@ export function pushReviewSection(rows: readonly PushReviewRow[]): NeedsYouSecti
       local: { label: "Review and push", run: r.open },
     })),
   };
+}
+
+/** A commit message's subject line. */
+function firstLine(text: string): string {
+  const end = text.search(/\r?\n/);
+  return end < 0 ? text : text.slice(0, end);
 }
 
 /** "just now", "2 min", "1 h 5 min". */
