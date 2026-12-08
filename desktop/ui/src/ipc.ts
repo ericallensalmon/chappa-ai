@@ -1168,6 +1168,12 @@ export interface SettingsDto {
   /** Cell-height multiplier, 1.0..=1.8 in 0.1 steps (default 1.2). Cell height
    *  in CSS px = fontSize × lineHeight. */
   lineHeight: number;
+  /** How hard the GPU renderer sharpens glyph coverage (default "strong",
+   *  the curve it has always used). */
+  textContrast: TextContrast;
+  /** The contrast ratio terminal text keeps against its background, 1..=21
+   *  (default 1 = off). */
+  minimumContrast: number;
   /** Plant a prompt mark on every unmodified Enter outside the alt screen.
    *  Default FALSE — deliberately opt-in, it guesses. */
   syntheticPromptMarks: boolean;
@@ -1715,6 +1721,9 @@ export interface ProcessDefDto {
  *  `prompts` = only a bell, a notification, a `blocked` report or an exit
  *  with an error. */
 export type ActivityNotice = "output" | "prompts";
+
+/** Glyph coverage sharpening steps, weakest first. */
+export type TextContrast = "none" | "light" | "medium" | "strong";
 
 /** A `project://yml_reloaded` event: the project's chappa.yml was re-read
  *  (external edit, or our own write-back). `error` null = reloaded, re-fetch

@@ -56,6 +56,8 @@ import {
   type AtlasSlot,
 } from "./atlas";
 import { measureCellMetrics } from "./metrics";
+import { ContrastCache } from "./contrast";
+import { DEFAULT_TEXT_STYLE, type TextStyle } from "./renderer";
 
 /** Snap a CSS-px cell dimension so cell×dpr is an integer device-px count.
  *  Fractional device cells put every glyph quad off the pixel grid, and the
@@ -184,6 +186,9 @@ in vec2 v_uv;
 flat in float f_page;
 flat in vec4 f_fg;
 flat in float f_flags;
+// The text-contrast setting: 1.0 draws coverage as rasterized, larger values
+// sharpen it (see below).
+uniform float u_coverage_exp;
 out vec4 fragColor;
 void main() {
   vec4 texel = texture(u_atlas, vec3(v_uv, f_page));
@@ -196,11 +201,11 @@ void main() {
   } else {
     // Grayscale-AA coverage composited with naive sRGB alpha blending makes
     // light-on-dark text bloom about a weight step bolder than the same
-    // font in the DOM (whose text stack gamma-corrects). Sharpen the
-    // coverage curve to compensate — the ghostty/kitty-style correction
-    // (host-run: GL text read a weight step bolder than the same
-    // font rendered by the DOM path).
-    a = pow(a, 1.45);
+    // font in the DOM (whose text stack gamma-corrects). Sharpening the
+    // coverage curve compensates; how much is the text-contrast setting,
+    // because thin faces at small sizes come out too light under the
+    // steepest curve while heavier ones need it.
+    a = pow(a, u_coverage_exp);
     // The page holds premultiplied white (r=g=b=a), so premultiplying the
     // straight fg tint by the corrected coverage gives the tinted glyph.
     fragColor = vec4(f_fg.rgb * a, a);
@@ -312,6 +317,13 @@ export function writeDegenerateRect(out: Float32Array, off: number): void {
   out[off + 3] = 0;
 }
 
+/** The foreground a cell is drawn with: its own, or the minimum-contrast
+ *  adjustment of it against the cell's background. */
+function drawnFg(cells: CellStore, idx: number, contrast: ContrastCache | null | undefined): number {
+  const fg = cells.fg[idx];
+  return contrast ? contrast.adjust(fg, cells.bg[idx]) : fg;
+}
+
 /** Packed RRGGBBAA → 0..1 floats, dim scaled down when the flag is set. */
 function fgFloats(packed: number, flags: number): [number, number, number, number] {
   let r = ((packed >>> 24) & 0xff) / 255;
@@ -376,10 +388,12 @@ function writeGlyphCell(
   m: GpuMetrics,
   misses: GlyphMiss[] | null,
   tint?: [number, number, number, number],
+  contrast?: ContrastCache | null,
 ): void {
   const flags = cells.flags[idx];
   const ch = cells.ch[idx];
-  if ((flags & CELL_FLAGS.wideSpacer) !== 0 || ch === 0) {
+  // Hidden (SGR 8) text keeps its cell background but draws no glyph.
+  if ((flags & (CELL_FLAGS.wideSpacer | CELL_FLAGS.hidden)) !== 0 || ch === 0) {
     writeDegenerateRect(out, off);
     return;
   }
@@ -406,7 +420,7 @@ function writeGlyphCell(
     cellH,
     slot,
     pageSize,
-    tint ?? fgFloats(cells.fg[idx], flags),
+    tint ?? fgFloats(drawnFg(cells, idx, contrast), flags),
     isColorGlyph(ch) ? GLYPH_COLORED : 0,
   );
 }
@@ -425,6 +439,7 @@ export function writeGlyphCells(
   pageSize: number,
   m: GpuMetrics,
   misses: GlyphMiss[],
+  contrast: ContrastCache | null = null,
 ): void {
   const { cols } = cells;
   for (const span of spans) {
@@ -442,6 +457,8 @@ export function writeGlyphCells(
         pageSize,
         m,
         misses,
+        undefined,
+        contrast,
       );
     }
   }
@@ -506,6 +523,7 @@ export function writeDecorCells(
   cells: CellStore,
   spans: RowSpan[],
   m: GpuMetrics,
+  contrast: ContrastCache | null = null,
 ): void {
   const cellW = m.cellW * m.dpr;
   const cellH = m.cellH * m.dpr;
@@ -518,7 +536,7 @@ export function writeDecorCells(
       const idx = base + j;
       const off = idx * RECT_FLOATS;
       const flags = cells.flags[idx];
-      const kind = decorKind(flags);
+      const kind = (flags & CELL_FLAGS.hidden) !== 0 ? -1 : decorKind(flags);
       if (kind < 0) {
         writeDegenerateRect(out, off);
         continue;
@@ -526,7 +544,7 @@ export function writeDecorCells(
       const wide = (flags & CELL_FLAGS.wide) !== 0;
       const x = (span.colStart + j) * cellW;
       const w = wide ? 2 * cellW : cellW;
-      const [r, g, b, a] = fgFloats(cells.fg[idx], flags);
+      const [r, g, b, a] = fgFloats(drawnFg(cells, idx, contrast), flags);
       if (kind === RECT_KIND_PLAIN) {
         // Position the thin stroke: mid line for strikeout, bottom for
         // underline.
@@ -759,6 +777,10 @@ export class WebGLRenderer implements TermRenderer {
   private atlas!: AtlasIndex;
   private raster!: GlyphRaster;
   private readonly misses: GlyphMiss[] = [];
+  /** The text-contrast settings: the shader's coverage exponent and the
+   *  per-pair minimum-contrast memo the instance builders draw through. */
+  private coverageExponent = DEFAULT_TEXT_STYLE.coverageExponent;
+  private readonly contrast = new ContrastCache(DEFAULT_TEXT_STYLE.minimumContrast);
 
   private contextLost = false;
   private diagCount = 0;
@@ -927,7 +949,7 @@ export class WebGLRenderer implements TermRenderer {
     // an eviction invalidated already-written slots rebuild the whole list
     // once (the rebuild hits the atlas, so the guard terminates).
     this.misses.length = 0;
-    writeGlyphCells(this.glyphBuf, store, spans, this.atlas, this.pageSize, this.gpuMetrics(), this.misses);
+    writeGlyphCells(this.glyphBuf, store, spans, this.atlas, this.pageSize, this.gpuMetrics(), this.misses, this.contrast);
     this.glyphRows = this.bgRows;
     if (this.misses.length > 0) {
       let rebuilds = 0;
@@ -937,7 +959,7 @@ export class WebGLRenderer implements TermRenderer {
         rebuilds++;
         const all = allRowSpans(store.cols, store.rows);
         this.misses.length = 0;
-        writeGlyphCells(this.glyphBuf, store, all, this.atlas, this.pageSize, this.gpuMetrics(), this.misses);
+        writeGlyphCells(this.glyphBuf, store, all, this.atlas, this.pageSize, this.gpuMetrics(), this.misses, this.contrast);
         this.glyphRows = dirtyRows(all);
         if (this.misses.length === 0) break;
       }
@@ -962,7 +984,7 @@ export class WebGLRenderer implements TermRenderer {
 
     // Overlay pass: decorations for dirty rows + non-block cursor + inverse
     // block glyph.
-    writeDecorCells(this.decorBuf, store, spans, this.gpuMetrics());
+    writeDecorCells(this.decorBuf, store, spans, this.gpuMetrics(), this.contrast);
     this.decorDrawCount = store.cols * store.rows;
     this.cursorDrawCount = buildCursorRects(this.cursorBuf, frame, this.gpuMetrics(), this.focused, this.cursorColor);
     this.cursorGlyphActive = blockCursorGlyph(frame, this.focused) !== null;
@@ -1067,6 +1089,23 @@ export class WebGLRenderer implements TermRenderer {
     this.cursorColor = look.cursor;
   }
 
+  /** The text-contrast settings changed. The exponent is a uniform, so a
+   *  redraw of what is already uploaded shows it; a new minimum contrast
+   *  changes the colours baked into the instance lists, so the last frame is
+   *  rebuilt in full. Neither touches the atlas. */
+  setTextStyle(style: TextStyle): void {
+    const exponentChanged = style.coverageExponent !== this.coverageExponent;
+    this.coverageExponent = style.coverageExponent;
+    const coloursChanged = this.contrast.setRatio(style.minimumContrast);
+    if (this.disposed || this.contextLost) return;
+    if (coloursChanged && this.lastFrame && this.lastCells) {
+      this.fullRebuild = true;
+      this.apply(this.lastFrame, this.lastCells);
+    } else if (exponentChanged && this.lastFrame) {
+      this.draw();
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     this.stopBlink();
@@ -1083,6 +1122,11 @@ export class WebGLRenderer implements TermRenderer {
       if (this.atlasTex) gl.deleteTexture(this.atlasTex);
       if (this.colorProg) gl.deleteProgram(this.colorProg);
       if (this.glyphProg) gl.deleteProgram(this.glyphProg);
+      // Hand the context back now rather than whenever the canvas is
+      // collected: the webview caps live contexts, and a short-lived
+      // renderer (the settings preview) must not hold one after it closes.
+      gl.getExtension?.("WEBGL_lose_context")?.loseContext();
+      this.gl = null;
     }
     this.canvas.remove();
   }
@@ -1395,6 +1439,8 @@ export class WebGLRenderer implements TermRenderer {
           this.pageSize,
           this.gpuMetrics(),
           null,
+          undefined,
+          this.contrast,
         );
       }
     }
@@ -1495,6 +1541,7 @@ export class WebGLRenderer implements TermRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasTex);
     gl.uniform1i(gl.getUniformLocation(glyphProg, "u_atlas"), 0);
+    gl.uniform1f(gl.getUniformLocation(glyphProg, "u_coverage_exp"), this.coverageExponent);
     gl.bindVertexArray(this.vaoGlyph);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.glyphDrawCount);
 

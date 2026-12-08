@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { MOD_CTRL } from "../ipc";
-import { TerminalPanel, gridForSize, probeCellMetrics, rendererFromQuery, type TerminalApi } from "./panel";
+import { TERM_INSET, TerminalPanel, gridForSize, probeCellMetrics, rendererFromQuery, type TerminalApi } from "./panel";
 import { stubSettings } from "./test-utils";
 
 function stubApi(): { api: TerminalApi; onFrame: (() => ((buf: ArrayBuffer) => void) | null) } {
@@ -248,6 +248,57 @@ describe("gridForSize", () => {
   it("never reports a zero-dimension grid", () => {
     expect(gridForSize(5, 400, 10, 20)).toEqual({ cols: 1, rows: 20 });
     expect(gridForSize(0, 0, 10, 20)).toEqual({ cols: 1, rows: 1 });
+    expect(gridForSize(8, 8, 10, 20, 6)).toEqual({ cols: 1, rows: 1 });
+  });
+
+  it("takes the inset off both sides, so the right and bottom margins are at least the left and top ones", () => {
+    // 812 px wide at 10 px cells with 6 px each side: exactly 80 columns, and
+    // the right margin equals the left one.
+    expect(gridForSize(812, 412, 10, 20, 6)).toEqual({ cols: 80, rows: 20 });
+    // One pixel narrower: a column would end inside the right margin, so it
+    // is dropped rather than drawn up to the edge.
+    expect(gridForSize(811, 411, 10, 20, 6)).toEqual({ cols: 79, rows: 19 });
+    // Without the inset the same width fits that column flush against the edge.
+    expect(gridForSize(811, 411, 10, 20)).toEqual({ cols: 81, rows: 20 });
+    for (const width of [500, 777, 1024, 1366]) {
+      const { cols } = gridForSize(width, 400, 9, 18, TERM_INSET);
+      const right = width - TERM_INSET - cols * 9;
+      expect(right).toBeGreaterThanOrEqual(TERM_INSET);
+      expect(right).toBeLessThan(TERM_INSET + 9);
+    }
+  });
+});
+
+describe("TerminalPanel grid inset", () => {
+  it("lays the renderer, IME preview and link underline out in a layer inset on every side", () => {
+    const { api } = stubApi();
+    const container = document.createElement("div");
+    const panel = new TerminalPanel({ container, api, platform: "Linux", fontSize: 14 });
+    const layer = container.querySelector<HTMLDivElement>(".chappa-term-grid")!;
+    expect(layer.parentElement).toBe(container);
+    for (const side of ["left", "top", "right", "bottom"] as const) expect(layer.style[side]).toBe(`${TERM_INSET}px`);
+    expect(layer.querySelector(".chappa-textarea")).not.toBeNull();
+    expect(layer.querySelector(".chappa-compose")).not.toBeNull();
+    expect(layer.querySelector(".chappa-link-underline")).not.toBeNull();
+    // Corner chrome stays on the host.
+    expect(container.querySelector(".chappa-link-bar")?.parentElement).toBe(container);
+    panel.dispose();
+  });
+
+  it("forwards the text-contrast settings to its renderer, live", async () => {
+    const { api } = stubApi();
+    const harness = stubSettings();
+    await harness.store.load();
+    const container = document.createElement("div");
+    const panel = new TerminalPanel({ container, api, platform: "Linux", fontSize: 14, settings: harness.store });
+    const renderer = (panel as unknown as { renderer: { setTextStyle: (s: unknown) => void } }).renderer;
+    const spy = vi.spyOn(renderer, "setTextStyle");
+    await harness.store.update({ textContrast: "light", minimumContrast: 4.5 });
+    expect(spy).toHaveBeenLastCalledWith({ coverageExponent: 1.15, minimumContrast: 4.5 });
+    panel.dispose();
+    spy.mockClear();
+    await harness.store.update({ textContrast: "none" });
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 
@@ -602,7 +653,9 @@ describe("TerminalPanel", () => {
     mockHostRect(container, 1600, 400);
     (panel as unknown as { resizeNow(): void }).resizeNow();
     await FLUSH();
-    expect(api.resize).toHaveBeenCalledWith(42, 200, 23);
+    // The grid keeps TERM_INSET clear on all four sides: (1600 − 12) / 8 →
+    // 198 cols, (400 − 12) / 16.8 → 23 rows.
+    expect(api.resize).toHaveBeenCalledWith(42, 198, 23);
     panel.dispose();
   });
 
@@ -979,8 +1032,8 @@ describe("TerminalPanel font metrics", () => {
     expect(m.fontSize).toBe(18);
     expect(m.cellW).toBe(11);
     expect(m.cellH).toBeCloseTo(21.6, 6); // CSS px: 18 × 1.2
-    // 800 CSS px / 11 → 72 cols; 400 / 21.6 → 18 rows.
-    expect(api.resize).toHaveBeenCalledWith(42, 72, 18);
+    // (800 − 2 × 6) CSS px / 11 → 71 cols; (400 − 12) / 21.6 → 17 rows.
+    expect(api.resize).toHaveBeenCalledWith(42, 71, 17);
     panel.dispose();
   });
 

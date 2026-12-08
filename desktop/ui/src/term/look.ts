@@ -43,3 +43,36 @@ export function onTermLook(fn: (look: TermLook) => void): () => void {
 export function packHex(hex: string): number {
   return ((parseInt(hex.slice(1, 7), 16) << 8) | 0xff) >>> 0;
 }
+
+/** The full terminal palette as the active theme sets it: the 16 ANSI
+ *  colours (normal eight, then bright eight), foreground, background and
+ *  cursor, every value `#rrggbb`. Rust resolves real terminal cells from it;
+ *  the settings preview draws its sample in it. */
+export interface TermPalette {
+  ansi: readonly string[];
+  foreground: string;
+  background: string;
+  cursor: string;
+}
+
+let palette: TermPalette | null = null;
+const paletteSubs = new Set<(p: TermPalette | null) => void>();
+
+/** The palette last published; null = the built-in one (the caller knows
+ *  its values; this module does not duplicate the table). */
+export function termPalette(): TermPalette | null {
+  return palette;
+}
+
+/** Publish the active palette; subscribers hear every publish. */
+export function setTermPalette(p: TermPalette | null): void {
+  palette = p;
+  for (const fn of [...paletteSubs]) fn(palette);
+}
+
+export function onTermPalette(fn: (p: TermPalette | null) => void): () => void {
+  paletteSubs.add(fn);
+  return () => {
+    paletteSubs.delete(fn);
+  };
+}

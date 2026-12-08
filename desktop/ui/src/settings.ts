@@ -12,8 +12,10 @@
 //   lineHeight        dimensionless multiplier, 1.0..=1.8 in 0.1 steps
 //                     (cell height in CSS px = fontSize × lineHeight)
 //   fontFamily        a BARE face name, never a stack — see terminalFontStack
+//   minimumContrast   a WCAG contrast ratio, 1..=21 (1 = off)
 
 import { cssFontFamily } from "./term/atlas";
+import type { TextStyle } from "./term/renderer";
 import * as ipc from "./ipc";
 import { clampDensity, clampThemeChoice } from "./theme";
 
@@ -37,6 +39,53 @@ export const WHEEL_SPEED_MAX = 6;
  *  Built by hand rather than by float accumulation so every entry is an exact
  *  one-decimal value. */
 export const LINE_HEIGHTS = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8] as const;
+
+/** The glyph-sharpening steps, weakest first, and the coverage exponent
+ *  each one applies in the GPU renderer's glyph shader. `strong` is the
+ *  curve the renderer has always drawn with. */
+export const TEXT_CONTRASTS = ["none", "light", "medium", "strong"] as const;
+export const TEXT_CONTRAST_EXPONENT: Readonly<Record<ipc.TextContrast, number>> = Object.freeze({
+  none: 1.0,
+  light: 1.15,
+  medium: 1.3,
+  strong: 1.45,
+});
+
+/** Anything but a known step is the default, `strong`. */
+export function clampTextContrast(v: unknown): ipc.TextContrast {
+  return (TEXT_CONTRASTS as readonly unknown[]).includes(v) ? (v as ipc.TextContrast) : "strong";
+}
+
+/** The minimum-contrast steps the picker offers: off, then the two WCAG
+ *  thresholds for text (large, normal) and the enhanced one. */
+export const MINIMUM_CONTRASTS = [1, 3, 4.5, 7] as const;
+export const MINIMUM_CONTRAST_MIN = 1;
+export const MINIMUM_CONTRAST_MAX = 21;
+
+/** Range-clamp a minimum contrast; anything non-numeric is off. Off-step
+ *  values in range round-trip, like the line height. */
+export function clampMinimumContrast(v: unknown): number {
+  const n = typeof v === "number" && Number.isFinite(v) ? v : NaN;
+  if (Number.isNaN(n)) return MINIMUM_CONTRAST_MIN;
+  return n < MINIMUM_CONTRAST_MIN ? MINIMUM_CONTRAST_MIN : n > MINIMUM_CONTRAST_MAX ? MINIMUM_CONTRAST_MAX : n;
+}
+
+/** The picker step closest to `v` (display only; the store keeps `v`). */
+export function nearestMinimumContrast(v: number): number {
+  let best = MINIMUM_CONTRASTS[0] as number;
+  for (const c of MINIMUM_CONTRASTS) {
+    if (Math.abs(c - v) < Math.abs(best - v)) best = c;
+  }
+  return best;
+}
+
+/** What the renderers need from the text-contrast settings. */
+export function textStyleOf(s: Pick<Settings, "textContrast" | "minimumContrast">): TextStyle {
+  return {
+    coverageExponent: TEXT_CONTRAST_EXPONENT[clampTextContrast(s.textContrast)],
+    minimumContrast: clampMinimumContrast(s.minimumContrast),
+  };
+}
 
 /** The 1x…6x ladder the scroll-speed picker offers. */
 export const WHEEL_SPEEDS = [1, 2, 3, 4, 5, 6] as const;
@@ -109,6 +158,10 @@ export function defaultSettings(): Settings {
     fontSize: 14,
     fontFamily: BUNDLED_FONTS[0],
     lineHeight: 1.2,
+    // The sharpening curve the renderer has always used, and colours drawn
+    // as sent (matches `project_model`).
+    textContrast: "strong",
+    minimumContrast: 1,
     syntheticPromptMarks: false,
     shellProfiles: [],
     defaultExecProfile: "cmd",
@@ -284,6 +337,8 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     fontSize: clampInt(s.fontSize, FONT_SIZE_MIN, FONT_SIZE_MAX, d.fontSize),
     fontFamily: family,
     lineHeight: clampLineHeight(s.lineHeight, d.lineHeight),
+    textContrast: clampTextContrast(s.textContrast),
+    minimumContrast: clampMinimumContrast(s.minimumContrast),
     syntheticPromptMarks: s.syntheticPromptMarks === true,
     shellProfiles: profiles,
     defaultExecProfile:
