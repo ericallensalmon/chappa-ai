@@ -3,7 +3,11 @@
 //! `unknown` when it was built outside a git checkout or without git.
 //!
 //! Shared by `build.rs` (which runs git and sets `CHAPPA_BUILD_COMMIT`) and
-//! the unit tests.
+//! the unit tests. It lives outside `src/` because the app never runs it:
+//! it runs at build time on the builder's own checkout, so the checks that
+//! every git and console program the app starts goes through the app's
+//! helpers do not cover it. It hardens git anyway: fsmonitor off, no
+//! terminal prompts, no optional locks (see [`git`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
