@@ -1779,6 +1779,7 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                     project_id: grant.project_id,
                     working_dir: spec.cwd.as_deref(),
                     launch_anyway: None,
+                    scratch: None,
                 },
             ) {
                 Ok(cleared) => cleared,

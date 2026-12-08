@@ -28,6 +28,7 @@ pub mod coordination_http;
 pub mod crash;
 pub mod data_safety;
 pub mod delivery_hold;
+pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
 pub mod item_project;
@@ -417,6 +418,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        commands::read_clipboard_text,
+        draft_reply::draft_reply,
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
@@ -544,6 +547,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        commands::read_clipboard_text,
+        draft_reply::draft_reply,
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,

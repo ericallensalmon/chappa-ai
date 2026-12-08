@@ -209,6 +209,24 @@ export function writeClipboardText(text: string): Promise<void> {
   return call("write_clipboard_text", { text });
 }
 
+/** The clipboard's text, for "Start work from text…" only: called from that
+ *  action (its button or hotkey), never on its own. Rust cuts long text. */
+export function readClipboardText(): Promise<string> {
+  return call("read_clipboard_text");
+}
+
+/** What `draft_reply` answers: the agent row whose events carry the draft. */
+export interface DraftStartedDto {
+  process_id: number;
+  name: string;
+}
+
+/** Start a one-shot agent drafting a reply to `text`. Rust quotes the text
+ *  as untrusted input and hands it to the CLI over standard input. */
+export function draftReply(agentToolId: number, text: string): Promise<DraftStartedDto> {
+  return call("draft_reply", { agentToolId, text });
+}
+
 /** Open the app's log folder in the system file manager. */
 export function openLogFolder(): Promise<void> {
   return call("open_log_folder");

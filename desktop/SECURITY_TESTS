@@ -719,6 +719,20 @@ the_csp_check_rejects_inline_scripts_and_a_wider_exemption
 sessions_are_listed_newest_first_and_only_plain_ids
 an_agent_records_known_sessions_come_from_its_tools_folder
 
+# A drafted reply quotes the message as untrusted content (random marker
+# lines, a fence it cannot close, hidden characters shown), and the message
+# never reaches a command line: only a CLI that reads it from standard input
+# may draft. The draft's CLI runs with every tool off and none of the tool's
+# own arguments, in an empty folder of its own.
+a_drafted_message_is_quoted_as_untrusted_content_between_marker_lines
+a_drafted_message_cannot_close_its_fence_or_forge_the_end_marker
+a_drafted_message_shows_its_hidden_characters_and_keeps_its_line_breaks
+an_empty_or_oversized_message_is_not_drafted
+a_drafted_message_never_reaches_the_command_line
+a_tool_that_would_take_the_message_as_an_argument_cannot_draft
+a_draft_runs_without_tools_or_the_tools_own_arguments
+a_draft_folder_is_empty_owner_only_and_removed
+
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.
@@ -880,6 +894,21 @@ a question's lines are shown as lines, anything hidden in them made visible; oth
 # The session picker passes on only an id it listed, and only plain ids.
 resuming an agent whose saved id its tool does not know asks which session to continue and passes only the one picked
 only plain ids pass the shape check
+
+# Start work from text finds items only through the sources' declared key
+# patterns and hosts, never runs a pattern outside the bounded grammar,
+# reads the clipboard only on the person's action, and opens or drafts
+# nothing by itself.
+finds keys only with a trusted source's declared pattern, and names the source
+an untrusted source, or one without a declared pattern, finds nothing
+a key pattern outside the bounded grammar is never run
+a long text is cut before it is scanned, and the matches are capped
+a key whose link would leave the source's declared hosts is not offered
+a tracker link counts only when it is built on the source's URL template, on its host
+the clipboard is read only by the start work from text action and a terminal's Paste
+shows each item the text names with its source and its link host first, and opens nothing by itself
+is unbound until the person sets one
+refuses the app's own chords and the copy and paste keys
 
 [node]
 gh missing gives an empty list and one clear error
