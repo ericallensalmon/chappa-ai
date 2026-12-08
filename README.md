@@ -158,7 +158,10 @@ Settings ▸ Sources.
   marker lines holding a random value, in a fence it cannot close, with
   hidden characters shown as visible escapes), and it is written to the
   CLI's standard input, never put on a command line, so only a tool whose
-  CLI reads its messages that way (claude) is offered. The answer appears
+  CLI reads its messages that way (claude) is offered. The agent cannot act
+  on the text: it runs with every built-in tool switched off, nothing
+  approved, no MCP servers, none of the tool's own arguments (only its
+  model choice), in an empty temporary folder deleted afterwards. The answer appears
   as a summary and an editable reply with a **Copy** button, and the agent
   is closed. The app sends nothing anywhere.
 - **PRs**: your pull requests and the ones you review (**My PRs**,

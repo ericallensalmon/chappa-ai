@@ -2022,6 +2022,11 @@ pub struct SpawnAgentRequest {
     /// message as an argument). Never on the wire.
     #[serde(skip)]
     pub machine: bool,
+    /// Internal: this launch drafts a reply (see [`crate::draft_reply`]):
+    /// the draft's arguments replace the tool's, it runs in machine mode,
+    /// and it starts in the draft's own empty folder. Never on the wire.
+    #[serde(skip)]
+    pub draft: Option<crate::draft_reply::DraftLaunch>,
 }
 
 /// How a launch drives the tool: its machine mode (json over pipes) or
@@ -2148,6 +2153,16 @@ pub fn spawn_agent_with(
         ));
     }
     let caller = ctx.caller.clone();
+    // A drafted reply's agent reads untrusted text: it runs with the draft's
+    // own arguments (no tools, nothing approved, no MCP servers), never the
+    // tool's, and only as the person's own launch.
+    let tool = match &req.draft {
+        Some(_) if caller.grant().is_some() => {
+            return Err("refused: only the person can start a reply draft".into())
+        }
+        Some(draft) => crate::draft_reply::draft_tool(&tool, &draft.mcp_config)?,
+        None => tool,
+    };
     if let Some(grant) = caller.grant() {
         // What an agent may add to another agent's command line is the
         // tool's allowlist, unless the person opened it up for this tool.
@@ -2231,6 +2246,7 @@ pub fn spawn_agent_with(
             project_id: req.project_id,
             working_dir: req.working_dir.as_deref(),
             launch_anyway: req.launch_anyway.as_deref(),
+            scratch: req.draft.as_ref().map(|d| d.folder.as_path()),
         },
     )?;
     let cwd: Option<PathBuf> = pass.cwd().map(Path::to_path_buf);
@@ -2320,7 +2336,7 @@ pub fn spawn_agent_with(
     let env = merge_env(&[], &tool_env, &identity);
     // A json-transport tool is planned as its machine-mode
     // variant (flags prepended, docker `-i` only — a pipe, not a tty).
-    let json_mode = launch_mode(&tool, req.machine)?;
+    let json_mode = launch_mode(&tool, req.machine || req.draft.is_some())?;
     if json_mode.is_some() && matches!(run_as, Some(crate::run_as::Launch::Relay(_))) {
         return Err(format!(
             "{} a tool that runs as another account uses the terminal transport here",

@@ -165,5 +165,8 @@ describe("draft reply: reading the agent's answer", () => {
   it("offers only enabled tools whose CLI reads the text from standard input", () => {
     const tool = (id: number, tool_type: ipc.AgentToolType, enabled = true): ipc.AgentToolDto => ({ id, name: `t${id}`, tool_type, enabled }) as ipc.AgentToolDto;
     expect(draftTools([tool(1, "claude"), tool(2, "opencode"), tool(3, "codex"), tool(4, "claude", false)]).map((t) => t.id)).toEqual([1]);
+    const docker = { ...tool(5, "claude"), runtime: { kind: "docker_exec" } } as ipc.AgentToolDto;
+    const other = { ...tool(6, "claude"), run_as: "helper" } as ipc.AgentToolDto;
+    expect(draftTools([docker, other])).toEqual([]);
   });
 });

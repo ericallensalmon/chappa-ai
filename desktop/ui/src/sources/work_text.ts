@@ -234,8 +234,9 @@ export function draftProgress(events: readonly ipc.AgentEventDto[]): DraftProgre
   return { state: "working", toolCalls };
 }
 
-/** The agent tools offered for a draft: enabled ones whose CLI reads its
- *  messages from standard input (Rust checks again and refuses the rest). */
+/** The agent tools offered for a draft: enabled claude tools on this
+ *  machine, run as the person (the CLI reads the text from standard input
+ *  and runs with every tool off). Rust checks again and refuses the rest. */
 export function draftTools(tools: readonly ipc.AgentToolDto[]): ipc.AgentToolDto[] {
-  return tools.filter((t) => t.enabled && t.tool_type === "claude");
+  return tools.filter((t) => t.enabled && t.tool_type === "claude" && t.runtime?.kind !== "docker_exec" && !t.run_as);
 }

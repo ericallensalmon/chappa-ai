@@ -1730,6 +1730,7 @@ impl Registry {
             project_id: agent.and_then(|m| m.project_id),
             working_dir: asked.as_deref(),
             launch_anyway: None,
+            scratch: None,
         })?;
         cfg.spec.cwd = outcome.cwd;
         Ok(())
