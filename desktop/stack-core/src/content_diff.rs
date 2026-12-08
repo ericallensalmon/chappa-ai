@@ -995,7 +995,7 @@ mod tests {
         let kept: Vec<&str> = names[..17]
             .iter()
             .map(String::as_str)
-            .filter(|n| why(*n).is_none())
+            .filter(|n| why(n).is_none())
             .collect();
         assert_eq!(kept.len(), 16, "the total cap holds 16 files of 1 MiB");
         assert_eq!(why("f16.txt"), Some(NotKept::OverTotal));
