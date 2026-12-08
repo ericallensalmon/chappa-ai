@@ -63,6 +63,7 @@ import * as ipc from "./ipc";
 import { copyDetailsButton, errorRefOf } from "./error_ref";
 import { registerDismiss } from "./dismiss";
 import { NotifyCenter, type CenterEntry } from "./notify_center";
+import { AttentionMerge, stripStatusSymbols } from "./attention_merge";
 import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock } from "./secret_scan";
 import { NotifyBanners } from "./notify_banners";
 import { NotifyDrawer } from "./notify_drawer";
@@ -1860,6 +1861,9 @@ export class App {
   private drawer: NotifyDrawer | null = null;
   private unsubscribeCenter: (() => void) | null = null;
   private readonly now: () => number;
+  /** Per terminal, the last bell / text notification and the center entry
+   *  it made: a bell and a text sent together are one event. */
+  private readonly attention: AttentionMerge<CenterEntry>;
   /** Unbinds for the shared capture-phase dismiss registrations (dismiss.ts
    *  — it replaced the four hand-rolled menu copies). */
   private readonly dismissUnbinds: Array<() => void> = [];
@@ -1894,6 +1898,7 @@ export class App {
     this.agentTools = opts.agentTools ?? agentToolsStore;
     this.now = opts.now ?? Date.now;
     this.center = new NotifyCenter({ now: this.now });
+    this.attention = new AttentionMerge<CenterEntry>(this.now);
     this.sources = opts.sources ?? sourcesStore;
     this.sourceActionsApi = opts.sourceActions ?? tauriSourceActions;
     this.dataSafetyApi = opts.dataSafety ?? tauriDataSafety;
@@ -3730,6 +3735,7 @@ export class App {
     // The row is gone, so its last sample is too — a recycled term id
     // must never inherit the previous terminal's `N%`.
     this.stats.forget(id);
+    this.attention.forget(id);
     // Likewise its clipboard answer: "allowed" is for that terminal only.
     this.clipboardGate.forget(id);
     this.lastText.delete(id);
@@ -4276,19 +4282,59 @@ export class App {
     const entry = this.entries.get(p.term_id);
     if (!entry) return;
     const d = decide("bell", this.levelForEntry(entry), p.term_id === this.activeId, this.windowFocused);
-    this.routeDecision(p.term_id, entry, "bell", d, this.entryLabel(entry), "Bell");
+    this.routeAttention(p.term_id, entry, "bell", d, this.entryLabel(entry), "Bell");
   }
 
   /** `term://notify` — OSC 9/777/99. OSC 9 sends an empty title and the
    *  message as the body, so an empty title falls back to the terminal's
-   *  display name (a titleless toast is unattributable). */
+   *  display name (a titleless toast is unattributable). A program's own
+   *  title loses its leading status symbols, the way its row name does. */
   private applyNotify(p: ipc.TerminalEventDto): void {
     const entry = this.entries.get(p.term_id);
     if (!entry) return;
     const body = typeof p.body === "string" ? p.body : "";
-    const title = typeof p.title === "string" && p.title.trim() !== "" ? p.title : this.entryLabel(entry);
+    const own = typeof p.title === "string" ? stripStatusSymbols(p.title.trim()) : "";
+    const title = own !== "" ? own : this.entryLabel(entry);
     const d = decide("notify", this.levelForEntry(entry), p.term_id === this.activeId, this.windowFocused, body);
-    this.routeDecision(p.term_id, entry, "notify", d, title, body);
+    this.routeAttention(p.term_id, entry, "notify", d, title, body);
+  }
+
+  /** A bell or text notification from the terminal itself: programs often
+   *  send both for one moment, so the pair is merged into ONE event before
+   *  routing (see `attention_merge.ts`). A text right after a bell takes
+   *  over the bell's entry in place — same spot, same read state, so the
+   *  unread count does not move — and alerts only if the bell did not; a
+   *  bell right after text or another bell adds nothing. Suppressed events
+   *  (the user is looking at that terminal) produce nothing, so they neither
+   *  merge nor become something to merge into. */
+  private routeAttention(
+    termId: number,
+    entry: RailEntry,
+    kind: "bell" | "notify",
+    d: { osNotify: boolean; badge: boolean },
+    title: string,
+    body: string,
+  ): void {
+    if (!d.badge && !d.osNotify) return;
+    const verdict = this.attention.check(termId, kind);
+    if (verdict.action === "drop") return;
+    if (verdict.action === "replace") {
+      const prior = verdict.entry;
+      const input = { termId, ...this.centerAttribution(entry), kind, title, body };
+      if (this.center.replace(prior, input)) {
+        if (d.badge) this.badgeEntry(termId, entry);
+        const alertNow = d.osNotify && !verdict.alerted;
+        if (alertNow) this.alert(prior);
+        else this.banners.update(prior);
+        this.attention.remember(termId, kind, prior, verdict.alerted || alertNow);
+        return;
+      }
+    }
+    // The bell's entry is gone (the center was cleared): record the text
+    // anew, but a toast the bell already raised is not raised twice.
+    const already = verdict.action === "replace" && verdict.alerted;
+    const routed = this.routeDecision(termId, entry, kind, already ? { ...d, osNotify: false } : d, title, body);
+    if (routed) this.attention.remember(termId, kind, routed.entry, routed.alerted || already);
   }
 
   /** `term://clipboard` — an OSC 52 store. A terminal with no rail row is
@@ -4325,9 +4371,9 @@ export class App {
     d: { osNotify: boolean; badge: boolean },
     title: string,
     body: string,
-  ): void {
+  ): { entry: CenterEntry; alerted: boolean } | null {
     if (d.badge) this.badgeEntry(termId, entry);
-    if (!d.badge && !d.osNotify) return; // suppressed entirely: never recorded
+    if (!d.badge && !d.osNotify) return null; // suppressed entirely: never recorded
     const recorded = this.center.record({
       termId,
       ...this.centerAttribution(entry),
@@ -4335,10 +4381,14 @@ export class App {
       title,
       body,
     });
-    if (d.osNotify) {
-      if (this.windowFocused) this.banners.show(recorded);
-      else void this.api.osNotify(title, body);
-    }
+    if (d.osNotify) this.alert(recorded);
+    return { entry: recorded, alerted: d.osNotify };
+  }
+
+  /** The toast-vs-banner split for one center entry that should alert. */
+  private alert(recorded: CenterEntry): void {
+    if (this.windowFocused) this.banners.show(recorded);
+    else void this.api.osNotify(recorded.title, recorded.body);
   }
 
   /** Center attribution for one entry: process terminals carry their process
@@ -7346,6 +7396,7 @@ export class App {
       this.entries.delete(row.termId);
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
+      this.attention.forget(row.termId);
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
@@ -7704,6 +7755,7 @@ export class App {
       this.entries.delete(row.termId);
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
+      this.attention.forget(row.termId);
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;

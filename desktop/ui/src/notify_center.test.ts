@@ -30,6 +30,31 @@ describe("NotifyCenter", () => {
     expect(center.entries.every((e) => !e.read)).toBe(true);
   });
 
+  it("replaces an entry in place: same position, same read state, one change", () => {
+    let t = 100;
+    const center = new NotifyCenter({ now: () => t });
+    const bell = center.record(input({ kind: "bell", title: "shell", body: "Bell" }));
+    center.record(input({ termId: 2, title: "other" }));
+    const fn = vi.fn();
+    center.subscribe(fn);
+    t = 150;
+    expect(center.replace(bell, input({ title: "cargo", body: "done" }))).toBe(true);
+    expect(center.entries.map((e) => e.title)).toEqual(["other", "cargo"]);
+    expect(center.entries[1]).toBe(bell);
+    expect(bell).toMatchObject({ kind: "notify", body: "done", ts: 150, read: false });
+    expect(center.unread).toBe(2);
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    center.markRead(bell);
+    center.replace(bell, input({ title: "again" }));
+    expect(bell.read).toBe(true);
+    expect(center.unread).toBe(1);
+
+    center.clear();
+    expect(center.replace(bell, input())).toBe(false);
+    expect(center.entries.length).toBe(0);
+  });
+
   it("caps the ring, dropping the OLDEST", () => {
     const center = new NotifyCenter({ cap: 3, now: () => 0 });
     for (let i = 1; i <= 5; i++) center.record(input({ title: `n${i}` }));
