@@ -285,6 +285,27 @@ describe("TerminalPanel grid inset", () => {
     panel.dispose();
   });
 
+  it("maps a press to the cell under it, measured from the inset grid and not the pane edge", async () => {
+    const { api } = stubApi();
+    const container = document.createElement("div");
+    const panel = new TerminalPanel({ container, api, platform: "Linux", fontSize: 14 });
+    mockHostRect(container, 800, 400);
+    await panel.start();
+    // The viewport sits TERM_INSET in from the pane; jsdom cannot lay out,
+    // so give it the rect a browser would.
+    const viewport = viewportOf(container);
+    const [w, h] = [800 - 2 * TERM_INSET, 400 - 2 * TERM_INSET];
+    viewport.getBoundingClientRect = () =>
+      ({ left: TERM_INSET, top: TERM_INSET, right: TERM_INSET + w, bottom: TERM_INSET + h, width: w, height: h, x: TERM_INSET, y: TERM_INSET, toJSON: () => ({}) }) as DOMRect;
+    // Cells are 8 × 16.8 in jsdom: a press just inside column 3, row 2 of the
+    // grid, in pane coordinates.
+    viewport.dispatchEvent(
+      new MouseEvent("mousedown", { clientX: TERM_INSET + 3 * 8 + 1, clientY: TERM_INSET + 2 * 16.8 + 1, button: 0, bubbles: true }),
+    );
+    expect(api.selection).toHaveBeenCalledWith(42, expect.objectContaining({ op: "start", point: { row: 2, col: 3 } }));
+    panel.dispose();
+  });
+
   it("forwards the text-contrast settings to its renderer, live", async () => {
     const { api } = stubApi();
     const harness = stubSettings();
@@ -345,7 +366,7 @@ describe("TerminalPanel", () => {
     mockHostRect(container, 800, 400);
     await panel.start();
 
-    const viewport = container.querySelector("div")!;
+    const viewport = viewportOf(container);
     viewport.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     const menus = document.querySelectorAll<HTMLDivElement>(".chappa-term-menu");
     const menu = menus[menus.length - 1];
@@ -399,7 +420,7 @@ describe("TerminalPanel", () => {
     const { api } = stubApi();
     const container = document.createElement("div");
     const panel = new TerminalPanel({ container, api, platform: "Linux" });
-    const viewport = container.querySelector("div") as HTMLDivElement;
+    const viewport = viewportOf(container);
     expect(viewport.style.position).toBe("absolute");
     expect(viewport.style.inset).toBe("0px");
     panel.dispose();
@@ -412,8 +433,9 @@ describe("TerminalPanel", () => {
     mockHostRect(container, 800, 400);
     await panel.start();
     const spec = (api.createTerminal as ReturnType<typeof vi.fn>).mock.calls[0][0].spec;
-    // jsdom probe fallback: cellW 8, cellH 17 → 100 cols, 23 rows.
-    expect(spec.cols).toBe(100);
+    // jsdom probe fallback: cellW 8, cellH 16.8, with TERM_INSET off every
+    // side → (800 − 12) / 8 = 98 cols, (400 − 12) / 16.8 → 23 rows.
+    expect(spec.cols).toBe(98);
     expect(spec.rows).toBe(23);
     panel.dispose();
   });
@@ -797,7 +819,8 @@ describe("rendererFromQuery", () => {
 /** The panel's own mouse-event target (the InputController listens on it; the
  *  renderer's `.chappa-term-viewport` is a bubbling child of it). */
 function viewportOf(container: HTMLElement): HTMLElement {
-  return container.querySelector("div") as HTMLElement;
+  // The renderer viewport: the first child of the inset grid layer.
+  return container.querySelector(".chappa-term-grid > div") as HTMLElement;
 }
 
 /** One left-button press → drag → release: a finished selection. */
