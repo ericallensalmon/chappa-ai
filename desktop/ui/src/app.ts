@@ -70,6 +70,7 @@ import { StatsStore, statsChip, statsTooltip } from "./stats";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { ScratchpadsSection, type ScratchpadsApi } from "./scratchpads_section";
 import { makeCollapsibleSection, SIDEBAR_SECTIONS_CSS } from "./sidebar_sections";
+import { RailSplit, RAIL_SPLIT_CSS } from "./rail_split";
 import {
   FrozenStrip,
   RecordPane,
@@ -1201,10 +1202,12 @@ const APP_CSS = `
    terminal-row / workspace-spawner classes, so no parallel widget CSS. */
 .chappa-project-agents{padding:0 0 4px;}
 .chappa-rail-list{flex:1 1 auto;overflow-y:auto;padding:0 6px 8px;}
-.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;}
+/* Each sidebar part's own scroll container (the projects part and the
+   Workspace part scroll separately). */
+.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;}
 /* The workspace TERMINALS list takes only the room its rows need, so AGENTS
    sits right under it instead of being pushed to the bottom edge. */
-.chappa-rail-scroll > .chappa-rail-list{flex:none;overflow-y:visible;}
+.chappa-rail-part-body > .chappa-rail-list{flex:none;overflow-y:visible;}
 /* margin-top:auto pins the footer to the rail's bottom edge even when the
    workspace TERMINALS list above it is folded away (hidden = no flex spacer). */
 .chappa-rail-footer{flex:none;margin-top:auto;display:flex;align-items:center;gap:4px;border-top:1px solid var(--ui-border-subtle);padding:6px;}
@@ -1494,7 +1497,7 @@ function injectAppStyles(): void {
   if (appStylesInjected || typeof document === "undefined") return;
   appStylesInjected = true;
   const el = document.createElement("style");
-  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + NAV_BAR_CSS + SOURCE_PICKER_CSS;
+  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + RAIL_SPLIT_CSS + NAV_BAR_CSS + SOURCE_PICKER_CSS;
   document.head.appendChild(el);
 }
 
@@ -1726,6 +1729,9 @@ export class App {
   private readonly activityBar: ActivityBar;
   /** The project sidebar, shown while the Projects tab is selected. */
   private readonly rail: HTMLElement;
+  /** The rail's projects part and Workspace part, each scrolling on its own,
+   *  with the divider between them. */
+  private readonly railSplit: RailSplit;
   /** The "N sources need review" hint at the foot of the activity bar. */
   private readonly reviewHint: HTMLButtonElement;
   /** Each view's source selector, built with its page. */
@@ -2326,24 +2332,20 @@ export class App {
     wsGroupHeader.textContent = "Workspace";
     this.wsGroupHeader = wsGroupHeader;
 
-    // The workspace block, under its title: ACTIVE first (the cross-project
-    // overview), then COMMANDS directly ABOVE the workspace TERMINALS header
-    // (`header`) and its rail list, then AGENTS.
-    // Everything under the project picker scrolls as one: a project with
-    // many commands or terminals pushes the rest down, never off the end.
-    const railScroll = document.createElement("div");
-    railScroll.className = "chappa-rail-scroll";
-    railScroll.append(
-      this.projectSummariesEl,
-      this.projectSection,
-      wsGroupHeader,
-      this.activeSection,
-      this.wsCmdsEl,
-      header,
-      this.railList,
-      this.wsAgentsEl,
-    );
-    rail.append(projectBar, railScroll);
+    // Two parts, each scrolling on its own: the projects part (picker bar,
+    // summary rows, the expanded project) and the Workspace part under its
+    // title: ACTIVE first (the cross-project overview), then COMMANDS
+    // directly ABOVE the workspace TERMINALS header (`header`) and its rail
+    // list, then AGENTS. A project with many commands or terminals scrolls
+    // inside its own part instead of pushing the Workspace block off the end.
+    // Which parts show and their order are settings (applied live).
+    this.railSplit = new RailSplit({
+      projectsHead: projectBar,
+      projects: [this.projectSummariesEl, this.projectSection],
+      workspace: [wsGroupHeader, this.activeSection, this.wsCmdsEl, header, this.railList, this.wsAgentsEl],
+    });
+    this.applySidebarLayout(this.settings.get());
+    rail.append(this.railSplit.el);
 
     this.stack = document.createElement("main");
     this.stack.className = "chappa-stack";
@@ -2546,7 +2548,8 @@ export class App {
     barAdd.addEventListener("mousedown", (e) => e.preventDefault());
     barAdd.addEventListener("click", () => void this.addProjectFlow());
     this.badgeBar.append(this.tileScroller.el, barAdd);
-    rail.insertBefore(this.badgeBar, rail.firstChild);
+    // Pinned atop the projects part (above the picker bar): hidden with it.
+    this.railSplit.part("projects").prepend(this.badgeBar);
 
     this.root.append(
       this.activityBar.el,
@@ -2883,11 +2886,22 @@ export class App {
     const s = await this.settings.load();
     this.fontSig = fontSignature(s);
     this.applyActiveRows(s.activeRows);
+    this.applySidebarLayout(s);
     this.unsubscribeSettings = this.settings.subscribe((next) => this.onSettingsChanged(next));
+  }
+
+  /** Which rail parts show, in which order. Hiding a part only detaches it:
+   *  nothing in it stops or closes, and the app keeps rendering into it. An
+   *  action that would land in a hidden part (a notification opening a
+   *  project's pane, adding a project, an agent spawning another) still opens
+   *  its pane in the main area; the sidebar stays as the person set it. */
+  private applySidebarLayout(s: Settings): void {
+    this.railSplit.configure(s.sidebarShows, s.sidebarOrder);
   }
 
   private onSettingsChanged(s: Settings): void {
     this.applyActiveRows(s.activeRows);
+    this.applySidebarLayout(s);
     const sig = fontSignature(s);
     if (sig === this.fontSig) return;
     this.fontSig = sig;
@@ -3768,6 +3782,7 @@ export class App {
     this.expandedProjectId = null;
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
+    this.railSplit.dispose();
     this.settingsPane?.dispose();
     this.scratchpads.dispose();
     this.settingsPane = null;
@@ -5066,6 +5081,7 @@ export class App {
     if (this.newTermMenu.style.display === "none") {
       this.renderNewTermMenu();
       this.newTermMenu.style.display = "block";
+      this.revealRailMenu(this.newTermMenu);
     } else {
       this.hideNewTermMenu();
     }
@@ -5150,6 +5166,7 @@ export class App {
         onOpen?.();
         this.fillAgentMenu(menu, pick);
         menu.style.display = "block";
+        this.revealRailMenu(menu);
         // The store loads lazily (boot never loads it), so a cold session —
         // or a tool added in the settings pane of a PREVIOUS session — showed
         // "No enabled agent tools" until settings happened to load the list
@@ -5807,9 +5824,30 @@ export class App {
     if (this.projectMenu.style.display === "none") {
       this.renderProjectMenu();
       this.projectMenu.style.display = "block";
+      this.placeProjectMenu();
     } else {
       this.hideProjectMenu();
     }
+  }
+
+  /** The picker bar can sit low in the rail (the projects part below the
+   *  Workspace part, or a short projects part pushed down by a long
+   *  Workspace one): open the menu upward when downward would run past the
+   *  window and there is room above. */
+  private placeProjectMenu(): void {
+    this.projectMenu.classList.remove("chappa-menu-up");
+    const menu = this.projectMenu.getBoundingClientRect();
+    const bar = this.projectMenu.parentElement?.getBoundingClientRect();
+    if (bar && menu.bottom > window.innerHeight && bar.top >= menu.height) {
+      this.projectMenu.classList.add("chappa-menu-up");
+    }
+  }
+
+  /** A dropdown anchored on a section header inside a sidebar part: scroll
+   *  that part so the whole menu shows, instead of leaving it cut off at the
+   *  part's edge. */
+  private revealRailMenu(menu: HTMLElement): void {
+    menu.scrollIntoView?.({ block: "nearest" });
   }
 
   private hideProjectMenu(): void {
@@ -8977,6 +9015,7 @@ export class App {
         },
       );
       this.projectTermMenu.style.display = "block";
+      this.revealRailMenu(this.projectTermMenu);
     } else {
       this.hideProjectTermMenu();
     }

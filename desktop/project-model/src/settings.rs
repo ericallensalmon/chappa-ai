@@ -493,6 +493,72 @@ impl<'de> Deserialize<'de> for Density {
     }
 }
 
+/// `sidebar_shows` — which parts of the sidebar show: the projects part and
+/// the Workspace part, or one of them alone. Never neither. FRONTEND-ONLY
+/// consumer; hiding a part stops and closes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarShows {
+    /// Both parts, each scrolling on its own.
+    #[default]
+    Both,
+    /// Only the projects part.
+    Projects,
+    /// Only the Workspace part.
+    Workspace,
+}
+
+impl SidebarShows {
+    /// Lenient parse: anything but the three known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "both" => Self::Both,
+            "projects" => Self::Projects,
+            "workspace" => Self::Workspace,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for SidebarShows {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
+/// `sidebar_order` — which sidebar part sits on top while both show.
+/// FRONTEND-ONLY consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarOrder {
+    /// The projects part above the Workspace part.
+    #[default]
+    ProjectsFirst,
+    /// The Workspace part above the projects part.
+    WorkspaceFirst,
+}
+
+impl SidebarOrder {
+    /// Lenient parse: anything but the two known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "projects-first" => Self::ProjectsFirst,
+            "workspace-first" => Self::WorkspaceFirst,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for SidebarOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
 /// `command_activity_notice` on the wire: a bad value (a hand edit) loads as
 /// the default, `prompts`, instead of failing the whole file.
 fn deserialize_activity_notice<'de, D: serde::Deserializer<'de>>(
@@ -681,6 +747,10 @@ pub struct Settings {
     /// every line a server logs. FRONTEND-ONLY consumer.
     #[serde(deserialize_with = "deserialize_activity_notice")]
     pub command_activity_notice: ActivityNotice,
+    /// Which sidebar parts show. FRONTEND-ONLY consumer.
+    pub sidebar_shows: SidebarShows,
+    /// Which sidebar part is on top while both show. FRONTEND-ONLY consumer.
+    pub sidebar_order: SidebarOrder,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -737,6 +807,8 @@ impl Default for Settings {
             theme_name: String::new(),
             active_rows: default_active_rows(),
             command_activity_notice: ActivityNotice::Prompts,
+            sidebar_shows: SidebarShows::default(),
+            sidebar_order: SidebarOrder::default(),
         }
     }
 }
@@ -1379,6 +1451,50 @@ mod tests {
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["commandActivityNotice"], "prompts");
         assert_eq!(json["activeRows"], 5);
+    }
+
+    /// Both sidebar parts with projects on top by default; each known word
+    /// round-trips, and an unknown one loads as the default without
+    /// resetting anything else.
+    #[test]
+    fn sidebar_parts_and_order_default_parse_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!(d.sidebar_shows, SidebarShows::Both);
+        assert_eq!(d.sidebar_order, SidebarOrder::ProjectsFirst);
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["sidebarShows"], "both");
+        assert_eq!(json["sidebarOrder"], "projects-first");
+        for (word, want) in [
+            ("both", SidebarShows::Both),
+            ("projects", SidebarShows::Projects),
+            ("workspace", SidebarShows::Workspace),
+        ] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "sidebarShows": word })).unwrap();
+            assert_eq!(s.sidebar_shows, want);
+            assert_eq!(serde_json::to_value(&s).unwrap()["sidebarShows"], word);
+        }
+        for (word, want) in [
+            ("projects-first", SidebarOrder::ProjectsFirst),
+            ("workspace-first", SidebarOrder::WorkspaceFirst),
+        ] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "sidebarOrder": word })).unwrap();
+            assert_eq!(s.sidebar_order, want);
+            assert_eq!(serde_json::to_value(&s).unwrap()["sidebarOrder"], word);
+        }
+        let s: Settings = serde_json::from_value(serde_json::json!({
+            "fontSize": 16,
+            "sidebarShows": "neither",
+            "sidebarOrder": 3,
+        }))
+        .unwrap();
+        assert_eq!(s.sidebar_shows, SidebarShows::Both);
+        assert_eq!(s.sidebar_order, SidebarOrder::ProjectsFirst);
+        assert_eq!(
+            s.font_size, 16,
+            "a bad sidebar value must not reset other fields"
+        );
     }
 
     #[test]

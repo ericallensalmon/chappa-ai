@@ -18,6 +18,7 @@ import { cssFontFamily } from "./term/atlas";
 import type { TextStyle } from "./term/renderer";
 import * as ipc from "./ipc";
 import { clampDensity, clampThemeChoice } from "./theme";
+import { clampSidebarOrder, clampSidebarShows } from "./rail_split";
 
 export type ShellProfile = ipc.ShellProfileDto;
 export type Settings = ipc.SettingsDto;
@@ -214,6 +215,9 @@ export function defaultSettings(): Settings {
     // output (matches `project_model`).
     activeRows: 5,
     commandActivityNotice: "prompts",
+    // Both sidebar parts, projects on top (matches `project_model`).
+    sidebarShows: "both",
+    sidebarOrder: "projects-first",
   };
 }
 
@@ -408,6 +412,8 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     restartStopGraceS: clampInt(s.restartStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.restartStopGraceS),
     activeRows: clampInt(s.activeRows, ACTIVE_ROWS_MIN, ACTIVE_ROWS_MAX, d.activeRows),
     commandActivityNotice: clampActivityNotice(s.commandActivityNotice),
+    sidebarShows: clampSidebarShows(s.sidebarShows),
+    sidebarOrder: clampSidebarOrder(s.sidebarOrder),
   };
 }
 

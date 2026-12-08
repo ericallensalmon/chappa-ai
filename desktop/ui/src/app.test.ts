@@ -2076,9 +2076,11 @@ describe("App add-project flow", () => {
     });
     await app.mount();
     const items = () => [...root.querySelectorAll<HTMLButtonElement>(".chappa-badge-bar-item")];
-    // The tiles sit atop the project sidebar and list the stored project,
-    // dimmed (not open) and unringed.
-    expect(root.querySelector(".chappa-rail")?.firstElementChild?.classList.contains("chappa-badge-bar")).toBe(true);
+    // The tiles sit atop the project sidebar's projects part and list the
+    // stored project, dimmed (not open) and unringed.
+    expect(
+      root.querySelector(".chappa-rail-projects-part")?.firstElementChild?.classList.contains("chappa-badge-bar"),
+    ).toBe(true);
     expect(items().map((i) => i.dataset.id)).toEqual(["1"]);
     expect(items()[0].querySelector(".chappa-project-badge")?.textContent).toBe("CA");
     expect(items()[0].classList.contains("open")).toBe(false);
@@ -6445,7 +6447,7 @@ describe("App workspace commands", () => {
     expect(getComputedStyle(root.querySelector<HTMLElement>(".chappa-rail-list")!).flexGrow).toBe("0");
 
     // COMMANDS sits DIRECTLY ABOVE the workspace TERMINALS header.
-    const rail = root.querySelector<HTMLElement>(".chappa-rail-scroll")!;
+    const rail = root.querySelector<HTMLElement>(".chappa-rail-workspace-part .chappa-rail-part-body")!;
     const children = [...rail.children];
     const cIdx = children.indexOf(section);
     const tIdx = children.indexOf(root.querySelector(".chappa-rail-header")!);
@@ -9610,5 +9612,153 @@ describe("App command panes and the selected card", () => {
     expect(selectedWsCards(root)).toEqual(["alpha"]);
     panelDispose(app);
     root.remove();
+  });
+});
+
+describe("App sidebar parts", () => {
+  async function mounted(seed: Partial<Settings> = {}) {
+    const { api } = stubApi();
+    const settings = stubSettings(seed);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, settings: settings.store, confirm: async () => false });
+    await app.mount();
+    await FLUSH();
+    const done = (): void => {
+      panelDispose(app);
+      root.remove();
+    };
+    return { api, settings, root, app, done };
+  }
+  const split = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-rail .chappa-rail-split")!;
+  const part = (root: HTMLElement, kind: string): HTMLElement | null =>
+    root.querySelector<HTMLElement>(`.chappa-rail-${kind}-part`);
+
+  it("splits the rail into a projects part and a Workspace part, each its own scroll container", async () => {
+    const { root, done } = await mounted();
+    const kids = [...split(root).children].map((k) => k.className);
+    expect(kids).toEqual([
+      "chappa-rail-part chappa-rail-projects-part",
+      "chappa-rail-divider",
+      "chappa-rail-part chappa-rail-workspace-part",
+    ]);
+    const projects = part(root, "projects")!;
+    const workspace = part(root, "workspace")!;
+    // Projects part: the tiles and the picker bar pinned, then the summary
+    // rows and the expanded project in its own scroller.
+    const matchesInOrder = (parent: Element, selectors: string[]): void => {
+      const kids = [...parent.children];
+      expect(kids.length).toBe(selectors.length);
+      selectors.forEach((sel, i) => expect(kids[i].matches(sel), sel).toBe(true));
+    };
+    matchesInOrder(projects, [".chappa-badge-bar", ".chappa-project-bar", ".chappa-rail-scroll"]);
+    const pScroll = projects.querySelector(".chappa-rail-scroll")!;
+    expect(pScroll.querySelector(".chappa-project-summaries")).not.toBeNull();
+    expect(pScroll.querySelector(".chappa-project-section")).not.toBeNull();
+    // Workspace part: title, ACTIVE, COMMANDS, TERMINALS, AGENTS, in order,
+    // in a scroller of its own.
+    const wScroll = workspace.querySelector(".chappa-rail-scroll")!;
+    expect(wScroll).not.toBe(pScroll);
+    const body = wScroll.querySelector(".chappa-rail-part-body")!;
+    matchesInOrder(body, [
+      ".chappa-workspace-header",
+      ".chappa-active-section",
+      ".chappa-workspace-cmds",
+      ".chappa-rail-header",
+      ".chappa-rail-list",
+      ".chappa-workspace-agents",
+    ]);
+    expect(wScroll.querySelector(".chappa-project-section")).toBeNull();
+    expect(pScroll.querySelector(".chappa-active-section")).toBeNull();
+    done();
+  });
+
+  it("applies Sidebar shows and Sidebar order live, without a restart", async () => {
+    const { root, settings, done } = await mounted();
+    await settings.store.update({ sidebarOrder: "workspace-first" });
+    await FLUSH();
+    expect([...split(root).children].map((k) => k.className)).toEqual([
+      "chappa-rail-part chappa-rail-workspace-part",
+      "chappa-rail-divider",
+      "chappa-rail-part chappa-rail-projects-part",
+    ]);
+    await settings.store.update({ sidebarShows: "projects" });
+    await FLUSH();
+    expect(part(root, "workspace")).toBeNull();
+    expect(root.querySelector(".chappa-rail-divider")).toBeNull();
+    expect([...split(root).children]).toEqual([part(root, "projects")]);
+    await settings.store.update({ sidebarShows: "workspace" });
+    await FLUSH();
+    expect(part(root, "projects")).toBeNull();
+    expect(root.querySelector(".chappa-badge-bar")).toBeNull();
+    expect([...split(root).children]).toEqual([part(root, "workspace")]);
+    await settings.store.update({ sidebarShows: "both", sidebarOrder: "projects-first" });
+    await FLUSH();
+    expect(split(root).firstElementChild).toBe(part(root, "projects"));
+    expect(split(root).lastElementChild).toBe(part(root, "workspace"));
+    done();
+  });
+
+  it("starts with a stored layout", async () => {
+    const { root, done } = await mounted({ sidebarShows: "both", sidebarOrder: "workspace-first" });
+    expect(split(root).firstElementChild).toBe(part(root, "workspace"));
+    done();
+  });
+
+  it("hiding a part stops and closes nothing: a new terminal still opens and keeps its row", async () => {
+    const { api, root, app, settings, done } = await mounted();
+    await app.newShell();
+    await FLUSH();
+    await settings.store.update({ sidebarShows: "projects" });
+    await FLUSH();
+    expect(api.closeTerminal).not.toHaveBeenCalled();
+    // A terminal opened while the Workspace part is hidden still opens in the
+    // main area; its row is kept, ready for when the part comes back.
+    await app.newShell();
+    await FLUSH();
+    expect(root.querySelectorAll(".chappa-panel-host:not(.chappa-record-pane)").length).toBe(2);
+    expect(part(root, "workspace")).toBeNull();
+    const railList = (app as unknown as { railList: HTMLElement }).railList;
+    expect(railList.querySelectorAll(".chappa-rail-item").length).toBe(2);
+    await settings.store.update({ sidebarShows: "both" });
+    await FLUSH();
+    expect(part(root, "workspace")!.querySelectorAll(".chappa-rail-item").length).toBe(2);
+    done();
+  });
+
+  it("a header menu inside a scrolled part scrolls its part so the whole menu shows", async () => {
+    const { root, done } = await mounted();
+    const menu = root.querySelector<HTMLElement>(".chappa-new-term-menu")!;
+    expect(menu.closest(".chappa-rail-workspace-part .chappa-rail-scroll")).not.toBeNull();
+    const reveal = vi.fn();
+    menu.scrollIntoView = reveal;
+    const toggle = [...root.querySelectorAll<HTMLButtonElement>(".chappa-rail-header .chappa-new-term")].find(
+      (b) => b.textContent === "▾",
+    )!;
+    toggle.click();
+    expect(menu.style.display).toBe("block");
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest" });
+    done();
+  });
+
+  it("the project menu opens upward when the picker bar sits low and there is room above", async () => {
+    const { root, done } = await mounted({ sidebarOrder: "workspace-first" });
+    const menu = root.querySelector<HTMLElement>(".chappa-project-menu")!;
+    const bar = menu.parentElement!;
+    const rect = (top: number, height: number): DOMRect =>
+      ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const switcher = root.querySelector<HTMLButtonElement>(".chappa-project-switcher")!;
+    bar.getBoundingClientRect = () => rect(window.innerHeight - 60, 40);
+    menu.getBoundingClientRect = () => rect(window.innerHeight - 24, 200);
+    switcher.click();
+    expect(menu.style.display).toBe("block");
+    expect(menu.classList.contains("chappa-menu-up")).toBe(true);
+    switcher.click();
+    // Room below: it opens downward again.
+    bar.getBoundingClientRect = () => rect(10, 40);
+    menu.getBoundingClientRect = () => rect(46, 200);
+    switcher.click();
+    expect(menu.classList.contains("chappa-menu-up")).toBe(false);
+    done();
   });
 });

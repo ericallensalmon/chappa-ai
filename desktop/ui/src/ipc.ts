@@ -1197,6 +1197,13 @@ export interface SettingsDto {
   /** What hidden output of a command earns a notice when its chappa.yml
    *  entry names none. Default "prompts". Frontend-only consumer. */
   commandActivityNotice: ActivityNotice;
+  /** Which parts the sidebar shows: the projects part and the Workspace
+   *  part (default "both"), or one of them alone. Hiding a part stops and
+   *  closes nothing. FRONTEND-ONLY consumer. */
+  sidebarShows: SidebarShows;
+  /** Which sidebar part sits on top while both show (default
+   *  "projects-first"). FRONTEND-ONLY consumer. */
+  sidebarOrder: SidebarOrder;
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
@@ -1308,6 +1315,8 @@ export interface SettingsDto {
 
 export type ThemeChoice = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
+export type SidebarShows = "both" | "projects" | "workspace";
+export type SidebarOrder = "projects-first" | "workspace-first";
 
 // --- appearance -------------------------------------------------------------
 
