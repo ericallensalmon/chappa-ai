@@ -19,7 +19,7 @@ use app_lib::sources::client::{SourceClient, SourceError};
 use app_lib::sources::identity::{decode_token, new_token_hex, source_proof, ADDR_ENV, TOKEN_ENV};
 use app_lib::sources::manifest::{parse_manifest, Endpoint};
 use app_lib::sources::store::SourceStore;
-use app_lib::sources::{SourceStatus, Sources, SourcesEmitter};
+use app_lib::sources::{ExitOutcome, OutputTail, SourceStatus, Sources, SourcesEmitter};
 use serde_json::{json, Value};
 
 // ---- a tiny source server for the handshake tests ------------------------------------
@@ -819,5 +819,135 @@ fn a_source_whose_files_changed_after_launch_cannot_be_trusted_until_relaunched(
     let err = sources.trust_answer(&id, true, &trust.hash).unwrap_err();
     assert!(err.contains("changed after it was launched"), "{err}");
     assert!(!sources.listing().sources[0].trusted);
+    sources.shutdown();
+}
+
+// ---- a source that exits before it answers ----------------------------------------
+
+/// Run a helper that writes to its error output and exits with code 3 at
+/// once, as a source that cannot start does; its exit code and the tail of
+/// what it wrote (its error output, else its normal output).
+fn run_failing_helper() -> (Option<i32>, OutputTail) {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "echo listen EADDRINUSE 1>&2 & exit 3"]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo 'listen EADDRINUSE' >&2; exit 3"]);
+        c
+    };
+    let out = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run the helper");
+    let mut tail = OutputTail::new();
+    tail.push_bytes(if out.stderr.is_empty() {
+        &out.stdout
+    } else {
+        &out.stderr
+    });
+    (out.status.code(), tail)
+}
+
+#[test]
+fn a_source_that_exits_before_answering_says_so_at_once_and_is_retried_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    let sources = Sources::default();
+    sources.init_with(
+        SourceStore::new(dir.path().join("sources.json")),
+        Arc::new(Collector(Mutex::new(Vec::new()))),
+    );
+
+    // First start: the helper exits at once; the identity wait ends now,
+    // not after its window, and the caller is told to start it once more.
+    let started = Instant::now();
+    sources.prepare_launch(1, &project, "early", false).unwrap();
+    sources.launched(&project, "early", 1);
+    let (code, tail) = run_failing_helper();
+    assert_eq!(code, Some(3));
+    let outcome = sources.process_exited(&project, "early", code, &tail, true);
+    assert_eq!(outcome, ExitOutcome::Retry);
+    let s = &sources.listing().sources[0];
+    assert_eq!(s.status, SourceStatus::Starting, "starting once more");
+    let text = s.last_error.clone().unwrap();
+    assert!(
+        text.contains("exited with code 3 before answering the identity check"),
+        "{text}"
+    );
+    assert!(text.contains("starting it once more"), "{text}");
+    assert!(text.contains("listen EADDRINUSE"), "{text}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+
+    // The one more start keeps the error up while it runs...
+    sources.prepare_launch(1, &project, "early", false).unwrap();
+    assert_eq!(
+        sources.listing().sources[0].last_error.as_deref(),
+        Some(text.as_str())
+    );
+    sources.launched(&project, "early", 2);
+    // ...and a second failed start is final, and says it was retried.
+    let (code, tail) = run_failing_helper();
+    let outcome = sources.process_exited(&project, "early", code, &tail, true);
+    assert_eq!(outcome, ExitOutcome::Down);
+    let s = &sources.listing().sources[0];
+    assert_eq!(s.status, SourceStatus::Down);
+    let text = s.last_error.clone().unwrap();
+    assert!(text.contains("retried once"), "{text}");
+    assert!(text.contains("listen EADDRINUSE"), "{text}");
+
+    // The worker of that launch ended: nothing replaces the error with the
+    // identity-wait one meanwhile.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        sources.listing().sources[0].last_error.as_deref(),
+        Some(text.as_str())
+    );
+
+    // A start the person asks for is a fresh one: it is retried again.
+    sources.prepare_launch(1, &project, "early", false).unwrap();
+    assert!(sources.listing().sources[0].last_error.is_none());
+    sources.launched(&project, "early", 3);
+    let (code, tail) = run_failing_helper();
+    assert_eq!(
+        sources.process_exited(&project, "early", code, &tail, true),
+        ExitOutcome::Retry
+    );
+    // Unless the caller cannot retry (the command restarts itself).
+    sources.prepare_launch(1, &project, "early", false).unwrap();
+    sources.process_gone(&project, "early", "was stopped");
+    sources.prepare_launch(1, &project, "early", false).unwrap();
+    sources.launched(&project, "early", 4);
+    let (code, tail) = run_failing_helper();
+    assert_eq!(
+        sources.process_exited(&project, "early", code, &tail, false),
+        ExitOutcome::Down
+    );
+    sources.shutdown();
+}
+
+#[test]
+fn sources_prepared_back_to_back_get_different_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    let sources = Sources::default();
+    sources.init_with(
+        SourceStore::new(dir.path().join("sources.json")),
+        Arc::new(Collector(Mutex::new(Vec::new()))),
+    );
+    let mut addrs: Vec<String> = (0..24)
+        .map(|i| {
+            sources
+                .prepare_launch(1, &project, &format!("s{i}"), false)
+                .unwrap()
+                .addr
+        })
+        .collect();
+    addrs.sort();
+    addrs.dedup();
+    assert_eq!(addrs.len(), 24, "no port handed out twice");
     sources.shutdown();
 }

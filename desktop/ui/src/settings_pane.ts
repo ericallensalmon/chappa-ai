@@ -37,14 +37,24 @@ import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
-import { sourcesStore, type SourcesStore } from "./sources_store";
+import { sourcesStore, type Source, type SourcesStore } from "./sources_store";
 import { StopGraceSection } from "./stop_grace_section";
-import type { ActivityNotice, AtLaunchMode, ClipboardWritesMode, Density, SidebarOrder, SidebarShows, ThemeChoice } from "./ipc";
+import type {
+  ActivityNotice,
+  AtLaunchMode,
+  ClipboardWritesMode,
+  Density,
+  SidebarOrder,
+  SidebarShows,
+  TextContrast,
+  ThemeChoice,
+} from "./ipc";
 import { SIDEBAR_ORDERS, SIDEBAR_SHOWS } from "./rail_split";
+import { TermPreview } from "./term/preview";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
 import type { ThemeCatalogStore } from "./appearance";
-import { openLogFolder } from "./ipc";
+import { buildInfo, openLogFolder, type BuildInfo } from "./ipc";
 import {
   ACTIVE_ROW_CHOICES,
   ACTIVITY_NOTICES,
@@ -56,8 +66,12 @@ import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   LINE_HEIGHTS,
+  MINIMUM_CONTRASTS,
+  TEXT_CONTRASTS,
   WHEEL_SPEEDS,
   nearestLineHeight,
+  nearestMinimumContrast,
+  clampTextContrast,
   type Settings,
   type SettingsStore,
   type ShellProfile,
@@ -72,6 +86,14 @@ import {
   settingsRow,
   settingsSection,
 } from "./settings_widgets";
+
+/** The text-contrast steps as the picker names them. */
+const TEXT_CONTRAST_LABELS: Readonly<Record<TextContrast, string>> = {
+  none: "None",
+  light: "Light",
+  medium: "Medium",
+  strong: "Strong",
+};
 
 export type SettingsTab =
   | "terminal"
@@ -180,6 +202,9 @@ export interface SettingsPaneOptions {
   agentTools?: AgentToolsStore;
   /** The sources listing behind the Sources tab. Same default and seam. */
   sources?: SourcesStore;
+  /** Restarts a launched source's command (the Sources tab's Restart).
+   *  Absent: no Restart there. */
+  restartSource?: (source: Source) => Promise<void>;
   /** Where the pane attaches. Defaults to document.body. */
   container?: HTMLElement;
   /** Fired after a close so the caller can hand focus back to the terminal. */
@@ -193,6 +218,9 @@ export interface SettingsPaneOptions {
   /** Opens the app's log folder (About tab). Defaults to the app's command;
    *  tests inject one. */
   openLogFolder?: () => Promise<void>;
+  /** The app's version and build commit (About tab). Defaults to the app's
+   *  command; tests inject one. */
+  buildInfo?: () => Promise<BuildInfo>;
   /** The theme files and branding behind the Appearance and About tabs.
    *  Defaults to the app-wide catalogue; tests inject one. */
   themeCatalog?: ThemeCatalogStore;
@@ -243,6 +271,13 @@ export class SettingsPane {
   private readonly brandingCard: BrandingCard;
   private readonly atLaunchPicker: Segmented<AtLaunchMode>;
   private readonly lineHeightPicker: Segmented<number>;
+  private readonly textContrastPicker: Segmented<TextContrast>;
+  private readonly minimumContrastPicker: Segmented<number>;
+  /** Where the live terminal preview mounts, and the preview while the
+   *  Terminal tab shows in an open pane (null otherwise: no renderer, no GL
+   *  context, no subscriptions while it cannot be seen). */
+  private readonly previewSlot: HTMLDivElement;
+  private preview: TermPreview | null = null;
   private readonly fontSizeValue: HTMLSpanElement;
   private readonly fontSizeDown: HTMLButtonElement;
   private readonly fontSizeUp: HTMLButtonElement;
@@ -573,6 +608,40 @@ export class SettingsPane {
     });
     this.lineHeightPicker.element.dataset.setting = "lineHeight";
     appearance.card.appendChild(settingsRow("Line height", this.lineHeightPicker.element));
+    this.textContrastPicker = new Segmented<TextContrast>({
+      label: "Text contrast",
+      options: TEXT_CONTRASTS.map((c) => ({ value: c, label: TEXT_CONTRAST_LABELS[c] })),
+      value: "strong",
+      onChange: (c) => void this.store.update({ textContrast: c }),
+    });
+    this.textContrastPicker.element.dataset.setting = "textContrast";
+    appearance.card.appendChild(
+      settingsRow(
+        "Text contrast",
+        this.textContrastPicker.element,
+        "How crisp glyph edges are. Stronger thins light text on dark backgrounds; thin faces at small sizes " +
+          "may read better with less. Has no effect where terminals fall back to drawing without the GPU.",
+      ),
+    );
+    this.minimumContrastPicker = new Segmented<number>({
+      label: "Minimum contrast",
+      options: MINIMUM_CONTRASTS.map((c) => ({ value: c, label: c === 1 ? "Off" : `${c}:1` })),
+      value: 1,
+      onChange: (c) => void this.store.update({ minimumContrast: c }),
+    });
+    this.minimumContrastPicker.element.dataset.setting = "minimumContrast";
+    appearance.card.appendChild(
+      settingsRow(
+        "Minimum contrast",
+        this.minimumContrastPicker.element,
+        "Text whose colour is too close to its background is drawn lighter or darker until it reaches this ratio.",
+      ),
+    );
+    // The live preview's slot: the preview itself exists only while this
+    // tab is showing (see syncPreview).
+    this.previewSlot = document.createElement("div");
+    this.previewSlot.className = "chappa-term-preview-slot";
+    appearance.card.appendChild(settingsBlock(this.previewSlot));
 
     // --- Appearance tab ------------------------------------------------------
     // The app's colours and spacing. Security prompts and banners keep their
@@ -735,6 +804,7 @@ export class SettingsPane {
     this.sources = new SourcesSection({
       store: opts.sources ?? sourcesStore,
       modalContainer: opts.container,
+      ...(opts.restartSource ? { restart: opts.restartSource } : {}),
     });
     this.panels.get("sources")!.appendChild(this.sources.element);
 
@@ -767,8 +837,27 @@ export class SettingsPane {
     const openLogsRow = document.createElement("div");
     openLogsRow.append(openLogs, openLogsNote);
     diagnostics.card.appendChild(settingsRow("Log folder", openLogsRow));
+    // The version and the commit it was built from, so two installed builds
+    // can be told apart (the log's start line carries the same).
+    const version = settingsSection("Version");
+    const versionText = document.createElement("span");
+    versionText.dataset.role = "buildVersion";
+    versionText.style.cssText = "font:var(--ui-size-small) var(--ui-font-mono);user-select:text;";
+    versionText.textContent = "…";
+    version.card.appendChild(settingsRow("Build", versionText));
+    // Read through a promise chain so a missing command, an odd answer (or a
+    // test that never wired one) only leaves the text unknown.
+    void Promise.resolve()
+      .then(() => (opts.buildInfo ?? buildInfo)())
+      .then((info: Partial<BuildInfo> | null | undefined) => {
+        if (typeof info?.version !== "string" || typeof info.commit !== "string") throw new Error("no build info");
+        versionText.textContent = `${info.version} (commit ${info.commit})`;
+      })
+      .catch(() => {
+        versionText.textContent = "unknown";
+      });
     this.brandingCard = new BrandingCard(opts.themeCatalog);
-    this.panels.get("about")!.append(this.brandingCard.element, diagnostics.element);
+    this.panels.get("about")!.append(this.brandingCard.element, version.element, diagnostics.element);
 
     const column = document.createElement("div");
     column.className = "chappa-settings-column";
@@ -824,6 +913,26 @@ export class SettingsPane {
       this.panels.get(id)!.hidden = !selected;
     }
     if (remember) writeTab(tab);
+    this.syncPreview();
+  }
+
+  /** The live preview exists exactly while the pane is open on the Terminal
+   *  tab: built when that starts, disposed (renderer, GL context and
+   *  subscriptions released) when the pane closes or another tab shows. */
+  private syncPreview(): void {
+    const want = this.opened && this.tab === "terminal";
+    if (want && !this.preview) {
+      this.preview = new TermPreview({ settings: this.store });
+      this.previewSlot.appendChild(this.preview.element);
+    } else if (!want && this.preview) {
+      this.preview.dispose();
+      this.preview = null;
+    }
+  }
+
+  /** The live preview while it exists (tests observe its lifecycle). */
+  get termPreview(): TermPreview | null {
+    return this.preview;
   }
 
   /** Open the pane — on `tab` when given (a deep link), else on the tab used
@@ -842,6 +951,7 @@ export class SettingsPane {
     this.security.activate();
     this.timers.activate();
     this.themeSection.activate();
+    this.syncPreview();
     this.wrap.style.display = "flex";
     document.addEventListener("keydown", this.escape, true);
   }
@@ -853,6 +963,7 @@ export class SettingsPane {
     document.removeEventListener("keydown", this.escape, true);
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.syncPreview();
     this.agents.deactivate();
     this.sources.deactivate();
     this.security.deactivate();
@@ -893,6 +1004,8 @@ export class SettingsPane {
     this.commandNoticePicker.dispose();
     this.atLaunchPicker.dispose();
     this.lineHeightPicker.dispose();
+    this.textContrastPicker.dispose();
+    this.minimumContrastPicker.dispose();
     this.agents.dispose();
     this.sources.dispose();
     this.security.dispose();
@@ -931,6 +1044,8 @@ export class SettingsPane {
     // An off-ladder stored value (hand-edited config; Rust round-trips those)
     // displays as its nearest step — the store keeps the exact number.
     this.lineHeightPicker.setValue(nearestLineHeight(s.lineHeight));
+    this.textContrastPicker.setValue(clampTextContrast(s.textContrast));
+    this.minimumContrastPicker.setValue(nearestMinimumContrast(s.minimumContrast));
     this.fontSizeValue.textContent = `${s.fontSize} px`;
     this.fontSizeDown.disabled = s.fontSize <= FONT_SIZE_MIN;
     this.fontSizeUp.disabled = s.fontSize >= FONT_SIZE_MAX;

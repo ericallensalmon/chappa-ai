@@ -54,10 +54,13 @@ pub mod labels;
 pub mod links;
 pub mod manifest;
 pub mod owner_updates;
+pub mod start_exit;
 pub mod store;
 pub mod verdicts;
 
 use issue_keys::IssueKeys;
+use start_exit::{exit_text, failed_start};
+pub use start_exit::{ExitOutcome, OutputTail, START_RETRY_DELAY};
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
@@ -307,6 +310,16 @@ struct SourceState {
     folder_changed: bool,
     /// Watches that folder while it runs (dropped on relaunch).
     folder_watch: Option<project_model::watcher::RestartWatcher>,
+    /// This launch passed the identity check: an exit from here on is not
+    /// a failed start.
+    answered: bool,
+    /// When this launch was prepared; an exit before it answered and within
+    /// [`READY_TIMEOUT`] of this is a failed start.
+    started_at: Option<Instant>,
+    /// A failed start asked for one more start; the next launch is it.
+    retry_pending: bool,
+    /// This launch is that one more start: another failed start is final.
+    retried: bool,
 }
 
 impl SourceState {
@@ -1305,8 +1318,6 @@ impl Sources {
         command: &str,
         runner: bool,
     ) -> Result<LaunchEnv, String> {
-        let port = free_loopback_port()?;
-        let addr = format!("127.0.0.1:{port}");
         let token = identity::new_token_hex()?;
         let proof_key = if runner {
             Some(person_gate::proof::new_launch_key().map_err(|e| e.to_string())?)
@@ -1315,8 +1326,13 @@ impl Sources {
         };
         let key = SourceStore::launched_key(project_path, command);
         let reserved;
+        let addr;
         {
             let mut inner = self.lock();
+            // Picked under the lock, so a source prepared at the same time
+            // sees this one's address before it picks its own.
+            let port = launch_port(&reserved_ports(&inner, 0))?;
+            addr = format!("127.0.0.1:{port}");
             reserved = reserved_ports(&inner, port);
             let origin = Origin::Launched {
                 project_id,
@@ -1334,8 +1350,16 @@ impl Sources {
             state.generation += 1;
             state.origin = origin;
             state.status = SourceStatus::Starting;
-            state.last_error = None;
+            let previous_error = state.last_error.take();
             state.trusted = false;
+            // The error of a failed start stays up while its one more start
+            // runs, so the person sees why it is starting again.
+            if state.retry_pending {
+                state.last_error = previous_error;
+            }
+            state.retried = std::mem::take(&mut state.retry_pending);
+            state.answered = false;
+            state.started_at = Some(Instant::now());
             state.owner_sent.clear();
             // What this launch runs is read for it (`set_launch_content`).
             state.launch_content = None;
@@ -1453,6 +1477,13 @@ impl Sources {
         spec.command = program;
         spec.args = args;
         spec.env.extend(env);
+        // What it runs as the trust shows it (never the env: it holds the
+        // token), so a start that fails can be read next to its exit.
+        log::info!(
+            "[sources] {key}: starting {:?} in {}",
+            source.words,
+            cwd.display()
+        );
         self.set_launch_content(project_path, command, content);
         Ok(())
     }
@@ -1629,6 +1660,9 @@ impl Sources {
                 return;
             };
             state.generation += 1;
+            // Stopped (or failed to spawn): a start owed to a failed start
+            // is not owed any more, and the next start is a fresh one.
+            state.retry_pending = false;
             state.status = SourceStatus::Down;
             state.last_error = Some(format!("the source process {reason}"));
             for view in state.views.values_mut() {
@@ -1637,6 +1671,60 @@ impl Sources {
         }
         self.notify();
         self.emit_sources();
+    }
+
+    /// The source's process exited on its own (not stopped), with `code`
+    /// and the last lines of its output (`tail`). Its worker ends at once,
+    /// so a start that failed is said right away instead of after the whole
+    /// identity wait. A process that exits before it answered the identity
+    /// check, within [`READY_TIMEOUT`] of its start, failed to start: the
+    /// first time the caller is told to start it once more after
+    /// [`START_RETRY_DELAY`] ([`ExitOutcome::Retry`]), when the caller can
+    /// (`retry_allowed`: not when the command restarts itself anyway by its
+    /// `auto_restart`, or cannot be started again from where it is).
+    /// Start, exit and tail go to the app log.
+    pub fn process_exited(
+        &self,
+        project_path: &Path,
+        command: &str,
+        code: Option<i32>,
+        tail: &OutputTail,
+        retry_allowed: bool,
+    ) -> ExitOutcome {
+        let key = SourceStore::launched_key(project_path, command);
+        let outcome;
+        {
+            let mut inner = self.lock();
+            Self::release_stack_folder(&mut inner, &key);
+            let Some(state) = inner.sources.get_mut(&key) else {
+                return ExitOutcome::Down;
+            };
+            let early = failed_start(state.answered, state.started_at.map(|t| t.elapsed()));
+            outcome = if early && !state.retried && retry_allowed {
+                ExitOutcome::Retry
+            } else {
+                ExitOutcome::Down
+            };
+            let text = exit_text(code, early, outcome, state.retried, tail);
+            if early {
+                log::warn!("[sources] {key}: {text}");
+            } else {
+                log::info!("[sources] {key}: {text}");
+            }
+            state.generation += 1;
+            state.retry_pending = outcome == ExitOutcome::Retry;
+            state.status = match outcome {
+                ExitOutcome::Retry => SourceStatus::Starting,
+                ExitOutcome::Down => SourceStatus::Down,
+            };
+            state.last_error = Some(text);
+            for view in state.views.values_mut() {
+                view.refreshing = false;
+            }
+        }
+        self.notify();
+        self.emit_sources();
+        outcome
     }
 
     /// A launched source whose project was removed from the app: its worker
@@ -2115,7 +2203,14 @@ impl Sources {
                 return RunEnd::Cancelled;
             }
             match client.verify() {
-                Ok(()) => break,
+                Ok(()) => {
+                    let mut inner = self.lock();
+                    match inner.sources.get_mut(key) {
+                        Some(state) if !state.cancelled(generation) => state.answered = true,
+                        _ => return RunEnd::Cancelled,
+                    }
+                    break;
+                }
                 Err(SourceError::Unreachable(why)) => {
                     if matches!(origin, Origin::Attached { .. }) {
                         self.set_down(
@@ -3693,7 +3788,28 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         launch_content: None,
         folder_changed: false,
         folder_watch: None,
+        answered: false,
+        started_at: None,
+        retry_pending: false,
+        retried: false,
     }
+}
+
+/// A loopback port for a new launch that is none of `taken` (the app's own
+/// ports and every address already handed to a source). Ports are released
+/// before the source binds them, so two sources started back to back could
+/// otherwise be handed the same one and the slower one fail to bind.
+fn launch_port(taken: &[u16]) -> Result<u16, String> {
+    let mut last = 0;
+    for _ in 0..16 {
+        last = free_loopback_port()?;
+        if !taken.contains(&last) {
+            return Ok(last);
+        }
+    }
+    Err(format!(
+        "cannot pick a loopback port: the system kept handing out port {last}, which another source already has"
+    ))
 }
 
 /// Bind an ephemeral loopback port and release it. The source binds the same

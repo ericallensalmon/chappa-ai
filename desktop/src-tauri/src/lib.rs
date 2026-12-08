@@ -11,6 +11,14 @@ pub mod appearance;
 pub mod boundary;
 #[cfg(test)]
 mod branding_build;
+// Build-time code, run only by build.rs (so it lives outside `src/`, which
+// is what the app runs); here only for its tests, which leave the git
+// runner unused.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../build/commit.rs"]
+mod build_commit;
+pub mod build_info;
 pub mod caller;
 mod commands;
 pub mod control_http;
@@ -377,6 +385,10 @@ pub fn run() {
                 log_dir.clone(),
                 cfg!(debug_assertions),
             )))?;
+            log::info!(
+                "starting version {}",
+                build_info::describe(&app.package_info().version.to_string(), build_info::COMMIT)
+            );
             app.manage(app_log::LogDir(log_dir));
             Ok(())
         });
@@ -404,6 +416,7 @@ pub fn run() {
         commands::write_clipboard_text,
         app_log::open_log_folder,
         app_log::error_detail,
+        build_info::build_info,
         commands::search,
         commands::search_nav,
         commands::close_terminal,
@@ -527,6 +540,7 @@ pub fn run() {
         commands::write_clipboard_text,
         app_log::open_log_folder,
         app_log::error_detail,
+        build_info::build_info,
         commands::search,
         commands::search_nav,
         commands::close_terminal,

@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CELL_FLAGS, type CellStore, type Frame, type FrameCursor, type Range, type RowSpan } from "./protocol";
 import type { AtlasSlot } from "./atlas";
+import { ContrastCache, contrastRatio } from "./contrast";
 import {
   buildBgFrameRects,
   buildCursorRects,
@@ -667,5 +668,87 @@ describe("WebGLRenderer (headless mock GL)", () => {
     expect(mock2d.measureText).toHaveBeenCalled();
     expect(mockGl.texSubImage3D).toHaveBeenCalled();
     renderer.dispose();
+  });
+});
+
+describe("text contrast", () => {
+  it("the glyph shader takes its coverage exponent from a uniform", () => {
+    expect(GLYPH_FRAG_SRC).toContain("uniform float u_coverage_exp;");
+    expect(GLYPH_FRAG_SRC).toContain("a = pow(a, u_coverage_exp);");
+    expect(GLYPH_FRAG_SRC).not.toContain("1.45");
+  });
+
+  it("builds glyph and decoration colours through the minimum-contrast memo", () => {
+    const LOW = 0x303030ff; // a dark grey on the dark default background
+    const cells = store(2, 1);
+    put(cells, 0, 0, 0x41, LOW, DEFAULT_BG, CELL_FLAGS.underline);
+    const plain = new Float32Array(2 * GLYPH_FLOATS);
+    writeGlyphCells(plain, cells, [span(0, 0, 2)], hitAtlas(), 2048, M1, []);
+    expect(plain[9]).toBeCloseTo(0x30 / 255, 5);
+    const raised = new Float32Array(2 * GLYPH_FLOATS);
+    writeGlyphCells(raised, cells, [span(0, 0, 2)], hitAtlas(), 2048, M1, [], new ContrastCache(4.5));
+    const r = Math.round(raised[9] * 255);
+    const drawn = ((r << 24) | (r << 16) | (r << 8) | 0xff) >>> 0;
+    expect(contrastRatio(drawn, DEFAULT_BG)).toBeGreaterThanOrEqual(4.5);
+    const decor = new Float32Array(2 * RECT_FLOATS);
+    writeDecorCells(decor, cells, [span(0, 0, 2)], M1, new ContrastCache(4.5));
+    expect(decor[4]).toBeCloseTo(raised[9], 5);
+  });
+
+  it("hidden cells keep their background but draw no glyph or decoration", () => {
+    const cells = store(1, 1);
+    put(cells, 0, 0, 0x41, DEFAULT_FG, RED, CELL_FLAGS.hidden | CELL_FLAGS.underline);
+    const glyphs = new Float32Array(GLYPH_FLOATS).fill(9);
+    writeGlyphCells(glyphs, cells, [span(0, 0, 1)], hitAtlas(), 2048, M1, []);
+    expect(glyphs[2]).toBe(0);
+    const decor = new Float32Array(RECT_FLOATS).fill(9);
+    writeDecorCells(decor, cells, [span(0, 0, 1)], M1);
+    expect(decor[2]).toBe(0);
+    const bg = new Float32Array(RECT_FLOATS);
+    writeBgCells(bg, cells, [span(0, 0, 1)], DEFAULT_BG, M1);
+    expect(bg[2]).toBe(10);
+  });
+
+  it("sets the exponent uniform live and redraws without re-rasterizing", () => {
+    mockGl.getUniformLocation = vi.fn((_p: unknown, name: string) => name);
+    const container = document.createElement("div");
+    const renderer = new WebGLRenderer({ container, cellW: 8, cellH: 14, dpr: 1, baseline: 11, fontFamily: "JetBrains Mono", fontSize: 14 });
+    const uniform1f = mockGl.uniform1f as ReturnType<typeof vi.fn>;
+    const cells = store(2, 1);
+    put(cells, 0, 0, 0x41);
+    renderer.apply(makeFrame({ store: cells, kind: "full", rows: [span(0, 0, 2)] }), cells);
+    expect(uniform1f).toHaveBeenCalledWith("u_coverage_exp", 1.45);
+
+    uniform1f.mockClear();
+    (mockGl.texSubImage3D as ReturnType<typeof vi.fn>).mockClear();
+    const draws = mockGl.__draws as { instanceCount: number }[];
+    draws.length = 0;
+    renderer.setTextStyle({ coverageExponent: 1.15, minimumContrast: 1 });
+    expect(uniform1f).toHaveBeenCalledWith("u_coverage_exp", 1.15);
+    expect(draws.length).toBeGreaterThan(0);
+    expect(mockGl.texSubImage3D).not.toHaveBeenCalled();
+
+    // The same style again changes nothing and draws nothing.
+    draws.length = 0;
+    renderer.setTextStyle({ coverageExponent: 1.15, minimumContrast: 1 });
+    expect(draws.length).toBe(0);
+
+    // A new minimum contrast re-uploads every row's instances.
+    const subData = mockGl.__subData as SubDataRecord[];
+    subData.length = 0;
+    renderer.setTextStyle({ coverageExponent: 1.15, minimumContrast: 4.5 });
+    expect(draws.length).toBeGreaterThan(0);
+    expect(subData.length).toBeGreaterThan(0);
+    renderer.dispose();
+  });
+
+  it("hands its context back on dispose", () => {
+    const loseContext = vi.fn();
+    mockGl.getExtension = vi.fn((name: string) => (name === "WEBGL_lose_context" ? { loseContext } : null));
+    const container = document.createElement("div");
+    const renderer = new WebGLRenderer({ container, cellW: 8, cellH: 14, dpr: 1, baseline: 11, fontFamily: "JetBrains Mono", fontSize: 14 });
+    renderer.dispose();
+    expect(loseContext).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("canvas")).toBeNull();
   });
 });

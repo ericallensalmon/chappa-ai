@@ -3056,12 +3056,17 @@ describe("App project terminals", () => {
     d.applyBell(bellEvent(700));
     expect(calls.osNotify).toEqual([["shell", "Bell"]]);
 
-    // "re-opening shows them again" — with the badge it earned while hidden.
+    // The badge it earned while hidden is there until it is looked at…
+    const entries = (app as unknown as { entries: Map<number, RailEntry> }).entries;
+    expect(entries.get(701)!.bell).toBe(true);
+    // …and "re-opening shows them again": switching back fronts the project's
+    // remembered pane, this terminal, and being shown clears the badge.
     await app.openProject(1);
     await FLUSH();
     const rows = termRows(root);
     expect(rows.length).toBe(1);
-    expect(rows[0].querySelector(".chappa-rail-bell")).not.toBeNull();
+    expect((app as unknown as { activeId: number | null }).activeId).toBe(701);
+    expect(entries.get(701)!.bell).toBe(false);
     panelDispose(app);
     root.remove();
   });
@@ -3260,15 +3265,13 @@ describe("App multi-project rail", () => {
     // Its row shows the status it earned in the background…
     const chappaAiRow = projectRows(root)[0];
     expect(chappaAiRow.querySelector(".chappa-status-pill")?.textContent).toBe("exited");
-    // …the CARD badge persists until activation, while health (now the
-    // summary) shows no aggregated badge of its own.
-    expect(chappaAiRow.querySelector<HTMLElement>(".chappa-process-bell")!.style.display).toBe("inline");
+    // …and the switch fronted chappa-ai's remembered pane, its `server`
+    // terminal: being shown is activation, which clears the CARD badge (the
+    // rule). Health (now the summary) shows no aggregated badge of its own.
+    expect((app as unknown as { activeId: number | null }).activeId).toBe(1);
+    expect(chappaAiRow.querySelector<HTMLElement>(".chappa-process-bell")!.style.display).toBe("none");
     expect(summaries(root)[0].querySelector(".chappa-project-summary-name")?.textContent).toBe("health");
     expect(summaries(root)[0].querySelector<HTMLElement>(".chappa-rail-bell")!.style.display).toBe("none");
-
-    // Activating the badged card finally clears it (the rule).
-    click(chappaAiRow);
-    expect(chappaAiRow.querySelector<HTMLElement>(".chappa-process-bell")!.style.display).toBe("none");
     panelDispose(app);
     root.remove();
   });
@@ -5435,9 +5438,9 @@ describe("App agents", () => {
     await app.mount();
     await app.openProject(1);
     await FLUSH();
-    const resp = await app.spawnAgent(3);
+    const resp = await app.spawnAgent(3, 1);
     await FLUSH();
-    // The request named the expanded project and the entry remembers it.
+    // The request named the project and the entry remembers it.
     const req = (api.spawnAgent as ReturnType<typeof vi.fn>).mock.calls[0][0] as ipc.SpawnAgentRequestDto;
     expect(req.project_id).toBe(1);
     const agentId = resp!.term_id;
@@ -5782,7 +5785,7 @@ describe("App project AGENTS section", () => {
     const { root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
-    const resp = await app.spawnAgent(3);
+    const resp = await app.spawnAgent(3, 1);
     await FLUSH();
     const agentId = resp!.term_id;
 
@@ -5827,7 +5830,7 @@ describe("App project AGENTS section", () => {
     const { root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
-    await app.spawnAgent(3);
+    await app.spawnAgent(3, 1);
     await FLUSH();
     expect(agentRows(root).length).toBe(1);
     expect(railRows(root).some((r) => r.classList.contains("agent"))).toBe(false);
@@ -5887,7 +5890,7 @@ describe("App project AGENTS section", () => {
     root.remove();
   });
 
-  it("the section spawner spawns with THAT project's id; the workspace spawner keeps its current binding", async () => {
+  it("the section spawner spawns with THAT project's id; the workspace spawner adds an unbound workspace agent", async () => {
     const { api, root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
@@ -5917,17 +5920,24 @@ describe("App project AGENTS section", () => {
     expect(agentsSection(root).querySelector<HTMLElement>(".chappa-new-agent-menu")!.style.display).toBe("none");
     const wsMenu = root.querySelector<HTMLElement>(".chappa-workspace-agents .chappa-new-agent-menu")!;
     expect(wsMenu.style.display).toBe("block");
-    // The workspace spawner keeps the binding (the expanded project,
-    // via its fallback chain) — the same id, a different code path.
+    // The workspace spawner adds a WORKSPACE agent: no project, even with
+    // one expanded — it must not land in whichever project is open.
     wsMenu.querySelector<HTMLButtonElement>(".chappa-new-agent-option")!.click();
     await FLUSH();
     const req2 = (api.spawnAgent as ReturnType<typeof vi.fn>).mock.calls[1][0] as ipc.SpawnAgentRequestDto;
     expect(req2.agent_tool_id).toBe(3);
-    expect(req2.project_id).toBe(1);
-    // Both bound agents listed under the section; both counts follow.
-    expect(agentRows(root).length).toBe(2);
-    expect(agentsSection(root).querySelector(".chappa-subsection-count")?.textContent).toBe("2/2");
-    expect(railRows(root).some((r) => r.classList.contains("agent"))).toBe(false);
+    expect(req2.project_id ?? null).toBeNull();
+    // The section keeps only its own agent; the new one sits in the
+    // workspace AGENTS list, unbound.
+    expect(agentRows(root).length).toBe(1);
+    expect(agentsSection(root).querySelector(".chappa-subsection-count")?.textContent).toBe("1/1");
+    const wsAgents = root.querySelectorAll<HTMLElement>(".chappa-workspace-agent-list .chappa-rail-item");
+    expect(wsAgents.length).toBe(1);
+    const entries = (app as unknown as { entries: Map<number, RailEntry> }).entries;
+    const unbound = [...entries.values()].filter((e) => e.kind === "agent" && e.agent?.projectId === null);
+    expect(unbound.length).toBe(1);
+    // And it is the pane in front, so the switcher names the workspace.
+    expect(root.querySelector(".chappa-project-switcher")?.textContent).toBe("Workspace");
     panelDispose(app);
     root.remove();
   });
@@ -5956,7 +5966,7 @@ describe("App project AGENTS section", () => {
     const { root, app } = await mountedWithProjects();
     await app.openProject(1);
     await FLUSH();
-    const resp = await app.spawnAgent(3);
+    const resp = await app.spawnAgent(3, 1);
     await FLUSH();
     const agentId = resp!.term_id;
     // The badge rule: shown while HIDDEN — activate the mount shell
@@ -5987,6 +5997,246 @@ describe("App project AGENTS section", () => {
     expect(row.querySelector(".chappa-rail-container")).not.toBeNull();
     // No copy of the row in the workspace rail (single render).
     expect(railRows(root).some((r) => r.classList.contains("agent"))).toBe(false);
+    panelDispose(app);
+    root.remove();
+  });
+});
+
+// --- the pane follows the project ----------------------------------
+
+describe("App project switch: the pane follows the project", () => {
+  const PROJECTS: ipc.ProjectInfoDto[] = [
+    { id: 1, name: "alpha", path: "/p/alpha", icon: null, notificationLevel: null },
+    { id: 2, name: "beta", path: "/p/beta", icon: null, notificationLevel: null },
+  ];
+
+  /** Two projects with no commands, an agent tool, and the workspace mount
+   *  shell (900) on screen. */
+  async function twoProjects() {
+    const { api } = projectApi({ projects: PROJECTS });
+    api.openProject = vi.fn(async (id: number) => ({
+      project: PROJECTS.find((p) => p.id === id)!,
+      trustPending: false,
+      trustPrompt: null,
+      trustHash: "h",
+      processes: [],
+    }));
+    const store = new AgentToolsStore({
+      listAgentTools: vi.fn(async () => ({ tools: [dockerTool(3)], machine_mode_types: ["claude", "opencode"] as const })),
+      upsertAgentTool: vi.fn(async (t) => t),
+      deleteAgentTool: vi.fn(async () => {}),
+      parseAgentCommand: vi.fn(async () => ({ tool: emptyAgentTool(), docker_detected: false, warnings: [] })),
+    });
+    await store.load();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, settings: stubSettings().store, agentTools: store, confirm: async () => true });
+    await app.mount();
+    await app.newShell(); // the workspace shell (900)
+    return { api, root, app };
+  }
+
+  type Peek = {
+    activeId: number | null;
+    entries: Map<number, RailEntry>;
+    dropEntry: (id: number, closeViaPanel?: boolean) => void;
+  };
+  const peek = (app: App): Peek => app as unknown as Peek;
+  const switcherText = (root: HTMLElement): string | null | undefined =>
+    root.querySelector(".chappa-project-switcher")?.textContent;
+  const emptyState = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-stack-empty")!;
+  /** Switch by clicking the collapsed project's summary row on the rail. */
+  const switchTo = (root: HTMLElement, name: string): void => {
+    const row = [...summaries(root)].find((r) => r.querySelector(".chappa-project-summary-name")?.textContent === name);
+    click(row!);
+  };
+  /** Whether keyboard focus sits inside terminal `id`'s pane. */
+  const focusIn = (app: App, id: number): boolean => {
+    const focused = document.activeElement;
+    return focused !== null && peek(app).entries.get(id)!.host.contains(focused);
+  };
+  const spawn = async (app: App, projectId: number): Promise<number> => {
+    const id = (await app.spawnAgent(3, projectId))!.term_id;
+    await FLUSH();
+    return id;
+  };
+
+  it("a project with nothing to show takes the other project's agent off screen and out of focus", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const agent = await spawn(app, 1);
+    expect(peek(app).activeId).toBe(agent);
+    peek(app).entries.get(agent)!.panel.focusInput();
+    expect(focusIn(app, agent)).toBe(true);
+
+    await app.openProject(2);
+    await FLUSH();
+    expect(switcherText(root)).toBe("beta");
+    expect(peek(app).activeId).toBeNull();
+    expect(peek(app).entries.get(agent)!.host.classList.contains("active")).toBe(false);
+    expect(focusIn(app, agent)).toBe(false);
+    // The neutral view names the project and asks for a pick.
+    expect(emptyState(root).hidden).toBe(false);
+    expect(emptyState(root).textContent).toContain("beta");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("switching back and forth shows each project's remembered pane, not its newest", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const first = await spawn(app, 1);
+    const second = await spawn(app, 1);
+    app.activate(first); // remembered: the first agent, though the second is newer
+    await app.openProject(2);
+    await FLUSH();
+    const other = await spawn(app, 2);
+
+    switchTo(root, "alpha");
+    expect(switcherText(root)).toBe("alpha");
+    expect(peek(app).activeId).toBe(first);
+    expect(focusIn(app, other)).toBe(false);
+
+    switchTo(root, "beta");
+    expect(peek(app).activeId).toBe(other);
+    expect(focusIn(app, first)).toBe(false);
+
+    app.activate(second);
+    // Activating a pane of the collapsed project brought it forward.
+    expect(switcherText(root)).toBe("alpha");
+    switchTo(root, "beta");
+    switchTo(root, "alpha");
+    expect(peek(app).activeId).toBe(second);
+    expect(emptyState(root).hidden).toBe(true);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a closed remembered pane falls back to the project's top running agent", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const top = await spawn(app, 1);
+    await spawn(app, 1);
+    const remembered = await spawn(app, 1);
+    expect(peek(app).activeId).toBe(remembered);
+    await app.openProject(2);
+    await FLUSH();
+    // The remembered agent goes while its project is in the background.
+    peek(app).dropEntry(remembered, false);
+
+    switchTo(root, "alpha");
+    // The first running row in the AGENTS list, not the newest one.
+    expect(peek(app).activeId).toBe(top);
+    expect(focusIn(app, top)).toBe(true);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("with no remembered pane and no running agent the project shows nothing", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const agent = await spawn(app, 1);
+    const entries = peek(app).entries;
+    entries.set(agent, railReducer(entries.get(agent)!, { type: "status", status: "exited", exitCode: 0 }));
+    await app.openProject(2);
+    await FLUSH();
+    peek(app).dropEntry(agent, false);
+    const late = await spawn(app, 2);
+    entries.set(late, railReducer(entries.get(late)!, { type: "status", status: "exited", exitCode: 0 }));
+
+    switchTo(root, "alpha");
+    expect(peek(app).activeId).toBeNull();
+    expect(focusIn(app, late)).toBe(false);
+    expect(emptyState(root).hidden).toBe(false);
+    expect(emptyState(root).textContent).toContain("alpha");
+    // An exited pane that still exists is still the remembered one.
+    switchTo(root, "beta");
+    expect(peek(app).activeId).toBe(late);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a workspace pane on screen stays when the project has nothing of its own", async () => {
+    const { root, app } = await twoProjects();
+    expect(peek(app).activeId).toBe(900);
+    await app.openProject(1);
+    await FLUSH();
+    expect(peek(app).activeId).toBe(900);
+    await app.openProject(2);
+    await FLUSH();
+    expect(peek(app).activeId).toBe(900);
+    expect(emptyState(root).hidden).toBe(true);
+    expect(switcherText(root)).toBe("Workspace");
+    // Bringing a project's own pane forward names that project again.
+    const agent = await spawn(app, 2);
+    expect(peek(app).activeId).toBe(agent);
+    expect(switcherText(root)).toBe("beta");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a project's remembered pane replaces a workspace pane, which the workspace keeps", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const agent = await spawn(app, 1);
+    app.activate(900); // the workspace shell, while alpha is expanded
+    // The header names whose pane is in front: the workspace's, not alpha's.
+    expect(switcherText(root)).toBe("Workspace");
+    await app.openProject(2);
+    await FLUSH();
+    expect(peek(app).activeId).toBe(900);
+    expect(switcherText(root)).toBe("Workspace");
+    switchTo(root, "alpha");
+    expect(peek(app).activeId).toBe(agent);
+    expect(switcherText(root)).toBe("alpha");
+    // Collapsing to the workspace overview brings the workspace's pane back.
+    app.collapseProject();
+    expect(switcherText(root)).toBe("Project…");
+    expect(peek(app).activeId).toBe(900);
+    expect(focusIn(app, agent)).toBe(false);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("focusing another project's agent from the workspace list expands that project", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const agent = await spawn(app, 1);
+    await app.openProject(2);
+    await FLUSH();
+    // Alpha is collapsed: its agent is listed with the workspace's.
+    const row = [...root.querySelectorAll<HTMLElement>(".chappa-workspace-agent-list .chappa-rail-item")].find(
+      (r) => r.querySelector(".chappa-rail-name")?.textContent === "worker",
+    )!;
+    row.click();
+    expect(peek(app).activeId).toBe(agent);
+    expect(switcherText(root)).toBe("alpha");
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("alpha");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("an open page stays; its back arrow returns to the switched-to project's pane", async () => {
+    const { root, app } = await twoProjects();
+    await app.openProject(1);
+    await FLUSH();
+    const alphaAgent = await spawn(app, 1);
+    await app.openProject(2);
+    await FLUSH();
+    await spawn(app, 2);
+    app.openDashboard();
+    switchTo(root, "alpha");
+    expect(root.querySelector(".chappa-dashboard-open")?.classList.contains("open")).toBe(true);
+    expect(peek(app).activeId).toBeNull();
+    app.closeDashboard();
+    expect(peek(app).activeId).toBe(alphaAgent);
+    expect(switcherText(root)).toBe("alpha");
     panelDispose(app);
     root.remove();
   });
