@@ -2097,7 +2097,7 @@ export type SourceStatusDto = "starting" | "needs_review" | "needs_update" | "up
 /** Where a source comes from: a `source:` command of a project, or a server
  *  started elsewhere that was attached in Settings. */
 export type SourceOriginDto =
-  | { kind: "launched"; project_id: number; project_path: string; command: string }
+  | { kind: "launched"; /** null for a command of the workspace file. */ project_id: number | null; project_path: string; command: string }
   | { kind: "attached"; addr: string; token_file: string };
 
 /** What the trust dialog shows. Trust covers exactly `hash`. */

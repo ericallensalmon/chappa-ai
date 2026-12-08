@@ -7918,6 +7918,14 @@ export class App {
               return origin?.kind === "launched" ? origin.project_id : null;
             },
           },
+          fixes: {
+            command: (sourceId, name) => {
+              const row = this.fixCommandRow(sourceId, name);
+              return row && row.status !== "starting" && row.status !== "running" ? { command: row.command } : null;
+            },
+            runCommand: (sourceId, name) => this.runFixCommand(sourceId, name),
+            engine: { state: () => ipc.containedEngineState(), start: () => ipc.startPodmanMachine() },
+          },
         });
         mount(this.environmentView);
       }
@@ -7933,6 +7941,33 @@ export class App {
       mount(this.needsYouView);
     }
     return this.needsYouView;
+  }
+
+  /** The command an alert's fix names, of the project the stack source is
+   *  launched from (the workspace file's when it belongs to no project):
+   *  the row its ▶ starts. Attached sources have no commands here. */
+  private fixCommandRow(sourceId: string, name: string): { command: string; status: RailStatus } | undefined {
+    const origin = this.sources.byId(sourceId)?.origin;
+    if (origin?.kind !== "launched") return undefined;
+    const projectId: number | null = origin.project_id;
+    return projectId === null ? this.wsCmds.get(name) : this.rowFor(projectId, name);
+  }
+
+  /** An alert's command fix: a confirm that shows the command exactly as
+   *  its row does, then the row's own start (which asks for trust when the
+   *  project's content is not trusted, as the ▶ does). */
+  private async runFixCommand(sourceId: string, name: string): Promise<void> {
+    const row = this.fixCommandRow(sourceId, name);
+    if (!row) {
+      this.showToast(`The command ${name} is not here any more.`, "error");
+      return;
+    }
+    if (!(await confirmDialog(`Run ${name}?\n\n${row.command}`, { okLabel: "Run" }))) return;
+    const origin = this.sources.byId(sourceId)?.origin;
+    if (origin?.kind !== "launched") return;
+    const projectId: number | null = origin.project_id;
+    if (projectId === null) await this.startWorkspace(name);
+    else await this.startProcess(projectId, name);
   }
 
   /** A link from one view into another (a Needs you row, a Work item's PR

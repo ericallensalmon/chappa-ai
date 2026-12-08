@@ -53,6 +53,27 @@ export interface SourceViewDeps {
   now(): number;
   /** A stack's jobs (Environment only): absent where none are offered. */
   jobs?: StackJobsDeps;
+  /** What an alert's fix needs beyond the source's own actions
+   *  (Environment only): absent, command and machine fixes show no button. */
+  fixes?: AlertFixDeps;
+}
+
+/** The app's side of an alert's fix: the existing ways to start a command
+ *  and the podman machine, reached from the alert instead of their rows. */
+export interface AlertFixDeps {
+  /** The command `name` of the project the stack `sourceId` is launched
+   *  from (the workspace file's, for the workspace's stack), when it exists
+   *  and is not starting or running; null otherwise. */
+  command(sourceId: string, name: string): { command: string } | null;
+  /** Start that command the way its row's ▶ does, after a confirm that
+   *  shows its command (trust is asked as on the row). */
+  runCommand(sourceId: string, name: string): Promise<void>;
+  /** Podman's state and starting its stopped machine: the calls Settings ▸
+   *  Agents makes. */
+  engine: {
+    state(): Promise<ipc.ContainedEngineStateDto>;
+    start(): Promise<ipc.ContainedEngineStateDto>;
+  };
 }
 
 export const SOURCE_VIEW_CSS = `
@@ -690,20 +711,31 @@ export class ActionsCell {
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
     try {
-      const api = this.deps.preview ? { run: this.deps.run, preview: this.deps.preview } : { run: this.deps.run };
-      const outcome = await runAction(t.sourceId, t.sourceLabel, t.view, t.key, entry, api, t.owner ? { owner: t.owner } : {});
-      if (!outcome) return;
-      if (outcome.kind === "panel" && entry.action.kind === "panel") {
-        this.deps.openPanel?.({ sourceId: t.sourceId, sourceLabel: t.sourceLabel, label: entry.action.label, endpoint: entry.action.endpoint }, outcome.payload);
-        return;
-      }
-      const text = outcomeText(outcome);
-      if (text) this.deps.say(text, outcome.kind === "uncertain" ? "error" : "info");
-    } catch (e) {
-      this.deps.say(`${entry.action.label}: ${e instanceof Error ? e.message : String(e)}`, "error");
+      await pressAction(this.deps, t, entry);
     } finally {
       if (btn) btn.disabled = actionButtonState(entry).disabled;
     }
+  }
+}
+
+/** Run one judged action the way its button does: `runAction` asks what
+ *  must be asked first (the confirm with the exact command, a note, a
+ *  preview), then the outcome is said or its panel shown. Every action
+ *  button runs through here, and so does an alert's fix, so a fix is
+ *  never a second way to run something. */
+export async function pressAction(deps: SourceViewDeps, t: ActionTarget, entry: ipc.SourceActionDto): Promise<void> {
+  try {
+    const api = deps.preview ? { run: deps.run, preview: deps.preview } : { run: deps.run };
+    const outcome = await runAction(t.sourceId, t.sourceLabel, t.view, t.key, entry, api, t.owner ? { owner: t.owner } : {});
+    if (!outcome) return;
+    if (outcome.kind === "panel" && entry.action.kind === "panel") {
+      deps.openPanel?.({ sourceId: t.sourceId, sourceLabel: t.sourceLabel, label: entry.action.label, endpoint: entry.action.endpoint }, outcome.payload);
+      return;
+    }
+    const text = outcomeText(outcome);
+    if (text) deps.say(text, outcome.kind === "uncertain" ? "error" : "info");
+  } catch (e) {
+    deps.say(`${entry.action.label}: ${e instanceof Error ? e.message : String(e)}`, "error");
   }
 }
 

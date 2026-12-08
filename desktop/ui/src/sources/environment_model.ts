@@ -225,8 +225,133 @@ export interface EnvAlert {
   /** The banner that lists what this alert only counts (`banner`: its
    *  id): the alert links to it instead of repeating the list. */
   banner?: string;
+  /** What fixes it, as the source referred to it (`fix`); see
+   *  {@link EnvFix}. Never set on what another source added. */
+  fix?: EnvFix;
   /** Set when another source added it. */
   from?: EnvFrom;
+}
+
+/** The verbs a fix may name: the ones that change the stack. */
+export const FIX_VERBS = ["up", "start", "stop", "restart", "rebuild", "down"] as const;
+export type FixVerb = (typeof FIX_VERBS)[number];
+
+/** An alert's fix: a reference to something the app already offers, never
+ *  something to run. The app draws a button for it only while what it
+ *  names is offered now, labels that button itself ({@link fixLabel}; a
+ *  source sends no label), and pressing it goes the way the thing it names
+ *  always goes.
+ *
+ *  - `action`: a stack verb, as the button drawn for it now (`key` the
+ *    target it is drawn on: null for the stack, a group or a row id;
+ *    `action` its id, which is the verb or `<component>:<verb>`);
+ *  - `log`: the last job's log, the stack's own `job-log` action;
+ *  - `check`: a component's own data-safety check, on its row (`key` the
+ *    row, `action` always `data-safety-check`);
+ *  - `command`: a command of the stack's project file (or the workspace
+ *    file's), started like its row's ▶ after a confirm with its command;
+ *  - `machine`: the podman machine, started like Settings ▸ Agents does. */
+export type EnvFix =
+  | { kind: "action"; verb: FixVerb; component: string | null; key: string | null; action: string }
+  | { kind: "log"; key: null; action: string }
+  | { kind: "check"; key: string; action: string }
+  | { kind: "command"; command: string }
+  | { kind: "machine" };
+
+/** The job-log action a `log` fix may name. */
+export const JOB_LOG_ACTION = "job-log";
+/** The data-safety check action a `check` fix may name. */
+export const CHECK_ACTION = "data-safety-check";
+/** Most characters of a command name a fix may give. */
+export const FIX_COMMAND_CAP = 100;
+const KEY_RE = /^[A-Za-z0-9._-]{1,40}$/;
+
+/** An alert's `fix` read strictly: anything off the five shapes is no fix
+ *  (the alert still shows). An action's id must be the verb it claims, or
+ *  that verb drawn for one component, so the app's label always says what
+ *  the button runs. */
+export function readFix(v: unknown): EnvFix | undefined {
+  const f = obj(v);
+  if (!f) return undefined;
+  if (f.machine === "podman" && Object.keys(f).length === 1) return { kind: "machine" };
+  const command = str(f.command);
+  if (command !== null) {
+    if (Object.keys(f).length !== 1) return undefined;
+    // Matched exactly against the file's names: refused, never cleaned.
+    if (!command.trim() || command.trim() !== command || [...command].length > FIX_COMMAND_CAP || /\p{Cc}/u.test(command)) return undefined;
+    return { kind: "command", command };
+  }
+  // The target is said outright: null for the stack, else the key.
+  const rawKey = f.key;
+  if (!(rawKey === null || typeof rawKey === "string")) return undefined;
+  const key: string | null = rawKey;
+  const action = str(f.action);
+  if (action === null) return undefined;
+  if (f.log === "job") return key === null && action === JOB_LOG_ACTION ? { kind: "log", key: null, action } : undefined;
+  if (f.check !== undefined) {
+    return f.check === "data-safety" && key !== null && KEY_RE.test(key) && action === CHECK_ACTION ? { kind: "check", key, action } : undefined;
+  }
+  const verb = str(f.verb);
+  if (verb === null || !(FIX_VERBS as readonly string[]).includes(verb)) return undefined;
+  let component: string | null = null;
+  const rawComponent = f.component;
+  if (rawComponent !== undefined && rawComponent !== null) {
+    if (typeof rawComponent !== "string" || !KEY_RE.test(rawComponent)) return undefined;
+    component = rawComponent;
+  }
+  const prefix = action.slice(0, -verb.length - 1);
+  if (action !== verb && !(action.endsWith(`:${verb}`) && KEY_RE.test(prefix))) return undefined;
+  return { kind: "action", verb: verb as FixVerb, component, key, action };
+}
+
+const VERB_LABELS: Record<FixVerb, string> = {
+  up: "Bring up",
+  start: "Start",
+  stop: "Stop",
+  restart: "Restart",
+  rebuild: "Rebuild",
+  down: "Take down",
+};
+
+/** A fix button's label, the app's own words for what it runs: "Start",
+ *  "Restart api", "Run allow-relay". `component` is how the view names the
+ *  component the fix acts on. */
+export function fixLabel(fix: EnvFix, component?: string | null): string {
+  switch (fix.kind) {
+    case "action": {
+      const who = component ?? fix.component;
+      return who ? `${VERB_LABELS[fix.verb]} ${who}` : VERB_LABELS[fix.verb];
+    }
+    case "log":
+      return "Open the job's log";
+    case "check":
+      return component ? `Run ${component}'s data-safety check` : "Run the data-safety check";
+    case "command":
+      return `Run ${fix.command}`;
+    case "machine":
+      return "Start the podman machine";
+  }
+}
+
+/** Whether `block` offers the action a fix names now: drawn on the stack
+ *  (key null), on a group's header, or on a row, with that id. */
+export function fixOffered(block: EnvBlock, fix: EnvFix): boolean {
+  if (fix.kind !== "action" && fix.kind !== "log" && fix.kind !== "check") return false;
+  if (fix.key === null) return block.actionIds.includes(fix.action);
+  const key = fix.key;
+  // A component's check is drawn on its row only.
+  if (fix.kind === "check") return block.groups.some((g) => g.rows.some((r) => r.id === key && r.actionIds.includes(fix.action)));
+  return block.groups.some((g) => (g.id === key && g.actionIds.includes(fix.action)) || g.rows.some((r) => r.id === key && r.actionIds.includes(fix.action)));
+}
+
+/** How the view names the component a verb fix acts on: the row it is
+ *  drawn on, else the row of that name, else the name as sent. */
+export function fixComponentLabel(block: EnvBlock, fix: EnvFix): string | null {
+  const rows = block.groups.flatMap((g) => g.rows);
+  if (fix.kind === "check") return rows.find((r) => r.id === fix.key)?.label ?? fix.key;
+  if (fix.kind !== "action" || fix.component === null) return null;
+  const row = rows.find((r) => r.id === fix.key) ?? rows.find((r) => r.id === fix.component);
+  return row?.label ?? fix.component;
 }
 
 export interface EnvRow {
@@ -453,7 +578,18 @@ function readAlerts(v: unknown): EnvAlert[] {
       state: a.kind === "state",
       fact: a.kind === "fact",
       ...(text(a.banner) ? { banner: text(a.banner) } : {}),
+      ...withFix(readFix(a.fix)),
     }));
+}
+
+const withFix = (fix: EnvFix | undefined): { fix?: EnvFix } => (fix ? { fix } : {});
+
+/** An alert another source added, without its fix: a fix names the
+ *  stack's own buttons, and what was added is run through its source. */
+function withoutFix(a: EnvAlert): EnvAlert {
+  const rest = { ...a };
+  delete rest.fix;
+  return rest;
 }
 
 const chips = (v: unknown): Chip[] => readBadges(v).map((b) => ({ text: b.text, tone: (b.tone ?? "info") as Tone, ...(b.title ? { title: b.title } : {}) }));
@@ -924,7 +1060,7 @@ function addedOf(p: ViewPayload): EnvAdded {
     ...from,
     facts,
     banners: readBanners(body.banners),
-    alerts: readAlerts(body.alerts).map((a) => ({ ...a, componentId: null, state: false, from })),
+    alerts: readAlerts(body.alerts).map((a) => ({ ...withoutFix(a), componentId: null, state: false, from })),
     actionIds: actionIdsOf(body.actions),
     factsLine: factsLine(own).map((f) => ({ ...f, from })),
     statuses: statusBadges(own).map((s) => ({ ...s, from })),

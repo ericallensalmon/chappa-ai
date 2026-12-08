@@ -769,6 +769,21 @@ The view draws it as a header over a dense table:
   banner, "<label>: <state>" each (the first few, then "and N more"), each
   a link to its row. An alert with `kind: "state"` only restates such a
   row's state, so it is not drawn again as an alert line.
+- **Alert fixes**: an alert may carry `fix`, a reference the app turns
+  into a button it labels itself (no label is read from the source), drawn
+  only while what it names is offered now:
+  `{verb, component?, key, action}` names one of the source's own actions
+  as it is drawn (`key` null for the stack's, else a group or row id;
+  `action` the verb, or `<component>:<verb>`; the verb one of `up`,
+  `start`, `stop`, `restart`, `rebuild`, `down`), pressed exactly as that
+  action's button; `{log: "job", key: null, action: "job-log"}` opens the
+  last job's log the same way; `{check: "data-safety", key, action:
+  "data-safety-check"}` runs that row's own data-safety check the same
+  way; `{command}` starts that command of the
+  project (or workspace file) the source is launched from, after a confirm
+  that shows it, like its row's start; `{machine: "podman"}` starts a
+  stopped podman machine the way Settings does. Any other shape, and any
+  fix on what another source adds, shows no button.
 - **Groups**: `groups: [{id, label, actions?}]` in display order, each a
   folding header "<label> (up/deployed up)"; a group's `actions` sit on
   its header. A component whose `group` is not listed shows under "Other".

@@ -467,6 +467,36 @@ fn the_block_names_the_bound_item_and_its_folders() {
         ds["reasons"],
         json!([{ "component": "db", "text": "db has a data-safety check that has not run since it started" }])
     );
+    // Its alert offers the row's own check as its fix, while the row
+    // offers that check.
+    let db_alert = |e: &Value| {
+        e["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["componentId"] == "db" && a["kind"] == "fact")
+            .cloned()
+            .expect("a db data-safety alert")
+    };
+    let e = env(&src);
+    assert_eq!(
+        db_alert(&e)["fix"],
+        json!({ "check": "data-safety", "key": "db", "action": "data-safety-check" })
+    );
+    let db_row = e["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "db")
+        .unwrap();
+    assert!(
+        db_row["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "data-safety-check"),
+        "{db_row}"
+    );
 
     let work = p.work();
     let item = work.join("ABC-1");
@@ -487,6 +517,8 @@ fn the_block_names_the_bound_item_and_its_folders() {
     check(&src, &f.world, &p.dir);
     let ds = env(&src)["dataSafety"].clone();
     assert_eq!(ds["blocksAgents"], true);
+    // Checked and not clean: running the check again is no fix.
+    assert!(db_alert(&env(&src)).get("fix").is_none());
     assert_eq!(
         (ds["bound"]["source"].as_str(), ds["bound"]["key"].as_str()),
         (Some("tracker"), Some("ABC-1"))

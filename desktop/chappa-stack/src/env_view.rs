@@ -44,6 +44,21 @@
 //! `kind: fact`, so the verdict counts the cause once. Every older field is
 //! sent as it was: a view that reads none of these draws what it always did.
 //!
+//! An alert may carry `fix`, what fixes it, for the app to offer as a
+//! button it labels itself: a status script's `{verb, component?}` once
+//! matched to the action drawn for it now, as `{verb, component?, key,
+//! action}` (`key` null for the stack's own actions, else a group or row
+//! id; a verb nothing offers drops the fix, never the alert, and is printed
+//! once); a script's `{command}` as it is, for the app to find in the
+//! project's (or workspace file's) commands; `{machine: "podman"}` on an
+//! unreachable podman engine on its default connection outside Linux,
+//! where a stopped podman machine is the usual cause; and `{log: "job",
+//! key: null, action: "job-log"}` on the last job's alert while the
+//! stack's log action opens that job's log; and `{check: "data-safety",
+//! key: <component>, action: "data-safety-check"}` on a component whose
+//! data-safety check has not run since it started, while its row offers
+//! that check.
+//!
 //! A status script marks its own facts the same way (see
 //! [`stack_core::script`], "Facts and their marks"): its marked facts become
 //! one section per `section` it names, a section of checks one status badge
@@ -63,7 +78,7 @@ use project_model::link_hosts as link_host_rules;
 use stack_core::checks::{format_mb, EngineFacts};
 use stack_core::compose::{parse_utc, uptime_text};
 use stack_core::definition::{ComponentKind, Mode, Severity};
-use stack_core::driver::{ComponentState, ResolvedInstance};
+use stack_core::driver::{ComponentState, EngineKind, ResolvedInstance};
 use stack_core::hosts::HostsCheck;
 use stack_core::placeholders;
 use stack_core::probe::ProbeOutcome;
@@ -1219,14 +1234,27 @@ fn data_safety_alerts(s: &InstanceSafety) -> Vec<Value> {
             .unwrap_or_default();
         // The Data status says it once for the verdict; each line still
         // names its component.
-        out.push(json!({
+        let mut alert = json!({
             "text": format!("{text}{effect}"),
             "severity": severity,
             "componentId": c.id,
             "kind": "fact",
-        }));
+        });
+        // A check that has not run since the component started is fixed by
+        // running it: the row's own check action, kept only while the row
+        // offers it ([`resolve_fixes`]).
+        if c.state == SafetyState::Unscanned && c.has_check {
+            alert["fix"] = data_safety_check_fix(&c.id);
+        }
+        out.push(alert);
     }
     out
+}
+
+/// The fix of a data-safety check that has not run: the component's own
+/// check action, on its row.
+fn data_safety_check_fix(component: &str) -> Value {
+    json!({ "check": "data-safety", "key": component, "action": data_safety::CHECK_ACTION_ID })
 }
 
 /// What one component's data safety has to say, without the policy's
@@ -1295,6 +1323,152 @@ fn data_safety_block(inp: &EnvInputs<'_>) -> Value {
     block
 }
 
+/// Whether starting the podman machine may bring an engine back: podman on
+/// its default connection, on a host where podman runs in a machine VM
+/// (not Linux). The app still shows the button only while it sees a
+/// stopped machine it can start.
+pub fn machine_fix_applies(kind: EngineKind, context: Option<&str>, linux: bool) -> bool {
+    kind == EngineKind::Podman && context.is_none() && !linux
+}
+
+fn machine_may_fix(inp: &EnvInputs<'_>, engine: &str) -> bool {
+    inp.inst
+        .components
+        .values()
+        .find(|c| c.engine.name == engine)
+        .is_some_and(|c| {
+            machine_fix_applies(
+                c.engine.kind,
+                c.engine.context.as_deref(),
+                cfg!(target_os = "linux"),
+            )
+        })
+}
+
+/// Whether `list` offers the endpoint action `id`.
+fn offers_in(list: &[Value], id: &str) -> bool {
+    list.iter()
+        .any(|x| x["kind"] == "endpoint" && x["id"] == id)
+}
+
+/// [`offers_in`] for an `actions` field, which may be missing.
+fn offers(list: &Value, id: &str) -> bool {
+    list.as_array().is_some_and(|a| offers_in(a, id))
+}
+
+/// Where a verb fix of an alert raised by script component `reporter` is
+/// offered right now: the target key (`None` = the stack's own actions, a
+/// group id, or a row id) and the action id, exactly as the button that
+/// runs it is drawn. `None` when nothing offers it.
+fn fix_target(
+    verb: ScriptVerb,
+    component: Option<&str>,
+    reporter: &str,
+    components: &[Value],
+    groups: &[Value],
+    actions: &[Value],
+    sole: bool,
+) -> Option<(Option<String>, String)> {
+    let verb = verb.as_str();
+    let row_offers = |row: &str| {
+        components
+            .iter()
+            .any(|c| c["id"] == row && offers(&c["actions"], verb))
+    };
+    // A script component's verb drawn once: with the stack's actions or on
+    // its group's header, as `<component>:<verb>`.
+    let drawn_once = |c: &str| {
+        let id = script_action_id(c, verb);
+        if offers_in(actions, &id) {
+            return Some((None, id));
+        }
+        groups
+            .iter()
+            .find(|g| offers(&g["actions"], &id))
+            .and_then(|g| g["id"].as_str())
+            .map(|g| (Some(g.to_string()), id))
+    };
+    match component {
+        // The whole stack: its own verb, or, where the script is the stack's
+        // only component and stands in for the stack's verbs, the script's.
+        None => {
+            if offers_in(actions, verb) {
+                Some((None, verb.to_string()))
+            } else if sole {
+                let id = script_action_id(reporter, verb);
+                offers_in(actions, &id).then_some((None, id))
+            } else {
+                None
+            }
+        }
+        Some(c) => {
+            if row_offers(c) {
+                return Some((Some(c.to_string()), verb.to_string()));
+            }
+            let reported = script::row_id(reporter, c);
+            if row_offers(&reported) {
+                return Some((Some(reported), verb.to_string()));
+            }
+            drawn_once(c)
+        }
+    }
+}
+
+/// Match each alert's verb fix to the action that runs it now, or drop the
+/// fix (never the alert) when nothing offers it. The alert then carries
+/// `fix: {verb, component?, key, action}`: what it is, for the app's own
+/// label, and which button it is. Command and machine fixes are the app's
+/// to resolve and pass as they are.
+fn resolve_fixes(
+    alerts: &mut [Value],
+    components: &[Value],
+    groups: &[Value],
+    actions: &[Value],
+    sole: bool,
+) {
+    for a in alerts.iter_mut() {
+        let Some(fix) = a.get("fix").cloned() else {
+            continue;
+        };
+        if fix["check"] == "data-safety" {
+            let row = fix["key"].as_str().unwrap_or_default();
+            let drawn = components
+                .iter()
+                .any(|c| c["id"] == row && offers(&c["actions"], data_safety::CHECK_ACTION_ID));
+            if !drawn {
+                script::note_unused_fix(row, "its data-safety check is not offered now");
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("fix");
+                }
+            }
+            continue;
+        }
+        let Some(verb) = fix["verb"].as_str().and_then(ScriptVerb::parse) else {
+            continue;
+        };
+        let reporter = a["componentId"].as_str().unwrap_or_default().to_string();
+        let component = fix["component"].as_str();
+        match fix_target(
+            verb, component, &reporter, components, groups, actions, sole,
+        ) {
+            Some((key, action)) => {
+                a["fix"]["key"] = key.map(Value::from).unwrap_or(Value::Null);
+                a["fix"]["action"] = action.into();
+            }
+            None => {
+                let what = match component {
+                    Some(c) => format!("`{verb}` is not offered for {c} now"),
+                    None => format!("`{verb}` is not offered for the stack now"),
+                };
+                script::note_unused_fix(&reporter, &what);
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("fix");
+                }
+            }
+        }
+    }
+}
+
 fn alerts(inp: &EnvInputs<'_>, components: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for c in components {
@@ -1332,6 +1506,11 @@ fn alerts(inp: &EnvInputs<'_>, components: &[Value]) -> Vec<Value> {
             if a.restates(&view.facts) {
                 alert["kind"] = "fact".into();
             }
+            // What the script says fixes it, as it said it: matched to what
+            // is offered once every action is placed ([`resolve_fixes`]).
+            if let Some(fix) = &a.fix {
+                alert["fix"] = serde_json::to_value(fix).unwrap_or(Value::Null);
+            }
             out.push(alert);
         }
     }
@@ -1340,11 +1519,15 @@ fn alerts(inp: &EnvInputs<'_>, components: &[Value]) -> Vec<Value> {
         // `kind: fact`: the engine's own fact row is the problem the
         // verdict counts; this line says why.
         if !f.reachable {
-            out.push(json!({
+            let mut alert = json!({
                 "text": format!("{name} is not reachable: {}", f.reason.clone().unwrap_or_default()),
                 "severity": "bad",
                 "kind": "fact",
-            }));
+            });
+            if machine_may_fix(inp, name) {
+                alert["fix"] = json!({ "machine": "podman" });
+            }
+            out.push(alert);
         } else if let (Some(needed), Some(actual)) = (inp.loaded.stack.os_for_engine(name), f.os) {
             if needed != actual {
                 out.push(json!({
@@ -1612,7 +1795,8 @@ pub fn environment(inp: &EnvInputs<'_>, errors: &[(String, String)]) -> Value {
             g
         })
         .collect();
-    let alerts = alerts(inp, &components);
+    let mut alerts = alerts(inp, &components);
+    resolve_fixes(&mut alerts, &components, &groups, &actions, sole);
     let mut freshness = json!({
         "asOf": inp.now_utc,
         "errors": errors.iter().map(|(s, m)| json!({"source": s, "message": m})).collect::<Vec<_>>(),
@@ -1767,8 +1951,18 @@ pub fn decorate_jobs(v: &mut Value, jobs: &crate::lease::JobsView, cx: &JobsCont
             } else {
                 "bad"
             };
+            let mut alert = json!({ "text": text, "severity": severity, "kind": "job" });
+            // Its log says why; the stack's own log action opens it while no
+            // other job holds that action.
+            if jobs.active.is_none() {
+                alert["fix"] = json!({
+                    "log": "job",
+                    "key": null,
+                    "action": crate::server::JOB_LOG_ACTION_ID,
+                });
+            }
             if let Some(alerts) = v.get_mut("alerts").and_then(Value::as_array_mut) {
-                alerts.push(json!({ "text": text, "severity": severity, "kind": "job" }));
+                alerts.push(alert);
             }
         }
         if jobs.active.is_none() {
@@ -1817,5 +2011,89 @@ fn capital(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_podman_on_its_default_connection_outside_linux_may_be_fixed_by_the_machine() {
+        assert!(machine_fix_applies(EngineKind::Podman, None, false));
+        // Linux has no machine; another connection is not the one the app
+        // starts; docker has no machine of the app's.
+        assert!(!machine_fix_applies(EngineKind::Podman, None, true));
+        assert!(!machine_fix_applies(
+            EngineKind::Podman,
+            Some("build-host"),
+            false
+        ));
+        assert!(!machine_fix_applies(EngineKind::Docker, None, false));
+    }
+
+    #[test]
+    fn a_verb_fix_names_only_an_action_that_is_drawn() {
+        let ep = |id: &str| json!({ "kind": "endpoint", "id": id });
+        let components = vec![
+            json!({ "id": "core/auth", "actions": [ep("restart")] }),
+            json!({ "id": "web", "actions": [ep("stop"), { "kind": "terminal", "id": "start" }] }),
+        ];
+        let groups = vec![json!({ "id": "data", "actions": [ep("db:up")] })];
+        let actions = vec![ep("up"), ep("core:stop")];
+        let t = |verb, c: Option<&str>, sole| {
+            fix_target(verb, c, "core", &components, &groups, &actions, sole)
+        };
+        let at = |k: Option<&str>, a: &str| Some((k.map(String::from), a.to_string()));
+        assert_eq!(
+            t(ScriptVerb::Restart, Some("auth"), false),
+            at(Some("core/auth"), "restart")
+        );
+        assert_eq!(
+            t(ScriptVerb::Stop, Some("web"), false),
+            at(Some("web"), "stop")
+        );
+        assert_eq!(
+            t(ScriptVerb::Stop, Some("core"), false),
+            at(None, "core:stop")
+        );
+        assert_eq!(
+            t(ScriptVerb::Up, Some("db"), false),
+            at(Some("data"), "db:up")
+        );
+        assert_eq!(t(ScriptVerb::Up, None, false), at(None, "up"));
+        // The stack's own stop is not offered: a script's stop stands in
+        // for it only where the script is the stack's only component.
+        assert_eq!(t(ScriptVerb::Stop, None, false), None);
+        assert_eq!(t(ScriptVerb::Stop, None, true), at(None, "core:stop"));
+        // Not drawn, or drawn as something other than an endpoint action.
+        assert_eq!(t(ScriptVerb::Start, Some("web"), false), None);
+        assert_eq!(t(ScriptVerb::Restart, Some("billing"), false), None);
+        assert_eq!(t(ScriptVerb::Down, None, false), None);
+    }
+
+    #[test]
+    fn a_data_safety_fix_stays_only_while_its_row_offers_the_check() {
+        let check = json!({ "kind": "endpoint", "id": data_safety::CHECK_ACTION_ID });
+        let components = vec![
+            json!({ "id": "db", "actions": [check] }),
+            json!({ "id": "cache", "actions": [] }),
+        ];
+        let mut alerts = vec![
+            json!({ "text": "db", "componentId": "db", "fix": data_safety_check_fix("db") }),
+            json!({ "text": "cache", "componentId": "cache", "fix": data_safety_check_fix("cache") }),
+            json!({ "text": "gone", "componentId": "gone", "fix": data_safety_check_fix("gone") }),
+        ];
+        resolve_fixes(&mut alerts, &components, &[], &[], false);
+        assert_eq!(
+            alerts[0]["fix"],
+            json!({ "check": "data-safety", "key": "db", "action": "data-safety-check" })
+        );
+        // Negative control: a row without the check, or no row at all,
+        // keeps the alert and loses the fix.
+        for a in &alerts[1..] {
+            assert!(a.get("fix").is_none(), "{a}");
+            assert!(a["text"].is_string());
+        }
     }
 }
