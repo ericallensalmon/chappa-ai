@@ -1522,8 +1522,10 @@ export function resolvePath(base: string | null, text: string): Promise<Resolved
 }
 
 /** Open a file in the configured editor at `line`/`col` (a directory opens
- *  in the file manager). Rejects with the reason it could not. */
-export function openInEditor(path: string, line?: number, col?: number): Promise<void> {
+ *  in the file manager). Rejects with the reason it could not; resolves to a
+ *  note when the file was shown in its folder instead (a type with no Edit
+ *  action under System default), else null. */
+export function openInEditor(path: string, line?: number, col?: number): Promise<string | null> {
   return call("open_in_editor", { path, line: line ?? null, col: col ?? null });
 }
 

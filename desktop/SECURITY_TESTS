@@ -128,6 +128,12 @@ the_fixture_actions_are_judged_called_run_and_journaled
 # Opening files, relays, data shown to token holders, token files.
 default_handler_opens_only_passive_files
 default_handler_refuses_executables_and_launchers @unix
+# A file link outside the passive types gets only the Edit verb, and a type
+# without one is shown in its folder: a click never runs the file.
+a_file_link_outside_the_safe_types_gets_only_the_edit_verb
+a_type_without_an_edit_action_is_revealed_never_opened
+passive_types_open_and_other_platforms_reveal
+an_unregistered_type_reports_no_edit_action @windows
 plans_refuse_public_gateways_and_the_apps_own_ports
 the_relay_listens_only_for_a_trusted_definition_and_never_on_the_apps_port
 launch_env_carries_the_address_token_and_reserved_ports

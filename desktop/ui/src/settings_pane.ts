@@ -545,7 +545,8 @@ export class SettingsPane {
         "Editor",
         this.editorSelect,
         "System default hands the file to the program your OS opens it with, without the line number, " +
-          "and refuses files it would run instead of open.",
+          "and never hands it files it would run: on Windows those open with their Edit action when they have " +
+          "one, and are otherwise shown in their folder.",
       ),
     );
     this.editorTemplate = document.createElement("input");
