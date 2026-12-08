@@ -47,10 +47,15 @@
 //! [`ContentManifest`] is what is kept beside a trust decision so a later
 //! prompt can name what changed: each file's hash and, for text files, a
 //! salted hash per line (never the text), from which the prompt says how
-//! many lines were added and removed. It decides nothing: whether content
-//! is trusted is always the trust hash; a manifest only explains a
-//! mismatch.
+//! many lines were added and removed. Beside it, in its own record, a copy
+//! of each text file's content ([`ContentSet::copies`],
+//! [`crate::content_diff`]) lets the prompt show the changed lines. Neither
+//! decides anything: whether content is trusted is always the trust hash;
+//! a manifest and the copies only explain a mismatch.
 
+use crate::content_diff::{
+    ContentCopies, FileDiff, KeptText, NotKept, COPY_FILE_CAP, COPY_TOTAL_CAP, PROMPT_DIFF_LINES,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1121,6 +1126,49 @@ impl ContentSet {
         }
     }
 
+    /// Copies of the text files of this set as it is trusted, to keep beside
+    /// [`Self::manifest`] (see [`crate::content_diff`]): each text file
+    /// within the caps whose bytes still hash as recorded, in key order
+    /// until [`COPY_TOTAL_CAP`] is reached; the others say why they have
+    /// none. A file that changed since it was hashed is left out: its text
+    /// is not what is trusted.
+    pub fn copies(&self) -> ContentCopies {
+        let mut out = ContentCopies::default();
+        let mut total = 0u64;
+        for (key, state) in &self.entries {
+            let (FileState::File { sha256, bytes }, Some(path)) = (state, self.paths.get(key))
+            else {
+                continue;
+            };
+            let in_package =
+                package_prefix(self.packages.keys().map(String::as_str), key).is_some();
+            let kept = if in_package {
+                KeptText::NotKept {
+                    why: NotKept::Package,
+                }
+            } else if *bytes > COPY_FILE_CAP {
+                KeptText::NotKept {
+                    why: NotKept::Large,
+                }
+            } else if total + bytes > COPY_TOTAL_CAP {
+                KeptText::NotKept {
+                    why: NotKept::OverTotal,
+                }
+            } else {
+                match crate::content_diff::read_text(path, sha256) {
+                    Ok(text) => {
+                        total += text.len() as u64;
+                        KeptText::Text { text }
+                    }
+                    Err(Some(why)) => KeptText::NotKept { why },
+                    Err(None) => continue,
+                }
+            };
+            out.files.insert(key.clone(), kept);
+        }
+        out
+    }
+
     /// What changed from `trusted` to this set, changed files only, in key
     /// order.
     pub fn changes_since(&self, trusted: &ContentManifest) -> Vec<FileChange> {
@@ -1275,15 +1323,18 @@ impl ContentSet {
     }
 
     /// [`Self::prompt_entries`] as data a structured prompt draws: the
-    /// changed files (against `trusted`, packages grouped), every covered
-    /// file outside a package with its state, a row per package, and why
-    /// the set cannot be trusted. Texts are raw (the renderer makes
-    /// control characters visible). `None` when it covers nothing.
+    /// changed files (against `trusted`, packages grouped; each changed file
+    /// outside a package with its line diff, from the decision's `copies`
+    /// when it kept them), every covered file outside a package with its
+    /// state, a row per package, and why the set cannot be trusted. Texts
+    /// are raw (the renderer makes control characters visible). `None` when
+    /// it covers nothing.
     pub fn summary(
         &self,
         what: &str,
         part_of_trust: bool,
         trusted: Option<&ContentManifest>,
+        copies: Option<&ContentCopies>,
     ) -> Option<FilesSummary> {
         if self.is_empty() {
             return None;
@@ -1333,12 +1384,26 @@ impl ContentSet {
                 out.changes.push(ChangedFiles {
                     text: format!("package {label}: {} changed", plural(list.len(), "file")),
                     files: lines,
+                    diff: None,
                 });
             }
+            let mut budget = PROMPT_DIFF_LINES;
             for c in loose {
+                let now = match (self.entries.get(&c.path), self.paths.get(&c.path)) {
+                    (Some(state), Some(path)) => Some((state, path.as_path())),
+                    _ => None,
+                };
                 out.changes.push(ChangedFiles {
                     text: c.describe(),
                     files: Vec::new(),
+                    diff: crate::content_diff::file_diff(
+                        &c.path,
+                        t.files.get(&c.path),
+                        now,
+                        &t.salt,
+                        copies,
+                        &mut budget,
+                    ),
                 });
             }
         }
@@ -1408,6 +1473,10 @@ pub struct ChangedFiles {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// The file's line changes, for a "Show changes" under its row (a
+    /// changed file outside an installed package).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<FileDiff>,
 }
 
 impl FilesSummary {
@@ -1991,17 +2060,19 @@ fn line_hashes(salt: &str, path: &Path) -> Option<Vec<u64>> {
     Some(
         bytes
             .split(|b| *b == b'\n')
-            .map(|line| {
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
-                let mut h = Sha256::new();
-                h.update(salt.as_bytes());
-                h.update(b"\0");
-                h.update(line);
-                let d = h.finalize();
-                u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
-            })
+            .map(|line| line_hash(salt, line.strip_suffix(b"\r").unwrap_or(line)))
             .collect(),
     )
+}
+
+/// The salted hash of one line (without its line break).
+pub(crate) fn line_hash(salt: &str, line: &[u8]) -> u64 {
+    let mut h = Sha256::new();
+    h.update(salt.as_bytes());
+    h.update(b"\0");
+    h.update(line);
+    let d = h.finalize();
+    u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
 }
 
 /// Lines added and removed between two line-hash lists, counted as

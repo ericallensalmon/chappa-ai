@@ -214,7 +214,10 @@ impl StackBaseline {
     }
 }
 
-/// Keep `t`'s files as the trusted ones for the stack in `dir`.
+/// Keep `t`'s files as the trusted ones for the stack in `dir`, with copies
+/// of the text of the files the runner runs on its own (see
+/// [`crate::content_diff`]) so a later prompt can show their line changes.
+/// The copies are a record of their own, which the runner never reads.
 pub fn save_baseline(dir: &Path, t: &DefinitionTrust) -> Result<(), String> {
     crate::gate_store::for_dir(dir)
         .and_then(|g| {
@@ -224,7 +227,15 @@ pub fn save_baseline(dir: &Path, t: &DefinitionTrust) -> Result<(), String> {
                 &StackBaseline::of(t),
             )
         })
+        .and_then(|()| {
+            crate::content_diff::keep_copies(dir, BASELINE_RECORD, &t.unattended.copies())
+        })
         .map_err(|e| e.to_string())
+}
+
+/// The copies kept with the baseline of the stack in `dir`, if any.
+pub fn load_baseline_copies(dir: &Path) -> Option<crate::content_diff::ContentCopies> {
+    crate::content_diff::kept_copies(dir, BASELINE_RECORD)
 }
 
 /// The kept baseline for the stack in `dir`, when there is a readable one.
@@ -283,11 +294,12 @@ pub fn content_prompt(t: &DefinitionTrust, baseline: Option<&StackBaseline>) -> 
 }
 
 /// [`content_prompt`] as data: what the runner runs on its own (part of
-/// the trust, changed ones first against the kept baseline), then what
-/// clicks run (listed only).
+/// the trust, changed ones first against the kept baseline, with line
+/// diffs from its `copies`), then what clicks run (listed only).
 pub fn content_summaries(
     t: &DefinitionTrust,
     baseline: Option<&StackBaseline>,
+    copies: Option<&crate::content_diff::ContentCopies>,
 ) -> Vec<crate::content_trust::FilesSummary> {
     let mut out: Vec<crate::content_trust::FilesSummary> = t
         .unattended
@@ -295,6 +307,7 @@ pub fn content_summaries(
             "Files the stack runs on its own",
             true,
             baseline.map(|b| &b.unattended),
+            copies,
         )
         .into_iter()
         .collect();
@@ -1527,6 +1540,31 @@ stacks:
             "{prompt}"
         );
         assert!(prompt.contains("scripts/up.js"), "{prompt}");
+    }
+
+    #[test]
+    fn a_stack_prompt_shows_the_lines_of_a_changed_file_from_the_copies_kept_with_its_baseline() {
+        crate::gate_store::install_for_tests();
+        let tmp = scripted();
+        let d = tmp.path();
+        let t = definition_trust(d).unwrap().unwrap();
+        save_baseline(d, &t).unwrap();
+        let before = std::fs::read_to_string(d.join("scripts/status.js")).unwrap();
+        std::fs::write(d.join("scripts/status.js"), format!("{before}// more\n")).unwrap();
+        let now = definition_trust(d).unwrap().unwrap();
+        let baseline = load_baseline(d).unwrap();
+        let copies = load_baseline_copies(d).expect("copies are kept with the baseline");
+        let files = content_summaries(&now, Some(&baseline), Some(&copies));
+        let diff = files[0].changes[0].diff.as_ref().unwrap();
+        assert!(!diff.added_only, "{diff:?}");
+        let added: Vec<&str> = diff
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter(|l| l.kind == crate::content_diff::LineKind::Added)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, ["// more"]);
     }
 
     #[test]

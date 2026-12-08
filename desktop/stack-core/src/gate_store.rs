@@ -294,6 +294,17 @@ impl GateProject {
         }
     }
 
+    /// Remove a whole collection (`<collection>/*`); whether it was there.
+    pub fn remove_collection(&self, scope: Scope<'_>, collection: &str) -> Result<bool, GateError> {
+        check_part(collection)?;
+        let dir = self.scope_dir(scope).join(collection);
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(GateError::io(&dir, e)),
+        }
+    }
+
     /// The record names in a collection (`<collection>/<name>`), sorted.
     pub fn list(&self, scope: Scope<'_>, collection: &str) -> Result<Vec<String>, GateError> {
         check_part(collection)?;
