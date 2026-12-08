@@ -3,6 +3,10 @@
 //! through [`stack_core::child_env::no_window`] or it flashes a console
 //! window. This reads the sources of the code that runs inside the app and
 //! fails on a program started without it.
+//!
+//! It covers the crates' `src/`, which is what the app runs. Build scripts
+//! and their helpers under a crate's `build/` folder are out of scope: they
+//! run at build time, on the builder's own checkout, not in the app.
 
 use std::path::{Path, PathBuf};
 

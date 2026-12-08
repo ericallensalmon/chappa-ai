@@ -43,7 +43,7 @@ import type { ActivityNotice, AtLaunchMode, ClipboardWritesMode, Density, ThemeC
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
 import type { ThemeCatalogStore } from "./appearance";
-import { openLogFolder } from "./ipc";
+import { buildInfo, openLogFolder, type BuildInfo } from "./ipc";
 import {
   ACTIVE_ROW_CHOICES,
   ACTIVITY_NOTICES,
@@ -192,6 +192,9 @@ export interface SettingsPaneOptions {
   /** Opens the app's log folder (About tab). Defaults to the app's command;
    *  tests inject one. */
   openLogFolder?: () => Promise<void>;
+  /** The app's version and build commit (About tab). Defaults to the app's
+   *  command; tests inject one. */
+  buildInfo?: () => Promise<BuildInfo>;
   /** The theme files and branding behind the Appearance and About tabs.
    *  Defaults to the app-wide catalogue; tests inject one. */
   themeCatalog?: ThemeCatalogStore;
@@ -726,8 +729,27 @@ export class SettingsPane {
     const openLogsRow = document.createElement("div");
     openLogsRow.append(openLogs, openLogsNote);
     diagnostics.card.appendChild(settingsRow("Log folder", openLogsRow));
+    // The version and the commit it was built from, so two installed builds
+    // can be told apart (the log's start line carries the same).
+    const version = settingsSection("Version");
+    const versionText = document.createElement("span");
+    versionText.dataset.role = "buildVersion";
+    versionText.style.cssText = "font:var(--ui-size-small) var(--ui-font-mono);user-select:text;";
+    versionText.textContent = "…";
+    version.card.appendChild(settingsRow("Build", versionText));
+    // Read through a promise chain so a missing command, an odd answer (or a
+    // test that never wired one) only leaves the text unknown.
+    void Promise.resolve()
+      .then(() => (opts.buildInfo ?? buildInfo)())
+      .then((info: Partial<BuildInfo> | null | undefined) => {
+        if (typeof info?.version !== "string" || typeof info.commit !== "string") throw new Error("no build info");
+        versionText.textContent = `${info.version} (commit ${info.commit})`;
+      })
+      .catch(() => {
+        versionText.textContent = "unknown";
+      });
     this.brandingCard = new BrandingCard(opts.themeCatalog);
-    this.panels.get("about")!.append(this.brandingCard.element, diagnostics.element);
+    this.panels.get("about")!.append(this.brandingCard.element, version.element, diagnostics.element);
 
     const column = document.createElement("div");
     column.className = "chappa-settings-column";

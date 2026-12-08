@@ -693,6 +693,12 @@ repository_aliases_parse_and_bad_or_shared_ones_are_refused
 a_preview_action_runs_only_with_the_question_its_source_wrote_just_now
 a_preview_answer_is_held_to_what_a_prompt_is_held_to
 a_job_summary_is_one_line_of_visible_text_or_nothing
+# The built app's content policy: a release build may not hash styles (the
+# UI adds inline styles while it runs, and a hash in style-src makes the
+# browser drop 'unsafe-inline'), and scripts stay hashed and self-only, never
+# allowed inline or eval'd.
+release_builds_leave_styles_unhashed_and_keep_scripts_strict
+the_csp_check_rejects_inline_scripts_and_a_wider_exemption
 
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs
