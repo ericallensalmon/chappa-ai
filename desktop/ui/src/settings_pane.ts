@@ -44,7 +44,7 @@ import { TermPreview } from "./term/preview";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
 import type { ThemeCatalogStore } from "./appearance";
-import { buildInfo, openLogFolder, type BuildInfo } from "./ipc";
+import { buildInfo, inTauri, openLogFolder, pickDirectory, type BuildInfo } from "./ipc";
 import {
   ACTIVE_ROW_CHOICES,
   ACTIVITY_NOTICES,
@@ -214,6 +214,10 @@ export interface SettingsPaneOptions {
   /** The theme files and branding behind the Appearance and About tabs.
    *  Defaults to the app-wide catalogue; tests inject one. */
   themeCatalog?: ThemeCatalogStore;
+  /** The folder picker behind Sources ▸ Work items' Browse…. Defaults to
+   *  the app's picker inside the app and to none outside it (the field is
+   *  typed then); tests inject one. */
+  pickDirectory?: ((title: string, start?: string) => Promise<string | null>) | null;
 }
 
 interface ProfileRowRefs {
@@ -279,6 +283,8 @@ export class SettingsPane {
   private readonly addName: HTMLInputElement;
   private readonly addCommand: HTMLInputElement;
   private readonly addButton: HTMLButtonElement;
+  /** Sources ▸ Work items: where a work item's own project is created. */
+  private readonly workItemFolder: HTMLInputElement;
 
   /** The Agents tab: its own store, its own list/modal. */
   private readonly agents: AgentsSection;
@@ -757,6 +763,46 @@ export class SettingsPane {
       ...(opts.restartSource ? { restart: opts.restartSource } : {}),
     });
     this.panels.get("sources")!.appendChild(this.sources.element);
+    const workItems = settingsSection(
+      "Work items",
+      "A work item's Create project makes a folder named after its key in this folder, adds it as a project and " +
+        "switches to it. Nothing is written into the folder and nothing runs.",
+    );
+    this.workItemFolder = document.createElement("input");
+    this.workItemFolder.type = "text";
+    this.workItemFolder.spellcheck = false;
+    this.workItemFolder.placeholder = "asked for on first use";
+    this.workItemFolder.style.cssText = `${INPUT_CSS}width:280px;`;
+    this.workItemFolder.dataset.setting = "workItemFolder";
+    this.workItemFolder.addEventListener("change", () => {
+      void this.store.update({ workItemFolder: this.workItemFolder.value.trim() });
+    });
+    const folderControl = document.createElement("div");
+    folderControl.style.cssText = "display:flex;align-items:center;gap:6px;";
+    folderControl.appendChild(this.workItemFolder);
+    const pick = opts.pickDirectory === undefined ? (inTauri() ? pickDirectory : null) : opts.pickDirectory;
+    if (pick) {
+      const browse = document.createElement("button");
+      browse.type = "button";
+      browse.textContent = "Browse…";
+      browse.style.cssText = SMALL_BTN_CSS;
+      browse.dataset.action = "browseWorkItemFolder";
+      browse.addEventListener("click", () => {
+        const start = this.store.get().workItemFolder || undefined;
+        void pick("Choose the folder for work item projects", start).then(async (picked) => {
+          if (picked) await this.store.update({ workItemFolder: picked });
+        });
+      });
+      folderControl.appendChild(browse);
+    }
+    workItems.card.appendChild(
+      settingsRow(
+        "Folder for work item projects",
+        folderControl,
+        "A full path to a folder that exists. Only the item's own folder is created inside it.",
+      ),
+    );
+    this.panels.get("sources")!.appendChild(workItems.element);
 
     // --- Security tab ----------------------------------------------------------
     this.security = new SecuritySection({ settings: this.store });
@@ -996,6 +1042,7 @@ export class SettingsPane {
     this.syncEditor(s.editorCommand);
     this.syncProfiles(s.shellProfiles);
     this.syncExecProfiles(s);
+    if (document.activeElement !== this.workItemFolder) this.workItemFolder.value = s.workItemFolder;
   }
 
   // --- dismissal -----------------------------------------------------------

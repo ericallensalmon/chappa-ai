@@ -640,6 +640,11 @@ pub struct Settings {
     /// pointing it elsewhere only brings the trust prompt for that file.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub workspace_file: String,
+    /// The folder a work item's own project is created in, as
+    /// `<folder>/<KEY>` (its full path; empty = not chosen yet, asked for on
+    /// first use). Only the item's folder is ever created inside it.
+    #[serde(deserialize_with = "deserialize_editor_command")]
+    pub work_item_folder: String,
     /// How long a command gets to stop on its own after Stop (seconds).
     pub command_stop_grace_s: u32,
     /// How long a stack job's pane gets to stop on its own (seconds).
@@ -714,6 +719,7 @@ impl Default for Settings {
             secret_scan_program: String::new(),
             secret_scan_config: String::new(),
             workspace_file: String::new(),
+            work_item_folder: String::new(),
             command_stop_grace_s: default_command_stop_grace_s(),
             job_stop_grace_s: default_job_stop_grace_s(),
             restart_stop_grace_s: default_restart_stop_grace_s(),
@@ -823,6 +829,13 @@ impl Settings {
         }
         if self.workspace_file.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
             self.workspace_file.clear();
+        }
+        let trimmed = self.work_item_folder.trim();
+        if trimmed.len() != self.work_item_folder.len() {
+            self.work_item_folder = trimmed.to_owned();
+        }
+        if self.work_item_folder.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
+            self.work_item_folder.clear();
         }
         if !is_theme_name(&self.theme_name) {
             self.theme_name.clear();
@@ -1577,6 +1590,22 @@ mod tests {
             assert_eq!(s.theme_name, "", "{bad}");
             assert_eq!(s.font_size, 16);
         }
+    }
+
+    #[test]
+    fn work_item_folder_is_trimmed_kept_and_defaults_to_unset() {
+        assert_eq!(Settings::default().work_item_folder, "");
+        let mut s: Settings =
+            serde_json::from_value(serde_json::json!({ "workItemFolder": "  /work/items " }))
+                .unwrap();
+        s.normalize();
+        assert_eq!(s.work_item_folder, "/work/items");
+        let mut s: Settings =
+            serde_json::from_value(serde_json::json!({ "workItemFolder": 7, "fontSize": 16 }))
+                .unwrap();
+        s.normalize();
+        assert_eq!(s.work_item_folder, "");
+        assert_eq!(s.font_size, 16);
     }
 
     #[test]

@@ -693,6 +693,20 @@ repository_aliases_parse_and_bad_or_shared_ones_are_refused
 a_preview_action_runs_only_with_the_question_its_source_wrote_just_now
 a_preview_answer_is_held_to_what_a_prompt_is_held_to
 a_job_summary_is_one_line_of_visible_text_or_nothing
+# A work item's key, text a source sends, becomes a folder name only when it
+# is one plain path segment: no separator, drive, `..`, device name or name
+# Windows trims. A refused key creates nothing, and only the item's own
+# folder is ever created, inside a base folder that already exists.
+a_key_with_a_path_separator_is_refused_not_rewritten
+a_key_naming_a_drive_or_stream_is_refused
+a_dot_or_dot_dot_key_is_refused
+a_windows_device_name_is_refused_in_any_case_and_with_an_extension
+a_trailing_dot_or_space_is_refused
+a_control_character_is_refused_and_shown_escaped
+a_character_windows_forbids_is_refused
+an_overlong_or_empty_key_is_refused
+a_refused_key_creates_nothing
+a_missing_base_folder_is_refused_and_not_created
 # The built app's content policy: a release build may not hash styles (the
 # UI adds inline styles while it runs, and a hash in style-src makes the
 # browser drop 'unsafe-inline'), and scripts stay hashed and self-only, never

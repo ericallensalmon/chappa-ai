@@ -29,6 +29,12 @@
 // the block is checked again or acknowledged. Its agent buttons are disabled
 // by Rust's own verdict, with the reason.
 //
+// A work item can have a project of its own: the row's menu and the detail
+// offer "Create project" (a folder named after the key, in the folder
+// Settings names, added as a project) or, once a project has that folder,
+// "Open project". Rust judges which, and whether the key can be a folder
+// name at all; the app runs it and switches to the project.
+//
 // A source may shape the page (`view_layout.ts`): buttons in its header
 // (the view's own actions), a table of the columns it declares in place of
 // the built-in one (sortable, rows still opening the detail), and up to two
@@ -66,6 +72,7 @@ import {
   shortAge,
   truncate,
   writeFold,
+  type MenuEntry,
   type SourceViewDeps,
 } from "./view_common";
 import { CopyMenu, type CopyData, type CopyRow } from "./copy_menu";
@@ -100,6 +107,38 @@ export interface WorkViewDeps extends SourceViewDeps {
   /** Open another view at an item (a PR chip → the PRs view); false when
    *  that view is not available. */
   openView(view: string, key: string): boolean;
+  /** A work item's own project: what its entry does now, and running it
+   *  (asks for the folder on first use, creates or finds the project,
+   *  switches to it). Absent: no entry. */
+  itemProject?: ItemProjectDeps;
+}
+
+export interface ItemProjectDeps {
+  state(key: string): Promise<ipc.WorkItemProjectDto>;
+  run(key: string): void;
+}
+
+/** The entry's label: Open once a project has the item's folder, else
+ *  Create (unknown counts as Create; running it asks Rust again). */
+export function itemProjectLabel(state: ipc.WorkItemProjectDto | null): string {
+  return state?.state === "open" ? "Open project" : "Create project";
+}
+
+/** The entry's tooltip: where the project is, or why there is none. */
+export function itemProjectTitle(state: ipc.WorkItemProjectDto | null): string {
+  if (!state) return "";
+  switch (state.state) {
+    case "unset":
+      return "Asks for the folder for work item projects first";
+    case "refused":
+      return state.reason;
+    case "open":
+      return `Switch to ${state.project.name} (${state.folder})`;
+    case "add":
+      return `Add ${state.folder} as a project`;
+    case "create":
+      return `Create ${state.folder} and add it as a project`;
+  }
 }
 
 export interface WorkViewInput {
@@ -171,6 +210,8 @@ export const WORK_VIEW_CSS = `
 .chappa-work-detail-safety:empty{display:none;}
 .chappa-work-safety-open{align-self:flex-start;margin-top:4px;border:1px solid var(--ui-bad-border);border-radius:5px;background:var(--ui-bad-bg-strong);color:var(--ui-bad-fg);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:2px 10px;}
 .chappa-work-detail-banners{margin-bottom:10px;}
+.chappa-work-project-bar{display:flex;gap:4px;margin-bottom:10px;}
+.chappa-work-project-bar[hidden]{display:none;}
 .chappa-work-from{margin:12px 0 6px;font:600 var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);text-transform:uppercase;letter-spacing:.04em;}
 .chappa-work-from[hidden]{display:none;}
 .chappa-work-pr[data-how="branch"],.chappa-work-pr[data-how="key in branch"],.chappa-work-pr[data-how="key in title"]{border-style:dashed;}
@@ -394,6 +435,10 @@ export class WorkView {
   private readonly filter: WorkFilter = { assignedOnly: null, text: "" };
   private selected: string | null = null;
   private focused: string | null = null;
+  /** Bumped by every menu request: an answer about the item's project
+   *  that arrives after a newer request (or after the page left) opens
+   *  nothing. */
+  private menuAsk = 0;
   /** A focus asked for before the data arrived. */
   private pendingFocus: string | null = null;
   private input: WorkViewInput | null = null;
@@ -498,6 +543,7 @@ export class WorkView {
 
   setActive(active: boolean): void {
     if (!active) {
+      this.menuAsk++;
       this.menu.close();
       this.copy.close();
     }
@@ -549,6 +595,12 @@ export class WorkView {
     const el = this.layout.table ? this.lrows.get(row.id)?.lr.el : this.rows.get(row.id)?.el;
     el?.scrollIntoView?.({ block: "nearest" });
     return true;
+  }
+
+  /** The project list changed: the open detail labels its item's project
+   *  entry again (a menu asks each time it opens). */
+  projectsChanged(): void {
+    this.detail.refreshProject();
   }
 
   dispose(): void {
@@ -852,11 +904,27 @@ export class WorkView {
   }
 
   private toggleMenuOf(row: WorkRow | null, btn: HTMLButtonElement): void {
-    const input = this.input;
-    if (!row || !input) return;
-    const targets = rowTargets(row, input.sources);
-    const entries = [{ label: "Open details", run: () => this.select(row.id) }];
-    this.menu.toggle(row.id, btn, entries, targets, versionOf(targets.flatMap(asked), input.versions));
+    if (!row || !this.input) return;
+    const ask = ++this.menuAsk;
+    const open = (more: MenuEntry[]): void => {
+      const input = this.input;
+      if (!input || ask !== this.menuAsk) return;
+      const targets = rowTargets(row, input.sources);
+      const entries = [{ label: "Open details", run: () => this.select(row.id) }, ...more];
+      this.menu.toggle(row.id, btn, entries, targets, versionOf(targets.flatMap(asked), input.versions));
+    };
+    const project = this.deps.itemProject;
+    // A second click closes the open menu at once; without the project
+    // entry there is nothing to ask first.
+    if (!project || this.menu.key === row.id) {
+      open([]);
+      return;
+    }
+    const key = row.key;
+    void project.state(key).then(
+      (state) => state,
+      () => null,
+    ).then((state) => open([{ label: itemProjectLabel(state), title: itemProjectTitle(state), run: () => project.run(key) }]));
   }
 
   private paintRow(r: RowRefs, row: WorkRow, input: WorkViewInput): void {
@@ -982,6 +1050,11 @@ class WorkDetail {
   private readonly sections: SectionsBlock;
   private readonly extras: HTMLElement;
   private readonly extraBlocks = new Map<string, ExtraBlock>();
+  /** The item's project entry (Create project / Open project). */
+  private readonly projectBtn: HTMLButtonElement;
+  /** The key the entry's label was last asked for. */
+  private projectKey: string | null = null;
+  private projectAsk = 0;
   private sig = "";
   private shownId: string | null = null;
 
@@ -1012,7 +1085,42 @@ class WorkDetail {
     this.sections = new SectionsBlock(deps);
     this.extras = document.createElement("div");
     this.extras.className = "chappa-work-extras";
-    this.el.append(head, this.safety, this.banners, this.fields, this.from, this.actions.el, this.status.el, this.sections.el, this.extras);
+    this.projectBtn = document.createElement("button");
+    this.projectBtn.type = "button";
+    this.projectBtn.className = "chappa-sv-action chappa-work-project";
+    this.projectBtn.textContent = itemProjectLabel(null);
+    this.projectBtn.addEventListener("click", () => {
+      const key = this.projectKey;
+      if (key !== null) deps.itemProject?.run(key);
+    });
+    const projectBar = document.createElement("div");
+    projectBar.className = "chappa-work-project-bar";
+    projectBar.hidden = !deps.itemProject;
+    projectBar.appendChild(this.projectBtn);
+    this.el.append(head, this.safety, this.banners, this.fields, projectBar, this.from, this.actions.el, this.status.el, this.sections.el, this.extras);
+  }
+
+  /** Ask what the item's project entry does now and label it so. Asked
+   *  when another item is shown, and again by {@link refreshProject}. */
+  private askProject(key: string): void {
+    const project = this.deps.itemProject;
+    if (!project) return;
+    this.projectKey = key;
+    const ask = ++this.projectAsk;
+    void project.state(key).then(
+      (state) => {
+        if (ask !== this.projectAsk) return;
+        this.projectBtn.textContent = itemProjectLabel(state);
+        this.projectBtn.title = itemProjectTitle(state);
+      },
+      () => undefined,
+    );
+  }
+
+  /** The projects changed (one was created or removed): label the shown
+   *  item's entry again. */
+  refreshProject(): void {
+    if (this.projectKey !== null && this.shownId !== null) this.askProject(this.projectKey);
   }
 
   show(row: WorkRow, input: WorkViewInput): void {
@@ -1049,6 +1157,7 @@ class WorkDetail {
     const sig = JSON.stringify([row, Math.floor(now / 60_000)]);
     if (sig === this.sig && this.shownId === row.id) return;
     this.sig = sig;
+    if (this.projectKey !== row.key || this.shownId !== row.id) this.askProject(row.key);
     this.shownId = row.id;
     this.el.dataset.id = row.id;
     this.title.textContent = row.hasTitle ? `${row.key} ${row.title}` : row.key;
@@ -1090,6 +1199,10 @@ class WorkDetail {
   }
 
   hide(): void {
+    this.projectAsk++;
+    this.projectKey = null;
+    this.projectBtn.textContent = itemProjectLabel(null);
+    this.projectBtn.title = "";
     this.shownId = null;
     this.sig = "";
     delete this.el.dataset.id;

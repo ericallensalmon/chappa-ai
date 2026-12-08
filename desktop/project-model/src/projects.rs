@@ -919,7 +919,7 @@ impl ProjectStore {
     }
 
     /// Locate a project by its canonical directory path (dedupe helper).
-    fn find_by_path(&self, path: &Path) -> Option<&Project> {
+    pub fn find_by_path(&self, path: &Path) -> Option<&Project> {
         let canon = path.canonicalize().ok();
         self.projects.iter().find(|p| {
             if let (Some(a), Some(b)) = (canon.as_deref(), p.path.canonicalize().ok().as_deref()) {

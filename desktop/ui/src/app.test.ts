@@ -8666,6 +8666,128 @@ describe("App source views", () => {
     root.remove();
   });
 
+  /** The Work page mounted with a work-item project seam whose answers
+   *  follow the settings store and what was created. */
+  async function mountedWithItemProjects(over: { picked?: string | null; refused?: string } = {}) {
+    const { api } = stubApi();
+    const created: ipc.ProjectInfoDto = { id: 7, name: "ABC-1", path: "/work/items/ABC-1", icon: null, notificationLevel: null };
+    api.pickDirectory = vi.fn(async () => (over.picked === undefined ? "/work/items" : over.picked));
+    api.openProject = vi.fn(async () => ({ project: created, trustPending: false, trustPrompt: null, trustHash: "h", processes: [] }));
+    const settings = stubSettings();
+    let made = false;
+    const items = {
+      state: vi.fn(async (): Promise<ipc.WorkItemProjectDto> => {
+        if (settings.store.get().workItemFolder === "") return { state: "unset" };
+        if (over.refused) return { state: "refused", reason: over.refused };
+        return made ? { state: "open", folder: created.path, project: created } : { state: "create", folder: created.path };
+      }),
+      create: vi.fn(async () => {
+        made = true;
+        return created;
+      }),
+      confirm: vi.fn(async () => true),
+    };
+    const errors: string[] = [];
+    const sources = fakeSources({ sources: [sourceRow("fx", ["work"])], hiddenViews: [] }, fixtureAnswers());
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({
+      root,
+      api,
+      settings: settings.store,
+      confirm: async () => true,
+      sources: sources.store,
+      sourceActions: { actions: vi.fn(async () => [] as ipc.SourceActionDto[]), run: vi.fn(), openLink: vi.fn(async () => {}) },
+      canBrowseDirectories: true,
+      workItemProjects: items,
+      showError: async (m) => void errors.push(m),
+    });
+    await app.mount();
+    await FLUSH();
+    await FLUSH();
+    return { api, root, app, settings, items, errors, created };
+  }
+
+  /** Open ABC-1's row menu on the Work page and answer its entries. */
+  async function workMenu(root: HTMLElement): Promise<HTMLButtonElement[]> {
+    entry(root, "work").click();
+    const work = page(root, "work")!;
+    work.querySelector<HTMLButtonElement>('.chappa-work-row[data-key="ABC-1"] .chappa-dt-more')!.click();
+    await FLUSH();
+    return [...work.querySelectorAll<HTMLButtonElement>(".chappa-dt-menu-entry")];
+  }
+
+  it("a work item's Create project asks for the folder on first use, confirms, creates and switches to the project", async () => {
+    const { api, root, app, settings, items } = await mountedWithItemProjects();
+    const menu = await workMenu(root);
+    expect(menu.map((b) => b.textContent)).toEqual(["Open details", "Create project"]);
+    menu[1].click();
+    await FLUSH();
+    await FLUSH();
+    // First use: the folder is asked for and saved, then the flow goes on.
+    expect(api.pickDirectory).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.pickDirectory).mock.calls[0][0]).toBe("Choose the folder for work item projects");
+    expect(settings.store.get().workItemFolder).toBe("/work/items");
+    expect(items.confirm).toHaveBeenCalledWith(expect.stringContaining("Create the folder /work/items/ABC-1"), "Create project");
+    expect(items.create).toHaveBeenCalledWith("ABC-1");
+    // The switch: the Work page gives way and the project opens.
+    expect(page(root, "work")!.classList.contains("active")).toBe(false);
+    expect(api.openProject).toHaveBeenCalledWith(7);
+    expect((app as unknown as { expandedProjectId: number | null }).expandedProjectId).toBe(7);
+    // Now the entry reads Open project: no folder question, no confirm, no create.
+    const again = await workMenu(root);
+    expect(again.map((b) => b.textContent)).toEqual(["Open details", "Open project"]);
+    again[1].click();
+    await FLUSH();
+    await FLUSH();
+    expect(api.pickDirectory).toHaveBeenCalledTimes(1);
+    expect(items.confirm).toHaveBeenCalledTimes(1);
+    expect(items.create).toHaveBeenCalledTimes(1);
+    expect(page(root, "work")!.classList.contains("active")).toBe(false);
+    expect((app as unknown as { expandedProjectId: number | null }).expandedProjectId).toBe(7);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a work item's Create project does nothing when the folder question is cancelled, and says why a key is refused", async () => {
+    const cancelled = await mountedWithItemProjects({ picked: null });
+    (await workMenu(cancelled.root))[1].click();
+    await FLUSH();
+    await FLUSH();
+    expect(cancelled.settings.store.get().workItemFolder).toBe("");
+    expect(cancelled.items.confirm).not.toHaveBeenCalled();
+    expect(cancelled.items.create).not.toHaveBeenCalled();
+    expect(cancelled.errors).toEqual([]);
+    panelDispose(cancelled.app);
+    cancelled.root.remove();
+
+    const refused = await mountedWithItemProjects({ refused: 'the key "NUL" cannot be a folder name: Windows keeps that name for a device' });
+    await refused.settings.store.update({ workItemFolder: "/work/items" });
+    (await workMenu(refused.root))[1].click();
+    await FLUSH();
+    await FLUSH();
+    expect(refused.items.create).not.toHaveBeenCalled();
+    expect(refused.errors).toEqual(['Could not make a project for ABC-1: the key "NUL" cannot be a folder name: Windows keeps that name for a device']);
+    expect(refused.api.openProject).not.toHaveBeenCalled();
+    panelDispose(refused.app);
+    refused.root.remove();
+  });
+
+  it("adding an existing folder says it already exists before anything is added", async () => {
+    const { root, app, settings, items } = await mountedWithItemProjects();
+    await settings.store.update({ workItemFolder: "/work/items" });
+    items.state.mockImplementationOnce(async () => ({ state: "add", folder: "/work/items/ABC-1" }));
+    items.state.mockImplementationOnce(async () => ({ state: "add", folder: "/work/items/ABC-1" }));
+    items.confirm.mockImplementationOnce(async () => false);
+    (await workMenu(root))[1].click();
+    await FLUSH();
+    await FLUSH();
+    expect(items.confirm).toHaveBeenCalledWith(expect.stringContaining("/work/items/ABC-1 already exists"), "Add project");
+    expect(items.create).not.toHaveBeenCalled();
+    panelDispose(app);
+    root.remove();
+  });
+
   it("a Needs you item that opens a Work item opens the Work view at it; a Work item's PR chip opens the PRs view", async () => {
     const { root, app } = await mountedWithSources({ sources: [sourceRow("fx", ALL)], hiddenViews: [] });
     entry(root, "attention").click();

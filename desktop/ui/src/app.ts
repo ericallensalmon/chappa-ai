@@ -978,6 +978,45 @@ export interface AppOptions {
   /** What data safety holds back (blocks in force, agents inside them,
    *  held deliveries). Defaults to the Tauri command and its broadcast. */
   dataSafety?: DataSafetyApi;
+  /** A work item's own project (its Create project / Open project entry).
+   *  Defaults to the Tauri commands and in-app dialogs. */
+  workItemProjects?: WorkItemProjectsApi;
+}
+
+/** The work-item project seam: what Rust says the entry does, the create
+ *  itself, and the question asked before a folder is created or added. */
+export interface WorkItemProjectsApi {
+  state(key: string): Promise<ipc.WorkItemProjectDto>;
+  create(key: string): Promise<ipc.ProjectInfoDto>;
+  confirm(message: string, okLabel: string): Promise<boolean>;
+}
+
+const tauriWorkItemProjects: WorkItemProjectsApi = {
+  state: ipc.workItemProject,
+  create: ipc.createWorkItemProject,
+  confirm: (message, okLabel) => confirmDialog(message, { okLabel }),
+};
+
+/** The question before a work item's project is made: which folder, and
+ *  whether it is new or already there (its files are kept as they are). */
+export function workItemProjectQuestion(key: string, state: ipc.WorkItemProjectDto): string {
+  if (state.state === "add") {
+    return (
+      `${state.folder} already exists. Add it as the project ${key} and switch to it?
+
+` +
+      "Nothing in the folder is changed and nothing runs."
+    );
+  }
+  if (state.state === "create") {
+    return (
+      `Create the folder ${state.folder} and add it as the project ${key}?
+
+` +
+      "The project starts empty: no chappa.yml is written and nothing runs."
+    );
+  }
+  return "";
 }
 
 /** The data-safety seam: the state now, and its changes. */
@@ -1484,6 +1523,7 @@ export class App {
   private readonly showError: (message: string) => Promise<void>;
   private readonly confirmWorkspaceRename: (message: string) => Promise<boolean>;
   private readonly renameWorkspaceFile: () => Promise<ipc.WorkspaceFileStatusDto>;
+  private readonly workItemProjects: WorkItemProjectsApi;
   private readonly confirmClose: (name: string) => Promise<boolean>;
   private readonly confirmTrust: (prompt: ipc.TrustPromptData) => Promise<boolean>;
   private readonly confirmProjectClose: (name: string, running: string[]) => Promise<boolean>;
@@ -2568,6 +2608,7 @@ export class App {
       opts.confirmWorkspaceRename ??
       ((message) => confirmDialog(message, { okLabel: "Rename", safeDefault: true }));
     this.renameWorkspaceFile = opts.renameWorkspaceFile ?? (() => ipc.renameWorkspaceFile());
+    this.workItemProjects = opts.workItemProjects ?? tauriWorkItemProjects;
   }
 
   /**
@@ -5627,6 +5668,7 @@ export class App {
     // Settings Projects tab follow it.
     this.renderProjectBar();
     this.settingsPane?.refreshProjects();
+    this.workView?.projectsChanged();
   }
 
   private toggleProjectMenu(): void {
@@ -5671,6 +5713,74 @@ export class App {
       // used to be a console.error and nothing else. Surface the reason.
       await this.showError(`Could not add project: ${err}`);
     }
+  }
+
+  /** A work item's Create project / Open project: the folder for work item
+   *  projects is asked for first when none is set; then the project that
+   *  has the item's folder opens, or (after a confirm) the folder is
+   *  created or added as a project named after the key. Either way the
+   *  window switches to it. Rust decides every step and refuses a key that
+   *  cannot be a folder name. */
+  private async workItemProjectFlow(key: string): Promise<void> {
+    const api = this.workItemProjects;
+    try {
+      let state = await api.state(key);
+      if (state.state === "unset") {
+        const picked = this.canBrowseDirectories
+          ? await this.api.pickDirectory("Choose the folder for work item projects", readLastProjectDir())
+          : null;
+        if (!picked) {
+          if (!this.canBrowseDirectories) {
+            await this.showError("Set the folder for work item projects in Settings ▸ Sources first.");
+          }
+          return;
+        }
+        await this.settings.update({ workItemFolder: picked });
+        state = await api.state(key);
+        // The store kept something else (a refused value): say so rather
+        // than asking again in a loop.
+        if (state.state === "unset") {
+          await this.showError("The folder for work item projects was not saved.");
+          return;
+        }
+      }
+      if (state.state === "refused") {
+        await this.showError(`Could not make a project for ${key}: ${state.reason}`);
+        return;
+      }
+      let project: ipc.ProjectInfoDto;
+      if (state.state === "open") {
+        project = state.project;
+      } else {
+        const ok = await api.confirm(
+          workItemProjectQuestion(key, state),
+          state.state === "add" ? "Add project" : "Create project",
+        );
+        if (!ok) return;
+        try {
+          project = await api.create(key);
+        } catch (err) {
+          if (isWorkspaceFileClash(err)) {
+            await this.offerWorkspaceRename(state.folder, key, err);
+            return;
+          }
+          throw err;
+        }
+      }
+      await this.switchToProject(project);
+    } catch (err) {
+      await this.showError(`Could not make a project for ${key}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Bring `project` up: adopt its row, go back to the Projects tab from
+   *  the page on screen, and open (or just expand) it. */
+  private async switchToProject(project: ipc.ProjectInfoDto): Promise<void> {
+    this.projects.set(project.id, project);
+    this.renderProjectMenu();
+    this.showProjectsTab();
+    this.hideDashboard();
+    await this.openProject(project.id);
   }
 
   /** The add-project clash with the workspace file: say so, offer the
@@ -8060,7 +8170,14 @@ export class App {
     };
     if (view === "work") {
       if (!this.workView) {
-        this.workView = new WorkView({ ...deps, openView: (target, key) => this.openViewAt(target, key) });
+        this.workView = new WorkView({
+          ...deps,
+          openView: (target, key) => this.openViewAt(target, key),
+          itemProject: {
+            state: (key) => this.workItemProjects.state(key),
+            run: (key) => void this.ask("workItemProject", () => this.workItemProjectFlow(key)),
+          },
+        });
         mount(this.workView);
       }
       return this.workView;
