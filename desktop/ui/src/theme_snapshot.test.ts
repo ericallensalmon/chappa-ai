@@ -184,8 +184,9 @@ describe("built-in Dark draws what the literal colours drew", { timeout: 30_000 
 
   it("settings, every tab", async () => {
     // Minimum contrast off, so the terminal preview shows the palette's own
-    // colours rather than the ones lifted to the default ratio.
-    const harness = stubSettings({ minimumContrast: 1 });
+    // colours rather than the ones lifted to the default ratio; the strong
+    // step keeps the picker's selected button where the recording has it.
+    const harness = stubSettings({ textContrast: "strong", minimumContrast: 1 });
     await harness.store.load();
     const pane = new SettingsPane({ store: harness.store });
     document.body.appendChild(pane.element);
