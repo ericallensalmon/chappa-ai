@@ -93,6 +93,8 @@ import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
 import { WorkView } from "./sources/work_view";
+import { WorkTextDialog } from "./work_text_dialog";
+import { hotkeyOf, hotkeyRefusal, readHotkey } from "./work_text_hotkey";
 import { buildEnvironmentModel, environmentJoins, environmentPayloadsFor, type EnvJoins, type EnvironmentModel } from "./sources/environment_model";
 import { EnvironmentView } from "./sources/environment_view";
 import {
@@ -1737,6 +1739,8 @@ export class App {
   private prsView: PrsView | null = null;
   private needsYouView: NeedsYouView | null = null;
   private workView: WorkView | null = null;
+  /** The open "Start work from text" dialog. */
+  private workTextDialog: WorkTextDialog | null = null;
   private environmentView: EnvironmentView | null = null;
   /** Which view is on screen, and where its arrow returns. */
   private openViewName: RailView | null = null;
@@ -2693,6 +2697,9 @@ export class App {
   async mount(): Promise<void> {
     this.wireEvents();
     window.addEventListener("keydown", this.onWindowKeydown);
+    // Capture phase: the hotkey is the app's, so a focused terminal never
+    // receives it.
+    window.addEventListener("keydown", this.onWorkTextHotkey, true);
     // Settings load ONCE, before the first spawn: a panel built at the
     // default font and re-measured a beat later would make ConPTY
     // reflow-repaint its first prompt row (the host-run bug).
@@ -3847,6 +3854,67 @@ export class App {
   handleFileDrop(paths: string[]): void {
     if (paths.length === 0 || this.activeId === null) return;
     this.entries.get(this.activeId)?.panel.pasteText(quotePaths(paths));
+  }
+
+  /** The "Start work from text" hotkey, when the person set one. */
+  private onWorkTextHotkey = (e: KeyboardEvent): void => {
+    const chord = hotkeyOf(e);
+    // A saved chord the app has since taken for itself stays the app's.
+    if (chord === null || chord !== readHotkey() || hotkeyRefusal(e) !== null || this.workTextDialog?.isCapturing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void this.startWorkFromText();
+  };
+
+  /**
+   * "Start work from text…" (the Work view's button, or the hotkey): read
+   * the clipboard now, for this action only, and show what its text names.
+   * Run again while the dialog is open, it takes the clipboard's text again.
+   */
+  private async startWorkFromText(): Promise<void> {
+    let text = "";
+    try {
+      text = await ipc.readClipboardText();
+    } catch (e) {
+      this.showToast(`Cannot read the clipboard: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    if (this.workTextDialog?.isOpen) {
+      this.workTextDialog.setText(text);
+      return;
+    }
+    this.workTextDialog = new WorkTextDialog(
+      {
+        sources: () => this.viewsData.current.sources,
+        rows: () => this.currentWorkJoins().all.map((r) => ({ id: r.id, key: r.key, sourceId: r.sourceId, title: r.title, url: r.url })),
+        openLink: (sourceId, url) => this.sourceActionsApi.openLink(sourceId, url),
+        showInWork: (rowId) => this.openViewAt("work", rowId),
+        searchWork: (query) => this.searchWorkFor(query),
+        agentTools: () => this.agentTools.load(),
+        draftReply: (toolId, draftText) => ipc.draftReply(toolId, draftText),
+        agentEvents: (id, since) => ipc.getAgentEvents(id, since),
+        closeAgent: (id) => ipc.closeTerminal(id),
+        copyText: (reply) => (navigator.clipboard ? navigator.clipboard.writeText(reply) : ipc.writeClipboardText(reply)),
+        say: (msg, kind) => this.showToast(msg, kind === "error" ? "error" : "info"),
+        now: this.now,
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        onClosed: () => {
+          this.workTextDialog = null;
+        },
+      },
+      text,
+    );
+  }
+
+  /** Open Work filtered by `query`, every source's items considered. */
+  private searchWorkFor(query: string): void {
+    if (!this.railViews().includes("work")) {
+      this.showToast("No source serves work items.", "error");
+      return;
+    }
+    if (!isAll(this.viewPick("work"))) writeViewSource("work", null);
+    this.openSourceView("work", { drill: true });
+    this.renderSourceViews();
+    this.workView?.searchFor(query);
   }
 
   private onWindowKeydown = (e: KeyboardEvent): void => {
@@ -8313,6 +8381,7 @@ export class App {
         this.workView = new WorkView({
           ...deps,
           openView: (target, key) => this.openViewAt(target, key),
+          startFromText: () => void this.startWorkFromText(),
           itemProject: {
             state: (key) => this.workItemProjects.state(key),
             run: (key) => void this.ask("workItemProject", () => this.workItemProjectFlow(key)),

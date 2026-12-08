@@ -2015,6 +2015,54 @@ pub struct SpawnAgentRequest {
     /// fresh one (`records::Records::resume` sets it). Never on the wire.
     #[serde(skip)]
     pub resume: Option<ResumeSpec>,
+    /// Internal: run this launch in the tool's machine mode even when the
+    /// tool uses the terminal transport, so the first prompt is written to
+    /// the CLI's standard input and never put on its command line. Only a
+    /// persistent machine mode is taken (a per-turn one carries each
+    /// message as an argument). Never on the wire.
+    #[serde(skip)]
+    pub machine: bool,
+}
+
+/// How a launch drives the tool: its machine mode (json over pipes) or
+/// `None` for the terminal. `machine` asks for a machine mode that reads
+/// its messages from standard input whatever the tool's own transport.
+pub fn launch_mode(
+    tool: &AgentTool,
+    machine: bool,
+) -> Result<Option<crate::agent_json::MachineMode>, String> {
+    if machine {
+        return match machine_mode(tool.tool_type) {
+            Some(mode) if mode.persistent => Ok(Some(mode)),
+            _ => Err(format!(
+                "agent tool \"{}\" ({}) has no machine mode that reads its messages from standard input",
+                tool.name,
+                tool.tool_type.as_str()
+            )),
+        };
+    }
+    match tool.transport {
+        Transport::Json => machine_mode(tool.tool_type).map(Some).ok_or_else(|| {
+            format!(
+                "agent tool \"{}\" uses the json transport but type \"{}\" has no machine mode",
+                tool.name,
+                tool.tool_type.as_str()
+            )
+        }),
+        Transport::Tty => Ok(None),
+    }
+}
+
+/// Whether the first prompt goes on the command line: a terminal launch of
+/// a tool with a `prompt_argv`, not a resume. A machine-mode launch hands
+/// the prompt to its adapter instead.
+pub fn prompt_rides_argv(
+    json_mode: Option<crate::agent_json::MachineMode>,
+    resuming: bool,
+    tool: &AgentTool,
+    has_prompt: bool,
+) -> bool {
+    json_mode.is_none() && !resuming && !tool.prompt_argv.is_empty() && has_prompt
 }
 
 /// The session a spawn continues. The provider does the resuming — the
@@ -2272,16 +2320,7 @@ pub fn spawn_agent_with(
     let env = merge_env(&[], &tool_env, &identity);
     // A json-transport tool is planned as its machine-mode
     // variant (flags prepended, docker `-i` only — a pipe, not a tty).
-    let json_mode = match tool.transport {
-        Transport::Json => Some(machine_mode(tool.tool_type).ok_or_else(|| {
-            format!(
-                "agent tool \"{}\" uses the json transport but type \"{}\" has no machine mode",
-                tool.name,
-                tool.tool_type.as_str()
-            )
-        })?),
-        Transport::Tty => None,
-    };
+    let json_mode = launch_mode(&tool, req.machine)?;
     if json_mode.is_some() && matches!(run_as, Some(crate::run_as::Launch::Relay(_))) {
         return Err(format!(
             "{} a tool that runs as another account uses the terminal transport here",
@@ -2323,10 +2362,8 @@ pub fn spawn_agent_with(
     // them never swallows it), and nothing is typed: an argv prompt cannot
     // answer a startup question. A resumed session gets no first prompt
     // either way; the json transport hands the prompt to its adapter.
-    let prompt_on_argv = json_mode.is_none()
-        && req.resume.is_none()
-        && !tool.prompt_argv.is_empty()
-        && prompt.is_some();
+    let prompt_on_argv =
+        prompt_rides_argv(json_mode, req.resume.is_some(), &tool, prompt.is_some());
     let extra_args: Vec<String> = if prompt_on_argv {
         [
             req.extra_args.clone(),
@@ -2460,7 +2497,13 @@ pub fn spawn_agent_with(
         nspid: plan.nspid,
         container: None,
         bridge: Bridge::Ok,
-        transport: tool.transport,
+        // What this launch runs as, which a machine-mode launch of a
+        // terminal tool is not.
+        transport: if json_mode.is_some() {
+            Transport::Json
+        } else {
+            Transport::Tty
+        },
         awaiting_input: false,
         run_as: account.clone(),
     };
@@ -2475,9 +2518,10 @@ pub fn spawn_agent_with(
             Some(id) => Scope::Project(id),
             None => Scope::Workspace,
         };
-        let tail_kind = match tool.transport {
-            Transport::Json => TailKind::Events,
-            Transport::Tty => TailKind::Text,
+        let tail_kind = if json_mode.is_some() {
+            TailKind::Events
+        } else {
+            TailKind::Text
         };
         match agent_record(
             ctx.records,
