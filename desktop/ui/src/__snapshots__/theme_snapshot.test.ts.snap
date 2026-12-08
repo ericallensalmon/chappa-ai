@@ -211,10 +211,12 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
    terminal-row / workspace-spawner classes, so no parallel widget CSS. */
 .chappa-project-agents{padding:0 0 4px;}
 .chappa-rail-list{flex:1 1 auto;overflow-y:auto;padding:0 6px 8px;}
-.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;}
+/* Each sidebar part's own scroll container (the projects part and the
+   Workspace part scroll separately). */
+.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;}
 /* The workspace TERMINALS list takes only the room its rows need, so AGENTS
    sits right under it instead of being pushed to the bottom edge. */
-.chappa-rail-scroll > .chappa-rail-list{flex:none;overflow-y:visible;}
+.chappa-rail-part-body > .chappa-rail-list{flex:none;overflow-y:visible;}
 /* margin-top:auto pins the footer to the rail's bottom edge even when the
    workspace TERMINALS list above it is folded away (hidden = no flex spacer). */
 .chappa-rail-footer{flex:none;margin-top:auto;display:flex;align-items:center;gap:4px;border-top:1px solid #1c1f24;padding:6px;}
@@ -350,6 +352,16 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 /* Nest the rows under their section: the list indents so a row's dot lines up
    past the section icon rather than under the chevron. */
 .chappa-project-term-list,.chappa-workspace-cmd-list,.chappa-scratchpad-list{padding-left:10px;}
+
+.chappa-rail-split{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+.chappa-rail-part{flex:1 1 0;min-height:0;display:flex;flex-direction:column;}
+.chappa-rail-part > :not(.chappa-rail-scroll){flex:none;}
+.chappa-rail-part-body{display:flex;flex-direction:column;}
+.chappa-rail-divider{flex:none;position:relative;height:5px;margin:0 6px;cursor:row-resize;outline:none;}
+.chappa-rail-divider::before{content:"";position:absolute;left:0;right:0;top:2px;height:1px;background:#1c1f24;}
+.chappa-rail-divider:hover::before,.chappa-rail-divider:focus-visible::before,.chappa-rail-split-dragging > .chappa-rail-divider::before{top:1px;height:3px;background:#5ea6ff;}
+.chappa-rail-split-dragging{user-select:none;cursor:row-resize;}
+.chappa-project-menu.chappa-menu-up{top:auto;bottom:100%;}
 
 .chappa-activity-bar{flex:none;width:68px;display:flex;flex-direction:column;align-items:stretch;box-sizing:border-box;padding:8px 4px 6px;border-right:1px solid #22252a;background:#0b0c0e;}
 .chappa-nav-tabs{display:flex;flex-direction:column;gap:4px;}
@@ -988,6 +1000,8 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-segmented[theme] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[density] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[activeRows] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[sidebarShows] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[sidebarOrder] => display: inline-flex; align-items: stretch; gap: 2px;",
     "select[themeName] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div[themePreview] => display: flex; flex-direction: column; gap: 6px;",
     "div => display: flex; gap: 4px; align-items: center;",
