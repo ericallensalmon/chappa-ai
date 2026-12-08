@@ -27,7 +27,7 @@ import {
 } from "./theme";
 import { parseThemeFile, terminalTokens, type ThemeDef } from "./theme_file";
 import { importScheme } from "./theme_import";
-import { DEFAULT_TERM_LOOK, packHex, setTermLook, type TermLook } from "./term/look";
+import { DEFAULT_TERM_LOOK, packHex, setTermLook, setTermPalette, type TermLook } from "./term/look";
 
 export interface Branding {
   name: string | null;
@@ -450,6 +450,7 @@ export class Appearance {
     if (term !== this.appliedTerminal) {
       this.appliedTerminal = term;
       setTermLook(termLookFor(look));
+      setTermPalette(look.terminal);
       this.terminal(look.terminal, look.base === "dark");
     }
   }

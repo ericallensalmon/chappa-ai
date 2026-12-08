@@ -5,6 +5,8 @@ import {
   clampSettings,
   defaultSettings,
   nearestLineHeight,
+  nearestMinimumContrast,
+  TEXT_CONTRAST_EXPONENT,
   terminalFontStack,
   type Settings,
   type SettingsApi,
@@ -25,6 +27,39 @@ function fakeApi(
     }),
   } as SettingsApi & { setSettings: ReturnType<typeof vi.fn> };
 }
+
+describe("text contrast and minimum contrast", () => {
+  it("default to today's curve and colours as sent", () => {
+    expect(defaultSettings().textContrast).toBe("strong");
+    expect(defaultSettings().minimumContrast).toBe(1);
+    expect(TEXT_CONTRAST_EXPONENT.strong).toBe(1.45);
+    expect(TEXT_CONTRAST_EXPONENT.none).toBe(1);
+  });
+
+  it("keep known steps, load anything else as the default, and clamp the ratio", () => {
+    for (const step of ["none", "light", "medium", "strong"] as const) {
+      expect(clampSettings({ textContrast: step }).textContrast).toBe(step);
+    }
+    expect(clampSettings({ textContrast: "bold" as never }).textContrast).toBe("strong");
+    expect(clampSettings({ minimumContrast: 4.5 }).minimumContrast).toBe(4.5);
+    expect(clampSettings({ minimumContrast: 5.2 }).minimumContrast).toBe(5.2);
+    expect(clampSettings({ minimumContrast: 0.5 }).minimumContrast).toBe(1);
+    expect(clampSettings({ minimumContrast: 40 }).minimumContrast).toBe(21);
+    expect(clampSettings({ minimumContrast: NaN }).minimumContrast).toBe(1);
+    expect(clampSettings({ minimumContrast: "high" as never }).minimumContrast).toBe(1);
+    expect(nearestMinimumContrast(5.2)).toBe(4.5);
+    expect(nearestMinimumContrast(6)).toBe(7);
+  });
+
+  it("persist through the store like every other setting", async () => {
+    const api = fakeApi();
+    const store = new SettingsStore(api);
+    await store.load();
+    await store.update({ textContrast: "light", minimumContrast: 4.5 });
+    expect(api.setSettings.mock.calls[0][0]).toMatchObject({ textContrast: "light", minimumContrast: 4.5 });
+    expect(store.get()).toMatchObject({ textContrast: "light", minimumContrast: 4.5 });
+  });
+});
 
 describe("at launch", () => {
   it("defaults to nothing; the three modes stay, anything else is nothing", () => {

@@ -2,6 +2,9 @@
 // embedded; see `src/branding_build.rs`.
 #[path = "src/branding_build.rs"]
 mod branding_build;
+// The commit the build was made from; see `build/commit.rs`.
+#[path = "build/commit.rs"]
+mod build_commit;
 
 fn main() {
     // cargo test binaries don't receive tauri-build's application manifest
@@ -17,7 +20,36 @@ fn main() {
         );
     }
     branding();
+    commit_stamp();
     tauri_build::build()
+}
+
+/// `CHAPPA_BUILD_COMMIT`: the short hash of the checkout's `HEAD`, with
+/// `-dirty` when it had changes, or `unknown` outside a git checkout. The
+/// build script reruns when `HEAD`, the branch it names or the index moves;
+/// an edit that is never staged does not rerun it, so `-dirty` can lag until
+/// the next rerun.
+fn commit_stamp() {
+    let manifest = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
+    );
+    let rev = build_commit::git(&manifest, &["rev-parse", "--short=12", "HEAD"]);
+    let status = rev
+        .as_ref()
+        .and_then(|_| build_commit::git(&manifest, &["status", "--porcelain"]));
+    let stamp = build_commit::stamp(rev.as_deref(), status.as_deref());
+    println!("cargo:rustc-env=CHAPPA_BUILD_COMMIT={stamp}");
+
+    let git_dir = build_commit::git(&manifest, &["rev-parse", "--git-dir"]);
+    let common_dir = build_commit::git(&manifest, &["rev-parse", "--git-common-dir"]);
+    if let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) {
+        let git_dir = build_commit::git_path(&manifest, &git_dir);
+        let common_dir = build_commit::git_path(&manifest, &common_dir);
+        let head_ref = build_commit::git(&manifest, &["symbolic-ref", "-q", "HEAD"]);
+        for file in build_commit::watched_files(&git_dir, &common_dir, head_ref.as_deref()) {
+            println!("cargo:rerun-if-changed={}", file.display());
+        }
+    }
 }
 
 /// `CHAPPA_BRANDING` names the build's branding file (relative paths from

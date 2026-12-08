@@ -50,6 +50,32 @@ describe("SettingsPane — About", () => {
     // The pane remembered About: later panes must open on their default.
     localStorage.removeItem("chappa.settings.tab");
   });
+
+  it("shows the app's version with the commit it was built from, and unknown when that cannot be read", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const pane = new SettingsPane({
+      store: harness.store,
+      buildInfo: async () => ({ version: "0.1.0", commit: "0123456789ab-dirty" }),
+    });
+    pane.open("about");
+    const text = () => pane.element.querySelector<HTMLElement>('[data-tab="about"] [data-role="buildVersion"]')!.textContent;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(text()).toBe("0.1.0 (commit 0123456789ab-dirty)");
+    pane.dispose();
+
+    const failing = new SettingsPane({
+      store: harness.store,
+      buildInfo: async () => {
+        throw new Error("no such command");
+      },
+    });
+    failing.open("about");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(failing.element.querySelector('[data-role="buildVersion"]')!.textContent).toBe("unknown");
+    failing.dispose();
+    localStorage.removeItem("chappa.settings.tab");
+  });
 });
 
 describe("SettingsPane — terminal section", () => {
@@ -154,6 +180,61 @@ describe("SettingsPane — terminal section", () => {
     await Promise.resolve();
     expect(harness.saved()!.lineHeight).toBe(1.5);
     pane.dispose();
+  });
+});
+
+describe("SettingsPane — text contrast and the live preview", () => {
+  it("the contrast pickers write through and show the stored steps", async () => {
+    const { pane, harness } = await makePane({ minimumContrast: 5 });
+    const tc = control<HTMLElement>(pane, "textContrast");
+    expect([...tc.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["None", "Light", "Medium", "Strong"]);
+    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Strong");
+    tc.querySelectorAll<HTMLButtonElement>("button")[1].click();
+    await Promise.resolve();
+    expect(harness.saved()!.textContrast).toBe("light");
+    const mc = control<HTMLElement>(pane, "minimumContrast");
+    expect([...mc.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Off", "3:1", "4.5:1", "7:1"]);
+    // A stored off-step ratio shows as its nearest step.
+    expect(mc.querySelector('[aria-checked="true"]')?.textContent).toBe("4.5:1");
+    mc.querySelectorAll<HTMLButtonElement>("button")[3].click();
+    await Promise.resolve();
+    expect(harness.saved()!.minimumContrast).toBe(7);
+    pane.dispose();
+  });
+
+  it("the preview exists only while the pane is open on the Terminal tab", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const pane = new SettingsPane({ store: harness.store });
+    document.body.appendChild(pane.element);
+    expect(pane.termPreview).toBeNull();
+    pane.open("terminal");
+    const first = pane.termPreview!;
+    expect(first).not.toBeNull();
+    expect(pane.element.contains(first.element)).toBe(true);
+    // It sits in the terminal appearance card, under the appearance rows.
+    const card = control<HTMLElement>(pane, "lineHeight").closest(".chappa-settings-card")!;
+    expect(card.contains(first.element)).toBe(true);
+    expect(first.element.textContent).toContain("il1I");
+
+    pane.selectTab("appearance");
+    expect(pane.termPreview).toBeNull();
+    expect(first.element.isConnected).toBe(false);
+
+    pane.selectTab("terminal");
+    const second = pane.termPreview!;
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+
+    pane.close();
+    expect(pane.termPreview).toBeNull();
+    expect(second.element.isConnected).toBe(false);
+
+    pane.open("about");
+    expect(pane.termPreview).toBeNull();
+    pane.dispose();
+    localStorage.removeItem("chappa.settings.tab");
+    document.body.replaceChildren();
   });
 });
 
@@ -903,5 +984,52 @@ describe("SettingsPane — theme files", () => {
     plain.pane.open("about");
     expect(plain.pane.element.querySelector<HTMLElement>('[data-role="branding"]')!.style.display).toBe("none");
     plain.pane.dispose();
+  });
+});
+
+describe("SettingsPane — the folder for work item projects", () => {
+  it("is typed or picked with Browse…, and shows what is stored", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const picks: Array<[string, string | undefined]> = [];
+    let answer: string | null = "/work/items";
+    const pane = new SettingsPane({
+      store: harness.store,
+      pickDirectory: async (title, start) => {
+        picks.push([title, start]);
+        return answer;
+      },
+    });
+    pane.open("sources");
+    const field = control<HTMLInputElement>(pane, "workItemFolder");
+    expect(field.value).toBe("");
+    const browse = pane.element.querySelector<HTMLButtonElement>('[data-tab="sources"] [data-action="browseWorkItemFolder"]')!;
+    expect(browse.textContent).toBe("Browse…");
+    browse.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(picks).toEqual([["Choose the folder for work item projects", undefined]]);
+    expect(harness.store.get().workItemFolder).toBe("/work/items");
+    expect(field.value).toBe("/work/items");
+    // Cancelled: nothing changes; the picker starts at the stored folder.
+    answer = null;
+    browse.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(picks[1]).toEqual(["Choose the folder for work item projects", "/work/items"]);
+    expect(harness.store.get().workItemFolder).toBe("/work/items");
+    field.value = "  /elsewhere ";
+    field.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.store.get().workItemFolder).toBe("/elsewhere");
+    pane.dispose();
+    localStorage.removeItem("chappa.settings.tab");
+  });
+
+  it("offers no Browse… where there is no picker", async () => {
+    const harness = stubSettings();
+    await harness.store.load();
+    const pane = new SettingsPane({ store: harness.store, pickDirectory: null });
+    expect(pane.element.querySelector('[data-action="browseWorkItemFolder"]')).toBeNull();
+    expect(control<HTMLInputElement>(pane, "workItemFolder")).not.toBeNull();
+    pane.dispose();
   });
 });

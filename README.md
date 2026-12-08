@@ -131,7 +131,16 @@ Settings ▸ Sources.
 - **Work**: work items from every trusted source, the active one pinned on
   top and the rest grouped by status, with each item's actions, its local
   workflow and the pull requests joined to it. Several sources can add to
-  one item.
+  one item. **Create project** (in a row's ⋯ menu and on its page) makes a
+  folder named after the item's key inside the folder set in Settings ▸
+  Sources ▸ Work items (asked for the first time), adds it as a project
+  named after the key and switches to it; an existing folder is added as it
+  is, nothing is written into it and nothing runs. Once a project has that
+  folder the entry reads **Open project**. A key that is not one plain
+  folder name (a path separator, `:`, `.` or `..`, a Windows device name
+  such as `CON` or `NUL.txt`, a trailing dot or space, a control
+  character, more than 100 bytes) is refused with the reason, never
+  rewritten into another name.
 - **PRs**: your pull requests and the ones you review (**My PRs**,
   **Reviewing**, **All**).
 - **Needs you**: everything waiting on you across terminals, agents and

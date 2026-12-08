@@ -26,7 +26,7 @@ import { Hud, type DebugStatsDto } from "./hud";
 import { MOD_CTRL, MOD_SUPER, type KeyEventDto, type MouseEventDto, type SelectionOpDto } from "../ipc";
 import { openUrl as defaultOpenUrl } from "../opener";
 import { registerDismiss } from "../dismiss";
-import { settingsStore, terminalFontStack, type SettingsStore } from "../settings";
+import { settingsStore, terminalFontStack, textStyleOf, type SettingsStore } from "../settings";
 import { subprocessLabel } from "../stats";
 import * as ipc from "../ipc";
 
@@ -366,11 +366,25 @@ export function rendererFromQuery(): RendererKind {
   }
 }
 
-/** Grid from a container size at the given cell metrics (CSS px). */
-export function gridForSize(width: number, height: number, cellW: number, cellH: number): { cols: number; rows: number } {
+/** CSS px kept clear between the pane's edges and the cell grid, on every
+ *  side. Without it the grid starts flush at the left and top while the
+ *  right and bottom get whatever part of a cell is left over, which is
+ *  often nothing: text then runs into the pane's edge. */
+export const TERM_INSET = 6;
+
+/** Grid from a container size at the given cell metrics (CSS px). `inset`
+ *  is taken off each of the four sides before the cells are counted, so the
+ *  right and bottom margins are never smaller than the left and top ones. */
+export function gridForSize(
+  width: number,
+  height: number,
+  cellW: number,
+  cellH: number,
+  inset = 0,
+): { cols: number; rows: number } {
   return {
-    cols: Math.max(1, Math.floor(width / cellW)),
-    rows: Math.max(1, Math.floor(height / cellH)),
+    cols: Math.max(1, Math.floor((width - 2 * inset) / cellW)),
+    rows: Math.max(1, Math.floor((height - 2 * inset) / cellH)),
   };
 }
 
@@ -438,6 +452,7 @@ export class TerminalPanel {
   private compose: HTMLDivElement;
   private renderer: TermRenderer;
   private readonly lookUnbind: () => void;
+  private readonly settingsUnbind: () => void;
   private input: InputController;
   private menu!: HTMLDivElement;
   private menuCopy!: HTMLButtonElement;
@@ -528,8 +543,15 @@ export class TerminalPanel {
     host.style.minHeight = "0";
     this.host = host;
 
+    // The grid layer: the host minus TERM_INSET on every side. Everything
+    // positioned in cell coordinates (the renderer, the IME preview, the
+    // link underline) lives in it, so a cell's offset is col × cellW from
+    // the layer whatever the inset; corner chrome stays on the host.
+    const layer = document.createElement("div");
+    layer.className = "chappa-term-grid";
+    layer.style.cssText = `position:absolute;left:${TERM_INSET}px;top:${TERM_INSET}px;right:${TERM_INSET}px;bottom:${TERM_INSET}px;`;
     this.viewport = document.createElement("div");
-    // Fill the host. The renderer's .term layer is position:absolute (out of
+    // Fill the layer. The renderer's .term layer is position:absolute (out of
     // flow), so an unsized viewport collapses to 0px and overflow:hidden
     // clips every row — content renders but is invisible.
     this.viewport.style.cssText = "position:absolute;inset:0;";
@@ -549,7 +571,8 @@ export class TerminalPanel {
       "z-index:10;font:inherit;white-space:pre;background:var(--ui-term-compose-bg);color:var(--ui-term-compose-fg);padding:0 4px;";
     this.compose.style.visibility = "hidden";
 
-    host.append(this.viewport, this.textarea, this.compose);
+    layer.append(this.viewport, this.textarea, this.compose);
+    host.append(layer);
 
     const kind = opts.renderer ?? rendererFromQuery();
     this.rendererKind = kind;
@@ -558,6 +581,8 @@ export class TerminalPanel {
     // A theme switch: the renderer learns the new default background and
     // cursor; Rust's Full frame with the new palette follows.
     this.lookUnbind = onTermLook((look) => this.renderer.setLook?.(look));
+    // The text-contrast settings apply live, like the theme.
+    this.settingsUnbind = this.settings.subscribe((s) => this.renderer.setTextStyle?.(textStyleOf(s)));
 
     this.input = new InputController({
       element: this.viewport,
@@ -648,7 +673,8 @@ export class TerminalPanel {
       "position:absolute;right:6px;bottom:6px;z-index:20;pointer-events:none;" +
       "background:var(--ui-term-hint-bg);border:1px solid var(--ui-term-hint-border);border-radius:var(--ui-radius-sm);padding:2px 6px;" +
       "color:var(--ui-term-hint-fg);font:var(--ui-size-caption) var(--ui-font-mono);display:none;";
-    host.append(this.linkUnderline, this.linkBar, this.flashEl, this.hintBar);
+    layer.append(this.linkUnderline);
+    host.append(this.linkBar, this.flashEl, this.hintBar);
 
     this.searchBar = new SearchBar({
       container: host,
@@ -671,6 +697,12 @@ export class TerminalPanel {
   }
 
   private buildRenderer(kind: RendererKind): TermRenderer {
+    const renderer = this.buildRendererOf(kind);
+    renderer.setTextStyle?.(textStyleOf(this.settings.get()));
+    return renderer;
+  }
+
+  private buildRendererOf(kind: RendererKind): TermRenderer {
     const look = termLook();
     const domOptions = {
       container: this.viewport,
@@ -1151,6 +1183,7 @@ export class TerminalPanel {
     document.removeEventListener("keydown", this.onFeatureKeydown);
     this.input.destroy();
     this.lookUnbind();
+    this.settingsUnbind();
     if (!this.glReleased) this.renderer.dispose();
     this.hud.dispose();
     this.searchBar.dispose();
@@ -1212,7 +1245,7 @@ export class TerminalPanel {
   private resizeNow(): void {
     const rect = this.host.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0 || this.cellW <= 0 || this.cellH <= 0) return;
-    const grid = gridForSize(rect.width, rect.height, this.cellW, this.cellH);
+    const grid = gridForSize(rect.width, rect.height, this.cellW, this.cellH, TERM_INSET);
     if (this.grid && grid.cols === this.grid.cols && grid.rows === this.grid.rows) return;
     this.grid = grid;
     if (this.termId >= 0) void this.api.resize(this.termId, grid.cols, grid.rows);

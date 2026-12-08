@@ -214,6 +214,17 @@ export function openLogFolder(): Promise<void> {
   return call("open_log_folder");
 }
 
+/** Which build this is: the app's version and the commit it was built from
+ *  (a short hash, `-dirty` when the checkout had changes, or `unknown`). */
+export interface BuildInfo {
+  version: string;
+  commit: string;
+}
+
+export function buildInfo(): Promise<BuildInfo> {
+  return call<BuildInfo>("build_info");
+}
+
 /** The detail behind an internal error's reference, or null when the app
  *  no longer remembers it (it is still in the log file). */
 export function errorDetail(reference: string): Promise<string | null> {
@@ -1184,6 +1195,12 @@ export interface SettingsDto {
   /** Cell-height multiplier, 1.0..=1.8 in 0.1 steps (default 1.2). Cell height
    *  in CSS px = fontSize × lineHeight. */
   lineHeight: number;
+  /** How hard the GPU renderer sharpens glyph coverage (default "strong",
+   *  the curve it has always used). */
+  textContrast: TextContrast;
+  /** The contrast ratio terminal text keeps against its background, 1..=21
+   *  (default 1 = off). */
+  minimumContrast: number;
   /** Plant a prompt mark on every unmodified Enter outside the alt screen.
    *  Default FALSE — deliberately opt-in, it guesses. */
   syntheticPromptMarks: boolean;
@@ -1269,6 +1286,10 @@ export interface SettingsDto {
   /** Seconds the run a restart (a file change, an auto-restart) replaces
    *  gets to stop (0..=60, default 1). */
   restartStopGraceS: number;
+  /** The folder a work item's own project is created in, as
+   *  `<folder>/<KEY>` (a full path; "" = not chosen yet, asked for on
+   *  first use). */
+  workItemFolder: string;
 }
 
 export type ThemeChoice = "dark" | "light" | "system";
@@ -1541,6 +1562,31 @@ export function pickDirectory(title?: string, start?: string): Promise<string | 
   return call<string | null>("pick_directory", { title, start });
 }
 
+/** What a work item's project entry does now (`work_item_project`):
+ *  `unset` = no folder for work item projects is chosen yet; `refused` =
+ *  the entry cannot work for this item (`reason`); `open` = a project has
+ *  the item's folder already; `add` = the folder exists and is no project;
+ *  `create` = the folder does not exist yet. */
+export type WorkItemProjectDto =
+  | { state: "unset" }
+  | { state: "refused"; reason: string }
+  | { state: "open"; folder: string; project: ProjectInfoDto }
+  | { state: "add"; folder: string }
+  | { state: "create"; folder: string };
+
+/** What the item `key`'s project entry would do. Rust turns the key into
+ *  a folder name, or refuses it with the reason. */
+export function workItemProject(key: string): Promise<WorkItemProjectDto> {
+  return call("work_item_project", { key });
+}
+
+/** Create the item `key`'s folder when missing and add it as a project
+ *  named after the key; the project that already has the folder when one
+ *  does. Nothing is written into the folder and nothing runs. */
+export function createWorkItemProject(key: string): Promise<ProjectInfoDto> {
+  return call("create_work_item_project", { key });
+}
+
 export function removeProject(id: number): Promise<void> {
   return call("remove_project", { id });
 }
@@ -1731,6 +1777,9 @@ export interface ProcessDefDto {
  *  `prompts` = only a bell, a notification, a `blocked` report or an exit
  *  with an error. */
 export type ActivityNotice = "output" | "prompts";
+
+/** Glyph coverage sharpening steps, weakest first. */
+export type TextContrast = "none" | "light" | "medium" | "strong";
 
 /** A `project://yml_reloaded` event: the project's chappa.yml was re-read
  *  (external edit, or our own write-back). `error` null = reloaded, re-fetch
@@ -2094,10 +2143,11 @@ export function readScratchpad(id: number): Promise<ScratchpadDto> {
 
 export type SourceStatusDto = "starting" | "needs_review" | "needs_update" | "up" | "down";
 
-/** Where a source comes from: a `source:` command of a project, or a server
- *  started elsewhere that was attached in Settings. */
+/** Where a source comes from: a `source:` command of a project (or of the
+ *  workspace file: `project_id` null), or a server started elsewhere that
+ *  was attached in Settings. */
 export type SourceOriginDto =
-  | { kind: "launched"; /** null for a command of the workspace file. */ project_id: number | null; project_path: string; command: string }
+  | { kind: "launched"; project_id: number | null; project_path: string; command: string }
   | { kind: "attached"; addr: string; token_file: string };
 
 /** What the trust dialog shows. Trust covers exactly `hash`. */

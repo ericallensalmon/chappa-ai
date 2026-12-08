@@ -2,7 +2,7 @@
 // label, where it comes from, its status and last error, the views it
 // serves with their freshness), a Trust button that opens the trust dialog
 // for a source awaiting review, Detach for attached ones, the per-view hide
-// switches, and the attach line (address + token file) for a server started
+// switches, Restart for a launched source that is down, and the attach line (address + token file) for a server started
 // elsewhere. A trusted source serving Work also gets its key-match line:
 // whether its item keys join pull requests that mention them in a branch
 // or title, and the pattern that finds them.
@@ -61,10 +61,11 @@ export interface SourcesSectionOptions {
   /** Where the trust dialog mounts. Defaults to document.body. */
   modalContainer?: HTMLElement;
   /** Restart the process that runs a launched source: the command's own
-   *  restart (`projectId` null for a workspace command), with the same rules
-   *  as its process row, so content not trusted does not start. Rejects
-   *  with a message to show. Without it, no Restart button. */
-  restartSource?: (projectId: number | null, command: string) => Promise<void>;
+   *  restart (a project's process, or a workspace command when its
+   *  `project_id` is null), with the same rules as its process row, so
+   *  content not trusted does not start. Rejects with a message to show.
+   *  Without it, no Restart button. */
+  restartSource?: (source: Source) => Promise<void>;
 }
 
 /** How long a source has been starting, as the status chip says it. Pure. */
@@ -77,7 +78,8 @@ export function startingLabel(waitingSinceMs: number | null | undefined, now: nu
 }
 
 /** Whether a source gets a Restart button: launched by the app (a command
- *  it can restart) and down. Pure. */
+ *  it can restart) and down. One starting again (a failed start being
+ *  retried) already restarts. Pure. */
 export function canRestart(source: Source): boolean {
   return source.origin.kind === "launched" && source.status === "down";
 }
@@ -206,10 +208,9 @@ export class SourcesSection {
   }
 
   private async restart(source: Source): Promise<void> {
-    if (source.origin.kind !== "launched" || !this.restartSource) return;
-    const origin = source.origin as { project_id: number | null; command: string };
+    if (!canRestart(source) || !this.restartSource) return;
     try {
-      await this.restartSource(origin.project_id ?? null, origin.command);
+      await this.restartSource(source);
       this.showError("");
     } catch (e) {
       this.showError(String(e instanceof Error ? e.message : e));
@@ -329,7 +330,13 @@ export class SourcesSection {
       restartBtn.style.cssText = SMALL_BTN_CSS;
       restartBtn.dataset.action = "restartSource";
       restartBtn.title = "Restart the command that runs this source";
-      restartBtn.addEventListener("click", () => void this.restart(source));
+      restartBtn.addEventListener("click", () => {
+        // One press, one restart: the button waits for the one it started.
+        restartBtn.disabled = true;
+        void this.restart(source).finally(() => {
+          restartBtn.disabled = false;
+        });
+      });
       head.appendChild(restartBtn);
     }
     if (source.status === "needs_review" && source.trust) {

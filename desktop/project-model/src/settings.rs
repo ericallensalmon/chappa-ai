@@ -125,6 +125,64 @@ fn default_line_height() -> f32 {
     1.2
 }
 
+/// `minimum_contrast` — the WCAG contrast ratio terminal text keeps against
+/// its cell background; 1 = off (colours drawn as the program sent them).
+/// The UI offers a few steps; any finite value in range round-trips.
+pub const MINIMUM_CONTRAST_RANGE: (f32, f32) = (1.0, 21.0);
+fn default_minimum_contrast() -> f32 {
+    1.0
+}
+
+/// `text_contrast` — how hard the GPU renderer sharpens glyph coverage.
+/// Light text on a dark background composited without gamma correction
+/// reads a weight bolder than the same font elsewhere; a steeper curve
+/// thins it back. Thin faces at small sizes can come out too light under the
+/// steepest step, hence the choice. FRONTEND-ONLY consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextContrast {
+    /// Coverage as rasterized.
+    None,
+    Light,
+    Medium,
+    /// The curve the renderer has always used.
+    #[default]
+    Strong,
+}
+
+impl TextContrast {
+    /// Lenient parse: anything but the four known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "none" => Self::None,
+            "light" => Self::Light,
+            "medium" => Self::Medium,
+            "strong" => Self::Strong,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// A bad value (a hand edit) loads as the default instead of resetting every
+/// other setting.
+impl<'de> Deserialize<'de> for TextContrast {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
+/// `minimum_contrast` on the wire: a number; anything else loads as off.
+fn deserialize_minimum_contrast<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_f64()
+        .map(|v| v as f32)
+        .unwrap_or_else(default_minimum_contrast))
+}
+
 /// `synthetic_prompt_marks` defaults to FALSE, permanently: the heuristic
 /// guesses (an Enter that cancels a dialog still plants a mark), so it is
 /// strictly opt-in. Never flip this.
@@ -494,6 +552,12 @@ pub struct Settings {
     pub font_size: u8,
     pub font_family: String,
     pub line_height: f32,
+    /// Glyph coverage sharpening of the GPU renderer. FRONTEND-ONLY.
+    pub text_contrast: TextContrast,
+    /// The contrast ratio text keeps against its background (1 = off).
+    /// FRONTEND-ONLY: the renderers adjust the colour they draw.
+    #[serde(deserialize_with = "deserialize_minimum_contrast")]
+    pub minimum_contrast: f32,
     pub synthetic_prompt_marks: bool,
     pub shell_profiles: Vec<ShellProfile>,
     pub default_exec_profile: String,
@@ -576,6 +640,11 @@ pub struct Settings {
     /// pointing it elsewhere only brings the trust prompt for that file.
     #[serde(deserialize_with = "deserialize_editor_command")]
     pub workspace_file: String,
+    /// The folder a work item's own project is created in, as
+    /// `<folder>/<KEY>` (its full path; empty = not chosen yet, asked for on
+    /// first use). Only the item's folder is ever created inside it.
+    #[serde(deserialize_with = "deserialize_editor_command")]
+    pub work_item_folder: String,
     /// How long a command gets to stop on its own after Stop (seconds).
     pub command_stop_grace_s: u32,
     /// How long a stack job's pane gets to stop on its own (seconds).
@@ -617,6 +686,8 @@ impl Default for Settings {
             font_size: default_font_size(),
             font_family: default_font_family(),
             line_height: default_line_height(),
+            text_contrast: TextContrast::default(),
+            minimum_contrast: default_minimum_contrast(),
             synthetic_prompt_marks: default_synthetic_prompt_marks(),
             // Empty here on purpose: the PLATFORM defaults are filled by
             // `SettingsStore::new` on FIRST LOAD only (missing file / missing
@@ -648,6 +719,7 @@ impl Default for Settings {
             secret_scan_program: String::new(),
             secret_scan_config: String::new(),
             workspace_file: String::new(),
+            work_item_folder: String::new(),
             command_stop_grace_s: default_command_stop_grace_s(),
             job_stop_grace_s: default_job_stop_grace_s(),
             restart_stop_grace_s: default_restart_stop_grace_s(),
@@ -681,6 +753,12 @@ impl Settings {
                 .clamp(LINE_HEIGHT_RANGE.0, LINE_HEIGHT_RANGE.1)
         } else {
             default_line_height()
+        };
+        self.minimum_contrast = if self.minimum_contrast.is_finite() {
+            self.minimum_contrast
+                .clamp(MINIMUM_CONTRAST_RANGE.0, MINIMUM_CONTRAST_RANGE.1)
+        } else {
+            default_minimum_contrast()
         };
         // "unknown font_family (anything other than the two bundled faces)
         // back to default" — the frontend builds the fallback stack, but the
@@ -751,6 +829,13 @@ impl Settings {
         }
         if self.workspace_file.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
             self.workspace_file.clear();
+        }
+        let trimmed = self.work_item_folder.trim();
+        if trimmed.len() != self.work_item_folder.len() {
+            self.work_item_folder = trimmed.to_owned();
+        }
+        if self.work_item_folder.chars().count() > SECRET_SCAN_CONFIG_MAX_CHARS {
+            self.work_item_folder.clear();
         }
         if !is_theme_name(&self.theme_name) {
             self.theme_name.clear();
@@ -1044,6 +1129,53 @@ mod tests {
             assert_eq!(s.line_height, want_lh, "{json}");
             assert_eq!(s.font_family, want_family, "{json}");
         }
+    }
+
+    /// Text contrast keeps today's curve by default and loads a bad word as
+    /// that default; minimum contrast is off by default, clamps into 1..=21
+    /// and loads anything but a number as off.
+    #[test]
+    fn text_contrast_settings_default_parse_and_clamp() {
+        let d = Settings::default();
+        assert_eq!(d.text_contrast, TextContrast::Strong);
+        assert_eq!(d.minimum_contrast, 1.0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (json, want_tc, want_mc) in [
+            (
+                r#"{"textContrast":"light","minimumContrast":4.5}"#,
+                TextContrast::Light,
+                4.5f32,
+            ),
+            (
+                r#"{"textContrast":"none","minimumContrast":3}"#,
+                TextContrast::None,
+                3.0,
+            ),
+            (
+                r#"{"textContrast":"medium","minimumContrast":0.2}"#,
+                TextContrast::Medium,
+                1.0,
+            ),
+            (
+                r#"{"textContrast":"bold","minimumContrast":99}"#,
+                TextContrast::Strong,
+                21.0,
+            ),
+            (
+                r#"{"textContrast":7,"minimumContrast":"high"}"#,
+                TextContrast::Strong,
+                1.0,
+            ),
+        ] {
+            fs::write(&path, json).unwrap();
+            let s = SettingsStore::new(path.clone()).get().clone();
+            assert_eq!(s.text_contrast, want_tc, "{json}");
+            assert_eq!(s.minimum_contrast, want_mc, "{json}");
+        }
+        let wire = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(wire["textContrast"], "strong");
+        assert_eq!(wire["minimumContrast"], 1.0);
     }
 
     /// The agent knobs clamp like every other numeric field and default to
@@ -1458,6 +1590,22 @@ mod tests {
             assert_eq!(s.theme_name, "", "{bad}");
             assert_eq!(s.font_size, 16);
         }
+    }
+
+    #[test]
+    fn work_item_folder_is_trimmed_kept_and_defaults_to_unset() {
+        assert_eq!(Settings::default().work_item_folder, "");
+        let mut s: Settings =
+            serde_json::from_value(serde_json::json!({ "workItemFolder": "  /work/items " }))
+                .unwrap();
+        s.normalize();
+        assert_eq!(s.work_item_folder, "/work/items");
+        let mut s: Settings =
+            serde_json::from_value(serde_json::json!({ "workItemFolder": 7, "fontSize": 16 }))
+                .unwrap();
+        s.normalize();
+        assert_eq!(s.work_item_folder, "");
+        assert_eq!(s.font_size, 16);
     }
 
     #[test]

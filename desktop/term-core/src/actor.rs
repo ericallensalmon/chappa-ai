@@ -2355,10 +2355,20 @@ fn build_row(
             .map(|hyperlink| hyperlink.uri().to_owned());
         let link_id = uri.as_deref().map_or(0, |uri| links.id_for(uri));
 
+        let fg = color::resolve(tcell.fg, term.colors(), palette);
+        let bg = color::resolve(tcell.bg, term.colors(), palette);
+        // The grid records SGR 7 (inverse video) only as a flag; the colours
+        // a cell is DRAWN with are swapped. Resolving them here means every
+        // renderer draws the frame's colours as they are.
+        let (fg, bg) = if tcell.flags.contains(TermFlags::INVERSE) {
+            (bg, fg)
+        } else {
+            (fg, bg)
+        };
         cells.push(Cell {
             ch: tcell.c,
-            fg: color::resolve(tcell.fg, term.colors(), palette),
-            bg: color::resolve(tcell.bg, term.colors(), palette),
+            fg,
+            bg,
             flags: CellFlags::from_alacritty(tcell.flags),
             link_id,
         });

@@ -13,6 +13,14 @@ pub mod boundary;
 #[cfg(test)]
 mod branding_build;
 pub mod broker_app;
+// Build-time code, run only by build.rs (so it lives outside `src/`, which
+// is what the app runs); here only for its tests, which leave the git
+// runner unused.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../build/commit.rs"]
+mod build_commit;
+pub mod build_info;
 pub mod caller;
 mod commands;
 pub mod contained;
@@ -24,6 +32,7 @@ pub mod data_safety;
 pub mod delivery_hold;
 pub mod error_ref;
 pub mod event_ring;
+pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;
 pub mod model_endpoints;
@@ -402,6 +411,10 @@ pub fn run() {
                 log_dir.clone(),
                 cfg!(debug_assertions),
             )))?;
+            log::info!(
+                "starting version {}",
+                build_info::describe(&app.package_info().version.to_string(), build_info::COMMIT)
+            );
             app.manage(app_log::LogDir(log_dir));
             Ok(())
         });
@@ -429,6 +442,7 @@ pub fn run() {
         commands::write_clipboard_text,
         app_log::open_log_folder,
         app_log::error_detail,
+        build_info::build_info,
         commands::search,
         commands::search_nav,
         commands::close_terminal,
@@ -450,6 +464,8 @@ pub fn run() {
         open_path::open_in_editor,
         projects::list_projects,
         projects::add_project,
+        item_project::work_item_project,
+        item_project::create_work_item_project,
         projects::rename_project,
         projects::set_project_identity,
         projects::pick_directory,
@@ -584,6 +600,7 @@ pub fn run() {
         commands::write_clipboard_text,
         app_log::open_log_folder,
         app_log::error_detail,
+        build_info::build_info,
         commands::search,
         commands::search_nav,
         commands::close_terminal,
@@ -605,6 +622,8 @@ pub fn run() {
         open_path::open_in_editor,
         projects::list_projects,
         projects::add_project,
+        item_project::work_item_project,
+        item_project::create_work_item_project,
         projects::rename_project,
         projects::set_project_identity,
         projects::pick_directory,

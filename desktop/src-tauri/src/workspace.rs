@@ -1093,10 +1093,12 @@ fn make_exit_handler(
     gone: Option<(Sources, std::path::PathBuf)>,
     spawn_generation: u32,
 ) -> ExitHandler {
-    Arc::new(move |_term_id, code, success| {
-        if let Some((sources, file)) = &gone {
-            sources.process_gone(file, &name, "exited");
-        }
+    Arc::new(move |term_id, code, success| {
+        // A source's last output, read before any lock is taken: a start
+        // that failed shows it in its error.
+        let tail = gone
+            .as_ref()
+            .map(|_| crate::projects::source_exit_tail(&registry, term_id));
         let restart_plan = {
             let mut inner = match ws.lock() {
                 Ok(inner) => inner,
@@ -1121,13 +1123,30 @@ fn make_exit_handler(
                 .on(ProcessEvent::Exited { success }, now_ms());
             emit_status(Some(&app), &name, status, code, proc.term_id);
 
-            if proc.def.auto_restart
-                && proc.lifecycle.status() != ProcessStatus::Stopped
-                && proc.term_id.is_some()
-            {
+            let restartable =
+                proc.lifecycle.status() != ProcessStatus::Stopped && proc.term_id.is_some();
+            let auto = proc.def.auto_restart && restartable;
+            // The source hears of the exit only here, after the generation
+            // check and under the lock its spawn holds: an exit that lands
+            // before the spawn has registered the launch, or the late exit
+            // of a run already replaced, cannot end the identity wait of
+            // the run that stands (it would wait out its whole window
+            // instead of saying the process exited). A source that failed
+            // to start is started once more, through the same respawn an
+            // auto_restart takes.
+            let retry = match (&gone, &tail) {
+                (Some((sources, file)), Some(tail)) => {
+                    sources.process_exited(file, &name, code, tail, !auto && restartable)
+                        == crate::sources::ExitOutcome::Retry
+                }
+                _ => false,
+            };
+            if auto {
                 let delay = proc.backoff.delay();
                 proc.backoff.record_failure();
                 Some((delay, proc.generation))
+            } else if retry {
+                Some((crate::sources::START_RETRY_DELAY, proc.generation))
             } else {
                 None
             }
