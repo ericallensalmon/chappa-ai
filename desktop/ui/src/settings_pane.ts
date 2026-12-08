@@ -52,6 +52,8 @@ import {
   BUILTIN_EXEC_PROFILES,
   CLIPBOARD_WRITES_MODES,
   BUNDLED_FONTS,
+  DEFAULT_MINIMUM_CONTRAST,
+  DEFAULT_TEXT_CONTRAST,
   EDITOR_PRESETS,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -602,7 +604,7 @@ export class SettingsPane {
     this.textContrastPicker = new Segmented<TextContrast>({
       label: "Text contrast",
       options: TEXT_CONTRASTS.map((c) => ({ value: c, label: TEXT_CONTRAST_LABELS[c] })),
-      value: "strong",
+      value: DEFAULT_TEXT_CONTRAST,
       onChange: (c) => void this.store.update({ textContrast: c }),
     });
     this.textContrastPicker.element.dataset.setting = "textContrast";
@@ -617,7 +619,7 @@ export class SettingsPane {
     this.minimumContrastPicker = new Segmented<number>({
       label: "Minimum contrast",
       options: MINIMUM_CONTRASTS.map((c) => ({ value: c, label: c === 1 ? "Off" : `${c}:1` })),
-      value: 1,
+      value: DEFAULT_MINIMUM_CONTRAST,
       onChange: (c) => void this.store.update({ minimumContrast: c }),
     });
     this.minimumContrastPicker.element.dataset.setting = "minimumContrast";
