@@ -102,6 +102,10 @@ export const SECURE_TRUST = Object.freeze({
     `padding:6px 8px;border-bottom:1px solid ${S.divider};border-left:3px solid ${S.warn};` +
     `white-space:normal;overflow-wrap:anywhere;font:12px ${SANS};line-height:1.5;color:${S.text};`,
   summary: `font:600 12px ${SANS};color:${S.title};line-height:1.5;`,
+  summaryTier: `margin:4px 0 0;font:600 11px ${SANS};color:${S.muted};`,
+  summaryRow:
+    `display:block;border:none;background:none;padding:1px 0 1px 8px;margin:0;color:${S.title};cursor:pointer;` +
+    `font:12px ${SANS};text-align:left;`,
   title: `font:12px ${SANS};color:${S.text};margin:0 0 2px;`,
   name: `font:600 12px ${MONO};color:${S.title};`,
   muted: `font:11px ${SANS};color:${S.muted};`,

@@ -1865,21 +1865,32 @@ fn carry_trust(
     let same_scripts =
         crate::stack_trust::command_scripts(&file.folder, written_defs) == before.scripts;
     if same_stacks && same_scripts {
-        let hash = wsfile::trust_hash(
-            written,
+        let tail = wsfile::hash_tail(
             &before.stacks,
             before.scan.as_ref(),
             &before.scripts,
             before.beside.as_deref(),
         );
+        let hash = tail.hash(written);
         store.mark_file_trusted(target, &hash)?;
         // What was kept follows the app's own edit, so the next prompt
         // names only changes made elsewhere.
         crate::trust_prompt::keep(
             &file.folder,
             crate::trust_prompt::WORKSPACE_RECORD,
-            &crate::trust_prompt::content_of(written_defs, &before.stacks),
+            &crate::trust_prompt::content_of(written_defs, &before.stacks, &before.scripts),
         );
+        // The text as it is on disk now: a later prompt uses it only if it
+        // gives the hash just recorded (another write landing meanwhile
+        // leaves no usable copy, never a wrong one).
+        if let Ok(bytes) = std::fs::read(&file.path) {
+            crate::trust_prompt::keep_text(
+                &file.folder,
+                crate::trust_prompt::WORKSPACE_TEXT_RECORD,
+                &bytes,
+                &tail,
+            );
+        }
     }
     Ok(())
 }
@@ -1943,11 +1954,11 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
             None,
             Some(c.trust_hash.clone()),
             (!trusted).then(|| {
-                let had_trust = inner
+                let recorded = inner
                     .store
                     .as_ref()
-                    .is_some_and(|s| s.file_trust(&link.target).is_some());
-                wsfile::prompt(&link.file, c, had_trust)
+                    .and_then(|s| s.file_trust(&link.target));
+                wsfile::prompt(&link.file, c, recorded.as_deref())
             }),
         ),
         Err(e) => (None, Some(e.clone()), None, None),

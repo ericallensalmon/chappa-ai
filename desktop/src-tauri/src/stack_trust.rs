@@ -165,24 +165,82 @@ pub fn project_trust_hash(
     scan_config: Option<&ScanConfigSource>,
     scripts: &ContentSet,
 ) -> String {
-    if stacks.is_empty() && scan_config.is_none() && scripts.is_empty() {
-        return file_hash.to_owned();
+    HashTail::project(stacks, scan_config, scripts).hash(file_hash)
+}
+
+/// Everything a trust hash mixes in beside the file's own hash, as the
+/// text it is hashed from. Kept with the copy of a trusted file's text, so
+/// a later prompt can check that the copy is exactly the bytes the trusted
+/// hash was computed from: the copy's file hash and this tail must give
+/// that hash again, or the copy is not used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HashTail {
+    /// What follows the file hash in a project's trust hash; `None` when
+    /// the trust hash is the file hash alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// The workspace file's: the definition hash of the stack file beside
+    /// it that no runner of the file serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
+}
+
+impl HashTail {
+    /// A project file's tail (see [`project_trust_hash`]).
+    pub fn project(
+        stacks: &[StackSource],
+        scan_config: Option<&ScanConfigSource>,
+        scripts: &ContentSet,
+    ) -> HashTail {
+        if stacks.is_empty() && scan_config.is_none() && scripts.is_empty() {
+            return HashTail::default();
+        }
+        let mut text = String::new();
+        for s in stacks {
+            text.push_str(&format!("\0{}\0{}", s.name, s.hash()));
+        }
+        // The project's own gitleaks config is trusted like a command: its
+        // path and content hash, so an edit of the file alone asks again.
+        if let Some(c) = scan_config {
+            text.push_str(&format!("\0secretScan.config\0{}", c.hash_part()));
+        }
+        // What a command runs is its file as much as its line: a changed
+        // script is new content and asks again before the next start.
+        if !scripts.is_empty() {
+            text.push_str(&format!("\0scripts\0{}", scripts.digest()));
+        }
+        HashTail {
+            content: Some(text),
+            beside: None,
+        }
     }
-    let mut text = format!("chappa project trust v1\0{file_hash}");
-    for s in stacks {
-        text.push_str(&format!("\0{}\0{}", s.name, s.hash()));
+
+    /// This tail with the workspace file's stack file mixed in.
+    pub fn with_beside(mut self, beside: Option<&str>) -> HashTail {
+        self.beside = beside.map(str::to_owned);
+        self
     }
-    // The project's own gitleaks config is trusted like a command: its
-    // path and content hash, so an edit of the file alone asks again.
-    if let Some(c) = scan_config {
-        text.push_str(&format!("\0secretScan.config\0{}", c.hash_part()));
+
+    /// The trust hash of a file whose own hash is `file_hash`.
+    pub fn hash(&self, file_hash: &str) -> String {
+        let base = match &self.content {
+            None => file_hash.to_owned(),
+            Some(tail) => project_model::hash::content_hash(
+                format!("chappa project trust v1\0{file_hash}{tail}").as_bytes(),
+            ),
+        };
+        match &self.beside {
+            None => base,
+            Some(def) => project_model::hash::content_hash(
+                format!(
+                    "chappa workspace trust v1\0{base}\0{}\0{def}",
+                    project_model::workspace_file::STACK_FILE_NAME
+                )
+                .as_bytes(),
+            ),
+        }
     }
-    // What a command runs is its file as much as its line: a changed
-    // script is new content and asks again before the next start.
-    if !scripts.is_empty() {
-        text.push_str(&format!("\0scripts\0{}", scripts.digest()));
-    }
-    project_model::hash::content_hash(text.as_bytes())
 }
 
 /// The files the commands name in their command lines, read against each

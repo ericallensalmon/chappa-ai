@@ -83,6 +83,7 @@ fn the_repositorys_own_trust_prompt_lists_its_commands_stack_and_jobs() {
         scripts_record: app_lib::stack_trust::SCRIPTS_RECORD,
         notes,
         previous: app_lib::trust_prompt::Previous::of(false, None),
+        file_text: None,
     });
     let text = serde_json::to_string(&prompt).unwrap();
     for name in ["chappa-ai dev", "github", "stack", "ui-dev"] {

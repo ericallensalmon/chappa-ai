@@ -207,7 +207,7 @@ describe("what changed since the last trust", () => {
     expect(recorded.text).toContain("changed web: command: npm run dev → npm run evil");
     expect(recorded.text).toContain("▸ Unchanged (1)");
     // The summary comes after the changes.
-    expect(lines.findIndex((l) => l.startsWith("Runs 1 command"))).toBeGreaterThan(1);
+    expect(lines.findIndex((l) => l === "1 command at every launch")).toBeGreaterThan(1);
 
     const first = render({ kind: "file", data: fileData({ commands: now }) });
     expect(first.text).not.toContain("What changed");
@@ -349,12 +349,207 @@ describe("the summary line", () => {
         { what: "c", partOfTrust: false, total: 2 },
       ],
     });
-    expect(fileSummary(data)).toBe(
-      "Runs 2 commands automatically at every launch · its stacks run 1 check on their own · offers 2 stack buttons · 1 command starts when you click · connects 1 source · watches 4 files for changes",
+    expect(fileSummary(data).map((r) => [r.tier, r.text, r.section])).toEqual([
+      ["unasked", "2 commands at every launch", "auto"],
+      ["unasked", "1 stack check on its own", "auto"],
+      ["click", "2 stack buttons", "click"],
+      ["click", "1 command", "click"],
+      ["connected", "1 source", "sources"],
+      ["connected", "4 files watched for changes", "files"],
+    ]);
+    expect(fileSummary(fileData({ commands: [cmd({ name: "c", runs: "click", shell: "c" })] }))).toEqual([
+      { tier: "click", text: "1 command", section: "click" },
+    ]);
+    expect(fileSummary(fileData())).toEqual([]);
+  });
+
+  it("draws one row per kind under its tier, leaves out empty ones, and each row leads to its section", () => {
+    const { root } = render({
+      kind: "file",
+      data: fileData({
+        commands: [
+          cmd({ name: "web", shell: "npm run dev" }),
+          cmd({ name: "lint", runs: "click", shell: "npm run lint" }),
+          cmd({ name: "feed", shell: "node feed.mjs", source: true }),
+        ],
+      }),
+    });
+    const summary = root.querySelector(".chappa-trust-summary")!;
+    const parts = [...summary.children].map((e) => e.textContent);
+    expect(parts).toEqual([
+      "Runs without asking",
+      "1 command at every launch",
+      "Runs when you click",
+      "1 command",
+      "Connected and watched",
+      "1 source",
+    ]);
+    const rows = [...summary.querySelectorAll<HTMLButtonElement>(".chappa-trust-summary-row")];
+    expect(rows.map((r) => r.dataset.section)).toEqual(["auto", "click", "sources"]);
+    const seen: string[] = [];
+    const proto = HTMLElement.prototype as unknown as { scrollIntoView?: () => void };
+    const had = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) {
+      seen.push(this.textContent ?? "");
+    };
+    try {
+      rows[2].click();
+    } finally {
+      proto.scrollIntoView = had;
+    }
+    expect(seen[0]).toContain("Sources it connects");
+    // Nothing at all to run says so in one row.
+    const none = render({ kind: "file", data: fileData() });
+    expect(none.root.querySelector(".chappa-trust-summary")!.textContent).toBe("Nothing here runs without a click.");
+  });
+});
+
+describe("a re-trust after a change", () => {
+  const web = cmd({ name: "web", shell: "npm run dev" });
+  const lint = cmd({ name: "lint", runs: "click", shell: "npm run lint" });
+  const feed = cmd({ name: "feed", runs: "click", shell: "node feed.mjs", source: true, hold: "trusted by its whole folder" });
+  const status = cmd({ key: "stack/status", name: "status", group: "stack app · web (script)", runs: "unattended", argv: ["node", "s.js"] });
+  const runner: ipc.StackRunnerDto = { name: "stack", folder: "/p", file: "/p/chappa.yml", state: "loaded" };
+  const scripts: ipc.FilesSummaryDto = { what: "Files the commands run", partOfTrust: true, total: 1, files: ["scripts/a.js"] };
+  const recorded = (over: Partial<ipc.PromptContentDto> = {}): ipc.PreviousDto<ipc.PromptContentDto> => ({
+    state: "recorded",
+    content: {
+      commands: [web, lint, feed, status],
+      stacks: [runner],
+      files: [{ what: scripts.what, partOfTrust: true, files: ["scripts/a.js"] }],
+      ...over,
+    },
+  });
+
+  it("names changes to stack runners, sources and watched files instead of calling them outside the items", () => {
+    const { text } = render({
+      kind: "file",
+      data: fileData({
+        commands: [web, lint, { ...feed, hold: "limited by Node to its folder" }, status],
+        stacks: [{ ...runner, folder: "/elsewhere" }, { name: "db", folder: "/p/db", state: "none" }],
+        files: [{ ...scripts, total: 2, files: ["scripts/a.js", "scripts/b.js"] }],
+        previous: recorded(),
+      }),
+    });
+    expect(text).toContain("changed feed: how it is held: trusted by its whole folder → limited by Node to its folder");
+    expect(text).toContain("changed stack runner stack: serves /p → /elsewhere");
+    expect(text).toContain("added stack runner: db serves /p/db, which defines no stack");
+    expect(text).toContain("added to Files the commands run: scripts/b.js");
+    expect(text).not.toContain("outside these items");
+    // A removed group and runner are named too.
+    const gone = render({
+      kind: "file",
+      data: fileData({ commands: [web, lint, feed, status], previous: recorded() }),
+    });
+    expect(gone.text).toContain("removed stack runner: stack runs the stack definition in /p/chappa.yml");
+    expect(gone.text).toContain("removed Files the commands run: scripts/a.js");
+    // A record kept before runners and files were kept names none of them.
+    const old = render({
+      kind: "file",
+      data: fileData({ commands: [web], stacks: [runner], files: [scripts], previous: { state: "recorded", content: { commands: [web] } } }),
+    });
+    expect(old.text).not.toContain("stack runner");
+    expect(old.text).toContain("outside these items");
+  });
+
+  it("shows the file's own line changes first in what changed, folded behind Show changes", () => {
+    const { root, text } = render({
+      kind: "file",
+      data: fileData({
+        commands: [web],
+        previous: { state: "recorded", content: { commands: [web] } },
+        fileText: {
+          file: "chappa.yml",
+          diff: { hunks: [{ lines: [{ kind: "added", new: 4, text: "    restart_when_changed: [\"**\"]" }] }] },
+        },
+      }),
+    });
+    const lines = text.split("\n");
+    expect(lines[0]).toBe("What changed since you last trusted it");
+    expect(lines[1]).toBe("chappa.yml: its text changed");
+    expect(lines[2]).toBe("▸ Show changes");
+    expect(text).toContain('+ 4 │     restart_when_changed: ["**"]');
+    expect(text).toContain("No command, stack, source or file listed below changed; the change is in the lines above.");
+    const body = root.querySelector<HTMLElement>(".chappa-trust-changes .chappa-trust-fold-body")!;
+    expect(body.hidden).toBe(true);
+    // Without the previous text, it says so.
+    const unkept = render({
+      kind: "file",
+      data: fileData({
+        commands: [web],
+        previous: { state: "recorded", content: { commands: [web] } },
+        fileText: { file: "chappa.yml", diff: { notes: ["The previous text of this file was not kept, so its line changes can't be shown."] } },
+      }),
+    });
+    expect(unkept.text).toContain("The previous text of this file was not kept");
+    expect(unkept.text).not.toContain("Show changes");
+  });
+
+  it("keeps a new or changed command that runs without a click outside the fold, and folds everything else", () => {
+    const fresh = cmd({ name: "fresh", argv: ["node", "new.js"] });
+    const { root } = render({
+      kind: "file",
+      data: fileData({
+        commands: [{ ...web, shell: "npm run evil" }, fresh, lint, feed, status],
+        stacks: [runner],
+        files: [scripts],
+        previous: recorded(),
+      }),
+    });
+    const order = [...root.children].map((e) =>
+      e.classList.contains("chappa-trust-summary")
+        ? "summary"
+        : e.classList.contains("chappa-trust-changes")
+          ? "changes"
+          : e.classList.contains("chappa-trust-everything")
+            ? "everything"
+            : e.classList.contains("chappa-trust-footer")
+              ? "footer"
+              : e.classList.contains("chappa-trust-card")
+                ? `card:${(e as HTMLElement).dataset.key}`
+                : (e.querySelector(".chappa-trust-heading") ?? e).textContent,
     );
-    expect(fileSummary(fileData({ commands: [cmd({ name: "c", runs: "click", shell: "c" })] }))).toBe(
-      "1 command starts when you click",
-    );
+    expect(order).toEqual([
+      "What changed since you last trusted it",
+      "changes",
+      "summary",
+      "New or changed, runs without a click",
+      "card:web",
+      "card:fresh",
+      "everything",
+      "footer",
+    ]);
+    const everything = root.querySelector<HTMLElement>(".chappa-trust-everything")!;
+    const toggle = everything.querySelector<HTMLButtonElement>(".chappa-trust-fold-toggle")!;
+    expect(toggle.textContent).toBe("▸ Everything this file runs");
+    const body = everything.querySelector<HTMLElement>(".chappa-trust-fold-body")!;
+    expect(body.hidden).toBe(true);
+    // The rest of the inventory is in the fold, the cards shown above are not
+    // repeated, and an unchanged check stays folded.
+    const folded = [...body.querySelectorAll<HTMLElement>(".chappa-trust-card")].map((c) => c.dataset.key);
+    expect(folded).toEqual(["stack/status", "lint", "feed"]);
+    // A summary row whose section is folded opens the fold.
+    root.querySelector<HTMLButtonElement>('.chappa-trust-summary-row[data-section="click"]')!.click();
+    expect(body.hidden).toBe(false);
+  });
+
+  it("lists everything in full at a first trust and when the previous version is not recorded", () => {
+    for (const previous of [{ state: "first" }, { state: "unrecorded" }] as ipc.PreviousDto<ipc.PromptContentDto>[]) {
+      const { root } = render({
+        kind: "file",
+        data: fileData({ commands: [web, lint, feed, status], stacks: [runner], files: [scripts], previous }),
+      });
+      expect(root.querySelector(".chappa-trust-everything")).toBeNull();
+      const cards = [...root.querySelectorAll<HTMLElement>(".chappa-trust-card")];
+      expect(cards.map((c) => c.dataset.key)).toEqual(["web", "stack/status", "lint", "feed"]);
+      expect(cards.every((c) => c.closest(".chappa-trust-fold-body") === null)).toBe(true);
+    }
+    // Recorded and nothing changed: nothing to shorten.
+    const same = render({
+      kind: "file",
+      data: fileData({ commands: [web, lint, feed, status], stacks: [runner], files: [scripts], previous: recorded() }),
+    });
+    expect(same.root.querySelector(".chappa-trust-everything")).toBeNull();
   });
 });
 

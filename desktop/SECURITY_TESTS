@@ -1044,6 +1044,19 @@ a_kept_copy_that_does_not_hash_to_what_was_trusted_is_ignored
 a_kept_copy_that_is_not_owner_only_is_not_read @unix
 copies_of_trusted_files_go_with_the_removed_project
 
+# A project file's or the workspace file's own text, kept when it is trusted,
+# is a diff baseline only when its bytes and the rest of what the hash covers
+# give exactly the trusted hash; any other copy is ignored, and no copy (or
+# a missing one) ever trusts anything. The prompt names changes to stack
+# runners, sources and listed files from the record kept with the trust.
+the_file_diff_shows_exactly_the_bytes_whose_hash_is_trusted
+a_kept_file_text_that_does_not_give_the_trusted_hash_is_not_the_baseline
+a_file_text_over_the_copy_cap_is_not_kept_and_replaces_an_older_copy
+the_workspace_files_line_diff_shows_exactly_the_trusted_bytes_and_ignores_any_other_copy
+a_kept_copy_of_the_workspace_files_text_never_grants_trust
+the_project_prompt_shows_the_files_own_lines_from_the_text_kept_when_trusted
+the_kept_content_lists_the_stack_runners_and_the_files_the_prompt_shows
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1293,6 +1306,13 @@ labels come from the app: the verb, the component's name, the command
 # A trusted file's line diff is drawn as text, its control and invisible
 # characters made visible.
 draws diff lines as inert text with invisible and control characters made visible
+# A re-trust names what changed beyond the commands, shows the file's own
+# lines first, and folds only what did not change: a new or changed command
+# that runs without a click is never folded, and a first trust lists all.
+names changes to stack runners, sources and watched files instead of calling them outside the items
+shows the file's own line changes first in what changed, folded behind Show changes
+keeps a new or changed command that runs without a click outside the fold, and folds everything else
+lists everything in full at a first trust and when the previous version is not recorded
 
 [node]
 gh missing gives an empty list and one clear error

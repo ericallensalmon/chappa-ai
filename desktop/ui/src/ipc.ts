@@ -1704,7 +1704,19 @@ export interface TrustPromptData {
   stacks?: StackRunnerDto[];
   files?: FilesSummaryDto[];
   notes?: { warn: boolean; text: string }[];
-  previous: PreviousDto<{ commands: PromptCommandDto[] }>;
+  previous: PreviousDto<PromptContentDto>;
+  /** The file's own line changes since it was last trusted, or why they
+   *  cannot be shown (absent at a first trust or when the file itself is
+   *  the text that was trusted). */
+  fileText?: { file: string; diff: FileDiffDto };
+}
+
+/** What was kept when a file's content was last trusted. `stacks` and
+ *  `files` are absent in a record kept before they were. */
+export interface PromptContentDto {
+  commands: PromptCommandDto[];
+  stacks?: StackRunnerDto[];
+  files?: { what: string; partOfTrust: boolean; files: string[] }[];
 }
 
 export function projectTrustPrompt(id: number): Promise<TrustPromptDto> {

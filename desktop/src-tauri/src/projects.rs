@@ -2320,6 +2320,7 @@ pub fn open_project(
             &scripts,
             scan.as_ref(),
             yml.broker.as_ref(),
+            Some(&bytes),
             false,
         );
         if let Some(s) = &scan {
@@ -2539,7 +2540,7 @@ pub fn confirm_project_trust(
         // definitions, the gitleaks config and the bytes of the files the
         // commands and the stacks run. What is trusted (and kept
         // to explain a later change) is exactly this read.
-        let (yml, read) = ProjectYml::load_with_trust_hash(&root).map_err(|e| {
+        let (yml, _, bytes) = ProjectYml::load_with_bytes(&root).map_err(|e| {
             format!(
                 "cannot hash {} in {}: {e}",
                 project_model::yml::CHAPPA_YML_NAME,
@@ -2549,7 +2550,8 @@ pub fn confirm_project_trust(
         let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
         let scan = ScanConfigSource::of(&root, &yml);
         let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
-        let hash = crate::stack_trust::project_trust_hash(&read, &stacks, scan.as_ref(), &scripts);
+        let tail = crate::stack_trust::HashTail::project(&stacks, scan.as_ref(), &scripts);
+        let hash = tail.hash(&project_model::yml::trust_file_hash(&bytes));
         let loaded = inner.runtimes.get(&id).map(|r| r.yml_hash.as_str());
         trust_answer_matches(shown.as_deref(), loaded, &hash)?;
         if let Some(why) = crate::stack_trust::content_refusal(&stacks, &scripts) {
@@ -2582,7 +2584,13 @@ pub fn confirm_project_trust(
         crate::trust_prompt::keep(
             &root,
             crate::trust_prompt::PROJECT_RECORD,
-            &crate::trust_prompt::content_of(&yml.processes, &stacks),
+            &crate::trust_prompt::content_of(&yml.processes, &stacks, &scripts),
+        );
+        crate::trust_prompt::keep_text(
+            &root,
+            crate::trust_prompt::PROJECT_TEXT_RECORD,
+            &bytes,
+            &tail,
         );
         // The sources this content stopped declaring may let go of their
         // kept records now; read the declared ones from exactly what was
@@ -2687,6 +2695,7 @@ pub fn project_trust_prompt(
         &scripts,
         scan.as_ref(),
         broker.as_ref(),
+        runtime.loaded_bytes.as_deref(),
         true,
     )
     .expect("built when asked to always");
@@ -2701,7 +2710,9 @@ pub fn project_trust_prompt(
 /// `None` when nothing in it would run without a click (see
 /// [`crate::trust_prompt::asks`]); with `always` it is built regardless (a
 /// start refused for want of trust asks about the whole file). What was
-/// trusted last comes from the record kept beside the project's trust.
+/// trusted last comes from the record kept beside the project's trust;
+/// `bytes` are the file exactly as the loaded hash was computed from them,
+/// diffed against the text kept when it was trusted.
 #[allow(clippy::too_many_arguments)]
 fn project_prompt(
     store: Option<&ProjectStore>,
@@ -2713,6 +2724,7 @@ fn project_prompt(
     scripts: &stack_core::content_trust::ContentSet,
     scan: Option<&ScanConfigSource>,
     broker: Option<&serde_yaml::Value>,
+    bytes: Option<&[u8]>,
     always: bool,
 ) -> Option<crate::trust_prompt::TrustPrompt> {
     use crate::trust_prompt as tp;
@@ -2744,6 +2756,22 @@ fn project_prompt(
         stored.is_some_and(|p| p.trusted_hash.is_some()),
         tp::kept(root, tp::PROJECT_RECORD),
     );
+    // The kept text is the baseline only for the hash the trust record
+    // holds and the person's grant covers.
+    let trusted = stored.and_then(|p| p.trusted_hash.as_deref()).filter(|h| {
+        crate::touch_gate::granted(
+            person_gate::grant::ActionKind::TrustProject,
+            &crate::touch_gate::project_target(root),
+            h,
+        )
+    });
+    let kept_text = tp::kept_text(root, tp::PROJECT_TEXT_RECORD);
+    let file_text = tp::text_change(
+        project_model::yml::CHAPPA_YML_NAME,
+        bytes,
+        kept_text.as_ref(),
+        trusted,
+    );
     Some(tp::file_prompt(tp::FileInputs {
         kind: tp::PromptKind::Project,
         root,
@@ -2753,6 +2781,7 @@ fn project_prompt(
         scripts_record: crate::stack_trust::SCRIPTS_RECORD,
         notes,
         previous,
+        file_text,
     }))
 }
 
@@ -3414,20 +3443,31 @@ fn trust_own_write(store: &mut ProjectStore, id: u32, was_trusted: Option<&Trust
     if !same_stacks || crate::stack_trust::command_scripts(&root, &defs) != snapshot.scripts {
         return;
     }
-    let hash = crate::stack_trust::project_trust_hash(
-        &written,
+    let tail = crate::stack_trust::HashTail::project(
         &snapshot.stacks,
         snapshot.scan.as_ref(),
         &snapshot.scripts,
     );
+    let hash = tail.hash(&written);
     if store.mark_trusted(id, hash).is_ok() {
         // What was kept follows the app's own edit, so the next prompt
         // names only changes made elsewhere.
         crate::trust_prompt::keep(
             &root,
             crate::trust_prompt::PROJECT_RECORD,
-            &crate::trust_prompt::content_of(&defs, &snapshot.stacks),
+            &crate::trust_prompt::content_of(&defs, &snapshot.stacks, &snapshot.scripts),
         );
+        // The text as it is on disk now: a later prompt uses it only if it
+        // gives the hash just recorded (another write landing meanwhile
+        // leaves no usable copy, never a wrong one).
+        if let Ok(bytes) = std::fs::read(root.join(project_model::yml::CHAPPA_YML_NAME)) {
+            crate::trust_prompt::keep_text(
+                &root,
+                crate::trust_prompt::PROJECT_TEXT_RECORD,
+                &bytes,
+                &tail,
+            );
+        }
         let text = snapshot
             .scan
             .as_ref()
@@ -4134,6 +4174,7 @@ fn reload_locked(
             &scripts,
             scan.as_ref(),
             yml.broker.as_ref(),
+            Some(&bytes),
             false,
         )
     };
@@ -5189,6 +5230,7 @@ mod tests {
                 held,
                 stacks,
                 &none,
+                None,
                 None,
                 None,
                 false,
