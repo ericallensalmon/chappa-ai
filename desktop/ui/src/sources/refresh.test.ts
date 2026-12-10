@@ -31,7 +31,7 @@ function deps(over: Partial<SourceViewDeps> = {}): SourceViewDeps {
 
 describe("refresh keys", () => {
   it("are F5 and the app modifier + R, which are also the webview's reload keys", () => {
-    setPlatform("windows");
+    setPlatform("other");
     expect(isRefreshKey(key({ key: "F5", code: "F5" }))).toBe(true);
     expect(isRefreshKey(key({ key: "F5", code: "F5", ctrlKey: true }))).toBe(true);
     expect(isRefreshKey(key({ key: "r", code: "KeyR", ctrlKey: true }))).toBe(true);
