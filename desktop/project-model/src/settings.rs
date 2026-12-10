@@ -1531,7 +1531,11 @@ mod tests {
         let mut store = SettingsStore::new(path.clone());
         assert!(!store.get().sidebar_hide_idle_projects);
         store.set(store.get().clone()).unwrap();
-        assert!(!SettingsStore::new(path.clone()).get().sidebar_hide_idle_projects);
+        assert!(
+            !SettingsStore::new(path.clone())
+                .get()
+                .sidebar_hide_idle_projects
+        );
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["sidebarHideIdleProjects"], true);
     }

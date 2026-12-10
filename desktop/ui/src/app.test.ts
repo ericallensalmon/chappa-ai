@@ -3244,7 +3244,9 @@ const summaries = (root: HTMLElement): NodeListOf<HTMLElement> =>
 
 describe("App multi-project rail", () => {
   it("routes status, badges and lifecycle by (project, name) across a name collision", async () => {
-    const { calls, root, app } = await multiProject();
+    // Every open project keeps its row here: the test reads an idle row's
+    // count and its bell in place.
+    const { calls, root, app } = await multiProject({ settings: stubSettings({ sidebarHideIdleProjects: false }).store });
     await app.openProject(1); // auto-starts chappa-ai's `server` → term 1
     await FLUSH();
     await app.openProject(2); // auto-starts health's `server` → term 2
@@ -6253,10 +6255,11 @@ describe("App project switch: the pane follows the project", () => {
   const switcherText = (root: HTMLElement): string | null | undefined =>
     root.querySelector(".chappa-project-switcher")?.textContent;
   const emptyState = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-stack-empty")!;
-  /** Switch by clicking the collapsed project's summary row on the rail. */
+  /** Switch by clicking the project's chip in the selection bar (an idle
+   *  project has no row on the rail to click). */
   const switchTo = (root: HTMLElement, name: string): void => {
-    const row = [...summaries(root)].find((r) => r.querySelector(".chappa-project-summary-name")?.textContent === name);
-    click(row!);
+    const id = PROJECTS.find((p) => p.name === name)!.id;
+    click(root.querySelector<HTMLElement>(`.chappa-badge-bar-item[data-id="${id}"]`)!);
   };
   /** Whether keyboard focus sits inside terminal `id`'s pane. */
   const focusIn = (app: App, id: number): boolean => {
