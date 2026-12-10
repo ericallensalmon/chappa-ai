@@ -4172,8 +4172,14 @@ describe("App notifications — a bell and a text sent together are one event", 
     expect(centerOf(app).entries.map((e) => e.kind)).toEqual(["notify", "bell"]);
     clock.advance(2000);
     d.applyBell(bellEvent(900));
-    expect(centerOf(app).entries.length).toBe(3);
-    expect(bellCount(root).textContent).toBe("3");
+    // A second event, but the same message as the first bell: that entry
+    // counts it and comes back on top (one entry per source and message).
+    expect(centerOf(app).entries.map((e) => [e.kind, e.count])).toEqual([
+      ["bell", 2],
+      ["notify", 1],
+    ]);
+    expect(calls.osNotify.length).toBe(3);
+    expect(bellCount(root).textContent).toBe("2");
     panelDispose(app);
     root.remove();
   });
@@ -5096,11 +5102,12 @@ describe("App chappa.yml write-back — the full command menu", () => {
     expect(notices().length).toBe(1);
 
     // The same content again (another reload of the unchanged file): no
-    // second notification. Changed but still broken: one more.
+    // second notification. Changed but still broken: announced again, on
+    // the same entry (the same message counts, it does not add a row).
     await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem });
-    expect(notices().length).toBe(1);
+    expect(notices().map((e) => e.count)).toEqual([1]);
     await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem: { ...problem, contentHash: "h2" } });
-    expect(notices().length).toBe(2);
+    expect(notices().map((e) => e.count)).toEqual([2]);
 
     // A fixed version loads: everything clears.
     await d.applyYmlReloaded({ project_id: 1, error: null });
