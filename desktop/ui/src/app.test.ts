@@ -4523,15 +4523,101 @@ describe("App notifications — banners + center", () => {
     root.remove();
   });
 
-  it("caps the center ring at 200, newest first", async () => {
+  it("caps the center at 50, newest first", async () => {
     const { root, app } = await openedProject();
     const d = drive(app);
     d.windowFocused = false;
-    for (let i = 1; i <= 205; i++) d.applyNotify(notifyEvent(900, `n${i}`, `body ${i}`));
+    for (let i = 1; i <= 55; i++) d.applyNotify(notifyEvent(900, `n${i}`, `body ${i}`));
     const entries = centerOf(app).entries;
-    expect(entries.length).toBe(200);
-    expect(entries[0].title).toBe("n205");
-    expect(entries[199].title).toBe("n6");
+    expect(entries.length).toBe(50);
+    expect(entries[0].title).toBe("n55");
+    expect(entries[49].title).toBe("n6");
+    panelDispose(app);
+    root.remove();
+  });
+});
+
+describe("App notifications — one entry per source and message", () => {
+  type Internals = NotifyDriver & {
+    dropEntry: (id: number, closeViaPanel: boolean) => void;
+    noteDrift: (sourceId: string, sourceLabel: string, lines: string[]) => void;
+    api: { writeKey: (id: number, ev: unknown) => Promise<void>; paste: (id: number, text: string) => Promise<void> };
+  };
+
+  async function opened() {
+    const clock = testClock();
+    const o = await openedProject(undefined, clock.now);
+    const d = drive(o.app) as unknown as Internals;
+    d.windowFocused = false;
+    return { ...o, clock, d };
+  }
+
+  it("a repeat updates its entry: newer time, ×N in the drawer, unread again, back on top", async () => {
+    const { root, app, clock, d } = await opened();
+    d.applyNotify(notifyEvent(900, "build", "tests failed"));
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "build", "something else"));
+    const center = centerOf(app);
+    center.markAllRead();
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "build", "tests  failed"));
+    expect(center.entries.map((e) => [e.body, e.count, e.read])).toEqual([
+      ["tests  failed", 2, false],
+      ["something else", 1, true],
+    ]);
+    expect(center.entries[0].ts).toBe(clock.now());
+    // The badge counts entries, not events.
+    expect(bellCount(root).textContent).toBe("1");
+    bellBtn(root).click();
+    expect(drawerRows(root)[0].querySelector(".chappa-drawer-row-count")?.textContent).toBe("×2");
+    expect(drawerRows(root)[1].querySelector(".chappa-drawer-row-count")).toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a waiting-for-input entry is read once the person goes to or types into that terminal, and goes with the row", async () => {
+    const { root, app, clock, d } = await opened();
+    const center = centerOf(app);
+    d.applyNotify(notifyEvent(900, "", "the agent is waiting for your input"));
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "build", "done"));
+    const waiting = center.entries.find((e) => e.waiting)!;
+    expect(waiting).toMatchObject({ termId: 900, read: false });
+    // Typing into it (every pane writes through the App's api).
+    await d.api.writeKey(900, { key: "y" });
+    expect(waiting.read).toBe(true);
+    // Only the waiting entry: the other one is still news.
+    expect(center.entries.find((e) => e.body === "done")!.read).toBe(false);
+    // A repeat makes it unread again; going to the terminal reads it.
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "", "the agent is waiting for your input"));
+    expect(waiting.read).toBe(false);
+    app.activate(900);
+    expect(waiting.read).toBe(true);
+    // The row closes: the waiting entry is no longer true, the other stays.
+    d.dropEntry(900, false);
+    expect(center.entries.map((e) => e.body)).toEqual(["done"]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a stack's drift is one standing entry: kept while unchanged, updated when it changes, gone once cleared", async () => {
+    const { root, app, d } = await opened();
+    const center = centerOf(app);
+    d.noteDrift("stack", "Stack", ["api was built from aaaa; main is now at bbbb (ABC-1)"]);
+    d.noteDrift("stack", "Stack", ["api was built from aaaa; main is now at bbbb (ABC-1)"]);
+    expect(center.entries.length).toBe(1);
+    expect(center.entries[0]).toMatchObject({ view: "environment", processName: "Stack", count: 1, read: false });
+    center.markAllRead();
+    d.noteDrift("stack", "Stack", ["api was built from aaaa; main is now at cccc (ABC-1)"]);
+    expect(center.entries.length).toBe(1);
+    expect(center.entries[0]).toMatchObject({ count: 2, read: false, body: "api was built from aaaa; main is now at cccc (ABC-1)" });
+    // Another stack has its own entry.
+    d.noteDrift("other", "Other", ["web was built from 1111; dev is now at 2222 (ABC-2)"]);
+    expect(center.entries.length).toBe(2);
+    // Rebuilt or kept as built: no drift alerts, no entry.
+    d.noteDrift("stack", "Stack", []);
+    expect(center.entries.map((e) => e.processName)).toEqual(["Other"]);
     panelDispose(app);
     root.remove();
   });
@@ -5822,12 +5908,15 @@ describe("App agents", () => {
     expect(internals.center.entries.length).toBe(centerBefore + 1);
     expect(internals.center.entries[0].termId).toBe(id);
     expect(internals.center.entries[0].body).toBe("waiting for your input");
+    expect(internals.center.entries[0].waiting).toBe(true);
     // Sending from the box clears the ring at once (before any turn_started).
     const input = host.querySelector<HTMLTextAreaElement>(".chappa-transcript-input")!;
     input.value = "thanks";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await FLUSH();
     expect(internals.entries.get(id)!.attention).toBeNull();
+    // Answered: its "waiting for your input" entry is no longer true.
+    expect(internals.center.entries.some((e) => e.termId === id && e.waiting)).toBe(false);
     // The typed tier is gone; what remains is the ordinary notify badge the
     // decision function set (window unfocused), which activation clears —
     // the existing machinery, untouched.
@@ -8788,6 +8877,8 @@ describe("program status", () => {
     // as it does for an agent that was waiting).
     d.applyProgramStatus(report(1, "working"));
     expect(d.entries.get(1)!.programStatus).toBe("working");
+    // No longer blocked: its waiting entry goes.
+    expect(d.center.entries.some((e) => e.termId === 1 && e.waiting)).toBe(false);
     expect(d.collectActiveRows().find((r) => r.termId === 1)?.attention).toBe("badge");
     expect(railRow(root, "shell").dataset.attention).toBeUndefined();
     panelDispose(app);

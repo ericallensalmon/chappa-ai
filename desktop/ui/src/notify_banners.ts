@@ -94,6 +94,14 @@ export class NotifyBanners {
 
   /** Show one card for a just-recorded center entry. */
   show(entry: CenterEntry): void {
+    // A repeat of an entry whose card is still up refreshes that card and
+    // its time instead of stacking a copy.
+    const shown = this.cards.find((c) => c.entry === entry);
+    if (shown) {
+      this.fill(shown.el, entry);
+      this.arm(shown);
+      return;
+    }
     const el = document.createElement("button");
     el.className = "chappa-banner";
     this.fill(el, entry);

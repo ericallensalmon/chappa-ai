@@ -34,6 +34,7 @@ const DRAWER_CSS = `
 .chappa-drawer-row:hover{background:var(--ui-bg-hover);}
 .chappa-drawer-unread{position:absolute;left:6px;top:12px;width:7px;height:7px;border-radius:50%;background:var(--ui-accent);}
 .chappa-drawer-row-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-drawer-row-count{margin-left:6px;font:var(--ui-size-caption) var(--ui-font-mono);font-weight:400;color:var(--ui-text-faint);}
 .chappa-drawer-row-body{color:var(--ui-text-secondary);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-drawer-row-meta{margin-top:3px;display:flex;gap:8px;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);}
 .chappa-drawer-row-attrib{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -127,6 +128,8 @@ export class NotifyDrawer {
 
   open(): void {
     if (this.isOpen()) return;
+    // What was read a day ago is not worth a row any more.
+    this.opts.center.prune();
     // "unread dot clears on open": snapshot what was unread (the rows keep
     // their dot for this open), then mark everything read — that clears the
     // footer badge.
@@ -184,6 +187,14 @@ export class NotifyDrawer {
     const title = document.createElement("div");
     title.className = "chappa-drawer-row-title";
     title.textContent = entry.title;
+    if (entry.count > 1) {
+      // A repeat updates its entry: the count says how often it came.
+      const count = document.createElement("span");
+      count.className = "chappa-drawer-row-count";
+      count.textContent = `×${entry.count}`;
+      count.title = `${entry.count} times`;
+      title.appendChild(count);
+    }
     row.appendChild(title);
     if (entry.body.trim() !== "" && entry.body !== entry.title) {
       const body = document.createElement("div");
