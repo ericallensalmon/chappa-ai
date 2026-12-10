@@ -2575,6 +2575,25 @@ export function detachSource(sourceId: string): Promise<SourcesListingDto> {
   return call("detach_source", { sourceId });
 }
 
+/** What a manual refresh did to one view: polled now, joined a poll that
+ *  was running, or left alone because its poll started a moment ago. */
+export type RefreshOutcomeDto = "queued" | "refreshing" | "just_refreshed";
+
+export interface RefreshReportDto {
+  views: { sourceId: string; view: string; outcome: RefreshOutcomeDto }[];
+}
+
+/** Poll one source now: its view `view`, or all its views. */
+export function refreshSource(sourceId: string, view: string | null): Promise<RefreshReportDto> {
+  return call("refresh_source", { sourceId, view });
+}
+
+/** Poll the views `views` (all with null) of one source, or of every source
+ *  polling now (null). */
+export function refreshSourceViews(views: string[] | null, sourceId: string | null): Promise<RefreshReportDto> {
+  return call("refresh_source_views", { views, sourceId });
+}
+
 // ---- data safety --------------------------------------------------------------
 
 /** A stack source's data-safety block that keeps agents out, as Rust

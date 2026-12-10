@@ -345,6 +345,66 @@ describe("SourcesSection", () => {
   });
 });
 
+describe("SourcesSection — Refresh", () => {
+  it("refreshes one trusted source, or all of them, and says when nothing needed it", async () => {
+    const api = fakeApi({
+      sources: [
+        source("gh", { views: [{ name: "work", pollSeconds: 60, asOf: null, nextUtc: null, refreshing: false, lastError: null, hasPayload: true }] }),
+        source("busy"),
+        source("new", { status: "needs_review", trusted: false }),
+        source("old", { status: "needs_update" }),
+      ],
+      hiddenViews: [],
+    });
+    const refreshSource = vi.fn(async (sourceId: string, view: string | null) => ({
+      views: [{ sourceId, view: view ?? "work", outcome: "queued" as const }],
+    }));
+    const refreshSourceViews = vi.fn(async () => ({
+      views: [{ sourceId: "gh", view: "work", outcome: "just_refreshed" as const }],
+    }));
+    const store = new SourcesStore({ ...api, refreshSource, refreshSourceViews });
+    const section = new SourcesSection({ store });
+    document.body.appendChild(section.element);
+    section.activate();
+    await FLUSH();
+    const [gh, busy, fresh, old] = rows(section);
+    // Only trusted sources that can be polled get one; a view polling now
+    // reads as such on its source's button.
+    expect(fresh.querySelector('[data-action="refreshSource"]')).toBeNull();
+    expect(old.querySelector('[data-action="refreshSource"]')).toBeNull();
+    expect(busy.querySelector('[data-action="refreshSource"]')?.textContent).toBe("Refreshing…");
+    const one = gh.querySelector<HTMLButtonElement>('[data-action="refreshSource"]')!;
+    expect(one.textContent).toBe("Refresh");
+    one.click();
+    await FLUSH();
+    expect(refreshSource).toHaveBeenCalledWith("gh", null);
+    expect(one.textContent).toBe("Refresh");
+
+    const all = section.element.querySelector<HTMLButtonElement>('[data-action="refreshAllSources"]')!;
+    all.click();
+    await FLUSH();
+    expect(refreshSourceViews).toHaveBeenCalledWith(null, null);
+    expect(all.textContent).toBe("Just refreshed");
+    section.dispose();
+  });
+
+  it("shows Rust's refusal of a refresh inline", async () => {
+    const api = fakeApi({ sources: [source("gh")], hiddenViews: [] });
+    const refreshSource = vi.fn(async () => {
+      throw new Error("gh is not polling now: it is down");
+    });
+    const store = new SourcesStore({ ...api, refreshSource });
+    const section = new SourcesSection({ store });
+    document.body.appendChild(section.element);
+    section.activate();
+    await FLUSH();
+    rows(section)[0].querySelector<HTMLButtonElement>('[data-action="refreshSource"]')!.click();
+    await FLUSH();
+    expect(section.element.querySelector('[data-role="sourcesError"]')?.textContent).toBe("gh is not polling now: it is down");
+    section.dispose();
+  });
+});
+
 describe("SettingsPane — Sources tab", () => {
   it("renders the Sources tab between Agents and Timers and activates it on open", async () => {
     const harness = stubSettings();

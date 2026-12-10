@@ -238,7 +238,7 @@ pub struct Route {
     /// (u32), `{name}` = percent-encoded process name, `{rid}` = a
     /// coordination record id (scratchpad / todo / comment, i64),
     /// `{record_id}` = a durable row record's uuid, `{ref}` = an internal
-    /// error's reference.
+    /// error's reference, `{source}` = a source's id.
     pub path: &'static str,
     /// Request fields: JSON body keys for POST, query keys for GET. `?` marks
     /// optional.
@@ -458,6 +458,14 @@ pub const ROUTES: &[Route] = &[
         description: "Record that `slot` of a project's stack works on work item `item` (one with a workspace, started from the Work view), without bringing anything up: the stack runner's `bind`. Builds, scripts and the safety checks use the item's worktrees from then on; nothing is stopped, started or rebuilt, and the Environment shows the binding as made without Up, and by whom, until an up or an activation runs. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks. An agent token binds only in its own project (403 otherwise; it is a statement of what the agent works on, not a gate), recorded as the agent's row; the person's token binds anywhere, recorded as the person. Asks the stack runners the app launched for that project (404 when none runs); the runner refuses an item without a workspace (404), an item with no worktree for the stack's repos (409 missing-repos) and a running change of the instance (409 busy). Answers {message, source_id}. `chappa-stack bind --slot N --item KEY` calls this.",
         handler: stack_bind_route,
         access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "POST",
+        path: "/sources/{source}/refresh",
+        fields: &["view?"],
+        description: "Poll a source now instead of at its next interval: its view `view`, or every view it serves. `{source}` is the source's id as the app lists it. A view polling now is joined, not polled a second time, and one whose poll started under 5 s ago is left as it is, so repeated calls never hammer the source. Answers {views: [{sourceId, view, outcome: queued | refreshing | just_refreshed}]}; the fresh data reaches the views when the poll answers. An unknown source is 404; one that is not trusted, not polling now (starting, down, needing an update) or serving no such view is 409, and nothing is polled. The person's only: an agent token is refused (403), since what a source is asked and how often is the person's to decide.",
+        handler: refresh_source_route,
+        access: Access::Person,
     },
     Route {
         method: "GET",
@@ -1284,6 +1292,8 @@ pub struct Params {
     pub record_id: Option<String>,
     /// `{ref}`: an internal error's reference.
     pub error_ref: Option<String>,
+    /// `{source}`: a source's id.
+    pub source: Option<String>,
     /// The writing actor: `X-Chappa-Actor` or `"user"` for the person's
     /// token, the row's process id for an agent token.
     pub actor: String,
@@ -1300,6 +1310,7 @@ impl Default for Params {
             record: None,
             record_id: None,
             error_ref: None,
+            source: None,
             actor: crate::coordination::USER_ACTOR.to_owned(),
             caller: Caller::Person,
         }
@@ -1322,6 +1333,7 @@ fn match_route(pattern: &str, path: &str) -> Option<Params> {
             "{rid}" => params.record = Some(g.parse().ok()?),
             "{record_id}" => params.record_id = Some(percent_decode(g)),
             "{ref}" => params.error_ref = Some(percent_decode(g)),
+            "{source}" => params.source = Some(percent_decode(g)),
             literal if literal == *g => {}
             _ => return None,
         }
@@ -2942,6 +2954,33 @@ fn workspace_stop(state: &ControlState, params: &Params, _: &str, body: &str) ->
     }
 }
 
+/// The body of `POST /sources/{source}/refresh`.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RefreshBody {
+    view: Option<String>,
+}
+
+/// `POST /sources/{source}/refresh`: the person's manual refresh of a
+/// source, debounced like the app's own Refresh.
+fn refresh_source_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let req: RefreshBody = if body.trim().is_empty() {
+        RefreshBody::default()
+    } else {
+        match serde_json::from_str(body) {
+            Ok(req) => req,
+            Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+        }
+    };
+    let id = params.source.clone().unwrap_or_default();
+    let views = req.view.map(|v| vec![v]);
+    match state.sources.refresh(Some(&id), views.as_deref()) {
+        Ok(report) => json(200, json!(report)),
+        Err(e) if e.starts_with("no source ") => json(404, json!({"error": e})),
+        Err(e) => json(409, json!({"error": e})),
+    }
+}
+
 // ---- helpers ----------------------------------------------------------------
 
 fn no_such_terminal(id: TermId) -> Resp {
@@ -3112,7 +3151,8 @@ pub fn render_api_doc() -> String {
          lowercase. The app keeps only D for an agent token, which is all the proof needs.\n\n\
          Path placeholders: `{{id}}` = terminal id, `{{project}}` = project id, `{{name}}` =\n\
          percent-encoded process name, `{{rid}}` = scratchpad / todo / comment id, `{{record_id}}` =\n\
-         a durable row record's uuid, `{{ref}}` = an internal error's reference.\n\
+         a durable row record's uuid, `{{ref}}` = an internal error's reference, `{{source}}` =\n\
+         a source's id.\n\
          Fields marked `?` are optional; POST fields are JSON body keys, GET fields are\n\
          query parameters (comma-separated for list fields). A field a route does not list\n\
          is `invalid` (400): the answer names it and the fields the route accepts.\n\n\

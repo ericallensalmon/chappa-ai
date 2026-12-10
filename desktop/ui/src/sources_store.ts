@@ -41,6 +41,9 @@ export interface SourcesApi {
   setSourcePromptPolicy(sourceId: string, policy: ipc.SourcePromptPolicy): Promise<SourcesListing>;
   /** Absent in older test seams: the key-match controls then do nothing. */
   setSourceKeyMatch?(sourceId: string, enabled: boolean, pattern: string | null): Promise<SourcesListing>;
+  /** Poll now (absent in older test seams: Refresh then does nothing). */
+  refreshSource?(sourceId: string, view: string | null): Promise<ipc.RefreshReportDto>;
+  refreshSourceViews?(views: string[] | null, sourceId: string | null): Promise<ipc.RefreshReportDto>;
   /** Subscribe to `term://sources`; resolves the unlisten function. Absent
    *  outside Tauri (the store then only refreshes on demand). */
   listen?(handler: (event: ipc.SourcesEvent) => void): Promise<() => void>;
@@ -55,6 +58,8 @@ const tauriSourcesApi: SourcesApi = {
   detachSource: ipc.detachSource,
   setSourcePromptPolicy: ipc.setSourcePromptPolicy,
   setSourceKeyMatch: ipc.setSourceKeyMatch,
+  refreshSource: ipc.refreshSource,
+  refreshSourceViews: ipc.refreshSourceViews,
   // Decided at call time, not module load: this module is imported by code
   // that also runs outside a webview (tests, the plain-browser dev page).
   listen: async (handler) => {
@@ -228,6 +233,18 @@ export class SourcesStore {
   async setKeyMatch(sourceId: string, enabled: boolean, pattern: string | null): Promise<void> {
     if (!this.api.setSourceKeyMatch) return;
     this.adopt(await this.api.setSourceKeyMatch(sourceId, enabled, pattern));
+  }
+
+  /** Poll every view of one source now (Rust debounces it). */
+  async refresh(sourceId: string): Promise<ipc.RefreshReportDto> {
+    if (!this.api.refreshSource) return { views: [] };
+    return this.api.refreshSource(sourceId, null);
+  }
+
+  /** Poll every view of every source that is polling now. */
+  async refreshAll(): Promise<ipc.RefreshReportDto> {
+    if (!this.api.refreshSourceViews) return { views: [] };
+    return this.api.refreshSourceViews(null, null);
   }
 
   /** One view's cached payload + freshness, straight from Rust. */

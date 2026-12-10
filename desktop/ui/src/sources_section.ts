@@ -2,8 +2,9 @@
 // label, where it comes from, its status and last error, the views it
 // serves with their freshness), a Trust button that opens the trust dialog
 // for a source awaiting review, Detach for attached ones, the per-view hide
-// switches, Restart for a launched source that is down, and the attach line (address + token file) for a server started
-// elsewhere. A trusted source serving Work also gets its key-match line:
+// switches, Restart for a launched source that is down, Refresh per trusted
+// source and Refresh all (poll now instead of at the next interval), and the
+// attach line (address + token file) for a server started elsewhere. A trusted source serving Work also gets its key-match line:
 // whether its item keys join pull requests that mention them in a branch
 // or title, and the pattern that finds them.
 //
@@ -13,6 +14,8 @@
 // with the same multi-line list shape the project trust prompt uses.
 
 import { trustDialog } from "./dialog";
+import type * as ipc from "./ipc";
+import { refreshStarted } from "./sources/refresh";
 import { DEFAULT_KEY_PATTERN, keyPatternError } from "./sources/work_merge";
 import { visibleText } from "./visible";
 import {
@@ -44,6 +47,9 @@ const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui
 const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;";
 const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 const ATTACH_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap;";
+/** How long a Refresh button says "Just refreshed" when there was nothing
+ *  to poll yet. */
+const JUST_REFRESHED_MS = 2000;
 /** Status chip tones: a problem reads amber or red, up reads green, the
  *  rest stays neutral. */
 const CHIP_CSS: Record<Source["status"], string> = {
@@ -71,6 +77,8 @@ export class SourcesSection {
   private readonly modalContainer: HTMLElement;
   private readonly restartSource: ((source: Source) => Promise<void>) | null;
   private readonly list: HTMLDivElement;
+  /** Above the list while a trusted source is in it. */
+  private readonly refreshAll: HTMLButtonElement;
   private readonly error: HTMLDivElement;
   private readonly hideToggles = new Map<RailView, HTMLInputElement>();
   private readonly attachAddr: HTMLInputElement;
@@ -101,6 +109,14 @@ export class SourcesSection {
     this.error.style.cssText = ERROR_CSS;
     this.error.style.display = "none";
     this.error.dataset.role = "sourcesError";
+    const refreshAll = document.createElement("button");
+    refreshAll.type = "button";
+    refreshAll.textContent = "Refresh all";
+    refreshAll.title = "Poll every trusted source now instead of at its next interval";
+    refreshAll.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
+    refreshAll.dataset.action = "refreshAllSources";
+    refreshAll.addEventListener("click", () => void this.runRefresh(refreshAll, "Refresh all", () => this.store.refreshAll()));
+    this.refreshAll = refreshAll;
     sources.card.appendChild(settingsBlock(this.list, this.error));
 
     const attachRow = document.createElement("div");
@@ -205,6 +221,27 @@ export class SourcesSection {
     }
   }
 
+  /** Run a Refresh from `btn`: disabled while asked, an error inline, and
+   *  "Just refreshed" for a moment when every view had just been polled
+   *  (the views' own "refreshing" then shows the rest). */
+  private async runRefresh(btn: HTMLButtonElement, label: string, run: () => Promise<ipc.RefreshReportDto>): Promise<void> {
+    btn.disabled = true;
+    try {
+      const report = await run();
+      this.showError("");
+      if (report.views.length > 0 && !refreshStarted(report)) {
+        btn.textContent = "Just refreshed";
+        setTimeout(() => {
+          btn.textContent = label;
+        }, JUST_REFRESHED_MS);
+      }
+    } catch (e) {
+      this.showError(String(e instanceof Error ? e.message : e));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   /** Open the trust dialog for `source` and send the answer. The hash shown
    *  is the hash sent, so a manifest that changed meanwhile is refused by
    *  Rust and the next listing brings a fresh prompt. */
@@ -248,6 +285,11 @@ export class SourcesSection {
       .join("\u001e");
     if (sig === this.listSig) return;
     this.listSig = sig;
+    if (listing.sources.some((s) => s.trusted)) {
+      this.list.before(this.refreshAll);
+    } else {
+      this.refreshAll.remove();
+    }
     this.list.textContent = "";
     if (listing.sources.length === 0) {
       const empty = document.createElement("div");
@@ -304,6 +346,18 @@ export class SourcesSection {
         void this.store.setPromptPolicy(source.id, policy.value as Source["promptPolicy"]).catch((e) => this.showError(String(e)));
       });
       head.appendChild(policy);
+    }
+    if (source.trusted && source.status !== "needs_update" && source.views.length > 0) {
+      // Poll it now; a view polling already is joined, not asked twice.
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.style.cssText = SMALL_BTN_CSS;
+      refreshBtn.dataset.action = "refreshSource";
+      refreshBtn.title = "Poll this source now instead of at its next interval";
+      const busy = source.views.some((v) => v.refreshing);
+      refreshBtn.textContent = busy ? "Refreshing…" : "Refresh";
+      refreshBtn.addEventListener("click", () => void this.runRefresh(refreshBtn, "Refresh", () => this.store.refresh(source.id)));
+      head.appendChild(refreshBtn);
     }
     if (source.origin.kind === "attached") {
       const detachBtn = document.createElement("button");

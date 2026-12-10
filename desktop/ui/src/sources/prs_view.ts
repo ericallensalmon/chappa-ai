@@ -345,7 +345,7 @@ export class PrsView {
 
   constructor(private readonly deps: PrsViewDeps) {
     injectStyles();
-    this.frame = new ViewFrame("PRs", "prs", () => deps.onClose());
+    this.frame = new ViewFrame("PRs", "prs", () => deps.onClose(), deps.refresh ? () => deps.refresh!() : undefined);
     this.ui = withPanels(() => this.frame, deps);
     this.menu = new RowMenu(this.frame.host, this.ui);
     this.copy = new CopyMenu(this.frame.host, this.ui);
@@ -388,6 +388,11 @@ export class PrsView {
    *  source that left) give way to the view's top. */
   dropStale(sourceLive: (sourceId: string) => boolean): void {
     this.frame.dropStale(sourceLive);
+  }
+
+  /** The header's Refresh, from the keyboard (F5). */
+  refreshNow(): Promise<void> {
+    return this.frame.refreshNow();
   }
 
   /** Forget where the view was left: its top shows next time. */
