@@ -1659,13 +1659,19 @@ fn restart_changed(
 
 /// Stop the file's commands, disconnect its sources (they leave the
 /// listing; their trust records stay, so linking the same file again under
-/// the same manifest asks nothing new) and drop the link.
+/// the same manifest asks nothing new), remove the copy of its trusted text
+/// (file content the app no longer needs once the file is not linked; a
+/// later link shows the next prompt without a line diff) and drop the link.
 fn unlink_locked(inner: &mut WsInner, registry: &Registry, app: Option<&AppHandle>) {
     inner.link_generation += 1;
     inner.file_error = None;
     let Some(link) = inner.file.take() else {
         return;
     };
+    crate::trust_prompt::forget_text(
+        &link.file.folder,
+        crate::trust_prompt::WORKSPACE_TEXT_RECORD,
+    );
     let names = inner.file_command_names();
     for name in names {
         if let Some(mut p) = inner.procs.shift_remove(&name) {

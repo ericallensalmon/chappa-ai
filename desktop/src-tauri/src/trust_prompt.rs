@@ -235,6 +235,19 @@ pub fn keep_text(folder: &Path, record: &str, bytes: &[u8], tail: &HashTail) {
     }
 }
 
+/// Remove the trusted text kept under `record` in `folder`'s store: the
+/// copy is file content, and must not outlive the link it explains.
+pub fn forget_text(folder: &Path, record: &str) {
+    use stack_core::gate_store::{for_dir, Scope};
+    let name = stack_core::content_diff::copies_record(record);
+    if let Err(e) = for_dir(folder).and_then(|g| g.remove(Scope::Project, &name)) {
+        log::warn!(
+            "{}: the trusted file's text was not removed: {e}",
+            folder.display()
+        );
+    }
+}
+
 /// The trusted text kept under `record` in `folder`'s store, if readable
 /// (not yet checked against anything: see [`text_change`]).
 pub fn kept_text(folder: &Path, record: &str) -> Option<KeptFileText> {
