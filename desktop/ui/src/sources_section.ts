@@ -15,7 +15,6 @@
 
 import { trustDialog } from "./dialog";
 import type * as ipc from "./ipc";
-import { refreshStarted } from "./sources/refresh";
 import { DEFAULT_KEY_PATTERN, keyPatternError } from "./sources/work_merge";
 import { visibleText } from "./visible";
 import {
@@ -47,9 +46,6 @@ const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui
 const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;";
 const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 const ATTACH_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap;";
-/** How long a Refresh button says "Just refreshed" when there was nothing
- *  to poll yet. */
-const JUST_REFRESHED_MS = 2000;
 /** Status chip tones: a problem reads amber or red, up reads green, the
  *  rest stays neutral. */
 const CHIP_CSS: Record<Source["status"], string> = {
@@ -115,7 +111,7 @@ export class SourcesSection {
     refreshAll.title = "Poll every trusted source now instead of at its next interval";
     refreshAll.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
     refreshAll.dataset.action = "refreshAllSources";
-    refreshAll.addEventListener("click", () => void this.runRefresh(refreshAll, "Refresh all", () => this.store.refreshAll()));
+    refreshAll.addEventListener("click", () => void this.runRefresh(refreshAll, () => this.store.refreshAll()));
     this.refreshAll = refreshAll;
     sources.card.appendChild(settingsBlock(this.list, this.error));
 
@@ -221,20 +217,14 @@ export class SourcesSection {
     }
   }
 
-  /** Run a Refresh from `btn`: disabled while asked, an error inline, and
-   *  "Just refreshed" for a moment when every view had just been polled
-   *  (the views' own "refreshing" then shows the rest). */
-  private async runRefresh(btn: HTMLButtonElement, label: string, run: () => Promise<ipc.RefreshReportDto>): Promise<void> {
+  /** Run a Refresh from `btn`: disabled while asked, an error inline. A
+   *  view just polled or polling already is skipped silently; the views'
+   *  own "refreshing" shows what runs. */
+  private async runRefresh(btn: HTMLButtonElement, run: () => Promise<ipc.RefreshReportDto>): Promise<void> {
     btn.disabled = true;
     try {
-      const report = await run();
+      await run();
       this.showError("");
-      if (report.views.length > 0 && !refreshStarted(report)) {
-        btn.textContent = "Just refreshed";
-        setTimeout(() => {
-          btn.textContent = label;
-        }, JUST_REFRESHED_MS);
-      }
     } catch (e) {
       this.showError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -356,7 +346,7 @@ export class SourcesSection {
       refreshBtn.title = "Poll this source now instead of at its next interval";
       const busy = source.views.some((v) => v.refreshing);
       refreshBtn.textContent = busy ? "Refreshing…" : "Refresh";
-      refreshBtn.addEventListener("click", () => void this.runRefresh(refreshBtn, "Refresh", () => this.store.refresh(source.id)));
+      refreshBtn.addEventListener("click", () => void this.runRefresh(refreshBtn, () => this.store.refresh(source.id)));
       head.appendChild(refreshBtn);
     }
     if (source.origin.kind === "attached") {

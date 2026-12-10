@@ -346,7 +346,7 @@ describe("SourcesSection", () => {
 });
 
 describe("SourcesSection — Refresh", () => {
-  it("refreshes one trusted source, or all of them, and says when nothing needed it", async () => {
+  it("refreshes one trusted source, or all of them, saying nothing when nothing needed it", async () => {
     const api = fakeApi({
       sources: [
         source("gh", { views: [{ name: "work", pollSeconds: 60, asOf: null, nextUtc: null, refreshing: false, lastError: null, hasPayload: true }] }),
@@ -384,7 +384,8 @@ describe("SourcesSection — Refresh", () => {
     all.click();
     await FLUSH();
     expect(refreshSourceViews).toHaveBeenCalledWith(null, null);
-    expect(all.textContent).toBe("Just refreshed");
+    expect(all.textContent).toBe("Refresh all");
+    expect(section.element.querySelector('[data-role="sourcesError"]')?.textContent).toBe("");
     section.dispose();
   });
 

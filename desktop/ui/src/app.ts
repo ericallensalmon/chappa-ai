@@ -111,7 +111,7 @@ import {
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
-import { PAGE_FEEDS, isRefreshKey, refreshStarted, refreshText } from "./sources/refresh";
+import { PAGE_FEEDS, isRefreshKey, refreshStarted } from "./sources/refresh";
 import {
   needsSessionPicker,
   readOffered,
@@ -8462,15 +8462,14 @@ export class App {
   /** A source page's Refresh: poll now the views feeding it (a view
    *  switched off feeds nothing), of the source it is narrowed to.
    *  Environment draws on every stack's answers, so it asks them all.
-   *  Rust skips what is polling already or just was; when that was
-   *  everything, it is said. Answers whether a poll runs. */
+   *  Rust skips what is polling already or just was, silently: the button
+   *  keeps spinning for a poll in flight and otherwise nothing happens.
+   *  Answers whether a poll runs. */
   private async refreshSourcePage(view: RailView): Promise<boolean> {
     const feeds = PAGE_FEEDS[view].filter((v) => v === view || !this.viewsData.hidden(v));
     const pick = view === "environment" ? null : this.viewPick(view);
     try {
       const report = await ipc.refreshSourceViews([...feeds], isAll(pick) ? null : pick);
-      const text = refreshText(report);
-      if (text) this.showToast(text, "info");
       return refreshStarted(report);
     } catch (e) {
       this.showToast(`Could not refresh: ${e instanceof Error ? e.message : String(e)}`, "error");

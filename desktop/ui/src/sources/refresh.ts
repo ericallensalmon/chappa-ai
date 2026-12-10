@@ -1,18 +1,19 @@
 // Refreshing a source page now instead of waiting for its next poll: which
 // views feed each page, the header's Refresh button, the keys that ask for
-// it, and what to say when there was nothing to do. Rust decides what is
-// actually polled (and debounces it); this only asks.
+// it. Rust decides what is actually polled (and debounces it, silently);
+// this only asks.
 
 import type * as ipc from "../ipc";
 import { hasAppMod, shortcutLabel } from "../platform";
 import type { RailView } from "../sources_store";
 
 /** The source views each page is drawn from: a page's Refresh polls these
- *  and no others. Needs you gathers Work, PRs and the sources' own
- *  attention rows. */
+ *  and no others. Work shows its items' PR chips and PRs their items' keys,
+ *  so each also polls the other; Needs you gathers Work, PRs and the
+ *  sources' own attention rows. */
 export const PAGE_FEEDS: Record<RailView, readonly string[]> = {
-  work: ["work"],
-  prs: ["prs"],
+  work: ["work", "prs"],
+  prs: ["prs", "work"],
   attention: ["work", "prs", "attention"],
   environment: ["environment"],
 };
@@ -31,13 +32,6 @@ export function isRefreshKey(e: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" |
 /** Whether the refresh got a poll running (queued now, or joined one). */
 export function refreshStarted(report: ipc.RefreshReportDto): boolean {
   return report.views.some((v) => v.outcome !== "just_refreshed");
-}
-
-/** The line to say after a refresh, or null when its result speaks for
- *  itself (the spinner, then the new "as of"). */
-export function refreshText(report: ipc.RefreshReportDto): string | null {
-  if (report.views.length > 0 && !refreshStarted(report)) return "Just refreshed: this is already the latest.";
-  return null;
 }
 
 export const REFRESH_BUTTON_CLASS = "chappa-sv-refresh";

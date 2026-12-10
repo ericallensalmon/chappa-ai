@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setPlatform } from "../platform";
 import { PanelPage } from "./panel_view";
-import { PAGE_FEEDS, isRefreshKey, refreshStarted, refreshText } from "./refresh";
+import { PAGE_FEEDS, isRefreshKey, refreshStarted } from "./refresh";
 import { REFRESH_START_GRACE_MS, ViewFrame, type SourceViewDeps } from "./view_common";
 
 afterEach(() => {
@@ -47,22 +47,20 @@ describe("refresh keys", () => {
 });
 
 describe("refresh outcomes", () => {
-  it("say so only when every view had just been polled", () => {
+  it("count as started when any view polls now or was polling already", () => {
     const of = (...outcomes: ("queued" | "refreshing" | "just_refreshed")[]) => ({
       views: outcomes.map((outcome, i) => ({ sourceId: "s", view: `v${i}`, outcome })),
     });
-    expect(refreshText(of("just_refreshed", "just_refreshed"))).toMatch(/just refreshed/i);
     expect(refreshStarted(of("just_refreshed", "just_refreshed"))).toBe(false);
-    for (const report of [of("queued"), of("refreshing", "just_refreshed"), of()]) {
-      expect(refreshText(report)).toBeNull();
-    }
+    expect(refreshStarted(of("queued"))).toBe(true);
     expect(refreshStarted(of("refreshing", "just_refreshed"))).toBe(true);
     expect(refreshStarted(of())).toBe(false);
   });
 
   it("each page asks only for the views it is drawn from", () => {
-    expect(PAGE_FEEDS.work).toEqual(["work"]);
-    expect(PAGE_FEEDS.prs).toEqual(["prs"]);
+    // Work shows PR chips and PRs show item keys: each polls the other too.
+    expect([...PAGE_FEEDS.work].sort()).toEqual(["prs", "work"]);
+    expect([...PAGE_FEEDS.prs].sort()).toEqual(["prs", "work"]);
     expect([...PAGE_FEEDS.attention].sort()).toEqual(["attention", "prs", "work"]);
     expect(PAGE_FEEDS.environment).toEqual(["environment"]);
   });
@@ -106,6 +104,26 @@ describe("a view's Refresh", () => {
     void frame.refreshNow();
     answer(false);
     await vi.advanceTimersByTimeAsync(0);
+    expect(btn.classList.contains("spinning")).toBe(false);
+    frame.dispose();
+  });
+
+  it("an extra click while a poll runs or just ran is silent: it spins on, or nothing happens", async () => {
+    const outcome = { started: true };
+    const refresh = vi.fn(async () => outcome.started);
+    const frame = new ViewFrame("Work", "work", () => {}, refresh);
+    const btn = frame.host.querySelector<HTMLButtonElement>('[data-action="refresh"]')!;
+    // A poll in flight: the click joins it and the button keeps spinning.
+    frame.paintStatus(fresh(true), [], 0);
+    btn.click();
+    await FLUSH();
+    expect(btn.classList.contains("spinning")).toBe(true);
+    frame.paintStatus(fresh(false), [], 0);
+    expect(btn.classList.contains("spinning")).toBe(false);
+    // Polled a moment ago: nothing is asked of the source; no message.
+    outcome.started = false;
+    btn.click();
+    await FLUSH();
     expect(btn.classList.contains("spinning")).toBe(false);
     frame.dispose();
   });
