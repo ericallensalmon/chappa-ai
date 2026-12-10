@@ -218,6 +218,7 @@ export function defaultSettings(): Settings {
     // Both sidebar parts, projects on top (matches `project_model`).
     sidebarShows: "both",
     sidebarOrder: "projects-first",
+    sidebarHideIdleProjects: true,
   };
 }
 
@@ -414,6 +415,8 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     commandActivityNotice: clampActivityNotice(s.commandActivityNotice),
     sidebarShows: clampSidebarShows(s.sidebarShows),
     sidebarOrder: clampSidebarOrder(s.sidebarOrder),
+    // Default TRUE: only an explicit false brings the idle rows back.
+    sidebarHideIdleProjects: s.sidebarHideIdleProjects !== false,
   };
 }
 

@@ -137,6 +137,14 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-project-summary:hover{background:#171a1f;}
 .chappa-project-summary-expand{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;}
 .chappa-project-summary-name{flex:1 1 auto;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* Idle projects (nothing running, nothing needing attention) fold away:
+   a filter box above the rows reveals one by name, a trailing line unfolds
+   them all. */
+.chappa-project-filter-wrap{padding:4px 8px;border-bottom:1px solid #1c1f24;}
+.chappa-project-filter{display:block;width:100%;box-sizing:border-box;padding:4px 8px;border:1px solid #262a31;border-radius:6px;background:#16181d;color:#d6d8dc;font:12px system-ui,sans-serif;outline:none;}
+.chappa-project-filter:focus{border-color:#8b949e;}
+.chappa-project-idle-line{display:block;width:100%;padding:5px 10px;border:0;border-bottom:1px solid #1c1f24;background:none;color:#6b7280;font:12px system-ui,sans-serif;text-align:left;cursor:pointer;}
+.chappa-project-idle-line:hover,.chappa-project-idle-line:focus-visible{background:#171a1f;color:#8b949e;}
 .chappa-project-section{padding:8px 8px 2px;border-bottom:1px solid #1c1f24;}
 /* Two rows (2026-08-31: the 42b sync button crammed the header and
    made the name unreadable): row 1 = the name alone, full width; row 2 =
@@ -1068,6 +1076,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-segmented[activeRows] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[sidebarShows] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[sidebarOrder] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "input[sidebarHideIdleProjects] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
     "select[themeName] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div[themePreview] => display: flex; flex-direction: column; gap: 6px;",
     "div => display: flex; gap: 4px; align-items: center;",
