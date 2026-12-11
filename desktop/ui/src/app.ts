@@ -9253,6 +9253,9 @@ export class App {
     // pattern); the click still lands.
     el.addEventListener("mousedown", (e) => e.preventDefault());
     el.addEventListener("click", () => this.activateActiveRow(row));
+    // The row is a button, so the keyboard's menu key and Shift+F10 raise
+    // this same event on it.
+    el.addEventListener("contextmenu", (e) => this.showActiveRowMenu(e, row));
 
     const dot = document.createElement("span");
     dot.className = `chappa-status-dot ${row.status}`;
@@ -9304,6 +9307,27 @@ export class App {
     } else if (row.termId !== null && this.entries.has(row.termId)) {
       this.activate(row.termId);
     }
+  }
+
+  /** ACTIVE row right-click: the menu the row's home surface opens, on the
+   *  same target. The target is re-resolved the way the click resolves it
+   *  (project and command name, workspace command name, or terminal id), so
+   *  a row painted before a respawn or a removal never acts on a stale
+   *  object; a target that is gone opens nothing. A plain terminal has no
+   *  menu on its home row, so it has none here either. */
+  private showActiveRowMenu(e: MouseEvent, row: ActiveRow): void {
+    if (row.kind === "process") {
+      if (row.processName === null) return;
+      if (row.projectId !== null) {
+        const target = this.rowFor(row.projectId, row.processName);
+        if (target) this.showRowMenu(e, target);
+      } else if (this.wsCmds.has(row.processName)) {
+        this.showWsCmdMenu(e, row.processName);
+      }
+      return;
+    }
+    const entry = row.termId !== null ? this.entries.get(row.termId) : undefined;
+    if (entry?.agent) this.showAgentMenu(e, entry.recordId ?? null, row.termId);
   }
 
   // --- project terminals ------------------------------------------

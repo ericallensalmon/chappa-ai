@@ -4083,6 +4083,101 @@ describe("App ACTIVE names, room and notices", () => {
   });
 });
 
+// --- ACTIVE: the row's own context menu ------------------------------
+
+describe("App ACTIVE context menu", () => {
+  const rightClick = (el: Element): void => {
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+  };
+  const rowMenu = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-row-menu")!;
+  const wsMenu = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-ws-cmd-menu")!;
+  const wsLabels = (root: HTMLElement): string[] =>
+    [...wsMenu(root).querySelectorAll(".chappa-row-menu-item")].map((b) => b.textContent ?? "");
+  const activeByKey = (root: HTMLElement, key: string): HTMLElement =>
+    activeRows(root).find((r) => r.dataset.key === key)!;
+  type MenuDriver = {
+    openProjects: Map<number, { processRows: Map<string, ProcessRow> }>;
+    renderActiveSection: () => void;
+  };
+
+  it("a project command's row opens its command menu, and Stop stops THAT project's command", async () => {
+    const { calls, root, app } = await multiProject();
+    await app.openProject(1); // chappa-ai `server` → term 1
+    await FLUSH();
+    await app.openProject(2); // health `server` → term 2, health expanded
+    await FLUSH();
+    rightClick(projectRows(root)[0]); // health's own `server` card
+    const home = menuLabels(root);
+    expect(home[0]).toBe("Stop");
+    rowMenu(root).style.display = "none";
+
+    rightClick(activeByKey(root, "cmd:2:server"));
+    expect(rowMenu(root).style.display).toBe("block");
+    expect(menuLabels(root)).toEqual(home);
+    rowMenu(root).style.display = "none";
+
+    // The same-name command of the OTHER project: the menu acts on it.
+    rightClick(activeByKey(root, "cmd:1:server"));
+    rowMenu(root).querySelector<HTMLButtonElement>(':scope > [data-action="stop"]')!.click();
+    await FLUSH();
+    expect(calls.stopProcess).toEqual([[1, "server"]]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a project command's row whose command is gone opens nothing", async () => {
+    const { root, app } = await multiProject();
+    await app.openProject(1);
+    await FLUSH();
+    const row = activeByKey(root, "cmd:1:server");
+    (app as unknown as MenuDriver).openProjects.get(1)!.processRows.delete("server");
+    rightClick(row);
+    expect(rowMenu(root).style.display).not.toBe("block");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a workspace command's row opens the workspace command menu, and Stop stops it", async () => {
+    const { api, root, app } = await activeWorkspace();
+    rightClick(root.querySelector(".chappa-workspace-cmds .chappa-process-row")!); // `feed`'s card
+    const home = wsLabels(root);
+    wsMenu(root).style.display = "none";
+
+    rightClick(activeByKey(root, "ws:feed"));
+    expect(wsMenu(root).style.display).toBe("block");
+    expect(wsLabels(root)).toEqual(home);
+    wsMenu(root).querySelector<HTMLButtonElement>(".chappa-ws-cmd-stop")!.click();
+    await FLUSH();
+    expect(api.stopWorkspaceCommand).toHaveBeenCalledWith("feed");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a workspace command's row whose command is gone opens nothing", async () => {
+    const { root, app } = await activeWorkspace();
+    const row = activeByKey(root, "ws:feed");
+    act(app).wsCmds.delete("feed");
+    rightClick(row);
+    expect(wsMenu(root).style.display).not.toBe("block");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a plain terminal's row opens no menu, as its own row has none", async () => {
+    const { root, app } = await openedProject(); // the mount shell 900 is hidden
+    const entry = act(app).entries.get(900)!;
+    act(app).entries.set(900, railReducer({ ...entry, status: "running" }, { type: "bell" }));
+    (app as unknown as MenuDriver).renderActiveSection();
+    const row = activeByKey(root, "term:900");
+    rightClick(row);
+    for (const m of root.querySelectorAll<HTMLElement>(".chappa-row-menu")) {
+      expect(m.style.display).not.toBe("block");
+    }
+    panelDispose(app);
+    root.remove();
+  });
+});
+
 // --- notification banners + center ---------------------------------
 
 const centerOf = (app: App): NotifyCenter =>
@@ -8633,6 +8728,52 @@ describe("App record rows and the record pane", () => {
       const level = (app as unknown as { levelForEntry: (e: RailEntry) => string }).levelForEntry(drive(app).entries.get(63)!);
       expect(level).toBe("none");
       teardown(app, root);
+    });
+
+    describe("from the ACTIVE list", () => {
+      const activeRowsOf = (root: HTMLElement): HTMLElement[] => [
+        ...root.querySelectorAll<HTMLElement>(".chappa-active-row"),
+      ];
+      /** A live agent on terminal 60 carrying a bell: an ACTIVE terminal row. */
+      async function liveBelledAgent() {
+        const m = await mounted([agentRecord()]);
+        drive(m.app).applyCreated({ term_id: 60, name: "claude", kind: "agent", project_id: null, agent_tool_id: 3, parent_process_id: null, record_id: "a1" });
+        const entry = drive(m.app).entries.get(60)!;
+        drive(m.app).entries.set(60, railReducer({ ...entry, status: "running" }, { type: "bell" }));
+        drive(m.app).renderRail();
+        (m.app as unknown as { renderActiveSection: () => void }).renderActiveSection();
+        return m;
+      }
+
+      it("right-click opens the agent row's own menu, and its Restart restarts that agent", async () => {
+        const { api, root, app } = await liveBelledAgent();
+        rightClick(wsAgentRows(root)[0]);
+        const home = menuItems(root);
+        expect(home[0]).toBe("Stop");
+        menu(root).style.display = "none";
+
+        const active = activeRowsOf(root);
+        expect(active.length).toBe(1);
+        expect(active[0].dataset.kind).toBe("terminal");
+        rightClick(active[0]);
+        expect(menu(root).style.display).toBe("block");
+        expect(menuItems(root)).toEqual(home);
+
+        item(root, "restart").click();
+        await FLUSH();
+        expect(api.closeTerminal).toHaveBeenCalledWith(60);
+        expect(api.startRecord).toHaveBeenCalledTimes(1);
+        teardown(app, root);
+      });
+
+      it("a row whose agent terminal is gone opens nothing", async () => {
+        const { root, app } = await liveBelledAgent();
+        const [row] = activeRowsOf(root);
+        drive(app).entries.delete(60);
+        rightClick(row);
+        expect(menu(root).style.display).not.toBe("block");
+        teardown(app, root);
+      });
     });
   });
 
