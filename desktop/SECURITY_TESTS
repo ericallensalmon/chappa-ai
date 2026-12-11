@@ -732,6 +732,9 @@ a_drafted_message_never_reaches_the_command_line
 a_tool_that_would_take_the_message_as_an_argument_cannot_draft
 a_draft_runs_without_tools_or_the_tools_own_arguments
 a_draft_folder_is_empty_owner_only_and_removed
+# Refreshing a source over the control surface is the person's: an agent
+# token is refused before anything is polled.
+an_agent_token_cannot_refresh_a_source
 
 [ui]
 # The add-project clash with the workspace file is said, and the rename runs

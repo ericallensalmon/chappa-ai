@@ -16,6 +16,7 @@ import type { ActionTarget } from "./needs_you";
 import { readFreshness, oneLine, wrongContract, type FreshnessSummary } from "./prs_model";
 import { SectionsBlock, actionIds, paintBanners, readBanners, readSections, type SectionsContext } from "./sections";
 import type { Action, Banner, Section } from "./types";
+import { refreshButton, type RefreshButton } from "./refresh";
 import { ActionsCell, fillLines, freshnessText, type PanelOrigin, type SourceViewDeps, type Subpage, type ViewFrame } from "./view_common";
 
 /** How often an open page is fetched again. */
@@ -75,6 +76,10 @@ export class PanelPage implements Subpage {
   /** The last refresh failed: said beside the kept page. */
   private refreshError: string | null = null;
   private disposed = false;
+  /** The header's Refresh, when the page can be fetched again. */
+  private readonly refreshBtn: RefreshButton | null = null;
+  /** A fetch is on its way: another is not started. */
+  private fetching: Promise<void> | null = null;
 
   constructor(
     private readonly deps: SourceViewDeps,
@@ -91,6 +96,10 @@ export class PanelPage implements Subpage {
     head.className = "chappa-sv-header chappa-panel-head";
     this.fresh = document.createElement("span");
     this.fresh.className = "chappa-sv-fresh";
+    if (deps.panel) {
+      this.refreshBtn = refreshButton(() => void this.refresh());
+      head.append(this.refreshBtn.el);
+    }
     head.append(this.fresh);
     this.header = mountPageHeader(head, { title: origin.label, backTo: origin.sourceLabel, onBack, titleClass: "chappa-panel-title" });
     const body = document.createElement("div");
@@ -128,9 +137,20 @@ export class PanelPage implements Subpage {
     return { sourceId: this.origin.sourceId, sourceLabel: this.origin.sourceLabel, view: panelView(this.origin.endpoint), key: null };
   }
 
-  /** Fetch the page again; a failure keeps the page and says so. */
-  async refresh(): Promise<void> {
-    if (!this.deps.panel || this.disposed) return;
+  /** Fetch the page again (its timer, its Refresh); a failure keeps the
+   *  page and says so. A fetch on its way is joined, never doubled. */
+  refresh(): Promise<void> {
+    if (!this.deps.panel || this.disposed) return Promise.resolve();
+    this.fetching ??= this.fetch().finally(() => {
+      this.fetching = null;
+      this.refreshBtn?.setSpinning(false);
+    });
+    this.refreshBtn?.setSpinning(true);
+    return this.fetching;
+  }
+
+  private async fetch(): Promise<void> {
+    if (!this.deps.panel) return;
     try {
       const next = await this.deps.panel(this.origin.sourceId, this.origin.endpoint);
       if (this.disposed) return;

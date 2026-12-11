@@ -265,6 +265,9 @@ struct ViewState {
     /// When the next fetch is due (0 = now).
     next_due_ms: u64,
     refreshing: bool,
+    /// When the last fetch started: a manual refresh right after it is a
+    /// no-op (see [`manual_refresh_outcome`]).
+    started_ms: Option<u64>,
     failures: u32,
     last_error: Option<String>,
 }
@@ -320,6 +323,11 @@ struct SourceState {
     retry_pending: bool,
     /// This launch is that one more start: another failed start is final.
     retried: bool,
+    /// The generation whose worker is in its poll loop. Any other value
+    /// (none yet, or an older generation) means nothing polls the source
+    /// now: it is starting, waiting to reconnect, or its process is gone, so
+    /// a manual refresh is refused rather than queued for no one.
+    polling: Option<u64>,
 }
 
 impl SourceState {
@@ -2316,6 +2324,7 @@ impl Sources {
                         as_of_ms: previous.as_ref().and_then(|p| p.as_of_ms),
                         next_due_ms: 0,
                         refreshing: false,
+                        started_ms: None,
                         failures: 0,
                         last_error: None,
                     },
@@ -2325,6 +2334,7 @@ impl Sources {
             state.trust = Some(summary_of(state, &manifest, hash, previous));
             state.manifest = Some(manifest);
             state.trusted = trusted;
+            state.polling = Some(generation);
             state.last_error = folder_changed.then(folder_changed_text);
             state.status = if trusted {
                 SourceStatus::Starting
@@ -2337,7 +2347,10 @@ impl Sources {
 
         // Poll.
         loop {
-            let due: Vec<(String, Endpoint, Duration)> = {
+            // The views due now, and those asked for now (a manual refresh,
+            // an action, a first poll) with the source's id: the webview is
+            // told those started, so their pages show the refresh running.
+            let (due, announce) = {
                 let mut guard = self.lock();
                 loop {
                     if guard.shutting_down {
@@ -2353,17 +2366,23 @@ impl Sources {
                     let wait = if !state.trusted {
                         None // park until the trust answer wakes us
                     } else {
+                        let mut asked = Vec::new();
                         let due: Vec<(String, Endpoint, Duration)> = state
                             .views
                             .iter_mut()
                             .filter(|(_, v)| v.next_due_ms <= now && !v.refreshing)
                             .map(|(name, v)| {
+                                if v.next_due_ms == 0 {
+                                    asked.push(name.clone());
+                                }
                                 v.refreshing = true;
+                                v.started_ms = Some(now);
                                 (name.clone(), v.endpoint.clone(), v.poll)
                             })
                             .collect();
                         if !due.is_empty() {
-                            break due;
+                            let announce = (!asked.is_empty()).then(|| (state.id.clone(), asked));
+                            break (due, announce);
                         }
                         state
                             .views
@@ -2388,6 +2407,11 @@ impl Sources {
                     };
                 }
             };
+            if let Some((source_id, views)) = announce {
+                for view in views {
+                    self.emit(json!({"event": "view", "source_id": source_id, "view": view}));
+                }
+            }
             for (name, endpoint, poll) in due {
                 let result = client.get(&endpoint);
                 if self.apply_poll(key, generation, &name, poll, result) {
@@ -3563,6 +3587,100 @@ impl Sources {
         self.notify();
     }
 
+    /// The person asked to see fresh data now (a page's Refresh, Settings,
+    /// the control API): queue a poll of the views of `source_id` (or of
+    /// every source that polls now, with `None`) named in `views` (every
+    /// view, with `None`). Debounced per view by [`manual_refresh_outcome`]:
+    /// one polling now is joined, not queued again, and one whose poll
+    /// started less than [`MANUAL_REFRESH_GAP`] ago is left alone, so
+    /// repeated clicks never hammer the source.
+    ///
+    /// A named source that is unknown, untrusted or not polling now (still
+    /// starting, waiting to reconnect, its process gone, needing an update)
+    /// is an error and nothing is queued; so is a named source serving none
+    /// of `views`. Without a source, those are skipped, and finding none
+    /// left to refresh is the error.
+    pub fn refresh(
+        &self,
+        source_id: Option<&str>,
+        views: Option<&[String]>,
+    ) -> Result<RefreshReport, String> {
+        let wanted = |name: &str| views.is_none_or(|vs| vs.iter().any(|v| v == name));
+        let (report, joined) = {
+            let mut inner = self.lock();
+            if inner.shutting_down {
+                return Err("the app is shutting down; nothing is polled".into());
+            }
+            if let Some(id) = source_id {
+                let state = inner
+                    .sources
+                    .values()
+                    .find(|s| s.id == id)
+                    .ok_or_else(|| format!("no source {id}"))?;
+                if let Some(why) = refresh_refusal(state) {
+                    return Err(why);
+                }
+                if !state.views.keys().any(|name| wanted(name)) {
+                    return Err(match views {
+                        Some(vs) => format!(
+                            "{} serves no {} view",
+                            raw_label(state),
+                            vs.iter()
+                                .map(|v| format!("`{v}`"))
+                                .collect::<Vec<_>>()
+                                .join(" or ")
+                        ),
+                        None => format!("{} serves no views yet", raw_label(state)),
+                    });
+                }
+            }
+            let now = epoch_ms();
+            let mut report = RefreshReport::default();
+            let mut joined = Vec::new();
+            for state in inner.sources.values_mut() {
+                if source_id.is_some_and(|id| id != state.id) || refresh_refusal(state).is_some() {
+                    continue;
+                }
+                for (name, view) in state.views.iter_mut().filter(|(n, _)| wanted(n)) {
+                    let outcome = manual_refresh_outcome(view.refreshing, view.started_ms, now);
+                    match outcome {
+                        RefreshOutcome::Queued => view.next_due_ms = 0,
+                        RefreshOutcome::Refreshing => joined.push((state.id.clone(), name.clone())),
+                        RefreshOutcome::JustRefreshed => {}
+                    }
+                    report.views.push(ViewRefresh {
+                        source_id: state.id.clone(),
+                        view: name.clone(),
+                        outcome,
+                    });
+                }
+            }
+            (report, joined)
+        };
+        if report.views.is_empty() {
+            return Err(match views {
+                Some(vs) => format!(
+                    "nothing to refresh: no trusted source that is polling now serves {}",
+                    vs.join(", ")
+                ),
+                None => "nothing to refresh: no trusted source is polling now".into(),
+            });
+        }
+        if report
+            .views
+            .iter()
+            .any(|v| v.outcome == RefreshOutcome::Queued)
+        {
+            self.notify();
+        }
+        // A page that missed its view's start (it was opened mid-poll) still
+        // learns that the refresh it asked for is running.
+        for (source_id, view) in joined {
+            self.emit(json!({"event": "view", "source_id": source_id, "view": view}));
+        }
+        Ok(report)
+    }
+
     // ---- data safety ------------------------------------------------------------
 
     /// The data-safety blocks in force (see [`crate::data_safety`]), one per
@@ -3792,6 +3910,7 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         started_at: None,
         retry_pending: false,
         retried: false,
+        polling: None,
     }
 }
 
@@ -3982,6 +4101,79 @@ pub fn job_summary(v: &Value) -> Option<String> {
         return None;
     }
     Some(s.to_owned())
+}
+
+/// How soon after a view's poll started a manual refresh of it is a no-op.
+pub const MANUAL_REFRESH_GAP: Duration = Duration::from_secs(5);
+
+/// What a manual refresh did to one view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshOutcome {
+    /// Polled at once.
+    Queued,
+    /// A poll of it was already running: the refresh joins that one.
+    Refreshing,
+    /// Its last poll started under [`MANUAL_REFRESH_GAP`] ago: what it
+    /// shows is that fresh already, so nothing was asked.
+    JustRefreshed,
+}
+
+/// The manual-refresh debounce of one view, pure over its bookkeeping: a
+/// view polling now is joined, never queued a second time; one whose last
+/// poll started (`started_ms`) less than [`MANUAL_REFRESH_GAP`] before
+/// `now_ms` is left alone; anything else is queued.
+pub fn manual_refresh_outcome(
+    refreshing: bool,
+    started_ms: Option<u64>,
+    now_ms: u64,
+) -> RefreshOutcome {
+    if refreshing {
+        return RefreshOutcome::Refreshing;
+    }
+    match started_ms {
+        // A clock that stepped back (`now_ms` before the start) never locks
+        // the view out.
+        Some(t) if now_ms >= t && now_ms - t < MANUAL_REFRESH_GAP.as_millis() as u64 => {
+            RefreshOutcome::JustRefreshed
+        }
+        _ => RefreshOutcome::Queued,
+    }
+}
+
+/// Why a manual refresh of this source is refused, or `None` when its
+/// worker is polling under the person's trust.
+fn refresh_refusal(state: &SourceState) -> Option<String> {
+    let label = raw_label(state);
+    if !state.trusted {
+        return Some(format!(
+            "{label} is not trusted; nothing is polled until it has been reviewed"
+        ));
+    }
+    if state.polling != Some(state.generation) {
+        let why = match state.status {
+            SourceStatus::NeedsUpdate => "it needs an update",
+            SourceStatus::Down => "it is down",
+            _ => "it is still starting",
+        };
+        return Some(format!("{label} is not polling now: {why}"));
+    }
+    None
+}
+
+/// One view a manual refresh reached.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewRefresh {
+    pub source_id: String,
+    pub view: String,
+    pub outcome: RefreshOutcome,
+}
+
+/// What a manual refresh did, view by view.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RefreshReport {
+    pub views: Vec<ViewRefresh>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4271,6 +4463,33 @@ pub fn detach_source(
     Ok(sources.listing())
 }
 
+/// Refresh one source now: its view `view`, or all its views.
+#[tauri::command]
+pub fn refresh_source(
+    window: tauri::Window,
+    sources: State<'_, Sources>,
+    source_id: String,
+    view: Option<String>,
+) -> Result<RefreshReport, String> {
+    main_window_only(&window)?;
+    let views = view.map(|v| vec![v]);
+    sources.refresh(Some(&source_id), views.as_deref())
+}
+
+/// Refresh the views feeding a page (`views`; all views with none) of one
+/// source, or of every source polling now: a page's Refresh, and Settings'
+/// Refresh all.
+#[tauri::command]
+pub fn refresh_source_views(
+    window: tauri::Window,
+    sources: State<'_, Sources>,
+    views: Option<Vec<String>>,
+    source_id: Option<String>,
+) -> Result<RefreshReport, String> {
+    main_window_only(&window)?;
+    sources.refresh(source_id.as_deref(), views.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4282,6 +4501,44 @@ mod tests {
             let err = main_window_label_only(other).unwrap_err();
             assert!(err.contains(other) || other.is_empty(), "{err}");
         }
+    }
+
+    #[test]
+    fn a_manual_refresh_joins_a_running_poll_and_skips_one_just_started() {
+        let gap = MANUAL_REFRESH_GAP.as_millis() as u64;
+        let t = 1_000_000;
+        // Polling now: joined, however long ago it started.
+        assert_eq!(
+            manual_refresh_outcome(true, Some(t), t + 10 * gap),
+            RefreshOutcome::Refreshing
+        );
+        assert_eq!(
+            manual_refresh_outcome(true, None, t),
+            RefreshOutcome::Refreshing
+        );
+        // Started under the gap ago: left alone, up to the last millisecond.
+        assert_eq!(
+            manual_refresh_outcome(false, Some(t), t),
+            RefreshOutcome::JustRefreshed
+        );
+        assert_eq!(
+            manual_refresh_outcome(false, Some(t), t + gap - 1),
+            RefreshOutcome::JustRefreshed
+        );
+        // From the gap on, and for a view never polled, it is polled again.
+        assert_eq!(
+            manual_refresh_outcome(false, Some(t), t + gap),
+            RefreshOutcome::Queued
+        );
+        assert_eq!(
+            manual_refresh_outcome(false, None, t),
+            RefreshOutcome::Queued
+        );
+        // A clock that stepped back does not lock the view out.
+        assert_eq!(
+            manual_refresh_outcome(false, Some(t), t - 1),
+            RefreshOutcome::Queued
+        );
     }
 
     #[test]
@@ -4337,6 +4594,7 @@ mod tests {
                 as_of_ms: None,
                 next_due_ms: 0,
                 refreshing: false,
+                started_ms: None,
                 failures: 0,
                 last_error: None,
             },
@@ -4530,6 +4788,7 @@ mod tests {
                 as_of_ms: None,
                 next_due_ms: 0,
                 refreshing: false,
+                started_ms: None,
                 failures: u32::from(poll_error.is_some()),
                 last_error: poll_error.map(str::to_owned),
             },
@@ -5074,6 +5333,7 @@ mod tests {
                 as_of_ms: None,
                 next_due_ms: 0,
                 refreshing: false,
+                started_ms: None,
                 failures: 0,
                 last_error: None,
             },
@@ -5169,6 +5429,7 @@ mod tests {
                 as_of_ms: None,
                 next_due_ms: 0,
                 refreshing: false,
+                started_ms: None,
                 failures: 0,
                 last_error: None,
             },
@@ -5398,6 +5659,7 @@ mod tests {
                 as_of_ms: None,
                 next_due_ms: 0,
                 refreshing: false,
+                started_ms: None,
                 failures: 0,
                 last_error: None,
             },
@@ -5517,6 +5779,7 @@ mod tests {
                     as_of_ms: None,
                     next_due_ms: 0,
                     refreshing: false,
+                    started_ms: None,
                     failures: 0,
                     last_error: None,
                 });

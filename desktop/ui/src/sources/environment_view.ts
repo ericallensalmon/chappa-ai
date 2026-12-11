@@ -367,7 +367,7 @@ export class EnvironmentView {
 
   constructor(private readonly deps: SourceViewDeps) {
     injectStyles();
-    this.frame = new ViewFrame("Environment", "environment", () => deps.onClose());
+    this.frame = new ViewFrame("Environment", "environment", () => deps.onClose(), deps.refresh ? () => deps.refresh!() : undefined);
     this.ui = withPanels(() => this.frame, deps);
     this.frame.host.addEventListener("keydown", this.onMenuKey, true);
     document.addEventListener("mousedown", this.onOutside, true);
@@ -386,6 +386,11 @@ export class EnvironmentView {
    *  source that left) give way to the view's top. */
   dropStale(sourceLive: (sourceId: string) => boolean): void {
     this.frame.dropStale(sourceLive);
+  }
+
+  /** The header's Refresh, from the keyboard (F5). */
+  refreshNow(): Promise<void> {
+    return this.frame.refreshNow();
   }
 
   /** Forget where the view was left: its top shows next time. */

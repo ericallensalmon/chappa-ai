@@ -449,7 +449,7 @@ export class WorkView {
 
   constructor(private readonly deps: WorkViewDeps) {
     injectStyles();
-    this.frame = new ViewFrame("Work", "work", () => deps.onClose());
+    this.frame = new ViewFrame("Work", "work", () => deps.onClose(), deps.refresh ? () => deps.refresh!() : undefined);
     this.ui = withPanels(() => this.frame, deps);
     // Escape closes an open detail before it leaves the view.
     this.frame.setInnerBack(() => {
@@ -530,6 +530,11 @@ export class WorkView {
    *  source that left) give way to the view's top. */
   dropStale(sourceLive: (sourceId: string) => boolean): void {
     this.frame.dropStale(sourceLive);
+  }
+
+  /** The header's Refresh, from the keyboard (F5). */
+  refreshNow(): Promise<void> {
+    return this.frame.refreshNow();
   }
 
   /** Forget where the view was left: its top shows next time. */

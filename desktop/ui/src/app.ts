@@ -111,6 +111,7 @@ import {
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
+import { PAGE_FEEDS, isRefreshKey, refreshStarted } from "./sources/refresh";
 import {
   needsSessionPicker,
   readOffered,
@@ -3961,6 +3962,16 @@ export class App {
   }
 
   private onWindowKeydown = (e: KeyboardEvent): void => {
+    if (isRefreshKey(e)) {
+      // F5 and the app modifier + R are the webview's reload keys: a reload
+      // would drop every pane, so it never runs. A terminal that took the
+      // key (a shell's history search) has it already; the open source
+      // view refreshes only when the focus is in it.
+      e.preventDefault();
+      const page = this.focusedSourcePage();
+      if (page && !e.repeat) void page.refreshNow();
+      return;
+    }
     const tab = navTabFor(e);
     if (tab !== null) {
       // Ctrl+Shift+1…5 (Cmd+1…5 on macOS): the activity bar's tabs.
@@ -8472,6 +8483,33 @@ export class App {
     this.syncCommandSelection();
   }
 
+  /** The open source view, when the focus is in it (on its page or a page
+   *  drilled into from it). */
+  private focusedSourcePage(): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
+    if (this.openViewName === null) return null;
+    const page = this.sourcePage(this.openViewName);
+    const focus = document.activeElement;
+    return page && focus instanceof Node && page.host.contains(focus) ? page : null;
+  }
+
+  /** A source page's Refresh: poll now the views feeding it (a view
+   *  switched off feeds nothing), of the source it is narrowed to.
+   *  Environment draws on every stack's answers, so it asks them all.
+   *  Rust skips what is polling already or just was, silently: the button
+   *  keeps spinning for a poll in flight and otherwise nothing happens.
+   *  Answers whether a poll runs. */
+  private async refreshSourcePage(view: RailView): Promise<boolean> {
+    const feeds = PAGE_FEEDS[view].filter((v) => v === view || !this.viewsData.hidden(v));
+    const pick = view === "environment" ? null : this.viewPick(view);
+    try {
+      const report = await ipc.refreshSourceViews([...feeds], isAll(pick) ? null : pick);
+      return refreshStarted(report);
+    } catch (e) {
+      this.showToast(`Could not refresh: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return false;
+    }
+  }
+
   private sourcePage(view: RailView): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
     if (view === "work") return this.workView;
     if (view === "prs") return this.prsView;
@@ -8491,6 +8529,7 @@ export class App {
       openSourcesSettings: () => this.openSettings("sources"),
       say: (text, kind) => this.showToast(text, kind === "error" ? "error" : "info"),
       now: this.now,
+      refresh: () => this.refreshSourcePage(view),
     };
     // Every page carries the selector its sources fill (hidden with one).
     const mount = (page: PrsView | NeedsYouView | WorkView | EnvironmentView): void => {
