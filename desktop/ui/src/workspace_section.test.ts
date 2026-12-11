@@ -135,7 +135,7 @@ describe("Workspace settings section", () => {
     api.confirmTrust.mockResolvedValueOnce(false);
     action(s, "trustWorkspaceFile")!.click();
     await FLUSH();
-    expect(api.confirmTrust).toHaveBeenCalledWith(UNTRUSTED.prompt);
+    expect(api.confirmTrust).toHaveBeenCalledWith(UNTRUSTED.prompt, UNTRUSTED.trustHash);
     expect(api.trust).not.toHaveBeenCalled();
     action(s, "trustWorkspaceFile")!.click();
     await FLUSH();

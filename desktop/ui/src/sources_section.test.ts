@@ -266,6 +266,34 @@ describe("SourcesSection", () => {
     section.dispose();
   });
 
+  it("a manifest that changes under the open prompt replaces it, and only the newer hash is answered", async () => {
+    const before = "c0ffee".padEnd(64, "0");
+    const after = "beef".padEnd(64, "0");
+    const { api, store, section } = await mount({
+      sources: [source("a", { trusted: false, status: "needs_review" })],
+      hiddenViews: [],
+    });
+    for (const b of document.querySelectorAll<HTMLButtonElement>(".chappa-dialog-cancel")) b.click();
+    rows(section)[0].querySelector<HTMLButtonElement>('[data-action="trustSource"]')!.click();
+    await FLUSH();
+    expect(document.querySelectorAll(".chappa-trust-dialog").length).toBe(1);
+    const base = source("a", { trusted: false, status: "needs_review" });
+    api.set({ sources: [{ ...base, trust: { ...base.trust!, hash: after } }], hiddenViews: [] });
+    await store.load();
+    await FLUSH();
+    const dialogs = document.querySelectorAll<HTMLElement>(".chappa-trust-dialog");
+    expect(dialogs.length).toBe(1);
+    expect(dialogs[0].querySelector(".chappa-trust-notice")?.textContent).toContain("changed again");
+    expect(api.sourceTrustAnswer).not.toHaveBeenCalled();
+    dialogs[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(api.sourceTrustAnswer).toHaveBeenCalledTimes(1);
+    expect(api.sourceTrustAnswer).toHaveBeenCalledWith("a", true, after);
+    expect(api.sourceTrustAnswer).not.toHaveBeenCalledWith("a", expect.anything(), before);
+    section.dispose();
+  });
+
   it("hide switches are per view, default on, and persist through the store", async () => {
     const { api, section, store } = await mount({ sources: [source("a")], hiddenViews: ["prs"] });
     const toggle = (view: string) => section.element.querySelector<HTMLInputElement>(`input[data-view="${view}"]`)!;
