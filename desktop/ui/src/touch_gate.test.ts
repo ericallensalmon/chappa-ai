@@ -335,13 +335,14 @@ describe("what the touch prompt names", () => {
     [...document.querySelectorAll<HTMLElement>("div, p")].find((e) => e.textContent === text) ?? null;
 
   it("shows the words the backend chose for the request, and the general wording from an older backend", () => {
-    void askTouch(request({ prompt: "Touch your security key and enter its PIN" }), never());
+    void askTouch(request({ prompt: "Wait for the Windows Security prompt, then enter your security key's PIN and touch it" }), never());
     const box = document.querySelector<HTMLElement>("[data-role=touchPrompt]")!;
-    expect(box.textContent).toContain("Touch your security key and enter its PIN.");
+    expect(box.textContent).toContain("Wait for the Windows Security prompt, then enter your security key's PIN and touch it.");
+    expect(box.textContent).not.toContain("..");
     expect(box.textContent).not.toContain("Windows Hello");
     document.body.replaceChildren();
 
-    void askTouch(request({ prompt: "Confirm with Windows Hello" }), never());
+    void askTouch(request({ prompt: "Confirm with Windows Hello when its prompt appears" }), never());
     expect(document.querySelector("[data-role=touchPrompt]")!.textContent).not.toContain("security key");
     document.body.replaceChildren();
 
@@ -351,27 +352,27 @@ describe("what the touch prompt names", () => {
   });
 
   it("a change of the gate shows the change prompt, falling back to the everyday one, then the general wording", () => {
-    const pin = "Touch your security key and enter its PIN";
-    expect(changePromptOf(status({ prompt: "Touch your security key", changePrompt: pin }))).toBe(pin);
-    expect(changePromptOf(status({ prompt: "Confirm with Windows Hello" }))).toBe("Confirm with Windows Hello");
+    const pin = "Wait for the Windows Security prompt, then enter your security key's PIN and touch it";
+    expect(changePromptOf(status({ prompt: "Wait for the Windows Security prompt, then touch your security key", changePrompt: pin }))).toBe(pin);
+    expect(changePromptOf(status({ prompt: "Confirm with Windows Hello when its prompt appears" }))).toBe("Confirm with Windows Hello when its prompt appears");
     expect(changePromptOf(status({ prompt: "" }))).toBe(TOUCH_PROMPT);
     expect(changePromptOf(null)).toBe(TOUCH_PROMPT);
 
     invoke.mockImplementation(() => new Promise(() => undefined));
     const section = new GateSection();
     document.body.appendChild(section.element);
-    section.render(status({ state: "on", prompt: "Touch your security key", changePrompt: pin }));
+    section.render(status({ state: "on", prompt: "Wait for the Windows Security prompt, then touch your security key", changePrompt: pin }));
     // A change of the touch window is a change of the gate: the PIN too.
     const win = section.element.querySelector<HTMLSelectElement>('[data-role="gateWindow"]')!;
     win.value = "5";
     win.dispatchEvent(new Event("change"));
     expect(line(`${pin}.`)).not.toBeNull();
     // Only turning "ask for the PIN always" on takes a touch.
-    section.render(status({ state: "on", prompt: "Touch your security key", changePrompt: pin }));
+    section.render(status({ state: "on", prompt: "Wait for the Windows Security prompt, then touch your security key", changePrompt: pin }));
     const select = section.element.querySelector<HTMLSelectElement>('[data-role="gatePin"]')!;
     select.value = "always";
     select.dispatchEvent(new Event("change"));
-    expect(line("Touch your security key.")).not.toBeNull();
+    expect(line("Wait for the Windows Security prompt, then touch your security key.")).not.toBeNull();
     // An older status without either: the general wording.
     section.render(status({ state: "on", prompt: undefined as unknown as string }));
     win.value = "1";
