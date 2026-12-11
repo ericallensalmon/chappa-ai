@@ -153,7 +153,10 @@ export interface TerminalApi {
     req: ipc.SpawnAgentRequestDto,
     frames: ipc.Channel<ArrayBuffer | number[]>,
     launchAnyway?: string | null,
+    startInHome?: boolean,
   ): Promise<ipc.SpawnAgentResponseDto>;
+  /** The folder a workspace agent starts in when none is chosen. */
+  agentStartFolder?(): Promise<string | null>;
   /** One user message to a json-transport agent; the receipt is
    *  the CLI's next `turn_started`. */
   sendAgentInput(id: number, text: string, waitMs?: number): Promise<ipc.TurnReceiptDto>;
@@ -242,7 +245,8 @@ export const tauriApi: TerminalApi = {
   upsertAgentTool: (tool) => ipc.upsertAgentTool(tool),
   deleteAgentTool: (id) => ipc.deleteAgentTool(id),
   parseAgentCommand: (line) => ipc.parseAgentCommand(line),
-  spawnAgent: (req, frames, launchAnyway) => ipc.spawnAgent(req, frames, launchAnyway),
+  spawnAgent: (req, frames, launchAnyway, startInHome) => ipc.spawnAgent(req, frames, launchAnyway, startInHome),
+  agentStartFolder: () => ipc.agentStartFolder(),
   sendAgentInput: (id, text, waitMs) => ipc.sendAgentInput(id, text, waitMs),
   getAgentEvents: (id, since) => ipc.getAgentEvents(id, since),
   listRecords: () => ipc.listRecords(),

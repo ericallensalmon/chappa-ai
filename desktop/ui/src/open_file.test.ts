@@ -46,6 +46,12 @@ describe("openFileTarget", () => {
     expect(opens).toEqual([["/home/dev/proj/src", undefined, undefined]]);
   });
 
+  it("passes on the note of a file shown in its folder instead of opened", async () => {
+    const { api } = fakeOpener({ files: ["/w/tool.hta"] });
+    api.openInEditor = vi.fn(async () => "tool.hta has no Edit action, so it is shown in its folder");
+    expect(await openFileTarget(api, { path: "/w/tool.hta" })).toBe("tool.hta has no Edit action, so it is shown in its folder");
+  });
+
   it("turns a failed launch or a failed check into the message to flash", async () => {
     const failing = fakeOpener({ files: ["/w/a.rs"] }, "cannot start code: program not found");
     expect(await openFileTarget(failing.api, { path: "/w/a.rs" })).toBe("cannot start code: program not found");

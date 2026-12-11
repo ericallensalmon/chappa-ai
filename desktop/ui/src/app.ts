@@ -65,6 +65,7 @@ import { registerDismiss } from "./dismiss";
 import { NotifyCenter, type CenterEntry } from "./notify_center";
 import { AttentionMerge, isWaitingMessage, stripStatusSymbols } from "./attention_merge";
 import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock } from "./secret_scan";
+import { chooseStartFolder, exposedRefusal, offerExposedStart, rememberFolder, rememberedFolder } from "./start_folder";
 import { NotifyBanners } from "./notify_banners";
 import { NotifyDrawer } from "./notify_drawer";
 import { StatsStore, statsChip, statsTooltip } from "./stats";
@@ -2286,7 +2287,7 @@ export class App {
     // (no project, whichever project is expanded) with an empty prompt. Built
     // by the SHARED spawner builder — the project AGENTS section's spawner is
     // the other instance, and the scope it passes is the only difference.
-    this.newAgentSpawner = this.buildAgentSpawner((toolId) => void this.spawnAgent(toolId, null), () => {
+    this.newAgentSpawner = this.buildAgentSpawner((toolId) => void this.launchWorkspaceAgent(toolId), () => {
       this.hideNewTermMenu();
     });
     header.append(headerLabel, this.railCount, newTerm, this.newTermMenuBtn, this.newTermMenu);
@@ -5446,11 +5447,22 @@ export class App {
    * section's spawner its project, the workspace spawner none. There is no
    * fallback to the expanded project — an agent added from the workspace
    * must not land in whichever project happens to be open.
+   *
+   * `start.workingDir` is the folder to start in (a workspace agent's
+   * chosen folder; remembered for its tool once the spawn succeeds), and
+   * `start.startInHome` the person's "Start anyway" from the home-folder
+   * warning, which a refusal for the home folder or a root raises here.
    */
-  async spawnAgent(toolId: number, projectId: number | null = null, launchAnyway?: string): Promise<ipc.SpawnAgentResponseDto | null> {
+  async spawnAgent(
+    toolId: number,
+    projectId: number | null = null,
+    launchAnyway?: string,
+    start: { workingDir?: string; startInHome?: boolean } = {},
+  ): Promise<ipc.SpawnAgentResponseDto | null> {
     const tool = this.agentTools.byId(toolId);
     if (!tool) return null;
     const project = projectId ?? undefined;
+    const workingDir = start.workingDir !== undefined ? { working_dir: start.workingDir } : {};
     const host = document.createElement("div");
     host.className = "chappa-panel-host";
     this.stack.appendChild(host);
@@ -5548,7 +5560,12 @@ export class App {
             active: false,
             spawn: async () => {
               const frames = ipc.makeProjectFramesChannel(() => {});
-              response = await this.api.spawnAgent({ agent_tool_id: toolId, project_id: project }, frames, launchAnyway ?? null);
+              response = await this.api.spawnAgent(
+                { agent_tool_id: toolId, project_id: project, ...workingDir },
+                frames,
+                launchAnyway ?? null,
+                start.startInHome,
+              );
               return response.term_id;
             },
             onCreated: (id) => adopt(id, panel),
@@ -5566,9 +5583,10 @@ export class App {
                 onFrame(data instanceof ArrayBuffer ? data : Uint8Array.from(data).buffer);
               });
               response = await this.api.spawnAgent(
-                { agent_tool_id: toolId, project_id: project, cols: dims?.cols, rows: dims?.rows },
+                { agent_tool_id: toolId, project_id: project, ...workingDir, cols: dims?.cols, rows: dims?.rows },
                 frames,
                 launchAnyway ?? null,
+                start.startInHome,
               );
               return response.term_id;
             },
@@ -5580,6 +5598,16 @@ export class App {
       await panel.start();
     } catch (err) {
       host.remove();
+      // The agent would start in the home folder or at a root: warn, and
+      // start it elsewhere, or there after all, only on the person's word.
+      // Asked once per launch; a second refusal is shown as is.
+      const exposed = exposedRefusal(err);
+      if (exposed !== null && !start.startInHome) {
+        const answer = await offerExposedStart(exposed, (title, at) => this.api.pickDirectory(title, at));
+        if (answer?.kind === "anyway") return this.spawnAgent(toolId, projectId, launchAnyway, { ...start, startInHome: true });
+        if (answer?.kind === "choose") return this.spawnAgent(toolId, projectId, launchAnyway, { workingDir: answer.folder });
+        return null;
+      }
       // The pre-launch secret scan refused: name the findings (file and
       // rule, never a value) and offer to acknowledge them; on Acknowledge
       // the same launch is tried once more.
@@ -5589,7 +5617,7 @@ export class App {
       // journal. Asked once per launch; a second refusal is shown as is.
       if (block?.incomplete && launchAnyway === undefined) {
         const note = await offerLaunchAnyway(block);
-        if (note !== null) return this.spawnAgent(toolId, projectId, note);
+        if (note !== null) return this.spawnAgent(toolId, projectId, note, start);
         return null;
       }
       if (block && !block.incomplete && project !== undefined) {
@@ -5597,7 +5625,7 @@ export class App {
           void this.showError(String(e instanceof Error ? e.message : e));
           return false;
         });
-        if (acknowledged) return this.spawnAgent(toolId, projectId);
+        if (acknowledged) return this.spawnAgent(toolId, projectId, undefined, start);
         return null;
       }
       // Refused (busy guard names the processes), disabled, or the spawn
@@ -5606,7 +5634,26 @@ export class App {
       void this.showError(String(err instanceof Error ? err.message : err));
       return null;
     }
+    if (projectId === null && start.workingDir !== undefined) rememberFolder(toolId, start.workingDir);
     return response;
+  }
+
+  /**
+   * Launch a workspace agent (no project) from tool `toolId`, asking where
+   * it starts: the folder last chosen for the tool, or the app's scratch
+   * folder for agents, or a folder picked now. A container tool reads its
+   * container's folder, so it starts as before, without asking.
+   */
+  async launchWorkspaceAgent(toolId: number): Promise<ipc.SpawnAgentResponseDto | null> {
+    const tool = this.agentTools.byId(toolId);
+    if (!tool) return null;
+    if (tool.runtime.kind === "docker_exec") return this.spawnAgent(toolId, null);
+    const scratch = this.api.agentStartFolder ? await this.api.agentStartFolder().catch(() => null) : null;
+    const choice = await chooseStartFolder(tool.name, rememberedFolder(toolId), scratch, (title, at) =>
+      this.api.pickDirectory(title, at),
+    );
+    if (choice === null) return null;
+    return this.spawnAgent(toolId, null, undefined, choice.folder !== null ? { workingDir: choice.folder } : {});
   }
 
   /** `agent://agent-settings` — a check (a project opened, an agent launched
@@ -10284,7 +10331,8 @@ export class App {
       btn.dataset.toolId = String(tool.id);
       btn.addEventListener("click", () => {
         this.hideAgentMenu();
-        void this.spawnAgent(tool.id, projectId);
+        if (projectId === null) void this.launchWorkspaceAgent(tool.id);
+        else void this.spawnAgent(tool.id, projectId);
       });
     }
     if (tools.length === 0) {

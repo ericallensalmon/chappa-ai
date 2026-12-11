@@ -1080,6 +1080,8 @@ impl Records {
                     extra_args: agent.extra_args,
                     working_dir: agent.working_dir,
                     record_id: Some(record_id.to_owned()),
+                    // A start from the app's window (it brings the frames).
+                    from_window: frames.is_some(),
                     ..SpawnAgentRequest::default()
                 };
                 let ctx = SpawnContext {
@@ -1400,6 +1402,8 @@ impl Records {
             extra_args: agent.extra_args,
             working_dir: agent.working_dir,
             record_id: Some(rid()),
+            // A resume from the app's window (it brings the frames).
+            from_window: frames.is_some(),
             resume: Some(ResumeSpec {
                 session_id: session_id.clone(),
             }),
