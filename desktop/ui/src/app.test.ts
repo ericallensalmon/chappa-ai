@@ -10490,3 +10490,153 @@ describe("App projects part: idle projects fold away", () => {
     root.remove();
   });
 });
+
+// --- one live trust prompt per project file -------------------------
+
+describe("trust prompts follow the newest content", () => {
+  // Dialogs another test left open would be counted here.
+  beforeEach(() => document.querySelectorAll(".chappa-dialog-backdrop").forEach((e) => e.remove()));
+
+  /** An open app whose project 1 is trusted, with the real trust dialog
+   *  (no confirmProjectTrust override) unless `confirmProjectTrust` is given. */
+  async function openTrusted(extra: Partial<AppOptions> = {}) {
+    const { api, calls } = projectApi();
+    const confirmed: Array<[number, boolean, string | undefined]> = [];
+    api.confirmProjectTrust = vi.fn(async (id: number, run: boolean, hash?: string) => {
+      confirmed.push([id, run, hash]);
+    });
+    const shown: string[] = [];
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false, showError: async (m) => void shown.push(m), staleTrustGraceMs: 0, ...extra });
+    await app.mount();
+    await app.openProject(1);
+    await FLUSH();
+    const d = ymlDrive(app);
+    const reload = (hash: string, line: string) =>
+      d.applyYmlReloaded({ project_id: 1, error: null, trust_pending: true, trust_prompt: promptOf([line]), trust_hash: hash });
+    const dialogs = () => [...document.querySelectorAll<HTMLElement>(".chappa-trust-dialog")];
+    const done = () => {
+      for (const b of document.querySelectorAll<HTMLButtonElement>(".chappa-dialog-cancel")) b.click();
+      panelDispose(app);
+      root.remove();
+    };
+    return { app, api, calls, confirmed, shown, root, reload, dialogs, done };
+  }
+
+  it("two reloads in a row show one prompt, with the second content and a note that the file changed again", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    expect(t.dialogs().length).toBe(1);
+    const text = t.dialogs()[0].textContent ?? "";
+    expect(text).toContain("py second.py");
+    expect(text).not.toContain("py first.py");
+    expect(t.dialogs()[0].querySelector(".chappa-trust-notice")?.textContent).toContain("changed again");
+    expect(t.confirmed).toEqual([]);
+    t.done();
+  });
+
+  it("a trust answer is sent with the hash of the prompt the person was shown", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    t.dialogs()[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(t.confirmed).toEqual([[1, true, "h2"]]);
+    expect(t.dialogs().length).toBe(0);
+    t.done();
+  });
+
+  it("a superseded trust prompt never confirms, even when its dialog still answers Run", async () => {
+    // A prompt that ignores being replaced and answers Run late: that answer
+    // must never reach the backend.
+    const pending: Array<(v: boolean) => void> = [];
+    const t = await openTrusted({
+      confirmProjectTrust: () => new Promise<boolean>((resolve) => pending.push(resolve)),
+    });
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    expect(pending.length).toBe(2);
+    pending[0](true);
+    await FLUSH();
+    await FLUSH();
+    expect(t.confirmed).toEqual([]);
+    pending[1](true);
+    await FLUSH();
+    await FLUSH();
+    expect(t.confirmed).toEqual([[1, true, "h2"]]);
+    t.done();
+  });
+
+  it("the same content's prompt is not opened twice", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    expect(t.dialogs().length).toBe(1);
+    expect(t.dialogs()[0].querySelector(".chappa-trust-notice")).toBeNull();
+    t.done();
+  });
+
+  it("a stale refusal while a newer prompt is open opens no error dialog and no toast", async () => {
+    const t = await openTrusted();
+    let refuse!: (e: Error) => void;
+    (t.api.confirmProjectTrust as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (refuse = reject)),
+    );
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    // Run on the first prompt: the answer is on its way (a security key
+    // touch, say) when the file changes again.
+    t.dialogs()[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    refuse(new Error("chappa.yml changed after the prompt was shown; nothing was trusted"));
+    await FLUSH();
+    await FLUSH();
+    expect(t.shown).toEqual([]);
+    expect(t.root.querySelectorAll(".chappa-toast").length).toBe(0);
+    expect(document.querySelectorAll(".chappa-dialog-backdrop").length).toBe(1);
+    expect(t.dialogs()[0].textContent).toContain("py second.py");
+    t.done();
+  });
+
+  it("a stale refusal with nothing newer says so in a toast, not a dialog", async () => {
+    const t = await openTrusted();
+    (t.api.confirmProjectTrust as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      throw new Error("chappa.yml changed after the prompt was shown; nothing was trusted");
+    });
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    t.dialogs()[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await FLUSH();
+    await FLUSH();
+    expect(t.shown).toEqual([]);
+    expect(document.querySelectorAll(".chappa-dialog-backdrop").length).toBe(0);
+    const toasts = [...t.root.querySelectorAll(".chappa-toast")].map((e) => e.textContent ?? "");
+    expect(toasts.some((x) => x.includes("nothing was trusted"))).toBe(true);
+    t.done();
+  });
+
+  it("a reload of trusted content closes a prompt about older content without answering it", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await ymlDrive(t.app).applyYmlReloaded({ project_id: 1, error: null, trust_pending: false, trust_hash: "h0" });
+    await FLUSH();
+    expect(t.dialogs().length).toBe(0);
+    expect(t.confirmed).toEqual([]);
+    t.done();
+  });
+});

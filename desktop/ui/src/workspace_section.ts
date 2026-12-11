@@ -38,8 +38,9 @@ export interface WorkspaceSettingsApi {
   link(path: string): Promise<WorkspaceFileStatusDto>;
   unlink(): Promise<void>;
   trust(hash: string): Promise<WorkspaceTrustDto>;
-  /** The trust prompt (the list of what the file runs); true = trust. */
-  confirmTrust(prompt: TrustPromptData | null): Promise<boolean>;
+  /** The trust prompt (the list of what the file runs) for the content
+   *  `hash` names; true = trust. */
+  confirmTrust(prompt: TrustPromptData | null, hash: string): Promise<boolean>;
   /** The unlink confirm; true = unlink. */
   confirmUnlink(path: string): Promise<boolean>;
   /** Move a file still named chappa.yml to chappa.workspace.yml. */
@@ -296,7 +297,7 @@ export class WorkspaceSection {
 
   private async review(s: WorkspaceFileStatusDto): Promise<void> {
     if (!s.trustHash) return;
-    if (!(await this.api.confirmTrust(s.prompt))) return;
+    if (!(await this.api.confirmTrust(s.prompt, s.trustHash))) return;
     const answer = await this.api.trust(s.trustHash);
     await this.api.changed(answer.start);
     await this.refresh();

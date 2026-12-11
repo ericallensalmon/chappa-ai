@@ -128,10 +128,52 @@ function buildShell(message: string, okLabel: string, secure = false): Shell {
   return { wrap, box, buttons, ok, cancel };
 }
 
+/** An open dialog, in the order they opened (the last one is on top). */
+interface OpenDialog {
+  box: HTMLElement;
+  /** The dialog this one was opened from, if any: it closes with it. */
+  parent: OpenDialog | null;
+  /** Close it with its cancel answer. */
+  dismiss: () => void;
+}
+
+const openDialogs: OpenDialog[] = [];
+/** The base layer of every dialog; each open one above it sits one higher,
+ *  so the newest is always on top whatever order things resolve in. Kept
+ *  below the security-key gate's own layer. */
+const DIALOG_LAYER = 200;
+const DIALOG_LAYER_MAX = 239;
+
+/** Forget dialogs whose overlay was taken out without being answered. */
+function pruneDetached(): void {
+  for (let i = openDialogs.length - 1; i >= 0; i--) {
+    if (!openDialogs[i].box.parentNode?.parentNode) openDialogs.splice(i, 1);
+  }
+}
+
+/** The newest dialog on screen. One whose container left the page does
+ *  not count: it must not keep the keyboard from the ones still shown. */
+function topOnScreen(): OpenDialog | undefined {
+  for (let i = openDialogs.length - 1; i >= 0; i--) {
+    if (openDialogs[i].box.isConnected) return openDialogs[i];
+  }
+  return undefined;
+}
+
+/** How many in-app dialogs are on screen. */
+export function openDialogCount(): number {
+  pruneDetached();
+  return openDialogs.filter((d) => d.box.isConnected).length;
+}
+
 /**
  * Mount `shell`, wire the shared dismissal (OK/Cancel buttons, Enter/Escape,
  * backdrop press) and hand back a `settle` that resolves exactly once, removes
  * the overlay and every listener, and restores the previously focused element.
+ *
+ * Dialogs stack: the newest is drawn on top and only the top one answers the
+ * keyboard. A dialog opened by an action inside another (focus was in it)
+ * is its child: drawn above it, and closed when it closes.
  */
 function mount<T>(
   shell: Shell,
@@ -145,18 +187,32 @@ function mount<T>(
   canSubmit: () => boolean = () => true,
   /** Whether a document-level Enter submits (true) or cancels (false). */
   enterSubmits: () => boolean = () => true,
+  /** Aborting it closes the dialog with its cancel answer (a newer prompt
+   *  replaced it). */
+  signal?: AbortSignal,
 ): (value: T) => void {
   const previous = document.activeElement as HTMLElement | null;
   let done = false;
+  const parent =
+    [...openDialogs].reverse().find((d) => previous instanceof Node && d.box.contains(previous)) ?? null;
+  const me: OpenDialog = { box: shell.box, parent, dismiss: () => settle(cancelled) };
 
   const settle = (value: T): void => {
     if (done) return;
     done = true;
     document.removeEventListener("keydown", onKeydown, true);
+    signal?.removeEventListener("abort", onAbort);
+    const at = openDialogs.indexOf(me);
+    if (at >= 0) openDialogs.splice(at, 1);
+    // What this dialog opened goes with it.
+    for (const child of openDialogs.filter((d) => d.parent === me)) child.dismiss();
     shell.wrap.remove();
     if (previous && previous.isConnected) previous.focus();
     resolve(value);
   };
+  function onAbort(): void {
+    settle(cancelled);
+  }
 
   const enterActivates = (): boolean => {
     const el = document.activeElement;
@@ -164,6 +220,9 @@ function mount<T>(
   };
 
   function onKeydown(e: KeyboardEvent): void {
+    // Only the dialog on top answers keys: an Escape meant for it must not
+    // also cancel the one under it.
+    if (shell.box.isConnected && topOnScreen() !== me) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -198,7 +257,19 @@ function mount<T>(
   // Capture phase, on the document: Escape must reach this before the settings
   // pane's own capture-phase Escape handler closes the view under the dialog.
   document.addEventListener("keydown", onKeydown, true);
+  if (signal?.aborted) {
+    // Replaced before it could show: it never opens.
+    done = true;
+    document.removeEventListener("keydown", onKeydown, true);
+    resolve(cancelled);
+    return settle;
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
+  pruneDetached();
+  openDialogs.push(me);
   container.appendChild(shell.wrap);
+  const below = openDialogs.filter((d) => d !== me && d.box.isConnected).length;
+  shell.wrap.style.zIndex = String(Math.min(DIALOG_LAYER + below, DIALOG_LAYER_MAX));
   return settle;
 }
 
@@ -244,6 +315,12 @@ export interface TrustDialogOptions {
   lineCap?: number;
   /** Where the overlay attaches. Defaults to document.body. */
   container?: HTMLElement;
+  /** Aborted when a prompt for newer content replaces this one: the dialog
+   *  closes and answers false. */
+  signal?: AbortSignal;
+  /** A line above the list, e.g. that the file changed again while the
+   *  previous prompt was open. */
+  notice?: string;
 }
 
 /**
@@ -289,6 +366,14 @@ export function trustDialog(message: string, model: TrustModel, opts: TrustDialo
     };
     list.append(...renderTrustPrompt(model, { cap: opts.lineCap ?? TRUST_LINE_CAP, onExpand: check }));
     list.addEventListener("scroll", check);
+    if (opts.notice) {
+      const notice = document.createElement("div");
+      notice.className = "chappa-trust-notice";
+      notice.setAttribute("role", "status");
+      notice.style.cssText = SECURE_DIALOG.approvalHint;
+      notice.textContent = opts.notice;
+      shell.box.insertBefore(notice, shell.buttons);
+    }
     shell.box.insertBefore(list, shell.buttons);
     shell.box.insertBefore(hint, shell.buttons);
     shell.ok.disabled = true;
@@ -303,6 +388,7 @@ export function trustDialog(message: string, model: TrustModel, opts: TrustDialo
       false,
       () => !shell.ok.disabled,
       () => document.activeElement === shell.ok,
+      opts.signal,
     );
     shell.cancel.focus();
     // Measured once the box is laid out in its container.

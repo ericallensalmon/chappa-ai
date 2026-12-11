@@ -14,6 +14,7 @@
 // with the same multi-line list shape the project trust prompt uses.
 
 import { trustDialog } from "./dialog";
+import { CHANGED_AGAIN_TEXT, TrustSlots, errorText, isStaleTrust } from "./trust_slots";
 import type * as ipc from "./ipc";
 import { DEFAULT_KEY_PATTERN, keyPatternError } from "./sources/work_merge";
 import { visibleText } from "./visible";
@@ -101,6 +102,8 @@ export class SourcesSection {
   private readonly attachFile: HTMLInputElement;
   private readonly attachError: HTMLDivElement;
   private listSig = "\u0000never";
+  /** One live trust prompt per source. */
+  private readonly trustSlots = new TrustSlots();
   private unsubscribe: (() => void) | null = null;
 
   constructor(opts: SourcesSectionOptions) {
@@ -279,22 +282,54 @@ export class SourcesSection {
   async review(source: Source): Promise<void> {
     const trust = source.trust;
     if (!trust) return;
-    // Like every trust prompt: a stray Enter answers "Not now", and Trust
-    // waits until the list has been scrolled to its end.
-    const ok = await trustDialog(
-      `Trust the source "${visibleText(trust.label)}"? Trusting covers everything listed below; a change to any of it asks again.`,
-      { kind: "source", source, trust },
-      { okLabel: "Trust", cancelLabel: "Not now", container: this.modalContainer },
+    // One prompt per source: a manifest that changed while its prompt was
+    // open replaces the prompt (see `followOpenPrompts`), and the replaced
+    // one answers nothing.
+    const ok = await this.trustSlots.ask(source.id, trust.hash, (slot) =>
+      // Like every trust prompt: a stray Enter answers "Not now", and Trust
+      // waits until the list has been scrolled to its end.
+      trustDialog(
+        `Trust the source "${visibleText(trust.label)}"? Trusting covers everything listed below; a change to any of it asks again.`,
+        { kind: "source", source, trust },
+        {
+          okLabel: "Trust",
+          cancelLabel: "Not now",
+          container: this.modalContainer,
+          signal: slot.signal,
+          notice: slot.changedAgain ? CHANGED_AGAIN_TEXT : undefined,
+        },
+      ),
     );
+    if (ok === null || ok === "superseded") return;
     try {
       await this.store.answerTrust(source.id, ok, trust.hash);
       this.showError("");
     } catch (e) {
-      this.showError(String(e instanceof Error ? e.message : e));
+      // Refused because the manifest changed meanwhile, and its newer
+      // prompt is already up: that prompt asks again, nothing to say.
+      if (isStaleTrust(e) && this.trustSlots.hasNewer(source.id, trust.hash)) return;
+      this.showError(errorText(e));
+    }
+  }
+
+  /** Keep each open trust prompt on its source's current manifest: newer
+   *  content replaces it, and one with nothing left to decide (trusted,
+   *  or the source is gone) closes. */
+  private followOpenPrompts(listing: SourcesListing): void {
+    for (const id of this.trustSlots.openKeys()) {
+      const source = listing.sources.find((s) => s.id === id);
+      if (!source) {
+        this.trustSlots.close(id);
+      } else if (source.status === "needs_review" && source.trust) {
+        if (source.trust.hash !== this.trustSlots.openContent(id)) void this.review(source);
+      } else {
+        this.trustSlots.settle(id, source.trust?.hash ?? "trusted");
+      }
     }
   }
 
   private sync(listing: SourcesListing): void {
+    this.followOpenPrompts(listing);
     const hidden = new Set(listing.hiddenViews);
     for (const [view, toggle] of this.hideToggles) toggle.checked = !hidden.has(view);
     const sig = listing.sources

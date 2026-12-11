@@ -1129,6 +1129,11 @@ a Hello key without hardware proof allowed by an administrator shows a permanent
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
 the line about a Hello key without hardware proof keeps the fixed palette in the window and Settings
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
+# One live trust prompt per file: a prompt replaced by newer content never
+# answers, and the answer carries the hash of the content shown.
+a superseded trust prompt never confirms, even when its dialog still answers Run
+a trust answer is sent with the hash of the prompt the person was shown
+a superseded prompt's late Run is never its answer
 ask: names the terminal by its row's name, never the title its program set
 shows the start and the end, and says how much lies between
 makes whitespace and control characters visible
