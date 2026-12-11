@@ -1659,13 +1659,19 @@ fn restart_changed(
 
 /// Stop the file's commands, disconnect its sources (they leave the
 /// listing; their trust records stay, so linking the same file again under
-/// the same manifest asks nothing new) and drop the link.
+/// the same manifest asks nothing new), remove the copy of its trusted text
+/// (file content the app no longer needs once the file is not linked; a
+/// later link shows the next prompt without a line diff) and drop the link.
 fn unlink_locked(inner: &mut WsInner, registry: &Registry, app: Option<&AppHandle>) {
     inner.link_generation += 1;
     inner.file_error = None;
     let Some(link) = inner.file.take() else {
         return;
     };
+    crate::trust_prompt::forget_text(
+        &link.file.folder,
+        crate::trust_prompt::WORKSPACE_TEXT_RECORD,
+    );
     let names = inner.file_command_names();
     for name in names {
         if let Some(mut p) = inner.procs.shift_remove(&name) {
@@ -1865,21 +1871,32 @@ fn carry_trust(
     let same_scripts =
         crate::stack_trust::command_scripts(&file.folder, written_defs) == before.scripts;
     if same_stacks && same_scripts {
-        let hash = wsfile::trust_hash(
-            written,
+        let tail = wsfile::hash_tail(
             &before.stacks,
             before.scan.as_ref(),
             &before.scripts,
             before.beside.as_deref(),
         );
+        let hash = tail.hash(written);
         store.mark_file_trusted(target, &hash)?;
         // What was kept follows the app's own edit, so the next prompt
         // names only changes made elsewhere.
         crate::trust_prompt::keep(
             &file.folder,
             crate::trust_prompt::WORKSPACE_RECORD,
-            &crate::trust_prompt::content_of(written_defs, &before.stacks),
+            &crate::trust_prompt::content_of(written_defs, &before.stacks, &before.scripts),
         );
+        // The text as it is on disk now: a later prompt uses it only if it
+        // gives the hash just recorded (another write landing meanwhile
+        // leaves no usable copy, never a wrong one).
+        if let Ok(bytes) = std::fs::read(&file.path) {
+            crate::trust_prompt::keep_text(
+                &file.folder,
+                crate::trust_prompt::WORKSPACE_TEXT_RECORD,
+                &bytes,
+                &tail,
+            );
+        }
     }
     Ok(())
 }
@@ -1943,11 +1960,11 @@ fn status_dto(inner: &WsInner) -> WorkspaceFileStatusDto {
             None,
             Some(c.trust_hash.clone()),
             (!trusted).then(|| {
-                let had_trust = inner
+                let recorded = inner
                     .store
                     .as_ref()
-                    .is_some_and(|s| s.file_trust(&link.target).is_some());
-                wsfile::prompt(&link.file, c, had_trust)
+                    .and_then(|s| s.file_trust(&link.target));
+                wsfile::prompt(&link.file, c, recorded.as_deref())
             }),
         ),
         Err(e) => (None, Some(e.clone()), None, None),
