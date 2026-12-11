@@ -203,6 +203,33 @@ describe("security surfaces under a hostile theme", () => {
     }
   });
 
+  it("the tags and values of what changed in a trust prompt keep the fixed palette", () => {
+    const dev: ipc.PromptCommandDto = { key: "dev", name: "dev", runs: "auto", shell: "npm run dev" };
+    const old: ipc.PromptCommandDto = { key: "old", name: "old", runs: "click", shell: "npm run old" };
+    void trustDialog("Run these commands?", {
+      kind: "file",
+      data: {
+        kind: "project",
+        root: "/p",
+        commands: [{ ...dev, shell: "npm run evil" }, { key: "new", name: "new", runs: "click", shell: "npm run new" }],
+        previous: { state: "recorded", content: { commands: [dev, old] } },
+      },
+    });
+    const box = document.querySelector<HTMLElement>(".chappa-dialog")!;
+    expectFixed(box.parentElement!);
+    for (const [action, fg, bg] of [
+      ["added", SECURITY.ok, SECURITY.addedBg],
+      ["removed", SECURITY.notice, SECURITY.removedBg],
+      ["changed", SECURITY.warn, SECURITY.unprotectedBg],
+    ] as const) {
+      const tag = box.querySelector<HTMLElement>(`.chappa-trust-tag[data-action=${action}]`)!;
+      expect(tag.textContent).toBe(action);
+      expectColours(tag, fg, bg);
+    }
+    const code = box.querySelector<HTMLElement>(".chappa-trust-change-code")!;
+    expectColours(code, SECURITY.title, SECURITY.control);
+  });
+
   it("the gate status lines in Settings and the agent-boundary lines keep the fixed palette", () => {
     const section = new GateSection();
     document.body.appendChild(section.element);

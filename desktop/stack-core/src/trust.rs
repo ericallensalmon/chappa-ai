@@ -729,6 +729,37 @@ pub struct PromptCommand {
     /// definition tells (its own prompt says for certain when it answers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
+    /// Where it sits, outermost first (`stack app`, `db`, `job build`), for
+    /// a heading that names it in a few words; empty for a file's own
+    /// command, which its name alone names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
+    /// How and when it runs, in a few words beside its path (`in a
+    /// container, on a click or an agent's request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualifier: Option<String>,
+    /// Its single-valued settings by name (`image`, `network`, `step
+    /// limit`), values exactly as written, so a change can name the one
+    /// setting that differs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<PromptField>,
+}
+
+/// One named setting of a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptField {
+    pub name: String,
+    pub value: String,
+}
+
+impl PromptField {
+    fn of(name: impl Into<String>, value: impl Into<String>) -> PromptField {
+        PromptField {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
 }
 
 impl PromptCommand {
@@ -750,6 +781,9 @@ impl PromptCommand {
             details: Vec::new(),
             source: false,
             hold: None,
+            path: Vec::new(),
+            qualifier: None,
+            fields: Vec::new(),
         }
     }
 
@@ -838,6 +872,7 @@ pub fn definition_cards(
                 "environment of every component".to_owned(),
             );
             card.group = Some(format!("stack {stack_name}"));
+            card.path = vec![format!("stack {stack_name}"), card.name.clone()];
             card.env = stack.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
             out.push(card);
         }
@@ -854,14 +889,23 @@ pub fn definition_cards(
                 &a.run,
             );
             card.group = Some(format!("stack {stack_name}"));
+            card.path = vec![format!("stack {stack_name}"), card.name.clone()];
             out.push(card);
         }
         for (name, c) in &stack.components {
             let driver = format!("{:?}", c.driver).to_lowercase();
-            let group = format!(
-                "stack {stack_name} · {} ({driver})",
-                c.label.as_deref().unwrap_or(name)
-            );
+            let label = c.label.as_deref().unwrap_or(name);
+            let group = format!("stack {stack_name} · {label} ({driver})");
+            let place = |card: &mut PromptCommand, leaf: &str, qualifier: String| {
+                card.group = Some(group.clone());
+                card.path = vec![
+                    format!("stack {stack_name}"),
+                    label.to_owned(),
+                    leaf.to_owned(),
+                ];
+                card.qualifier = Some(qualifier);
+            };
+            let component = format!("{driver} component");
             let cwd = c.cwd.as_ref().map(|d| d.display().to_string());
             let env: Vec<PromptEnv> = c.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
             for (path, argv) in c.hooks() {
@@ -876,7 +920,7 @@ pub fn definition_cards(
                     runs,
                     argv,
                 );
-                card.group = Some(group.clone());
+                place(&mut card, &path, component.clone());
                 card.working_dir = cwd.clone();
                 card.env = env.clone();
                 out.push(card);
@@ -887,54 +931,64 @@ pub fn definition_cards(
                     format!("starts the command {cmd}"),
                     processes.get(cmd),
                 );
-                card.group = Some(group.clone());
+                let leaf = card.name.clone();
+                place(&mut card, &leaf, component.clone());
                 out.push(card);
             }
-            let mut details = Vec::new();
+            let mut fields = Vec::new();
             if let Some(f) = &c.file {
-                details.push(format!("compose file {}", f.display()));
+                fields.push(PromptField::of("compose file", f.display().to_string()));
             }
             if let Some(d) = &c.dir {
-                details.push(format!("terraform in {}", d.display()));
+                fields.push(PromptField::of("terraform in", d.display().to_string()));
             }
             for (mode, m) in &c.modes {
                 if let Some(image) = &m.image {
                     let tag = m.tag.as_deref().unwrap_or("latest");
-                    details.push(format!("{mode}: image {image}:{tag}"));
+                    fields.push(PromptField::of(
+                        format!("{mode}: image"),
+                        format!("{image}:{tag}"),
+                    ));
                 }
                 if m.context.is_some() || m.dockerfile.is_some() {
-                    details.push(format!(
-                        "{mode}: builds {} with {}",
-                        m.repo
-                            .as_deref()
-                            .unwrap_or(Path::new("."))
-                            .join(m.context.as_deref().unwrap_or(Path::new(".")))
-                            .display(),
-                        m.dockerfile
-                            .as_deref()
-                            .unwrap_or(Path::new("Dockerfile"))
-                            .display()
+                    fields.push(PromptField::of(
+                        format!("{mode}: builds"),
+                        format!(
+                            "{} with {}",
+                            m.repo
+                                .as_deref()
+                                .unwrap_or(Path::new("."))
+                                .join(m.context.as_deref().unwrap_or(Path::new(".")))
+                                .display(),
+                            m.dockerfile
+                                .as_deref()
+                                .unwrap_or(Path::new("Dockerfile"))
+                                .display()
+                        ),
                     ));
                 }
             }
             for (job, def) in &c.jobs {
+                const HOW: &str = "in a container, on a click or an agent's request";
                 let mut card = PromptCommand::setting(
                     format!("stack/{stack_name}/{name}/jobs/{job}"),
-                    format!("job {job} (in a container, on a click or an agent's request)"),
+                    format!("job {job} ({HOW})"),
                 );
                 card.runs = RunWhen::Click;
-                card.group = Some(group.clone());
-                card.details = job_lines(def);
+                place(&mut card, &format!("job {job}"), HOW.to_owned());
+                card.fields = job_fields(def);
+                // The first line restates the fields; the rest are lists.
+                card.details = job_lines(def).into_iter().skip(1).collect();
                 card.env = def.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
                 out.push(card);
             }
-            if !details.is_empty() {
+            if !fields.is_empty() {
                 let mut card = PromptCommand::setting(
                     format!("stack/{stack_name}/{name}"),
                     "what it brings up".to_owned(),
                 );
-                card.group = Some(group.clone());
-                card.details = details;
+                place(&mut card, "what it brings up", component.clone());
+                card.fields = fields;
                 card.working_dir = cwd.clone();
                 card.env = env.clone();
                 out.push(card);
@@ -944,8 +998,38 @@ pub fn definition_cards(
     out
 }
 
+/// A component job's single-valued settings, by name, as written.
+fn job_fields(def: &crate::component_jobs::JobDef) -> Vec<PromptField> {
+    vec![
+        PromptField::of("engine", def.engine.program()),
+        PromptField::of(
+            "system",
+            match def.os() {
+                crate::component_jobs::JobOs::Linux => "linux",
+                crate::component_jobs::JobOs::Windows => "windows",
+            },
+        ),
+        PromptField::of("image", def.image.clone()),
+        PromptField::of("network", def.network.as_str()),
+        PromptField::of(
+            "memory",
+            def.memory_mb
+                .map(|m| format!("{m} MB"))
+                .unwrap_or_else(|| "default".into()),
+        ),
+        PromptField::of(
+            "cpus",
+            def.cpus
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "default".into()),
+        ),
+        PromptField::of("step limit", def.timeout.as_deref().unwrap_or("default")),
+    ]
+}
+
 /// What a component job runs and may touch, one line each, values shown
-/// exactly ([`visible`]).
+/// exactly ([`visible`]). The first line is its settings
+/// ([`job_fields`] as one line).
 fn job_lines(def: &crate::component_jobs::JobDef) -> Vec<String> {
     use crate::component_jobs::{SourceDef, StepDef};
     let mut lines = vec![visible(&format!(
@@ -1255,6 +1339,61 @@ stacks:
                 .any(|d| d.contains("/opt/certs/root.pem")),
             "{card:?}"
         );
+    }
+
+    /// A job's and a component's cards carry their place and their settings
+    /// by name, so a changed setting can be named on its own; the lists
+    /// (steps, mounts) stay lines.
+    #[test]
+    fn a_job_card_names_its_place_and_its_settings() {
+        let with_job = format!(
+            "{BASE}        jobs:\n          build:\n            image: docker.io/library/alpine:3.20\n            steps: [[make, all]]\n            network: none\n            memoryMb: 1024\n"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("chappa.yml"), &with_job).unwrap();
+        let t = definition_trust(tmp.path()).unwrap().unwrap();
+        let job = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/app/jobs/build")
+            .expect("a job card");
+        assert_eq!(job.path, ["stack app", "app", "job build"]);
+        assert_eq!(
+            job.qualifier.as_deref(),
+            Some("in a container, on a click or an agent's request")
+        );
+        let field = |c: &PromptCommand, name: &str| {
+            c.fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.value.clone())
+        };
+        assert_eq!(
+            field(job, "image").as_deref(),
+            Some("docker.io/library/alpine:3.20")
+        );
+        assert_eq!(field(job, "network").as_deref(), Some("none"));
+        assert_eq!(field(job, "memory").as_deref(), Some("1024 MB"));
+        assert_eq!(field(job, "step limit").as_deref(), Some("default"));
+        assert_eq!(job.details.len(), 1, "{job:?}");
+        assert!(job.details[0].starts_with("step "), "{job:?}");
+        assert!(job.details[0].contains("make"), "{job:?}");
+        let db = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/db")
+            .expect("the compose component's card");
+        assert_eq!(db.path, ["stack app", "db", "what it brings up"]);
+        assert_eq!(db.qualifier.as_deref(), Some("compose component"));
+        assert_eq!(
+            field(db, "compose file").as_deref(),
+            Some("stack/db.compose.yml")
+        );
+        assert_eq!(
+            field(db, "prebuilt: image").as_deref(),
+            Some("registry.example/db:16")
+        );
+        assert!(db.details.is_empty(), "{db:?}");
     }
 
     #[test]

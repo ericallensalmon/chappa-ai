@@ -296,18 +296,45 @@ fn path_like(word: &str) -> bool {
         .is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// Whether `word` is a Windows-style command-line switch (`/c`, `/k`, `/?`,
+/// `/x:value`): a `/`, then letters or `?`, then optionally `:` and a value,
+/// with no further `/`, `\` or `.` anywhere. Such a word names no file, so
+/// it is not listed as one (on Windows it would otherwise read as a path at
+/// the top of the drive, outside the folder). A word with a separator or a
+/// dot after the `/` (`/./x`, `//srv/x`, `/x.sh`) is still read as a path.
+fn is_switch(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('/') else {
+        return false;
+    };
+    if rest.contains(['/', '\\', '.']) {
+        return false;
+    }
+    let name = rest.split_once(':').map_or(rest, |(name, _)| name);
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic() || c == '?')
+}
+
 /// The pieces of an argv that may name a file: each word, and the pieces
 /// of a word holding spaces (a shell line passed as one argument), with
-/// quotes trimmed; the value of `--flag=value` and `NAME=value`.
+/// quotes trimmed; the value of `--flag=value` and `NAME=value`. Switches
+/// ([`is_switch`]) are left out.
 fn candidates(words: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for word in words {
-        let mut pieces = vec![word.clone()];
+        let mut pieces = Vec::new();
+        // A word that starts with a switch is a command line passed as one
+        // argument (`/d /c x.cmd`), not a file name: only its pieces count.
+        let first = word.split_whitespace().next().unwrap_or("");
+        if !is_switch(first.trim_matches(['"', '\''])) {
+            pieces.push(word.clone());
+        }
         if word.contains(char::is_whitespace) {
             pieces.extend(word.split_whitespace().map(str::to_owned));
         }
         for piece in pieces {
             let piece = piece.trim_matches(['"', '\'']);
+            if is_switch(piece) {
+                continue;
+            }
             let value = match piece.split_once('=') {
                 Some((_, v)) => v,
                 None if piece.starts_with('-') => continue,
@@ -319,6 +346,7 @@ fn candidates(words: &[String]) -> Vec<String> {
                 || value.starts_with('~')
                 || value.contains("://")
                 || value.contains(NOT_A_PATH)
+                || is_switch(value)
             {
                 continue;
             }
@@ -1385,6 +1413,7 @@ impl ContentSet {
                     text: format!("package {label}: {} changed", plural(list.len(), "file")),
                     files: lines,
                     diff: None,
+                    change: None,
                 });
             }
             let mut budget = PROMPT_DIFF_LINES;
@@ -1395,6 +1424,7 @@ impl ContentSet {
                 };
                 out.changes.push(ChangedFiles {
                     text: c.describe(),
+                    change: Some(c.clone()),
                     files: Vec::new(),
                     diff: crate::content_diff::file_diff(
                         &c.path,
@@ -1477,6 +1507,11 @@ pub struct ChangedFiles {
     /// changed file outside an installed package).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<FileDiff>,
+    /// The change as data, for a changed file outside an installed package
+    /// (`None` for a package's row): its path as the file list keys it, so
+    /// a prompt draws one line per changed path, and the kind of change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<FileChange>,
 }
 
 impl FilesSummary {
@@ -2241,6 +2276,128 @@ mod tests {
         assert_eq!(set_of(&root, "sh ../outside.sh").digest(), before);
         let lines = s.prompt_entries("x", None).join("\n");
         assert!(lines.contains("not covered"), "{lines}");
+    }
+
+    /// A Windows-style switch is not a path; a word with a separator or a
+    /// dot after its `/` still is.
+    #[test]
+    fn a_windows_switch_is_not_read_as_a_file() {
+        for w in ["/c", "/C", "/k", "/q", "/d", "/s", "/?", "/x:value", "/ve:"] {
+            assert!(is_switch(w), "{w}");
+        }
+        for w in [
+            "/",
+            "/./x",
+            "//x",
+            "/x.sh",
+            "/x.",
+            "/scripts/x",
+            "/x\\y",
+            "/c:a/b",
+            "/x:v.txt",
+            "/1",
+            "/a1",
+            "c",
+            "x.ps1",
+            "./x",
+            "scripts/x.cmd",
+            "-c",
+        ] {
+            assert!(!is_switch(w), "{w}");
+        }
+        let words: Vec<String> = ["cmd", "/c", "/k", "/x:value", "scripts\\x.cmd", "/s"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(candidates(&words), ["cmd", "scripts\\x.cmd"]);
+        // Inside a shell line passed as one word too.
+        assert_eq!(
+            candidates(&["cmd".to_owned(), "/d /c x.cmd".to_owned()]),
+            ["cmd", "x.cmd"]
+        );
+    }
+
+    /// Leaving switches out changes no covered file: what is a file inside
+    /// the folder stays covered by its bytes, beside any switch.
+    #[test]
+    fn a_switch_is_never_listed_and_a_file_inside_the_folder_stays_covered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/x.cmd"), "echo x\n").unwrap();
+        fs::write(root.join("x.ps1"), "Write-Host x\n").unwrap();
+        fs::write(root.join("x"), "x\n").unwrap();
+        let s = set_of(root, "cmd /d /c scripts/x.cmd /k /x:value");
+        let keys: Vec<&str> = s.entries().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["scripts/x.cmd"]);
+        assert!(matches!(
+            s.entries().next().unwrap().1,
+            FileState::File { .. }
+        ));
+        let listed = s.summary("x", true, None, None).unwrap().files;
+        assert_eq!(listed, ["scripts/x.cmd"]);
+        for line in ["pwsh -File x.ps1", "sh ./x"] {
+            let s = set_of(root, line);
+            assert_eq!(s.len(), 1, "{line}");
+            assert!(
+                matches!(s.entries().next().unwrap().1, FileState::File { .. }),
+                "{line}"
+            );
+        }
+        // A path that starts with `/` and then a dot or a separator is a path.
+        #[cfg(unix)]
+        {
+            for abs in [
+                format!("/.{}/x.ps1", root.display()),
+                format!("/{}/x.ps1", root.display()),
+            ] {
+                let s = set_of(root, &format!("pwsh -File {abs}"));
+                let e: Vec<_> = s.entries().collect();
+                assert_eq!(e.len(), 1, "{abs}");
+                assert_eq!(e[0].0, "x.ps1", "{abs}");
+                assert!(matches!(e[0].1, FileState::File { .. }), "{abs}");
+            }
+        }
+    }
+
+    /// The digest a trust hash takes of a command with an in-folder script
+    /// is the one of the script alone: a switch beside it adds nothing, and
+    /// the script's bytes still decide it.
+    #[test]
+    fn a_switch_beside_an_in_folder_script_leaves_the_trusted_digest_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/x.cmd"), "echo x\n").unwrap();
+        let with = set_of(root, "cmd /c scripts/x.cmd").digest();
+        assert_eq!(with, set_of(root, "cmd scripts/x.cmd").digest());
+        let mut alone = ContentSet::new();
+        alone.insert_file(
+            "scripts/x.cmd".to_owned(),
+            &real(&root.join("scripts/x.cmd")).unwrap(),
+        );
+        assert_eq!(with, alone.digest());
+        fs::write(root.join("scripts/x.cmd"), "echo y\n").unwrap();
+        assert_ne!(set_of(root, "cmd /c scripts/x.cmd").digest(), with);
+    }
+
+    /// A file the commands no longer name is one change, carrying its path
+    /// as the file list keys it, so a prompt draws it once.
+    #[test]
+    fn a_file_no_longer_named_is_one_change_carrying_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/a.js"), "a\n").unwrap();
+        fs::write(root.join("scripts/b.js"), "b\n").unwrap();
+        let trusted = set_of(root, "node scripts/a.js scripts/b.js").manifest();
+        let now = set_of(root, "node scripts/a.js");
+        let summary = now.summary("x", true, Some(&trusted), None).unwrap();
+        assert_eq!(summary.changes.len(), 1, "{:?}", summary.changes);
+        let change = summary.changes[0].change.as_ref().unwrap();
+        assert_eq!(change.path, "scripts/b.js");
+        assert_eq!(change.kind, ChangeKind::NoLongerNamed);
+        assert_eq!(summary.changes[0].text, "scripts/b.js: no longer named");
+        assert_eq!(summary.files, ["scripts/a.js"]);
     }
 
     #[cfg(unix)]

@@ -2,10 +2,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type * as ipc from "./ipc";
 import { trustDialog } from "./dialog";
+import { SECURE_TRUST } from "./security_palette";
 import {
+  changeText,
   commandFlags,
   diffCommands,
   diffSource,
+  pairItems,
   exampleKey,
   fileSummary,
   holdSentences,
@@ -36,10 +39,25 @@ function render(model: TrustModel): { root: HTMLElement; text: string } {
   const root = document.createElement("div");
   root.append(...renderTrustPrompt(model, ctx));
   document.body.appendChild(root);
-  const text = [...root.querySelectorAll<HTMLElement>(".chappa-trust-line,.chappa-trust-heading,.chappa-trust-title,.chappa-trust-command,.chappa-trust-summary-text,.chappa-trust-fold-toggle,.chappa-trust-kind")]
+  const text = [
+    ...root.querySelectorAll<HTMLElement>(
+      ".chappa-trust-line,.chappa-trust-heading,.chappa-trust-title,.chappa-trust-command,.chappa-trust-summary-text,.chappa-trust-fold-toggle,.chappa-trust-kind,.chappa-trust-change-head,.chappa-trust-change-qualifier",
+    ),
+  ]
     .map((e) => e.textContent)
     .join("\n");
   return { root, text };
+}
+
+/** Each drawn change as one line, the way {@link changeText} writes an
+ *  item: the tag, the path, then its rows (`name: value`). */
+function changeTexts(root: HTMLElement): string[] {
+  return [...root.querySelectorAll<HTMLElement>(".chappa-trust-change")].map((c) => {
+    const head = c.querySelector(".chappa-trust-change-head")!.textContent;
+    const grid = [...c.children].find((e) => e.classList.contains("chappa-trust-change-rows"));
+    const rows = [...(grid?.children ?? [])].map((r) => [...r.children].map((x) => x.textContent).join(": "));
+    return rows.length ? `${head}: ${rows.join("; ")}` : (head ?? "");
+  });
 }
 
 describe("reading a command", () => {
@@ -204,7 +222,7 @@ describe("what changed since the last trust", () => {
     });
     const lines = recorded.text.split("\n");
     expect(lines[0]).toBe("What changed since you last trusted it");
-    expect(recorded.text).toContain("changed web: command: npm run dev → npm run evil");
+    expect(changeTexts(recorded.root)).toEqual(["changed web: command: npm run dev → npm run evil"]);
     expect(recorded.text).toContain("▸ Unchanged (1)");
     // The summary comes after the changes.
     expect(lines.findIndex((l) => l === "1 command at every launch")).toBeGreaterThan(1);
@@ -228,13 +246,35 @@ describe("what changed since the last trust", () => {
             what: "Files the auto-start commands run",
             partOfTrust: true,
             total: 1,
-            changes: [{ text: "scripts/serve.mjs: changed (+1 −0 lines)" }],
+            changes: [
+              {
+                text: "scripts/serve.mjs: changed (+1 −0 lines)",
+                change: { path: "scripts/serve.mjs", kind: "changed", added: 1, removed: 0 },
+              },
+            ],
             files: ["scripts/serve.mjs"],
           },
         ],
       }),
     });
-    expect(text).toContain("Files the auto-start commands run: scripts/serve.mjs: changed (+1 −0 lines)");
+    expect(text).toContain("changed Files the auto-start commands run › scripts/serve.mjs\nits content changed (+1 −0 lines)");
+    // A row without the change as data (a package's) is shown by its text.
+    const pkg = render({
+      kind: "file",
+      data: fileData({
+        commands: [web],
+        previous: { state: "recorded", content: { commands: [web] } },
+        files: [
+          {
+            what: "Files the commands run",
+            partOfTrust: true,
+            total: 1,
+            changes: [{ text: "package left-pad@1.3.0: 1 file changed", files: ["index.js: changed"] }],
+          },
+        ],
+      }),
+    });
+    expect(changeTexts(pkg.root)).toEqual(["changed Files the commands run › package left-pad@1.3.0: 1 file changed: index.js: changed"]);
   });
 
   function withDiff(diff: ipc.FileDiffDto): TrustModel {
@@ -331,6 +371,220 @@ describe("what changed since the last trust", () => {
   });
 });
 
+describe("laying out what changed", () => {
+  const job = (fields: Record<string, string>, over: Partial<ipc.PromptCommandDto> = {}): ipc.PromptCommandDto =>
+    cmd({
+      key: "dev/stack/dev/ui/jobs/test-ui",
+      name: "job test-ui (in a container, on a click or an agent's request)",
+      group: "stack dev · ui (process)",
+      path: ["stack dev", "ui", "job test-ui"],
+      qualifier: "in a container, on a click or an agent's request",
+      runs: "click",
+      fields: Object.entries(fields).map(([name, value]) => ({ name, value })),
+      details: ["step [npm, test]"],
+      ...over,
+    });
+  const settings = {
+    engine: "podman",
+    system: "linux",
+    image: "docker.io/library/node:22-bookworm-slim",
+    network: "registries",
+    memory: "4096 MB",
+    cpus: "2",
+    "step limit": "45m",
+  };
+  const changed = (before: ipc.PromptCommandDto[], after: ipc.PromptCommandDto[]) =>
+    render({ kind: "file", data: fileData({ commands: after, previous: { state: "recorded", content: { commands: before } } }) });
+
+  it("sets the action apart as a coloured tag, the path as breadcrumbs in code, how it runs muted below", () => {
+    const { root } = changed([], [job(settings)]);
+    const item = root.querySelector<HTMLElement>(".chappa-trust-change")!;
+    const tag = item.querySelector<HTMLElement>(".chappa-trust-tag")!;
+    expect(tag.textContent).toBe("added");
+    expect(tag.getAttribute("style")).toBe(probeStyle(SECURE_TRUST.tagAdded));
+    const crumbs = [...item.querySelectorAll<HTMLElement>(".chappa-trust-crumb")];
+    expect(crumbs.map((c) => c.textContent)).toEqual(["stack dev", "ui", "job test-ui"]);
+    for (const c of crumbs) {
+      expect(c.getAttribute("style")).toContain("monospace");
+      expect(c.getAttribute("style")).toContain("background");
+    }
+    expect(item.querySelector(".chappa-trust-change-head")!.textContent).toBe("added stack dev › ui › job test-ui");
+    expect(item.querySelector(".chappa-trust-change-qualifier")!.textContent).toBe(
+      "in a container, on a click or an agent's request",
+    );
+    // The settings as a name/value list, values as code, one per row.
+    const names = [...item.querySelectorAll(".chappa-trust-change-name")].map((n) => n.textContent);
+    expect(names).toEqual(Object.keys(settings));
+    const image = [...item.querySelectorAll(".chappa-trust-change-row")].find((r) => r.textContent?.startsWith("image"))!;
+    const code = image.querySelector<HTMLElement>(".chappa-trust-change-code")!;
+    expect(code.textContent).toBe("docker.io/library/node:22-bookworm-slim");
+    expect(code.getAttribute("style")).toContain("monospace");
+    expect(changeTexts(root)[0]).toContain("step limit: 45m; step [npm, test]");
+    // Removed and changed have their own tags.
+    const gone = changed([job(settings)], []);
+    expect(gone.root.querySelector<HTMLElement>(".chappa-trust-tag")!.getAttribute("style")).toBe(
+      probeStyle(SECURE_TRUST.tagRemoved),
+    );
+    const moved = changed([job(settings)], [job({ ...settings, "step limit": "30m" })]);
+    expect(moved.root.querySelector<HTMLElement>(".chappa-trust-tag")!.getAttribute("style")).toBe(
+      probeStyle(SECURE_TRUST.tagChanged),
+    );
+    expect(new Set([SECURE_TRUST.tagAdded, SECURE_TRUST.tagRemoved, SECURE_TRUST.tagChanged]).size).toBe(3);
+  });
+
+  it("draws a changed item as one line naming only the settings that differ, old → new", () => {
+    const { root } = changed([job(settings)], [job({ ...settings, "step limit": "30m", cpus: "4" })]);
+    expect(changeTexts(root)).toEqual(["changed stack dev › ui › job test-ui: cpus: 2 → 4; step limit: 45m → 30m"]);
+    const row = [...root.querySelectorAll(".chappa-trust-change-row")].find((r) => r.textContent?.startsWith("step limit"))!;
+    expect(row.querySelector(".chappa-trust-change-old")!.textContent).toBe("45m");
+    expect(row.querySelector(".chappa-trust-change-new")!.textContent).toBe("30m");
+  });
+
+  it("reads a record's settings line of an older version as settings, so only the differing one is named", () => {
+    const legacy = job(
+      {},
+      {
+        fields: undefined,
+        details: [
+          "podman linux image docker.io/library/node:22-bookworm-slim; network registries; memory 4096 MB; cpus 2; step limit 45m",
+          "step [npm, test]",
+        ],
+      },
+    );
+    const { root } = changed([legacy], [job({ ...settings, "step limit": "30m" })]);
+    expect(changeTexts(root)).toEqual(["changed stack dev › ui › job test-ui: step limit: 45m → 30m"]);
+    const brings = (over: Partial<ipc.PromptCommandDto>) =>
+      cmd({ key: "s/stack/app/db", name: "what it brings up", group: "stack app · db (compose)", runs: "setting", ...over });
+    const old = brings({ details: ["compose file stack/db.yml", "prebuilt: image registry.example/db:16"] });
+    const now = brings({
+      fields: [
+        { name: "compose file", value: "stack/db.yml" },
+        { name: "prebuilt: image", value: "registry.example/db:17" },
+      ],
+    });
+    expect(changeTexts(changed([old], [now]).root)).toEqual([
+      "changed stack app · db (compose) › what it brings up: prebuilt: image: registry.example/db:16 → registry.example/db:17",
+    ]);
+  });
+
+  it("pairs an item removed and added back at the same place into one changed line, and leaves the unpaired alone", () => {
+    const items = pairItems([
+      { action: "removed", path: ["stack dev", "ui", "job test-ui"], rows: [{ name: "step limit", value: "45m" }, { name: "image", value: "a" }] },
+      { action: "added", path: ["stack dev", "ui", "job lint"], rows: [{ name: "image", value: "b" }] },
+      { action: "removed", path: ["stack dev", "ui", "job old"], rows: [] },
+      { action: "added", path: ["stack dev", "ui", "job test-ui"], rows: [{ name: "step limit", value: "30m" }, { name: "image", value: "a" }] },
+    ]);
+    expect(items.map(changeText)).toEqual([
+      "added stack dev › ui › job lint: image: b",
+      "removed stack dev › ui › job old",
+      "changed stack dev › ui › job test-ui: step limit: 45m → 30m",
+    ]);
+    // Removed and added back the same: nothing to say.
+    expect(pairItems([
+      { action: "removed", path: ["x"], rows: [{ name: "a", value: "1" }] },
+      { action: "added", path: ["x"], rows: [{ name: "a", value: "1" }] },
+    ])).toEqual([]);
+    // Drawn: a card that moved to another key at the same place is one line.
+    const a = job(settings, { key: "one/stack/dev/ui/jobs/test-ui" });
+    const b = job({ ...settings, "step limit": "30m" }, { key: "two/stack/dev/ui/jobs/test-ui" });
+    expect(changeTexts(changed([a], [b]).root)).toEqual(["changed stack dev › ui › job test-ui: step limit: 45m → 30m"]);
+    // Unpaired: an added command and a removed one stay as they are.
+    const web = cmd({ name: "web", shell: "npm run dev" });
+    const api = cmd({ name: "api", shell: "npm run api" });
+    expect(changeTexts(changed([web], [api]).root)).toEqual([
+      "added api: command: npm run api",
+      "removed web: command: npm run dev",
+    ]);
+  });
+
+  it("lists a file the commands no longer name once, not also as removed from the list", () => {
+    const what = "Files the commands run";
+    const { root } = render({
+      kind: "file",
+      data: fileData({
+        commands: [],
+        previous: { state: "recorded", content: { commands: [], files: [{ what, partOfTrust: true, files: ["a.cmd", "b.cmd"] }] } },
+        files: [
+          {
+            what,
+            partOfTrust: true,
+            total: 1,
+            files: ["a.cmd"],
+            changes: [{ text: "b.cmd: no longer named", change: { path: "b.cmd", kind: "noLongerNamed" } }],
+          },
+        ],
+      }),
+    });
+    expect(changeTexts(root)).toEqual([`removed ${what} › b.cmd`]);
+    expect(root.querySelector(".chappa-trust-change-qualifier")!.textContent).toBe("no longer named");
+    // A file whose note changed is told once too (`x` → `x (missing)`).
+    const missing = render({
+      kind: "file",
+      data: fileData({
+        commands: [],
+        previous: { state: "recorded", content: { commands: [], files: [{ what, partOfTrust: true, files: ["a.cmd"] }] } },
+        files: [{ what, partOfTrust: true, total: 1, files: ["a.cmd (missing)"], changes: [{ text: "a.cmd: removed", change: { path: "a.cmd", kind: "removed" } }] }],
+      }),
+    });
+    expect(changeTexts(missing.root)).toEqual([`removed ${what} › a.cmd`]);
+    // Without the change as data, the list's own difference still shows.
+    const plain = render({
+      kind: "file",
+      data: fileData({
+        commands: [],
+        previous: { state: "recorded", content: { commands: [], files: [{ what, partOfTrust: false, files: ["a.cmd", "b.cmd"] }] } },
+        files: [{ what, partOfTrust: false, total: 1, files: ["a.cmd"] }],
+      }),
+    });
+    expect(changeTexts(plain.root)).toEqual([`removed ${what} › b.cmd`]);
+  });
+
+  it("shows every character of a path and a value visibly, as text", () => {
+    const { root } = changed(
+      [job(settings)],
+      [job({ ...settings, image: "evil‮\nimage<b>x</b>" }, { path: ["stack dev", "ui​", "job test-ui"] })],
+    );
+    expect(root.querySelector("b")).toBeNull();
+    const texts = changeTexts(root);
+    expect(texts.join("\n")).toContain("ui\\u{200b}");
+    expect(texts.join("\n")).toContain("evil\\u{202e}␊image<b>x</b>");
+  });
+
+  it("folds a long value behind its toggle, like any line", () => {
+    const long = "x".repeat(400);
+    const { root } = changed([job(settings)], [job({ ...settings, image: long })]);
+    const more = root.querySelector<HTMLButtonElement>(".chappa-trust-change .chappa-trust-more")!;
+    expect(more.textContent).toBe("…(100 more characters)");
+    more.click();
+    expect(root.querySelector(".chappa-trust-change-new")!.textContent).toBe(long);
+  });
+
+  it("wraps at spaces and breaks inside a word only as a last resort", () => {
+    for (const key of [
+      "changeHead",
+      "changeQualifier",
+      "changeValue",
+      "changeProse",
+      "changeCode",
+      "added",
+      "removed",
+      "changed",
+      "code",
+      "entry",
+    ] as const) {
+      expect(SECURE_TRUST[key], key).not.toContain("break-all");
+      expect(SECURE_TRUST[key], key).toContain("overflow-wrap:anywhere");
+    }
+  });
+});
+
+/** A CSS string as jsdom writes it back on an element. */
+function probeStyle(css: string): string | null {
+  const e = document.createElement("span");
+  e.style.cssText = css;
+  return e.getAttribute("style");
+}
+
 describe("the summary line", () => {
   it("counts what runs on its own, what is offered, what is connected and what is watched", () => {
     const data = fileData({
@@ -422,7 +676,7 @@ describe("a re-trust after a change", () => {
   });
 
   it("names changes to stack runners, sources and watched files instead of calling them outside the items", () => {
-    const { text } = render({
+    const { root, text } = render({
       kind: "file",
       data: fileData({
         commands: [web, lint, { ...feed, hold: "limited by Node to its folder" }, status],
@@ -431,24 +685,29 @@ describe("a re-trust after a change", () => {
         previous: recorded(),
       }),
     });
-    expect(text).toContain("changed feed: how it is held: trusted by its whole folder → limited by Node to its folder");
-    expect(text).toContain("changed stack runner stack: serves /p → /elsewhere");
-    expect(text).toContain("added stack runner: db serves /p/db, which defines no stack");
-    expect(text).toContain("added to Files the commands run: scripts/b.js");
+    expect(changeTexts(root)).toEqual([
+      "changed feed: how it is held: trusted by its whole folder → limited by Node to its folder",
+      "changed stack runner › stack: serves: /p → /elsewhere",
+      "added stack runner › db: serves: /p/db; its definition: none",
+      "added Files the commands run › scripts/b.js",
+    ]);
     expect(text).not.toContain("outside these items");
     // A removed group and runner are named too.
     const gone = render({
       kind: "file",
       data: fileData({ commands: [web, lint, feed, status], previous: recorded() }),
     });
-    expect(gone.text).toContain("removed stack runner: stack runs the stack definition in /p/chappa.yml");
-    expect(gone.text).toContain("removed Files the commands run: scripts/a.js");
+    expect(changeTexts(gone.root)).toEqual([
+      "removed stack runner › stack: serves: /p; definition file: /p/chappa.yml; its definition: loaded",
+      "removed Files the commands run: scripts/a.js",
+    ]);
     // A record kept before runners and files were kept names none of them.
     const old = render({
       kind: "file",
       data: fileData({ commands: [web], stacks: [runner], files: [scripts], previous: { state: "recorded", content: { commands: [web] } } }),
     });
     expect(old.text).not.toContain("stack runner");
+    expect(changeTexts(old.root)).toEqual([]);
     expect(old.text).toContain("outside these items");
   });
 
@@ -466,8 +725,9 @@ describe("a re-trust after a change", () => {
     });
     const lines = text.split("\n");
     expect(lines[0]).toBe("What changed since you last trusted it");
-    expect(lines[1]).toBe("chappa.yml: its text changed");
-    expect(lines[2]).toBe("▸ Show changes");
+    expect(lines[1]).toBe("changed chappa.yml");
+    expect(lines[2]).toBe("its text changed");
+    expect(lines[3]).toBe("▸ Show changes");
     expect(text).toContain('+ 4 │     restart_when_changed: ["**"]');
     expect(text).toContain("No command, stack, source or file listed below changed; the change is in the lines above.");
     const body = root.querySelector<HTMLElement>(".chappa-trust-changes .chappa-trust-fold-body")!;
@@ -800,13 +1060,13 @@ describe("drawing a source prompt", () => {
       hold: "whole-folder",
     };
     const d = diffSource(before, trustDto());
-    expect(d.lines).toEqual([
-      "added view: PRs",
-      "added link site: any port on localhost",
-      "removed link site: old.example",
-      "added action: Refresh",
-      "changed action: Close item (now changes things; its confirm text changed)",
-      "added action on other sources' rows: Review later",
+    expect(d.items.map(changeText)).toEqual([
+      "added view › PRs",
+      "added link site › any port on localhost",
+      "removed link site › old.example",
+      "added action › Refresh",
+      "changed action › Close item: now changes things; its confirm text changed",
+      "added action on other sources' rows › Review later",
       "changed how it is held: whole-folder → node-permission v22.15.0",
     ]);
     expect(d.unchanged).toEqual(["view: Work", "link site: tracker.example", "folder: /srv/worktrees"]);
@@ -821,8 +1081,9 @@ describe("drawing a source prompt", () => {
     const lines = text.split("\n");
     const changes = lines.indexOf("What changed since you last trusted it");
     expect(changes).toBeGreaterThan(0);
-    expect(lines).toContain("The files it runs: index.mjs: changed (+1 −0 lines)");
-    expect(lines.indexOf("The files it runs: index.mjs: changed (+1 −0 lines)")).toBeLessThan(
+    const row = "changed The files it runs › index.mjs: changed (+1 −0 lines)";
+    expect(lines).toContain(row);
+    expect(lines.indexOf(row)).toBeLessThan(
       lines.findIndex((l) => l.startsWith("Shows Work")),
     );
     expect(text).toContain("▸ Unchanged (3)");
