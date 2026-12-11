@@ -2076,9 +2076,11 @@ describe("App add-project flow", () => {
     });
     await app.mount();
     const items = () => [...root.querySelectorAll<HTMLButtonElement>(".chappa-badge-bar-item")];
-    // The tiles sit atop the project sidebar and list the stored project,
-    // dimmed (not open) and unringed.
-    expect(root.querySelector(".chappa-rail")?.firstElementChild?.classList.contains("chappa-badge-bar")).toBe(true);
+    // The tiles sit atop the project sidebar's projects part and list the
+    // stored project, dimmed (not open) and unringed.
+    expect(
+      root.querySelector(".chappa-rail-projects-part")?.firstElementChild?.classList.contains("chappa-badge-bar"),
+    ).toBe(true);
     expect(items().map((i) => i.dataset.id)).toEqual(["1"]);
     expect(items()[0].querySelector(".chappa-project-badge")?.textContent).toBe("CA");
     expect(items()[0].classList.contains("open")).toBe(false);
@@ -2432,7 +2434,19 @@ function levelOptions(app: App): HTMLButtonElement[] {
   ];
 }
 
-async function openedProject(over?: Parameters<typeof projectApi>[0]) {
+/** A hand-moved clock for tests that send several bells or notifications to
+ *  one terminal: events closer than the merge window are one event. */
+function testClock(): { now: () => number; advance: (ms: number) => void } {
+  let t = Date.now();
+  return {
+    now: () => t,
+    advance: (ms) => {
+      t += ms;
+    },
+  };
+}
+
+async function openedProject(over?: Parameters<typeof projectApi>[0], now?: () => number) {
   const { api, calls } = projectApi(over);
   const root = document.createElement("div");
   document.body.appendChild(root);
@@ -2441,6 +2455,7 @@ async function openedProject(over?: Parameters<typeof projectApi>[0]) {
     api,
     confirm: async () => false,
     confirmProjectTrust: async () => false,
+    ...(now ? { now } : {}),
   });
   await app.mount();
   await app.newShell(); // blank start: spawn the mount shell explicitly
@@ -2784,7 +2799,8 @@ describe("App notification levels — the event path", () => {
   });
 
   it("resolves a process terminal override → project default → 'all'", async () => {
-    const { calls, root, app } = await openedProject();
+    const clock = testClock();
+    const { calls, root, app } = await openedProject(undefined, clock.now);
     const rows = projectRows(root);
     click(rowButton(rows[1], "Start"));
     await FLUSH();
@@ -2803,6 +2819,7 @@ describe("App notification levels — the event path", () => {
     contextMenu(rows[0]);
     root.querySelector<HTMLButtonElement>(".chappa-row-submenu-toggle")!.click();
     submenuItems(root)[1].click(); // "All"
+    clock.advance(3000); // a separate bell, not the tail of the last one
     d.applyBell(bellEvent(1));
     expect(calls.osNotify).toEqual([["import + summarize on open", "Bell"]]);
 
@@ -2811,8 +2828,11 @@ describe("App notification levels — the event path", () => {
     root.querySelector<HTMLButtonElement>(".chappa-row-submenu-toggle")!.click();
     submenuItems(root)[2].click(); // "Important"
     calls.osNotify.length = 0;
+    clock.advance(3000);
     d.applyBell(bellEvent(1));
     expect(calls.osNotify).toEqual([]);
+    // Right after the bell: one event, and the text still toasts (the bell
+    // did not).
     d.applyNotify(notifyEvent(1, "", "tests failed"));
     expect(calls.osNotify).toEqual([["import + summarize on open", "tests failed"]]);
     panelDispose(app);
@@ -2822,9 +2842,11 @@ describe("App notification levels — the event path", () => {
   it("a PLAIN SHELL resolves to the active project's default (chappa-ai decision)", async () => {
     // Project-less terminals resolve to the open project's default, so
     // silencing a project silences the shell sitting next to it.
-    const { calls, root, app } = await openedProject({
-      projects: [{ id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: "none" }],
-    });
+    const clock = testClock();
+    const { calls, root, app } = await openedProject(
+      { projects: [{ id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: "none" }] },
+      clock.now,
+    );
     const d = drive(app);
     // Unfocused = the OS-toast path (focused banners instead).
     d.windowFocused = false;
@@ -2838,6 +2860,7 @@ describe("App notification levels — the event path", () => {
     // Raise the project default to All: the same shell now toasts.
     app.openEditPane(1);
     levelOptions(app)[0].click();
+    clock.advance(3000);
     d.applyBell(bellEvent(900));
     expect(calls.osNotify).toEqual([["shell", "Bell"]]);
     panelDispose(app);
@@ -3183,6 +3206,7 @@ async function multiProject(opts: {
   processes?: ipc.ProjectProcessDto[];
   confirmProjectClose?: (name: string, running: string[]) => Promise<boolean>;
   settings?: AppOptions["settings"];
+  now?: () => number;
 } = {}) {
   const projects = opts.projects ?? [
     { id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: null },
@@ -3208,6 +3232,7 @@ async function multiProject(opts: {
     confirmProjectTrust: async () => false,
     confirmProjectClose: opts.confirmProjectClose,
     ...(opts.settings ? { settings: opts.settings } : {}),
+    ...(opts.now ? { now: opts.now } : {}),
   });
   await app.mount();
   await app.newShell(); // blank start: the mount shell (900)
@@ -3219,7 +3244,9 @@ const summaries = (root: HTMLElement): NodeListOf<HTMLElement> =>
 
 describe("App multi-project rail", () => {
   it("routes status, badges and lifecycle by (project, name) across a name collision", async () => {
-    const { calls, root, app } = await multiProject();
+    // Every open project keeps its row here: the test reads an idle row's
+    // count and its bell in place.
+    const { calls, root, app } = await multiProject({ settings: stubSettings({ sidebarHideIdleProjects: false }).store });
     await app.openProject(1); // auto-starts chappa-ai's `server` → term 1
     await FLUSH();
     await app.openProject(2); // auto-starts health's `server` → term 2
@@ -3302,7 +3329,9 @@ describe("App multi-project rail", () => {
   });
 
   it("plain workspace shells re-resolve to the newly EXPANDED project's default", async () => {
+    const clock = testClock();
     const { calls, root, app } = await multiProject({
+      now: clock.now,
       projects: [
         { id: 1, name: "quiet", path: "/p/quiet", icon: null, notificationLevel: "none" },
         { id: 2, name: "loud", path: "/p/loud", icon: null, notificationLevel: null },
@@ -3324,6 +3353,7 @@ describe("App multi-project rail", () => {
     // resolves 'none': badge only.
     await app.openProject(1);
     expect(calls.openProject).toEqual([1, 2]);
+    clock.advance(3000);
     d.applyBell(bellEvent(900));
     expect(calls.osNotify).toEqual([["shell", "Bell"]]);
     panelDispose(app);
@@ -4075,6 +4105,192 @@ const drawerRows = (root: HTMLElement): HTMLElement[] => [
   ...root.querySelectorAll<HTMLElement>(".chappa-drawer-row"),
 ];
 
+describe("App notifications — a bell and a text sent together are one event", () => {
+  /** Term 1 (the auto-started process) is active; the mount shell 900 and
+   *  the started second command's terminal are hidden. */
+  async function merging(level: ipc.ProjectInfoDto["notificationLevel"] = null) {
+    const clock = testClock();
+    const opened = await openedProject(
+      { projects: [{ id: 1, name: "chappa-ai", path: "/p/chappa-ai", icon: null, notificationLevel: level }] },
+      clock.now,
+    );
+    const d = drive(opened.app);
+    d.windowFocused = false;
+    return { ...opened, clock, d };
+  }
+
+  it("text right after a bell replaces the bell's entry: one entry, one toast, one unread", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    clock.advance(1500);
+    d.applyNotify(notifyEvent(900, "cargo", "waiting for your input"));
+    // All: the bell already toasted, so the text does not toast again.
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    const entries = centerOf(app).entries;
+    expect(entries.length).toBe(1);
+    expect(entries[0]).toMatchObject({ kind: "notify", title: "cargo", body: "waiting for your input", read: false });
+    expect(bellCount(root).textContent).toBe("1");
+    expect(root.querySelectorAll(".chappa-rail-bell").length).toBe(1);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a bell right after text adds nothing", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    clock.advance(1999);
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["cargo", "done"]]);
+    expect(centerOf(app).entries.map((e) => e.title)).toEqual(["cargo"]);
+    expect(bellCount(root).textContent).toBe("1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("repeated bells collapse into the first; a lone bell still reads Bell", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    clock.advance(500);
+    d.applyBell(bellEvent(900));
+    clock.advance(500);
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    expect(centerOf(app).entries.map((e) => [e.kind, e.body])).toEqual([["bell", "Bell"]]);
+    expect(bellCount(root).textContent).toBe("1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("at the window's edge they are two events again", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    clock.advance(2000);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(calls.osNotify).toEqual([
+      ["shell", "Bell"],
+      ["cargo", "done"],
+    ]);
+    expect(centerOf(app).entries.map((e) => e.kind)).toEqual(["notify", "bell"]);
+    clock.advance(2000);
+    d.applyBell(bellEvent(900));
+    // A second event, but the same message as the first bell: that entry
+    // counts it and comes back on top (one entry per source and message).
+    expect(centerOf(app).entries.map((e) => [e.kind, e.count])).toEqual([
+      ["bell", 2],
+      ["notify", 1],
+    ]);
+    expect(calls.osNotify.length).toBe(3);
+    expect(bellCount(root).textContent).toBe("2");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("different terminals never merge", async () => {
+    const { calls, root, app, d } = await merging();
+    const rows = projectRows(root);
+    click(rowButton(rows[1], "Start")); // term 2 takes the view; term 1 hides
+    await FLUSH();
+    d.applyBell(bellEvent(900));
+    d.applyNotify(notifyEvent(1, "cargo", "done"));
+    d.applyBell(bellEvent(1));
+    expect(calls.osNotify).toEqual([
+      ["shell", "Bell"],
+      ["cargo", "done"],
+    ]);
+    expect(centerOf(app).entries.map((e) => [e.termId, e.kind])).toEqual([
+      [1, "notify"],
+      [900, "bell"],
+    ]);
+    expect(bellCount(root).textContent).toBe("2");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("Important: the bell only badges, so the text that follows it is the one toast", async () => {
+    const { calls, root, app, clock, d } = await merging("important");
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([]);
+    clock.advance(800);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(calls.osNotify).toEqual([["cargo", "done"]]);
+    clock.advance(800);
+    d.applyBell(bellEvent(900));
+    expect(calls.osNotify).toEqual([["cargo", "done"]]);
+    expect(centerOf(app).entries.map((e) => e.title)).toEqual(["cargo"]);
+    expect(bellCount(root).textContent).toBe("1");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("None: no toast either way, still one silent entry", async () => {
+    const { calls, root, app, clock, d } = await merging("none");
+    d.applyBell(bellEvent(900));
+    clock.advance(100);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(calls.osNotify).toEqual([]);
+    expect(centerOf(app).entries.map((e) => e.kind)).toEqual(["notify"]);
+    expect(bellCount(root).textContent).toBe("1");
+    expect(root.querySelector(".chappa-rail-bell")).not.toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("focused window: the bell's banner turns into the text, no second banner", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.windowFocused = true;
+    d.applyBell(bellEvent(900));
+    expect(banners(root).length).toBe(1);
+    clock.advance(300);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    const cards = banners(root);
+    expect(cards.length).toBe(1);
+    expect(cards[0].querySelector(".chappa-banner-title")?.textContent).toBe("cargo");
+    expect(cards[0].querySelector(".chappa-banner-body")?.textContent).toBe("done");
+    expect(calls.osNotify).toEqual([]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("keeps the bell entry's place and read state", async () => {
+    const { root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    const center = centerOf(app);
+    const bell = center.entries[0];
+    center.markRead(bell);
+    clock.advance(500);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(center.entries[0]).toBe(bell);
+    expect(bell).toMatchObject({ title: "cargo", read: true });
+    expect(center.unread).toBe(0);
+    expect(bellCount(root).style.display).toBe("none");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a cleared center has nothing to replace: the text is recorded anew", async () => {
+    const { calls, root, app, clock, d } = await merging();
+    d.applyBell(bellEvent(900));
+    centerOf(app).clear();
+    clock.advance(500);
+    d.applyNotify(notifyEvent(900, "cargo", "done"));
+    expect(centerOf(app).entries.map((e) => e.title)).toEqual(["cargo"]);
+    // The bell's toast already went out; this is still the same moment.
+    expect(calls.osNotify).toEqual([["shell", "Bell"]]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a program's notification title reads without its status symbol", async () => {
+    const { calls, root, app, d } = await merging();
+    d.applyNotify(notifyEvent(900, "✳ Fixing the parser", "waiting for your input"));
+    expect(calls.osNotify).toEqual([["Fixing the parser", "waiting for your input"]]);
+    expect(centerOf(app).entries[0].title).toBe("Fixing the parser");
+    panelDispose(app);
+    root.remove();
+  });
+});
+
 describe("App notifications — banners + center", () => {
   it("maps osNotify onto banner (focused) vs OS toast (unfocused); the center records both", async () => {
     // The routing matrix extension: decide() is unchanged; the CALLER splits
@@ -4253,7 +4469,8 @@ describe("App notifications — banners + center", () => {
   });
 
   it("the drawer opens from the footer bell, marks read, clears, and dismisses via the helper", async () => {
-    const { root, app } = await openedProject();
+    const clock = testClock();
+    const { root, app } = await openedProject(undefined, clock.now);
     // The bell sits in the rail footer NEXT TO the settings gear.
     expect(bellBtn(root).closest(".chappa-rail-footer")).toBe(
       root.querySelector(".chappa-rail-gear")!.closest(".chappa-rail-footer"),
@@ -4261,6 +4478,7 @@ describe("App notifications — banners + center", () => {
     const d = drive(app);
     d.windowFocused = false;
     d.applyBell(bellEvent(900));
+    clock.advance(3000); // two separate events, not one bell-and-text pair
     d.applyNotify(notifyEvent(900, "cargo", "done"));
     expect(bellCount(root).textContent).toBe("2");
     expect(bellCount(root).style.display).toBe("block");
@@ -4313,15 +4531,101 @@ describe("App notifications — banners + center", () => {
     root.remove();
   });
 
-  it("caps the center ring at 200, newest first", async () => {
+  it("caps the center at 50, newest first", async () => {
     const { root, app } = await openedProject();
     const d = drive(app);
     d.windowFocused = false;
-    for (let i = 1; i <= 205; i++) d.applyNotify(notifyEvent(900, `n${i}`, `body ${i}`));
+    for (let i = 1; i <= 55; i++) d.applyNotify(notifyEvent(900, `n${i}`, `body ${i}`));
     const entries = centerOf(app).entries;
-    expect(entries.length).toBe(200);
-    expect(entries[0].title).toBe("n205");
-    expect(entries[199].title).toBe("n6");
+    expect(entries.length).toBe(50);
+    expect(entries[0].title).toBe("n55");
+    expect(entries[49].title).toBe("n6");
+    panelDispose(app);
+    root.remove();
+  });
+});
+
+describe("App notifications — one entry per source and message", () => {
+  type Internals = NotifyDriver & {
+    dropEntry: (id: number, closeViaPanel: boolean) => void;
+    noteDrift: (sourceId: string, sourceLabel: string, lines: string[]) => void;
+    api: { writeKey: (id: number, ev: unknown) => Promise<void>; paste: (id: number, text: string) => Promise<void> };
+  };
+
+  async function opened() {
+    const clock = testClock();
+    const o = await openedProject(undefined, clock.now);
+    const d = drive(o.app) as unknown as Internals;
+    d.windowFocused = false;
+    return { ...o, clock, d };
+  }
+
+  it("a repeat updates its entry: newer time, ×N in the drawer, unread again, back on top", async () => {
+    const { root, app, clock, d } = await opened();
+    d.applyNotify(notifyEvent(900, "build", "tests failed"));
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "build", "something else"));
+    const center = centerOf(app);
+    center.markAllRead();
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "build", "tests  failed"));
+    expect(center.entries.map((e) => [e.body, e.count, e.read])).toEqual([
+      ["tests  failed", 2, false],
+      ["something else", 1, true],
+    ]);
+    expect(center.entries[0].ts).toBe(clock.now());
+    // The badge counts entries, not events.
+    expect(bellCount(root).textContent).toBe("1");
+    bellBtn(root).click();
+    expect(drawerRows(root)[0].querySelector(".chappa-drawer-row-count")?.textContent).toBe("×2");
+    expect(drawerRows(root)[1].querySelector(".chappa-drawer-row-count")).toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a waiting-for-input entry is read once the person goes to or types into that terminal, and goes with the row", async () => {
+    const { root, app, clock, d } = await opened();
+    const center = centerOf(app);
+    d.applyNotify(notifyEvent(900, "", "the agent is waiting for your input"));
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "build", "done"));
+    const waiting = center.entries.find((e) => e.waiting)!;
+    expect(waiting).toMatchObject({ termId: 900, read: false });
+    // Typing into it (every pane writes through the App's api).
+    await d.api.writeKey(900, { key: "y" });
+    expect(waiting.read).toBe(true);
+    // Only the waiting entry: the other one is still news.
+    expect(center.entries.find((e) => e.body === "done")!.read).toBe(false);
+    // A repeat makes it unread again; going to the terminal reads it.
+    clock.advance(5000);
+    d.applyNotify(notifyEvent(900, "", "the agent is waiting for your input"));
+    expect(waiting.read).toBe(false);
+    app.activate(900);
+    expect(waiting.read).toBe(true);
+    // The row closes: the waiting entry is no longer true, the other stays.
+    d.dropEntry(900, false);
+    expect(center.entries.map((e) => e.body)).toEqual(["done"]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a stack's drift is one standing entry: kept while unchanged, updated when it changes, gone once cleared", async () => {
+    const { root, app, d } = await opened();
+    const center = centerOf(app);
+    d.noteDrift("stack", "Stack", ["api was built from aaaa; main is now at bbbb (ABC-1)"]);
+    d.noteDrift("stack", "Stack", ["api was built from aaaa; main is now at bbbb (ABC-1)"]);
+    expect(center.entries.length).toBe(1);
+    expect(center.entries[0]).toMatchObject({ view: "environment", processName: "Stack", count: 1, read: false });
+    center.markAllRead();
+    d.noteDrift("stack", "Stack", ["api was built from aaaa; main is now at cccc (ABC-1)"]);
+    expect(center.entries.length).toBe(1);
+    expect(center.entries[0]).toMatchObject({ count: 2, read: false, body: "api was built from aaaa; main is now at cccc (ABC-1)" });
+    // Another stack has its own entry.
+    d.noteDrift("other", "Other", ["web was built from 1111; dev is now at 2222 (ABC-2)"]);
+    expect(center.entries.length).toBe(2);
+    // Rebuilt or kept as built: no drift alerts, no entry.
+    d.noteDrift("stack", "Stack", []);
+    expect(center.entries.map((e) => e.processName)).toEqual(["Other"]);
     panelDispose(app);
     root.remove();
   });
@@ -4800,11 +5104,12 @@ describe("App chappa.yml write-back — the full command menu", () => {
     expect(notices().length).toBe(1);
 
     // The same content again (another reload of the unchanged file): no
-    // second notification. Changed but still broken: one more.
+    // second notification. Changed but still broken: announced again, on
+    // the same entry (the same message counts, it does not add a row).
     await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem });
-    expect(notices().length).toBe(1);
+    expect(notices().map((e) => e.count)).toEqual([1]);
     await d.applyYmlReloaded({ project_id: 1, error: problem.message, problem: { ...problem, contentHash: "h2" } });
-    expect(notices().length).toBe(2);
+    expect(notices().map((e) => e.count)).toEqual([2]);
 
     // A fixed version loads: everything clears.
     await d.applyYmlReloaded({ project_id: 1, error: null });
@@ -5612,12 +5917,15 @@ describe("App agents", () => {
     expect(internals.center.entries.length).toBe(centerBefore + 1);
     expect(internals.center.entries[0].termId).toBe(id);
     expect(internals.center.entries[0].body).toBe("waiting for your input");
+    expect(internals.center.entries[0].waiting).toBe(true);
     // Sending from the box clears the ring at once (before any turn_started).
     const input = host.querySelector<HTMLTextAreaElement>(".chappa-transcript-input")!;
     input.value = "thanks";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await FLUSH();
     expect(internals.entries.get(id)!.attention).toBeNull();
+    // Answered: its "waiting for your input" entry is no longer true.
+    expect(internals.center.entries.some((e) => e.termId === id && e.waiting)).toBe(false);
     // The typed tier is gone; what remains is the ordinary notify badge the
     // decision function set (window unfocused), which activation clears —
     // the existing machinery, untouched.
@@ -6043,10 +6351,11 @@ describe("App project switch: the pane follows the project", () => {
   const switcherText = (root: HTMLElement): string | null | undefined =>
     root.querySelector(".chappa-project-switcher")?.textContent;
   const emptyState = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-stack-empty")!;
-  /** Switch by clicking the collapsed project's summary row on the rail. */
+  /** Switch by clicking the project's chip in the selection bar (an idle
+   *  project has no row on the rail to click). */
   const switchTo = (root: HTMLElement, name: string): void => {
-    const row = [...summaries(root)].find((r) => r.querySelector(".chappa-project-summary-name")?.textContent === name);
-    click(row!);
+    const id = PROJECTS.find((p) => p.name === name)!.id;
+    click(root.querySelector<HTMLElement>(`.chappa-badge-bar-item[data-id="${id}"]`)!);
   };
   /** Whether keyboard focus sits inside terminal `id`'s pane. */
   const focusIn = (app: App, id: number): boolean => {
@@ -6445,7 +6754,7 @@ describe("App workspace commands", () => {
     expect(getComputedStyle(root.querySelector<HTMLElement>(".chappa-rail-list")!).flexGrow).toBe("0");
 
     // COMMANDS sits DIRECTLY ABOVE the workspace TERMINALS header.
-    const rail = root.querySelector<HTMLElement>(".chappa-rail-scroll")!;
+    const rail = root.querySelector<HTMLElement>(".chappa-rail-workspace-part .chappa-rail-part-body")!;
     const children = [...rail.children];
     const cIdx = children.indexOf(section);
     const tIdx = children.indexOf(root.querySelector(".chappa-rail-header")!);
@@ -8578,6 +8887,8 @@ describe("program status", () => {
     // as it does for an agent that was waiting).
     d.applyProgramStatus(report(1, "working"));
     expect(d.entries.get(1)!.programStatus).toBe("working");
+    // No longer blocked: its waiting entry goes.
+    expect(d.center.entries.some((e) => e.termId === 1 && e.waiting)).toBe(false);
     expect(d.collectActiveRows().find((r) => r.termId === 1)?.attention).toBe("badge");
     expect(railRow(root, "shell").dataset.attention).toBeUndefined();
     panelDispose(app);
@@ -9608,6 +9919,306 @@ describe("App command panes and the selected card", () => {
     expect(selectedWsCards(root)).toEqual([]);
     drive(app).activate(42);
     expect(selectedWsCards(root)).toEqual(["alpha"]);
+    panelDispose(app);
+    root.remove();
+  });
+});
+
+describe("App sidebar parts", () => {
+  async function mounted(seed: Partial<Settings> = {}) {
+    const { api } = stubApi();
+    const settings = stubSettings(seed);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, settings: settings.store, confirm: async () => false });
+    await app.mount();
+    await FLUSH();
+    const done = (): void => {
+      panelDispose(app);
+      root.remove();
+    };
+    return { api, settings, root, app, done };
+  }
+  const split = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-rail .chappa-rail-split")!;
+  const part = (root: HTMLElement, kind: string): HTMLElement | null =>
+    root.querySelector<HTMLElement>(`.chappa-rail-${kind}-part`);
+
+  it("splits the rail into a projects part and a Workspace part, each its own scroll container", async () => {
+    const { root, done } = await mounted();
+    const kids = [...split(root).children].map((k) => k.className);
+    expect(kids).toEqual([
+      "chappa-rail-part chappa-rail-projects-part",
+      "chappa-rail-divider",
+      "chappa-rail-part chappa-rail-workspace-part",
+    ]);
+    const projects = part(root, "projects")!;
+    const workspace = part(root, "workspace")!;
+    // Projects part: the tiles and the picker bar pinned, then the summary
+    // rows and the expanded project in its own scroller.
+    const matchesInOrder = (parent: Element, selectors: string[]): void => {
+      const kids = [...parent.children];
+      expect(kids.length).toBe(selectors.length);
+      selectors.forEach((sel, i) => expect(kids[i].matches(sel), sel).toBe(true));
+    };
+    matchesInOrder(projects, [".chappa-badge-bar", ".chappa-project-bar", ".chappa-rail-scroll"]);
+    const pScroll = projects.querySelector(".chappa-rail-scroll")!;
+    expect(pScroll.querySelector(".chappa-project-summaries")).not.toBeNull();
+    expect(pScroll.querySelector(".chappa-project-section")).not.toBeNull();
+    // Workspace part: title, ACTIVE, COMMANDS, TERMINALS, AGENTS, in order,
+    // in a scroller of its own.
+    const wScroll = workspace.querySelector(".chappa-rail-scroll")!;
+    expect(wScroll).not.toBe(pScroll);
+    const body = wScroll.querySelector(".chappa-rail-part-body")!;
+    matchesInOrder(body, [
+      ".chappa-workspace-header",
+      ".chappa-active-section",
+      ".chappa-workspace-cmds",
+      ".chappa-rail-header",
+      ".chappa-rail-list",
+      ".chappa-workspace-agents",
+    ]);
+    expect(wScroll.querySelector(".chappa-project-section")).toBeNull();
+    expect(pScroll.querySelector(".chappa-active-section")).toBeNull();
+    done();
+  });
+
+  it("applies Sidebar shows and Sidebar order live, without a restart", async () => {
+    const { root, settings, done } = await mounted();
+    await settings.store.update({ sidebarOrder: "workspace-first" });
+    await FLUSH();
+    expect([...split(root).children].map((k) => k.className)).toEqual([
+      "chappa-rail-part chappa-rail-workspace-part",
+      "chappa-rail-divider",
+      "chappa-rail-part chappa-rail-projects-part",
+    ]);
+    await settings.store.update({ sidebarShows: "projects" });
+    await FLUSH();
+    expect(part(root, "workspace")).toBeNull();
+    expect(root.querySelector(".chappa-rail-divider")).toBeNull();
+    expect([...split(root).children]).toEqual([part(root, "projects")]);
+    await settings.store.update({ sidebarShows: "workspace" });
+    await FLUSH();
+    expect(part(root, "projects")).toBeNull();
+    expect(root.querySelector(".chappa-badge-bar")).toBeNull();
+    expect([...split(root).children]).toEqual([part(root, "workspace")]);
+    await settings.store.update({ sidebarShows: "both", sidebarOrder: "projects-first" });
+    await FLUSH();
+    expect(split(root).firstElementChild).toBe(part(root, "projects"));
+    expect(split(root).lastElementChild).toBe(part(root, "workspace"));
+    done();
+  });
+
+  it("starts with a stored layout", async () => {
+    const { root, done } = await mounted({ sidebarShows: "both", sidebarOrder: "workspace-first" });
+    expect(split(root).firstElementChild).toBe(part(root, "workspace"));
+    done();
+  });
+
+  it("hiding a part stops and closes nothing: a new terminal still opens and keeps its row", async () => {
+    const { api, root, app, settings, done } = await mounted();
+    await app.newShell();
+    await FLUSH();
+    await settings.store.update({ sidebarShows: "projects" });
+    await FLUSH();
+    expect(api.closeTerminal).not.toHaveBeenCalled();
+    // A terminal opened while the Workspace part is hidden still opens in the
+    // main area; its row is kept, ready for when the part comes back.
+    await app.newShell();
+    await FLUSH();
+    expect(root.querySelectorAll(".chappa-panel-host:not(.chappa-record-pane)").length).toBe(2);
+    expect(part(root, "workspace")).toBeNull();
+    const railList = (app as unknown as { railList: HTMLElement }).railList;
+    expect(railList.querySelectorAll(".chappa-rail-item").length).toBe(2);
+    await settings.store.update({ sidebarShows: "both" });
+    await FLUSH();
+    expect(part(root, "workspace")!.querySelectorAll(".chappa-rail-item").length).toBe(2);
+    done();
+  });
+
+  it("a header menu inside a scrolled part scrolls its part so the whole menu shows", async () => {
+    const { root, done } = await mounted();
+    const menu = root.querySelector<HTMLElement>(".chappa-new-term-menu")!;
+    expect(menu.closest(".chappa-rail-workspace-part .chappa-rail-scroll")).not.toBeNull();
+    const reveal = vi.fn();
+    menu.scrollIntoView = reveal;
+    const toggle = [...root.querySelectorAll<HTMLButtonElement>(".chappa-rail-header .chappa-new-term")].find(
+      (b) => b.textContent === "▾",
+    )!;
+    toggle.click();
+    expect(menu.style.display).toBe("block");
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest" });
+    done();
+  });
+
+  it("the project menu opens upward when the picker bar sits low and there is room above", async () => {
+    const { root, done } = await mounted({ sidebarOrder: "workspace-first" });
+    const menu = root.querySelector<HTMLElement>(".chappa-project-menu")!;
+    const bar = menu.parentElement!;
+    const rect = (top: number, height: number): DOMRect =>
+      ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const switcher = root.querySelector<HTMLButtonElement>(".chappa-project-switcher")!;
+    bar.getBoundingClientRect = () => rect(window.innerHeight - 60, 40);
+    menu.getBoundingClientRect = () => rect(window.innerHeight - 24, 200);
+    switcher.click();
+    expect(menu.style.display).toBe("block");
+    expect(menu.classList.contains("chappa-menu-up")).toBe(true);
+    switcher.click();
+    // Room below: it opens downward again.
+    bar.getBoundingClientRect = () => rect(10, 40);
+    menu.getBoundingClientRect = () => rect(46, 200);
+    switcher.click();
+    expect(menu.classList.contains("chappa-menu-up")).toBe(false);
+    done();
+  });
+});
+
+describe("App projects part: idle projects fold away", () => {
+  const IDLE_PROJECTS: ipc.ProjectInfoDto[] = [
+    { id: 1, name: "alpha", path: "/p/alpha", icon: null, notificationLevel: null },
+    { id: 2, name: "beta", path: "/p/beta", icon: null, notificationLevel: null },
+    { id: 3, name: "gamma", path: "/p/gamma", icon: null, notificationLevel: null },
+  ];
+  // One command that does not start on open: every project opens idle.
+  const IDLE_PROCESSES: ipc.ProjectProcessDto[] = [{ ...COLLIDING_PROCESSES[0], autoStart: false }];
+
+  /** Three open idle projects, the last one (gamma) selected. */
+  async function threeOpen(stored: Partial<Settings> = {}) {
+    const settings = stubSettings(stored);
+    const r = await multiProject({ projects: IDLE_PROJECTS, processes: IDLE_PROCESSES, settings: settings.store });
+    for (const id of [1, 2, 3]) {
+      await r.app.openProject(id);
+      await FLUSH();
+    }
+    const appAny = r.app as unknown as {
+      applyProcessStatus: (p: ipc.ProjectProcessStatusEvent) => void;
+      aggregateBadge: (projectId: number, kind: "bell" | "activity") => void;
+    };
+    return { ...r, settings, appAny };
+  }
+  const listed = (root: HTMLElement): string[] =>
+    [...summaries(root)].map((r) => r.querySelector(".chappa-project-summary-name")?.textContent ?? "");
+  const idleLine = (root: HTMLElement) => root.querySelector<HTMLButtonElement>(".chappa-project-idle-line")!;
+  const filterWrap = (root: HTMLElement) => root.querySelector<HTMLElement>(".chappa-project-filter-wrap")!;
+  const filterBox = (root: HTMLElement) => root.querySelector<HTMLInputElement>(".chappa-project-filter")!;
+  const chip = (root: HTMLElement, id: number) =>
+    root.querySelector<HTMLButtonElement>(`.chappa-badge-bar-item[data-id="${id}"]`)!;
+  const typeFilter = (root: HTMLElement, text: string): void => {
+    filterBox(root).value = text;
+    filterBox(root).dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const key = (el: HTMLElement, k: string): void => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  };
+
+  it("hides the idle projects by default behind an N idle projects line", async () => {
+    const { root, app } = await threeOpen();
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).hidden).toBe(false);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    expect(filterWrap(root).hidden).toBe(false);
+    // The selected project shows in full though nothing of it runs.
+    expect(root.querySelector<HTMLElement>(".chappa-project-section")!.style.display).not.toBe("none");
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("gamma");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("shows the selected idle project, and folds it once another is selected", async () => {
+    const { root, app } = await threeOpen();
+    click(chip(root, 1));
+    await FLUSH();
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("alpha");
+    // Gamma is no longer selected and runs nothing: it folds with beta.
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the filter box reveals an idle project by name, and Enter selects it", async () => {
+    const { root, app } = await threeOpen();
+    typeFilter(root, "  ALP ");
+    expect(listed(root)).toEqual(["alpha"]);
+    // The idle line steps aside while a filter is typed; the box stays.
+    expect(idleLine(root).hidden).toBe(true);
+    expect(filterWrap(root).hidden).toBe(false);
+    typeFilter(root, "zzz");
+    expect(listed(root)).toEqual([]);
+    expect(filterWrap(root).hidden).toBe(false);
+    typeFilter(root, "be");
+    key(filterBox(root), "Enter");
+    await FLUSH();
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("beta");
+    expect(filterBox(root).value).toBe("");
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the N idle projects line unfolds and folds them, and arrows skip folded rows", async () => {
+    const { root, app, appAny } = await threeOpen();
+    click(idleLine(root));
+    expect(listed(root)).toEqual(["alpha", "beta"]);
+    expect(idleLine(root).textContent).toBe("Hide 2 idle projects");
+    expect(idleLine(root).getAttribute("aria-expanded")).toBe("true");
+    click(idleLine(root));
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+
+    // Folded again, only a busy row is listed, so the arrows stay on it.
+    appAny.applyProcessStatus({ project_id: 2, name: "server", status: "running", exit_code: null, term_id: null });
+    expect(listed(root)).toEqual(["beta"]);
+    filterBox(root).focus();
+    key(filterBox(root), "ArrowDown");
+    const betaExpand = summaries(root)[0].querySelector<HTMLButtonElement>(".chappa-project-summary-expand")!;
+    expect(document.activeElement).toBe(betaExpand);
+    key(betaExpand, "ArrowDown");
+    expect(document.activeElement).toBe(betaExpand);
+    key(betaExpand, "ArrowUp");
+    expect(document.activeElement).toBe(filterBox(root));
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("with the setting off every open project is listed, as before", async () => {
+    const { root, app, settings } = await threeOpen({ sidebarHideIdleProjects: false });
+    expect(listed(root)).toEqual(["alpha", "beta"]);
+    expect(idleLine(root).hidden).toBe(true);
+    expect(filterWrap(root).hidden).toBe(true);
+    // Turning it on folds them at once.
+    await settings.store.update({ sidebarHideIdleProjects: true });
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).hidden).toBe(false);
+    await settings.store.update({ sidebarHideIdleProjects: false });
+    expect(listed(root)).toEqual(["alpha", "beta"]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a project that starts something shows at once, and folds when it stops", async () => {
+    const { root, app, appAny } = await threeOpen();
+    appAny.applyProcessStatus({ project_id: 1, name: "server", status: "starting", exit_code: null, term_id: null });
+    expect(listed(root)).toEqual(["alpha"]);
+    expect(idleLine(root).textContent).toBe("1 idle project");
+    appAny.applyProcessStatus({ project_id: 1, name: "server", status: "running", exit_code: null, term_id: null });
+    expect(listed(root)).toEqual(["alpha"]);
+    expect(summaries(root)[0].querySelector(".chappa-project-pill")?.textContent).toBe("1/1");
+    appAny.applyProcessStatus({ project_id: 1, name: "server", status: "stopped", exit_code: 0, term_id: null });
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a project that needs attention shows, and its bell is on the row", async () => {
+    const { root, app, appAny } = await threeOpen();
+    appAny.aggregateBadge(2, "bell");
+    expect(listed(root)).toEqual(["beta"]);
+    expect(summaries(root)[0].querySelector<HTMLElement>(".chappa-rail-bell")!.style.display).toBe("inline");
+    // Mere hidden output is not attention: the row stays folded.
+    appAny.aggregateBadge(1, "activity");
+    expect(listed(root)).toEqual(["beta"]);
     panelDispose(app);
     root.remove();
   });

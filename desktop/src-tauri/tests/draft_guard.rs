@@ -468,7 +468,11 @@ fn a_claude_session_confirms_a_typed_message_through_its_prompt_hook() {
     };
     // The first accepted prompt (the one on its command line, say).
     assert_eq!(hook(), HookOutcome::PromptReported);
-    assert!(w.registry.submit_hooked(id));
+    // The app takes the report at once and records it right after.
+    let registry = w.registry.clone();
+    wait_for("the hook's first report", Duration::from_secs(5), || {
+        registry.submit_hooked(id).then_some(())
+    });
     let registry = w.registry.clone();
     let claude = std::thread::spawn(move || {
         wait_for("the typed line on screen", Duration::from_secs(15), || {
@@ -498,6 +502,13 @@ fn a_claude_session_confirms_a_typed_message_through_its_prompt_hook() {
         &format!("/processes/{id}/prompt_submitted"),
         &other_token,
         json!({}),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = w.call(
+        "POST",
+        &format!("/processes/{id}/hook_report"),
+        &other_token,
+        json!({"event": "prompt_submitted"}),
     );
     assert_eq!(status, 403);
     w.registry.close(other);

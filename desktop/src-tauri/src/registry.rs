@@ -1447,6 +1447,13 @@ impl Registry {
         self.inner.lock().ok()?.entries.get(&id)?.program_status
     }
 
+    /// The session id entry `id`'s current run holds, if it has one.
+    pub fn session_id(&self, id: TermId) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        let session = inner.entries.get(&id)?.session.as_ref()?;
+        Some(session.session_id.clone())
+    }
+
     /// The provider name a session learned on entry `id` is filed under:
     /// the agent's tool type, or `shell` for a plain terminal.
     pub fn session_provider(&self, id: TermId) -> Option<String> {
@@ -1748,6 +1755,7 @@ impl Registry {
             project_id: agent.and_then(|m| m.project_id),
             working_dir: asked.as_deref(),
             launch_anyway: None,
+            scratch: None,
         })?;
         cfg.spec.cwd = outcome.cwd;
         Ok(())

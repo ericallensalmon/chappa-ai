@@ -28,8 +28,10 @@ pub mod coordination_http;
 pub mod crash;
 pub mod data_safety;
 pub mod delivery_hold;
+pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
+pub mod hook_reports;
 pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;
@@ -427,6 +429,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        commands::read_clipboard_text,
+        draft_reply::draft_reply,
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
@@ -511,6 +515,8 @@ pub fn run() {
         sources::set_source_key_match,
         sources::attach_source,
         sources::detach_source,
+        sources::refresh_source,
+        sources::refresh_source_views,
         source_actions::source_actions,
         source_actions::source_run_action,
         source_actions::source_preview_action,
@@ -555,6 +561,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        commands::read_clipboard_text,
+        draft_reply::draft_reply,
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
@@ -626,6 +634,8 @@ pub fn run() {
         sources::set_source_key_match,
         sources::attach_source,
         sources::detach_source,
+        sources::refresh_source,
+        sources::refresh_source_views,
         source_actions::source_actions,
         source_actions::source_run_action,
         source_actions::source_preview_action,

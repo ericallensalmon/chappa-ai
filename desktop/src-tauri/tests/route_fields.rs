@@ -234,7 +234,8 @@ fn no_route_refuses_a_field_it_lists() {
             .replace("{name}", "nope")
             .replace("{rid}", "999999")
             .replace("{record_id}", "no-such-record")
-            .replace("{ref}", "0");
+            .replace("{ref}", "0")
+            .replace("{source}", "nope");
         for field in route.fields {
             let field = field.trim_end_matches('?');
             let reply = if route.method == "GET" {

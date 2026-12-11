@@ -974,3 +974,22 @@ describe("a work item's own project", () => {
     v.dispose();
   });
 });
+
+describe("WorkView: start work from text", () => {
+  it("offers From text… only with its action, and a search shows every matching item", () => {
+    const plain = new WorkView(deps());
+    expect(plain.host.querySelector(".chappa-work-from-text")).toBeNull();
+    plain.dispose();
+    const startFromText = vi.fn();
+    const v = new WorkView(deps({ startFromText }));
+    v.update(input());
+    const btn = v.host.querySelector<HTMLButtonElement>(".chappa-work-from-text")!;
+    expect(btn.textContent).toBe("From text…");
+    btn.click();
+    expect(startFromText).toHaveBeenCalledTimes(1);
+    v.searchFor("rename");
+    expect(search(v).value).toBe("rename");
+    expect(groups(v)).toEqual(["todo"]);
+    v.dispose();
+  });
+});

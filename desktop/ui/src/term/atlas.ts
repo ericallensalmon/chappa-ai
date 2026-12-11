@@ -9,7 +9,11 @@
 /** Device-pixel padding on each side of a glyph slot (1px left/right/top/bottom). */
 export const ATLAS_SLOT_PAD = 1;
 export const ATLAS_DEFAULT_PAGE_SIZE = 2048;
-export const ATLAS_DEFAULT_MAX_PAGES = 8;
+/** The page cap. A page is 16 MiB of GPU texture (2048² RGBA8), and one page
+ *  already holds several thousand glyph slots at common sizes, so four pages
+ *  is far more than a terminal's working set while bounding what one
+ *  terminal can ever hold. */
+export const ATLAS_DEFAULT_MAX_PAGES = 4;
 
 // --- key packing ----------------------------------------------------------
 // A glyph key is one number: codepoint plus style bits, so Map lookups are a
@@ -203,6 +207,29 @@ export class AtlasIndex {
     return this.pages.length;
   }
 
+  /** Pages that hold at least one slot. Pages fill in index order, so this
+   *  is also the number of texture layers the content needs. */
+  get pagesInUse(): number {
+    let n = 0;
+    for (const p of this.pages) {
+      if (p.x > 0 || p.y > 0) n = p.index + 1;
+    }
+    return n;
+  }
+
+  /** Whether `key` has a slot (no recency bump, no miss counted). */
+  has(key: number): boolean {
+    return this.entries.has(key);
+  }
+
+  /** True when inserting a glyph of this width class would have to evict a
+   *  page: every page is out of room. Lets the owner choose a full reset over
+   *  the per-page eviction. */
+  isFull(wide = false): boolean {
+    const { w, h } = slotDims(this.cellW, this.cellH, this.dpr, wide);
+    return !this.pages.some((p) => this.canAllocate(p, w, h));
+  }
+
   /** Monotonic version of a page; the renderer re-uploads when it changes. */
   pageVersion(page: number): number {
     return this.pages[page].version;
@@ -391,13 +418,13 @@ export interface GlyphRasterOptions {
   /** CSS px from the cell top to the alphabetic baseline. */
   baseline: number;
   dpr: number;
-  pageSize?: number;
 }
 
 export interface RasterResult {
   /** True when the glyph carries its own colors — skip shader tinting. */
   colored: boolean;
-  /** Dirty rect in device px — the exact region to texSubImage2D. */
+  /** Destination rect in the atlas page, device px — the exact region to
+   *  upload. The pixels sit at (0, 0, w, h) of the raster's scratch canvas. */
   dirty: { x: number; y: number; w: number; h: number };
 }
 
@@ -423,9 +450,15 @@ export function cssFontFamily(family: string): string {
 }
 
 /**
- * Rasterizes glyphs into offscreen page canvases via Canvas2D fillText.
- * Output is the canvas itself plus the dirty rect, so the WebGL renderer can
- * texSubImage2D straight from the page.
+ * Rasterizes one glyph at a time via Canvas2D fillText into a small scratch
+ * canvas (one double-width slot), which the WebGL renderer reads back and
+ * uploads into the glyph's slot of the atlas texture.
+ *
+ * The texture is the only copy of the atlas. Keeping a full-size canvas per
+ * page as well doubled the atlas memory, and each 2048² canvas could be
+ * GPU-backed in the webview: a page canvas held up to 16 MiB more per page
+ * per terminal, and every reset dropped a set for the garbage collector to
+ * find whenever it got round to it.
  */
 export class GlyphRaster {
   private readonly family: string;
@@ -434,8 +467,7 @@ export class GlyphRaster {
   private readonly cellH: number;
   private readonly baseline: number;
   private readonly dpr: number;
-  private readonly pageSize: number;
-  private readonly pages: HTMLCanvasElement[] = [];
+  private scratch: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null = null;
 
   constructor(opts: GlyphRasterOptions) {
     this.family = opts.family;
@@ -444,12 +476,17 @@ export class GlyphRaster {
     this.cellH = opts.cellH;
     this.baseline = opts.baseline;
     this.dpr = opts.dpr;
-    this.pageSize = opts.pageSize ?? ATLAS_DEFAULT_PAGE_SIZE;
   }
 
-  /** The page canvas, created on first use. */
-  getPage(page: number): HTMLCanvasElement {
-    return this.context(page).canvas;
+  /** The scratch canvas the last glyph was drawn into, created on first use;
+   *  the glyph occupies (0, 0, dirty.w, dirty.h). */
+  get canvas(): HTMLCanvasElement {
+    return this.context().canvas;
+  }
+
+  /** The scratch canvas's 2D context (read the glyph back from here). */
+  get ctx(): CanvasRenderingContext2D {
+    return this.context().ctx;
   }
 
   /**
@@ -465,19 +502,20 @@ export class GlyphRaster {
     bold = false,
     italic = false,
   ): RasterResult {
-    const { ctx } = this.context(slot.page);
+    const { ctx } = this.context();
     const { w, h } = slotDims(this.cellW, this.cellH, this.dpr, wide);
     const glyphW = w - 2 * ATLAS_SLOT_PAD;
     const glyphH = h - 2 * ATLAS_SLOT_PAD;
-    const ox = slot.x + ATLAS_SLOT_PAD;
-    const oy = slot.y + ATLAS_SLOT_PAD;
+    const ox = ATLAS_SLOT_PAD;
+    const oy = ATLAS_SLOT_PAD;
     const dirty = { x: slot.x, y: slot.y, w, h };
 
     // Always start from a blank slot: fillText composites over whatever the
-    // slot last held, and any reuse path that redraws without a wipe
-    // composites two glyphs into one (a stale `─` under an F reads as a
-    // struck-through letter — host-run artifact).
-    ctx.clearRect(slot.x, slot.y, w, h);
+    // scratch last held, and any path that redraws without a wipe composites
+    // two glyphs into one (a stale `─` under an F reads as a struck-through
+    // letter). The upload covers the whole slot, padding included, so a
+    // reused atlas slot never keeps texels from its previous glyph either.
+    ctx.clearRect(0, 0, w, h);
 
     ctx.fillStyle = "#fff"; // theme-exempt: a glyph mask; text glyphs are tinted by the shader, color glyphs ignore it
     ctx.font = fontShorthand(this.family, this.fontSize, this.dpr, bold, italic);
@@ -496,13 +534,13 @@ export class GlyphRaster {
     }
 
     if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
-      return this.notdef(ctx, ox, oy, glyphW, glyphH, slot, dirty);
+      return this.notdef(ctx, ox, oy, glyphW, glyphH, dirty);
     }
 
     const text = String.fromCodePoint(codepoint);
     const advance = ctx.measureText(text).width;
     if (advance === 0) {
-      return this.notdef(ctx, ox, oy, glyphW, glyphH, slot, dirty);
+      return this.notdef(ctx, ox, oy, glyphW, glyphH, dirty);
     }
 
     if (advance > glyphW + 0.5) {
@@ -522,17 +560,14 @@ export class GlyphRaster {
     return { colored: isColorGlyph(codepoint), dirty };
   }
 
-  /** Wipe a page canvas — call after an atlas eviction (version bump). */
-  clearPage(page: number): void {
-    const canvas = this.pages[page];
-    if (canvas) {
-      canvas.getContext("2d")?.clearRect(0, 0, this.pageSize, this.pageSize);
-    }
-  }
-
-  /** Drop all page canvases (DPR/font change). */
+  /** Release the scratch canvas's backing store now rather than at the
+   *  next collection (DPR/font change, renderer disposal). */
   reset(): void {
-    this.pages.length = 0;
+    if (this.scratch) {
+      this.scratch.canvas.width = 0;
+      this.scratch.canvas.height = 0;
+      this.scratch = null;
+    }
   }
 
   private notdef(
@@ -541,10 +576,9 @@ export class GlyphRaster {
     y: number,
     w: number,
     h: number,
-    slot: AtlasSlot,
     dirty: { x: number; y: number; w: number; h: number },
   ): RasterResult {
-    ctx.clearRect(slot.x, slot.y, slot.w, slot.h);
+    ctx.clearRect(0, 0, dirty.w, dirty.h);
     ctx.strokeStyle = "#fff"; // theme-exempt: a glyph mask the shader tints
     ctx.lineWidth = Math.max(1, Math.round(this.dpr));
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
@@ -557,17 +591,19 @@ export class GlyphRaster {
     return { colored: false, dirty };
   }
 
-  private context(page: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
-    let canvas = this.pages[page];
-    if (!canvas) {
-      canvas = document.createElement("canvas");
-      canvas.width = this.pageSize;
-      canvas.height = this.pageSize;
-      this.pages[page] = canvas;
-    }
-    const ctx = canvas.getContext("2d");
+  private context(): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+    if (this.scratch) return this.scratch;
+    // One double-width slot: the largest thing rasterize ever draws.
+    const { w, h } = slotDims(this.cellW, this.cellH, this.dpr, true);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, w);
+    canvas.height = Math.max(1, h);
+    // Every glyph is read back with getImageData; asking for a CPU-side
+    // canvas keeps it out of GPU memory and avoids a readback per glyph.
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("GlyphRaster: Canvas2D unavailable");
-    return { canvas, ctx };
+    this.scratch = { canvas, ctx };
+    return this.scratch;
   }
 }
 

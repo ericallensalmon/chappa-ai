@@ -39,7 +39,17 @@ import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { sourcesStore, type Source, type SourcesStore } from "./sources_store";
 import { StopGraceSection } from "./stop_grace_section";
-import type { ActivityNotice, AtLaunchMode, ClipboardWritesMode, Density, TextContrast, ThemeChoice } from "./ipc";
+import type {
+  ActivityNotice,
+  AtLaunchMode,
+  ClipboardWritesMode,
+  Density,
+  SidebarOrder,
+  SidebarShows,
+  TextContrast,
+  ThemeChoice,
+} from "./ipc";
+import { SIDEBAR_ORDERS, SIDEBAR_SHOWS } from "./rail_split";
 import { TermPreview } from "./term/preview";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
@@ -255,6 +265,12 @@ export class SettingsPane {
   private readonly densityPicker: Segmented<Density>;
   /** Appearance ▸ Sidebar: how many rows the ACTIVE list has room for. */
   private readonly activeRowsPicker: Segmented<number>;
+  /** Appearance ▸ Sidebar: which parts show, and which is on top. */
+  private readonly sidebarShowsPicker: Segmented<SidebarShows>;
+  private readonly sidebarOrderPicker: Segmented<SidebarOrder>;
+  /** The order row: hidden while only one part shows (no order to pick). */
+  private readonly sidebarOrderRow: HTMLElement;
+  private readonly hideIdleToggle: HTMLInputElement;
   /** Terminal ▸ Notifications: what hidden command output earns a notice. */
   private readonly commandNoticePicker: Segmented<ActivityNotice>;
   /** Appearance ▸ Theme file: the theme files, preview, errors, import. */
@@ -683,6 +699,51 @@ export class SettingsPane {
           "stay where they are while things start and stop.",
       ),
     );
+    this.sidebarShowsPicker = new Segmented<SidebarShows>({
+      label: "Sidebar shows",
+      options: SIDEBAR_SHOWS.map((v) => ({
+        value: v,
+        label: v === "both" ? "Projects and Workspace" : v === "projects" ? "Projects only" : "Workspace only",
+      })),
+      value: "both",
+      onChange: (v) => void this.store.update({ sidebarShows: v }),
+    });
+    this.sidebarShowsPicker.element.dataset.setting = "sidebarShows";
+    sidebar.card.appendChild(
+      settingsRow(
+        "Sidebar shows",
+        this.sidebarShowsPicker.element,
+        "The projects part, the Workspace part (ACTIVE, commands, terminals, agents), or both, each scrolling " +
+          "on its own. Hiding a part stops and closes nothing; what opens from it still opens in the main area.",
+      ),
+    );
+    this.sidebarOrderPicker = new Segmented<SidebarOrder>({
+      label: "Sidebar order",
+      options: SIDEBAR_ORDERS.map((v) => ({
+        value: v,
+        label: v === "projects-first" ? "Projects on top" : "Workspace on top",
+      })),
+      value: "projects-first",
+      onChange: (v) => void this.store.update({ sidebarOrder: v }),
+    });
+    this.sidebarOrderPicker.element.dataset.setting = "sidebarOrder";
+    this.sidebarOrderRow = settingsRow(
+      "Sidebar order",
+      this.sidebarOrderPicker.element,
+      "Which part sits on top while both show. Drag the line between them to share the height; " +
+        "double-click it to reset.",
+    );
+    sidebar.card.appendChild(this.sidebarOrderRow);
+    this.hideIdleToggle = this.toggle("sidebarHideIdleProjects");
+    sidebar.card.appendChild(
+      settingsRow(
+        "Hide projects with nothing running",
+        this.hideIdleToggle,
+        "The projects part lists the open projects with a command, terminal or agent running, or that need " +
+          "you, plus the selected one. The rest stay in the bar above and behind an “idle projects” line " +
+          "at the end of the list; the filter box finds one by name.",
+      ),
+    );
     this.panels.get("appearance")!.appendChild(sidebar.element);
     this.themeSection = new ThemeSection({ settings: this.store, catalog: opts.themeCatalog });
     this.panels.get("appearance")!.appendChild(this.themeSection.element);
@@ -998,6 +1059,8 @@ export class SettingsPane {
     this.themePicker.dispose();
     this.densityPicker.dispose();
     this.activeRowsPicker.dispose();
+    this.sidebarShowsPicker.dispose();
+    this.sidebarOrderPicker.dispose();
     this.commandNoticePicker.dispose();
     this.atLaunchPicker.dispose();
     this.lineHeightPicker.dispose();
@@ -1030,6 +1093,12 @@ export class SettingsPane {
     this.themePicker.setValue(s.theme);
     this.densityPicker.setValue(s.density);
     this.activeRowsPicker.setValue(nearestActiveRows(s.activeRows));
+    this.sidebarShowsPicker.setValue(s.sidebarShows);
+    this.sidebarOrderPicker.setValue(s.sidebarOrder);
+    this.hideIdleToggle.checked = s.sidebarHideIdleProjects;
+    // The row's own inline display is flex; only while one part shows does
+    // it go away (an order of one part means nothing).
+    this.sidebarOrderRow.style.display = s.sidebarShows === "both" ? "flex" : "none";
     this.commandNoticePicker.setValue(s.commandActivityNotice);
     this.themeSection.sync(s);
     this.atLaunchPicker.setValue(s.atLaunch);
@@ -1069,7 +1138,8 @@ export class SettingsPane {
       | "ctrlCCopyOnly"
       | "optionAsMeta"
       | "syntheticPromptMarks"
-      | "closeSuccessfulJobPanes",
+      | "closeSuccessfulJobPanes"
+      | "sidebarHideIdleProjects",
   ): HTMLInputElement {
     const input = document.createElement("input");
     input.type = "checkbox";

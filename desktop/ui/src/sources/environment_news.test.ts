@@ -2,6 +2,7 @@
 // red state, a new bad alert). Its red components are not Needs you rows:
 // they stay in Environment, whose tab carries the alert dot.
 import { describe, expect, it } from "vitest";
+import { environmentDrift } from "./environment_model";
 import { SeenBaselines, pollResult } from "./needs_you";
 import { fixture, payload } from "./test-utils";
 
@@ -84,5 +85,31 @@ describe("Environment notifications", () => {
     const news = b.update("fx", "environment", pollResult("environment", payload("fx", body(many))));
     expect(news.length).toBe(1);
     expect(news[0].title).toBe("A and 4 more need you");
+  });
+});
+
+describe("Environment drift", () => {
+  it("reads the drift alerts in order and nothing else; drift is a warning, never news", () => {
+    const p = payload(
+      "stack",
+      body([api("running")], {
+        alerts: [
+          { text: "api was built from aaaa; main is now at bbbb (ABC-1)", severity: "warn", componentId: "api", kind: "drift" },
+          { text: "Disk 91% full", severity: "warn" },
+          { text: "db is unhealthy", severity: "bad", componentId: "db", kind: "state" },
+          { text: "web was built from 1111; dev is now at 2222 (ABC-1)", severity: "warn", kind: "drift" },
+        ],
+      }),
+    );
+    expect(environmentDrift(p)).toEqual([
+      "api was built from aaaa; main is now at bbbb (ABC-1)",
+      "web was built from 1111; dev is now at 2222 (ABC-1)",
+    ]);
+    expect(ids(p).some((id) => id.includes("built from"))).toBe(false);
+  });
+
+  it("no drift alerts, or no answer yet: nothing", () => {
+    expect(environmentDrift(payload("stack", body([api("running")])))).toEqual([]);
+    expect(environmentDrift(payload("stack", null))).toEqual([]);
   });
 });

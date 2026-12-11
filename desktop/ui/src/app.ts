@@ -63,6 +63,7 @@ import * as ipc from "./ipc";
 import { copyDetailsButton, errorRefOf } from "./error_ref";
 import { registerDismiss } from "./dismiss";
 import { NotifyCenter, type CenterEntry } from "./notify_center";
+import { AttentionMerge, isWaitingMessage, stripStatusSymbols } from "./attention_merge";
 import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock } from "./secret_scan";
 import { chooseStartFolder, exposedRefusal, offerExposedStart, rememberFolder, rememberedFolder } from "./start_folder";
 import { NotifyBanners } from "./notify_banners";
@@ -71,6 +72,8 @@ import { StatsStore, statsChip, statsTooltip } from "./stats";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { ScratchpadsSection, type ScratchpadsApi } from "./scratchpads_section";
 import { makeCollapsibleSection, SIDEBAR_SECTIONS_CSS } from "./sidebar_sections";
+import { RailSplit, RAIL_SPLIT_CSS } from "./rail_split";
+import { idleLineLabel, planProjectRows, type ProjectRowCandidate, type ProjectRowsPlan } from "./idle_projects";
 import {
   FrozenStrip,
   RecordPane,
@@ -94,7 +97,9 @@ import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
 import { WorkView } from "./sources/work_view";
-import { buildEnvironmentModel, environmentJoins, environmentPayloadsFor, type EnvJoins, type EnvironmentModel } from "./sources/environment_model";
+import { WorkTextDialog } from "./work_text_dialog";
+import { hotkeyOf, hotkeyRefusal, readHotkey } from "./work_text_hotkey";
+import { buildEnvironmentModel, environmentDrift, environmentJoins, environmentPayloadsFor, type EnvJoins, type EnvironmentModel } from "./sources/environment_model";
 import { EnvironmentView } from "./sources/environment_view";
 import {
   EMPTY_DATA_SAFETY,
@@ -108,6 +113,7 @@ import {
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
+import { PAGE_FEEDS, isRefreshKey, refreshStarted } from "./sources/refresh";
 import {
   needsSessionPicker,
   readOffered,
@@ -145,6 +151,25 @@ export interface AgentEntry {
   /** The local account the CLI runs as (the row says "as <account>");
    *  null / absent = you. */
   runAs?: string | null;
+}
+
+/** The center key of a stack's drift entry, before its source id. */
+const DRIFT_KEY = "drift\u001fenvironment\u001f";
+
+/** `api` with a hook on what the person types or pastes into a terminal
+ *  (every pane writes through the App's api). The rest reads through to
+ *  `api` itself, so a test's stub keeps working as given. */
+function typingSeen(api: TerminalApi, typed: (id: number) => void): TerminalApi {
+  const wrapped: TerminalApi = Object.create(api);
+  wrapped.writeKey = (id, ev) => {
+    typed(id);
+    return api.writeKey(id, ev);
+  };
+  wrapped.paste = (id, text) => {
+    typed(id);
+    return api.paste(id, text);
+  };
+  return wrapped;
 }
 
 /** Whether a rail status counts as alive (a dead entry is never "waiting"). */
@@ -1128,6 +1153,14 @@ const APP_CSS = `
 .chappa-project-summary:hover{background:var(--ui-bg-hover);}
 .chappa-project-summary-expand{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;}
 .chappa-project-summary-name{flex:1 1 auto;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* Idle projects (nothing running, nothing needing attention) fold away:
+   a filter box above the rows reveals one by name, a trailing line unfolds
+   them all. */
+.chappa-project-filter-wrap{padding:4px 8px;border-bottom:1px solid var(--ui-border-subtle);}
+.chappa-project-filter{display:block;width:100%;box-sizing:border-box;padding:4px 8px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-sans);outline:none;}
+.chappa-project-filter:focus{border-color:var(--ui-text-muted);}
+.chappa-project-idle-line{display:block;width:100%;padding:5px 10px;border:0;border-bottom:1px solid var(--ui-border-subtle);background:none;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-project-idle-line:hover,.chappa-project-idle-line:focus-visible{background:var(--ui-bg-hover);color:var(--ui-text-muted);}
 .chappa-project-section{padding:8px 8px 2px;border-bottom:1px solid var(--ui-border-subtle);}
 /* Two rows (2026-08-31: the 42b sync button crammed the header and
    made the name unreadable): row 1 = the name alone, full width; row 2 =
@@ -1202,10 +1235,12 @@ const APP_CSS = `
    terminal-row / workspace-spawner classes, so no parallel widget CSS. */
 .chappa-project-agents{padding:0 0 4px;}
 .chappa-rail-list{flex:1 1 auto;overflow-y:auto;padding:0 6px 8px;}
-.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;}
+/* Each sidebar part's own scroll container (the projects part and the
+   Workspace part scroll separately). */
+.chappa-rail-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;}
 /* The workspace TERMINALS list takes only the room its rows need, so AGENTS
    sits right under it instead of being pushed to the bottom edge. */
-.chappa-rail-scroll > .chappa-rail-list{flex:none;overflow-y:visible;}
+.chappa-rail-part-body > .chappa-rail-list{flex:none;overflow-y:visible;}
 /* margin-top:auto pins the footer to the rail's bottom edge even when the
    workspace TERMINALS list above it is folded away (hidden = no flex spacer). */
 .chappa-rail-footer{flex:none;margin-top:auto;display:flex;align-items:center;gap:4px;border-top:1px solid var(--ui-border-subtle);padding:6px;}
@@ -1495,7 +1530,7 @@ function injectAppStyles(): void {
   if (appStylesInjected || typeof document === "undefined") return;
   appStylesInjected = true;
   const el = document.createElement("style");
-  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + NAV_BAR_CSS + SOURCE_PICKER_CSS;
+  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + RAIL_SPLIT_CSS + NAV_BAR_CSS + SOURCE_PICKER_CSS;
   document.head.appendChild(el);
 }
 
@@ -1676,8 +1711,18 @@ export class App {
    *  "the project the rail is showing" — every other open project renders a
    *  one-line summary row and keeps running untouched. */
   private expandedProjectId: number | null = null;
-  /** Summary rows of the collapsed open projects. */
+  /** Summary rows of the collapsed open projects: the filter box, the
+   *  rows themselves and the trailing idle line, in that order. */
   private readonly projectSummariesEl: HTMLElement;
+  private readonly projectRowsEl: HTMLElement;
+  private readonly projectFilterWrap: HTMLElement;
+  private readonly projectFilter: HTMLInputElement;
+  private readonly idleLine: HTMLButtonElement;
+  /** The idle line was unfolded (this session only). */
+  private showIdleProjects = false;
+  /** What the rows were last built from (shown ids, idle line, filter box),
+   *  so a pass that changes nothing rebuilds nothing. */
+  private projectRowsSig = "";
   // --- edit-project pane + project context menu ------------------
   /** The Edit-project pane: a full-window
    *  overlay reaching project settings (Name / sync / Notification level) plus
@@ -1727,6 +1772,9 @@ export class App {
   private readonly activityBar: ActivityBar;
   /** The project sidebar, shown while the Projects tab is selected. */
   private readonly rail: HTMLElement;
+  /** The rail's projects part and Workspace part, each scrolling on its own,
+   *  with the divider between them. */
+  private readonly railSplit: RailSplit;
   /** The "N sources need review" hint at the foot of the activity bar. */
   private readonly reviewHint: HTMLButtonElement;
   /** Each view's source selector, built with its page. */
@@ -1738,6 +1786,8 @@ export class App {
   private prsView: PrsView | null = null;
   private needsYouView: NeedsYouView | null = null;
   private workView: WorkView | null = null;
+  /** The open "Start work from text" dialog. */
+  private workTextDialog: WorkTextDialog | null = null;
   private environmentView: EnvironmentView | null = null;
   /** Which view is on screen, and where its arrow returns. */
   private openViewName: RailView | null = null;
@@ -1861,6 +1911,9 @@ export class App {
   private drawer: NotifyDrawer | null = null;
   private unsubscribeCenter: (() => void) | null = null;
   private readonly now: () => number;
+  /** Per terminal, the last bell / text notification and the center entry
+   *  it made: a bell and a text sent together are one event. */
+  private readonly attention: AttentionMerge<CenterEntry>;
   /** Unbinds for the shared capture-phase dismiss registrations (dismiss.ts
    *  — it replaced the four hand-rolled menu copies). */
   private readonly dismissUnbinds: Array<() => void> = [];
@@ -1889,12 +1942,13 @@ export class App {
   };
 
   constructor(opts: AppOptions) {
-    this.api = opts.api ?? tauriApi;
+    this.api = typingSeen(opts.api ?? tauriApi, (id) => this.center.markWaitingRead(id));
     this.files = opts.files ?? tauriFileOpener;
     this.settings = opts.settings ?? settingsStore;
     this.agentTools = opts.agentTools ?? agentToolsStore;
     this.now = opts.now ?? Date.now;
     this.center = new NotifyCenter({ now: this.now });
+    this.attention = new AttentionMerge<CenterEntry>(this.now);
     this.sources = opts.sources ?? sourcesStore;
     this.sourceActionsApi = opts.sourceActions ?? tauriSourceActions;
     this.dataSafetyApi = opts.dataSafety ?? tauriDataSafety;
@@ -2005,6 +2059,35 @@ export class App {
     // the expanded project's full section.
     this.projectSummariesEl = document.createElement("div");
     this.projectSummariesEl.className = "chappa-project-summaries";
+    this.projectFilterWrap = document.createElement("div");
+    this.projectFilterWrap.className = "chappa-project-filter-wrap";
+    this.projectFilterWrap.hidden = true;
+    this.projectFilter = document.createElement("input");
+    this.projectFilter.type = "search";
+    this.projectFilter.className = "chappa-project-filter";
+    this.projectFilter.placeholder = "Filter projects";
+    this.projectFilter.setAttribute("aria-label", "Filter the open projects");
+    this.projectFilter.spellcheck = false;
+    this.projectFilter.addEventListener("input", () => this.renderProjectSummaries());
+    this.projectFilter.addEventListener("keydown", (e) => this.onProjectFilterKey(e));
+    // Left empty with nothing to reveal, the box goes once the person leaves it.
+    this.projectFilter.addEventListener("blur", () => {
+      if (!this.projectRowsPlan().filterBox) this.projectFilterWrap.hidden = true;
+    });
+    this.projectFilterWrap.append(this.projectFilter);
+    this.projectRowsEl = document.createElement("div");
+    this.projectRowsEl.className = "chappa-project-summary-rows";
+    this.projectRowsEl.addEventListener("keydown", (e) => this.onProjectRowsKey(e));
+    this.idleLine = document.createElement("button");
+    this.idleLine.type = "button";
+    this.idleLine.className = "chappa-project-idle-line";
+    this.idleLine.hidden = true;
+    this.idleLine.addEventListener("mousedown", (e) => e.preventDefault());
+    this.idleLine.addEventListener("click", () => {
+      this.showIdleProjects = !this.showIdleProjects;
+      this.renderProjectSummaries();
+    });
+    this.projectSummariesEl.append(this.projectFilterWrap, this.projectRowsEl, this.idleLine);
 
     this.projectSection = document.createElement("section");
     this.projectSection.className = "chappa-project-section";
@@ -2327,24 +2410,20 @@ export class App {
     wsGroupHeader.textContent = "Workspace";
     this.wsGroupHeader = wsGroupHeader;
 
-    // The workspace block, under its title: ACTIVE first (the cross-project
-    // overview), then COMMANDS directly ABOVE the workspace TERMINALS header
-    // (`header`) and its rail list, then AGENTS.
-    // Everything under the project picker scrolls as one: a project with
-    // many commands or terminals pushes the rest down, never off the end.
-    const railScroll = document.createElement("div");
-    railScroll.className = "chappa-rail-scroll";
-    railScroll.append(
-      this.projectSummariesEl,
-      this.projectSection,
-      wsGroupHeader,
-      this.activeSection,
-      this.wsCmdsEl,
-      header,
-      this.railList,
-      this.wsAgentsEl,
-    );
-    rail.append(projectBar, railScroll);
+    // Two parts, each scrolling on its own: the projects part (picker bar,
+    // summary rows, the expanded project) and the Workspace part under its
+    // title: ACTIVE first (the cross-project overview), then COMMANDS
+    // directly ABOVE the workspace TERMINALS header (`header`) and its rail
+    // list, then AGENTS. A project with many commands or terminals scrolls
+    // inside its own part instead of pushing the Workspace block off the end.
+    // Which parts show and their order are settings (applied live).
+    this.railSplit = new RailSplit({
+      projectsHead: projectBar,
+      projects: [this.projectSummariesEl, this.projectSection],
+      workspace: [wsGroupHeader, this.activeSection, this.wsCmdsEl, header, this.railList, this.wsAgentsEl],
+    });
+    this.applySidebarLayout(this.settings.get());
+    rail.append(this.railSplit.el);
 
     this.stack = document.createElement("main");
     this.stack.className = "chappa-stack";
@@ -2547,7 +2626,8 @@ export class App {
     barAdd.addEventListener("mousedown", (e) => e.preventDefault());
     barAdd.addEventListener("click", () => void this.addProjectFlow());
     this.badgeBar.append(this.tileScroller.el, barAdd);
-    rail.insertBefore(this.badgeBar, rail.firstChild);
+    // Pinned atop the projects part (above the picker bar): hidden with it.
+    this.railSplit.part("projects").prepend(this.badgeBar);
 
     this.root.append(
       this.activityBar.el,
@@ -2694,6 +2774,9 @@ export class App {
   async mount(): Promise<void> {
     this.wireEvents();
     window.addEventListener("keydown", this.onWindowKeydown);
+    // Capture phase: the hotkey is the app's, so a focused terminal never
+    // receives it.
+    window.addEventListener("keydown", this.onWorkTextHotkey, true);
     // Settings load ONCE, before the first spawn: a panel built at the
     // default font and re-measured a beat later would make ConPTY
     // reflow-repaint its first prompt row (the host-run bug).
@@ -2884,11 +2967,23 @@ export class App {
     const s = await this.settings.load();
     this.fontSig = fontSignature(s);
     this.applyActiveRows(s.activeRows);
+    this.applySidebarLayout(s);
     this.unsubscribeSettings = this.settings.subscribe((next) => this.onSettingsChanged(next));
+  }
+
+  /** Which rail parts show, in which order. Hiding a part only detaches it:
+   *  nothing in it stops or closes, and the app keeps rendering into it. An
+   *  action that would land in a hidden part (a notification opening a
+   *  project's pane, adding a project, an agent spawning another) still opens
+   *  its pane in the main area; the sidebar stays as the person set it. */
+  private applySidebarLayout(s: Settings): void {
+    this.railSplit.configure(s.sidebarShows, s.sidebarOrder);
   }
 
   private onSettingsChanged(s: Settings): void {
     this.applyActiveRows(s.activeRows);
+    this.applySidebarLayout(s);
+    this.syncProjectRows();
     const sig = fontSignature(s);
     if (sig === this.fontSig) return;
     this.fontSig = sig;
@@ -3332,6 +3427,8 @@ export class App {
       void this.realizeAdopted(id);
       return;
     }
+    // The person is looking at it now: what it waited on them for is seen.
+    this.center.markWaitingRead(id);
     if (this.activeId === id) {
       // Same panel re-clicked: the click just moved DOM focus off the
       // terminal's textarea — give it back so typing works.
@@ -3731,6 +3828,8 @@ export class App {
     // The row is gone, so its last sample is too — a recycled term id
     // must never inherit the previous terminal's `N%`.
     this.stats.forget(id);
+    this.attention.forget(id);
+    this.center.dropWaiting(id);
     // Likewise its clipboard answer: "allowed" is for that terminal only.
     this.clipboardGate.forget(id);
     this.lastText.delete(id);
@@ -3769,6 +3868,7 @@ export class App {
     this.expandedProjectId = null;
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
+    this.railSplit.dispose();
     this.settingsPane?.dispose();
     this.scratchpads.dispose();
     this.settingsPane = null;
@@ -3850,7 +3950,78 @@ export class App {
     this.entries.get(this.activeId)?.panel.pasteText(quotePaths(paths));
   }
 
+  /** The "Start work from text" hotkey, when the person set one. */
+  private onWorkTextHotkey = (e: KeyboardEvent): void => {
+    const chord = hotkeyOf(e);
+    // A saved chord the app has since taken for itself stays the app's.
+    if (chord === null || chord !== readHotkey() || hotkeyRefusal(e) !== null || this.workTextDialog?.isCapturing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void this.startWorkFromText();
+  };
+
+  /**
+   * "Start work from text…" (the Work view's button, or the hotkey): read
+   * the clipboard now, for this action only, and show what its text names.
+   * Run again while the dialog is open, it takes the clipboard's text again.
+   */
+  private async startWorkFromText(): Promise<void> {
+    let text = "";
+    try {
+      text = await ipc.readClipboardText();
+    } catch (e) {
+      this.showToast(`Cannot read the clipboard: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    if (this.workTextDialog?.isOpen) {
+      this.workTextDialog.setText(text);
+      return;
+    }
+    this.workTextDialog = new WorkTextDialog(
+      {
+        sources: () => this.viewsData.current.sources,
+        rows: () => this.currentWorkJoins().all.map((r) => ({ id: r.id, key: r.key, sourceId: r.sourceId, title: r.title, url: r.url })),
+        openLink: (sourceId, url) => this.sourceActionsApi.openLink(sourceId, url),
+        showInWork: (rowId) => this.openViewAt("work", rowId),
+        searchWork: (query) => this.searchWorkFor(query),
+        agentTools: () => this.agentTools.load(),
+        draftReply: (toolId, draftText) => ipc.draftReply(toolId, draftText),
+        agentEvents: (id, since) => ipc.getAgentEvents(id, since),
+        closeAgent: (id) => ipc.closeTerminal(id),
+        copyText: (reply) => (navigator.clipboard ? navigator.clipboard.writeText(reply) : ipc.writeClipboardText(reply)),
+        say: (msg, kind) => this.showToast(msg, kind === "error" ? "error" : "info"),
+        now: this.now,
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        onClosed: () => {
+          this.workTextDialog = null;
+        },
+      },
+      text,
+    );
+  }
+
+  /** Open Work filtered by `query`, every source's items considered. */
+  private searchWorkFor(query: string): void {
+    if (!this.railViews().includes("work")) {
+      this.showToast("No source serves work items.", "error");
+      return;
+    }
+    if (!isAll(this.viewPick("work"))) writeViewSource("work", null);
+    this.openSourceView("work", { drill: true });
+    this.renderSourceViews();
+    this.workView?.searchFor(query);
+  }
+
   private onWindowKeydown = (e: KeyboardEvent): void => {
+    if (isRefreshKey(e)) {
+      // F5 and the app modifier + R are the webview's reload keys: a reload
+      // would drop every pane, so it never runs. A terminal that took the
+      // key (a shell's history search) has it already; the open source
+      // view refreshes only when the focus is in it.
+      e.preventDefault();
+      const page = this.focusedSourcePage();
+      if (page && !e.repeat) void page.refreshNow();
+      return;
+    }
     const tab = navTabFor(e);
     if (tab !== null) {
       // Ctrl+Shift+1…5 (Cmd+1…5 on macOS): the activity bar's tabs.
@@ -3940,6 +4111,8 @@ export class App {
           at: this.now(),
         }),
       );
+      // A program that has ended waits for nothing.
+      if (!isLive(this.entries.get(p.term_id)!.status)) this.center.dropWaiting(p.term_id);
       this.renderRail();
     });
     on<ipc.TerminalEventDto>("term://title", (p) => this.applyTitle(p));
@@ -4277,19 +4450,60 @@ export class App {
     const entry = this.entries.get(p.term_id);
     if (!entry) return;
     const d = decide("bell", this.levelForEntry(entry), p.term_id === this.activeId, this.windowFocused);
-    this.routeDecision(p.term_id, entry, "bell", d, this.entryLabel(entry), "Bell");
+    this.routeAttention(p.term_id, entry, "bell", d, this.entryLabel(entry), "Bell");
   }
 
   /** `term://notify` — OSC 9/777/99. OSC 9 sends an empty title and the
    *  message as the body, so an empty title falls back to the terminal's
-   *  display name (a titleless toast is unattributable). */
+   *  display name (a titleless toast is unattributable). A program's own
+   *  title loses its leading status symbols, the way its row name does. */
   private applyNotify(p: ipc.TerminalEventDto): void {
     const entry = this.entries.get(p.term_id);
     if (!entry) return;
     const body = typeof p.body === "string" ? p.body : "";
-    const title = typeof p.title === "string" && p.title.trim() !== "" ? p.title : this.entryLabel(entry);
+    const own = typeof p.title === "string" ? stripStatusSymbols(p.title.trim()) : "";
+    const title = own !== "" ? own : this.entryLabel(entry);
     const d = decide("notify", this.levelForEntry(entry), p.term_id === this.activeId, this.windowFocused, body);
-    this.routeDecision(p.term_id, entry, "notify", d, title, body);
+    this.routeAttention(p.term_id, entry, "notify", d, title, body);
+  }
+
+  /** A bell or text notification from the terminal itself: programs often
+   *  send both for one moment, so the pair is merged into ONE event before
+   *  routing (see `attention_merge.ts`). A text right after a bell takes
+   *  over the bell's entry in place — same spot, same read state, so the
+   *  unread count does not move — and alerts only if the bell did not; a
+   *  bell right after text or another bell adds nothing. Suppressed events
+   *  (the user is looking at that terminal) produce nothing, so they neither
+   *  merge nor become something to merge into. */
+  private routeAttention(
+    termId: number,
+    entry: RailEntry,
+    kind: "bell" | "notify",
+    d: { osNotify: boolean; badge: boolean },
+    title: string,
+    body: string,
+  ): void {
+    if (!d.badge && !d.osNotify) return;
+    const verdict = this.attention.check(termId, kind);
+    if (verdict.action === "drop") return;
+    if (verdict.action === "replace") {
+      const prior = verdict.entry;
+      const input = { termId, ...this.centerAttribution(entry), kind, title, body, waiting: kind === "notify" && isWaitingMessage(title, body) };
+      if (this.center.replace(prior, input)) {
+        if (d.badge) this.badgeEntry(termId, entry);
+        const alertNow = d.osNotify && !verdict.alerted;
+        if (alertNow) this.alert(prior);
+        else this.banners.update(prior);
+        this.attention.remember(termId, kind, prior, verdict.alerted || alertNow);
+        return;
+      }
+    }
+    // The bell's entry is gone (the center was cleared): record the text
+    // anew, but a toast the bell already raised is not raised twice.
+    const already = verdict.action === "replace" && verdict.alerted;
+    const waiting = kind === "notify" && isWaitingMessage(title, body);
+    const routed = this.routeDecision(termId, entry, kind, already ? { ...d, osNotify: false } : d, title, body, waiting);
+    if (routed) this.attention.remember(termId, kind, routed.entry, routed.alerted || already);
   }
 
   /** `term://clipboard` — an OSC 52 store. A terminal with no rail row is
@@ -4326,20 +4540,26 @@ export class App {
     d: { osNotify: boolean; badge: boolean },
     title: string,
     body: string,
-  ): void {
+    waiting = false,
+  ): { entry: CenterEntry; alerted: boolean } | null {
     if (d.badge) this.badgeEntry(termId, entry);
-    if (!d.badge && !d.osNotify) return; // suppressed entirely: never recorded
+    if (!d.badge && !d.osNotify) return null; // suppressed entirely: never recorded
     const recorded = this.center.record({
       termId,
       ...this.centerAttribution(entry),
       kind,
       title,
       body,
+      ...(waiting ? { waiting } : {}),
     });
-    if (d.osNotify) {
-      if (this.windowFocused) this.banners.show(recorded);
-      else void this.api.osNotify(title, body);
-    }
+    if (d.osNotify) this.alert(recorded);
+    return { entry: recorded, alerted: d.osNotify };
+  }
+
+  /** The toast-vs-banner split for one center entry that should alert. */
+  private alert(recorded: CenterEntry): void {
+    if (this.windowFocused) this.banners.show(recorded);
+    else void this.api.osNotify(recorded.title, recorded.body);
   }
 
   /** Center attribution for one entry: process terminals carry their process
@@ -5067,6 +5287,7 @@ export class App {
     if (this.newTermMenu.style.display === "none") {
       this.renderNewTermMenu();
       this.newTermMenu.style.display = "block";
+      this.revealRailMenu(this.newTermMenu);
     } else {
       this.hideNewTermMenu();
     }
@@ -5151,6 +5372,7 @@ export class App {
         onOpen?.();
         this.fillAgentMenu(menu, pick);
         menu.style.display = "block";
+        this.revealRailMenu(menu);
         // The store loads lazily (boot never loads it), so a cold session —
         // or a tool added in the settings pane of a PREVIOUS session — showed
         // "No enabled agent tools" until settings happened to load the list
@@ -5558,7 +5780,7 @@ export class App {
     if (!fresh) return;
     const body = "waiting for your input";
     const d = decide("notify", this.levelForEntry(fresh), id === this.activeId, this.windowFocused, body);
-    this.routeDecision(id, fresh, "notify", d, this.entryLabel(fresh), body);
+    this.routeDecision(id, fresh, "notify", d, this.entryLabel(fresh), body, true);
   }
 
   /**
@@ -5585,10 +5807,12 @@ export class App {
       }
     }
     const active = p.term_id === this.activeId;
+    // Any other report means it is no longer waiting on the person.
+    if (p.status !== "blocked") this.center.dropWaiting(p.term_id);
     if (p.status === "blocked") {
       const body = "blocked, waiting for you";
       const d = decide("notify", this.levelForEntry(next), active, this.windowFocused, body);
-      this.routeDecision(p.term_id, next, "notify", d, this.entryLabel(next), body);
+      this.routeDecision(p.term_id, next, "notify", d, this.entryLabel(next), body, true);
     } else if (p.status === "done" || p.status === "failed") {
       const d = decide("bell", this.levelForEntry(next), active, this.windowFocused);
       this.routeDecision(p.term_id, next, "bell", d, this.entryLabel(next), p.status);
@@ -5616,6 +5840,8 @@ export class App {
    *  (rail + ACTIVE re-derive). Returns whether anything changed — false
    *  for a non-agent, an unchanged tier, or a dead entry (never waiting). */
   private setAgentWaiting(id: number, waiting: boolean): boolean {
+    // Answered, or its turn started: "waiting for your input" is over.
+    if (!waiting) this.center.dropWaiting(id);
     const entry = this.entries.get(id);
     if (!entry?.agent) return false;
     const next = railReducer(entry, { type: "attention", attention: waiting ? "agent-waiting" : null });
@@ -5854,9 +6080,30 @@ export class App {
     if (this.projectMenu.style.display === "none") {
       this.renderProjectMenu();
       this.projectMenu.style.display = "block";
+      this.placeProjectMenu();
     } else {
       this.hideProjectMenu();
     }
+  }
+
+  /** The picker bar can sit low in the rail (the projects part below the
+   *  Workspace part, or a short projects part pushed down by a long
+   *  Workspace one): open the menu upward when downward would run past the
+   *  window and there is room above. */
+  private placeProjectMenu(): void {
+    this.projectMenu.classList.remove("chappa-menu-up");
+    const menu = this.projectMenu.getBoundingClientRect();
+    const bar = this.projectMenu.parentElement?.getBoundingClientRect();
+    if (bar && menu.bottom > window.innerHeight && bar.top >= menu.height) {
+      this.projectMenu.classList.add("chappa-menu-up");
+    }
+  }
+
+  /** A dropdown anchored on a section header inside a sidebar part: scroll
+   *  that part so the whole menu shows, instead of leaving it cut off at the
+   *  part's edge. */
+  private revealRailMenu(menu: HTMLElement): void {
+    menu.scrollIntoView?.({ block: "nearest" });
   }
 
   private hideProjectMenu(): void {
@@ -7393,6 +7640,8 @@ export class App {
       this.entries.delete(row.termId);
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
+      this.attention.forget(row.termId);
+      this.center.dropWaiting(row.termId);
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
@@ -7751,6 +8000,8 @@ export class App {
       this.entries.delete(row.termId);
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
+      this.attention.forget(row.termId);
+      this.center.dropWaiting(row.termId);
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
@@ -7976,23 +8227,134 @@ export class App {
   }
 
   /** Rebuild the collapsed-project summary rows (open order, minus the
-   *  expanded one). Rebuilt whole on open/expand/close — the rows carry no
-   *  focus; STATUS updates between rebuilds land in place via
+   *  expanded one, minus the idle ones the setting folds away). Rebuilt
+   *  whole on open/expand/close and when a project turns busy or idle;
+   *  STATUS updates between rebuilds land in place via
    *  refreshProjectSummary. */
   private renderProjectSummaries(): void {
-    this.projectSummariesEl.textContent = "";
+    const plan = this.projectRowsPlan();
+    this.projectRowsSig = this.projectRowsSigOf(plan);
+    // The row about to be rebuilt may hold the keyboard: put it back on the
+    // same project's new row (or the filter box) afterwards.
+    const focusedId = this.focusedSummaryId();
+    this.projectRowsEl.textContent = "";
+    const shown = new Set(plan.shown);
     for (const state of this.openProjects.values()) {
-      if (state.id === this.expandedProjectId) {
+      if (state.id === this.expandedProjectId || !shown.has(state.id)) {
         state.summaryEl = null;
         state.summaryPill = null;
         state.summaryBellEl = null;
         state.summaryActivityEl = null;
         continue;
       }
-      this.projectSummariesEl.appendChild(this.buildSummaryRow(state));
+      this.projectRowsEl.appendChild(this.buildSummaryRow(state));
+    }
+    // A focused box stays while the person is in it, even once the last
+    // idle project turns busy, so it never vanishes under their typing.
+    this.projectFilterWrap.hidden = !plan.filterBox && document.activeElement !== this.projectFilter;
+    this.idleLine.hidden = !plan.idleLine;
+    this.idleLine.textContent = idleLineLabel(plan.idleCount, this.showIdleProjects);
+    this.idleLine.setAttribute("aria-expanded", String(this.showIdleProjects));
+    if (focusedId !== null) {
+      const again = this.summaryExpandButtons().find((b) => b.closest<HTMLElement>(".chappa-project-summary")?.dataset.projectId === String(focusedId));
+      if (again) again.focus();
+      else if (!this.projectFilterWrap.hidden) this.projectFilter.focus();
     }
     // Open/expand/close all pass through here: the bar's ring follows.
     this.renderProjectBar();
+  }
+
+  /** The collapsed open projects as the idle rule sees them. Active means
+   *  something of the project is in the ACTIVE list (a running command, a
+   *  terminal with news, an agent waiting), a terminal or agent of it is
+   *  live, or a bell landed on its row while collapsed. */
+  private projectRowsPlan(activeRows: ActiveRow[] = this.collectActiveRows()): ProjectRowsPlan {
+    const busy = new Set<number>();
+    for (const row of activeRows) if (row.projectId !== null) busy.add(row.projectId);
+    const candidates: ProjectRowCandidate[] = [];
+    for (const state of this.openProjects.values()) {
+      if (state.id === this.expandedProjectId) continue;
+      let active = busy.has(state.id) || state.bell;
+      if (!active) {
+        for (const entry of this.entries.values()) {
+          if ((entry.status === "starting" || entry.status === "running") && this.boundToProject(entry, state.id)) {
+            active = true;
+            break;
+          }
+        }
+      }
+      candidates.push({ id: state.id, name: this.projectLabel(state.id), active });
+    }
+    return planProjectRows({
+      candidates,
+      hideIdle: this.settings.get().sidebarHideIdleProjects,
+      showIdle: this.showIdleProjects,
+      filter: this.projectFilter.value,
+    });
+  }
+
+  private projectRowsSigOf(plan: ProjectRowsPlan): string {
+    return [plan.shown.join(","), plan.idleCount, plan.idleLine, plan.filterBox].join("|");
+  }
+
+  /** Rebuild the rows only when a project turned busy or idle (or the
+   *  setting changed): the ACTIVE pass calls this on every change, and a
+   *  rebuild for nothing would cost a running row its hover. */
+  private syncProjectRows(activeRows?: ActiveRow[]): void {
+    const plan = this.projectRowsPlan(activeRows);
+    if (this.projectRowsSigOf(plan) === this.projectRowsSig) return;
+    this.renderProjectSummaries();
+  }
+
+  /** The listed rows' expand buttons, top to bottom. A folded row is not
+   *  in the list at all, so keyboard movement never lands on one. */
+  private summaryExpandButtons(): HTMLButtonElement[] {
+    return [...this.projectRowsEl.querySelectorAll<HTMLButtonElement>(".chappa-project-summary-expand")];
+  }
+
+  /** The project whose row's expand button holds the keyboard, if any. */
+  private focusedSummaryId(): number | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.projectRowsEl.contains(active)) return null;
+    const id = active.closest<HTMLElement>(".chappa-project-summary")?.dataset.projectId;
+    return id === undefined ? null : Number(id);
+  }
+
+  /** In the filter box: Enter opens the first listed match, Escape clears
+   *  the text, Down arrow moves into the rows. */
+  private onProjectFilterKey(e: KeyboardEvent): void {
+    if (e.key === "Enter") {
+      const first = this.summaryExpandButtons()[0];
+      const id = first?.closest<HTMLElement>(".chappa-project-summary")?.dataset.projectId;
+      if (id === undefined) return;
+      e.preventDefault();
+      this.projectFilter.value = "";
+      this.expandProject(Number(id));
+    } else if (e.key === "Escape") {
+      if (this.projectFilter.value === "") return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.projectFilter.value = "";
+      this.renderProjectSummaries();
+    } else if (e.key === "ArrowDown") {
+      const first = this.summaryExpandButtons()[0];
+      if (!first) return;
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** Up and Down arrows move between the listed rows; Up from the first
+   *  goes back to the filter box when it shows. */
+  private onProjectRowsKey(e: KeyboardEvent): void {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const buttons = this.summaryExpandButtons();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    e.preventDefault();
+    const next = e.key === "ArrowDown" ? at + 1 : at - 1;
+    if (next >= 0 && next < buttons.length) buttons[next].focus();
+    else if (next < 0 && !this.projectFilterWrap.hidden) this.projectFilter.focus();
   }
 
   /** One collapsed project's one-line summary row: name + running-count pill
@@ -8079,6 +8441,8 @@ export class App {
     if (kind === "bell") state.bell = true;
     else state.activity = true;
     this.refreshProjectSummary(projectId);
+    // A bell on an idle project's folded row is attention: the row shows.
+    if (kind === "bell") this.syncProjectRows();
   }
 
   // --- the source views -------------------------------------------
@@ -8328,6 +8692,33 @@ export class App {
     this.syncCommandSelection();
   }
 
+  /** The open source view, when the focus is in it (on its page or a page
+   *  drilled into from it). */
+  private focusedSourcePage(): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
+    if (this.openViewName === null) return null;
+    const page = this.sourcePage(this.openViewName);
+    const focus = document.activeElement;
+    return page && focus instanceof Node && page.host.contains(focus) ? page : null;
+  }
+
+  /** A source page's Refresh: poll now the views feeding it (a view
+   *  switched off feeds nothing), of the source it is narrowed to.
+   *  Environment draws on every stack's answers, so it asks them all.
+   *  Rust skips what is polling already or just was, silently: the button
+   *  keeps spinning for a poll in flight and otherwise nothing happens.
+   *  Answers whether a poll runs. */
+  private async refreshSourcePage(view: RailView): Promise<boolean> {
+    const feeds = PAGE_FEEDS[view].filter((v) => v === view || !this.viewsData.hidden(v));
+    const pick = view === "environment" ? null : this.viewPick(view);
+    try {
+      const report = await ipc.refreshSourceViews([...feeds], isAll(pick) ? null : pick);
+      return refreshStarted(report);
+    } catch (e) {
+      this.showToast(`Could not refresh: ${e instanceof Error ? e.message : String(e)}`, "error");
+      return false;
+    }
+  }
+
   private sourcePage(view: RailView): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
     if (view === "work") return this.workView;
     if (view === "prs") return this.prsView;
@@ -8347,6 +8738,7 @@ export class App {
       openSourcesSettings: () => this.openSettings("sources"),
       say: (text, kind) => this.showToast(text, kind === "error" ? "error" : "info"),
       now: this.now,
+      refresh: () => this.refreshSourcePage(view),
     };
     // Every page carries the selector its sources fill (hidden with one).
     const mount = (page: PrsView | NeedsYouView | WorkView | EnvironmentView): void => {
@@ -8360,6 +8752,7 @@ export class App {
         this.workView = new WorkView({
           ...deps,
           openView: (target, key) => this.openViewAt(target, key),
+          startFromText: () => void this.startWorkFromText(),
           itemProject: {
             state: (key) => this.workItemProjects.state(key),
             run: (key) => void this.ask("workItemProject", () => this.workItemProjectFlow(key)),
@@ -8435,6 +8828,11 @@ export class App {
       const ids = new Set(this.viewsData.current.sources.map((s) => s.id));
       for (const id of this.baselineSources) if (!ids.has(id)) this.baselines.forget(id);
       this.baselineSources = ids;
+      // A stack that left takes its drift entry with it.
+      this.center.drop((e) => {
+        const key = e.key ?? "";
+        return key.startsWith(DRIFT_KEY) && !ids.has(key.slice(DRIFT_KEY.length));
+      });
     }
     // A view switched off in Settings closes back to what it covered and
     // forgets its place (one that merely lost its sources stays, saying so).
@@ -8612,6 +9010,7 @@ export class App {
     const p = this.viewsData.payload(sourceId, view);
     if (!p) return;
     const result = pollResult(view, p, view === "prs" ? buildPrsModel([p]) : undefined);
+    if (view === "environment" && result.ok) this.noteDrift(sourceId, p.sourceLabel, environmentDrift(p));
     const news = this.baselines.update(
       sourceId,
       view,
@@ -8638,6 +9037,29 @@ export class App {
         else void this.api.osNotify(n.title, n.body);
       }
     }
+  }
+
+  /** A stack's drift as ONE standing center entry: added when a component
+   *  first runs older commits than its branch, rewritten (and unread again)
+   *  when what drifted changes, and gone once nothing has drifted — rebuilt,
+   *  or kept as built. A poll that failed changes nothing (the caller skips
+   *  it). Center only: a warning is never a toast. */
+  private noteDrift(sourceId: string, sourceLabel: string, lines: string[]): void {
+    const shown = lines.length > 0 && !this.viewsData.hidden("environment");
+    this.center.standing(
+      `${DRIFT_KEY}${sourceId}`,
+      shown
+        ? {
+            termId: 0,
+            projectId: null,
+            processName: sourceLabel,
+            kind: "notify",
+            title: "The stack runs older commits than its branches",
+            body: lines.join("; "),
+            view: "environment",
+          }
+        : null,
+    );
   }
 
   // --- ACTIVE section ---------------------------------------------
@@ -8766,6 +9188,9 @@ export class App {
     // So does Needs you: its terminal rows are this section's attention.
     this.renderNeedsYou();
     const rows = this.collectActiveRows();
+    // A project that starts something shows its row at once; one whose
+    // last thing stopped folds away (unless it is the selected one).
+    this.syncProjectRows(rows);
     const multi = this.openProjects.size > 1;
     // "\u001f" (fields) / "\u001e" (rows) — the ESCAPE SEQUENCES, never literal control bytes
     // in source (the projectTermsSig rule) — separate fields and rows; none
@@ -9024,6 +9449,7 @@ export class App {
         },
       );
       this.projectTermMenu.style.display = "block";
+      this.revealRailMenu(this.projectTermMenu);
     } else {
       this.hideProjectTermMenu();
     }

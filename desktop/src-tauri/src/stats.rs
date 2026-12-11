@@ -22,9 +22,9 @@
 //! **PID-reuse guard** (a 0.9.3 lesson — tree ops verify identity
 //! against a fresh snapshot): a candidate child whose start time predates its
 //! parent's is a recycled pid wearing a dead process's number. It and its
-//! subtree are excluded. See [`walk_tree`].
+//! subtree are excluded. See [`owned_tree`].
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ use serde_json::json;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::{AppHandle, Emitter};
 use term_core::status::ActivityLimiter;
+use term_core::stop::{Found, ProcRow};
 
 use crate::registry::{JsonEvent, Registry, TermId};
 
@@ -59,6 +60,9 @@ pub struct ProcInfo {
     /// this can exceed 100 on a multi-core box. [`normalize_cpu`] divides.
     pub cpu_pct: f32,
     pub mem_bytes: u64,
+    /// The session it is in (Unix), which ties a process that left the tree
+    /// and dropped the run's marker to the session the run's root leads.
+    pub session: Option<u32>,
 }
 
 /// What one terminal's tree currently costs. The `term://stats` payload.
@@ -98,33 +102,59 @@ pub struct StatsTarget {
     pub marker: Option<String>,
 }
 
-/// Every process reachable from `root` or from one of `marked` (processes
-/// carrying the run's marker), each once, root first. The same walk, and the
-/// same reuse guard, as [`walk_tree`].
-pub fn owned_tree(table: &HashMap<u32, ProcInfo>, root: u32, marked: &[u32]) -> Vec<u32> {
-    let mut out = walk_tree(table, root);
-    let mut seen: HashSet<u32> = out.iter().copied().collect();
-    let mut marked = marked.to_vec();
-    marked.sort_unstable();
-    for seed in marked {
-        if seen.contains(&seed) {
-            continue;
-        }
-        for pid in walk_tree(table, seed) {
-            if seen.insert(pid) {
-                out.push(pid);
-            }
-        }
-    }
-    out
+/// The processes of `table` the run rooted at `root` owns, root first: the
+/// same set, by the same rules, a stop of that run signals
+/// ([`term_core::stop::owned`]). That is everything descending from the
+/// root or from a process carrying the run's marker (`marked`), and on Unix
+/// what stays in the session the root leads, minus a detached tree the run
+/// started (`detached`: processes carrying a detached tree's marker), and
+/// minus a recycled pid: a candidate child that started before its parent
+/// is a dead process's number reused, and it and its subtree are left out.
+/// Never `own_pid`.
+pub fn owned_tree(
+    table: &HashMap<u32, ProcInfo>,
+    root: u32,
+    marked: &[u32],
+    detached: &[u32],
+    own_pid: u32,
+) -> Vec<u32> {
+    let marked: HashSet<u32> = marked.iter().copied().collect();
+    let detached: HashSet<u32> = detached.iter().copied().collect();
+    let rows: Vec<ProcRow> = table
+        .values()
+        .map(|p| ProcRow {
+            pid: p.pid,
+            parent: p.parent,
+            start: p.start_time,
+            marked: marked.contains(&p.pid),
+            detached: detached.contains(&p.pid),
+            session: p.session,
+        })
+        .collect();
+    let root = table.get(&root).map(|p| Found {
+        pid: root,
+        start: p.start_time,
+    });
+    term_core::stop::owned(&rows, root, own_pid)
+        .into_iter()
+        .map(|p| p.pid)
+        .collect()
 }
 
-/// Which run marker each process carries, read once per process: only a
-/// pid (with its start time) the poller has not seen before costs an
-/// environment read, so the per-tick cost stays with new processes.
+/// Which run marker each process carries, and whether it carries a
+/// detached tree's marker, read once per process: only a pid (with its
+/// start time) the poller has not seen before costs an environment read, so
+/// the per-tick cost stays with new processes.
 #[derive(Default)]
 pub struct MarkerCache {
-    seen: HashMap<(u32, u64), Option<String>>,
+    seen: HashMap<(u32, u64), Carried>,
+}
+
+/// What one process's environment says about who owns it.
+#[derive(Debug, Clone, Default)]
+struct Carried {
+    marker: Option<String>,
+    detached: bool,
 }
 
 impl MarkerCache {
@@ -147,18 +177,25 @@ impl MarkerCache {
             ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
         );
         let prefix = format!("{}=", term_core::stop::SPAWN_MARKER_ENV);
+        let detached_prefix = format!("{}=", term_core::stop::DETACHED_MARKER_ENV);
         for pid in new {
             let Some(info) = topology.get(&pid.as_u32()) else {
                 continue;
             };
-            let marker = sys.process(pid).and_then(|p| {
-                p.environ()
-                    .iter()
-                    .filter_map(|e| e.to_str())
-                    .find_map(|e| e.strip_prefix(prefix.as_str()))
-                    .map(str::to_owned)
-            });
-            self.seen.insert((info.pid, info.start_time), marker);
+            let carried = sys
+                .process(pid)
+                .map(|p| {
+                    let env: Vec<&str> = p.environ().iter().filter_map(|e| e.to_str()).collect();
+                    Carried {
+                        marker: env
+                            .iter()
+                            .find_map(|e| e.strip_prefix(prefix.as_str()))
+                            .map(str::to_owned),
+                        detached: env.iter().any(|e| e.starts_with(&detached_prefix)),
+                    }
+                })
+                .unwrap_or_default();
+            self.seen.insert((info.pid, info.start_time), carried);
         }
     }
 
@@ -166,62 +203,19 @@ impl MarkerCache {
     fn carrying(&self, marker: &str) -> Vec<u32> {
         self.seen
             .iter()
-            .filter(|(_, m)| m.as_deref() == Some(marker))
+            .filter(|(_, c)| c.marker.as_deref() == Some(marker))
             .map(|((pid, _), _)| *pid)
             .collect()
     }
-}
 
-/// Every process in `table` reachable downward from `root`, root first.
-///
-/// Children are derived from the parent links of the SAME snapshot, so a
-/// process that respawned between snapshots cannot smuggle itself in. The
-/// PID-reuse guard drops any candidate that started before its parent did —
-/// on a busy box a recycled pid is otherwise indistinguishable from a real
-/// child, and it would show up as somebody else's cpu on our rail row.
-/// A `seen` set doubles as the cycle guard (a self-parenting or looped pid
-/// table must not hang the poller).
-pub fn walk_tree(table: &HashMap<u32, ProcInfo>, root: u32) -> Vec<u32> {
-    let Some(root_info) = table.get(&root) else {
-        return Vec::new();
-    };
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for info in table.values() {
-        if let Some(parent) = info.parent {
-            children.entry(parent).or_default().push(info.pid);
-        }
+    /// The processes carrying a detached tree's marker.
+    fn detached(&self) -> Vec<u32> {
+        self.seen
+            .iter()
+            .filter(|(_, c)| c.detached)
+            .map(|((pid, _), _)| *pid)
+            .collect()
     }
-    let mut out = vec![root];
-    let mut seen: HashSet<u32> = HashSet::from([root]);
-    let mut queue: VecDeque<ProcInfo> = VecDeque::from([*root_info]);
-    while let Some(parent) = queue.pop_front() {
-        let Some(kids) = children.get(&parent.pid) else {
-            continue;
-        };
-        let mut kids = kids.clone();
-        // Deterministic order, so the walk's output is assertable.
-        kids.sort_unstable();
-        for pid in kids {
-            let Some(info) = table.get(&pid) else {
-                continue;
-            };
-            // PID reuse: a real child cannot predate its own parent. Only
-            // EXCLUDE on proof — `sysinfo` reports start_time 0 for a process
-            // it could not open (about 40% of a Windows process table is
-            // unreadable at normal privilege), and dropping a genuine child on
-            // a missing timestamp would silently under-report our own cpu.
-            if info.start_time != 0 && parent.start_time != 0 && info.start_time < parent.start_time
-            {
-                continue;
-            }
-            if !seen.insert(pid) {
-                continue;
-            }
-            out.push(pid);
-            queue.push_back(*info);
-        }
-    }
-    out
 }
 
 /// Sum a tree into one [`Sample`]. Pids missing from `table` died between the
@@ -452,6 +446,8 @@ fn poll_once(
 
     let mut trees: Vec<(TermId, u32, Vec<u32>)> = Vec::new();
     let mut wanted: Vec<Pid> = Vec::new();
+    let detached = markers.detached();
+    let own_pid = std::process::id();
     for target in targets {
         if !target.alive {
             if let Some((sample, seq)) = tracker.finish(target.id) {
@@ -465,7 +461,7 @@ fn poll_once(
             .as_deref()
             .map(|m| markers.carrying(m))
             .unwrap_or_default();
-        let tree = owned_tree(&topology, root, &marked);
+        let tree = owned_tree(&topology, root, &marked, &detached, own_pid);
         wanted.extend(tree.iter().map(|pid| Pid::from_u32(*pid)));
         trees.push((target.id, root, tree));
     }
@@ -520,6 +516,7 @@ fn row(pid: Pid, proc_: &sysinfo::Process) -> ProcInfo {
         start_time: proc_.start_time(),
         cpu_pct: proc_.cpu_usage(),
         mem_bytes: proc_.memory(),
+        session: term_core::stop::session_of(proc_),
     }
 }
 
@@ -570,7 +567,13 @@ mod tests {
             start_time,
             cpu_pct,
             mem_bytes: mem_mb * 1024 * 1024,
+            session: None,
         }
+    }
+
+    /// The tree of `root` with nothing marked.
+    fn walk_tree(table: &HashMap<u32, ProcInfo>, root: u32) -> Vec<u32> {
+        owned_tree(table, root, &[], &[], 0)
     }
 
     fn table(rows: &[ProcInfo]) -> HashMap<u32, ProcInfo> {
@@ -621,13 +624,38 @@ mod tests {
             proc_(900, Some(1), 11, 99.0, 900),
         ]);
         assert_eq!(walk_tree(&t, 100), vec![100, 200]);
-        let tree = owned_tree(&t, 100, &[300]);
-        assert_eq!(tree, vec![100, 200, 300, 301]);
+        let tree = owned_tree(&t, 100, &[300], &[], 0);
+        assert_eq!(tree, vec![100, 300, 200, 301]);
         let s = aggregate(&t, 100, &tree, 1);
         assert_eq!(s.subproc_count, 3);
         assert_eq!(s.mem_bytes, 100 * 1024 * 1024);
         // A marked pid already in the tree is not counted twice.
-        assert_eq!(owned_tree(&t, 100, &[200]), vec![100, 200]);
+        assert_eq!(owned_tree(&t, 100, &[200], &[], 0), vec![100, 200]);
+    }
+
+    /// The stats count what a stop of the run would reach and nothing else:
+    /// a process still in the root's session though it left the tree, but
+    /// not a detached tree the run started to outlive it.
+    #[test]
+    fn the_stats_count_the_set_a_stop_reaches() {
+        let in_session = |p: ProcInfo| ProcInfo {
+            session: Some(100),
+            ..p
+        };
+        let t = table(&[
+            in_session(proc_(100, Some(1), 10, 1.0, 10)),
+            // Started to outlive the run: its own tree, though a child.
+            proc_(200, Some(100), 20, 50.0, 500),
+            proc_(201, Some(200), 21, 50.0, 500),
+            // Left the tree and the marker, but not the session.
+            in_session(proc_(300, Some(1), 30, 3.0, 30)),
+            proc_(400, Some(100), 40, 4.0, 40),
+        ]);
+        let tree = owned_tree(&t, 100, &[], &[200, 201], 0);
+        assert_eq!(tree, vec![100, 300, 400]);
+        let s = aggregate(&t, 100, &tree, 1);
+        assert_eq!(s.subproc_count, 2);
+        assert_eq!(s.mem_bytes, 80 * 1024 * 1024);
     }
 
     #[test]

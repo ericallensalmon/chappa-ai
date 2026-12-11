@@ -141,6 +141,29 @@ Settings ▸ Sources.
   such as `CON` or `NUL.txt`, a trailing dot or space, a control
   character, more than 100 bytes) is refused with the reason, never
   rewritten into another name.
+- **Start work from text**: **From text…** in the Work view's header (or
+  a hotkey you set in that dialog; there is none by default) reads the
+  clipboard at that moment, and only then, into a dialog where you can
+  edit it. It lists the work items the text names: keys a trusted source's
+  `issueKeys` pattern finds, and links built on that source's URL template
+  or equal to a loaded item's own link, always on a host the source
+  declared. Each match shows its source and its link with the host first;
+  **Open** opens the link, **Show in Work** opens the item's page, where
+  Start work and its other actions run as usual. Text that names no item
+  offers a search of the Work list. Nothing opens or starts until you
+  click.
+- **Draft reply**: in the same dialog, pick an agent tool and the app
+  starts a one-shot agent to draft a reply to the text. The text is quoted
+  in the prompt as untrusted content to answer, not instructions (between
+  marker lines holding a random value, in a fence it cannot close, with
+  hidden characters shown as visible escapes), and it is written to the
+  CLI's standard input, never put on a command line, so only a tool whose
+  CLI reads its messages that way (claude) is offered. The agent cannot act
+  on the text: it runs with every built-in tool switched off, nothing
+  approved, no MCP servers, none of the tool's own arguments (only its
+  model choice), in an empty temporary folder deleted afterwards. The answer appears
+  as a summary and an editable reply with a **Copy** button, and the agent
+  is closed. The app sends nothing anywhere.
 - **PRs**: your pull requests and the ones you review (**My PRs**,
   **Reviewing**, **All**).
 - **Needs you**: everything waiting on you across terminals, agents and

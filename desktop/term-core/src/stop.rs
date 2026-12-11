@@ -14,12 +14,14 @@
 //!   of the grace period terminates the job object the child was placed in
 //!   at spawn, which holds everything it started, detached or not.
 //!
-//! The processes a run owns are the root, everything descending from it, and
+//! The processes a run owns are the root, everything descending from it,
 //! everything carrying the run's marker ([`SPAWN_MARKER_ENV`]) in its
 //! environment, which catches children that left the process group or the
-//! session. A process is signalled only while it still has the identity it
-//! was found with (its start time), so a pid that was reused by an unrelated
-//! process in the meantime is never touched.
+//! session, and on Unix everything still in the session the root leads,
+//! which catches a child that left the tree and dropped its environment but
+//! never left the session. A process is signalled only while it still has
+//! the identity it was found with (its start time), so a pid that was
+//! reused by an unrelated process in the meantime is never touched.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Condvar, Mutex};
@@ -209,14 +211,18 @@ pub struct ProcRow {
     /// It carries a [`DETACHED_MARKER_ENV`] (whatever its value). Known
     /// only when the table was read with environments.
     pub detached: bool,
+    /// The session it is in (the pid of the session's leader). Unix only;
+    /// `None` where there are no sessions or it could not be read.
+    pub session: Option<u32>,
 }
 
 /// The processes of `rows` a run owns: the root (while it is still the
-/// process that was started), every process carrying the run's marker, and
-/// everything descending from either. A child that started before its
-/// parent is a reused pid wearing a dead process's number, so it and its
-/// subtree are left out, and so is a detached tree the run started (one
-/// carrying [`DETACHED_MARKER_ENV`] and not the run's marker). Never
+/// process that was started), every process carrying the run's marker,
+/// every process in the session the root leads (see [`session_members`]),
+/// and everything descending from any of those. A child that started
+/// before its parent is a reused pid wearing a dead process's number, so it
+/// and its subtree are left out, and so is a detached tree the run started
+/// (one carrying [`DETACHED_MARKER_ENV`] and not the run's marker). Never
 /// `own_pid` (this process) and never pid 0 or 1, whatever the table says.
 pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> {
     let by_pid: HashMap<u32, &ProcRow> = rows.iter().map(|r| (r.pid, r)).collect();
@@ -238,6 +244,9 @@ pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> 
     let mut marked: Vec<&ProcRow> = rows.iter().filter(|r| r.marked).collect();
     marked.sort_by_key(|r| r.pid);
     seeds.extend(marked);
+    if let Some(root) = root {
+        seeds.extend(session_members(&by_pid, root));
+    }
 
     let mut out = Vec::new();
     let mut seen: HashSet<u32> = HashSet::new();
@@ -280,6 +289,65 @@ pub fn owned(rows: &[ProcRow], root: Option<Found>, own_pid: u32) -> Vec<Found> 
         }
     }
     out
+}
+
+/// The processes in the session `root` leads, the root aside. A pty child
+/// leads a session of its own, so a process still in it is the run's even
+/// once it left the tree (its parent exited) and dropped the run's marker
+/// (it cleared its environment), for as long as it stays in the session.
+///
+/// Only while the root still runs as the process that was started: a
+/// session is named by its leader's pid, and once that pid is gone or
+/// held by another process the name proves nothing. (What was found while
+/// the root ran stays found for the rest of the stop.) Never a process that
+/// started before the root, which cannot be in a session the root created,
+/// and never one inside a detached tree the run started.
+fn session_members<'a>(by_pid: &HashMap<u32, &'a ProcRow>, root: Found) -> Vec<&'a ProcRow> {
+    match by_pid.get(&root.pid) {
+        Some(row) if row.start == root.start => {}
+        _ => return Vec::new(),
+    }
+    let mut members: Vec<&'a ProcRow> = by_pid
+        .values()
+        .copied()
+        .filter(|r| r.session == Some(root.pid) && r.pid != root.pid)
+        .filter(|r| r.start == 0 || root.start == 0 || r.start >= root.start)
+        .filter(|r| !in_detached_tree(by_pid, r))
+        .collect();
+    members.sort_by_key(|r| r.pid);
+    members
+}
+
+/// Whether `row` or one of its ancestors is a detached tree's process (one
+/// carrying [`DETACHED_MARKER_ENV`] and not the run's marker). The climb
+/// stops at a parent younger than its child, which is a reused pid and not
+/// the real parent.
+fn in_detached_tree(by_pid: &HashMap<u32, &ProcRow>, row: &ProcRow) -> bool {
+    let mut at = row;
+    // Bounded, so a table with a parent loop cannot hang the stop.
+    for _ in 0..=by_pid.len() {
+        if at.detached && !at.marked {
+            return true;
+        }
+        let Some(parent) = at.parent.and_then(|p| by_pid.get(&p).copied()) else {
+            return false;
+        };
+        if parent.start != 0 && at.start != 0 && at.start < parent.start {
+            return false;
+        }
+        at = parent;
+    }
+    false
+}
+
+/// The session `p` is in, on Unix. (Elsewhere the same call names a login
+/// session, which says nothing about who started the process.)
+pub fn session_of(p: &sysinfo::Process) -> Option<u32> {
+    if cfg!(unix) {
+        p.session_id().map(|s| s.as_u32())
+    } else {
+        None
+    }
 }
 
 /// What a stop does to the world, so the sequence can be tested against a
@@ -446,6 +514,7 @@ pub fn process_table_marked_by(name: &str, marker: Option<&str>) -> Vec<ProcRow>
                 .as_deref()
                 .is_some_and(|w| p.environ().iter().any(|e| e.to_str() == Some(w))),
             detached: marker.is_some() && carries_detached_marker(p),
+            session: session_of(p),
         })
         .collect()
 }
@@ -699,6 +768,7 @@ fn process_table_markers<'a>(
                     start: p.start_time(),
                     marked: false,
                     detached: carries_detached_marker(p),
+                    session: session_of(p),
                 },
                 carried,
             )
@@ -867,6 +937,7 @@ mod tests {
             start,
             marked: false,
             detached: false,
+            session: None,
         }
     }
 
@@ -1251,6 +1322,92 @@ mod tests {
         let got = owned(&theirs, Some(found(200, 20)), 77);
         let pids: Vec<u32> = got.iter().map(|p| p.pid).collect();
         assert_eq!(pids, vec![200, 201]);
+    }
+
+    fn in_session(session: u32, r: ProcRow) -> ProcRow {
+        ProcRow {
+            session: Some(session),
+            ..r
+        }
+    }
+
+    #[test]
+    fn a_process_still_in_the_roots_session_is_owned_after_it_left_the_tree() {
+        let rows = vec![
+            in_session(100, row(100, Some(1), 10)),
+            // Its parent exited and it cleared its environment, but it never
+            // left the session: re-parented to init, no marker.
+            in_session(100, row(200, Some(1), 20)),
+            in_session(100, row(201, Some(200), 21)),
+            // Another session altogether.
+            in_session(500, row(500, Some(1), 50)),
+            in_session(500, row(501, Some(1), 51)),
+        ];
+        let got = owned(&rows, Some(found(100, 10)), 77);
+        let pids: Vec<u32> = got.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![100, 200, 201]);
+    }
+
+    #[test]
+    fn a_session_is_followed_only_while_its_leader_is_the_runs_root() {
+        let rows = |root_start: u64| {
+            vec![
+                in_session(100, row(100, Some(1), root_start)),
+                in_session(100, row(200, Some(1), 20)),
+            ]
+        };
+        // The root's pid now runs another program: its session is not the
+        // run's.
+        let got = owned(&rows(11), Some(found(100, 10)), 77);
+        assert!(got.is_empty(), "{got:?}");
+
+        // The root is gone: the session's name proves nothing any more.
+        let gone = vec![in_session(100, row(200, Some(1), 20))];
+        assert!(owned(&gone, Some(found(100, 10)), 77).is_empty());
+
+        // A process older than the root cannot be in a session it created.
+        let older = vec![
+            in_session(100, row(100, Some(1), 10)),
+            in_session(100, row(50, Some(1), 5)),
+        ];
+        let pids: Vec<u32> = owned(&older, Some(found(100, 10)), 77)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(pids, vec![100]);
+
+        // Never this app or pid 1, whatever session they claim.
+        let foreign = vec![
+            in_session(100, row(100, Some(1), 10)),
+            in_session(100, row(77, Some(1), 30)),
+            in_session(100, row(1, None, 30)),
+        ];
+        let pids: Vec<u32> = owned(&foreign, Some(found(100, 10)), 77)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(pids, vec![100]);
+    }
+
+    #[test]
+    fn a_detached_tree_in_the_roots_session_is_not_the_runs() {
+        let rows = vec![
+            in_session(100, row(100, Some(1), 10)),
+            in_session(
+                100,
+                ProcRow {
+                    detached: true,
+                    ..row(200, Some(1), 20)
+                },
+            ),
+            // Its child dropped the detached marker; it is still that tree's.
+            in_session(100, row(201, Some(200), 21)),
+        ];
+        let pids: Vec<u32> = owned(&rows, Some(found(100, 10)), 77)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(pids, vec![100]);
     }
 
     #[test]

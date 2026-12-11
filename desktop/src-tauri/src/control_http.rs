@@ -66,6 +66,7 @@ use crate::caller::{AgentGrant, Caller};
 use crate::commands::default_shell;
 use crate::coordination::Coordination;
 use crate::coordination_http as coord;
+use crate::hook_reports::{self, HookReports};
 use crate::projects::{ControlError, Projects};
 use crate::records::{self, Records};
 use crate::registry::{
@@ -153,6 +154,9 @@ pub struct ControlState {
     /// The sources, for the routes that ask a stack runner. The default
     /// holds none.
     pub sources: crate::sources::Sources,
+    /// What session hooks report, recorded off the request path. [`serve`]
+    /// starts its worker unless the caller already started one.
+    pub hook_reports: HookReports,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -238,7 +242,7 @@ pub struct Route {
     /// (u32), `{name}` = percent-encoded process name, `{rid}` = a
     /// coordination record id (scratchpad / todo / comment, i64),
     /// `{record_id}` = a durable row record's uuid, `{ref}` = an internal
-    /// error's reference.
+    /// error's reference, `{source}` = a source's id.
     pub path: &'static str,
     /// Request fields: JSON body keys for POST, query keys for GET. `?` marks
     /// optional.
@@ -407,8 +411,16 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes/{id}/prompt_submitted",
         fields: &["session_id?"],
-        description: "The program in the row accepted a prompt: what a Claude Code session started with the app's hooks file reports from its `UserPromptSubmit` hook (`chappa-ai-mcp session-hook`, with the same identity check as the session report). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
+        description: "The program in the row accepted a prompt (a Claude Code session started with the app's hooks file reports this through `POST /processes/{id}/hook_report` instead, which answers before it records). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
         handler: prompt_submitted,
+        access: Access::Subtree,
+    },
+    Route {
+        method: "POST",
+        path: "/processes/{id}/hook_report",
+        fields: &["event", "session_id?"],
+        description: "What a Claude Code session started with the app's hooks file reports from its hooks (`chappa-ai-mcp session-hook`, after the identity check): event=session_start with its `session_id` (on launch, resume, /clear and compaction), or event=prompt_submitted, with the `session_id` when the hook has it, each time it accepts a prompt. Answers 202 {id, accepted: true} as soon as the report's shape is checked, and records it after, so a busy app never holds the session's prompt: the session id lands like `POST /processes/{id}/session` lands it, an accepted prompt counts like `POST /processes/{id}/prompt_submitted`, and a prompt report whose session id is new records it too (so a session report that was lost is made good by the next prompt). Reports wait in a bounded queue; when it is full the oldest is dropped. A report for a row that is gone is dropped. An agent token reports for its own row only (403 otherwise); a malformed report is a 400.",
+        handler: hook_report,
         access: Access::Subtree,
     },
     Route {
@@ -458,6 +470,14 @@ pub const ROUTES: &[Route] = &[
         description: "Record that `slot` of a project's stack works on work item `item` (one with a workspace, started from the Work view), without bringing anything up: the stack runner's `bind`. Builds, scripts and the safety checks use the item's worktrees from then on; nothing is stopped, started or rebuilt, and the Environment shows the binding as made without Up, and by whom, until an up or an activation runs. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks. An agent token binds only in its own project (403 otherwise; it is a statement of what the agent works on, not a gate), recorded as the agent's row; the person's token binds anywhere, recorded as the person. Asks the stack runners the app launched for that project (404 when none runs); the runner refuses an item without a workspace (404), an item with no worktree for the stack's repos (409 missing-repos) and a running change of the instance (409 busy). Answers {message, source_id}. `chappa-stack bind --slot N --item KEY` calls this.",
         handler: stack_bind_route,
         access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "POST",
+        path: "/sources/{source}/refresh",
+        fields: &["view?"],
+        description: "Poll a source now instead of at its next interval: its view `view`, or every view it serves. `{source}` is the source's id as the app lists it. A view polling now is joined, not polled a second time, and one whose poll started under 5 s ago is left as it is, so repeated calls never hammer the source. Answers {views: [{sourceId, view, outcome: queued | refreshing | just_refreshed}]}; the fresh data reaches the views when the poll answers. An unknown source is 404; one that is not trusted, not polling now (starting, down, needing an update) or serving no such view is 409, and nothing is polled. The person's only: an agent token is refused (403), since what a source is asked and how often is the person's to decide.",
+        handler: refresh_source_route,
+        access: Access::Person,
     },
     Route {
         method: "GET",
@@ -1158,6 +1178,10 @@ pub fn serve(server: tiny_http::Server, mut state: ControlState, token: String) 
             .registry
             .set_control_url(format!("http://{}", identity.addr));
     }
+    let worker_state = state.clone();
+    state
+        .hook_reports
+        .start(move |report| hook_reports::apply(&worker_state, report));
     let server = Arc::new(server);
     let token: Arc<str> = token.into();
     let mut pool = Vec::with_capacity(WORKERS - 1);
@@ -1284,6 +1308,8 @@ pub struct Params {
     pub record_id: Option<String>,
     /// `{ref}`: an internal error's reference.
     pub error_ref: Option<String>,
+    /// `{source}`: a source's id.
+    pub source: Option<String>,
     /// The writing actor: `X-Chappa-Actor` or `"user"` for the person's
     /// token, the row's process id for an agent token.
     pub actor: String,
@@ -1300,6 +1326,7 @@ impl Default for Params {
             record: None,
             record_id: None,
             error_ref: None,
+            source: None,
             actor: crate::coordination::USER_ACTOR.to_owned(),
             caller: Caller::Person,
         }
@@ -1322,6 +1349,7 @@ fn match_route(pattern: &str, path: &str) -> Option<Params> {
             "{rid}" => params.record = Some(g.parse().ok()?),
             "{record_id}" => params.record_id = Some(percent_decode(g)),
             "{ref}" => params.error_ref = Some(percent_decode(g)),
+            "{source}" => params.source = Some(percent_decode(g)),
             literal if literal == *g => {}
             _ => return None,
         }
@@ -1780,6 +1808,7 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                     working_dir: spec.cwd.as_deref(),
                     launch_anyway: None,
                     free_folder: None,
+                    scratch: None,
                 },
             ) {
                 Ok(cleared) => cleared,
@@ -2395,6 +2424,32 @@ fn prompt_submitted(state: &ControlState, params: &Params, _: &str, _: &str) -> 
     json(200, json!({"id": id, "submits": submits}))
 }
 
+/// `POST /processes/{id}/hook_report`: a session hook's report, queued for
+/// the worker (see [`hook_reports`]). Nothing here waits on the store or
+/// the row: the hook that sent it is holding the person's prompt.
+fn hook_report(state: &ControlState, params: &Params, query: &str, body: &str) -> Resp {
+    let id = params.id.unwrap_or_default();
+    if let Some(me) = params.caller.grant().map(|g| g.process_id) {
+        if me != id {
+            return json(
+                403,
+                json!({"error": format!("forbidden: a program reports for its own row ({me}), not process {id}")}),
+            );
+        }
+    }
+    let args = match coord::Args::from(query, body) {
+        Ok(args) => args,
+        Err(resp) => return resp,
+    };
+    match hook_reports::parse_report(id, args.str("event"), args.str("session_id")) {
+        Ok(report) => {
+            state.hook_reports.push(report);
+            json(202, json!({"id": id, "accepted": true}))
+        }
+        Err(message) => json(400, json!({"error": "invalid", "message": message})),
+    }
+}
+
 /// `GET /processes/{id}/agent_events?since=N`.
 fn get_agent_events(state: &ControlState, params: &Params, query: &str, _: &str) -> Resp {
     let id = params.id.unwrap_or_default();
@@ -2942,6 +2997,33 @@ fn workspace_stop(state: &ControlState, params: &Params, _: &str, body: &str) ->
     }
 }
 
+/// The body of `POST /sources/{source}/refresh`.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RefreshBody {
+    view: Option<String>,
+}
+
+/// `POST /sources/{source}/refresh`: the person's manual refresh of a
+/// source, debounced like the app's own Refresh.
+fn refresh_source_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let req: RefreshBody = if body.trim().is_empty() {
+        RefreshBody::default()
+    } else {
+        match serde_json::from_str(body) {
+            Ok(req) => req,
+            Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+        }
+    };
+    let id = params.source.clone().unwrap_or_default();
+    let views = req.view.map(|v| vec![v]);
+    match state.sources.refresh(Some(&id), views.as_deref()) {
+        Ok(report) => json(200, json!(report)),
+        Err(e) if e.starts_with("no source ") => json(404, json!({"error": e})),
+        Err(e) => json(409, json!({"error": e})),
+    }
+}
+
 // ---- helpers ----------------------------------------------------------------
 
 fn no_such_terminal(id: TermId) -> Resp {
@@ -3112,7 +3194,8 @@ pub fn render_api_doc() -> String {
          lowercase. The app keeps only D for an agent token, which is all the proof needs.\n\n\
          Path placeholders: `{{id}}` = terminal id, `{{project}}` = project id, `{{name}}` =\n\
          percent-encoded process name, `{{rid}}` = scratchpad / todo / comment id, `{{record_id}}` =\n\
-         a durable row record's uuid, `{{ref}}` = an internal error's reference.\n\
+         a durable row record's uuid, `{{ref}}` = an internal error's reference, `{{source}}` =\n\
+         a source's id.\n\
          Fields marked `?` are optional; POST fields are JSON body keys, GET fields are\n\
          query parameters (comma-separated for list fields). A field a route does not list\n\
          is `invalid` (400): the answer names it and the fields the route accepts.\n\n\

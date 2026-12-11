@@ -830,6 +830,7 @@ fn drift_shows_once_the_branch_moves_and_keep_as_built_dismisses_it() {
         .find(|a| a["componentId"] == "api")
         .unwrap();
     assert_eq!(alert["severity"], "warn");
+    assert_eq!(alert["kind"], "drift");
     assert_eq!(alert["text"], format!("{line} (ABC-1)"));
 
     // Rebuild changed is a planned job.

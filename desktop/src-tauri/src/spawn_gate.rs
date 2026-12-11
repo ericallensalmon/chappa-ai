@@ -57,6 +57,10 @@ pub struct GateRequest<'a> {
     /// folder. Carries the app's private folders, which stay refused.
     /// `None` keeps the project-folder rule.
     pub free_folder: Option<&'a [PathBuf]>,
+    /// A fresh empty folder the app made for this one launch (a drafted
+    /// reply's agent): the person's own spawn only, with no project and no
+    /// folder asked for. Nothing is in it, so there is nothing to scan.
+    pub scratch: Option<&'a Path>,
 }
 
 /// What a gate decided: the folder to start in, and a notice to raise.
@@ -120,6 +124,15 @@ impl SpawnGate for AppSpawnGate {
     fn check(&self, req: &GateRequest<'_>) -> Result<GateOutcome, String> {
         let agent_caller = req.caller.is_agent();
         let working_dir = req.working_dir.map(str::trim).filter(|w| !w.is_empty());
+        if let Some(dir) = req.scratch {
+            if agent_caller || req.project_id.is_some() || working_dir.is_some() {
+                return Err("refused: a scratch folder is only for the app's own launch".into());
+            }
+            return Ok(GateOutcome {
+                cwd: Some(dir.to_path_buf()),
+                notice: None,
+            });
+        }
         if !agent_caller && req.kind == SpawnKind::Terminal {
             return Ok(GateOutcome {
                 cwd: working_dir.map(PathBuf::from),
