@@ -63,7 +63,7 @@ import * as ipc from "./ipc";
 import { copyDetailsButton, errorRefOf } from "./error_ref";
 import { registerDismiss } from "./dismiss";
 import { NotifyCenter, type CenterEntry } from "./notify_center";
-import { AttentionMerge, stripStatusSymbols } from "./attention_merge";
+import { AttentionMerge, isWaitingMessage, stripStatusSymbols } from "./attention_merge";
 import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock } from "./secret_scan";
 import { NotifyBanners } from "./notify_banners";
 import { NotifyDrawer } from "./notify_drawer";
@@ -97,7 +97,7 @@ import { NeedsYouView } from "./sources/needs_you_view";
 import { WorkView } from "./sources/work_view";
 import { WorkTextDialog } from "./work_text_dialog";
 import { hotkeyOf, hotkeyRefusal, readHotkey } from "./work_text_hotkey";
-import { buildEnvironmentModel, environmentJoins, environmentPayloadsFor, type EnvJoins, type EnvironmentModel } from "./sources/environment_model";
+import { buildEnvironmentModel, environmentDrift, environmentJoins, environmentPayloadsFor, type EnvJoins, type EnvironmentModel } from "./sources/environment_model";
 import { EnvironmentView } from "./sources/environment_view";
 import {
   EMPTY_DATA_SAFETY,
@@ -148,6 +148,25 @@ export interface AgentEntry {
   /** The local account the CLI runs as (the row says "as <account>");
    *  null / absent = you. */
   runAs?: string | null;
+}
+
+/** The center key of a stack's drift entry, before its source id. */
+const DRIFT_KEY = "drift\u001fenvironment\u001f";
+
+/** `api` with a hook on what the person types or pastes into a terminal
+ *  (every pane writes through the App's api). The rest reads through to
+ *  `api` itself, so a test's stub keeps working as given. */
+function typingSeen(api: TerminalApi, typed: (id: number) => void): TerminalApi {
+  const wrapped: TerminalApi = Object.create(api);
+  wrapped.writeKey = (id, ev) => {
+    typed(id);
+    return api.writeKey(id, ev);
+  };
+  wrapped.paste = (id, text) => {
+    typed(id);
+    return api.paste(id, text);
+  };
+  return wrapped;
 }
 
 /** Whether a rail status counts as alive (a dead entry is never "waiting"). */
@@ -1902,7 +1921,7 @@ export class App {
   };
 
   constructor(opts: AppOptions) {
-    this.api = opts.api ?? tauriApi;
+    this.api = typingSeen(opts.api ?? tauriApi, (id) => this.center.markWaitingRead(id));
     this.files = opts.files ?? tauriFileOpener;
     this.settings = opts.settings ?? settingsStore;
     this.agentTools = opts.agentTools ?? agentToolsStore;
@@ -3357,6 +3376,8 @@ export class App {
       void this.realizeAdopted(id);
       return;
     }
+    // The person is looking at it now: what it waited on them for is seen.
+    this.center.markWaitingRead(id);
     if (this.activeId === id) {
       // Same panel re-clicked: the click just moved DOM focus off the
       // terminal's textarea — give it back so typing works.
@@ -3757,6 +3778,7 @@ export class App {
     // must never inherit the previous terminal's `N%`.
     this.stats.forget(id);
     this.attention.forget(id);
+    this.center.dropWaiting(id);
     // Likewise its clipboard answer: "allowed" is for that terminal only.
     this.clipboardGate.forget(id);
     this.lastText.delete(id);
@@ -4028,6 +4050,8 @@ export class App {
           at: this.now(),
         }),
       );
+      // A program that has ended waits for nothing.
+      if (!isLive(this.entries.get(p.term_id)!.status)) this.center.dropWaiting(p.term_id);
       this.renderRail();
     });
     on<ipc.TerminalEventDto>("term://title", (p) => this.applyTitle(p));
@@ -4403,7 +4427,7 @@ export class App {
     if (verdict.action === "drop") return;
     if (verdict.action === "replace") {
       const prior = verdict.entry;
-      const input = { termId, ...this.centerAttribution(entry), kind, title, body };
+      const input = { termId, ...this.centerAttribution(entry), kind, title, body, waiting: kind === "notify" && isWaitingMessage(title, body) };
       if (this.center.replace(prior, input)) {
         if (d.badge) this.badgeEntry(termId, entry);
         const alertNow = d.osNotify && !verdict.alerted;
@@ -4416,7 +4440,8 @@ export class App {
     // The bell's entry is gone (the center was cleared): record the text
     // anew, but a toast the bell already raised is not raised twice.
     const already = verdict.action === "replace" && verdict.alerted;
-    const routed = this.routeDecision(termId, entry, kind, already ? { ...d, osNotify: false } : d, title, body);
+    const waiting = kind === "notify" && isWaitingMessage(title, body);
+    const routed = this.routeDecision(termId, entry, kind, already ? { ...d, osNotify: false } : d, title, body, waiting);
     if (routed) this.attention.remember(termId, kind, routed.entry, routed.alerted || already);
   }
 
@@ -4454,6 +4479,7 @@ export class App {
     d: { osNotify: boolean; badge: boolean },
     title: string,
     body: string,
+    waiting = false,
   ): { entry: CenterEntry; alerted: boolean } | null {
     if (d.badge) this.badgeEntry(termId, entry);
     if (!d.badge && !d.osNotify) return null; // suppressed entirely: never recorded
@@ -4463,6 +4489,7 @@ export class App {
       kind,
       title,
       body,
+      ...(waiting ? { waiting } : {}),
     });
     if (d.osNotify) this.alert(recorded);
     return { entry: recorded, alerted: d.osNotify };
@@ -5646,7 +5673,7 @@ export class App {
     if (!fresh) return;
     const body = "waiting for your input";
     const d = decide("notify", this.levelForEntry(fresh), id === this.activeId, this.windowFocused, body);
-    this.routeDecision(id, fresh, "notify", d, this.entryLabel(fresh), body);
+    this.routeDecision(id, fresh, "notify", d, this.entryLabel(fresh), body, true);
   }
 
   /**
@@ -5673,10 +5700,12 @@ export class App {
       }
     }
     const active = p.term_id === this.activeId;
+    // Any other report means it is no longer waiting on the person.
+    if (p.status !== "blocked") this.center.dropWaiting(p.term_id);
     if (p.status === "blocked") {
       const body = "blocked, waiting for you";
       const d = decide("notify", this.levelForEntry(next), active, this.windowFocused, body);
-      this.routeDecision(p.term_id, next, "notify", d, this.entryLabel(next), body);
+      this.routeDecision(p.term_id, next, "notify", d, this.entryLabel(next), body, true);
     } else if (p.status === "done" || p.status === "failed") {
       const d = decide("bell", this.levelForEntry(next), active, this.windowFocused);
       this.routeDecision(p.term_id, next, "bell", d, this.entryLabel(next), p.status);
@@ -5704,6 +5733,8 @@ export class App {
    *  (rail + ACTIVE re-derive). Returns whether anything changed — false
    *  for a non-agent, an unchanged tier, or a dead entry (never waiting). */
   private setAgentWaiting(id: number, waiting: boolean): boolean {
+    // Answered, or its turn started: "waiting for your input" is over.
+    if (!waiting) this.center.dropWaiting(id);
     const entry = this.entries.get(id);
     if (!entry?.agent) return false;
     const next = railReducer(entry, { type: "attention", attention: waiting ? "agent-waiting" : null });
@@ -7503,6 +7534,7 @@ export class App {
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
       this.attention.forget(row.termId);
+      this.center.dropWaiting(row.termId);
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
@@ -7862,6 +7894,7 @@ export class App {
       this.lru.release(row.termId);
       this.stats.forget(row.termId);
       this.attention.forget(row.termId);
+      this.center.dropWaiting(row.termId);
       this.clipboardGate.forget(row.termId);
       if (wasActive) {
         this.activeId = null;
@@ -8547,6 +8580,11 @@ export class App {
       const ids = new Set(this.viewsData.current.sources.map((s) => s.id));
       for (const id of this.baselineSources) if (!ids.has(id)) this.baselines.forget(id);
       this.baselineSources = ids;
+      // A stack that left takes its drift entry with it.
+      this.center.drop((e) => {
+        const key = e.key ?? "";
+        return key.startsWith(DRIFT_KEY) && !ids.has(key.slice(DRIFT_KEY.length));
+      });
     }
     // A view switched off in Settings closes back to what it covered and
     // forgets its place (one that merely lost its sources stays, saying so).
@@ -8724,6 +8762,7 @@ export class App {
     const p = this.viewsData.payload(sourceId, view);
     if (!p) return;
     const result = pollResult(view, p, view === "prs" ? buildPrsModel([p]) : undefined);
+    if (view === "environment" && result.ok) this.noteDrift(sourceId, p.sourceLabel, environmentDrift(p));
     const news = this.baselines.update(
       sourceId,
       view,
@@ -8750,6 +8789,29 @@ export class App {
         else void this.api.osNotify(n.title, n.body);
       }
     }
+  }
+
+  /** A stack's drift as ONE standing center entry: added when a component
+   *  first runs older commits than its branch, rewritten (and unread again)
+   *  when what drifted changes, and gone once nothing has drifted — rebuilt,
+   *  or kept as built. A poll that failed changes nothing (the caller skips
+   *  it). Center only: a warning is never a toast. */
+  private noteDrift(sourceId: string, sourceLabel: string, lines: string[]): void {
+    const shown = lines.length > 0 && !this.viewsData.hidden("environment");
+    this.center.standing(
+      `${DRIFT_KEY}${sourceId}`,
+      shown
+        ? {
+            termId: 0,
+            projectId: null,
+            processName: sourceLabel,
+            kind: "notify",
+            title: "The stack runs older commits than its branches",
+            body: lines.join("; "),
+            view: "environment",
+          }
+        : null,
+    );
   }
 
   // --- ACTIVE section ---------------------------------------------

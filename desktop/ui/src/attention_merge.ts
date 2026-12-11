@@ -102,3 +102,13 @@ export function stripStatusSymbols(title: string): string {
     rest = after.trimStart();
   }
 }
+
+/** Whether a text notification says its program is waiting for the person
+ *  to answer it ("… is waiting for your input", "waiting for input").
+ *  Such a message stops being true once the program moves on, so the center
+ *  treats it as a waiting entry rather than a plain message. */
+export function isWaitingMessage(title: string, body: string): boolean {
+  return WAITING.test(body) || WAITING.test(title);
+}
+
+const WAITING = /\bwaiting for (?:your )?input\b/i;

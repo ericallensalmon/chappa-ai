@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ATTENTION_MERGE_WINDOW_MS, AttentionMerge, stripStatusSymbols } from "./attention_merge";
+import { ATTENTION_MERGE_WINDOW_MS, AttentionMerge, isWaitingMessage, stripStatusSymbols } from "./attention_merge";
 
 function clocked() {
   let t = 1_000_000;
@@ -113,5 +113,15 @@ describe("stripStatusSymbols", () => {
     expect(stripStatusSymbols("🚀 Deploy")).toBe("🚀 Deploy");
     expect(stripStatusSymbols("cargo")).toBe("cargo");
     expect(stripStatusSymbols("")).toBe("");
+  });
+});
+
+describe("isWaitingMessage", () => {
+  it("recognises a program saying it waits for the person's input, in the body or the title", () => {
+    expect(isWaitingMessage("", "The agent is waiting for your input")).toBe(true);
+    expect(isWaitingMessage("Waiting for input", "")).toBe(true);
+    expect(isWaitingMessage("build", "done")).toBe(false);
+    expect(isWaitingMessage("", "waiting for inputs to settle")).toBe(false);
+    expect(isWaitingMessage("", "blocked, waiting for you")).toBe(false);
   });
 });

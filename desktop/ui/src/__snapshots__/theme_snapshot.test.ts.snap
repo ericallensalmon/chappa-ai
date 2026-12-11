@@ -421,6 +421,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-drawer-row:hover{background:#171a1f;}
 .chappa-drawer-unread{position:absolute;left:6px;top:12px;width:7px;height:7px;border-radius:50%;background:#5ea6ff;}
 .chappa-drawer-row-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-drawer-row-count{margin-left:6px;font:11px ui-monospace,monospace;font-weight:400;color:#6b7280;}
 .chappa-drawer-row-body{color:#adb3bd;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .chappa-drawer-row-meta{margin-top:3px;display:flex;gap:8px;font:11px ui-monospace,monospace;color:#6b7280;}
 .chappa-drawer-row-attrib{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}

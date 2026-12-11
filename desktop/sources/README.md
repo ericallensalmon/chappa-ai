@@ -769,6 +769,11 @@ The view draws it as a header over a dense table:
   banner, "<label>: <state>" each (the first few, then "and N more"), each
   a link to its row. An alert with `kind: "state"` only restates such a
   row's state, so it is not drawn again as an alert line.
+- **Drift**: an alert with `kind: "drift"` says a component runs from an
+  older commit than its branch is at now. It shows like any alert, and the
+  notification center keeps ONE entry per stack for all of them: added
+  when drift appears, updated when what drifted changes, and removed once
+  no drift alert is sent (rebuilt, or kept as built).
 - **Groups**: `groups: [{id, label, actions?}]` in display order, each a
   folding header "<label> (up/deployed up)"; a group's `actions` sit on
   its header. A component whose `group` is not listed shows under "Other".
