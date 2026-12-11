@@ -24,6 +24,12 @@ a_project_files_trust_hash_is_the_one_its_records_hold
 a_source_manifests_trust_hash_is_the_one_its_records_hold
 no_command_starts_while_the_loaded_content_is_not_trusted
 control_errors_map_to_statuses_by_variant
+# A command-line switch is not listed as a file, and leaving switches out
+# never drops a file inside the folder from what the trust covers (a
+# switch-shaped word naming a file in the folder is covered as before).
+a_switch_is_never_listed_and_a_file_inside_the_folder_stays_covered
+a_switch_shaped_word_naming_a_file_in_the_folder_is_covered_and_one_outside_is_not_listed
+a_switch_beside_an_in_folder_script_leaves_the_trusted_digest_unchanged
 
 # An in-app save of chappa.yml never trusts content the person has not
 # trusted: an external edit waiting for its prompt stays untrusted, a copied
@@ -1165,6 +1171,7 @@ the security-key prompt keeps its fixed palette
 the waiting list, the countdown pill and the Unprotected banner keep their fixed palette
 confirmation, trust and choice dialogs keep the fixed palette
 the gate status lines in Settings and the agent-boundary lines keep the fixed palette
+the tags and values of what changed in a trust prompt keep the fixed palette
 
 # A source's trust dialog shows what it runs, changed files first.
 lists the files a source runs, the ones changed since trusted before everything else
@@ -1297,6 +1304,7 @@ without the restating mark the alert is a cause of its own
 renders every value as text, never as markup
 shows a line break inside a name as a glyph, so it cannot fake a card
 shows a line break in the source's own text as a glyph
+shows every character of a path and a value visibly, as text
 flags code written inline, and not a script file
 flags a download piped into an interpreter, and not a plain download
 flags a program or script outside the project, and not one inside or on PATH

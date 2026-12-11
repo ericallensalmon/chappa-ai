@@ -36,6 +36,10 @@ export const SECURITY = Object.freeze({
   unprotectedFg: "#f0b35e",
   heldFg: "#f5b3ae",
   heldBorder: "#5c1f1c",
+  /** Behind the "added" and "removed" tags of a trust prompt's changes
+   *  (the "changed" tag sits on `unprotectedBg`). */
+  addedBg: "#0f2417",
+  removedBg: "#2e1a0c",
   /** What the status lines sit on in Settings (the card behind them). */
   card: "#101216",
 });
@@ -86,11 +90,21 @@ export const SECURE_DIALOG = Object.freeze({
     `font:12px ${MONO};`,
 });
 
+/** Long text wraps at spaces, and inside a word only when the word alone
+ *  is wider than the line (an image name, a long path). */
+const WRAP = "white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere;";
+/** The small tag that names what happened to a changed item. */
+const TAG =
+  "display:inline-block;margin:0 2px 0 0;padding:0 5px;border-radius:3px;" +
+  `font:600 11px ${SANS};line-height:16px;vertical-align:baseline;white-space:nowrap;`;
+
 /** The parts of a trust prompt's list: section headings, the summary line,
  *  command cards (a warning edge on one worth a second look), the command
  *  read for a person (script prominent, interpreter boilerplate muted,
- *  placeholders as chips), flags, folds and the "what changed" lines. Long
- *  values wrap rather than widen the dialog. */
+ *  placeholders as chips), flags, folds and the "what changed" items (a
+ *  coloured tag for the action, the item's path and values as code, its
+ *  rows as a name/value list). Long values wrap rather than widen the
+ *  dialog. */
 export const SECURE_TRUST = Object.freeze({
   heading: `margin:10px 8px 4px;font:600 12px ${SANS};color:${S.title};`,
   headingWarn: `margin:10px 8px 4px;font:600 12px ${SANS};color:${S.warn};`,
@@ -113,16 +127,32 @@ export const SECURE_TRUST = Object.freeze({
   command: `font:12px ${MONO};color:${S.text};overflow-wrap:anywhere;line-height:1.6;`,
   kind: `font:11px ${SANS};color:${S.muted};`,
   main: `font:600 12px ${MONO};color:${S.accent};`,
-  boilerplate: `font:11px ${MONO};color:${S.muted};white-space:pre-wrap;word-break:break-all;`,
-  code: `font:11px ${MONO};color:${S.text};white-space:pre-wrap;word-break:break-all;`,
+  boilerplate: `font:11px ${MONO};color:${S.muted};${WRAP}`,
+  code: `font:11px ${MONO};color:${S.text};${WRAP}`,
   detail: `font:11px ${SANS};color:${S.text};white-space:pre-wrap;overflow-wrap:anywhere;`,
   chip:
     `display:inline-block;padding:0 4px;margin:0 1px;border:1px solid ${S.accentBorder};border-radius:3px;` +
     `background:${S.accentBg};color:${S.accent};font:11px ${MONO};line-height:16px;`,
   flag: `font:11px ${SANS};color:${S.warn};white-space:pre-wrap;overflow-wrap:anywhere;`,
-  added: `font:11px ${MONO};color:${S.ok};white-space:pre-wrap;word-break:break-all;`,
-  removed: `font:11px ${MONO};color:${S.notice};white-space:pre-wrap;word-break:break-all;`,
-  changed: `font:11px ${MONO};color:${S.warn};white-space:pre-wrap;word-break:break-all;`,
+  added: `font:11px ${MONO};color:${S.ok};${WRAP}`,
+  removed: `font:11px ${MONO};color:${S.notice};${WRAP}`,
+  changed: `font:11px ${MONO};color:${S.warn};${WRAP}`,
+  /** One item of what changed, its heading, its qualifier and its rows. */
+  change: "margin:0 0 6px;",
+  changeHead: `font:12px ${SANS};color:${S.text};line-height:1.6;${WRAP}`,
+  changeQualifier: `margin:0 0 0 2px;font:11px ${SANS};color:${S.muted};${WRAP}`,
+  changeRows:
+    "display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;margin:2px 0 0 2px;" +
+    "align-items:baseline;",
+  changeName: `font:11px ${SANS};color:${S.muted};white-space:nowrap;`,
+  changeValue: `min-width:0;font:11px ${SANS};color:${S.text};line-height:1.6;${WRAP}`,
+  changeProse: `font:11px ${SANS};color:${S.text};${WRAP}`,
+  changeCode:
+    `padding:0 3px;border-radius:3px;background:${S.control};font:11px ${MONO};color:${S.title};` +
+    `box-decoration-break:clone;-webkit-box-decoration-break:clone;${WRAP}`,
+  tagAdded: `${TAG}border:1px solid ${S.ok};background:${S.addedBg};color:${S.ok};`,
+  tagRemoved: `${TAG}border:1px solid ${S.notice};background:${S.removedBg};color:${S.notice};`,
+  tagChanged: `${TAG}border:1px solid ${S.warn};background:${S.unprotectedBg};color:${S.warn};`,
   foldToggle:
     `display:block;border:none;background:none;padding:2px 0;margin:2px 0 0;color:${S.accent};cursor:pointer;` +
     `font:11px ${SANS};text-align:left;`,
