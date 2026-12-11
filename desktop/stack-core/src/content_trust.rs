@@ -296,12 +296,14 @@ fn path_like(word: &str) -> bool {
         .is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Whether `word` is a Windows-style command-line switch (`/c`, `/k`, `/?`,
-/// `/x:value`): a `/`, then letters or `?`, then optionally `:` and a value,
-/// with no further `/`, `\` or `.` anywhere. Such a word names no file, so
-/// it is not listed as one (on Windows it would otherwise read as a path at
-/// the top of the drive, outside the folder). A word with a separator or a
-/// dot after the `/` (`/./x`, `//srv/x`, `/x.sh`) is still read as a path.
+/// Whether `word` is shaped like a Windows-style command-line switch (`/c`,
+/// `/k`, `/?`, `/x:value`): a `/`, then letters or `?`, then optionally `:`
+/// and a value, with no further `/`, `\` or `.` anywhere. The shape alone
+/// decides nothing: on Windows such a word is also a path from the top of
+/// the drive, so it is read like any other word and left out only when what
+/// it names lies outside the folder (see [`ContentSet::add_argv`]). A word
+/// with a separator or a dot after the `/` (`/./x`, `//srv/x`, `/x.sh`) is
+/// not switch-shaped.
 fn is_switch(word: &str) -> bool {
     let Some(rest) = word.strip_prefix('/') else {
         return false;
@@ -315,24 +317,22 @@ fn is_switch(word: &str) -> bool {
 
 /// The pieces of an argv that may name a file: each word, and the pieces
 /// of a word holding spaces (a shell line passed as one argument), with
-/// quotes trimmed; the value of `--flag=value` and `NAME=value`. Switches
-/// ([`is_switch`]) are left out.
-fn candidates(words: &[String]) -> Vec<String> {
+/// quotes trimmed; the value of `--flag=value` and `NAME=value`. Each comes
+/// with whether it is switch-shaped ([`is_switch`]; a word holding spaces
+/// is when its first piece is, like `/d /c x.cmd`).
+fn candidates(words: &[String]) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for word in words {
-        let mut pieces = Vec::new();
-        // A word that starts with a switch is a command line passed as one
-        // argument (`/d /c x.cmd`), not a file name: only its pieces count.
         let first = word.split_whitespace().next().unwrap_or("");
-        if !is_switch(first.trim_matches(['"', '\''])) {
-            pieces.push(word.clone());
-        }
+        let mut pieces = vec![(word.clone(), is_switch(first.trim_matches(['"', '\''])))];
         if word.contains(char::is_whitespace) {
-            pieces.extend(word.split_whitespace().map(str::to_owned));
+            pieces.extend(word.split_whitespace().map(|w| (w.to_owned(), false)));
         }
-        for piece in pieces {
+        for (piece, starts_with_switch) in pieces {
             let piece = piece.trim_matches(['"', '\'']);
+            let shaped = starts_with_switch || is_switch(piece);
             if is_switch(piece) {
+                out.push((piece.to_owned(), true));
                 continue;
             }
             let value = match piece.split_once('=') {
@@ -346,11 +346,10 @@ fn candidates(words: &[String]) -> Vec<String> {
                 || value.starts_with('~')
                 || value.contains("://")
                 || value.contains(NOT_A_PATH)
-                || is_switch(value)
             {
                 continue;
             }
-            out.push(value.to_owned());
+            out.push((value.to_owned(), shaped || is_switch(value)));
         }
     }
     out
@@ -440,12 +439,33 @@ impl ContentSet {
     /// The files `words` (an argv, or a shell line split on spaces) name,
     /// read against `cwd`, kept when they resolve inside `root`. See the
     /// module docs for which words count.
+    ///
+    /// A switch-shaped word (`/c`, `/x:value`) is read like every other
+    /// word, and kept exactly as before when it names something in the
+    /// folder (on Windows, `/evil` in a project at the top of a drive is
+    /// that drive's `evil`, a file of the folder). It is left out only when
+    /// what it names lies outside the folder: there it is a switch, not a
+    /// file, and listing it would only say "outside" about an option.
     pub fn add_argv(&mut self, root: &Path, cwd: &Path, words: &[String]) {
         let Some(root_real) = real(root) else {
             return;
         };
-        for word in candidates(words) {
-            self.add_word(&root_real, root, cwd, &word, false);
+        for (word, switch) in candidates(words) {
+            let p = Path::new(&word);
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            };
+            self.add_resolved(
+                &root_real,
+                root,
+                &full,
+                p.is_absolute(),
+                &word,
+                false,
+                switch,
+            );
         }
     }
 
@@ -456,31 +476,53 @@ impl ContentSet {
         let Some(root_real) = real(root) else {
             return;
         };
-        self.add_word(&root_real, root, base, &rel.to_string_lossy(), true);
+        let p = rel.to_string_lossy();
+        let full = if rel.is_absolute() {
+            rel.to_path_buf()
+        } else {
+            base.join(rel)
+        };
+        self.add_resolved(&root_real, root, &full, rel.is_absolute(), &p, true, false);
     }
 
-    fn add_word(&mut self, root_real: &Path, root: &Path, cwd: &Path, word: &str, named: bool) {
-        let p = Path::new(word);
-        let full = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        };
-        let full_lexical = lexical(&full);
+    /// Record what `word` names, `full` being where it leads (`word` read
+    /// against the working folder; `absolute` whether `word` was absolute on
+    /// its own). A file inside the folder is covered by its bytes, a missing
+    /// one inside as missing, and one leading out as outside. With `switch`
+    /// (a switch-shaped word), only what is keyed inside the folder is
+    /// recorded, exactly as any other word would be; one that names nothing
+    /// inside the folder is left out.
+    #[allow(clippy::too_many_arguments)]
+    fn add_resolved(
+        &mut self,
+        root_real: &Path,
+        root: &Path,
+        full: &Path,
+        absolute: bool,
+        word: &str,
+        named: bool,
+        switch: bool,
+    ) {
+        let full_lexical = lexical(full);
         let lexically_inside =
             full_lexical.starts_with(lexical(root)) || full_lexical.starts_with(root_real);
-        match real(&full) {
+        let key_inside =
+            || rel_key(root_real, &full_lexical).or_else(|| rel_key(&lexical(root), &full_lexical));
+        match real(full) {
             Some(resolved) if resolved.is_dir() => {}
             Some(resolved) => {
                 if let Some(key) = rel_key(root_real, &resolved) {
                     self.insert_file(key, &resolved);
-                } else if p.is_absolute() && !lexically_inside {
+                } else if absolute && !lexically_inside {
                     // A program on PATH or a path in another tree: not
                     // this folder's content, and not claimed to be.
                 } else {
-                    let key = rel_key(root_real, &full_lexical)
-                        .or_else(|| rel_key(&lexical(root), &full_lexical))
-                        .unwrap_or_else(|| word.to_owned());
+                    let key = match key_inside() {
+                        Some(key) => key,
+                        // A switch, not a file of the folder.
+                        None if switch => return,
+                        None => word.to_owned(),
+                    };
                     self.entries.entry(key).or_insert(FileState::Outside {
                         target: resolved.display().to_string(),
                     });
@@ -490,13 +532,11 @@ impl ContentSet {
                 if !(named || path_like(word)) {
                     return;
                 }
-                let key = rel_key(root_real, &full_lexical)
-                    .or_else(|| rel_key(&lexical(root), &full_lexical));
-                match key {
+                match key_inside() {
                     Some(key) => {
                         self.entries.entry(key).or_insert(FileState::Missing);
                     }
-                    None if p.is_absolute() => {}
+                    None if absolute || switch => {}
                     None => {
                         self.entries
                             .entry(word.to_owned())
@@ -2278,8 +2318,8 @@ mod tests {
         assert!(lines.contains("not covered"), "{lines}");
     }
 
-    /// A Windows-style switch is not a path; a word with a separator or a
-    /// dot after its `/` still is.
+    /// A word shaped like a Windows-style switch is told apart; a word with
+    /// a separator or a dot after its `/` is not switch-shaped.
     #[test]
     fn a_windows_switch_is_not_read_as_a_file() {
         for w in ["/c", "/C", "/k", "/q", "/d", "/s", "/?", "/x:value", "/ve:"] {
@@ -2308,12 +2348,82 @@ mod tests {
         let words: Vec<String> = ["cmd", "/c", "/k", "/x:value", "scripts\\x.cmd", "/s"]
             .map(str::to_owned)
             .to_vec();
-        assert_eq!(candidates(&words), ["cmd", "scripts\\x.cmd"]);
-        // Inside a shell line passed as one word too.
+        let pairs = |xs: &[(&str, bool)]| -> Vec<(String, bool)> {
+            xs.iter().map(|(w, s)| (w.to_string(), *s)).collect()
+        };
+        assert_eq!(
+            candidates(&words),
+            pairs(&[
+                ("cmd", false),
+                ("/c", true),
+                ("/k", true),
+                ("/x:value", true),
+                ("scripts\\x.cmd", false),
+                ("/s", true),
+            ])
+        );
+        // Inside a shell line passed as one word too: the whole word starts
+        // with a switch, so it is switch-shaped as well.
         assert_eq!(
             candidates(&["cmd".to_owned(), "/d /c x.cmd".to_owned()]),
-            ["cmd", "x.cmd"]
+            pairs(&[
+                ("cmd", false),
+                ("/d /c x.cmd", true),
+                ("/d", true),
+                ("/c", true),
+                ("x.cmd", false),
+            ])
         );
+    }
+
+    /// A switch-shaped word is a file of the folder when it names one (on
+    /// Windows `/evil` in a project at the top of a drive is that drive's
+    /// `evil`): it is covered exactly as any other word, present or
+    /// missing. Only one that names nothing inside the folder is left out.
+    /// The path it leads to is given straight to the step that records it,
+    /// since no test can make a project at the top of a drive.
+    #[test]
+    fn a_switch_shaped_word_naming_a_file_in_the_folder_is_covered_and_one_outside_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("drive");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("evil"), "run me\n").unwrap();
+        fs::write(tmp.path().join("outside"), "x\n").unwrap();
+        let root_real = real(&root).unwrap();
+        let record = |full: &Path, switch: bool| {
+            let mut s = ContentSet::new();
+            s.add_resolved(&root_real, &root, full, false, "/evil", false, switch);
+            s
+        };
+        // Inside, present: hashed by its bytes, the same as a plain word.
+        let inside = record(&root.join("evil"), true);
+        let e: Vec<_> = inside.entries().collect();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(e[0].0, "evil");
+        assert!(matches!(e[0].1, FileState::File { .. }), "{e:?}");
+        assert_eq!(inside.digest(), record(&root.join("evil"), false).digest());
+        fs::write(root.join("evil"), "changed\n").unwrap();
+        assert_ne!(record(&root.join("evil"), true).digest(), inside.digest());
+        // Inside, missing: recorded as missing, the same as a plain word.
+        let missing = record(&root.join("gone"), true);
+        assert_eq!(
+            missing.entries().collect::<Vec<_>>(),
+            [("gone", &FileState::Missing)]
+        );
+        assert_eq!(missing.digest(), record(&root.join("gone"), false).digest());
+        // Outside, present or not: a switch, not listed. A plain word there
+        // is listed as leading outside.
+        for full in [tmp.path().join("outside"), tmp.path().join("nothing")] {
+            assert!(record(&full, true).is_empty(), "{}", full.display());
+            assert!(
+                matches!(
+                    record(&full, false).entries().next(),
+                    Some((_, FileState::Outside { .. }))
+                ),
+                "{}",
+                full.display()
+            );
+        }
     }
 
     /// Leaving switches out changes no covered file: what is a file inside
