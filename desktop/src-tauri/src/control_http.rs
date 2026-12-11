@@ -66,6 +66,7 @@ use crate::caller::{AgentGrant, Caller};
 use crate::commands::default_shell;
 use crate::coordination::Coordination;
 use crate::coordination_http as coord;
+use crate::hook_reports::{self, HookReports};
 use crate::projects::{ControlError, Projects};
 use crate::records::{self, Records};
 use crate::registry::{
@@ -153,6 +154,9 @@ pub struct ControlState {
     /// The sources, for the routes that ask a stack runner. The default
     /// holds none.
     pub sources: crate::sources::Sources,
+    /// What session hooks report, recorded off the request path. [`serve`]
+    /// starts its worker unless the caller already started one.
+    pub hook_reports: HookReports,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -407,8 +411,16 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes/{id}/prompt_submitted",
         fields: &["session_id?"],
-        description: "The program in the row accepted a prompt: what a Claude Code session started with the app's hooks file reports from its `UserPromptSubmit` hook (`chappa-ai-mcp session-hook`, with the same identity check as the session report). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
+        description: "The program in the row accepted a prompt (a Claude Code session started with the app's hooks file reports this through `POST /processes/{id}/hook_report` instead, which answers before it records). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
         handler: prompt_submitted,
+        access: Access::Subtree,
+    },
+    Route {
+        method: "POST",
+        path: "/processes/{id}/hook_report",
+        fields: &["event", "session_id?"],
+        description: "What a Claude Code session started with the app's hooks file reports from its hooks (`chappa-ai-mcp session-hook`, after the identity check): event=session_start with its `session_id` (on launch, resume, /clear and compaction), or event=prompt_submitted, with the `session_id` when the hook has it, each time it accepts a prompt. Answers 202 {id, accepted: true} as soon as the report's shape is checked, and records it after, so a busy app never holds the session's prompt: the session id lands like `POST /processes/{id}/session` lands it, an accepted prompt counts like `POST /processes/{id}/prompt_submitted`, and a prompt report whose session id is new records it too (so a session report that was lost is made good by the next prompt). Reports wait in a bounded queue; when it is full the oldest is dropped. A report for a row that is gone is dropped. An agent token reports for its own row only (403 otherwise); a malformed report is a 400.",
+        handler: hook_report,
         access: Access::Subtree,
     },
     Route {
@@ -1166,6 +1178,10 @@ pub fn serve(server: tiny_http::Server, mut state: ControlState, token: String) 
             .registry
             .set_control_url(format!("http://{}", identity.addr));
     }
+    let worker_state = state.clone();
+    state
+        .hook_reports
+        .start(move |report| hook_reports::apply(&worker_state, report));
     let server = Arc::new(server);
     let token: Arc<str> = token.into();
     let mut pool = Vec::with_capacity(WORKERS - 1);
@@ -2405,6 +2421,32 @@ fn prompt_submitted(state: &ControlState, params: &Params, _: &str, _: &str) -> 
     }
     let submits = state.registry.note_prompt_submitted(id);
     json(200, json!({"id": id, "submits": submits}))
+}
+
+/// `POST /processes/{id}/hook_report`: a session hook's report, queued for
+/// the worker (see [`hook_reports`]). Nothing here waits on the store or
+/// the row: the hook that sent it is holding the person's prompt.
+fn hook_report(state: &ControlState, params: &Params, query: &str, body: &str) -> Resp {
+    let id = params.id.unwrap_or_default();
+    if let Some(me) = params.caller.grant().map(|g| g.process_id) {
+        if me != id {
+            return json(
+                403,
+                json!({"error": format!("forbidden: a program reports for its own row ({me}), not process {id}")}),
+            );
+        }
+    }
+    let args = match coord::Args::from(query, body) {
+        Ok(args) => args,
+        Err(resp) => return resp,
+    };
+    match hook_reports::parse_report(id, args.str("event"), args.str("session_id")) {
+        Ok(report) => {
+            state.hook_reports.push(report);
+            json(202, json!({"id": id, "accepted": true}))
+        }
+        Err(message) => json(400, json!({"error": "invalid", "message": message})),
+    }
 }
 
 /// `GET /processes/{id}/agent_events?since=N`.

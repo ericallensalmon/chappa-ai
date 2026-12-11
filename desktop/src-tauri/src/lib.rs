@@ -31,6 +31,7 @@ pub mod delivery_hold;
 pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
+pub mod hook_reports;
 pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;

@@ -164,6 +164,9 @@ an_unknown_key_id_gets_an_answer_shaped_like_a_live_one
 the_identity_route_needs_no_token_and_proves_the_token
 an_impostor_holding_the_port_is_refused_and_never_sees_the_token
 identity::tests::a_key_id_is_per_token_and_per_challenge_and_shows_no_key
+# The Claude session hook proves the app the same way before it sends its
+# token, and a program on the port that stalls cannot hold the prompt.
+the_session_hook_never_sends_the_token_to_an_impostor_and_gives_up_quickly
 a_body_that_is_only_a_choice_key_is_recognised
 the_sender_line_cannot_be_forged_by_the_body_or_the_name
 confirmation_shapes_are_recognised_on_the_last_rows

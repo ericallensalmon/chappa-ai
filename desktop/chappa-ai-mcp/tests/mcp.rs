@@ -267,6 +267,7 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
             json!({"id": 12, "record_id": "abc123", "run_uuid": "r3", "durable": true}),
         ),
         ("POST", "/processes/12/prompt_submitted") => (200, json!({"id": 12, "submits": 1})),
+        ("POST", "/processes/12/hook_report") => (202, json!({"id": 12, "accepted": true})),
         ("POST", "/processes/7/session") => (
             200,
             json!({"id": 7, "record_id": null, "run_uuid": null, "durable": false}),
@@ -1927,10 +1928,10 @@ fn json_rpc_handshake_and_listing() {
 const HOOK_PAYLOAD: &str = r#"{"session_id":"9e93b89b-6d27-456e-8591-58f578689d2e","transcript_path":"t.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"startup"}"#;
 
 fn hook_client(endpoint: std::path::PathBuf) -> Client {
-    use chappa_ai_mcp::session_hook::{CONNECT_TIMEOUT, READ_TIMEOUT};
+    use chappa_ai_mcp::session_hook::{CONNECT_TIMEOUT, IO_TIMEOUT};
     Client::from_endpoint_file(endpoint, TokenSource::Literal(TOKEN.into()))
         .with_identity(Some("12"), None)
-        .with_timeouts(CONNECT_TIMEOUT, READ_TIMEOUT)
+        .with_timeouts(CONNECT_TIMEOUT, IO_TIMEOUT)
 }
 
 #[test]
@@ -1950,12 +1951,12 @@ fn the_session_hook_reports_the_id_after_the_identity_check() {
     let reqs = server.requests();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].method, "POST");
-    assert_eq!(reqs[0].path, "/processes/12/session");
+    assert_eq!(reqs[0].path, "/processes/12/hook_report");
     assert_eq!(reqs[0].auth.as_deref(), Some(&*format!("Bearer {TOKEN}")));
     assert_eq!(reqs[0].actor.as_deref(), Some("12"));
     assert_eq!(
         reqs[0].body,
-        json!({"session_id": "9e93b89b-6d27-456e-8591-58f578689d2e"})
+        json!({"event": "session_start", "session_id": "9e93b89b-6d27-456e-8591-58f578689d2e"})
     );
 
     // Input without an id sends nothing.
@@ -1965,7 +1966,8 @@ fn the_session_hook_reports_the_id_after_the_identity_check() {
     );
     assert_eq!(server.requests().len(), 1);
 
-    // The app refusing (no such process) is a failure for stderr, not a panic.
+    // The app refusing (here: a route it does not know) is a failure, not a
+    // panic.
     let outcome = run(Some(404), &client, &mut HOOK_PAYLOAD.as_bytes());
     assert!(
         matches!(&outcome, HookOutcome::Failed(why) if why.contains("404")),
@@ -1990,11 +1992,13 @@ fn the_prompt_submit_hook_reports_an_accepted_prompt_for_its_own_process() {
     let reqs = server.requests();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].method, "POST");
-    assert_eq!(reqs[0].path, "/processes/12/prompt_submitted");
+    assert_eq!(reqs[0].path, "/processes/12/hook_report");
     assert_eq!(reqs[0].auth.as_deref(), Some(&*format!("Bearer {TOKEN}")));
+    // The prompt report carries the session id, so a session report the app
+    // missed is made good by the next prompt.
     assert_eq!(
         reqs[0].body,
-        json!({"session_id": "9e93b89b-6d27-456e-8591-58f578689d2e"})
+        json!({"event": "prompt_submitted", "session_id": "9e93b89b-6d27-456e-8591-58f578689d2e"})
     );
     assert!(!reqs[0].body.to_string().contains("private prompt"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2032,10 +2036,140 @@ fn the_session_hook_never_sends_the_token_to_an_impostor_and_gives_up_quickly() 
     let outcome = run(Some(12), &client, &mut HOOK_PAYLOAD.as_bytes());
     assert!(matches!(outcome, HookOutcome::Failed(_)), "{outcome:?}");
     assert!(
-        started.elapsed() < std::time::Duration::from_millis(2500),
+        started.elapsed() < std::time::Duration::from_millis(1200),
         "{:?}",
         started.elapsed()
     );
     let _ = held.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The hook binary, run the way Claude Code runs it (the payload on stdin,
+/// the app's environment), until it exits: (exit code, stdout, stderr, how
+/// long it took). `endpoint` is the endpoint file it finds the app through.
+fn run_hook_binary(
+    endpoint: &std::path::Path,
+    payload: &str,
+    close_stdin: bool,
+) -> (Option<i32>, Vec<u8>, Vec<u8>, std::time::Duration) {
+    use std::process::{Command, Stdio};
+    let started = std::time::Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chappa-ai-mcp"))
+        .arg(chappa_ai_mcp::session_hook::SUBCOMMAND)
+        .env_remove("CHAPPA_AI_CONTROL_URL")
+        .env_remove("CHAPPA_AI_CONTROL_TOKEN_FILE")
+        .env("CHAPPA_AI_PROCESS_ID", "12")
+        .env("CHAPPA_AI_CONTROL_ENDPOINT_FILE", endpoint)
+        .env("CHAPPA_AI_CONTROL_TOKEN", TOKEN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the hook binary starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin
+        .write_all(payload.as_bytes())
+        .expect("payload written");
+    // Held open when asked: a caller that never closes the stream.
+    let held = if close_stdin {
+        drop(stdin);
+        None
+    } else {
+        Some(stdin)
+    };
+    let out = child.wait_with_output().expect("the hook exits");
+    let took = started.elapsed();
+    drop(held);
+    (out.status.code(), out.stdout, out.stderr, took)
+}
+
+/// What the hook may take end to end, process start included: inside the
+/// timeout the hooks file declares, with room for a loaded machine.
+const HOOK_BUDGET: std::time::Duration = std::time::Duration::from_millis(1900);
+
+/// The hook never holds a prompt while the app cannot answer: against a
+/// program that takes the connection and never answers, an address nothing
+/// answers on, and no listener at all, it exits 0 within its budget and says
+/// nothing on stdout (the model's context) or stderr (the person's screen).
+#[test]
+fn the_session_hook_exits_quietly_within_its_budget_when_the_app_cannot_answer() {
+    let dir = endpoint_dir("hook-budget");
+    let prompt = r#"{"session_id":"s-1","hook_event_name":"UserPromptSubmit","prompt":"x"}"#;
+
+    // Accepts the connection and never writes a byte.
+    let mute = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mute_addr = mute.local_addr().unwrap().to_string();
+    // Every connection is kept open, unanswered, for the rest of the test
+    // binary's life.
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for conn in mute.incoming() {
+            held.push(conn);
+        }
+    });
+    // Bound but never accepting, its backlog left to the kernel.
+    let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
+    let deaf_addr = deaf.local_addr().unwrap().to_string();
+    // Nothing listens: a port taken and released again.
+    let absent_addr = {
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+        gone.local_addr().unwrap().to_string()
+    };
+    // An address whose connect never completes on most networks (a dropped
+    // SYN); where it is refused at once instead, the case still holds.
+    let blackhole = "10.255.255.1:9".to_owned();
+
+    for (what, addr) in [
+        ("accepts and never answers", &mute_addr),
+        ("never accepts", &deaf_addr),
+        ("absent", &absent_addr),
+        ("connect never completes", &blackhole),
+    ] {
+        for payload in [HOOK_PAYLOAD, prompt] {
+            let endpoint = write_endpoint(&dir, addr, NONCE);
+            let (code, stdout, stderr, took) = run_hook_binary(&endpoint, payload, true);
+            assert_eq!(code, Some(0), "{what}: exits 0");
+            assert!(stdout.is_empty(), "{what}: nothing on stdout");
+            assert!(
+                stderr.is_empty(),
+                "{what}: nothing on stderr: {}",
+                String::from_utf8_lossy(&stderr)
+            );
+            assert!(took < HOOK_BUDGET, "{what}: took {took:?}");
+        }
+    }
+    drop(deaf);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A hook whose input never ends still exits within its budget.
+#[test]
+fn the_session_hook_does_not_wait_on_input_that_never_ends() {
+    let server = FakeControlServer::start();
+    let dir = endpoint_dir("hook-stdin");
+    let endpoint = write_endpoint(&dir, &server.addr, NONCE);
+    let (code, stdout, stderr, took) = run_hook_binary(&endpoint, "{\"session_id\":", false);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty() && stderr.is_empty());
+    assert!(took < HOOK_BUDGET, "took {took:?}");
+    assert!(server.requests().is_empty(), "nothing was reported");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Against an app that answers, the binary reports and exits 0 at once,
+/// silently.
+#[test]
+fn the_session_hook_binary_reports_and_exits_as_soon_as_the_app_takes_it() {
+    let server = FakeControlServer::start();
+    let dir = endpoint_dir("hook-binary");
+    let endpoint = write_endpoint(&dir, &server.addr, NONCE);
+    let (code, stdout, stderr, took) = run_hook_binary(&endpoint, HOOK_PAYLOAD, true);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty() && stderr.is_empty());
+    assert!(took < HOOK_BUDGET, "took {took:?}");
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(reqs[0].path, "/processes/12/hook_report");
+    assert_eq!(server.identity_requests().len(), 1, "verified first");
     let _ = std::fs::remove_dir_all(&dir);
 }
