@@ -270,6 +270,7 @@ export class SettingsPane {
   private readonly sidebarOrderPicker: Segmented<SidebarOrder>;
   /** The order row: hidden while only one part shows (no order to pick). */
   private readonly sidebarOrderRow: HTMLElement;
+  private readonly hideIdleToggle: HTMLInputElement;
   /** Terminal ▸ Notifications: what hidden command output earns a notice. */
   private readonly commandNoticePicker: Segmented<ActivityNotice>;
   /** Appearance ▸ Theme file: the theme files, preview, errors, import. */
@@ -732,6 +733,16 @@ export class SettingsPane {
         "double-click it to reset.",
     );
     sidebar.card.appendChild(this.sidebarOrderRow);
+    this.hideIdleToggle = this.toggle("sidebarHideIdleProjects");
+    sidebar.card.appendChild(
+      settingsRow(
+        "Hide projects with nothing running",
+        this.hideIdleToggle,
+        "The projects part lists the open projects with a command, terminal or agent running, or that need " +
+          "you, plus the selected one. The rest stay in the bar above and behind an “idle projects” line " +
+          "at the end of the list; the filter box finds one by name.",
+      ),
+    );
     this.panels.get("appearance")!.appendChild(sidebar.element);
     this.themeSection = new ThemeSection({ settings: this.store, catalog: opts.themeCatalog });
     this.panels.get("appearance")!.appendChild(this.themeSection.element);
@@ -1083,6 +1094,7 @@ export class SettingsPane {
     this.activeRowsPicker.setValue(nearestActiveRows(s.activeRows));
     this.sidebarShowsPicker.setValue(s.sidebarShows);
     this.sidebarOrderPicker.setValue(s.sidebarOrder);
+    this.hideIdleToggle.checked = s.sidebarHideIdleProjects;
     // The row's own inline display is flex; only while one part shows does
     // it go away (an order of one part means nothing).
     this.sidebarOrderRow.style.display = s.sidebarShows === "both" ? "flex" : "none";
@@ -1125,7 +1137,8 @@ export class SettingsPane {
       | "ctrlCCopyOnly"
       | "optionAsMeta"
       | "syntheticPromptMarks"
-      | "closeSuccessfulJobPanes",
+      | "closeSuccessfulJobPanes"
+      | "sidebarHideIdleProjects",
   ): HTMLInputElement {
     const input = document.createElement("input");
     input.type = "checkbox";

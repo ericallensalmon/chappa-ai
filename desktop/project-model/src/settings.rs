@@ -571,6 +571,15 @@ fn deserialize_activity_notice<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// A default-on switch on the wire: only an explicit `false` turns it off,
+/// so a hand edit that is not a boolean keeps the default.
+fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool() != Some(false))
+}
+
 /// `secret_scan_before_agents` on the wire: `true`, `false`, or `null` for
 /// "automatic" (on when a scanner is installed). A non-boolean hand edit
 /// reads as automatic rather than failing the parse.
@@ -751,6 +760,12 @@ pub struct Settings {
     pub sidebar_shows: SidebarShows,
     /// Which sidebar part is on top while both show. FRONTEND-ONLY consumer.
     pub sidebar_order: SidebarOrder,
+    /// The sidebar's projects part lists only open projects with something
+    /// running or needing attention, plus the selected one; the idle rest
+    /// fold behind one line. Default TRUE. A non-boolean hand edit reads as
+    /// the default. FRONTEND-ONLY consumer.
+    #[serde(deserialize_with = "deserialize_default_true")]
+    pub sidebar_hide_idle_projects: bool,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -809,6 +824,7 @@ impl Default for Settings {
             command_activity_notice: ActivityNotice::Prompts,
             sidebar_shows: SidebarShows::default(),
             sidebar_order: SidebarOrder::default(),
+            sidebar_hide_idle_projects: true,
         }
     }
 }
@@ -1495,6 +1511,33 @@ mod tests {
             s.font_size, 16,
             "a bad sidebar value must not reset other fields"
         );
+    }
+
+    #[test]
+    fn idle_projects_hide_unless_turned_off_and_it_round_trips() {
+        assert!(Settings::default().sidebar_hide_idle_projects);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for text in [
+            r#"{"fontSize": 16}"#,
+            r#"{"sidebarHideIdleProjects": "no", "fontSize": 16}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            let s = SettingsStore::new(path.clone());
+            assert!(s.get().sidebar_hide_idle_projects, "{text}");
+            assert_eq!(s.get().font_size, 16, "{text}");
+        }
+        fs::write(&path, r#"{"sidebarHideIdleProjects": false}"#).unwrap();
+        let mut store = SettingsStore::new(path.clone());
+        assert!(!store.get().sidebar_hide_idle_projects);
+        store.set(store.get().clone()).unwrap();
+        assert!(
+            !SettingsStore::new(path.clone())
+                .get()
+                .sidebar_hide_idle_projects
+        );
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["sidebarHideIdleProjects"], true);
     }
 
     #[test]

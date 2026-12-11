@@ -72,6 +72,7 @@ import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { ScratchpadsSection, type ScratchpadsApi } from "./scratchpads_section";
 import { makeCollapsibleSection, SIDEBAR_SECTIONS_CSS } from "./sidebar_sections";
 import { RailSplit, RAIL_SPLIT_CSS } from "./rail_split";
+import { idleLineLabel, planProjectRows, type ProjectRowCandidate, type ProjectRowsPlan } from "./idle_projects";
 import {
   FrozenStrip,
   RecordPane,
@@ -1151,6 +1152,14 @@ const APP_CSS = `
 .chappa-project-summary:hover{background:var(--ui-bg-hover);}
 .chappa-project-summary-expand{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;}
 .chappa-project-summary-name{flex:1 1 auto;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* Idle projects (nothing running, nothing needing attention) fold away:
+   a filter box above the rows reveals one by name, a trailing line unfolds
+   them all. */
+.chappa-project-filter-wrap{padding:4px 8px;border-bottom:1px solid var(--ui-border-subtle);}
+.chappa-project-filter{display:block;width:100%;box-sizing:border-box;padding:4px 8px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-sans);outline:none;}
+.chappa-project-filter:focus{border-color:var(--ui-text-muted);}
+.chappa-project-idle-line{display:block;width:100%;padding:5px 10px;border:0;border-bottom:1px solid var(--ui-border-subtle);background:none;color:var(--ui-text-faint);font:var(--ui-size-small) var(--ui-font-sans);text-align:left;cursor:pointer;}
+.chappa-project-idle-line:hover,.chappa-project-idle-line:focus-visible{background:var(--ui-bg-hover);color:var(--ui-text-muted);}
 .chappa-project-section{padding:8px 8px 2px;border-bottom:1px solid var(--ui-border-subtle);}
 /* Two rows (2026-08-31: the 42b sync button crammed the header and
    made the name unreadable): row 1 = the name alone, full width; row 2 =
@@ -1701,8 +1710,18 @@ export class App {
    *  "the project the rail is showing" — every other open project renders a
    *  one-line summary row and keeps running untouched. */
   private expandedProjectId: number | null = null;
-  /** Summary rows of the collapsed open projects. */
+  /** Summary rows of the collapsed open projects: the filter box, the
+   *  rows themselves and the trailing idle line, in that order. */
   private readonly projectSummariesEl: HTMLElement;
+  private readonly projectRowsEl: HTMLElement;
+  private readonly projectFilterWrap: HTMLElement;
+  private readonly projectFilter: HTMLInputElement;
+  private readonly idleLine: HTMLButtonElement;
+  /** The idle line was unfolded (this session only). */
+  private showIdleProjects = false;
+  /** What the rows were last built from (shown ids, idle line, filter box),
+   *  so a pass that changes nothing rebuilds nothing. */
+  private projectRowsSig = "";
   // --- edit-project pane + project context menu ------------------
   /** The Edit-project pane: a full-window
    *  overlay reaching project settings (Name / sync / Notification level) plus
@@ -2039,6 +2058,35 @@ export class App {
     // the expanded project's full section.
     this.projectSummariesEl = document.createElement("div");
     this.projectSummariesEl.className = "chappa-project-summaries";
+    this.projectFilterWrap = document.createElement("div");
+    this.projectFilterWrap.className = "chappa-project-filter-wrap";
+    this.projectFilterWrap.hidden = true;
+    this.projectFilter = document.createElement("input");
+    this.projectFilter.type = "search";
+    this.projectFilter.className = "chappa-project-filter";
+    this.projectFilter.placeholder = "Filter projects";
+    this.projectFilter.setAttribute("aria-label", "Filter the open projects");
+    this.projectFilter.spellcheck = false;
+    this.projectFilter.addEventListener("input", () => this.renderProjectSummaries());
+    this.projectFilter.addEventListener("keydown", (e) => this.onProjectFilterKey(e));
+    // Left empty with nothing to reveal, the box goes once the person leaves it.
+    this.projectFilter.addEventListener("blur", () => {
+      if (!this.projectRowsPlan().filterBox) this.projectFilterWrap.hidden = true;
+    });
+    this.projectFilterWrap.append(this.projectFilter);
+    this.projectRowsEl = document.createElement("div");
+    this.projectRowsEl.className = "chappa-project-summary-rows";
+    this.projectRowsEl.addEventListener("keydown", (e) => this.onProjectRowsKey(e));
+    this.idleLine = document.createElement("button");
+    this.idleLine.type = "button";
+    this.idleLine.className = "chappa-project-idle-line";
+    this.idleLine.hidden = true;
+    this.idleLine.addEventListener("mousedown", (e) => e.preventDefault());
+    this.idleLine.addEventListener("click", () => {
+      this.showIdleProjects = !this.showIdleProjects;
+      this.renderProjectSummaries();
+    });
+    this.projectSummariesEl.append(this.projectFilterWrap, this.projectRowsEl, this.idleLine);
 
     this.projectSection = document.createElement("section");
     this.projectSection.className = "chappa-project-section";
@@ -2934,6 +2982,7 @@ export class App {
   private onSettingsChanged(s: Settings): void {
     this.applyActiveRows(s.activeRows);
     this.applySidebarLayout(s);
+    this.syncProjectRows();
     const sig = fontSignature(s);
     if (sig === this.fontSig) return;
     this.fontSig = sig;
@@ -8131,23 +8180,134 @@ export class App {
   }
 
   /** Rebuild the collapsed-project summary rows (open order, minus the
-   *  expanded one). Rebuilt whole on open/expand/close — the rows carry no
-   *  focus; STATUS updates between rebuilds land in place via
+   *  expanded one, minus the idle ones the setting folds away). Rebuilt
+   *  whole on open/expand/close and when a project turns busy or idle;
+   *  STATUS updates between rebuilds land in place via
    *  refreshProjectSummary. */
   private renderProjectSummaries(): void {
-    this.projectSummariesEl.textContent = "";
+    const plan = this.projectRowsPlan();
+    this.projectRowsSig = this.projectRowsSigOf(plan);
+    // The row about to be rebuilt may hold the keyboard: put it back on the
+    // same project's new row (or the filter box) afterwards.
+    const focusedId = this.focusedSummaryId();
+    this.projectRowsEl.textContent = "";
+    const shown = new Set(plan.shown);
     for (const state of this.openProjects.values()) {
-      if (state.id === this.expandedProjectId) {
+      if (state.id === this.expandedProjectId || !shown.has(state.id)) {
         state.summaryEl = null;
         state.summaryPill = null;
         state.summaryBellEl = null;
         state.summaryActivityEl = null;
         continue;
       }
-      this.projectSummariesEl.appendChild(this.buildSummaryRow(state));
+      this.projectRowsEl.appendChild(this.buildSummaryRow(state));
+    }
+    // A focused box stays while the person is in it, even once the last
+    // idle project turns busy, so it never vanishes under their typing.
+    this.projectFilterWrap.hidden = !plan.filterBox && document.activeElement !== this.projectFilter;
+    this.idleLine.hidden = !plan.idleLine;
+    this.idleLine.textContent = idleLineLabel(plan.idleCount, this.showIdleProjects);
+    this.idleLine.setAttribute("aria-expanded", String(this.showIdleProjects));
+    if (focusedId !== null) {
+      const again = this.summaryExpandButtons().find((b) => b.closest<HTMLElement>(".chappa-project-summary")?.dataset.projectId === String(focusedId));
+      if (again) again.focus();
+      else if (!this.projectFilterWrap.hidden) this.projectFilter.focus();
     }
     // Open/expand/close all pass through here: the bar's ring follows.
     this.renderProjectBar();
+  }
+
+  /** The collapsed open projects as the idle rule sees them. Active means
+   *  something of the project is in the ACTIVE list (a running command, a
+   *  terminal with news, an agent waiting), a terminal or agent of it is
+   *  live, or a bell landed on its row while collapsed. */
+  private projectRowsPlan(activeRows: ActiveRow[] = this.collectActiveRows()): ProjectRowsPlan {
+    const busy = new Set<number>();
+    for (const row of activeRows) if (row.projectId !== null) busy.add(row.projectId);
+    const candidates: ProjectRowCandidate[] = [];
+    for (const state of this.openProjects.values()) {
+      if (state.id === this.expandedProjectId) continue;
+      let active = busy.has(state.id) || state.bell;
+      if (!active) {
+        for (const entry of this.entries.values()) {
+          if ((entry.status === "starting" || entry.status === "running") && this.boundToProject(entry, state.id)) {
+            active = true;
+            break;
+          }
+        }
+      }
+      candidates.push({ id: state.id, name: this.projectLabel(state.id), active });
+    }
+    return planProjectRows({
+      candidates,
+      hideIdle: this.settings.get().sidebarHideIdleProjects,
+      showIdle: this.showIdleProjects,
+      filter: this.projectFilter.value,
+    });
+  }
+
+  private projectRowsSigOf(plan: ProjectRowsPlan): string {
+    return [plan.shown.join(","), plan.idleCount, plan.idleLine, plan.filterBox].join("|");
+  }
+
+  /** Rebuild the rows only when a project turned busy or idle (or the
+   *  setting changed): the ACTIVE pass calls this on every change, and a
+   *  rebuild for nothing would cost a running row its hover. */
+  private syncProjectRows(activeRows?: ActiveRow[]): void {
+    const plan = this.projectRowsPlan(activeRows);
+    if (this.projectRowsSigOf(plan) === this.projectRowsSig) return;
+    this.renderProjectSummaries();
+  }
+
+  /** The listed rows' expand buttons, top to bottom. A folded row is not
+   *  in the list at all, so keyboard movement never lands on one. */
+  private summaryExpandButtons(): HTMLButtonElement[] {
+    return [...this.projectRowsEl.querySelectorAll<HTMLButtonElement>(".chappa-project-summary-expand")];
+  }
+
+  /** The project whose row's expand button holds the keyboard, if any. */
+  private focusedSummaryId(): number | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.projectRowsEl.contains(active)) return null;
+    const id = active.closest<HTMLElement>(".chappa-project-summary")?.dataset.projectId;
+    return id === undefined ? null : Number(id);
+  }
+
+  /** In the filter box: Enter opens the first listed match, Escape clears
+   *  the text, Down arrow moves into the rows. */
+  private onProjectFilterKey(e: KeyboardEvent): void {
+    if (e.key === "Enter") {
+      const first = this.summaryExpandButtons()[0];
+      const id = first?.closest<HTMLElement>(".chappa-project-summary")?.dataset.projectId;
+      if (id === undefined) return;
+      e.preventDefault();
+      this.projectFilter.value = "";
+      this.expandProject(Number(id));
+    } else if (e.key === "Escape") {
+      if (this.projectFilter.value === "") return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.projectFilter.value = "";
+      this.renderProjectSummaries();
+    } else if (e.key === "ArrowDown") {
+      const first = this.summaryExpandButtons()[0];
+      if (!first) return;
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** Up and Down arrows move between the listed rows; Up from the first
+   *  goes back to the filter box when it shows. */
+  private onProjectRowsKey(e: KeyboardEvent): void {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const buttons = this.summaryExpandButtons();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    e.preventDefault();
+    const next = e.key === "ArrowDown" ? at + 1 : at - 1;
+    if (next >= 0 && next < buttons.length) buttons[next].focus();
+    else if (next < 0 && !this.projectFilterWrap.hidden) this.projectFilter.focus();
   }
 
   /** One collapsed project's one-line summary row: name + running-count pill
@@ -8234,6 +8394,8 @@ export class App {
     if (kind === "bell") state.bell = true;
     else state.activity = true;
     this.refreshProjectSummary(projectId);
+    // A bell on an idle project's folded row is attention: the row shows.
+    if (kind === "bell") this.syncProjectRows();
   }
 
   // --- the source views -------------------------------------------
@@ -8979,6 +9141,9 @@ export class App {
     // So does Needs you: its terminal rows are this section's attention.
     this.renderNeedsYou();
     const rows = this.collectActiveRows();
+    // A project that starts something shows its row at once; one whose
+    // last thing stopped folds away (unless it is the selected one).
+    this.syncProjectRows(rows);
     const multi = this.openProjects.size > 1;
     // "\u001f" (fields) / "\u001e" (rows) — the ESCAPE SEQUENCES, never literal control bytes
     // in source (the projectTermsSig rule) — separate fields and rows; none

@@ -3244,7 +3244,9 @@ const summaries = (root: HTMLElement): NodeListOf<HTMLElement> =>
 
 describe("App multi-project rail", () => {
   it("routes status, badges and lifecycle by (project, name) across a name collision", async () => {
-    const { calls, root, app } = await multiProject();
+    // Every open project keeps its row here: the test reads an idle row's
+    // count and its bell in place.
+    const { calls, root, app } = await multiProject({ settings: stubSettings({ sidebarHideIdleProjects: false }).store });
     await app.openProject(1); // auto-starts chappa-ai's `server` → term 1
     await FLUSH();
     await app.openProject(2); // auto-starts health's `server` → term 2
@@ -6349,10 +6351,11 @@ describe("App project switch: the pane follows the project", () => {
   const switcherText = (root: HTMLElement): string | null | undefined =>
     root.querySelector(".chappa-project-switcher")?.textContent;
   const emptyState = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-stack-empty")!;
-  /** Switch by clicking the collapsed project's summary row on the rail. */
+  /** Switch by clicking the project's chip in the selection bar (an idle
+   *  project has no row on the rail to click). */
   const switchTo = (root: HTMLElement, name: string): void => {
-    const row = [...summaries(root)].find((r) => r.querySelector(".chappa-project-summary-name")?.textContent === name);
-    click(row!);
+    const id = PROJECTS.find((p) => p.name === name)!.id;
+    click(root.querySelector<HTMLElement>(`.chappa-badge-bar-item[data-id="${id}"]`)!);
   };
   /** Whether keyboard focus sits inside terminal `id`'s pane. */
   const focusIn = (app: App, id: number): boolean => {
@@ -10066,5 +10069,157 @@ describe("App sidebar parts", () => {
     switcher.click();
     expect(menu.classList.contains("chappa-menu-up")).toBe(false);
     done();
+  });
+});
+
+describe("App projects part: idle projects fold away", () => {
+  const IDLE_PROJECTS: ipc.ProjectInfoDto[] = [
+    { id: 1, name: "alpha", path: "/p/alpha", icon: null, notificationLevel: null },
+    { id: 2, name: "beta", path: "/p/beta", icon: null, notificationLevel: null },
+    { id: 3, name: "gamma", path: "/p/gamma", icon: null, notificationLevel: null },
+  ];
+  // One command that does not start on open: every project opens idle.
+  const IDLE_PROCESSES: ipc.ProjectProcessDto[] = [{ ...COLLIDING_PROCESSES[0], autoStart: false }];
+
+  /** Three open idle projects, the last one (gamma) selected. */
+  async function threeOpen(stored: Partial<Settings> = {}) {
+    const settings = stubSettings(stored);
+    const r = await multiProject({ projects: IDLE_PROJECTS, processes: IDLE_PROCESSES, settings: settings.store });
+    for (const id of [1, 2, 3]) {
+      await r.app.openProject(id);
+      await FLUSH();
+    }
+    const appAny = r.app as unknown as {
+      applyProcessStatus: (p: ipc.ProjectProcessStatusEvent) => void;
+      aggregateBadge: (projectId: number, kind: "bell" | "activity") => void;
+    };
+    return { ...r, settings, appAny };
+  }
+  const listed = (root: HTMLElement): string[] =>
+    [...summaries(root)].map((r) => r.querySelector(".chappa-project-summary-name")?.textContent ?? "");
+  const idleLine = (root: HTMLElement) => root.querySelector<HTMLButtonElement>(".chappa-project-idle-line")!;
+  const filterWrap = (root: HTMLElement) => root.querySelector<HTMLElement>(".chappa-project-filter-wrap")!;
+  const filterBox = (root: HTMLElement) => root.querySelector<HTMLInputElement>(".chappa-project-filter")!;
+  const chip = (root: HTMLElement, id: number) =>
+    root.querySelector<HTMLButtonElement>(`.chappa-badge-bar-item[data-id="${id}"]`)!;
+  const typeFilter = (root: HTMLElement, text: string): void => {
+    filterBox(root).value = text;
+    filterBox(root).dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const key = (el: HTMLElement, k: string): void => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  };
+
+  it("hides the idle projects by default behind an N idle projects line", async () => {
+    const { root, app } = await threeOpen();
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).hidden).toBe(false);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    expect(filterWrap(root).hidden).toBe(false);
+    // The selected project shows in full though nothing of it runs.
+    expect(root.querySelector<HTMLElement>(".chappa-project-section")!.style.display).not.toBe("none");
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("gamma");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("shows the selected idle project, and folds it once another is selected", async () => {
+    const { root, app } = await threeOpen();
+    click(chip(root, 1));
+    await FLUSH();
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("alpha");
+    // Gamma is no longer selected and runs nothing: it folds with beta.
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the filter box reveals an idle project by name, and Enter selects it", async () => {
+    const { root, app } = await threeOpen();
+    typeFilter(root, "  ALP ");
+    expect(listed(root)).toEqual(["alpha"]);
+    // The idle line steps aside while a filter is typed; the box stays.
+    expect(idleLine(root).hidden).toBe(true);
+    expect(filterWrap(root).hidden).toBe(false);
+    typeFilter(root, "zzz");
+    expect(listed(root)).toEqual([]);
+    expect(filterWrap(root).hidden).toBe(false);
+    typeFilter(root, "be");
+    key(filterBox(root), "Enter");
+    await FLUSH();
+    expect(root.querySelector(".chappa-project-name")?.textContent).toBe("beta");
+    expect(filterBox(root).value).toBe("");
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the N idle projects line unfolds and folds them, and arrows skip folded rows", async () => {
+    const { root, app, appAny } = await threeOpen();
+    click(idleLine(root));
+    expect(listed(root)).toEqual(["alpha", "beta"]);
+    expect(idleLine(root).textContent).toBe("Hide 2 idle projects");
+    expect(idleLine(root).getAttribute("aria-expanded")).toBe("true");
+    click(idleLine(root));
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+
+    // Folded again, only a busy row is listed, so the arrows stay on it.
+    appAny.applyProcessStatus({ project_id: 2, name: "server", status: "running", exit_code: null, term_id: null });
+    expect(listed(root)).toEqual(["beta"]);
+    filterBox(root).focus();
+    key(filterBox(root), "ArrowDown");
+    const betaExpand = summaries(root)[0].querySelector<HTMLButtonElement>(".chappa-project-summary-expand")!;
+    expect(document.activeElement).toBe(betaExpand);
+    key(betaExpand, "ArrowDown");
+    expect(document.activeElement).toBe(betaExpand);
+    key(betaExpand, "ArrowUp");
+    expect(document.activeElement).toBe(filterBox(root));
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("with the setting off every open project is listed, as before", async () => {
+    const { root, app, settings } = await threeOpen({ sidebarHideIdleProjects: false });
+    expect(listed(root)).toEqual(["alpha", "beta"]);
+    expect(idleLine(root).hidden).toBe(true);
+    expect(filterWrap(root).hidden).toBe(true);
+    // Turning it on folds them at once.
+    await settings.store.update({ sidebarHideIdleProjects: true });
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).hidden).toBe(false);
+    await settings.store.update({ sidebarHideIdleProjects: false });
+    expect(listed(root)).toEqual(["alpha", "beta"]);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a project that starts something shows at once, and folds when it stops", async () => {
+    const { root, app, appAny } = await threeOpen();
+    appAny.applyProcessStatus({ project_id: 1, name: "server", status: "starting", exit_code: null, term_id: null });
+    expect(listed(root)).toEqual(["alpha"]);
+    expect(idleLine(root).textContent).toBe("1 idle project");
+    appAny.applyProcessStatus({ project_id: 1, name: "server", status: "running", exit_code: null, term_id: null });
+    expect(listed(root)).toEqual(["alpha"]);
+    expect(summaries(root)[0].querySelector(".chappa-project-pill")?.textContent).toBe("1/1");
+    appAny.applyProcessStatus({ project_id: 1, name: "server", status: "stopped", exit_code: 0, term_id: null });
+    expect(listed(root)).toEqual([]);
+    expect(idleLine(root).textContent).toBe("2 idle projects");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a project that needs attention shows, and its bell is on the row", async () => {
+    const { root, app, appAny } = await threeOpen();
+    appAny.aggregateBadge(2, "bell");
+    expect(listed(root)).toEqual(["beta"]);
+    expect(summaries(root)[0].querySelector<HTMLElement>(".chappa-rail-bell")!.style.display).toBe("inline");
+    // Mere hidden output is not attention: the row stays folded.
+    appAny.aggregateBadge(1, "activity");
+    expect(listed(root)).toEqual(["beta"]);
+    panelDispose(app);
+    root.remove();
   });
 });

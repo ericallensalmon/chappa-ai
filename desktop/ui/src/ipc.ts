@@ -1222,6 +1222,10 @@ export interface SettingsDto {
   /** Which sidebar part sits on top while both show (default
    *  "projects-first"). FRONTEND-ONLY consumer. */
   sidebarOrder: SidebarOrder;
+  /** The projects part lists only open projects with something running or
+   *  needing attention, plus the selected one; the rest fold behind an
+   *  "N idle projects" line. Default true. FRONTEND-ONLY consumer. */
+  sidebarHideIdleProjects: boolean;
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
