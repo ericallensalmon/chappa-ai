@@ -712,7 +712,8 @@ fn compute_drift(
     out
 }
 
-/// The Environment view's alert per drifted component.
+/// The Environment view's alert per drifted component, marked as drift so
+/// the app keeps one standing notice per stack rather than one per poll.
 pub fn drift_alerts(facts: &WorkFacts) -> Vec<Value> {
     facts
         .drift
@@ -722,6 +723,7 @@ pub fn drift_alerts(facts: &WorkFacts) -> Vec<Value> {
                 "text": format!("{} ({})", d.line(), d.item),
                 "severity": "warn",
                 "componentId": d.component,
+                "kind": "drift",
             })
         })
         .collect()

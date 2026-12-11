@@ -256,6 +256,16 @@ pub struct Run {
         deserialize_with = "lenient"
     )]
     pub stopped_by: Option<StopEnd>,
+    /// The row's name as the program last titled it (status symbols
+    /// taken off), kept when the run ends so a stopped row still reads
+    /// the way the live one did instead of falling back to the tool name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The run ended because the app went away (it quit, crashed or was
+    /// killed) rather than because the program exited or someone stopped
+    /// it: what an offer to resume after a restart is built from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
 }
 
 /// A stored summary: a string, or the `text` of an object an earlier build
@@ -291,6 +301,8 @@ impl Run {
             summary_source: None,
             session: None,
             stopped_by: None,
+            title: None,
+            interrupted: false,
         }
     }
 
@@ -359,6 +371,13 @@ impl Run {
         self.summary_source = Some(source);
     }
 
+    /// The app quit while the run was still going: stopped, and marked as
+    /// cut off by the app rather than ended on purpose.
+    pub fn interrupt(&mut self, ended_at_ms: u64) {
+        self.stop(ended_at_ms);
+        self.interrupted = true;
+    }
+
     /// True while no end has been recorded — the only state a late fact may
     /// still land on.
     pub fn is_open(&self) -> bool {
@@ -379,6 +398,7 @@ impl Run {
         self.status = ProcessStatus::Exited;
         self.exit_code = None;
         self.success = None;
+        self.interrupted = true;
         true
     }
 
@@ -397,6 +417,8 @@ impl Run {
             summary_source: self.summary_source,
             session: self.session.clone(),
             stopped_by: self.stopped_by,
+            title: self.title.clone(),
+            interrupted: self.interrupted,
         }
     }
 }
@@ -434,6 +456,16 @@ pub struct RunHead {
         deserialize_with = "lenient"
     )]
     pub stopped_by: Option<StopEnd>,
+    /// The row's name as the program last titled it (status symbols
+    /// taken off), kept when the run ends so a stopped row still reads
+    /// the way the live one did instead of falling back to the tool name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The run ended because the app went away (it quit, crashed or was
+    /// killed) rather than because the program exited or someone stopped
+    /// it: what an offer to resume after a restart is built from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
 }
 
 /// The outcome of applying a late fact to a record's current run.
@@ -694,6 +726,52 @@ mod tests {
             working_dir: None,
             last_run: None,
         }
+    }
+
+    /// A run the app's crash cut off, and one its quit stopped, are both
+    /// marked interrupted; a run the program ended or someone stopped is
+    /// not, and the mark survives a save and a load.
+    #[test]
+    fn only_runs_the_app_cut_off_are_marked_interrupted() {
+        let mut crashed = Run::begin("r1", 1, TailKind::Text);
+        assert!(crashed.reconcile_crash());
+        assert!(crashed.interrupted);
+        let mut quit = Run::begin("r2", 1, TailKind::Text);
+        quit.interrupt(5);
+        assert!(quit.interrupted);
+        assert_eq!(quit.status, ProcessStatus::Stopped);
+        assert_eq!(quit.ended_at_ms, Some(5));
+
+        let mut stopped = Run::begin("r3", 1, TailKind::Text);
+        stopped.stop(5);
+        let mut exited = Run::begin("r4", 1, TailKind::Text);
+        exited.finish(5, Some(0), true, vec![]);
+        let mut cleanly = Run::begin("r5", 1, TailKind::Text);
+        cleanly.stop_cleanly(5, StopEnd::Interrupt, None, None, vec![]);
+        for run in [&stopped, &exited, &cleanly] {
+            assert!(!run.interrupted, "{}", run.run_uuid);
+        }
+        // A finished run is not reconciled again, so it is not marked.
+        assert!(!exited.reconcile_crash());
+        assert!(!exited.interrupted);
+
+        let text = serde_json::to_string(&quit).unwrap();
+        let back: Run = serde_json::from_str(&text).unwrap();
+        assert!(back.interrupted && back.head().interrupted);
+        // A run stored before the mark existed reads as not interrupted.
+        let plain = serde_json::to_string(&stopped).unwrap();
+        assert!(!plain.contains("interrupted"), "{plain}");
+    }
+
+    /// The last title rides on the stored run and its head.
+    #[test]
+    fn a_run_keeps_its_last_title() {
+        let mut run = Run::begin("r1", 1, TailKind::Text);
+        assert!(run.head().title.is_none());
+        run.title = Some("Fixing the parser".into());
+        run.stop(2);
+        let back: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+        assert_eq!(back.head().title.as_deref(), Some("Fixing the parser"));
     }
 
     /// An absent level key keeps the stored level; `null` clears it; a

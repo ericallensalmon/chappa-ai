@@ -17,6 +17,7 @@ import { readCollapsed, writeCollapsed } from "../sidebar_sections";
 import { actionButtonState, outcomeText, runAction, type ActionButtonState } from "../source_actions";
 import type { ActionTarget } from "./needs_you";
 import type { Chip, FreshnessSummary, NeedsUpdate } from "./prs_model";
+import { refreshButton, type RefreshButton } from "./refresh";
 
 /** What a source view needs from the app. */
 export interface SourceViewDeps {
@@ -56,6 +57,10 @@ export interface SourceViewDeps {
   /** What an alert's fix needs beyond the source's own actions
    *  (Environment only): absent, command and machine fixes show no button. */
   fixes?: AlertFixDeps;
+  /** Poll the views feeding this page now (the header's Refresh); answers
+   *  whether a poll is running for it (false: nothing was due, or it
+   *  failed and said so). Absent: the page has no Refresh. */
+  refresh?(): Promise<boolean>;
 }
 
 /** The app's side of an alert's fix: the existing ways to start a command
@@ -189,6 +194,10 @@ export function injectSourceViewStyles(): void {
   document.head.appendChild(el);
 }
 
+/** How long a Refresh that got a poll going keeps spinning while the page
+ *  has not yet heard that the poll started. */
+export const REFRESH_START_GRACE_MS = 3000;
+
 /** "as of 3 min ago · refreshing", or why there is no as-of yet. */
 export function freshnessText(f: FreshnessSummary, now: number): string {
   const ms = f.asOf ? Date.parse(f.asOf) : NaN;
@@ -274,6 +283,8 @@ export interface Subpage {
   readonly sourceId?: string;
   /** What the page shows is no longer reported. */
   gone?(): boolean;
+  /** Fetch the page again now (the view's Refresh, while it is on top). */
+  refresh?(): Promise<void>;
 }
 
 /** The page frame every view uses: the back arrow and the view's name, a
@@ -299,8 +310,23 @@ export class ViewFrame {
   /** A level inside the view itself (a work item's detail) that Escape
    *  closes before the view; answers whether it closed one. */
   private innerBack: (() => boolean) | null = null;
+  /** The header's Refresh, when the page has one. */
+  readonly refreshBtn: RefreshButton | null = null;
+  /** A Refresh asked for and not answered yet. */
+  private refreshAsked = false;
+  /** A Refresh got a poll going that no paint has shown running yet: when
+   *  that wait ends. */
+  private refreshStartBy = 0;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Whether the sources said, at the last paint, that a poll runs. */
+  private polling = false;
 
-  constructor(readonly name: string, view: string, private readonly onClose: () => void) {
+  constructor(
+    readonly name: string,
+    view: string,
+    private readonly onClose: () => void,
+    private readonly refresh?: () => Promise<boolean>,
+  ) {
     injectSourceViewStyles();
     this.host = document.createElement("div");
     this.host.className = "chappa-panel-host chappa-source-view";
@@ -314,7 +340,12 @@ export class ViewFrame {
     this.headerSlot.className = "chappa-sv-header-slot";
     this.fresh = document.createElement("span");
     this.fresh.className = "chappa-sv-fresh";
-    header.append(this.headerSlot, this.fresh);
+    header.append(this.headerSlot);
+    if (refresh) {
+      this.refreshBtn = refreshButton(() => void this.refreshNow());
+      header.append(this.refreshBtn.el);
+    }
+    header.append(this.fresh);
     this.header = mountPageHeader(header, { title: name, backTo: "the workspace", onBack: () => this.onClose() });
     const body = document.createElement("div");
     body.className = "chappa-sv-body";
@@ -337,6 +368,9 @@ export class ViewFrame {
   /** The freshness line, its errors and notices, and the needs-update
    *  banners; untouched when nothing changed. */
   paintStatus(f: FreshnessSummary, needsUpdate: NeedsUpdate[], now: number): void {
+    this.polling = f.refreshing;
+    if (f.refreshing) this.refreshStartBy = 0;
+    this.paintSpinner();
     const text = freshnessText(f, now);
     const sig = JSON.stringify([text, f.errors, f.notices, needsUpdate]);
     if (sig === this.sig) return;
@@ -356,7 +390,7 @@ export class ViewFrame {
       if (targets.length === 0) return;
       this.headerCell = new ActionsCell(deps);
       this.headerCell.el.classList.add("chappa-sv-header-actions");
-      this.fresh.before(this.headerCell.el);
+      (this.refreshBtn?.el ?? this.fresh).before(this.headerCell.el);
     }
     this.headerCell.load(targets, version);
   }
@@ -379,6 +413,47 @@ export class ViewFrame {
 
   setInnerBack(fn: (() => boolean) | null): void {
     this.innerBack = fn;
+  }
+
+  /** Refresh what is on screen: the page drilled into on top, when it can
+   *  fetch itself again, else the views feeding this page. The button spins
+   *  from the click until the poll it started has answered. */
+  async refreshNow(): Promise<void> {
+    const top = this.pages[this.pages.length - 1];
+    if (top) {
+      await top.refresh?.();
+      return;
+    }
+    if (!this.refresh || this.refreshAsked) return;
+    this.refreshAsked = true;
+    this.paintSpinner();
+    let started = false;
+    try {
+      started = await this.refresh();
+    } finally {
+      this.refreshAsked = false;
+    }
+    // The poll's start reaches the page as an event of its own, a moment
+    // after the answer: keep spinning until it does, or briefly at most.
+    if (started && !this.polling) {
+      this.refreshStartBy = Date.now() + REFRESH_START_GRACE_MS;
+      if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
+      this.refreshTimer = setTimeout(() => {
+        this.refreshTimer = null;
+        this.refreshStartBy = 0;
+        this.paintSpinner();
+      }, REFRESH_START_GRACE_MS);
+    }
+    this.paintSpinner();
+  }
+
+  /** Whether the header's Refresh shows a refresh running. */
+  get refreshing(): boolean {
+    return this.refreshAsked || this.polling || this.refreshStartBy > Date.now();
+  }
+
+  private paintSpinner(): void {
+    this.refreshBtn?.setSpinning(this.refreshing);
   }
 
   /** The pages drilled into, the top one last. */
@@ -431,6 +506,8 @@ export class ViewFrame {
 
   dispose(): void {
     this.clearSubpages();
+    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
     this.host.removeEventListener("keydown", this.onKeydown);
     this.host.remove();
   }

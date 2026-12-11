@@ -57,6 +57,35 @@ impl Args {
         Ok(Self(Value::Object(map)))
     }
 
+    /// Why a request does not fit a route that takes `accepted` (field
+    /// names, a trailing `?` marking optional ones): the first key it sent
+    /// that the route does not take, and the ones it does — or `None`.
+    /// Both transports are read: the query string's keys, and the JSON
+    /// body's keys when the body is an object (any other body is left to
+    /// the handler's own answer). A route reads its fields by name, so a
+    /// misnamed one (`description` for a todo's `body`) would otherwise be
+    /// dropped without a word and the caller would get something other
+    /// than what it asked for.
+    pub(crate) fn unknown_field(query: &str, body: &str, accepted: &[&str]) -> Option<String> {
+        let takes: Vec<&str> = accepted.iter().map(|f| f.trim_end_matches('?')).collect();
+        let from_query = query
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .map(|pair| percent_decode(pair.split_once('=').map_or(pair, |(k, _)| k)));
+        let from_body: Vec<String> = match serde_json::from_str::<Value>(body) {
+            Ok(Value::Object(map)) => map.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        let unknown = from_query
+            .chain(from_body)
+            .find(|k| !takes.contains(&k.as_str()))?;
+        Some(if takes.is_empty() {
+            format!("unknown field `{unknown}`; this route accepts no fields")
+        } else {
+            format!("unknown field `{unknown}`; accepted: {}", takes.join(", "))
+        })
+    }
+
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         self.0.get(key).filter(|v| !v.is_null())
     }
@@ -300,8 +329,7 @@ pub fn scratchpad_overwrite(
 pub fn scratchpad_read(state: &ControlState, params: &Params, query: &str, body: &str) -> Resp {
     run(query, body, |a| {
         let id = record(params)?;
-        let heading = a.str("section_heading").or_else(|| a.str("heading"));
-        let mode = ReadMode::parse(a.str("mode"), heading)?;
+        let mode = ReadMode::parse(a.str("mode"), a.str("section_heading"))?;
         state.coordination.scratchpad_read(
             id,
             &mode,

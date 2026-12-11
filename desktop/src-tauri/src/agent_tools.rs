@@ -54,20 +54,22 @@
 //! ```json
 //! {"hooks": {
 //!   "SessionStart": [{"hooks": [
-//!     {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 5}]}],
+//!     {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 2}]}],
 //!   "UserPromptSubmit": [{"hooks": [
-//!     {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 5}]}]}}
+//!     {"type": "command", "command": "\"/abs/path/chappa-ai-mcp\" session-hook", "timeout": 2}]}]}}
 //! ```
 //!
 //! and such a tool runs with `--settings <that file>` at the front of its
 //! args and `session_capture: announced`. Claude merges a `--settings` file
 //! with the user's own settings (hooks from every source run) and fires
 //! `SessionStart` on launch, `--resume`, `/clear` and compaction; the hook
-//! posts the id to `POST /processes/{id}/session` for the process named by
-//! `CHAPPA_AI_PROCESS_ID`, and each report replaces the last. The same
-//! command, run as the `UserPromptSubmit` hook, reports each prompt Claude
-//! accepts (`POST /processes/{id}/prompt_submitted`), which is how a message
-//! the app typed into the session is known to have been sent. The flag is
+//! reports the id to `POST /processes/{id}/hook_report` for the process
+//! named by `CHAPPA_AI_PROCESS_ID`, and each report replaces the last. The
+//! same command, run as the `UserPromptSubmit` hook, reports each prompt
+//! Claude accepts, which is how a message the app typed into the session is
+//! known to have been sent. The app answers those reports before it handles
+//! them, so the hook is done in well under a second even when the app is
+//! busy. The flag is
 //! ordinary visible argv: the store adds it once to a host-runtime claude
 //! tty tool still on the `json` capture (which captures nothing on a tty),
 //! on load and when such a tool is first saved, and a tool whose
@@ -940,9 +942,12 @@ fn detect_model(args: &[String]) -> Option<String> {
 pub const CLAUDE_HOOKS_FILE: &str = "claude-hooks.json";
 /// Claude Code's flag for an additional settings file.
 pub const SETTINGS_FLAG: &str = "--settings";
-/// The hook's timeout in seconds, as Claude Code enforces it. The hook
-/// itself gives up well before.
-pub const SESSION_HOOK_TIMEOUT_S: u64 = 5;
+/// The hook's timeout in seconds, as Claude Code enforces it: Claude holds
+/// the prompt until the hook is done, so a hook that hangs can cost the
+/// person no more than this. The hook itself gives up within a second. A
+/// hooks file written with another value is rewritten at the next start
+/// (see [`write_claude_hooks`]).
+pub const SESSION_HOOK_TIMEOUT_S: u64 = 2;
 
 /// Whether `args` point Claude at the app's own hooks file (`--settings`
 /// followed by a path named [`CLAUDE_HOOKS_FILE`]).
@@ -2136,7 +2141,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         let hook = &value["hooks"]["SessionStart"][0]["hooks"][0];
         assert_eq!(hook["type"], "command");
-        assert_eq!(hook["timeout"], 5);
+        assert_eq!(hook["timeout"], 2);
         assert_eq!(
             hook["command"],
             session_hook_command(&binary, cfg!(windows))
@@ -2166,6 +2171,14 @@ mod tests {
             std::fs::metadata(&file).unwrap().modified().unwrap(),
             before
         );
+
+        // A file an earlier version wrote with a longer timeout is brought
+        // up to date at the next start.
+        let longer = text.replace("\"timeout\": 2", "\"timeout\": 5");
+        assert_ne!(longer, text);
+        std::fs::write(&file, &longer).unwrap();
+        write_claude_hooks(dir.path(), Some(&binary)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 
         // No binary: the file stays (a tool carrying --settings still
         // starts) but holds no hooks, and there is nothing to point at.

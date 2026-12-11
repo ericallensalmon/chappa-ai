@@ -153,7 +153,10 @@ export interface TerminalApi {
     req: ipc.SpawnAgentRequestDto,
     frames: ipc.Channel<ArrayBuffer | number[]>,
     launchAnyway?: string | null,
+    startInHome?: boolean,
   ): Promise<ipc.SpawnAgentResponseDto>;
+  /** The folder a workspace agent starts in when none is chosen. */
+  agentStartFolder?(): Promise<string | null>;
   /** One user message to a json-transport agent; the receipt is
    *  the CLI's next `turn_started`. */
   sendAgentInput(id: number, text: string, waitMs?: number): Promise<ipc.TurnReceiptDto>;
@@ -177,6 +180,9 @@ export interface TerminalApi {
     frames: ipc.Channel<ArrayBuffer | number[]>,
     sessionId?: string,
   ): Promise<ipc.ResumeRecordDto>;
+  /** The sessions an agent record's tool keeps for its folder, with the id
+   *  its last run saved (the session picker reads it). */
+  agentSessions?(recordId: string): Promise<ipc.AgentSessionsDto>;
   /** Remove a record and its run history (an attached terminal is closed
    *  first). */
   removeRecord(recordId: string): Promise<ipc.RemoveRecordDto>;
@@ -239,13 +245,15 @@ export const tauriApi: TerminalApi = {
   upsertAgentTool: (tool) => ipc.upsertAgentTool(tool),
   deleteAgentTool: (id) => ipc.deleteAgentTool(id),
   parseAgentCommand: (line) => ipc.parseAgentCommand(line),
-  spawnAgent: (req, frames, launchAnyway) => ipc.spawnAgent(req, frames, launchAnyway),
+  spawnAgent: (req, frames, launchAnyway, startInHome) => ipc.spawnAgent(req, frames, launchAnyway, startInHome),
+  agentStartFolder: () => ipc.agentStartFolder(),
   sendAgentInput: (id, text, waitMs) => ipc.sendAgentInput(id, text, waitMs),
   getAgentEvents: (id, since) => ipc.getAgentEvents(id, since),
   listRecords: () => ipc.listRecords(),
   getRecordRuns: (recordId, limit) => ipc.getRecordRuns(recordId, limit),
   startRecord: (recordId, frames) => ipc.startRecord(recordId, frames),
   resumeRecord: (recordId, frames, sessionId) => ipc.resumeRecord(recordId, frames, sessionId),
+  agentSessions: (recordId) => ipc.agentSessions(recordId),
   removeRecord: (recordId) => ipc.removeRecord(recordId),
   updateAgentRecord: (recordId, patch) => ipc.updateAgentRecord(recordId, patch),
 };
@@ -371,6 +379,12 @@ export function rendererFromQuery(): RendererKind {
  *  right and bottom get whatever part of a cell is left over, which is
  *  often nothing: text then runs into the pane's edge. */
 export const TERM_INSET = 6;
+
+/** How long a pane stays hidden before its WebGL context and every GPU
+ *  object it holds are released. Switching back within this window is
+ *  instant; after it the pane rebuilds its pipeline on reveal (a FULL frame
+ *  repaints it), so terminals nobody is looking at hold no GPU memory. */
+export const HIDDEN_GL_RELEASE_MS = 30_000;
 
 /** Grid from a container size at the given cell metrics (CSS px). `inset`
  *  is taken off each of the four sides before the cells are counted, so the
@@ -504,9 +518,12 @@ export class TerminalPanel {
   private hidden = false;
   /** Not the active panel = the third hidden condition. */
   private active = true;
-  /** GL context released for the >8-context LRU; rendering is
-   *  skipped until restoreGlContext recreates the pipeline. */
+  /** GL context released (the >8-context LRU, or hidden longer than
+   *  HIDDEN_GL_RELEASE_MS); rendering is skipped until restoreGlContext
+   *  recreates the pipeline. */
   private glReleased = false;
+  /** Pending release of a hidden pane's GL context. */
+  private hiddenReleaseTimer: ReturnType<typeof setTimeout> | null = null;
   /** Local resync counter (seq gaps + decode failures) for the HUD. */
   private resyncs = 0;
   private ro: ResizeObserver | null = null;
@@ -755,9 +772,37 @@ export class TerminalPanel {
       !this.active;
     if (nowHidden === this.hidden) return;
     this.hidden = nowHidden;
-    if (!nowHidden && this.termId >= 0) {
+    if (nowHidden) {
+      if (!this.glReleased) this.renderer.setHidden?.(true);
+      this.scheduleHiddenRelease();
+      return;
+    }
+    this.cancelHiddenRelease();
+    if (this.glReleased) {
+      // Rebuilds the pipeline and requests the FULL that repaints it.
+      this.restoreGlContext();
+      return;
+    }
+    this.renderer.setHidden?.(false);
+    if (this.termId >= 0) {
       this.lastSeq = null;
       void this.api.requestFull(this.termId);
+    }
+  }
+
+  private scheduleHiddenRelease(): void {
+    if (this.glReleased || !(this.renderer instanceof WebGLRenderer)) return;
+    this.cancelHiddenRelease();
+    this.hiddenReleaseTimer = setTimeout(() => {
+      this.hiddenReleaseTimer = null;
+      if (this.hidden) this.releaseGlContext();
+    }, HIDDEN_GL_RELEASE_MS);
+  }
+
+  private cancelHiddenRelease(): void {
+    if (this.hiddenReleaseTimer !== null) {
+      clearTimeout(this.hiddenReleaseTimer);
+      this.hiddenReleaseTimer = null;
     }
   }
 
@@ -1077,6 +1122,9 @@ export class TerminalPanel {
     if (this.rendererKind !== "gl" || !this.glReleased) return;
     this.renderer = this.buildRenderer("gl");
     this.renderer.focus(true);
+    // Restored while still off screen (activation runs this before the
+    // hidden flag flips): the new pipeline waits, drawing nothing.
+    if (this.hidden) this.renderer.setHidden?.(true);
     this.glReleased = false;
     if (this.termId >= 0) {
       this.lastSeq = null;
@@ -1184,6 +1232,7 @@ export class TerminalPanel {
     this.input.destroy();
     this.lookUnbind();
     this.settingsUnbind();
+    this.cancelHiddenRelease();
     if (!this.glReleased) this.renderer.dispose();
     this.hud.dispose();
     this.searchBar.dispose();

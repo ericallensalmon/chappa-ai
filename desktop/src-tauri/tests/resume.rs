@@ -1056,3 +1056,96 @@ fn session_and_resume_routes_answer_typed_outcomes() {
     assert!(w.screen(resumed).contains("resumed ses-named"));
     w.registry.close(resumed);
 }
+
+/// The Claude session hook, run against the real control surface: the app
+/// takes each report at once and records it after, so the session id still
+/// reaches the record, and a prompt report naming an id the app never heard
+/// of (its session report was lost while the app could not answer) records
+/// that id too. The same id again changes nothing.
+#[test]
+fn the_session_hooks_reports_reach_the_record_and_a_lost_one_is_made_good() {
+    use chappa_ai_mcp::session_hook::{run, HookOutcome, CONNECT_TIMEOUT, IO_TIMEOUT};
+    let w = world();
+    let (program, args) = lingering_tool();
+    let tool = w.tool(
+        "hooked",
+        program,
+        [args, vec!["probe".into()]].concat(),
+        SessionCapture::Announced,
+        vec![],
+    );
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+    let addr = server.server_addr().to_string();
+    let token = "t0ken-for-tests".to_owned();
+    let state = ControlState {
+        registry: w.registry.clone(),
+        records: w.records.clone(),
+        agent_tools: w.tools.clone(),
+        settings: w.settings.clone(),
+        projects: w.projects.clone(),
+        ..ControlState::default()
+    };
+    let t = token.clone();
+    std::thread::spawn(move || control_http::serve(server, state, t));
+    let (status, spawned) = http(
+        &addr,
+        "POST",
+        "/agents",
+        &token,
+        None,
+        &json!({"agent_tool_id": tool.id, "name": "hooked"}).to_string(),
+    );
+    assert_eq!(status, 200, "{spawned}");
+    let record_id = spawned["record_id"].as_str().unwrap().to_owned();
+    let term = spawned["process_id"].as_u64().unwrap();
+
+    let client = chappa_ai_mcp::Client::new(
+        format!("http://{addr}"),
+        chappa_ai_mcp::TokenSource::Literal(token.clone()),
+    )
+    .with_timeouts(CONNECT_TIMEOUT, IO_TIMEOUT);
+    let started =
+        r#"{"session_id":"ses-start","hook_event_name":"SessionStart","source":"startup"}"#;
+    assert_eq!(
+        run(Some(term), &client, &mut started.as_bytes()),
+        HookOutcome::Reported
+    );
+    wait_until(|| (w.session(&record_id)?.session_id == "ses-start").then_some(()));
+
+    // `/clear` began a new conversation and its session report never
+    // arrived: the next accepted prompt names it.
+    let prompt =
+        r#"{"session_id":"ses-after-clear","hook_event_name":"UserPromptSubmit","prompt":"x"}"#;
+    assert_eq!(
+        run(Some(term), &client, &mut prompt.as_bytes()),
+        HookOutcome::PromptReported
+    );
+    wait_until(|| (w.session(&record_id)?.session_id == "ses-after-clear").then_some(()));
+    wait_until(|| (w.registry.submit_count(term as u32) == 1).then_some(()));
+    let captured = w.session(&record_id).unwrap();
+    assert_eq!(captured.source, SessionSource::Mcp);
+
+    // The same id with the next prompt is not news: the saved one stays as
+    // it was learned.
+    assert_eq!(
+        run(Some(term), &client, &mut prompt.as_bytes()),
+        HookOutcome::PromptReported
+    );
+    wait_until(|| (w.registry.submit_count(term as u32) == 2).then_some(()));
+    assert_eq!(
+        w.session(&record_id).unwrap().captured_at_ms,
+        captured.captured_at_ms
+    );
+
+    // A malformed report is refused before it is queued.
+    let (status, body) = http(
+        &addr,
+        "POST",
+        &format!("/processes/{term}/hook_report"),
+        &token,
+        None,
+        r#"{"event": "session_start"}"#,
+    );
+    assert_eq!(status, 400, "{body}");
+    w.registry.close(term as u32);
+}

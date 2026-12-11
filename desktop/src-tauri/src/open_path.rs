@@ -9,8 +9,9 @@
 //!    create it, and a directory goes to the file manager instead.
 //! 2. [`open_in_editor`] opens it: the `editorCommand` setting's template, or,
 //!    when the template is empty, the OS default handler for a passive file
-//!    type (a document or an image) and the file manager, with the file
-//!    selected, for anything else.
+//!    type (a document or an image), on Windows the type's Edit action for
+//!    anything else that has one, and the file manager, with the file
+//!    selected, for the rest.
 //!
 //! Container agents print container paths; [`parse_mounts`] reads the bind
 //! mounts off `docker inspect` so the webview can map those paths back to the
@@ -138,29 +139,32 @@ pub fn resolve_path(app: tauri::AppHandle, base: Option<String>, text: String) -
 
 /// Open `path` at `line`/`col` (both default to 1). A directory opens in the
 /// file manager. A file opens with the `editorCommand` template; when the
-/// template is empty, a passive file type opens with the OS default handler
-/// and anything else is shown selected in its folder (see
-/// [`default_open_refusal`]). The editor is started
+/// template is empty, a passive file type opens with the OS default handler,
+/// on Windows any other type opens with its Edit action when it has one, and
+/// everything else is shown selected in its folder (see
+/// [`default_open_refusal`] and [`open_with_shell`]). The editor is started
 /// detached and never waited on; the error text names what went wrong
 /// (missing file, a program that would not start, a refused default open).
+/// `Ok(Some(note))` is a fallback the person should hear about: the file was
+/// shown in its folder instead of opened.
 #[tauri::command]
 pub fn open_in_editor(
     settings: State<'_, SettingsState>,
     path: String,
     line: Option<u32>,
     col: Option<u32>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let target = Path::new(&path);
     let meta = std::fs::metadata(target).map_err(|_| format!("not found: {path}"))?;
     if meta.is_dir() {
-        return open_with_os(target, PathKind::Dir);
+        return open_with_shell(&SystemShell, target, PathKind::Dir, EDIT_VERB_FALLBACK);
     }
     let template = settings.snapshot().editor_command;
     if template.trim().is_empty() {
-        return open_with_os(target, PathKind::File);
+        return open_with_shell(&SystemShell, target, PathKind::File, EDIT_VERB_FALLBACK);
     }
     let argv = editor_argv(&template, &path, line.unwrap_or(1), col.unwrap_or(1));
-    spawn_detached(&argv)
+    spawn_detached(&argv).map(|()| None)
 }
 
 // --- the editor template ------------------------------------------------------
@@ -351,29 +355,192 @@ fn has_trailing_dot_or_space(path: &Path) -> bool {
         .is_some_and(|n| n.ends_with('.') || n.ends_with(' '))
 }
 
-/// With no editor configured: hand `path` to the OS default handler when it
-/// is passive (a directory opens in the file manager), else show it
-/// selected in its folder (Explorer's select, Finder's reveal, the file
-/// manager on the parent directory elsewhere). A name ending in a dot or a
-/// space is refused outright: what it names is not what it reads as.
-/// Show `dir` in the OS file manager.
-pub fn open_folder(dir: &Path) -> Result<(), String> {
-    open_with_os(dir, PathKind::Dir)
+/// The one shell verb a file link may invoke on a type outside the passive
+/// list: the action behind right-click ▸ Edit, which opens an editor on the
+/// file and never runs it. A constant, never text read from the file, the
+/// output or the file type's registration, so nothing can swap in `open`
+/// (or any other verb a type registers) and have the click run the file.
+pub const EDIT_VERB: &str = "edit";
+
+/// Whether this build tries [`EDIT_VERB`] before revealing: Windows only.
+/// macOS and Linux have no per-type Edit action, so there the file is
+/// revealed as before.
+const EDIT_VERB_FALLBACK: bool = cfg!(windows);
+
+/// Types that never get a verb at all, Edit included: shortcuts and the
+/// like, which the shell follows to their target before acting (so the
+/// verb would land on whatever the shortcut points at), and installers and
+/// programs, whose registrations are the ones most worth not trusting.
+const NO_VERB_EXTENSIONS: &[&str] = &[
+    "lnk",
+    "url",
+    "pif",
+    "scf",
+    "website",
+    "appref-ms",
+    "library-ms",
+    "search-ms",
+    "searchconnector-ms",
+    "exe",
+    "com",
+    "scr",
+    "cpl",
+    "msi",
+    "msp",
+    "appx",
+    "msix",
+    "appinstaller",
+];
+
+/// How a type without an Edit action is pointed to a real editor.
+pub const NO_EDIT_NOTE: &str =
+    "has no Edit action, so it is shown in its folder; choose an editor in Settings ▸ Terminal ▸ Editor to open files like it";
+
+/// Why invoking a verb failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerbError {
+    /// The type registers no such verb (or no program for it).
+    NoAssociation,
+    Other(String),
 }
 
-fn open_with_os(path: &Path, kind: PathKind) -> Result<(), String> {
+/// What the open path asks of the OS. The real one is [`SystemShell`];
+/// tests record the calls.
+pub trait Shell {
+    /// Open with the type's default handler.
+    fn open(&self, path: &Path) -> Result<(), String>;
+    /// Show the file selected in its folder.
+    fn reveal(&self, path: &Path) -> Result<(), String>;
+    /// Invoke `verb` on the file. `'static` on purpose: only a constant
+    /// written in this file can be passed.
+    fn invoke_verb(&self, verb: &'static str, path: &Path) -> Result<(), VerbError>;
+}
+
+/// The OS: the opener plugin for open and reveal, `ShellExecuteExW` for a
+/// verb on Windows.
+pub struct SystemShell;
+
+impl Shell for SystemShell {
+    fn open(&self, path: &Path) -> Result<(), String> {
+        tauri_plugin_opener::open_path(path, None::<&str>)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    }
+
+    fn reveal(&self, path: &Path) -> Result<(), String> {
+        tauri_plugin_opener::reveal_item_in_dir(path)
+            .map_err(|e| format!("cannot show {} in its folder: {e}", path.display()))
+    }
+
+    fn invoke_verb(&self, verb: &'static str, path: &Path) -> Result<(), VerbError> {
+        shell_execute_verb(verb, path)
+    }
+}
+
+/// `ShellExecuteExW` with exactly `verb`. No UI on failure (an "open with"
+/// chooser would let a click pick a program that runs the file), and a
+/// missing verb is reported as [`VerbError::NoAssociation`] rather than
+/// falling back to the type's default action.
+#[cfg(windows)]
+fn shell_execute_verb(verb: &'static str, path: &Path) -> Result<(), VerbError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NO_ASSOCIATION};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SE_ERR_NOASSOC, SHELLEXECUTEINFOW,
+    };
+    const SW_SHOWNORMAL: i32 = 1;
+    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain([0]).collect() };
+    let verb_w = wide(std::ffi::OsStr::new(verb));
+    let file_w = wide(path.as_os_str());
+    // SAFETY: an all-zero SHELLEXECUTEINFOW is its documented empty state;
+    // the strings it points at outlive the call.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    info.lpVerb = verb_w.as_ptr();
+    info.lpFile = file_w.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    // SAFETY: `info` is initialised above and lives across the call.
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        return Ok(());
+    }
+    // SAFETY: reads the calling thread's last error, set by the call above.
+    let err = unsafe { GetLastError() };
+    if err == ERROR_NO_ASSOCIATION || info.hInstApp as usize == SE_ERR_NOASSOC as usize {
+        return Err(VerbError::NoAssociation);
+    }
+    Err(VerbError::Other(
+        std::io::Error::from_raw_os_error(err as i32).to_string(),
+    ))
+}
+
+/// No per-type verbs here: [`EDIT_VERB_FALLBACK`] is off, so this is never
+/// reached, and reads as "no Edit action" if it were.
+#[cfg(not(windows))]
+fn shell_execute_verb(_verb: &'static str, _path: &Path) -> Result<(), VerbError> {
+    Err(VerbError::NoAssociation)
+}
+
+/// Whether a file of this name may get [`EDIT_VERB`]: not a shortcut or a
+/// program, and no `:` in the name (an NTFS alternate stream names data
+/// whose type is not what the name reads as).
+fn edit_verb_allowed(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name.contains(':') {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    !NO_VERB_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// Show `dir` in the OS file manager.
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    open_with_shell(&SystemShell, dir, PathKind::Dir, false).map(|_| ())
+}
+
+/// With no editor configured: hand `path` to the OS default handler when it
+/// is passive (a directory opens in the file manager). Anything else, when
+/// `edit_verb` is on (Windows), gets the type's Edit action, and a type
+/// without one is shown selected in its folder with [`NO_EDIT_NOTE`];
+/// without `edit_verb` it is shown in its folder as is (Explorer's select,
+/// Finder's reveal, the file manager on the parent directory elsewhere). A
+/// name ending in a dot or a space is refused outright: what it names is
+/// not what it reads as. Never opens a file outside the passive list.
+pub fn open_with_shell(
+    shell: &dyn Shell,
+    path: &Path,
+    kind: PathKind,
+    edit_verb: bool,
+) -> Result<Option<String>, String> {
     if has_trailing_dot_or_space(path) {
         return Err(format!(
             "not opening {}: the name ends in a dot or a space",
             path.display()
         ));
     }
-    if default_open_refusal(path, kind).is_some() {
-        return tauri_plugin_opener::reveal_item_in_dir(path)
-            .map_err(|e| format!("cannot show {} in its folder: {e}", path.display()));
+    if default_open_refusal(path, kind).is_none() {
+        return shell.open(path).map(|()| None);
     }
-    tauri_plugin_opener::open_path(path, None::<&str>)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    if edit_verb && kind == PathKind::File && edit_verb_allowed(path) {
+        match shell.invoke_verb(EDIT_VERB, path) {
+            Ok(()) => return Ok(None),
+            Err(VerbError::NoAssociation) => {
+                shell.reveal(path)?;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                return Ok(Some(format!("{name} {NO_EDIT_NOTE}")));
+            }
+            Err(VerbError::Other(e)) => return Err(format!("cannot edit {}: {e}", path.display())),
+        }
+    }
+    shell.reveal(path).map(|()| None)
 }
 
 // --- container mounts ---------------------------------------------------------------
@@ -629,6 +796,169 @@ mod tests {
         assert!(has_trailing_dot_or_space(Path::new("C:/w/a.exe.")));
         assert!(has_trailing_dot_or_space(Path::new("/w/a.md ")));
         assert!(!has_trailing_dot_or_space(Path::new("/w/a.md")));
+    }
+
+    /// What the open path asked of the OS, in order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Call {
+        Open(PathBuf),
+        Reveal(PathBuf),
+        Verb(&'static str, PathBuf),
+    }
+
+    /// A recording shell; `verb` is what an Edit invocation answers.
+    struct FakeShell {
+        calls: std::cell::RefCell<Vec<Call>>,
+        verb: Result<(), VerbError>,
+    }
+
+    impl FakeShell {
+        fn answering(verb: Result<(), VerbError>) -> Self {
+            Self {
+                calls: Default::default(),
+                verb,
+            }
+        }
+        fn calls(&self) -> Vec<Call> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl Shell for FakeShell {
+        fn open(&self, path: &Path) -> Result<(), String> {
+            self.calls.borrow_mut().push(Call::Open(path.to_path_buf()));
+            Ok(())
+        }
+        fn reveal(&self, path: &Path) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push(Call::Reveal(path.to_path_buf()));
+            Ok(())
+        }
+        fn invoke_verb(&self, verb: &'static str, path: &Path) -> Result<(), VerbError> {
+            self.calls
+                .borrow_mut()
+                .push(Call::Verb(verb, path.to_path_buf()));
+            self.verb.clone()
+        }
+    }
+
+    /// With the Edit fallback on (Windows), a file outside the passive list
+    /// gets exactly the `edit` verb and nothing that would run it: never the
+    /// default open, never another verb.
+    #[test]
+    fn a_file_link_outside_the_safe_types_gets_only_the_edit_verb() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(EDIT_VERB, "edit");
+        for name in [
+            "build.py", "run.ps1", "app.js", "go.CMD", "s.vbs", "main.rs",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            let shell = FakeShell::answering(Ok(()));
+            assert_eq!(
+                open_with_shell(&shell, &path, PathKind::File, true),
+                Ok(None),
+                "{name}"
+            );
+            assert_eq!(
+                shell.calls(),
+                vec![Call::Verb("edit", path.clone())],
+                "{name}"
+            );
+        }
+    }
+
+    /// A type without an Edit action is shown in its folder with a note
+    /// that points to the Editor setting; a failed verb never falls through
+    /// to the default open, and shortcuts, programs and stream names never
+    /// get a verb at all.
+    #[test]
+    fn a_type_without_an_edit_action_is_revealed_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("tool.hta");
+        std::fs::write(&script, "").unwrap();
+        let shell = FakeShell::answering(Err(VerbError::NoAssociation));
+        let note = open_with_shell(&shell, &script, PathKind::File, true)
+            .unwrap()
+            .expect("a note");
+        assert!(note.starts_with("tool.hta "), "{note}");
+        assert!(note.contains("Settings ▸ Terminal ▸ Editor"), "{note}");
+        assert_eq!(
+            shell.calls(),
+            vec![
+                Call::Verb("edit", script.clone()),
+                Call::Reveal(script.clone())
+            ]
+        );
+
+        let failing = FakeShell::answering(Err(VerbError::Other("denied".into())));
+        assert!(open_with_shell(&failing, &script, PathKind::File, true).is_err());
+        assert_eq!(failing.calls(), vec![Call::Verb("edit", script.clone())]);
+
+        for name in [
+            "x.lnk",
+            "x.URL",
+            "setup.exe",
+            "pkg.msi",
+            "a.scr",
+            "w.appref-ms",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            let shell = FakeShell::answering(Ok(()));
+            assert_eq!(
+                open_with_shell(&shell, &path, PathKind::File, true),
+                Ok(None)
+            );
+            assert_eq!(shell.calls(), vec![Call::Reveal(path)], "{name}");
+        }
+        assert!(!edit_verb_allowed(Path::new("C:/w/notes.txt:hidden.js")));
+    }
+
+    /// Passive types still open with their default app, a trailing dot is
+    /// refused before anything is asked of the OS, and without the Edit
+    /// fallback (macOS, Linux) everything else is revealed as before.
+    #[test]
+    fn passive_types_open_and_other_platforms_reveal() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("notes.md");
+        std::fs::write(&doc, "").unwrap();
+        let shell = FakeShell::answering(Ok(()));
+        assert_eq!(
+            open_with_shell(&shell, &doc, PathKind::File, true),
+            Ok(None)
+        );
+        assert_eq!(shell.calls(), vec![Call::Open(doc)]);
+
+        let dotted = dir.path().join("a.exe.");
+        let shell = FakeShell::answering(Ok(()));
+        assert!(open_with_shell(&shell, &dotted, PathKind::File, true).is_err());
+        assert!(shell.calls().is_empty());
+
+        let script = dir.path().join("build.py");
+        std::fs::write(&script, "").unwrap();
+        let shell = FakeShell::answering(Ok(()));
+        assert_eq!(
+            open_with_shell(&shell, &script, PathKind::File, false),
+            Ok(None)
+        );
+        assert_eq!(shell.calls(), vec![Call::Reveal(script)]);
+    }
+
+    /// The real shell call: a type nothing registers has no Edit action,
+    /// and asking for one reports that (no chooser, no default action)
+    /// instead of opening anything.
+    #[cfg(windows)]
+    #[test]
+    fn an_unregistered_type_reports_no_edit_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.unregistered-type-for-a-test");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(
+            shell_execute_verb(EDIT_VERB, &path),
+            Err(VerbError::NoAssociation)
+        );
     }
 
     #[cfg(unix)]

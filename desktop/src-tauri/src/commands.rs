@@ -621,6 +621,20 @@ pub fn write_clipboard_text(app: AppHandle, text: String) -> Result<(), String> 
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
+/// The most clipboard text handed to the webview, in characters.
+pub const CLIPBOARD_READ_MAX_CHARS: usize = 64 * 1024;
+
+/// The clipboard's text, for the person's own "Start work from text"
+/// action (a button or its hotkey): the webview calls this only from that
+/// action, and only the main window may. Longer text is cut at
+/// [`CLIPBOARD_READ_MAX_CHARS`]; no text (an image, nothing) is empty.
+#[tauri::command]
+pub fn read_clipboard_text(window: tauri::Window, app: AppHandle) -> Result<String, String> {
+    crate::sources::main_window_only(&window)?;
+    let text = app.clipboard().read_text().unwrap_or_default();
+    Ok(text.chars().take(CLIPBOARD_READ_MAX_CHARS).collect())
+}
+
 #[tauri::command]
 pub fn search(
     registry: State<'_, Registry>,

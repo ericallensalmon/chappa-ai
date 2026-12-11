@@ -188,7 +188,7 @@ describe("SettingsPane — text contrast and the live preview", () => {
     const { pane, harness } = await makePane({ minimumContrast: 5 });
     const tc = control<HTMLElement>(pane, "textContrast");
     expect([...tc.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["None", "Light", "Medium", "Strong"]);
-    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Strong");
+    expect(tc.querySelector('[aria-checked="true"]')?.textContent).toBe("Medium");
     tc.querySelectorAll<HTMLButtonElement>("button")[1].click();
     await Promise.resolve();
     expect(harness.saved()!.textContrast).toBe("light");
@@ -984,6 +984,54 @@ describe("SettingsPane — theme files", () => {
     plain.pane.open("about");
     expect(plain.pane.element.querySelector<HTMLElement>('[data-role="branding"]')!.style.display).toBe("none");
     plain.pane.dispose();
+  });
+});
+
+describe("SettingsPane — sidebar parts", () => {
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  const options = (el: HTMLElement): HTMLButtonElement[] => [...el.querySelectorAll<HTMLButtonElement>("button")];
+
+  it("Sidebar shows and Sidebar order save their words; the order row goes away while one part shows", async () => {
+    const { pane, harness } = await makePane();
+    const shows = control<HTMLElement>(pane, "sidebarShows");
+    const order = control<HTMLElement>(pane, "sidebarOrder");
+    expect(options(shows).map((b) => b.textContent)).toEqual([
+      "Projects and Workspace",
+      "Projects only",
+      "Workspace only",
+    ]);
+    expect(options(order).map((b) => b.textContent)).toEqual(["Projects on top", "Workspace on top"]);
+    const orderRow = order.closest<HTMLElement>(".chappa-settings-row")!;
+    expect(orderRow.style.display).toBe("flex");
+
+    options(order)[1].click();
+    await flush();
+    expect(harness.store.get().sidebarOrder).toBe("workspace-first");
+    expect(harness.api.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarOrder: "workspace-first" }));
+
+    options(shows)[1].click();
+    await flush();
+    expect(harness.store.get().sidebarShows).toBe("projects");
+    expect(orderRow.style.display).toBe("none");
+    options(shows)[2].click();
+    await flush();
+    expect(harness.store.get().sidebarShows).toBe("workspace");
+    expect(orderRow.style.display).toBe("none");
+    options(shows)[0].click();
+    await flush();
+    expect(harness.store.get().sidebarShows).toBe("both");
+    expect(orderRow.style.display).toBe("flex");
+    pane.dispose();
+  });
+
+  it("a stored value shows on open", async () => {
+    const { pane } = await makePane({ sidebarShows: "workspace", sidebarOrder: "workspace-first" });
+    const active = (el: HTMLElement): string | undefined =>
+      options(el).find((b) => b.classList.contains("active"))?.textContent ?? undefined;
+    expect(active(control(pane, "sidebarShows"))).toBe("Workspace only");
+    expect(active(control(pane, "sidebarOrder"))).toBe("Workspace on top");
+    expect(control(pane, "sidebarOrder").closest<HTMLElement>(".chappa-settings-row")!.style.display).toBe("none");
+    pane.dispose();
   });
 });
 

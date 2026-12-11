@@ -127,31 +127,38 @@ fn default_line_height() -> f32 {
 
 /// `minimum_contrast` — the WCAG contrast ratio terminal text keeps against
 /// its cell background; 1 = off (colours drawn as the program sent them).
-/// The UI offers a few steps; any finite value in range round-trips.
+/// The UI offers a few steps; any finite value in range round-trips, and a
+/// saved 1 stays off. The default is 4.5, the WCAG AA ratio for body text,
+/// so dim program colours stay readable out of the box; a stored value
+/// that is not a number loads as that default too.
 pub const MINIMUM_CONTRAST_RANGE: (f32, f32) = (1.0, 21.0);
+pub const DEFAULT_MINIMUM_CONTRAST: f32 = 4.5;
 fn default_minimum_contrast() -> f32 {
-    1.0
+    DEFAULT_MINIMUM_CONTRAST
 }
 
 /// `text_contrast` — how hard the GPU renderer sharpens glyph coverage.
 /// Light text on a dark background composited without gamma correction
 /// reads a weight bolder than the same font elsewhere; a steeper curve
 /// thins it back. Thin faces at small sizes can come out too light under the
-/// steepest step, hence the choice. FRONTEND-ONLY consumer.
+/// steepest step, hence the choice; the default is the middle step, which
+/// thins light-on-dark text without washing out thin faces. A saved choice
+/// (including strong or none) loads as saved. FRONTEND-ONLY consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextContrast {
     /// Coverage as rasterized.
     None,
     Light,
-    Medium,
-    /// The curve the renderer has always used.
     #[default]
+    Medium,
+    /// The sharpest step: the steepest coverage curve.
     Strong,
 }
 
 impl TextContrast {
-    /// Lenient parse: anything but the four known words is the default.
+    /// Lenient parse: anything but the four known words (an unreadable
+    /// stored value) is the default, medium.
     pub fn parse(value: &str) -> Self {
         match value {
             "none" => Self::None,
@@ -172,7 +179,8 @@ impl<'de> Deserialize<'de> for TextContrast {
     }
 }
 
-/// `minimum_contrast` on the wire: a number; anything else loads as off.
+/// `minimum_contrast` on the wire: a number; anything else loads as the
+/// default.
 fn deserialize_minimum_contrast<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<f32, D::Error> {
@@ -485,6 +493,72 @@ impl<'de> Deserialize<'de> for Density {
     }
 }
 
+/// `sidebar_shows` — which parts of the sidebar show: the projects part and
+/// the Workspace part, or one of them alone. Never neither. FRONTEND-ONLY
+/// consumer; hiding a part stops and closes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarShows {
+    /// Both parts, each scrolling on its own.
+    #[default]
+    Both,
+    /// Only the projects part.
+    Projects,
+    /// Only the Workspace part.
+    Workspace,
+}
+
+impl SidebarShows {
+    /// Lenient parse: anything but the three known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "both" => Self::Both,
+            "projects" => Self::Projects,
+            "workspace" => Self::Workspace,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for SidebarShows {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
+/// `sidebar_order` — which sidebar part sits on top while both show.
+/// FRONTEND-ONLY consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarOrder {
+    /// The projects part above the Workspace part.
+    #[default]
+    ProjectsFirst,
+    /// The Workspace part above the projects part.
+    WorkspaceFirst,
+}
+
+impl SidebarOrder {
+    /// Lenient parse: anything but the two known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "projects-first" => Self::ProjectsFirst,
+            "workspace-first" => Self::WorkspaceFirst,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for SidebarOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
 /// `command_activity_notice` on the wire: a bad value (a hand edit) loads as
 /// the default, `prompts`, instead of failing the whole file.
 fn deserialize_activity_notice<'de, D: serde::Deserializer<'de>>(
@@ -495,6 +569,15 @@ fn deserialize_activity_notice<'de, D: serde::Deserializer<'de>>(
         Some("output") => ActivityNotice::Output,
         _ => ActivityNotice::Prompts,
     })
+}
+
+/// A default-on switch on the wire: only an explicit `false` turns it off,
+/// so a hand edit that is not a boolean keeps the default.
+fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool() != Some(false))
 }
 
 /// `secret_scan_before_agents` on the wire: `true`, `false`, or `null` for
@@ -554,7 +637,8 @@ pub struct Settings {
     pub line_height: f32,
     /// Glyph coverage sharpening of the GPU renderer. FRONTEND-ONLY.
     pub text_contrast: TextContrast,
-    /// The contrast ratio text keeps against its background (1 = off).
+    /// The contrast ratio text keeps against its background (1 = off,
+    /// default 4.5).
     /// FRONTEND-ONLY: the renderers adjust the colour they draw.
     #[serde(deserialize_with = "deserialize_minimum_contrast")]
     pub minimum_contrast: f32,
@@ -672,6 +756,16 @@ pub struct Settings {
     /// every line a server logs. FRONTEND-ONLY consumer.
     #[serde(deserialize_with = "deserialize_activity_notice")]
     pub command_activity_notice: ActivityNotice,
+    /// Which sidebar parts show. FRONTEND-ONLY consumer.
+    pub sidebar_shows: SidebarShows,
+    /// Which sidebar part is on top while both show. FRONTEND-ONLY consumer.
+    pub sidebar_order: SidebarOrder,
+    /// The sidebar's projects part lists only open projects with something
+    /// running or needing attention, plus the selected one; the idle rest
+    /// fold behind one line. Default TRUE. A non-boolean hand edit reads as
+    /// the default. FRONTEND-ONLY consumer.
+    #[serde(deserialize_with = "deserialize_default_true")]
+    pub sidebar_hide_idle_projects: bool,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -728,6 +822,9 @@ impl Default for Settings {
             theme_name: String::new(),
             active_rows: default_active_rows(),
             command_activity_notice: ActivityNotice::Prompts,
+            sidebar_shows: SidebarShows::default(),
+            sidebar_order: SidebarOrder::default(),
+            sidebar_hide_idle_projects: true,
         }
     }
 }
@@ -1131,14 +1228,16 @@ mod tests {
         }
     }
 
-    /// Text contrast keeps today's curve by default and loads a bad word as
-    /// that default; minimum contrast is off by default, clamps into 1..=21
-    /// and loads anything but a number as off.
+    /// Text contrast defaults to medium and loads a bad word as that
+    /// default; minimum contrast defaults to 4.5, clamps into 1..=21 and
+    /// loads anything but a number as the default. Saved strong / off load
+    /// as saved, and a file without either key gets the defaults. The UI
+    /// pins the same defaults on its side.
     #[test]
     fn text_contrast_settings_default_parse_and_clamp() {
         let d = Settings::default();
-        assert_eq!(d.text_contrast, TextContrast::Strong);
-        assert_eq!(d.minimum_contrast, 1.0);
+        assert_eq!(d.text_contrast, TextContrast::Medium);
+        assert_eq!(d.minimum_contrast, 4.5);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         for (json, want_tc, want_mc) in [
@@ -1159,14 +1258,20 @@ mod tests {
             ),
             (
                 r#"{"textContrast":"bold","minimumContrast":99}"#,
-                TextContrast::Strong,
+                TextContrast::Medium,
                 21.0,
             ),
             (
                 r#"{"textContrast":7,"minimumContrast":"high"}"#,
+                TextContrast::Medium,
+                4.5,
+            ),
+            (
+                r#"{"textContrast":"strong","minimumContrast":1}"#,
                 TextContrast::Strong,
                 1.0,
             ),
+            (r#"{}"#, TextContrast::Medium, 4.5),
         ] {
             fs::write(&path, json).unwrap();
             let s = SettingsStore::new(path.clone()).get().clone();
@@ -1174,8 +1279,8 @@ mod tests {
             assert_eq!(s.minimum_contrast, want_mc, "{json}");
         }
         let wire = serde_json::to_value(Settings::default()).unwrap();
-        assert_eq!(wire["textContrast"], "strong");
-        assert_eq!(wire["minimumContrast"], 1.0);
+        assert_eq!(wire["textContrast"], "medium");
+        assert_eq!(wire["minimumContrast"], 4.5);
     }
 
     /// The agent knobs clamp like every other numeric field and default to
@@ -1362,6 +1467,77 @@ mod tests {
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["commandActivityNotice"], "prompts");
         assert_eq!(json["activeRows"], 5);
+    }
+
+    /// Both sidebar parts with projects on top by default; each known word
+    /// round-trips, and an unknown one loads as the default without
+    /// resetting anything else.
+    #[test]
+    fn sidebar_parts_and_order_default_parse_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!(d.sidebar_shows, SidebarShows::Both);
+        assert_eq!(d.sidebar_order, SidebarOrder::ProjectsFirst);
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["sidebarShows"], "both");
+        assert_eq!(json["sidebarOrder"], "projects-first");
+        for (word, want) in [
+            ("both", SidebarShows::Both),
+            ("projects", SidebarShows::Projects),
+            ("workspace", SidebarShows::Workspace),
+        ] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "sidebarShows": word })).unwrap();
+            assert_eq!(s.sidebar_shows, want);
+            assert_eq!(serde_json::to_value(&s).unwrap()["sidebarShows"], word);
+        }
+        for (word, want) in [
+            ("projects-first", SidebarOrder::ProjectsFirst),
+            ("workspace-first", SidebarOrder::WorkspaceFirst),
+        ] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "sidebarOrder": word })).unwrap();
+            assert_eq!(s.sidebar_order, want);
+            assert_eq!(serde_json::to_value(&s).unwrap()["sidebarOrder"], word);
+        }
+        let s: Settings = serde_json::from_value(serde_json::json!({
+            "fontSize": 16,
+            "sidebarShows": "neither",
+            "sidebarOrder": 3,
+        }))
+        .unwrap();
+        assert_eq!(s.sidebar_shows, SidebarShows::Both);
+        assert_eq!(s.sidebar_order, SidebarOrder::ProjectsFirst);
+        assert_eq!(
+            s.font_size, 16,
+            "a bad sidebar value must not reset other fields"
+        );
+    }
+
+    #[test]
+    fn idle_projects_hide_unless_turned_off_and_it_round_trips() {
+        assert!(Settings::default().sidebar_hide_idle_projects);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for text in [
+            r#"{"fontSize": 16}"#,
+            r#"{"sidebarHideIdleProjects": "no", "fontSize": 16}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            let s = SettingsStore::new(path.clone());
+            assert!(s.get().sidebar_hide_idle_projects, "{text}");
+            assert_eq!(s.get().font_size, 16, "{text}");
+        }
+        fs::write(&path, r#"{"sidebarHideIdleProjects": false}"#).unwrap();
+        let mut store = SettingsStore::new(path.clone());
+        assert!(!store.get().sidebar_hide_idle_projects);
+        store.set(store.get().clone()).unwrap();
+        assert!(
+            !SettingsStore::new(path.clone())
+                .get()
+                .sidebar_hide_idle_projects
+        );
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["sidebarHideIdleProjects"], true);
     }
 
     #[test]

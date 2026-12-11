@@ -113,6 +113,9 @@ function makeRenderer(opts: Partial<DomRendererOptions> = {}): { container: HTML
     fontSize: 14,
     ...opts,
   });
+  // Colours drawn as sent, so the colour assertions read the cell's own
+  // colour; the minimum-contrast tests raise the ratio themselves.
+  r.setTextStyle({ coverageExponent: 1.3, minimumContrast: 1 });
   return { container, r };
 }
 

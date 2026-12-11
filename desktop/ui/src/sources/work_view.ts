@@ -111,6 +111,9 @@ export interface WorkViewDeps extends SourceViewDeps {
    *  (asks for the folder on first use, creates or finds the project,
    *  switches to it). Absent: no entry. */
   itemProject?: ItemProjectDeps;
+  /** "Start work from text…": the header button's action (reads the
+   *  clipboard into the dialog). Absent: no button. */
+  startFromText?: () => void;
 }
 
 export interface ItemProjectDeps {
@@ -446,7 +449,7 @@ export class WorkView {
 
   constructor(private readonly deps: WorkViewDeps) {
     injectStyles();
-    this.frame = new ViewFrame("Work", "work", () => deps.onClose());
+    this.frame = new ViewFrame("Work", "work", () => deps.onClose(), deps.refresh ? () => deps.refresh!() : undefined);
     this.ui = withPanels(() => this.frame, deps);
     // Escape closes an open detail before it leaves the view.
     this.frame.setInnerBack(() => {
@@ -483,6 +486,15 @@ export class WorkView {
       }
     });
     filters.append(this.assignedBtn, this.search);
+    if (deps.startFromText) {
+      const fromText = document.createElement("button");
+      fromText.type = "button";
+      fromText.className = "chappa-work-assigned chappa-work-from-text";
+      fromText.textContent = "From text…";
+      fromText.title = "Start work from text: find work items in the clipboard's text, or draft a reply to it";
+      fromText.addEventListener("click", () => deps.startFromText?.());
+      filters.appendChild(fromText);
+    }
     this.frame.headerSlot.appendChild(filters);
     this.bannersEl = document.createElement("div");
     this.bannersEl.className = "chappa-work-banners";
@@ -518,6 +530,11 @@ export class WorkView {
    *  source that left) give way to the view's top. */
   dropStale(sourceLive: (sourceId: string) => boolean): void {
     this.frame.dropStale(sourceLive);
+  }
+
+  /** The header's Refresh, from the keyboard (F5). */
+  refreshNow(): Promise<void> {
+    return this.frame.refreshNow();
   }
 
   /** Forget where the view was left: its top shows next time. */
@@ -595,6 +612,17 @@ export class WorkView {
     const el = this.layout.table ? this.lrows.get(row.id)?.lr.el : this.rows.get(row.id)?.el;
     el?.scrollIntoView?.({ block: "nearest" });
     return true;
+  }
+
+  /** Show the items matching `query` (the filter box set to it, every
+   *  item considered): the search a text without a key offers. */
+  searchFor(query: string): void {
+    this.frame.clearSubpages();
+    if (this.selected !== null) this.select(null);
+    this.search.value = query;
+    this.filter.text = query;
+    if (this.model?.assignedOnly) this.filter.assignedOnly = false;
+    this.paint();
   }
 
   /** The project list changed: the open detail labels its item's project

@@ -3,6 +3,7 @@ use tauri::{Manager, RunEvent};
 pub mod agent_delivery;
 pub mod agent_jobs;
 pub mod agent_json;
+pub mod agent_sessions;
 pub mod agent_settings;
 pub mod agent_tools;
 pub mod agents;
@@ -30,8 +31,10 @@ pub mod coordination_http;
 pub mod crash;
 pub mod data_safety;
 pub mod delivery_hold;
+pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
+pub mod hook_reports;
 pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;
@@ -45,6 +48,7 @@ pub mod quit_guard;
 pub mod records;
 pub mod registry;
 pub mod roots;
+pub mod row_title;
 pub mod run_as;
 pub mod scan_config;
 pub mod secret_scan;
@@ -56,6 +60,7 @@ pub mod stack_actions;
 pub mod stack_bind;
 pub mod stack_jobs;
 pub mod stack_trust;
+pub mod start_folder;
 pub mod startup_questions;
 pub mod stats;
 pub mod stop_plans;
@@ -232,6 +237,15 @@ pub fn run() {
                 dirs.private.clone(),
                 dirs.data.join(launch_deny::LAUNCH_SUBDIR),
             );
+            // Where a workspace agent starts when the person names no
+            // folder: its own scratch folder, never the home folder.
+            match start_folder::scratch_for(&dirs.data, &dirs.private) {
+                Some(dir) => app.state::<Registry>().set_agent_scratch(dir),
+                None => log::error!(
+                    "[agents] no scratch folder for workspace agents beside {}",
+                    dirs.data.display()
+                ),
+            }
             // Load `<app-config>/settings.json` BEFORE the projects
             // store: project spawns read the execution profile out of it.
             let settings = app.state::<SettingsState>();
@@ -445,6 +459,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        commands::read_clipboard_text,
+        draft_reply::draft_reply,
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
@@ -467,6 +483,7 @@ pub fn run() {
         open_path::home_dir,
         open_path::resolve_path,
         open_path::open_in_editor,
+        start_folder::agent_start_folder,
         projects::list_projects,
         projects::add_project,
         item_project::work_item_project,
@@ -535,6 +552,7 @@ pub fn run() {
         records::get_record_runs,
         records::start_record,
         records::resume_record,
+        records::agent_sessions,
         records::remove_record,
         records::update_agent_record,
         sources::list_sources,
@@ -544,6 +562,8 @@ pub fn run() {
         sources::set_source_key_match,
         sources::attach_source,
         sources::detach_source,
+        sources::refresh_source,
+        sources::refresh_source_views,
         source_actions::source_actions,
         source_actions::source_run_action,
         source_actions::source_preview_action,
@@ -609,6 +629,8 @@ pub fn run() {
         commands::selection,
         commands::copy_selection,
         commands::write_clipboard_text,
+        commands::read_clipboard_text,
+        draft_reply::draft_reply,
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
@@ -631,6 +653,7 @@ pub fn run() {
         open_path::home_dir,
         open_path::resolve_path,
         open_path::open_in_editor,
+        start_folder::agent_start_folder,
         projects::list_projects,
         projects::add_project,
         item_project::work_item_project,
@@ -686,6 +709,7 @@ pub fn run() {
         records::get_record_runs,
         records::start_record,
         records::resume_record,
+        records::agent_sessions,
         records::remove_record,
         records::update_agent_record,
         sources::list_sources,
@@ -695,6 +719,8 @@ pub fn run() {
         sources::set_source_key_match,
         sources::attach_source,
         sources::detach_source,
+        sources::refresh_source,
+        sources::refresh_source_views,
         source_actions::source_actions,
         source_actions::source_run_action,
         source_actions::source_preview_action,

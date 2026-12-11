@@ -99,7 +99,8 @@ jobs:
             echo "$sum  $archive" | shasum -a 256 -c -
           fi
           if [ "$RUNNER_OS" = Windows ]; then
-            unzip -q -o "$archive" gitleaks.exe -d "$dir"
+            # Windows' own tar reads zip files; the runner image has no unzip.
+            /c/Windows/System32/tar.exe -xf "$archive" -C "$dir" gitleaks.exe
           else
             tar -xzf "$archive" -C "$dir" gitleaks
           fi

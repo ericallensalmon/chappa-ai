@@ -1016,6 +1016,7 @@ fn coordination_tools() -> Vec<Value> {
                 "tags": tags,
                 "project_id": pad_project,
                 "all_projects": {"type": "boolean", "description": "Ignore the project scope and list every pad (including global ones)."},
+                "include_global": {"type": "boolean", "description": "With a project scope, also list the global pads (default false)."},
                 "include_archived": {"type": "boolean"},
                 "offset": offset,
                 "limit": limit,
@@ -1351,15 +1352,13 @@ fn pick(args: &Value, keys: &[&str]) -> Value {
     Value::Object(body)
 }
 
-/// Why `args` do not fit coordination tool `name` (a scratchpad or todo
-/// tool): the first argument its schema does not list, and the ones it
-/// does. The request is built from the listed arguments only, so a
-/// misnamed one (`description` for `body`) would otherwise vanish without
-/// a word and the caller would get a todo without the text it sent.
+/// Why `args` do not fit tool `name`: the first argument its schema does
+/// not list, and the ones it does. Every request is built from the listed
+/// arguments only, so a misnamed one (`description` for a todo's `body`)
+/// would otherwise vanish without a word and the caller would get
+/// something other than what it asked for. An unknown tool is left to
+/// [`call_tool`]'s own answer.
 pub fn unknown_argument(name: &str, args: &Value) -> Option<String> {
-    if !(name.starts_with("todo_") || name.starts_with("scratchpad_")) {
-        return None;
-    }
     let map = args.as_object()?;
     let tools = tools();
     let props = tools
@@ -1370,10 +1369,14 @@ pub fn unknown_argument(name: &str, args: &Value) -> Option<String> {
         .as_object()?;
     let unknown = map.keys().find(|k| !props.contains_key(*k))?;
     let takes: Vec<&str> = props.keys().map(String::as_str).collect();
-    Some(format!(
-        "unknown argument `{unknown}` for {name}; it takes: {}",
-        takes.join(", ")
-    ))
+    Some(if takes.is_empty() {
+        format!("unknown argument `{unknown}` for {name}; it takes no arguments")
+    } else {
+        format!(
+            "unknown argument `{unknown}` for {name}; accepted: {}",
+            takes.join(", ")
+        )
+    })
 }
 
 /// Translate one tool call into exactly ONE control request.
@@ -1880,7 +1883,14 @@ fn call_coordination_tool(client: &Client, name: &str, args: &Value) -> Result<V
             let mut scoped = scoped(
                 client,
                 args,
-                &["query", "tags", "include_archived", "offset", "limit"],
+                &[
+                    "query",
+                    "tags",
+                    "include_global",
+                    "include_archived",
+                    "offset",
+                    "limit",
+                ],
             )?;
             global_marker(&mut scoped);
             let qs = query_string(
@@ -1889,6 +1899,7 @@ fn call_coordination_tool(client: &Client, name: &str, args: &Value) -> Result<V
                     "project_id",
                     "query",
                     "tags",
+                    "include_global",
                     "include_archived",
                     "offset",
                     "limit",
@@ -2283,17 +2294,27 @@ use std::io::BufRead as _;
 mod tests {
     use super::*;
 
-    /// A scratchpad or todo tool refuses an argument its schema does not
-    /// list, naming it, before any request is made: the request is built
-    /// from the listed arguments only, so it would otherwise be dropped.
+    /// Every tool refuses an argument its schema does not list, naming it
+    /// and the ones it takes, before any request is made: the request is
+    /// built from the listed arguments only, so it would otherwise be
+    /// dropped.
     #[test]
-    fn coordination_tools_refuse_an_argument_they_do_not_take() {
+    fn tools_refuse_an_argument_they_do_not_take() {
         let why = unknown_argument("todo_create", &json!({"title": "t", "description": "x"}))
             .expect("refused");
         assert!(why.contains("`description`"), "{why}");
         assert!(why.contains("body"), "names what it takes: {why}");
         assert!(unknown_argument("todo_update", &json!({"todo_id": 1, "titel": "x"})).is_some());
         assert!(unknown_argument("scratchpad_write", &json!({"name": "n", "text": "x"})).is_some());
+        // Not only the coordination tools.
+        let why = unknown_argument("send_input", &json!({"id": 1, "text": "t", "enter": true}))
+            .expect("refused");
+        assert!(why.contains("`enter`") && why.contains("submit"), "{why}");
+        let misnamed = json!({"delay_ms": 1, "body": "b", "every_ms": 5});
+        assert!(unknown_argument("timer_set", &misnamed).is_some());
+        let why = unknown_argument("list_processes", &json!({"project_id": 1})).expect("refused");
+        assert!(why.contains("no arguments"), "{why}");
+        assert_eq!(unknown_argument("list_processes", &json!({})), None);
         // Every listed argument passes.
         assert_eq!(
             unknown_argument(

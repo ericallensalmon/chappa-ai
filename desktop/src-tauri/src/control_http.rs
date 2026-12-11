@@ -66,6 +66,7 @@ use crate::caller::{AgentGrant, Caller};
 use crate::commands::default_shell;
 use crate::coordination::Coordination;
 use crate::coordination_http as coord;
+use crate::hook_reports::{self, HookReports};
 use crate::projects::{ControlError, Projects};
 use crate::records::{self, Records};
 use crate::registry::{
@@ -158,6 +159,9 @@ pub struct ControlState {
     /// Stack jobs: their queues, runners and records. The default refuses
     /// every job.
     pub stack_jobs: crate::stack_jobs::StackJobs,
+    /// What session hooks report, recorded off the request path. [`serve`]
+    /// starts its worker unless the caller already started one.
+    pub hook_reports: HookReports,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -243,7 +247,7 @@ pub struct Route {
     /// (u32), `{name}` = percent-encoded process name, `{rid}` = a
     /// coordination record id (scratchpad / todo / comment, i64),
     /// `{record_id}` = a durable row record's uuid, `{ref}` = an internal
-    /// error's reference.
+    /// error's reference, `{source}` = a source's id.
     pub path: &'static str,
     /// Request fields: JSON body keys for POST, query keys for GET. `?` marks
     /// optional.
@@ -412,8 +416,16 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/processes/{id}/prompt_submitted",
         fields: &["session_id?"],
-        description: "The program in the row accepted a prompt: what a Claude Code session started with the app's hooks file reports from its `UserPromptSubmit` hook (`chappa-ai-mcp session-hook`, with the same identity check as the session report). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
+        description: "The program in the row accepted a prompt (a Claude Code session started with the app's hooks file reports this through `POST /processes/{id}/hook_report` instead, which answers before it records). A typed delivery's receipt reads it as `submitted: true` with `submit_confirmed_by: hook`. An agent token reports for its own row only (403 otherwise). Answers {id, submits}: how many prompts the row has reported.",
         handler: prompt_submitted,
+        access: Access::Subtree,
+    },
+    Route {
+        method: "POST",
+        path: "/processes/{id}/hook_report",
+        fields: &["event", "session_id?"],
+        description: "What a Claude Code session started with the app's hooks file reports from its hooks (`chappa-ai-mcp session-hook`, after the identity check): event=session_start with its `session_id` (on launch, resume, /clear and compaction), or event=prompt_submitted, with the `session_id` when the hook has it, each time it accepts a prompt. Answers 202 {id, accepted: true} as soon as the report's shape is checked, and records it after, so a busy app never holds the session's prompt: the session id lands like `POST /processes/{id}/session` lands it, an accepted prompt counts like `POST /processes/{id}/prompt_submitted`, and a prompt report whose session id is new records it too (so a session report that was lost is made good by the next prompt). Reports wait in a bounded queue; when it is full the oldest is dropped. A report for a row that is gone is dropped. An agent token reports for its own row only (403 otherwise); a malformed report is a 400.",
+        handler: hook_report,
         access: Access::Subtree,
     },
     Route {
@@ -436,7 +448,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/agents",
         fields: &["agent_tool_id", "project_id?", "name?", "extra_args?", "prompt?", "working_dir?", "env?", "force?", "cols?", "rows?", "parent_process_id?", "close_on_exit?", "ephemeral?"],
-        description: "Spawn an agent from a registered tool. extra_args are appended to the tool's args VERBATIM (an element with spaces stays one argv entry). Env = inherited < tool.env < `env` < identity (CHAPPA_AI_PROCESS_ID/PROJECT_ID/AGENT_TOOL_ID; `env` names must be [A-Z_][A-Z0-9_]*); docker-exec runtimes pass every env entry as -e and run the program under a pid-recording sh wrapper. `working_dir` starts the agent in a folder other than the project root; it must resolve inside the project's directory or one of its git worktrees (every open project's when there is no project_id) or a folder a trusted source may use, else 400 with the reason. Before any spawn with a working directory the folder is scanned for secrets when Settings ▸ Security has it on (default: on when gitleaks is installed): under the block-agents policy a finding refuses the spawn with `secret-scan-blocked:` + JSON {projectRoot, cwd, findings: [{file, rule, line}], skipped} — never a value, files named from the project's folder — until it is fixed or acknowledged; under warn it launches and notifies. A scan that does not finish (no scanner while the setting forces the scan on, a timeout, a scanner error, the scan's total size limit) refuses under either policy with the same prefix and `incomplete: <why>` instead of findings; only the person can launch past it, from the app's dialog. A folder covered by a stack source's data-safety block (its database may hold real data) or secret-scan block (possible secrets in its worktrees, or their scan did not finish) refuses the spawn with the reason, naming the check, until it is clean or acknowledged in Environment. `prompt`: a tool with a prompt_argv (claude and codex by default, as `-- <prompt>`) gets it on the command line, last, and nothing is typed (prompt_receipt.reason=argv), so it can never answer a startup question; a prompt that starts with `-` is refused unless the word before `{prompt}` in the prompt_argv is `--`, since the program would read it as an option; otherwise it queues until the pty is ready (has_output and agent_ready_quiet_ms of silence, default 750 ms — or agent_ready_max_wait_ms after the first byte for a TUI that never goes quiet, reason=ready-by-timeout), is HELD while a known startup or permission question is on screen (folder trust, a new MCP server, an external CLAUDE.md, the bypass-permissions warning: delivered=false, reason=`held: waiting on <question>` when the cap passes), then ONE atomic write of text+\\r (control characters other than tab and line feed are removed, and text with a line break goes as a bracketed paste when the program enabled that mode, so it cannot submit early); prompt_receipt reports delivered=false with reason=exited when the child dies first. Busy guards: over max_busy / max_busy_in_container the spawn is refused naming the busy processes; force=true overrides. Returns {process_id, term_id, record_id, name, agent_instructions, prompt_receipt?, container? (status, started_at, uptime_s, mem_bytes, mem_limit_bytes), agent, forced?}. The row NESTS under its parent in the rail — `parent_process_id` if given, else the `X-Chappa-Actor` header parsed as a process id (chappa-ai-mcp sends its own CHAPPA_AI_PROCESS_ID, so an agent spawning an agent nests automatically); the candidate must name a live process or the spawn records null (a root). An agent token's spawn nests under the calling agent (or a row of its own subtree it names) whatever the header says, starts only in the agent's own project (another project_id is refused) and its roots, passes the launch checks with no way past them, may add only the tool's allowed extra_args (400 otherwise), and may not send a first prompt that is only a choice key; a typed first prompt from an agent starts with the sender line and is held while the new agent's screen shows a confirmation-shaped state. Every spawned agent gets its own agent token in CHAPPA_AI_CONTROL_TOKEN. The spawn creates a durable agent RECORD (see Records): the row survives exit and close as a stopped row that can be started again, with the parent recorded by record id. `ephemeral=true` opts out (no record, the row vanishes on close); `close_on_exit=true` implies it and closes the row through the ordinary close path once the child exits (after term://exited and the exit notification; non-zero exits close too), broadcasting `term://closed {term_id, reason: \"close_on_exit\"}`; every other close broadcasts `reason: \"closed\"`. A bash-hosted tool never exits by itself: end its command with `; exit`.",
+        description: "Spawn an agent from a registered tool. extra_args are appended to the tool's args VERBATIM (an element with spaces stays one argv entry). Env = inherited < tool.env < `env` < identity (CHAPPA_AI_PROCESS_ID/PROJECT_ID/AGENT_TOOL_ID; `env` names must be [A-Z_][A-Z0-9_]*); docker-exec runtimes pass every env entry as -e and run the program under a pid-recording sh wrapper. `working_dir` starts the agent in a folder other than the project root; it must resolve inside the project's directory or one of its git worktrees (every open project's when there is no project_id) or a folder a trusted source may use, else 400 with the reason; only the app's own window may start a workspace agent in a folder outside every project. With the person token, no project_id and no working_dir, a host agent starts in the app's scratch folder for agents (created owner-only) instead of the home folder. A host agent whose folder would be the home folder or the root of a drive or the filesystem is refused (`refused: this agent would start in …`, 409) whoever asks: only the person, in the app's own dialog, can start an agent there; name a narrower folder instead. Before any spawn with a working directory the folder is scanned for secrets when Settings ▸ Security has it on (default: on when gitleaks is installed): under the block-agents policy a finding refuses the spawn with `secret-scan-blocked:` + JSON {projectRoot, cwd, findings: [{file, rule, line}], skipped} — never a value, files named from the project's folder — until it is fixed or acknowledged; under warn it launches and notifies. A scan that does not finish (no scanner while the setting forces the scan on, a timeout, a scanner error, the scan's total size limit) refuses under either policy with the same prefix and `incomplete: <why>` instead of findings; only the person can launch past it, from the app's dialog. A folder covered by a stack source's data-safety block (its database may hold real data) or secret-scan block (possible secrets in its worktrees, or their scan did not finish) refuses the spawn with the reason, naming the check, until it is clean or acknowledged in Environment. `prompt`: a tool with a prompt_argv (claude and codex by default, as `-- <prompt>`) gets it on the command line, last, and nothing is typed (prompt_receipt.reason=argv), so it can never answer a startup question; a prompt that starts with `-` is refused unless the word before `{prompt}` in the prompt_argv is `--`, since the program would read it as an option; otherwise it queues until the pty is ready (has_output and agent_ready_quiet_ms of silence, default 750 ms — or agent_ready_max_wait_ms after the first byte for a TUI that never goes quiet, reason=ready-by-timeout), is HELD while a known startup or permission question is on screen (folder trust, a new MCP server, an external CLAUDE.md, the bypass-permissions warning: delivered=false, reason=`held: waiting on <question>` when the cap passes), then ONE atomic write of text+\\r (control characters other than tab and line feed are removed, and text with a line break goes as a bracketed paste when the program enabled that mode, so it cannot submit early); prompt_receipt reports delivered=false with reason=exited when the child dies first. Busy guards: over max_busy / max_busy_in_container the spawn is refused naming the busy processes; force=true overrides. Returns {process_id, term_id, record_id, name, agent_instructions, prompt_receipt?, container? (status, started_at, uptime_s, mem_bytes, mem_limit_bytes), agent, forced?}. The row NESTS under its parent in the rail — `parent_process_id` if given, else the `X-Chappa-Actor` header parsed as a process id (chappa-ai-mcp sends its own CHAPPA_AI_PROCESS_ID, so an agent spawning an agent nests automatically); the candidate must name a live process or the spawn records null (a root). An agent token's spawn nests under the calling agent (or a row of its own subtree it names) whatever the header says, starts only in the agent's own project (another project_id is refused) and its roots, passes the launch checks with no way past them, may add only the tool's allowed extra_args (400 otherwise), and may not send a first prompt that is only a choice key; a typed first prompt from an agent starts with the sender line and is held while the new agent's screen shows a confirmation-shaped state. Every spawned agent gets its own agent token in CHAPPA_AI_CONTROL_TOKEN. The spawn creates a durable agent RECORD (see Records): the row survives exit and close as a stopped row that can be started again, with the parent recorded by record id. `ephemeral=true` opts out (no record, the row vanishes on close); `close_on_exit=true` implies it and closes the row through the ordinary close path once the child exits (after term://exited and the exit notification; non-zero exits close too), broadcasting `term://closed {term_id, reason: \"close_on_exit\"}`; every other close broadcasts `reason: \"closed\"`. A bash-hosted tool never exits by itself: end its command with `; exit`.",
         handler: spawn_agent,
         access: Access::Any,
     },
@@ -559,6 +571,14 @@ pub const ROUTES: &[Route] = &[
         description: "The outcome of a push review ask, for the agent that made it only. Another caller gets 404, as for an unknown id. Answers 202 {outcome: waiting} until the person decides, then 200 {outcome: pushed, commit, branch, remote}, {outcome: refused, reason} or {outcome: changes-requested, note} (the person's own words). `wait_ms` (at most 5000) waits that long for a decision before answering.",
         handler: crate::push_review::route_poll,
         access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/sources/{source}/refresh",
+        fields: &["view?"],
+        description: "Poll a source now instead of at its next interval: its view `view`, or every view it serves. `{source}` is the source's id as the app lists it. A view polling now is joined, not polled a second time, and one whose poll started under 5 s ago is left as it is, so repeated calls never hammer the source. Answers {views: [{sourceId, view, outcome: queued | refreshing | just_refreshed}]}; the fresh data reaches the views when the poll answers. An unknown source is 404; one that is not trusted, not polling now (starting, down, needing an update) or serving no such view is 409, and nothing is polled. The person's only: an agent token is refused (403), since what a source is asked and how often is the person's to decide.",
+        handler: refresh_source_route,
+        access: Access::Person,
     },
     Route {
         method: "GET",
@@ -1286,6 +1306,10 @@ pub fn serve(server: tiny_http::Server, mut state: ControlState, token: String) 
             .set_control_url(format!("http://{}", identity.addr));
     }
     set_socket_state(state.clone());
+    let worker_state = state.clone();
+    state
+        .hook_reports
+        .start(move |report| hook_reports::apply(&worker_state, report));
     let server = Arc::new(server);
     let token: Arc<str> = token.into();
     let mut pool = Vec::with_capacity(WORKERS - 1);
@@ -1412,6 +1436,8 @@ pub struct Params {
     pub record_id: Option<String>,
     /// `{ref}`: an internal error's reference.
     pub error_ref: Option<String>,
+    /// `{source}`: a source's id.
+    pub source: Option<String>,
     /// The writing actor: `X-Chappa-Actor` or `"user"` for the person's
     /// token, the row's process id for an agent token.
     pub actor: String,
@@ -1428,6 +1454,7 @@ impl Default for Params {
             record: None,
             record_id: None,
             error_ref: None,
+            source: None,
             actor: crate::coordination::USER_ACTOR.to_owned(),
             caller: Caller::Person,
         }
@@ -1450,6 +1477,7 @@ fn match_route(pattern: &str, path: &str) -> Option<Params> {
             "{rid}" => params.record = Some(g.parse().ok()?),
             "{record_id}" => params.record_id = Some(percent_decode(g)),
             "{ref}" => params.error_ref = Some(percent_decode(g)),
+            "{source}" => params.source = Some(percent_decode(g)),
             literal if literal == *g => {}
             _ => return None,
         }
@@ -1499,7 +1527,9 @@ pub fn dispatch_caller(
                         return json(403, json!({"error": why}));
                     }
                 }
-                if let Some(refusal) = unknown_field(route, body) {
+                // Every route takes exactly the fields its row lists: one
+                // it does not know is a 400 naming it, never dropped.
+                if let Some(refusal) = coord::Args::unknown_field(query, body, route.fields) {
                     return json(400, json!({"error": "invalid", "message": refusal}));
                 }
                 return (route.handler)(state, &params, query, body);
@@ -1514,40 +1544,6 @@ pub fn dispatch_caller(
             json!({"error": "unknown route (GET / lists the surface)"}),
         )
     }
-}
-
-/// The routes whose JSON body must hold only the fields they list: the
-/// scratchpad, todo and comment writes. Each reads its fields by name, so a
-/// misnamed one (`description` for `body`) was silently dropped and the
-/// caller got a todo without the text it sent.
-const STRICT_BODY_PREFIXES: [&str; 3] = ["/scratchpads", "/todos", "/todo_comments"];
-
-/// Why `body` does not fit `route` (the first key it does not take, and
-/// the keys it does), or `None`. Only for the routes above; a body that
-/// is not a JSON object is left to the handler's own answer.
-fn unknown_field(route: &Route, body: &str) -> Option<String> {
-    if route.method != "POST"
-        || !STRICT_BODY_PREFIXES
-            .iter()
-            .any(|p| route.path.starts_with(p))
-    {
-        return None;
-    }
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) else {
-        return None;
-    };
-    let takes: Vec<&str> = route
-        .fields
-        .iter()
-        .map(|f| f.trim_end_matches('?'))
-        .collect();
-    let unknown = map.keys().find(|k| !takes.contains(&k.as_str()))?;
-    Some(format!(
-        "unknown field `{unknown}`; {} {} takes: {}",
-        route.method,
-        route.path,
-        takes.join(", ")
-    ))
 }
 
 /// Whether an agent token reaches this route for these parameters.
@@ -1939,6 +1935,8 @@ fn spawn_terminal(state: &ControlState, params: &Params, _: &str, body: &str) ->
                     project_id: grant.project_id,
                     working_dir: spec.cwd.as_deref(),
                     launch_anyway: None,
+                    free_folder: None,
+                    scratch: None,
                 },
             ) {
                 Ok(cleared) => cleared,
@@ -2552,6 +2550,32 @@ fn prompt_submitted(state: &ControlState, params: &Params, _: &str, _: &str) -> 
     }
     let submits = state.registry.note_prompt_submitted(id);
     json(200, json!({"id": id, "submits": submits}))
+}
+
+/// `POST /processes/{id}/hook_report`: a session hook's report, queued for
+/// the worker (see [`hook_reports`]). Nothing here waits on the store or
+/// the row: the hook that sent it is holding the person's prompt.
+fn hook_report(state: &ControlState, params: &Params, query: &str, body: &str) -> Resp {
+    let id = params.id.unwrap_or_default();
+    if let Some(me) = params.caller.grant().map(|g| g.process_id) {
+        if me != id {
+            return json(
+                403,
+                json!({"error": format!("forbidden: a program reports for its own row ({me}), not process {id}")}),
+            );
+        }
+    }
+    let args = match coord::Args::from(query, body) {
+        Ok(args) => args,
+        Err(resp) => return resp,
+    };
+    match hook_reports::parse_report(id, args.str("event"), args.str("session_id")) {
+        Ok(report) => {
+            state.hook_reports.push(report);
+            json(202, json!({"id": id, "accepted": true}))
+        }
+        Err(message) => json(400, json!({"error": "invalid", "message": message})),
+    }
 }
 
 /// `GET /processes/{id}/agent_events?since=N`.
@@ -3241,6 +3265,33 @@ fn workspace_stop(state: &ControlState, params: &Params, _: &str, body: &str) ->
     }
 }
 
+/// The body of `POST /sources/{source}/refresh`.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RefreshBody {
+    view: Option<String>,
+}
+
+/// `POST /sources/{source}/refresh`: the person's manual refresh of a
+/// source, debounced like the app's own Refresh.
+fn refresh_source_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    let req: RefreshBody = if body.trim().is_empty() {
+        RefreshBody::default()
+    } else {
+        match serde_json::from_str(body) {
+            Ok(req) => req,
+            Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+        }
+    };
+    let id = params.source.clone().unwrap_or_default();
+    let views = req.view.map(|v| vec![v]);
+    match state.sources.refresh(Some(&id), views.as_deref()) {
+        Ok(report) => json(200, json!(report)),
+        Err(e) if e.starts_with("no source ") => json(404, json!({"error": e})),
+        Err(e) => json(409, json!({"error": e})),
+    }
+}
+
 // ---- helpers ----------------------------------------------------------------
 
 fn no_such_terminal(id: TermId) -> Resp {
@@ -3414,9 +3465,11 @@ pub fn render_api_doc() -> String {
          lowercase. The app keeps only D for an agent token, which is all the proof needs.\n\n\
          Path placeholders: `{{id}}` = terminal id, `{{project}}` = project id, `{{name}}` =\n\
          percent-encoded process name, `{{rid}}` = scratchpad / todo / comment id, `{{record_id}}` =\n\
-         a durable row record's uuid, `{{ref}}` = an internal error's reference.\n\
+         a durable row record's uuid, `{{ref}}` = an internal error's reference, `{{source}}` =\n\
+         a source's id.\n\
          Fields marked `?` are optional; POST fields are JSON body keys, GET fields are\n\
-         query parameters (comma-separated for list fields).\n\n\
+         query parameters (comma-separated for list fields). A field a route does not list\n\
+         is `invalid` (400): the answer names it and the fields the route accepts.\n\n\
          This is the MCP server's transport (`chappa-ai-mcp`) and a curl interface —\n\
          not a public API. Localhost only, no CLI binary.\n\n"
     ));
@@ -3519,8 +3572,7 @@ pub fn render_api_doc() -> String {
          append/append_section. Archive does not bump the revision. The leading-H1 title override\n\
          applies on create and full overwrite only — edit never renames.\n\
          Write routes answer slim receipts (`{id, project_id, revision}` + the changed fields);\n\
-         `response_mode: \"rich\"` answers the full row. Timestamps are unix ms. A write route's\n\
-         body holds only the fields the route lists: any other key is `invalid` (400), naming it.\n\n\
+         `response_mode: \"rich\"` answers the full row. Timestamps are unix ms.\n\n\
          Trust model: with the person's token `X-Chappa-Actor` is UNAUTHENTICATED attribution — any\n\
          of the person's tools can claim any actor id. With an agent token the actor is the agent's\n\
          own row, set from the token. Todo locks are advisory coordination either way (a courtesy\n\

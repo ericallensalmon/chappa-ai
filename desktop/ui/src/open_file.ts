@@ -11,7 +11,9 @@ import type { OpenPathTarget } from "./term/panel";
 export interface FileOpenerApi {
   homeDir(): Promise<string | null>;
   resolvePath(base: string | null, text: string): Promise<ipc.ResolvedPathDto>;
-  openInEditor(path: string, line?: number, col?: number): Promise<void>;
+  /** Resolves to a note to show when the open fell back to revealing the
+   *  file, else null (or nothing). */
+  openInEditor(path: string, line?: number, col?: number): Promise<string | null | void>;
 }
 
 /** The real adapter. Outside Tauri there is no home and nothing opens. */
@@ -28,7 +30,8 @@ function reason(err: unknown): string {
 /**
  * Open `target`: resolve it on disk first, so a missing file is reported as
  * `not found: <path>` instead of being handed to an editor that would create
- * it. Resolves to the message to show, or null when the open went ahead.
+ * it. Resolves to the message to show (a failure, or the note of a file
+ * shown in its folder instead of opened), or null when the open went ahead.
  * The target is already absolute when the panel had a base; a path it could
  * not resolve (no base) is reported missing rather than guessed at.
  */
@@ -43,10 +46,12 @@ export async function openFileTarget(api: FileOpenerApi, target: OpenPathTarget)
   try {
     // A directory has no location to jump to; Rust opens it in the file
     // manager either way.
-    if (resolved.kind === "dir") await api.openInEditor(resolved.path);
-    else await api.openInEditor(resolved.path, target.line, target.col);
+    const note =
+      resolved.kind === "dir"
+        ? await api.openInEditor(resolved.path)
+        : await api.openInEditor(resolved.path, target.line, target.col);
+    return note ?? null;
   } catch (err) {
     return reason(err);
   }
-  return null;
 }

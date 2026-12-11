@@ -228,6 +228,11 @@ export interface EnvAlert {
   /** What fixes it, as the source referred to it (`fix`); see
    *  {@link EnvFix}. Never set on what another source added. */
   fix?: EnvFix;
+  /** A component runs from an older commit than its branch is at now
+   *  (`kind: "drift"`). It stands until rebuilt or kept as built, so the
+   *  notification center keeps one entry for it per stack, not one per
+   *  poll. */
+  drift?: true;
   /** Set when another source added it. */
   from?: EnvFrom;
 }
@@ -602,6 +607,7 @@ function readAlerts(v: unknown): EnvAlert[] {
       componentId: text(a.componentId) || null,
       state: a.kind === "state",
       fact: a.kind === "fact",
+      ...(a.kind === "drift" ? { drift: true as const } : {}),
       ...(text(a.banner) ? { banner: text(a.banner) } : {}),
       ...withFix(readFix(a.fix)),
     }));
@@ -1241,6 +1247,14 @@ export function buildEnvironmentModel(
     blocks.push(b);
   }
   return { blocks, freshness, needsUpdate: stale, hasData: blocks.some((b) => b.hasData), alertLevel: level, red };
+}
+
+/** The drift lines of one stack's own answer (its `kind: "drift"` alerts),
+ *  in the order sent; empty when nothing has drifted. */
+export function environmentDrift(p: ViewPayload): string[] {
+  return readAlerts(obj(p.payload)?.alerts)
+    .filter((a) => a.drift)
+    .map((a) => a.text);
 }
 
 /** The ids the notification rules track for one source's payload: a

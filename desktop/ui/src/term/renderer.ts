@@ -44,7 +44,9 @@ export interface TextStyle {
   minimumContrast: number;
 }
 
-export const DEFAULT_TEXT_STYLE: TextStyle = Object.freeze({ coverageExponent: 1.45, minimumContrast: 1 });
+/** The style a renderer starts with before the settings reach it: the
+ *  default settings' style (the medium step's exponent, the 4.5:1 ratio). */
+export const DEFAULT_TEXT_STYLE: TextStyle = Object.freeze({ coverageExponent: 1.3, minimumContrast: 4.5 });
 
 export interface TermRenderer {
   /**
@@ -63,6 +65,9 @@ export interface TermRenderer {
   setLook?(look: TermLook): void;
   /** The text contrast settings changed: repaint with them. */
   setTextStyle?(style: TextStyle): void;
+  /** The pane went off screen (true) or came back (false). A renderer may
+   *  stop drawing while hidden; the panel requests a FULL frame on reveal. */
+  setHidden?(hidden: boolean): void;
   /** Release DOM/GPU resources and detach from the container. */
   dispose(): void;
 }

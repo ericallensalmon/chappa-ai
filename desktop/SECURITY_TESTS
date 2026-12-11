@@ -128,6 +128,26 @@ the_fixture_actions_are_judged_called_run_and_journaled
 # Opening files, relays, data shown to token holders, token files.
 default_handler_opens_only_passive_files
 default_handler_refuses_executables_and_launchers @unix
+# A file link outside the passive types gets only the Edit verb, and a type
+# without one is shown in its folder: a click never runs the file.
+a_file_link_outside_the_safe_types_gets_only_the_edit_verb
+a_type_without_an_edit_action_is_revealed_never_opened
+passive_types_open_and_other_platforms_reveal
+an_unregistered_type_reports_no_edit_action @windows
+# An agent never starts in the home folder or at a root without the person
+# confirming it in the app; a workspace agent starts in its own scratch
+# folder or one the person chose in the app, never inside the app's own
+# folders.
+an_agent_in_the_home_folder_or_a_root_is_refused
+only_the_persons_confirmation_starts_an_agent_in_home
+a_workspace_agent_folder_must_exist_and_stay_out_of_the_apps_folders
+the_scratch_folder_is_outside_the_apps_folders_and_owner_only
+a_workspace_agent_with_no_folder_starts_in_its_scratch_folder
+a_workspace_agent_starts_where_the_person_chose_but_never_in_the_apps_folders
+an_agent_at_a_root_is_refused_and_the_confirmation_is_not_on_the_wire
+# Only the app's window may start a workspace agent outside every project;
+# the control surface, person token included, keeps the project-folder rule.
+a_control_surface_spawn_cannot_name_a_folder_outside_the_projects
 plans_refuse_public_gateways_and_the_apps_own_ports
 the_relay_listens_only_for_a_trusted_definition_and_never_on_the_apps_port
 launch_env_carries_the_address_token_and_reserved_ports
@@ -164,6 +184,9 @@ an_unknown_key_id_gets_an_answer_shaped_like_a_live_one
 the_identity_route_needs_no_token_and_proves_the_token
 an_impostor_holding_the_port_is_refused_and_never_sees_the_token
 identity::tests::a_key_id_is_per_token_and_per_challenge_and_shows_no_key
+# The Claude session hook proves the app the same way before it sends its
+# token, and a program on the port that stalls cannot hold the prompt.
+the_session_hook_never_sends_the_token_to_an_impostor_and_gives_up_quickly
 a_body_that_is_only_a_choice_key_is_recognised
 the_sender_line_cannot_be_forged_by_the_body_or_the_name
 confirmation_shapes_are_recognised_on_the_last_rows
@@ -509,12 +532,21 @@ an_unconfirmed_enter_is_retried_once_and_never_onto_a_question_or_the_persons_ty
 a_swallowed_enter_is_retried_once_but_never_onto_a_question_or_the_persons_typing @unix
 # A stop signals only processes the run owns: never a pid whose identity
 # changed since it was found, never this app or pid 1; a child that left the
-# tree is found by the run's marker; agents and plain terminals get no grace.
+# tree is found by the run's marker, or on Unix by the session the root
+# leads, but a session is followed only while its leader is still the run's
+# root and never into a detached tree; on Windows the child and what it
+# starts are in its job and the app is not; agents and plain terminals get
+# no grace.
 a_reused_pid_is_never_signalled
 ownership_follows_the_tree_and_the_marker_and_rejects_reused_pids
 pid_one_is_never_owned
 a_child_that_left_the_session_is_found_by_its_marker_and_stopped @unix
 without_the_marker_an_escaped_child_is_out_of_reach @unix
+a_session_is_followed_only_while_its_leader_is_the_runs_root
+a_detached_tree_in_the_roots_session_is_not_the_runs
+a_child_that_left_the_tree_and_its_marker_but_not_the_session_is_stopped @unix
+a_running_process_whose_identity_differs_from_the_runs_root_is_never_killed @unix
+a_child_and_what_it_starts_are_in_its_job @windows
 agents_and_plain_terminals_stop_at_once
 # A source's cancel stops only the pane of its own running job, as the
 # app's job records name it: never another terminal, whatever the source
@@ -974,6 +1006,28 @@ a_missing_base_folder_is_refused_and_not_created
 # allowed inline or eval'd.
 release_builds_leave_styles_unhashed_and_keep_scripts_strict
 the_csp_check_rejects_inline_scripts_and_a_wider_exemption
+# A session picked to resume becomes a word on the agent's command line:
+# only files named as plain ids are listed, and only for a tool whose files
+# are the person's own.
+sessions_are_listed_newest_first_and_only_plain_ids
+an_agent_records_known_sessions_come_from_its_tools_folder
+
+# A drafted reply quotes the message as untrusted content (random marker
+# lines, a fence it cannot close, hidden characters shown), and the message
+# never reaches a command line: only a CLI that reads it from standard input
+# may draft. The draft's CLI runs with every tool off and none of the tool's
+# own arguments, in an empty folder of its own.
+a_drafted_message_is_quoted_as_untrusted_content_between_marker_lines
+a_drafted_message_cannot_close_its_fence_or_forge_the_end_marker
+a_drafted_message_shows_its_hidden_characters_and_keeps_its_line_breaks
+an_empty_or_oversized_message_is_not_drafted
+a_drafted_message_never_reaches_the_command_line
+a_tool_that_would_take_the_message_as_an_argument_cannot_draft
+a_draft_runs_without_tools_or_the_tools_own_arguments
+a_draft_folder_is_empty_owner_only_and_removed
+# Refreshing a source over the control surface is the person's: an agent
+# token is refused before anything is polled.
+an_agent_token_cannot_refresh_a_source
 
 # An alert's fix adds no new way to run anything: it names a verb the stack
 # offers now, a project command or the podman machine, and runs through that
@@ -1062,6 +1116,11 @@ the_kept_content_lists_the_stack_runners_and_the_files_the_prompt_shows
 # patch only ever as text: what the person approves is what they read.
 shows the whole change: every path with binary files named, the patch paged, agent text as text
 shows the agent's message with its invisible characters made visible, first line only
+
+# The home-folder warning: Cancel is the default, and only its Start anyway
+# lets the launch start there.
+warns with Choose folder / Start anyway / Cancel, Cancel first
+reads what the refusal names and ignores other errors
 # The add-project clash with the workspace file is said, and the rename runs
 # only after the person confirms it.
 adding a folder whose chappa.yml is the workspace file says so and offers the rename
@@ -1313,6 +1372,25 @@ names changes to stack runners, sources and watched files instead of calling the
 shows the file's own line changes first in what changed, folded behind Show changes
 keeps a new or changed command that runs without a click outside the fold, and folds everything else
 lists everything in full at a first trust and when the previous version is not recorded
+
+# The session picker passes on only an id it listed, and only plain ids.
+resuming an agent whose saved id its tool does not know asks which session to continue and passes only the one picked
+only plain ids pass the shape check
+
+# Start work from text finds items only through the sources' declared key
+# patterns and hosts, never runs a pattern outside the bounded grammar,
+# reads the clipboard only on the person's action, and opens or drafts
+# nothing by itself.
+finds keys only with a trusted source's declared pattern, and names the source
+an untrusted source, or one without a declared pattern, finds nothing
+a key pattern outside the bounded grammar is never run
+a long text is cut before it is scanned, and the matches are capped
+a key whose link would leave the source's declared hosts is not offered
+a tracker link counts only when it is built on the source's URL template, on its host
+the clipboard is read only by the start work from text action and a terminal's Paste
+shows each item the text names with its source and its link host first, and opens nothing by itself
+is unbound until the person sets one
+refuses the app's own chords and the copy and paste keys
 
 [node]
 gh missing gives an empty list and one clear error

@@ -12,12 +12,13 @@
 //   lineHeight        dimensionless multiplier, 1.0..=1.8 in 0.1 steps
 //                     (cell height in CSS px = fontSize × lineHeight)
 //   fontFamily        a BARE face name, never a stack — see terminalFontStack
-//   minimumContrast   a WCAG contrast ratio, 1..=21 (1 = off)
+//   minimumContrast   a WCAG contrast ratio, 1..=21 (1 = off, default 4.5)
 
 import { cssFontFamily } from "./term/atlas";
 import type { TextStyle } from "./term/renderer";
 import * as ipc from "./ipc";
 import { clampDensity, clampThemeChoice } from "./theme";
+import { clampSidebarOrder, clampSidebarShows } from "./rail_split";
 
 export type ShellProfile = ipc.ShellProfileDto;
 export type Settings = ipc.SettingsDto;
@@ -42,7 +43,8 @@ export const LINE_HEIGHTS = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8] as con
 
 /** The glyph-sharpening steps, weakest first, and the coverage exponent
  *  each one applies in the GPU renderer's glyph shader. `strong` is the
- *  curve the renderer has always drawn with. */
+ *  sharpest step; `medium` is the default, thinning light-on-dark text
+ *  without washing out thin faces. */
 export const TEXT_CONTRASTS = ["none", "light", "medium", "strong"] as const;
 export const TEXT_CONTRAST_EXPONENT: Readonly<Record<ipc.TextContrast, number>> = Object.freeze({
   none: 1.0,
@@ -51,9 +53,13 @@ export const TEXT_CONTRAST_EXPONENT: Readonly<Record<ipc.TextContrast, number>> 
   strong: 1.45,
 });
 
-/** Anything but a known step is the default, `strong`. */
+/** The default sharpening step; must match `project_model`. */
+export const DEFAULT_TEXT_CONTRAST: ipc.TextContrast = "medium";
+
+/** A saved step loads as saved; anything else (an unreadable stored value)
+ *  is the default, `medium`. */
 export function clampTextContrast(v: unknown): ipc.TextContrast {
-  return (TEXT_CONTRASTS as readonly unknown[]).includes(v) ? (v as ipc.TextContrast) : "strong";
+  return (TEXT_CONTRASTS as readonly unknown[]).includes(v) ? (v as ipc.TextContrast) : DEFAULT_TEXT_CONTRAST;
 }
 
 /** The minimum-contrast steps the picker offers: off, then the two WCAG
@@ -61,12 +67,16 @@ export function clampTextContrast(v: unknown): ipc.TextContrast {
 export const MINIMUM_CONTRASTS = [1, 3, 4.5, 7] as const;
 export const MINIMUM_CONTRAST_MIN = 1;
 export const MINIMUM_CONTRAST_MAX = 21;
+/** The default ratio: the WCAG AA threshold for body text, so dim program
+ *  colours stay readable out of the box. Must match `project_model`. */
+export const DEFAULT_MINIMUM_CONTRAST = 4.5;
 
-/** Range-clamp a minimum contrast; anything non-numeric is off. Off-step
+/** Range-clamp a minimum contrast; a saved 1 stays off, anything
+ *  non-numeric (an unreadable stored value) is the default. Off-step
  *  values in range round-trip, like the line height. */
 export function clampMinimumContrast(v: unknown): number {
   const n = typeof v === "number" && Number.isFinite(v) ? v : NaN;
-  if (Number.isNaN(n)) return MINIMUM_CONTRAST_MIN;
+  if (Number.isNaN(n)) return DEFAULT_MINIMUM_CONTRAST;
   return n < MINIMUM_CONTRAST_MIN ? MINIMUM_CONTRAST_MIN : n > MINIMUM_CONTRAST_MAX ? MINIMUM_CONTRAST_MAX : n;
 }
 
@@ -158,10 +168,10 @@ export function defaultSettings(): Settings {
     fontSize: 14,
     fontFamily: BUNDLED_FONTS[0],
     lineHeight: 1.2,
-    // The sharpening curve the renderer has always used, and colours drawn
-    // as sent (matches `project_model`).
-    textContrast: "strong",
-    minimumContrast: 1,
+    // The middle sharpening step and the WCAG AA text ratio (matches
+    // `project_model`).
+    textContrast: DEFAULT_TEXT_CONTRAST,
+    minimumContrast: DEFAULT_MINIMUM_CONTRAST,
     syntheticPromptMarks: false,
     shellProfiles: [],
     defaultExecProfile: "cmd",
@@ -205,6 +215,10 @@ export function defaultSettings(): Settings {
     // output (matches `project_model`).
     activeRows: 5,
     commandActivityNotice: "prompts",
+    // Both sidebar parts, projects on top (matches `project_model`).
+    sidebarShows: "both",
+    sidebarOrder: "projects-first",
+    sidebarHideIdleProjects: true,
   };
 }
 
@@ -399,6 +413,10 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     restartStopGraceS: clampInt(s.restartStopGraceS, STOP_GRACE_MIN, STOP_GRACE_MAX, d.restartStopGraceS),
     activeRows: clampInt(s.activeRows, ACTIVE_ROWS_MIN, ACTIVE_ROWS_MAX, d.activeRows),
     commandActivityNotice: clampActivityNotice(s.commandActivityNotice),
+    sidebarShows: clampSidebarShows(s.sidebarShows),
+    sidebarOrder: clampSidebarOrder(s.sidebarOrder),
+    // Default TRUE: only an explicit false brings the idle rows back.
+    sidebarHideIdleProjects: s.sidebarHideIdleProjects !== false,
   };
 }
 

@@ -209,6 +209,24 @@ export function writeClipboardText(text: string): Promise<void> {
   return call("write_clipboard_text", { text });
 }
 
+/** The clipboard's text, for "Start work from text…" only: called from that
+ *  action (its button or hotkey), never on its own. Rust cuts long text. */
+export function readClipboardText(): Promise<string> {
+  return call("read_clipboard_text");
+}
+
+/** What `draft_reply` answers: the agent row whose events carry the draft. */
+export interface DraftStartedDto {
+  process_id: number;
+  name: string;
+}
+
+/** Start a one-shot agent drafting a reply to `text`. Rust quotes the text
+ *  as untrusted input and hands it to the CLI over standard input. */
+export function draftReply(agentToolId: number, text: string): Promise<DraftStartedDto> {
+  return call("draft_reply", { agentToolId, text });
+}
+
 /** Open the app's log folder in the system file manager. */
 export function openLogFolder(): Promise<void> {
   return call("open_log_folder");
@@ -500,7 +518,9 @@ export interface SpawnAgentRequestDto {
   ephemeral?: boolean;
   /** Start in this folder instead of the project root. Must resolve inside
    *  a cwd root (the project's directory or one of its git worktrees, or a
-   *  trusted source's root); Rust refuses anything else with the reason. */
+   *  trusted source's root); a workspace agent (no project) may name any
+   *  existing folder outside the app's own. Rust refuses anything else, and
+   *  the home folder or a root unless confirmed, with the reason. */
   working_dir?: string;
   /** Extra environment over the tool's env (names `[A-Z_][A-Z0-9_]*`). */
   env?: Record<string, string>;
@@ -620,12 +640,22 @@ export function parseAgentCommand(line: string): Promise<ParsedAgentCommandDto> 
 /** `launchAnyway` is the person's note from the launch dialog's "Launch
  *  anyway": it lets this one launch past a secret scan that did not finish
  *  (Rust records it in the agent's journal; it is never an acknowledgement). */
+/** `startInHome` is the person's "Start anyway" from the home-folder
+ *  warning: it lets this one launch start in the home folder or at a root,
+ *  which Rust otherwise refuses. */
 export function spawnAgent(
   req: SpawnAgentRequestDto,
   frames: Channel<ArrayBuffer | number[]>,
   launchAnyway?: string | null,
+  startInHome?: boolean,
 ): Promise<SpawnAgentResponseDto> {
-  return call("spawn_agent", { req, frames, launchAnyway: launchAnyway ?? null });
+  return call("spawn_agent", { req, frames, launchAnyway: launchAnyway ?? null, startInHome: startInHome ?? null });
+}
+
+/** The folder a workspace agent starts in when none is chosen (the app's
+ *  scratch folder for agents), or null when the app has none. */
+export function agentStartFolder(): Promise<string | null> {
+  return call("agent_start_folder");
 }
 
 // --- durable records ------------------------------------------------
@@ -698,6 +728,11 @@ export interface RunHeadDto {
   summary?: string | null;
   summary_source?: SummarySource | null;
   session?: SessionDto | null;
+  /** The title the row's program last gave it (status symbols off). */
+  title?: string | null;
+  /** The run ended because the app quit or crashed, not because the
+   *  program exited or someone stopped it. */
+  interrupted?: boolean;
 }
 
 /** How a run summary arrived: the process printed `OSC 777;summary`, or
@@ -766,6 +801,31 @@ export interface RemoveRecordDto {
   kind: RecordKind;
   removed: boolean;
   runs_deleted: number;
+}
+
+/** One session a tool knows for an agent's folder. */
+export interface KnownSession {
+  session_id: string;
+  modified_ms: number;
+  /** The conversation's first prompt, shortened; empty when unknown. */
+  preview: string;
+}
+
+/** What the session list answers for one record. */
+export interface AgentSessionsDto {
+  /** False when the app cannot read this tool's sessions (another tool
+   *  type, an agent in a container or under another account). */
+  listable: boolean;
+  /** Newest first. */
+  sessions: KnownSession[];
+  /** The id the record's last run saved, if any. */
+  saved: string | null;
+}
+
+/** The sessions an agent record's tool keeps for the folder it works in,
+ *  with the id its last run saved. */
+export function agentSessions(recordId: string): Promise<AgentSessionsDto> {
+  return call("agent_sessions", { recordId });
 }
 
 /** Every stored record (project ones first) with its live binding. */
@@ -1183,6 +1243,17 @@ export interface SettingsDto {
   /** What hidden output of a command earns a notice when its chappa.yml
    *  entry names none. Default "prompts". Frontend-only consumer. */
   commandActivityNotice: ActivityNotice;
+  /** Which parts the sidebar shows: the projects part and the Workspace
+   *  part (default "both"), or one of them alone. Hiding a part stops and
+   *  closes nothing. FRONTEND-ONLY consumer. */
+  sidebarShows: SidebarShows;
+  /** Which sidebar part sits on top while both show (default
+   *  "projects-first"). FRONTEND-ONLY consumer. */
+  sidebarOrder: SidebarOrder;
+  /** The projects part lists only open projects with something running or
+   *  needing attention, plus the selected one; the rest fold behind an
+   *  "N idle projects" line. Default true. FRONTEND-ONLY consumer. */
+  sidebarHideIdleProjects: boolean;
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
@@ -1195,11 +1266,11 @@ export interface SettingsDto {
   /** Cell-height multiplier, 1.0..=1.8 in 0.1 steps (default 1.2). Cell height
    *  in CSS px = fontSize × lineHeight. */
   lineHeight: number;
-  /** How hard the GPU renderer sharpens glyph coverage (default "strong",
-   *  the curve it has always used). */
+  /** How hard the GPU renderer sharpens glyph coverage (default "medium";
+   *  "strong" is the sharpest step). */
   textContrast: TextContrast;
   /** The contrast ratio terminal text keeps against its background, 1..=21
-   *  (default 1 = off). */
+   *  (1 = off, default 4.5). */
   minimumContrast: number;
   /** Plant a prompt mark on every unmodified Enter outside the alt screen.
    *  Default FALSE — deliberately opt-in, it guesses. */
@@ -1294,6 +1365,8 @@ export interface SettingsDto {
 
 export type ThemeChoice = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
+export type SidebarShows = "both" | "projects" | "workspace";
+export type SidebarOrder = "projects-first" | "workspace-first";
 
 // --- appearance -------------------------------------------------------------
 
@@ -1508,8 +1581,10 @@ export function resolvePath(base: string | null, text: string): Promise<Resolved
 }
 
 /** Open a file in the configured editor at `line`/`col` (a directory opens
- *  in the file manager). Rejects with the reason it could not. */
-export function openInEditor(path: string, line?: number, col?: number): Promise<void> {
+ *  in the file manager). Rejects with the reason it could not; resolves to a
+ *  note when the file was shown in its folder instead (a type with no Edit
+ *  action under System default), else null. */
+export function openInEditor(path: string, line?: number, col?: number): Promise<string | null> {
   return call("open_in_editor", { path, line: line ?? null, col: col ?? null });
 }
 
@@ -2577,6 +2652,25 @@ export function attachSource(addr: string, tokenFile: string): Promise<SourcesLi
 
 export function detachSource(sourceId: string): Promise<SourcesListingDto> {
   return call("detach_source", { sourceId });
+}
+
+/** What a manual refresh did to one view: polled now, joined a poll that
+ *  was running, or left alone because its poll started a moment ago. */
+export type RefreshOutcomeDto = "queued" | "refreshing" | "just_refreshed";
+
+export interface RefreshReportDto {
+  views: { sourceId: string; view: string; outcome: RefreshOutcomeDto }[];
+}
+
+/** Poll one source now: its view `view`, or all its views. */
+export function refreshSource(sourceId: string, view: string | null): Promise<RefreshReportDto> {
+  return call("refresh_source", { sourceId, view });
+}
+
+/** Poll the views `views` (all with null) of one source, or of every source
+ *  polling now (null). */
+export function refreshSourceViews(views: string[] | null, sourceId: string | null): Promise<RefreshReportDto> {
+  return call("refresh_source_views", { views, sourceId });
 }
 
 // ---- data safety --------------------------------------------------------------

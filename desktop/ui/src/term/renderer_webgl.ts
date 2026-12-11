@@ -37,6 +37,14 @@
 // (guarded). Context loss recreates the whole pipeline and asks the panel for
 // a FULL frame via onRequestFull.
 //
+// GPU memory is bounded per renderer. The atlas texture starts at one page
+// and grows a layer at a time only when the glyphs in use need it, up to the
+// atlas page cap; when the cap is full the whole atlas is dropped, the
+// texture shrinks back to one page and the screen re-rasterizes from what it
+// shows now, so a long session of varied output does not keep the largest
+// atlas it ever needed. A hidden renderer draws nothing (setHidden), and
+// dispose deletes every GL object and hands the context back.
+//
 // An IME preview box border is deliberately not drawn here:
 // IME composition stays a DOM overlay (the panel's `compose` div) in both
 // renderers, so GL does not need to know about it.
@@ -739,6 +747,8 @@ export class WebGLRenderer implements TermRenderer {
   private colorProg: WebGLProgram | null = null;
   private glyphProg: WebGLProgram | null = null;
   private atlasTex: WebGLTexture | null = null;
+  /** Layers (pages) the atlas texture currently has storage for. */
+  private texLayers = 0;
   private vaoBg: WebGLVertexArrayObject | null = null;
   private vaoGlyph: WebGLVertexArrayObject | null = null;
   private vaoDecor: WebGLVertexArrayObject | null = null;
@@ -783,6 +793,12 @@ export class WebGLRenderer implements TermRenderer {
   private readonly contrast = new ContrastCache(DEFAULT_TEXT_STYLE.minimumContrast);
 
   private contextLost = false;
+  /** Not on screen: no drawing, no blink; the next apply rebuilds in full. */
+  private hidden = false;
+  /** The atlas was reset for the page cap during the current apply; a second
+   *  overflow in the same frame falls back to per-page eviction. */
+  private atlasResetThisApply = false;
+  private atlasResetCount = 0;
   private diagCount = 0;
   private focused = true;
   private fullRebuild = true;
@@ -930,6 +946,15 @@ export class WebGLRenderer implements TermRenderer {
   apply(frame: Frame, cells?: CellStore): void {
     if (this.contextLost) return;
     const store = cells ?? frame.cells;
+    if (this.hidden) {
+      // Nothing on screen to update. Keep the frame for cursor state and
+      // rebuild every row when shown again.
+      this.lastFrame = frame;
+      this.lastCells = store;
+      this.fullRebuild = true;
+      return;
+    }
+    this.atlasResetThisApply = false;
     this.currentStore = store;
     this.lastFrame = frame;
     this.lastCells = store;
@@ -1010,12 +1035,38 @@ export class WebGLRenderer implements TermRenderer {
     this.baseline = m.baseline;
     this.fontFamily = m.fontFamily;
     this.fontSize = m.fontSize;
-    this.rebuildAtlasAndRaster();
+    // Unchanged metrics keep the atlas: a fresh index over the old texture
+    // would hand out slots that the uploaded glyph list still points at.
     if (changed) {
+      this.rebuildAtlasAndRaster();
       this.resizeCanvas();
       this.resetGlyphState();
       this.onRequestFull();
     }
+  }
+
+  /** The pane is off screen (or back). While hidden nothing is drawn and the
+   *  cursor stops blinking; frames still arrive and are remembered, and the
+   *  first frame after showing rebuilds every row. */
+  setHidden(hidden: boolean): void {
+    if (hidden === this.hidden) return;
+    this.hidden = hidden;
+    if (hidden) {
+      this.stopBlink();
+    } else {
+      this.fullRebuild = true;
+      if (this.focused) this.startBlink();
+    }
+  }
+
+  /** Atlas texture layers currently allocated (GPU pages). */
+  get atlasPages(): number {
+    return this.texLayers;
+  }
+
+  /** How many times the atlas hit its page cap and was rebuilt from scratch. */
+  get atlasResets(): number {
+    return this.atlasResetCount;
   }
 
   focus(focused: boolean): void {
@@ -1024,7 +1075,7 @@ export class WebGLRenderer implements TermRenderer {
     // Blink only while focused (terminal convention; the unfocused hollow
     // cursor holds steady). Regaining focus restarts the phase visible.
     this.blinkVisible = true;
-    if (focused) this.startBlink();
+    if (focused && !this.hidden) this.startBlink();
     else this.stopBlink();
     // The cursor shape only changes on frames, so repaint the last one with
     // the new focus state — a block cursor hollows out the moment the panel
@@ -1045,6 +1096,7 @@ export class WebGLRenderer implements TermRenderer {
   /** Rebuild + redraw only the cursor-bearing passes from the last frame
    *  (focus flips and blink ticks — the grid itself is unchanged). */
   private repaintCursor(): void {
+    if (this.hidden) return;
     const frame = this.blinkFrame();
     if (!frame || !this.lastCells) return;
     const store = this.lastCells;
@@ -1122,13 +1174,26 @@ export class WebGLRenderer implements TermRenderer {
       if (this.atlasTex) gl.deleteTexture(this.atlasTex);
       if (this.colorProg) gl.deleteProgram(this.colorProg);
       if (this.glyphProg) gl.deleteProgram(this.glyphProg);
+      this.vaoBg = this.vaoGlyph = this.vaoDecor = this.vaoCursor = this.vaoCursorGlyph = null;
+      this.bgGpu = this.glyphGpu = this.decorGpu = this.cursorGpu = this.cursorGlyphGpu = null;
+      this.atlasTex = null;
+      this.texLayers = 0;
+      this.colorProg = this.glyphProg = null;
       // Hand the context back now rather than whenever the canvas is
       // collected: the webview caps live contexts, and a short-lived
       // renderer (the settings preview) must not hold one after it closes.
       gl.getExtension?.("WEBGL_lose_context")?.loseContext();
       this.gl = null;
     }
+    this.raster.reset();
+    // A zero-size canvas drops its drawing buffer immediately instead of
+    // waiting for the element to be collected.
+    this.canvas.width = 0;
+    this.canvas.height = 0;
     this.canvas.remove();
+    this.lastFrame = null;
+    this.lastCells = null;
+    this.currentStore = null;
   }
 
   // --- pipeline ------------------------------------------------------------
@@ -1141,6 +1206,7 @@ export class WebGLRenderer implements TermRenderer {
    *  together: index slot geometry (cellW/cellH/dpr) and rasterization
    *  (baseline/font/dpr) must agree, or slots and drawn glyphs diverge. */
   private rebuildAtlasAndRaster(): void {
+    (this.raster as GlyphRaster | undefined)?.reset();
     this.atlas = new AtlasIndex({
       cellW: this.cellW,
       cellH: this.cellH,
@@ -1186,7 +1252,13 @@ export class WebGLRenderer implements TermRenderer {
     if (this.glyphProg) gl.deleteProgram(this.glyphProg);
     this.vaoBg = this.vaoGlyph = this.vaoDecor = this.vaoCursor = this.vaoCursorGlyph = null;
     this.bgGpu = this.glyphGpu = this.decorGpu = this.cursorGpu = this.cursorGlyphGpu = null;
+    this.atlasTex = null;
+    this.texLayers = 0;
+    this.colorProg = this.glyphProg = null;
     this.initPipeline();
+    // initPipeline sized the canvas; the instance buffers it just created
+    // are empty, so give them storage for the current grid again.
+    this.reallocGpu();
   }
 
   private compile(vert: string, frag: string): WebGLProgram {
@@ -1226,19 +1298,57 @@ export class WebGLRenderer implements TermRenderer {
     return prog;
   }
 
-  /** Create + clear the TEXTURE_2D_ARRAY glyph atlas (pages = layers). */
-  private createTexture(): void {
+  /** Create the TEXTURE_2D_ARRAY glyph atlas (pages = layers) with storage
+   *  for `layers` pages. WebGL zero-fills new storage, so it starts clear.
+   *  Starts at one page: allocating every page up front cost the full cap
+   *  (64 MiB and more) per terminal whether or not a glyph ever landed
+   *  there. */
+  private createTexture(layers = 1): void {
     const gl = this.gl;
     if (!gl) return;
     this.atlasTex = gl.createTexture();
+    this.texLayers = this.atlasTex ? layers : 0;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasTex);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, this.pageSize, this.pageSize, this.maxPages);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, this.pageSize, this.pageSize, layers);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    for (let p = 0; p < this.maxPages; p++) this.clearLayer(p);
+  }
+
+  /** Grow the atlas texture so it has at least `needed` layers (doubling, up
+   *  to the cap): a new texture, the old layers copied across on the GPU,
+   *  the old texture and the copy framebuffer deleted. Texture storage is
+   *  immutable, so growing always means a new texture. */
+  private ensureLayers(needed: number): void {
+    const gl = this.gl;
+    if (!gl || !this.atlasTex || needed <= this.texLayers) return;
+    const old = this.atlasTex;
+    const oldLayers = this.texLayers;
+    this.createTexture(Math.min(this.maxPages, Math.max(needed, oldLayers * 2)));
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasTex);
+    for (let layer = 0; layer < oldLayers; layer++) {
+      gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, old, 0, layer);
+      gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, 0, 0, this.pageSize, this.pageSize);
+    }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    if (fb) gl.deleteFramebuffer(fb);
+    gl.deleteTexture(old);
+  }
+
+  /** Drop every atlas entry and shrink the texture back to one empty page. */
+  private resetAtlasTexture(): void {
+    this.atlas.reset();
+    const gl = this.gl;
+    if (gl && this.atlasTex) {
+      gl.deleteTexture(this.atlasTex);
+      this.atlasTex = null;
+      this.texLayers = 0;
+      this.createTexture(1);
+    }
   }
 
   private setupColorVao(kind: "bg" | "decor" | "cursor"): void {
@@ -1367,45 +1477,22 @@ export class WebGLRenderer implements TermRenderer {
   }
 
   private resetGlyphState(): void {
-    this.atlas.reset();
+    this.resetAtlasTexture();
     this.raster.reset();
-    const gl = this.gl;
-    if (gl && this.atlasTex) {
-      for (let p = 0; p < this.maxPages; p++) this.clearLayer(p);
-    }
     this.fullRebuild = true;
   }
 
-  private clearLayer(page: number): void {
-    const gl = this.gl;
-    if (!gl || !this.atlasTex) return;
-    const any = gl as WebGL2RenderingContext & {
-      clearTexImage?: (t: WebGLTexture, l: number, f: number, t2: number, d: ArrayBufferView | null) => void;
-    };
-    if (typeof any.clearTexImage === "function") {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasTex);
-      any.clearTexImage(this.atlasTex, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      return;
-    }
-    // Fallback: upload a cleared page canvas into the whole layer.
-    const canvas = this.raster.getPage(page);
-    const ctx = canvas.getContext("2d");
-    ctx?.clearRect(0, 0, this.pageSize, this.pageSize);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasTex);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, page, this.pageSize, this.pageSize, 1, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-  }
-
+  /** Upload the glyph just rasterized (at the scratch canvas's origin) into
+   *  its slot on atlas layer `page`. */
   private uploadDirty(page: number, dirty: { x: number; y: number; w: number; h: number }): void {
     const gl = this.gl;
     if (!gl || !this.atlasTex) return;
-    const canvas = this.raster.getPage(page);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const ctx = this.raster.ctx;
     // getImageData returns straight alpha; the canvas backing store (and the
     // shader's premultiplied blending) is premultiplied, so ask the driver to
     // premultiply on upload. Canvas sources ignore this flag, hence the
     // dirty-rect path goes through getImageData instead of texSubImage3D(canvas).
-    const data = ctx.getImageData(dirty.x, dirty.y, dirty.w, dirty.h);
+    const data = ctx.getImageData(0, 0, dirty.w, dirty.h);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.atlasTex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, dirty.x, dirty.y, page, dirty.w, dirty.h, 1, gl.RGBA, gl.UNSIGNED_BYTE, data);
@@ -1419,12 +1506,22 @@ export class WebGLRenderer implements TermRenderer {
     let evicted = false;
     const store = this.currentStore;
     for (const miss of this.misses) {
-      const { slot, evictedPages } = this.atlas.insert(miss.key, miss.wide);
-      for (const p of evictedPages) {
-        this.raster.clearPage(p);
-        this.clearLayer(p);
-        evicted = true;
+      if (!this.atlasResetThisApply && !this.atlas.has(miss.key) && this.atlas.isFull(miss.wide)) {
+        // The page cap is reached. Start the atlas over from what is on
+        // screen now rather than keep the cap's worth of glyphs from earlier
+        // output: the caller rebuilds every row, which re-queues exactly the
+        // glyphs this frame shows. Only once per frame — a screen that alone
+        // overflows the cap falls back to evicting the coldest page.
+        this.atlasResetThisApply = true;
+        this.atlasResetCount++;
+        this.resetAtlasTexture();
+        return true;
       }
+      const { slot, evictedPages } = this.atlas.insert(miss.key, miss.wide);
+      // An evicted page needs no wipe: every slot upload covers its whole
+      // slot, padding included, and nothing samples outside a live slot.
+      if (evictedPages.length > 0) evicted = true;
+      this.ensureLayers(slot.page + 1);
       const res = this.raster.rasterize(slot, miss.codepoint, miss.wide, miss.bold, miss.italic);
       this.uploadDirty(slot.page, res.dirty);
       if (store) {
@@ -1523,7 +1620,7 @@ export class WebGLRenderer implements TermRenderer {
     const gl = this.gl;
     const colorProg = this.colorProg;
     const glyphProg = this.glyphProg;
-    if (!gl || this.contextLost || !colorProg || !glyphProg) return;
+    if (!gl || this.contextLost || this.hidden || !colorProg || !glyphProg) return;
     gl.viewport(0, 0, this.backingW, this.backingH);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);

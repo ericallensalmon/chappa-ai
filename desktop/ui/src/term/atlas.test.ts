@@ -271,6 +271,44 @@ describe("AtlasIndex reset", () => {
   });
 });
 
+describe("AtlasIndex page cap", () => {
+  it("caps a terminal's atlas at four pages by default", () => {
+    expect(ATLAS_DEFAULT_MAX_PAGES).toBe(4);
+  });
+
+  it("reports pages in use as they fill, and fullness before any eviction", () => {
+    // pageSize 9, slot 3×3 → 9 slots a page, 2 pages.
+    const at = makeIndex({ pageSize: 9 });
+    expect(at.pagesInUse).toBe(0);
+    expect(at.isFull()).toBe(false);
+    for (let i = 0; i < 9; i++) at.insert(packKey(0x40 + i));
+    expect(at.pagesInUse).toBe(1);
+    at.insert(packKey(0x60));
+    expect(at.pagesInUse).toBe(2);
+    for (let i = 1; i < 9; i++) at.insert(packKey(0x60 + i));
+    expect(at.isFull()).toBe(true);
+    expect(at.evictions).toBe(0);
+    expect(at.has(packKey(0x40))).toBe(true);
+    expect(at.has(packKey(0x99))).toBe(false);
+    // has() counts no miss and bumps no recency.
+    expect(at.missCount).toBe(0);
+
+    at.reset();
+    expect(at.pagesInUse).toBe(0);
+    expect(at.isFull()).toBe(false);
+  });
+
+  it("a wide glyph can be full where a narrow one still fits", () => {
+    // pageSize 7, slots 3 px narrow / 4 px wide, 3 px tall: two shelves.
+    const at = makeIndex({ pageSize: 7, maxPages: 1 });
+    at.insert(packKey(0x1f600), true); // shelf 1, x 0..4
+    at.insert(packKey(0x41)); // shelf 1, x 4..7: full
+    at.insert(packKey(0x1f601), true); // shelf 2, x 0..4; no third shelf fits
+    expect(at.isFull(false)).toBe(false);
+    expect(at.isFull(true)).toBe(true);
+  });
+});
+
 describe("isColorGlyph", () => {
   it("detects emoji blocks", () => {
     expect(isColorGlyph(0x1f600)).toBe(true); // 😀

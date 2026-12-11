@@ -99,6 +99,13 @@ function stage1(): { atlas: AtlasIndex; raster: GlyphRaster } {
     dpr: DPR,
   });
   try {
+    // The raster draws one glyph at a time into a scratch canvas; composite
+    // each into a local copy of page 0's corner, as the renderer does into
+    // the atlas texture.
+    const page = document.createElement("canvas");
+    page.width = 256;
+    page.height = 64;
+    const ctx = page.getContext("2d")!;
     for (const c of "HeloWbGrnd你") {
       const cp = c.codePointAt(0)!;
       const wide = cp > 0xff;
@@ -106,9 +113,8 @@ function stage1(): { atlas: AtlasIndex; raster: GlyphRaster } {
       const res = raster.rasterize(slot, cp, wide);
       out("r1", `'${c}' slot page=${slot.page} x=${slot.x} y=${slot.y} w=${slot.w} h=${slot.h} dirty=${JSON.stringify(res.dirty)}`,
         slot.w <= 2 || slot.h <= 2);
+      if (slot.page === 0) ctx.drawImage(raster.canvas, 0, 0, res.dirty.w, res.dirty.h, res.dirty.x, res.dirty.y, res.dirty.w, res.dirty.h);
     }
-    const page = raster.getPage(0);
-    const ctx = page.getContext("2d")!;
     const probe = ctx.getImageData(0, 0, 256, 64);
     let nonzero = 0;
     for (let i = 3; i < probe.data.length; i += 4) if (probe.data[i] > 8) nonzero++;
