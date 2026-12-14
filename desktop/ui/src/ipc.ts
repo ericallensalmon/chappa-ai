@@ -1721,7 +1721,23 @@ export interface PromptCommandDto {
   source?: boolean;
   /** For a source: how it will be held to what is trusted. */
   hold?: string;
+  /** Where it sits, outermost first (`stack app`, `db`, `job build`);
+   *  absent for a file's own command. */
+  path?: string[];
+  /** How and when it runs, in a few words beside its path. */
+  qualifier?: string;
+  /** Its single-valued settings by name, values as written. */
+  fields?: PromptFieldDto[];
 }
+
+/** One named setting of a trust card. */
+export interface PromptFieldDto {
+  name: string;
+  value: string;
+}
+
+/** How a covered path changed since it was trusted. */
+export type FileChangeKind = "changed" | "added" | "removed" | "newlyNamed" | "noLongerNamed";
 
 /** One group of files a trust covers by content (or only lists). */
 export interface FilesSummaryDto {
@@ -1730,7 +1746,14 @@ export interface FilesSummaryDto {
   total: number;
   /** What changed since it was last trusted; a changed file outside an
    *  installed package carries its line diff. */
-  changes?: { text: string; files?: string[]; diff?: FileDiffDto }[];
+  changes?: {
+    text: string;
+    files?: string[];
+    diff?: FileDiffDto;
+    /** The change as data (absent for a package's row): the path as the
+     *  file list keys it, the kind of change, and its line counts. */
+    change?: { path: string; kind: FileChangeKind; added?: number; removed?: number };
+  }[];
   files?: string[];
   packages?: string[];
   refusal?: string;
