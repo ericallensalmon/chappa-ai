@@ -27,6 +27,7 @@ function shellLines(prompt: ipc.TrustPromptData): string[] {
   return prompt.commands.map((c) => c.shell ?? "");
 }
 import type { Settings } from "./settings";
+import { resetLayoutPatch } from "./layout";
 import { BrokerAsks } from "./broker_asks";
 import { FakeBroker, fakeAsk, fakeState } from "./broker_fake";
 
@@ -10488,5 +10489,157 @@ describe("App projects part: idle projects fold away", () => {
     expect(listed(root)).toEqual(["beta"]);
     panelDispose(app);
     root.remove();
+  });
+});
+
+describe("App window layout", () => {
+  async function mounted(seed: Partial<Settings> = {}) {
+    const { api } = stubApi();
+    const settings = stubSettings(seed);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, settings: settings.store, confirm: async () => false });
+    await app.mount();
+    await FLUSH();
+    const done = (): void => {
+      panelDispose(app);
+      root.remove();
+    };
+    return { api, settings, root, app, done };
+  }
+  const rail = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-rail")!;
+  const bar = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-activity-bar")!;
+  const grip = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-sidebar-grip")!;
+  const width = (root: HTMLElement): string => rail(root).style.getPropertyValue("--chappa-sidebar-width");
+  /** The Workspace part's sections, top to bottom, by their own classes. */
+  const workspaceOrder = (root: HTMLElement): string[] =>
+    [...root.querySelector(".chappa-rail-workspace-part .chappa-rail-part-body")!.children].map((el) =>
+      el.classList.contains("chappa-workspace-header")
+        ? "title"
+        : el.classList.contains("chappa-active-section")
+          ? "active"
+          : el.classList.contains("chappa-workspace-cmds")
+            ? "commands"
+            : el.classList.contains("chappa-rail-header")
+              ? "terminals"
+              : el.classList.contains("chappa-rail-list")
+                ? "terminal-rows"
+                : el.classList.contains("chappa-workspace-agents")
+                  ? "agents"
+                  : el.className,
+    );
+  const projectOrder = (root: HTMLElement): string[] =>
+    [...root.querySelector(".chappa-project-section")!.children].map((el) =>
+      el.classList.contains("chappa-project-header")
+        ? "header"
+        : el.classList.contains("chappa-project-terms")
+          ? "terminals"
+          : el.classList.contains("chappa-project-yml-error")
+            ? "yml-error"
+            : el.classList.contains("chappa-project-processes")
+              ? "commands"
+              : el.classList.contains("chappa-project-agents")
+                ? "agents"
+                : el.classList.contains("chappa-scratchpads")
+                  ? "scratchpads"
+                  : el.className,
+    );
+
+  it("starts with the bar and the sidebar on the left, the edge handle right after the sidebar", async () => {
+    const { root, done } = await mounted();
+    expect(root.dataset.nav).toBe("left");
+    expect(root.dataset.sidebar).toBe("left");
+    expect(bar(root).dataset.position).toBe("left");
+    expect(rail(root).nextElementSibling).toBe(grip(root));
+    expect(grip(root).nextElementSibling?.classList.contains("chappa-stack")).toBe(true);
+    expect(width(root)).toBe("");
+    expect(workspaceOrder(root)).toEqual(["title", "active", "commands", "terminals", "terminal-rows", "agents"]);
+    expect(projectOrder(root)).toEqual(["header", "terminals", "yml-error", "commands", "agents", "scratchpads"]);
+    done();
+  });
+
+  it("moves the bar and the sidebar live, and keeps the sidebar to half the window", async () => {
+    const { root, settings, done } = await mounted();
+    await settings.store.update({ navBarPosition: "bottom", sidebarSide: "right", sidebarWidth: 320 });
+    await FLUSH();
+    expect(root.dataset.nav).toBe("bottom");
+    expect(root.dataset.sidebar).toBe("right");
+    expect(bar(root).dataset.position).toBe("bottom");
+    expect(bar(root).classList.contains("chappa-nav-horizontal")).toBe(true);
+    expect(width(root)).toBe("320px");
+    await settings.store.update({ sidebarWidth: 2000 });
+    await FLUSH();
+    expect(width(root)).toBe(`${Math.floor(window.innerWidth / 2)}px`);
+    done();
+  });
+
+  it("stores the width a drag of the sidebar's edge ends at", async () => {
+    const { root, settings, done } = await mounted();
+    const press = (target: EventTarget, type: string, clientX: number): void => {
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }));
+    };
+    press(grip(root), "pointerdown", 260);
+    press(window, "pointermove", 330);
+    press(window, "pointerup", 330);
+    await FLUSH();
+    expect(settings.store.get().sidebarWidth).toBe(330);
+    expect(width(root)).toBe("330px");
+    grip(root).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await FLUSH();
+    expect(settings.store.get().sidebarWidth).toBe(260);
+    expect(width(root)).toBe("");
+    done();
+  });
+
+  it("draws a stored section order, ignoring ids it does not know", async () => {
+    const { root, done } = await mounted({
+      sidebarSectionOrder: ["workspace.agents", "no.such-section", "workspace.active", "project.scratchpads", "project.terminals"],
+    });
+    // Sections the list does not name go to their built-in places.
+    expect(workspaceOrder(root)).toEqual(["title", "agents", "active", "commands", "terminals", "terminal-rows"]);
+    expect(projectOrder(root)).toEqual(["header", "scratchpads", "terminals", "yml-error", "commands", "agents"]);
+    done();
+  });
+
+  it("moves a section from its header's menu, remembers it, and Reset layout puts it back", async () => {
+    const { root, settings, done } = await mounted();
+    const header = root.querySelector<HTMLElement>(".chappa-active-header")!;
+    header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    const menu = root.querySelector<HTMLElement>(".chappa-section-menu")!;
+    expect(menu.style.display).toBe("block");
+    menu.querySelector<HTMLButtonElement>('[data-action="move-down"]')!.click();
+    expect(workspaceOrder(root)).toEqual(["title", "commands", "active", "terminals", "terminal-rows", "agents"]);
+    await FLUSH();
+    const stored = settings.store.get().sidebarSectionOrder;
+    expect(stored.slice(0, 4)).toEqual(["workspace.commands", "workspace.active", "workspace.terminals", "workspace.agents"]);
+    // The workspace TERMINALS section moves as one: header and rows.
+    const terminals = root.querySelector<HTMLElement>(".chappa-rail-workspace-part .chappa-rail-header")!;
+    terminals.focus();
+    terminals.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
+    expect(workspaceOrder(root)).toEqual(["title", "commands", "terminals", "terminal-rows", "active", "agents"]);
+    expect(document.activeElement).toBe(terminals);
+    await FLUSH();
+    await settings.store.update({ navBarPosition: "top", sidebarWidth: 400 });
+    await FLUSH();
+    expect(workspaceOrder(root)).toEqual(["title", "commands", "terminals", "terminal-rows", "active", "agents"]);
+    await settings.store.update(resetLayoutPatch());
+    await FLUSH();
+    expect(workspaceOrder(root)).toEqual(["title", "active", "commands", "terminals", "terminal-rows", "agents"]);
+    expect(root.dataset.nav).toBe("left");
+    expect(width(root)).toBe("");
+    done();
+  });
+
+  it("a header still folds its section on a click, and on Enter once focused", async () => {
+    const { root, done } = await mounted();
+    const header = root.querySelector<HTMLElement>(".chappa-active-header")!;
+    const list = root.querySelector<HTMLElement>(".chappa-active-list")!;
+    const before = list.hidden;
+    header.click();
+    expect(list.hidden).toBe(!before);
+    header.focus();
+    header.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(list.hidden).toBe(before);
+    done();
   });
 });

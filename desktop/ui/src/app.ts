@@ -73,6 +73,16 @@ import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { ScratchpadsSection, type ScratchpadsApi } from "./scratchpads_section";
 import { makeCollapsibleSection, SIDEBAR_SECTIONS_CSS } from "./sidebar_sections";
 import { RailSplit, RAIL_SPLIT_CSS } from "./rail_split";
+import {
+  LAYOUT_CSS,
+  SidebarResizer,
+  applySectionOrder,
+  applyWindowLayout,
+  layoutPrefs,
+  moveSectionBefore,
+  sectionGroup,
+} from "./layout";
+import { SORTABLE_CSS, SectionSorter, type SortableSection } from "./sortable";
 import { idleLineLabel, planProjectRows, type ProjectRowCandidate, type ProjectRowsPlan } from "./idle_projects";
 import {
   FrozenStrip,
@@ -1141,7 +1151,7 @@ const APP_CSS = `
 .chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px var(--ui-text-strong);}
 .chappa-badge-bar-add{width:32px;height:32px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-lg);background:var(--ui-bg-control);color:var(--ui-text-muted);font:16px var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
 .chappa-badge-bar-add:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
-.chappa-rail{width:260px;min-width:260px;border-right:1px solid var(--ui-divider);display:flex;flex-direction:column;background:var(--ui-bg-rail);}
+.chappa-rail{width:var(--chappa-sidebar-width,260px);min-width:var(--chappa-sidebar-width,260px);border-right:1px solid var(--ui-divider);display:flex;flex-direction:column;background:var(--ui-bg-rail);}
 .chappa-rail[hidden]{display:none;}
 .chappa-rail-header{padding:5px 10px 4px;border-top:1px solid var(--ui-border-subtle);font:var(--ui-header-size) var(--ui-header-font);color:var(--ui-text-faint);letter-spacing:.06em;}
 .chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid var(--ui-border-subtle);}
@@ -1547,7 +1557,7 @@ function injectAppStyles(): void {
   if (appStylesInjected || typeof document === "undefined") return;
   appStylesInjected = true;
   const el = document.createElement("style");
-  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + RAIL_SPLIT_CSS + NAV_BAR_CSS + SOURCE_PICKER_CSS;
+  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + RAIL_SPLIT_CSS + NAV_BAR_CSS + LAYOUT_CSS + SORTABLE_CSS + SOURCE_PICKER_CSS;
   document.head.appendChild(el);
 }
 
@@ -1797,6 +1807,16 @@ export class App {
   /** The rail's projects part and Workspace part, each scrolling on its own,
    *  with the divider between them. */
   private readonly railSplit: RailSplit;
+  /** The handle on the sidebar's inner edge. */
+  private readonly sidebarGrip: SidebarResizer;
+  /** The sidebar's sections, per group, as the sorters and the order
+   *  apply see them. */
+  private readonly sidebarSections: SortableSection[] = [];
+  private readonly sectionSorters: SectionSorter[] = [];
+  /** The section order last drawn (the full, normalized list). */
+  private sectionOrder: string[] = [];
+  /** A window resize waiting for its frame (the sidebar refits to it). */
+  private layoutFrame: number | null = null;
   /** The "N sources need review" hint at the foot of the activity bar. */
   private readonly reviewHint: HTMLButtonElement;
   /** Each view's source selector, built with its page. */
@@ -2450,6 +2470,36 @@ export class App {
     });
     this.applySidebarLayout(this.settings.get());
     rail.append(this.railSplit.el);
+    // The sidebar's sections, each its own block: the order they are drawn
+    // in is a setting, changed by dragging a header or from its menu.
+    const scratchpadsHeader = this.scratchpads.element.querySelector<HTMLElement>(".chappa-subsection-header")!;
+    this.sidebarSections.push(
+      { id: "workspace.active", header: activeHeader, els: [this.activeSection] },
+      { id: "workspace.commands", header: wsHeader, els: [this.wsCmdsEl] },
+      { id: "workspace.terminals", header, els: [header, this.railList] },
+      { id: "workspace.agents", header: wsAgentsHeader, els: [this.wsAgentsEl] },
+      { id: "project.terminals", header: termsHeader, els: [this.projectTermsEl] },
+      // The parse-error line stays right above the commands it disables.
+      { id: "project.commands", header: cmdsHeader, els: [this.projectYmlErrorEl, this.projectProcessesEl] },
+      { id: "project.agents", header: agentsHeader, els: [this.projectAgentsEl] },
+      { id: "project.scratchpads", header: scratchpadsHeader, els: [this.scratchpads.element] },
+    );
+    for (const group of ["workspace", "project"]) {
+      const sections = this.sidebarSections.filter((s) => sectionGroup(s.id) === group);
+      this.sectionSorters.push(
+        new SectionSorter({
+          sections: () => sections,
+          onMove: (id, beforeId) => this.moveSidebarSection(id, beforeId),
+          menuHost: this.root,
+        }),
+      );
+    }
+    this.sidebarGrip = new SidebarResizer({
+      sidebar: rail,
+      side: () => this.settings.get().sidebarSide,
+      width: () => this.settings.get().sidebarWidth,
+      commit: (px) => void this.settings.update({ sidebarWidth: px }),
+    });
 
     this.stack = document.createElement("main");
     this.stack.className = "chappa-stack";
@@ -2658,6 +2708,9 @@ export class App {
     this.root.append(
       this.activityBar.el,
       rail,
+      // Right after the sidebar: the stylesheet hides it with a hidden
+      // sidebar by that adjacency.
+      this.sidebarGrip.el,
       this.stack,
       this.rowMenu,
       this.projectCtxMenu,
@@ -2665,6 +2718,8 @@ export class App {
       this.agentMenu,
       this.toasts,
     );
+    this.applyWindowLayout(this.settings.get());
+    window.addEventListener("resize", this.onWindowResize);
     // Banner stack: bottom-right INSIDE the window, in the app root
     // so it tears down with the app. The drawer is built lazily on first open.
     this.banners = new NotifyBanners({
@@ -3002,8 +3057,52 @@ export class App {
     this.fontSig = fontSignature(s);
     this.applyActiveRows(s.activeRows);
     this.applySidebarLayout(s);
+    this.applyWindowLayout(s);
     this.unsubscribeSettings = this.settings.subscribe((next) => this.onSettingsChanged(next));
   }
+
+  /** The icon bar's edge, the sidebar's side and width, and the order of
+   *  its sections, as the settings say. A drag of the sidebar's edge in
+   *  progress keeps the width it is drawing. */
+  private applyWindowLayout(s: Settings): void {
+    const prefs = layoutPrefs(s);
+    if (!this.sidebarGrip.dragging) {
+      applyWindowLayout({ root: this.root, sidebar: this.rail, navBar: this.activityBar }, prefs, window.innerWidth);
+    }
+    this.drawSectionOrder(prefs.sectionOrder);
+  }
+
+  private drawSectionOrder(order: string[]): void {
+    this.sectionOrder = order;
+    for (const group of ["workspace", "project"]) {
+      applySectionOrder(
+        this.sidebarSections.filter((sec) => sectionGroup(sec.id) === group),
+        order,
+      );
+    }
+  }
+
+  /** A section dropped in front of another (or at its group's end): drawn
+   *  at once, then remembered. */
+  private moveSidebarSection(id: string, beforeId: string | null): void {
+    const next = moveSectionBefore(this.sectionOrder, id, beforeId);
+    this.drawSectionOrder(next);
+    void this.settings.update({ sidebarSectionOrder: next });
+  }
+
+  /** The window was resized: the sidebar keeps to its share of it. One
+   *  refit per frame. */
+  private readonly onWindowResize = (): void => {
+    if (typeof requestAnimationFrame === "undefined") {
+      this.applyWindowLayout(this.settings.get());
+      return;
+    }
+    if (this.layoutFrame !== null) return;
+    this.layoutFrame = requestAnimationFrame(() => {
+      this.layoutFrame = null;
+      this.applyWindowLayout(this.settings.get());
+    });
+  };
 
   /** Which rail parts show, in which order. Hiding a part only detaches it:
    *  nothing in it stops or closes, and the app keeps rendering into it. An
@@ -3017,6 +3116,7 @@ export class App {
   private onSettingsChanged(s: Settings): void {
     this.applyActiveRows(s.activeRows);
     this.applySidebarLayout(s);
+    this.applyWindowLayout(s);
     this.syncProjectRows();
     const sig = fontSignature(s);
     if (sig === this.fontSig) return;
@@ -3911,6 +4011,11 @@ export class App {
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
     this.railSplit.dispose();
+    this.sidebarGrip.dispose();
+    for (const sorter of this.sectionSorters.splice(0)) sorter.dispose();
+    window.removeEventListener("resize", this.onWindowResize);
+    if (this.layoutFrame !== null && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(this.layoutFrame);
+    this.layoutFrame = null;
     this.settingsPane?.dispose();
     this.scratchpads.dispose();
     this.settingsPane = null;

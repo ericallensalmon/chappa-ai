@@ -156,6 +156,14 @@ export function makeCollapsibleSection(
     if (target && target.closest("button, input, select, textarea, a")) return;
     toggle();
   });
+  // A focused header (the section sorter makes headers focusable) folds on
+  // Enter or Space, like a click on it.
+  opts.header.addEventListener("keydown", (event) => {
+    if (event.target !== opts.header || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    toggle();
+  });
 
   return {
     setCollapsed(next: boolean): void {

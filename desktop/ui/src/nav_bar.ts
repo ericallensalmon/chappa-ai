@@ -7,6 +7,7 @@
 // The bar owns only its own DOM and the remembered choices; what a tab
 // shows (and what Back returns to) stays with the app.
 
+import type { NavBarPosition } from "./ipc";
 import { isMac, shortcutLabel } from "./platform";
 import { navTabShortcut } from "./term/input";
 
@@ -173,7 +174,9 @@ export class ActivityBar {
   /** Bottom of the bar, for Settings, the bell and the review hint. */
   readonly footer: HTMLElement;
   private readonly tabs = new Map<NavTab, TabRefs>();
+  private readonly list: HTMLElement;
   private selected: NavTab = "projects";
+  private position: NavBarPosition = "left";
   private sig = "";
 
   constructor(private readonly onSelect: (tab: NavTab) => void) {
@@ -181,6 +184,7 @@ export class ActivityBar {
     this.el.className = "chappa-activity-bar";
     this.el.setAttribute("aria-label", "Main");
     const list = document.createElement("div");
+    this.list = list;
     list.className = "chappa-nav-tabs";
     list.setAttribute("role", "tablist");
     list.setAttribute("aria-orientation", "vertical");
@@ -212,6 +216,25 @@ export class ActivityBar {
     this.footer = document.createElement("div");
     this.footer.className = "chappa-rail-footer chappa-nav-footer";
     this.el.append(list, this.footer);
+    this.el.dataset.position = this.position;
+  }
+
+  /** The window edge the bar sits on. At the top or bottom the tabs run in
+   *  a row (icon beside a label that may shorten), the footer moves to the
+   *  row's far end, and the selected tab's accent and the bar's border move
+   *  to the matching edges. */
+  setPosition(position: NavBarPosition): void {
+    if (position === this.position) return;
+    this.position = position;
+    this.el.dataset.position = position;
+    const across = position === "top" || position === "bottom";
+    this.el.classList.toggle("chappa-nav-horizontal", across);
+    this.list.setAttribute("aria-orientation", across ? "horizontal" : "vertical");
+  }
+
+  /** The edge the bar sits on now. */
+  get edge(): NavBarPosition {
+    return this.position;
   }
 
   /** The tab's button (tests and focus moves). */
@@ -297,4 +320,20 @@ export const NAV_BAR_CSS = `
 .chappa-nav-footer .chappa-notify-bell-count{right:12px;}
 .chappa-nav-footer .chappa-views-hint{width:100%;padding:4px 2px;border:1px solid var(--ui-warn-hint-border);border-radius:var(--ui-radius-md);background:var(--ui-warn-hint-bg);color:var(--ui-warn);font:var(--ui-size-micro) var(--ui-font-sans);cursor:pointer;white-space:normal;}
 .chappa-nav-footer .chappa-views-hint:hover{background:var(--ui-warn-hint-bg-hover);}
+.chappa-activity-bar[data-position="right"]{border-right:0;border-left:1px solid var(--ui-divider);}
+.chappa-activity-bar[data-position="right"] .chappa-nav-tab.selected{box-shadow:inset -2px 0 0 var(--ui-accent);}
+.chappa-nav-horizontal{width:auto;flex-direction:row;align-items:center;gap:8px;padding:4px 8px;border-right:0;min-width:0;}
+.chappa-activity-bar[data-position="top"]{border-bottom:1px solid var(--ui-divider);}
+.chappa-activity-bar[data-position="bottom"]{border-top:1px solid var(--ui-divider);}
+.chappa-nav-horizontal .chappa-nav-tabs{flex-direction:row;flex:0 1 auto;min-width:0;gap:2px;}
+.chappa-nav-horizontal .chappa-nav-tab{flex:0 1 auto;flex-direction:row;width:auto;min-width:0;gap:6px;padding:5px 10px;font-size:var(--ui-size-small);}
+.chappa-nav-horizontal .chappa-nav-glyph{flex:none;}
+.chappa-nav-horizontal .chappa-nav-label{min-width:0;}
+.chappa-activity-bar[data-position="top"] .chappa-nav-tab.selected{box-shadow:inset 0 2px 0 var(--ui-accent);}
+.chappa-activity-bar[data-position="bottom"] .chappa-nav-tab.selected{box-shadow:inset 0 -2px 0 var(--ui-accent);}
+.chappa-nav-horizontal .chappa-nav-footer{flex:none;margin-top:0;margin-left:auto;flex-direction:row;align-items:center;border-top:0;border-left:1px solid var(--ui-border-subtle);padding:0 0 0 6px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-rail-gear{flex-direction:row;gap:6px;padding:5px 8px;font-size:var(--ui-size-small);}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-notify-bell{width:34px;height:30px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-notify-bell-count{right:2px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-views-hint{width:auto;white-space:nowrap;}
 `;
