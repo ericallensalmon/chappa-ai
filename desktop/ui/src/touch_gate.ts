@@ -37,7 +37,8 @@ const PILL_CSS = SECURE_GATE.pill;
  *  says better: the backend words it by what can answer (only security
  *  keys, only Windows Hello, both; the PIN when asked) and each platform's
  *  own (see `setPromptText`, `promptFor`). */
-export const TOUCH_PROMPT = "Touch your security key or confirm with Windows Hello";
+export const TOUCH_PROMPT =
+  "Wait for the Windows Security prompt, then touch your security key or confirm with Windows Hello";
 /** What a locked gated action says. */
 export const LOCKED_TEXT = "Set up confirmation of protected actions to trust projects";
 /** The banner while an administrator's policy turns the gate off. */
@@ -410,7 +411,7 @@ export class GateIndicators {
           "p",
           MUTED_CSS,
           "These were asked for from outside this window. Nothing happens until you press Approve here and then " +
-            "touch your key. Approve only what you expected.",
+            "confirm with your key as the prompt says. Approve only what you expected.",
         ),
       );
     }
