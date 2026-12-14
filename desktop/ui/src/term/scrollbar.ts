@@ -113,8 +113,13 @@ export class TermScrollbar {
     this.thumb.style.top = `${g.top}px`;
   }
 
-  /** The cell height changed; redraw with the last frame's state. */
+  /** The cell height changed; redraw with the last frame's state (nothing
+   *  to redraw before the first frame). */
   setCellH(cellH: number): void {
+    if (this.thumb.style.display === "") {
+      this.state = { ...this.state, cellH };
+      return;
+    }
     this.update({ ...this.state, cellH });
   }
 
