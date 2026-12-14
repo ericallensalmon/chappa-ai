@@ -109,7 +109,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px #e6e8ec;}
 .chappa-badge-bar-add{width:32px;height:32px;border:1px solid #262a31;border-radius:8px;background:#16181d;color:#8b949e;font:16px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
 .chappa-badge-bar-add:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-rail{width:260px;min-width:260px;border-right:1px solid #22252a;display:flex;flex-direction:column;background:#101216;}
+.chappa-rail{width:var(--chappa-sidebar-width,260px);min-width:var(--chappa-sidebar-width,260px);border-right:1px solid #22252a;display:flex;flex-direction:column;background:#101216;}
 .chappa-rail[hidden]{display:none;}
 .chappa-rail-header{padding:5px 10px 4px;border-top:1px solid #1c1f24;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
 .chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid #1c1f24;}
@@ -397,6 +397,47 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-nav-footer .chappa-notify-bell-count{right:12px;}
 .chappa-nav-footer .chappa-views-hint{width:100%;padding:4px 2px;border:1px solid #3a3320;border-radius:6px;background:#1f1b10;color:#f0b429;font:10px system-ui,sans-serif;cursor:pointer;white-space:normal;}
 .chappa-nav-footer .chappa-views-hint:hover{background:#2a2414;}
+.chappa-activity-bar[data-position="right"]{border-right:0;border-left:1px solid #22252a;}
+.chappa-activity-bar[data-position="right"] .chappa-nav-tab.selected{box-shadow:inset -2px 0 0 #5ea6ff;}
+.chappa-nav-horizontal{width:auto;flex-direction:row;align-items:center;gap:8px;padding:4px 8px;border-right:0;min-width:0;}
+.chappa-activity-bar[data-position="top"]{border-bottom:1px solid #22252a;}
+.chappa-activity-bar[data-position="bottom"]{border-top:1px solid #22252a;}
+.chappa-nav-horizontal .chappa-nav-tabs{flex-direction:row;flex:0 1 auto;min-width:0;gap:2px;}
+.chappa-nav-horizontal .chappa-nav-tab{flex:0 1 auto;flex-direction:row;width:auto;min-width:0;gap:6px;padding:5px 10px;font-size:12px;}
+.chappa-nav-horizontal .chappa-nav-glyph{flex:none;}
+.chappa-nav-horizontal .chappa-nav-label{min-width:0;}
+.chappa-activity-bar[data-position="top"] .chappa-nav-tab.selected{box-shadow:inset 0 2px 0 #5ea6ff;}
+.chappa-activity-bar[data-position="bottom"] .chappa-nav-tab.selected{box-shadow:inset 0 -2px 0 #5ea6ff;}
+.chappa-nav-horizontal .chappa-nav-footer{flex:none;margin-top:0;margin-left:auto;flex-direction:row;align-items:center;border-top:0;border-left:1px solid #1c1f24;padding:0 0 0 6px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-rail-gear{flex-direction:row;gap:6px;padding:5px 8px;font-size:12px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-notify-bell{width:34px;height:30px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-notify-bell-count{right:2px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-views-hint{width:auto;white-space:nowrap;}
+
+.chappa-app{display:grid;grid-template-columns:auto auto auto minmax(0,1fr);grid-template-rows:minmax(0,1fr);grid-template-areas:"nav side grip main";}
+.chappa-app > .chappa-activity-bar{grid-area:nav;min-width:0;min-height:0;}
+.chappa-app > .chappa-rail{grid-area:side;min-height:0;}
+.chappa-app > .chappa-sidebar-grip{grid-area:grip;}
+.chappa-app > .chappa-stack{grid-area:main;min-height:0;}
+.chappa-app[data-nav="left"][data-sidebar="right"]{grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"nav main grip side";}
+.chappa-app[data-nav="right"][data-sidebar="left"]{grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-areas:"side grip main nav";}
+.chappa-app[data-nav="right"][data-sidebar="right"]{grid-template-columns:minmax(0,1fr) auto auto auto;grid-template-areas:"main grip side nav";}
+.chappa-app[data-nav="top"]{grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"nav nav nav" "side grip main";}
+.chappa-app[data-nav="top"][data-sidebar="right"]{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"nav nav nav" "main grip side";}
+.chappa-app[data-nav="bottom"]{grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"side grip main" "nav nav nav";}
+.chappa-app[data-nav="bottom"][data-sidebar="right"]{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"main grip side" "nav nav nav";}
+.chappa-app[data-sidebar="right"] > .chappa-rail{border-right:0;border-left:1px solid #22252a;}
+.chappa-sidebar-grip{position:relative;z-index:6;width:6px;margin:0 -3px;cursor:col-resize;outline:none;touch-action:none;}
+.chappa-sidebar-grip::before{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:transparent;}
+.chappa-sidebar-grip:hover::before,.chappa-sidebar-grip:focus-visible::before,.chappa-sidebar-grip.dragging::before{background:#5ea6ff;}
+.chappa-rail[hidden] + .chappa-sidebar-grip{display:none;}
+.chappa-sidebar-resizing,.chappa-sidebar-resizing *{cursor:col-resize !important;user-select:none !important;}
+.chappa-section-dragging{opacity:.55;}
+.chappa-drop-before{box-shadow:0 -2px 0 0 #5ea6ff;}
+.chappa-drop-after{box-shadow:0 2px 0 0 #5ea6ff;}
+
+.chappa-sortable-header:focus-visible{outline:1px solid #5ea6ff;outline-offset:-1px;}
+.chappa-section-sorting,.chappa-section-sorting *{cursor:grabbing !important;user-select:none !important;}
 
 .chappa-source-picker{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 10px;}
 .chappa-source-picker[hidden]{display:none;}
@@ -1080,6 +1121,9 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-segmented[sidebarShows] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[sidebarOrder] => display: inline-flex; align-items: stretch; gap: 2px;",
     "input[sidebarHideIdleProjects] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div.chappa-segmented[navBarPosition] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[sidebarSide] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "button[resetLayout] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
     "select[themeName] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div[themePreview] => display: flex; flex-direction: column; gap: 6px;",
     "div => display: flex; gap: 4px; align-items: center;",

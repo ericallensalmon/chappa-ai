@@ -1031,7 +1031,8 @@ impl Settings {
                 && id.chars().count() <= SIDEBAR_SECTION_ID_MAX_CHARS
                 && seen.insert(id.clone())
         });
-        self.sidebar_section_order.truncate(SIDEBAR_SECTION_ORDER_MAX);
+        self.sidebar_section_order
+            .truncate(SIDEBAR_SECTION_ORDER_MAX);
         for grace in [
             &mut self.command_stop_grace_s,
             &mut self.job_stop_grace_s,
@@ -1729,16 +1730,23 @@ mod tests {
         assert_eq!(s.sidebar_side, SidebarSide::Left);
         assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
         assert!(s.sidebar_section_order.is_empty());
-        assert_eq!(s.font_size, 16, "a bad layout value must not reset other fields");
+        assert_eq!(
+            s.font_size, 16,
+            "a bad layout value must not reset other fields"
+        );
 
         let mut long = Settings {
             sidebar_section_order: (0..100).map(|i| format!("s{i}")).collect(),
             ..Settings::default()
         };
-        long.sidebar_section_order.insert(0, "x".repeat(SIDEBAR_SECTION_ID_MAX_CHARS + 1));
+        long.sidebar_section_order
+            .insert(0, "x".repeat(SIDEBAR_SECTION_ID_MAX_CHARS + 1));
         long.normalize();
         assert_eq!(long.sidebar_section_order.len(), SIDEBAR_SECTION_ORDER_MAX);
-        assert_eq!(long.sidebar_section_order[0], "s0", "the oversized id is dropped");
+        assert_eq!(
+            long.sidebar_section_order[0], "s0",
+            "the oversized id is dropped"
+        );
     }
 
     #[test]
