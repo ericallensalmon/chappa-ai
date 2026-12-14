@@ -57,18 +57,16 @@ describe("TermScrollbar", () => {
     const container = document.createElement("div");
     const bar = new TermScrollbar(container, () => {});
     expect(container.querySelector(".chappa-term-scrollbar")).toBe(bar.element);
-    expect(bar.element.style.display).toBe("none");
 
     bar.update(base);
-    expect(bar.element.style.display).toBe("block");
     expect(bar.thumb.style.display).toBe("block");
     expect(bar.thumb.style.height).toBe(`${MIN_THUMB_PX}px`);
     expect(bar.thumb.style.top).toBe(`${200 - MIN_THUMB_PX}px`);
 
     bar.update({ ...base, altScreen: true });
-    expect(bar.element.style.display).toBe("none");
+    expect(bar.thumb.style.display).toBe("none");
     bar.update({ ...base, historyLen: 0 });
-    expect(bar.element.style.display).toBe("none");
+    expect(bar.thumb.style.display).toBe("none");
   });
 
   it("follows a new cell height with the last state", () => {
@@ -88,6 +86,10 @@ describe("TermScrollbar", () => {
     mockRect(bar.element, 50, 200);
     bar.element.dispatchEvent(new MouseEvent("click", { clientY: 50, bubbles: true }));
     bar.element.dispatchEvent(new MouseEvent("click", { clientY: 150, bubbles: true }));
+    expect(offsets).toEqual([90, 45]);
+    // Nothing to scroll on the alternate screen: a track click is ignored.
+    bar.update({ ...base, altScreen: true });
+    bar.element.dispatchEvent(new MouseEvent("click", { clientY: 50, bubbles: true }));
     expect(offsets).toEqual([90, 45]);
     bar.dispose();
     expect(container.querySelector(".chappa-term-scrollbar")).toBeNull();

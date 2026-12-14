@@ -896,6 +896,10 @@ button.chappa-env-check{cursor:pointer;}
 .chappa-lt-sub:empty{display:none;}
 .chappa-lt-sub{max-width:100%;min-width:0;}
 .chappa-lt-subline{font:11px system-ui,sans-serif;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
+.chappa-term-scrollbar:hover{background:rgba(255,255,255,.04);}
+.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:4px;background:rgba(255,255,255,.22);cursor:pointer;}
+.chappa-term-scrollbar .thumb:hover{background:rgba(255,255,255,.35);}",
   ".chappa-term-viewport{position:relative;overflow:hidden;background:#181818;}
 .chappa-term-viewport .term{position:absolute;inset:0;margin:0;white-space:pre;overflow:hidden;}
 .chappa-term-viewport .term-row{position:absolute;left:0;right:0;white-space:pre;height:var(--chappa-cell-h,14px);line-height:var(--chappa-cell-h,14px);}
@@ -907,11 +911,7 @@ button.chappa-env-check{cursor:pointer;}
 .chappa-term-overlay{position:absolute;top:0;left:0;pointer-events:none;}
 .chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,rgba(94,166,255,.3));}
 .chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,rgba(255,191,0,.28));}
-.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:#2a2c31;color:#9aa0aa;font:11px ui-monospace,monospace;pointer-events:none;}
-.chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
-.chappa-term-scrollbar:hover{background:rgba(255,255,255,.04);}
-.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:4px;background:rgba(255,255,255,.22);cursor:pointer;}
-.chappa-term-scrollbar .thumb:hover{background:rgba(255,255,255,.35);}",
+.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:#2a2c31;color:#9aa0aa;font:11px ui-monospace,monospace;pointer-events:none;}",
   ".chappa-work-filters{display:flex;align-items:center;gap:8px;}
 .chappa-work-assigned{border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;font:12px system-ui,sans-serif;cursor:pointer;padding:3px 10px;}
 .chappa-work-assigned[aria-pressed="true"]{background:#1d232b;color:#e6e8ec;border-color:#353a43;}

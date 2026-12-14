@@ -61,7 +61,7 @@ export function offsetAtTrackY(y: number, s: Pick<ScrollbarState, "rows" | "cell
 }
 
 const SCROLLBAR_CSS = `
-.chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;z-index:5;}
+.chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
 .chappa-term-scrollbar:hover{background:var(--ui-term-scrollbar-hover);}
 .chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:var(--ui-radius-sm);background:var(--ui-term-thumb);cursor:pointer;}
 .chappa-term-scrollbar .thumb:hover{background:var(--ui-term-thumb-hover);}
@@ -96,19 +96,18 @@ export class TermScrollbar {
     this.element.appendChild(this.thumb);
     container.appendChild(this.element);
     this.bind();
-    this.update(this.state);
   }
 
   /** Move or hide the thumb for a new frame (or new cell metrics). */
   update(state: ScrollbarState): void {
     this.state = state;
     const g = thumbGeometry(state);
+    // Only the thumb hides: the track is transparent until hovered, and a
+    // click on it does nothing while there is nothing to scroll.
     if (!g) {
-      this.element.style.display = "none";
       this.thumb.style.display = "none";
       return;
     }
-    this.element.style.display = "block";
     this.thumb.style.display = "block";
     this.thumb.style.height = `${g.height}px`;
     this.thumb.style.top = `${g.top}px`;
@@ -154,7 +153,7 @@ export class TermScrollbar {
       }
     });
     this.element.addEventListener("click", (e) => {
-      if (e.target === this.thumb) return;
+      if (e.target === this.thumb || !scrollbarVisible(this.state)) return;
       this.onScroll(this.offsetAt(e.clientY));
     });
   }

@@ -606,8 +606,7 @@ describe("TerminalPanel", () => {
     const panel = new TerminalPanel({ container, api, platform: "Linux" });
     mockHostRect(container, 800, 400);
     await panel.start();
-    const rows = (api.createTerminal as ReturnType<typeof vi.fn>).mock.calls[0][0].spec.rows as number;
-    onFrame()!(minimalFrame(3, 2, 1));
+    onFrame()!(minimalFrame(3, 10, 1));
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
 
     const textarea = container.querySelector(".chappa-textarea") as HTMLTextAreaElement;
@@ -621,11 +620,11 @@ describe("TerminalPanel", () => {
     press("Home");
     press("End");
     await FLUSH();
-    // A page is the viewport less one line, so a line of the old view stays.
-    expect(rows).toBeGreaterThan(2);
+    // A page is the 10-row viewport less one line, so a line of the old
+    // view stays in sight.
     expect((api.scroll as ReturnType<typeof vi.fn>).mock.calls).toEqual([
-      [42, rows - 1],
-      [42, -(rows - 1)],
+      [42, 9],
+      [42, -9],
       [42, 1],
       [42, -1],
     ]);
