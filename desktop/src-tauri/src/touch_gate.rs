@@ -84,8 +84,12 @@ pub const UNPROTECTED: &str =
 pub const UNATTESTED_ALLOWED: &str =
     "A Windows Hello key without hardware proof is allowed by an administrator on this machine";
 /// Windows' in-app text while the system dialog is open, when either kind
-/// of key could answer (or none is known yet: setting up).
-const WINDOWS_PROMPT: &str = "Touch your security key or confirm with Windows Hello";
+/// of key could answer (or none is known yet: setting up). The system's
+/// own prompt takes a moment to appear, and a key touched before it
+/// listens types a one-time code into whatever window has focus, so the
+/// text says to wait for it first.
+const WINDOWS_PROMPT: &str =
+    "Wait for the Windows Security prompt, then touch your security key or confirm with Windows Hello";
 const MACOS_PROMPT: &str = "Confirm with Touch ID or your password";
 const KEY_PROMPT: &str = "Touch your security key";
 /// The in-app text while the system dialog is open, before anything is
@@ -134,20 +138,22 @@ impl Answerers {
 /// Windows Hello prompt that will never come, and the other way round.
 /// `pin`: the approval asks for user verification, so a security key also
 /// wants its PIN (Windows Hello always verifies, so its wording stays).
+/// The PIN comes before the touch, the order the system asks for them.
 /// With no key known (setting up, or none counts) the general wording.
 /// macOS and Linux each have one kind of authenticator and keep their own
-/// wording.
+/// wording (on Linux the app asks the key itself, so the request already
+/// waits when the text shows).
 pub fn prompt_for(platform: &str, who: Answerers, pin: bool) -> String {
     match platform {
         "windows" => {
             let key = if pin {
-                "Touch your security key and enter its PIN"
+                "Wait for the Windows Security prompt, then enter your security key's PIN and touch it"
             } else {
-                KEY_PROMPT
+                "Wait for the Windows Security prompt, then touch your security key"
             };
             match (who.security_key, who.platform) {
                 (true, false) => key.to_owned(),
-                (false, true) => "Confirm with Windows Hello".to_owned(),
+                (false, true) => "Confirm with Windows Hello when its prompt appears".to_owned(),
                 (true, true) if pin => format!("{key}, or confirm with Windows Hello"),
                 _ => WINDOWS_PROMPT.to_owned(),
             }
@@ -1438,21 +1444,30 @@ mod tests {
     #[test]
     fn the_windows_prompt_names_only_the_keys_that_can_answer() {
         let p = |who, pin| prompt_for("windows", who, pin);
-        assert_eq!(p(KEYS, false), "Touch your security key");
-        assert_eq!(p(KEYS, true), "Touch your security key and enter its PIN");
-        assert_eq!(p(HELLO, false), "Confirm with Windows Hello");
+        assert_eq!(
+            p(KEYS, false),
+            "Wait for the Windows Security prompt, then touch your security key"
+        );
+        assert_eq!(
+            p(KEYS, true),
+            "Wait for the Windows Security prompt, then enter your security key's PIN and touch it"
+        );
+        assert_eq!(
+            p(HELLO, false),
+            "Confirm with Windows Hello when its prompt appears"
+        );
         assert_eq!(
             p(HELLO, true),
-            "Confirm with Windows Hello",
+            "Confirm with Windows Hello when its prompt appears",
             "Windows Hello always verifies: no PIN of a key to ask for"
         );
         assert_eq!(
             p(BOTH, false),
-            "Touch your security key or confirm with Windows Hello"
+            "Wait for the Windows Security prompt, then touch your security key or confirm with Windows Hello"
         );
         assert_eq!(
             p(BOTH, true),
-            "Touch your security key and enter its PIN, or confirm with Windows Hello"
+            "Wait for the Windows Security prompt, then enter your security key's PIN and touch it, or confirm with Windows Hello"
         );
         for pin in [false, true] {
             assert!(!p(KEYS, pin).contains("Hello"));
