@@ -127,6 +127,10 @@ import {
   sessionChoiceLabel,
 } from "./resume_offer";
 import { ActivityBar, NAV_BAR_CSS, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
+import { CHANGED_AGAIN_TEXT, TrustSlots, errorText, isStaleTrust, type TrustAnswer, type TrustShow } from "./trust_slots";
+
+/** The trust-prompt slot of the workspace file. */
+const WORKSPACE_TRUST = "trust:workspace";
 
 /** The process-status vocabulary. */
 export type RailStatus = "starting" | "running" | "stopped" | "exited" | "failed";
@@ -959,8 +963,13 @@ export interface AppOptions {
    *  content-hash isn't recorded as trusted. Resolve true = Run (record the
    *  hash + start the auto-start commands), false = Skip (decline; the gate
    *  re-arms on the next open). Defaults to the in-app trust dialog listing
-   *  every command the file defines and every stack entry. */
-  confirmProjectTrust?: (prompt: ipc.TrustPromptData) => Promise<boolean>;
+   *  every command the file defines and every stack entry. `slot` closes
+   *  the prompt when one for newer content replaces it, and says when this
+   *  prompt is such a replacement. */
+  confirmProjectTrust?: (prompt: ipc.TrustPromptData, slot?: TrustShow) => Promise<boolean>;
+  /** How long a "changed after the prompt was shown" refusal waits for the
+   *  newer content's prompt before it says so in a toast. Default 1500 ms. */
+  staleTrustGraceMs?: number;
   /** Close-project confirm: shown when the explicit "Close project"
    *  would stop RUNNING processes, listing them. Resolve true = stop + close.
    *  Never shown when nothing is running. Defaults to an in-app modal. */
@@ -1625,7 +1634,10 @@ export class App {
   private readonly renameWorkspaceFile: () => Promise<ipc.WorkspaceFileStatusDto>;
   private readonly workItemProjects: WorkItemProjectsApi;
   private readonly confirmClose: (name: string) => Promise<boolean>;
-  private readonly confirmTrust: (prompt: ipc.TrustPromptData) => Promise<boolean>;
+  private readonly confirmTrust: (prompt: ipc.TrustPromptData, slot?: TrustShow) => Promise<boolean>;
+  /** One live trust prompt per project file and for the workspace file. */
+  private readonly trustSlots = new TrustSlots();
+  private readonly staleTrustGraceMs: number;
   private readonly confirmProjectClose: (name: string, running: string[]) => Promise<boolean>;
   private readonly confirmProjectRemove: (name: string, running: string[]) => Promise<boolean>;
   /** OSC 52 stores from terminal output go through this (see clipboard_gate.ts). */
@@ -2689,13 +2701,14 @@ export class App {
       ((name) => confirmDialog(`Close terminal "${name}"?`, { okLabel: "Close" }));
     this.confirmTrust =
       opts.confirmProjectTrust ??
-      ((prompt) =>
+      ((prompt, slot) =>
         trustDialog(
           "Trust this project's commands? Trusting covers everything listed below, exactly as written; " +
             "what runs automatically then starts without asking.",
           { kind: "file", data: prompt },
-          { okLabel: "Run" },
+          { okLabel: "Run", signal: slot?.signal, notice: slot?.changedAgain ? CHANGED_AGAIN_TEXT : undefined },
         ));
+    this.staleTrustGraceMs = opts.staleTrustGraceMs ?? 1500;
     this.confirmProjectClose =
       opts.confirmProjectClose ??
       ((name, running) =>
@@ -2799,6 +2812,41 @@ export class App {
     } finally {
       this.pendingDialogs.delete(key);
     }
+  }
+
+  /**
+   * A project's trust prompt for `content` (the hash it was built from). A
+   * prompt open for other content of the same project is replaced; one open
+   * for this content keeps the decision (null here). "superseded": a newer
+   * prompt took over — the caller sends nothing.
+   */
+  private askProjectTrust(id: number, content: string, prompt: ipc.TrustPromptData): Promise<TrustAnswer | null> {
+    return this.trustSlots.ask(`trust:${id}`, content, (slot) => this.confirmTrust(prompt, slot));
+  }
+
+  /**
+   * A trust answer the backend refused. "Changed after the prompt was
+   * shown" needs no dialog: when newer content was (or is about to be)
+   * asked about, that prompt already asks again; otherwise a toast says it,
+   * never a modal that could land behind another one. Any other refusal goes
+   * to `other` (null: say nothing).
+   */
+  private async trustRefused(
+    key: string,
+    content: string,
+    err: unknown,
+    other: ((message: string) => Promise<void>) | null,
+  ): Promise<void> {
+    if (!isStaleTrust(err)) {
+      if (other) await other(errorText(err));
+      return;
+    }
+    if (this.trustSlots.hasNewer(key, content)) return;
+    // The change that made the answer stale is usually on its way as a
+    // reload: give its prompt a moment to arrive before saying anything.
+    if (this.staleTrustGraceMs > 0) await new Promise((r) => setTimeout(r, this.staleTrustGraceMs));
+    if (this.trustSlots.hasNewer(key, content)) return;
+    this.showToast(`${errorText(err)}.`, "warn");
   }
 
   /** Start the app: project switcher + event wiring + keyboard listener.
@@ -4274,6 +4322,9 @@ export class App {
     if (this.openProjects.get(p.project_id)?.reloadSeq !== seq) return;
     this.applyProcessList(p.project_id, rows);
     if (p.trust_pending) void this.reloadTrustGate(p.project_id, p.trust_prompt ?? null, p.trust_hash);
+    // The content on disk is trusted now (reverted, or trusted elsewhere):
+    // a prompt still open about other content has nothing left to decide.
+    else this.trustSlots.settle(`trust:${p.project_id}`, p.trust_hash ?? "trusted");
   }
 
   /** The trust gate re-armed by a reload of UNTRUSTED content (
@@ -4284,17 +4335,26 @@ export class App {
    *  a click) is recorded silently, as at open. */
   private async reloadTrustGate(id: number, prompt: ipc.TrustPromptData | null, hash?: string): Promise<void> {
     if (!this.openProjects.has(id)) return;
-    let run: boolean | null = true;
+    const key = `trust:${id}`;
+    const content = hash ?? JSON.stringify(prompt);
+    let run = true;
     if (prompt) {
-      run = await this.ask(`trust:${id}`, () => this.confirmTrust(prompt));
-      if (run === null) return; // the same gate is already on screen
+      const answer = await this.askProjectTrust(id, content, prompt);
+      // null: this content's prompt is already on screen and owns the
+      // answer; superseded: newer content's prompt replaced this one.
+      if (answer === null || answer === "superseded") return;
+      run = answer;
+    } else {
+      // Nothing in this content runs unasked: an open prompt about older
+      // content has nothing left to decide.
+      this.trustSlots.settle(key, content);
     }
     try {
       await this.api.confirmProjectTrust(id, run, hash);
-    } catch {
-      // The file changed while the dialog was open (its own reload brings a
-      // fresh prompt), or a transient IPC failure: nothing was trusted and
-      // the gate re-arms on the next reload/open.
+    } catch (err) {
+      // Nothing was trusted; the gate re-arms on the next reload/open. A
+      // transient failure stays quiet, as before.
+      if (run) await this.trustRefused(key, content, err, null);
     }
   }
 
@@ -6449,6 +6509,7 @@ export class App {
       // without a click (no auto-start command, no stack): a dialog over it
       // is noise (a bare chappa.yml). Record the hash as trusted so the gate
       // doesn't re-arm on every open; there are no commands to start.
+      this.trustSlots.settle(`trust:${id}`, result.trustHash);
       try {
         await this.api.confirmProjectTrust(id, true, result.trustHash);
       } catch {
@@ -6458,20 +6519,24 @@ export class App {
     }
     if (result.trustPending) {
       const prompt = result.trustPrompt;
-      const run = prompt ? await this.ask(`trust:${id}`, () => this.confirmTrust(prompt)) : null;
-      // null = the same project's gate is already on screen; the live dialog
+      const content = result.trustHash || JSON.stringify(prompt);
+      const run = prompt ? await this.askProjectTrust(id, content, prompt) : null;
+      // null = this content's gate is already on screen; the live dialog
       // owns the decision, so this open must not answer it a second time.
-      if (run === null) return;
+      // superseded = the file changed and the newer prompt decides; a reload
+      // never auto-starts, so neither does this open.
+      if (run === null || run === "superseded") return;
       let trusted = false;
       try {
         await this.api.confirmProjectTrust(id, run, result.trustHash);
         trusted = run;
-      } catch {
+      } catch (err) {
         // Nothing was trusted: the file changed while the dialog was open
         // (its reload brings a fresh prompt for the new content), or a
         // transient IPC failure (the gate re-arms on the next open). Either
         // way nothing auto-starts — the loaded definitions may not be the
         // ones the prompt listed.
+        if (run) void this.trustRefused(`trust:${id}`, content, err, null);
       }
       // The gate's Run targets the project THIS open answered for, even if
       // another project was expanded while the dialog sat on screen.
@@ -6512,6 +6577,8 @@ export class App {
     if (this.paneFor?.kind === "command" && this.paneFor.projectId === id) this.hideRecordPane();
     state.summaryEl?.remove();
     this.openProjects.delete(id);
+    // Its trust prompt has nothing left to decide.
+    this.trustSlots.close(`trust:${id}`);
     if (state.ymlProblem) this.fileProblemChanged(`project:${id}`, "", null, id);
     if (this.expandedProjectId === id) {
       this.expandedProjectId = null;
@@ -6597,13 +6664,16 @@ export class App {
     } catch {
       return false;
     }
-    const run = await this.ask(`trust:${projectId}`, () => this.confirmTrust(prompt.prompt));
-    if (!run) return false;
+    const run = await this.askProjectTrust(projectId, prompt.hash, prompt.prompt);
+    // null: this content's prompt is already open; superseded: newer
+    // content's prompt replaced it. Neither is a Run for this start.
+    if (run !== true) return false;
     try {
       await this.api.confirmProjectTrust(projectId, true, prompt.hash);
       return true;
-    } catch {
+    } catch (err) {
       // The content changed while the prompt was open: its reload asks again.
+      void this.trustRefused(`trust:${projectId}`, prompt.hash, err, null);
       return false;
     }
   }
@@ -7611,27 +7681,38 @@ export class App {
   private async askWorkspaceTrust(status: ipc.WorkspaceFileStatusDto | null | undefined): Promise<string[]> {
     // Anything but a status naming an untrusted, loaded file asks nothing
     // (no workspace state answers nothing at all).
+    if (status?.path && status.trusted && !status.error && status.trustHash) {
+      // Trusted content now: a prompt still open about other content has
+      // nothing left to decide.
+      this.trustSlots.settle(WORKSPACE_TRUST, status.trustHash);
+    }
     if (!status?.path || status.trusted || status.error || !status.trustHash) return [];
     const hash = status.trustHash;
-    const ok = await this.ask("trust:workspace", () => this.workspaceTrustDialog(status.prompt));
-    if (!ok) return [];
+    const ok = await this.askWorkspaceTrustDialog(status.prompt, hash);
+    // null/superseded: a prompt for this or newer content decides instead.
+    if (ok !== true) return [];
     try {
       const answer = await ipc.trustWorkspaceFile(hash);
       await this.reloadWorkspaceRows();
       return answer.start;
     } catch (err) {
-      await this.showError(`The workspace file was not trusted: ${err}`);
+      await this.trustRefused(WORKSPACE_TRUST, hash, err, (m) =>
+        this.showError(`The workspace file was not trusted: ${m}`),
+      );
       return [];
     }
   }
 
-  private workspaceTrustDialog(prompt: ipc.TrustPromptData | null): Promise<boolean> {
+  /** The workspace file's one live trust prompt, for content `hash`. */
+  private askWorkspaceTrustDialog(prompt: ipc.TrustPromptData | null, hash: string): Promise<TrustAnswer | null> {
     if (!prompt) return Promise.resolve(false);
-    return trustDialog(
-      "Trust the workspace file's commands? Trusting covers everything listed below, exactly as written; " +
-        "what runs automatically then starts at every launch without asking, and its sources are connected.",
-      { kind: "file", data: prompt },
-      { okLabel: "Trust" },
+    return this.trustSlots.ask(WORKSPACE_TRUST, hash, (slot) =>
+      trustDialog(
+        "Trust the workspace file's commands? Trusting covers everything listed below, exactly as written; " +
+          "what runs automatically then starts at every launch without asking, and its sources are connected.",
+        { kind: "file", data: prompt },
+        { okLabel: "Trust", signal: slot.signal, notice: slot.changedAgain ? CHANGED_AGAIN_TEXT : undefined },
+      ),
     );
   }
 
@@ -7656,8 +7737,7 @@ export class App {
       confirmRename: (path) =>
         confirmDialog(renameText(path), { okLabel: "Rename", safeDefault: true }),
       trust: (hash) => ipc.trustWorkspaceFile(hash),
-      confirmTrust: async (prompt) =>
-        (await this.ask("trust:workspace", () => this.workspaceTrustDialog(prompt))) === true,
+      confirmTrust: async (prompt, hash) => (await this.askWorkspaceTrustDialog(prompt, hash)) === true,
       confirmUnlink: (path) =>
         confirmDialog(
           `Unlink the workspace file ${path}?\n\nIts commands stop and its sources disconnect. The file stays on disk.`,

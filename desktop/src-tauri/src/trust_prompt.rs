@@ -571,6 +571,11 @@ impl TrustPrompt {
             for e in &c.env {
                 out.push(format!("    env {}={}", e.name, e.value));
             }
+            out.extend(
+                c.fields
+                    .iter()
+                    .map(|f| format!("    {}: {}", f.name, f.value)),
+            );
             out.extend(c.details.iter().map(|d| format!("    {d}")));
         }
         for f in &self.files {
