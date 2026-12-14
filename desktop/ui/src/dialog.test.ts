@@ -5,6 +5,7 @@ import {
   commandDialog,
   confirmDialog,
   folderBaseName,
+  openDialogCount,
   parentDirectory,
   promptDialog,
   trustDialog,
@@ -641,5 +642,66 @@ describe("trustDialog", () => {
     expect(okButton().disabled).toBe(false);
     cancelButton().click();
     expect(await answer).toBe(false);
+  });
+});
+
+describe("dialog order", () => {
+  const wraps = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".chappa-dialog-backdrop")];
+
+  it("a message caused by an action in a dialog renders above that dialog", async () => {
+    const parent = confirmDialog("Trust this?");
+    const [first] = wraps();
+    // An action inside the dialog (focus is in it) reports a failure.
+    first.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.focus();
+    const child = confirmDialog("It failed.");
+    const [, second] = wraps();
+    expect(Number(second.style.zIndex)).toBeGreaterThan(Number(first.style.zIndex));
+    // The keyboard answers the one on top only.
+    press("Escape");
+    expect(await child).toBe(false);
+    expect(wraps()).toEqual([first]);
+    first.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+    expect(await parent).toBe(false);
+  });
+
+  it("closing a dialog closes the dialogs it opened", async () => {
+    const parent = confirmDialog("Trust this?");
+    const [first] = wraps();
+    first.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.focus();
+    const child = confirmDialog("Details");
+    expect(wraps().length).toBe(2);
+    first.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+    expect(await parent).toBe(false);
+    expect(await child).toBe(false);
+    expect(wraps().length).toBe(0);
+    expect(openDialogCount()).toBe(0);
+  });
+
+  it("a dialog opened later from elsewhere is drawn on top, and closing the lower one leaves it open", async () => {
+    const a = confirmDialog("A");
+    (document.activeElement as HTMLElement | null)?.blur();
+    document.body.focus();
+    const b = confirmDialog("B");
+    const [wa, wb] = wraps();
+    expect(Number(wb.style.zIndex)).toBeGreaterThan(Number(wa.style.zIndex));
+    wa.querySelector<HTMLButtonElement>(".chappa-dialog-cancel")!.click();
+    expect(await a).toBe(false);
+    expect(wraps()).toEqual([wb]);
+    wb.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    expect(await b).toBe(true);
+  });
+
+  it("a trust dialog closes when a newer prompt replaces it, and shows the changed-again note", async () => {
+    const model: TrustModel = { kind: "file", data: { kind: "project", root: "/p", commands: [], previous: { state: "first" } } };
+    const ctl = new AbortController();
+    const first = trustDialog("Trust?", model, { signal: ctl.signal });
+    expect(wraps().length).toBe(1);
+    ctl.abort();
+    expect(await first).toBe(false);
+    expect(wraps().length).toBe(0);
+    const second = trustDialog("Trust?", model, { notice: "The file changed again." });
+    expect(document.querySelector(".chappa-trust-notice")?.textContent).toBe("The file changed again.");
+    cancelButton().click();
+    expect(await second).toBe(false);
   });
 });
