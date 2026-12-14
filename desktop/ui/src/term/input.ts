@@ -83,6 +83,13 @@ export interface InputControllerOptions {
    *  flags bit 1). Suppresses local drag-selection and the wheel→scroll
    *  duplicate unless Shift is held. */
   hasMouseCapture: () => boolean;
+  /** Whether the frame header says the program has the alternate screen
+   *  (wire flags bit 2). The history-scroll keys reach the program then.
+   *  Omitted = never. */
+  isAltScreen?: () => boolean;
+  /** A history-scroll key ({@link scrollKeyAction}). Omitted = the keys go
+   *  to the program as any other key. */
+  onScrollKey?: (action: ScrollKeyAction) => void;
   /** The clipboard-key settings, read LIVE on every keydown so a
    *  pane toggle changes this panel's behavior without a rebuild (the same
    *  pattern as the copy-on-select UI half, which reads the store in
@@ -246,6 +253,9 @@ function baseChar(code: string | undefined): string {
  *   (and Cmd+W on macOS) → close panel — the terminal never sees them.
  * - Mod+F → per-terminal search overlay, Mod+Alt+↑/↓ → prompt-mark nav
  * — the panel performs them.
+ * The history-scroll keys (Shift+PgUp/PgDn/↑/↓/Home/End) are not listed
+ * here: whether they are the app's depends on the screen, so the controller
+ * checks {@link scrollKeyAction} first, with the frame's alt-screen bit.
  * Ctrl+arrows and Ctrl+Shift+arrows deliberately fall through to the
  * terminal (word movement in shells and editors, word-select in TUIs).
  *
@@ -481,6 +491,35 @@ export function isCtrlVPasteShortcut(
   );
 }
 
+/** What a history-scroll key does to the local scrollback view. */
+export type ScrollKeyAction = "line_up" | "line_down" | "page_up" | "page_down" | "top" | "bottom";
+
+const SCROLL_KEYS: Record<string, ScrollKeyAction> = {
+  ArrowUp: "line_up",
+  ArrowDown: "line_down",
+  PageUp: "page_up",
+  PageDown: "page_down",
+  Home: "top",
+  End: "bottom",
+};
+
+/**
+ * Which history-scroll key an event is, if any. Shift with PgUp/PgDn
+ * moves a page, with ↑/↓ a line, with Home/End (top/bottom of the scrollback). Shift alone, on every
+ * platform (macOS too, where Cmd stays the app modifier). Null on the
+ * alternate screen: a full-screen program (vim, htop, less) has no
+ * scrollback to move and may bind these keys itself, so they reach it
+ * encoded as today. Any other modifier keeps the key the program's
+ * (Ctrl+Shift+arrows select words in editors).
+ */
+export function scrollKeyAction(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
+  altScreen: boolean,
+): ScrollKeyAction | null {
+  if (altScreen || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return null;
+  return SCROLL_KEYS[e.key] ?? null;
+}
+
 /**
  * Fractional wheel lines for one event, deltaMode-aware (0 pixels, 1 lines,
  * 2 pages). NOT rounded: precision trackpads deliver sub-cell deltas that
@@ -639,6 +678,15 @@ export class InputController {
       // Already sent by onCompositionEnd; typing it again would double it.
       e.preventDefault();
       return;
+    }
+    if (this.opts.onScrollKey && !e.isComposing) {
+      const action = scrollKeyAction(e, this.opts.isAltScreen?.() ?? false);
+      if (action) {
+        // The local view moves; the program never sees the key.
+        e.preventDefault();
+        this.opts.onScrollKey(action);
+        return;
+      }
     }
     const hasSelection = this.opts.hasSelection();
     // The clipboard-key settings are read LIVE here (the pane's

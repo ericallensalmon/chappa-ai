@@ -50,7 +50,11 @@ what has and has not been tried by hand.
   on macOS) a file path in any output to open it in your editor at the line
   it names. Ctrl+arrow keys reach the program (word movement in a shell or
   editor); the app keeps Ctrl+Alt+↑/↓ (Cmd+Option+↑/↓ on macOS) for
-  jumping between prompts.
+  jumping between prompts. Scrollback scrolls with the wheel, the
+  scrollbar on the right edge, or the keyboard: Shift+PgUp/PgDn a page,
+  Shift+↑/↓ a line, Shift+Home/End to the top or bottom (Shift on macOS
+  too). While a full-screen program (vim, htop, less) has the screen,
+  those keys go to it instead; typing returns the view to the bottom.
 - **Projects and processes.** A project is a directory. Its commands live in
   a `chappa.yml` beside the code, so they can be committed, reviewed and
   shared like anything else in the repository. A command is either a shell

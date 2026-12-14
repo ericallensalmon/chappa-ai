@@ -65,6 +65,7 @@ import {
 } from "./atlas";
 import { measureCellMetrics } from "./metrics";
 import { ContrastCache } from "./contrast";
+import { TermScrollbar } from "./scrollbar";
 import { DEFAULT_TEXT_STYLE, type TextStyle } from "./renderer";
 
 /** Snap a CSS-px cell dimension so cell×dpr is an integer device-px count.
@@ -728,6 +729,9 @@ export interface WebGLRendererOptions {
   /** Packed RGBA of the terminal default background (0xRRGGBBAA); cells
    *  whose bg equals this skip the bg pass so the container shows through. */
   defaultBg?: number;
+  /** Thumb drag / track click on the scrollbar overlay. Offset is an
+   *  absolute scrollback position in lines. */
+  onScrollbar?: (offset: number) => void;
 }
 
 /**
@@ -830,6 +834,8 @@ export class WebGLRenderer implements TermRenderer {
 
   private readonly onLost: (e: Event) => void;
   private readonly onRestored: () => void;
+  /** The draggable history scrollbar, a DOM overlay over the canvas. */
+  private readonly scrollbar: TermScrollbar;
 
   constructor(opts: WebGLRendererOptions) {
     this.onRequestFull = opts.onRequestFull ?? (() => {});
@@ -896,6 +902,7 @@ export class WebGLRenderer implements TermRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.initPipeline();
+    this.scrollbar = new TermScrollbar(opts.container, (offset) => opts.onScrollbar?.(offset));
 
     // The atlas caches whatever fillText produced — if a bold/italic face
     // hasn't loaded when its first glyph rasterizes, the FALLBACK glyph is
@@ -946,6 +953,13 @@ export class WebGLRenderer implements TermRenderer {
   apply(frame: Frame, cells?: CellStore): void {
     if (this.contextLost) return;
     const store = cells ?? frame.cells;
+    this.scrollbar.update({
+      rows: store.rows,
+      cellH: this.cellH,
+      historyLen: frame.historyLen,
+      displayOffset: frame.displayOffset,
+      altScreen: frame.altScreen,
+    });
     if (this.hidden) {
       // Nothing on screen to update. Keep the frame for cursor state and
       // rebuild every row when shown again.
@@ -1035,6 +1049,7 @@ export class WebGLRenderer implements TermRenderer {
     this.baseline = m.baseline;
     this.fontFamily = m.fontFamily;
     this.fontSize = m.fontSize;
+    this.scrollbar.setCellH(cellH);
     // Unchanged metrics keep the atlas: a fresh index over the old texture
     // would hand out slots that the uploaded glyph list still points at.
     if (changed) {
@@ -1191,6 +1206,7 @@ export class WebGLRenderer implements TermRenderer {
     this.canvas.width = 0;
     this.canvas.height = 0;
     this.canvas.remove();
+    this.scrollbar.dispose();
     this.lastFrame = null;
     this.lastCells = null;
     this.currentStore = null;

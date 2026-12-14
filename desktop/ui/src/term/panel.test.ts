@@ -600,6 +600,64 @@ describe("TerminalPanel", () => {
     panel.dispose();
   });
 
+  it("scrolls the history from Shift+PgUp/PgDn, Shift+↑/↓ and Shift+Home/End", async () => {
+    const { api, onFrame } = stubApi();
+    const container = document.createElement("div");
+    const panel = new TerminalPanel({ container, api, platform: "Linux" });
+    mockHostRect(container, 800, 400);
+    await panel.start();
+    const rows = (api.createTerminal as ReturnType<typeof vi.fn>).mock.calls[0][0].spec.rows as number;
+    onFrame()!(minimalFrame(3, 2, 1));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+
+    const textarea = container.querySelector(".chappa-textarea") as HTMLTextAreaElement;
+    const press = (key: string): void => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true, cancelable: true }));
+    };
+    press("PageUp");
+    press("PageDown");
+    press("ArrowUp");
+    press("ArrowDown");
+    press("Home");
+    press("End");
+    await FLUSH();
+    // A page is the viewport less one line, so a line of the old view stays.
+    expect(rows).toBeGreaterThan(2);
+    expect((api.scroll as ReturnType<typeof vi.fn>).mock.calls).toEqual([
+      [42, rows - 1],
+      [42, -(rows - 1)],
+      [42, 1],
+      [42, -1],
+    ]);
+    // The minimal frame reports no history; the top is offset history_len.
+    expect((api.setDisplayOffset as ReturnType<typeof vi.fn>).mock.calls).toEqual([
+      [42, 0],
+      [42, 0],
+    ]);
+    expect(api.writeKey).not.toHaveBeenCalled();
+    panel.dispose();
+  });
+
+  it("sends the history-scroll keys to the program on the alternate screen", async () => {
+    const { api, onFrame } = stubApi();
+    const container = document.createElement("div");
+    const panel = new TerminalPanel({ container, api, platform: "Linux" });
+    mockHostRect(container, 800, 400);
+    await panel.start();
+    const alt = minimalFrame(3, 2, 1);
+    const view = new DataView(alt);
+    view.setUint8(7, view.getUint8(7) | 4); // flags bit 2: alt_screen
+    onFrame()!(alt);
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+
+    const textarea = container.querySelector(".chappa-textarea") as HTMLTextAreaElement;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", shiftKey: true, bubbles: true }));
+    await FLUSH();
+    expect(api.scroll).not.toHaveBeenCalled();
+    expect(api.writeKey).toHaveBeenCalledWith(42, expect.objectContaining({ key: { kind: "page_up" } }));
+    panel.dispose();
+  });
+
   it("clears the pane-side mouse-capture flag on the exit-time final frame", async () => {
     // PLAN bugs: frameMouseCapture is taken from every frame, so the
     // engine's exit-time final frame (capture cleared) is what un-sticks a
