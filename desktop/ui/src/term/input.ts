@@ -505,8 +505,9 @@ const SCROLL_KEYS: Record<string, ScrollKeyAction> = {
 
 /**
  * Which history-scroll key an event is, if any. Shift with PgUp/PgDn
- * moves a page, with ↑/↓ a line, with Home/End (top/bottom of the scrollback). Shift alone, on every
- * platform (macOS too, where Cmd stays the app modifier). Null on the
+ * moves a page, with ↑/↓ a line, with Home/End to the top or bottom of
+ * the scrollback. Shift alone, on every platform (macOS too, where Cmd
+ * stays the app modifier). Null on the
  * alternate screen: a full-screen program (vim, htop, less) has no
  * scrollback to move and may bind these keys itself, so they reach it
  * encoded as today. Any other modifier keeps the key the program's
