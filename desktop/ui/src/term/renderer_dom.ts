@@ -24,6 +24,7 @@ import { cssFontFamily } from "./atlas";
 import type { TermLook } from "./look";
 import { DEFAULT_TEXT_STYLE, type RendererMetrics, type TermRenderer, type TextStyle } from "./renderer";
 import { ContrastCache } from "./contrast";
+import { TermScrollbar } from "./scrollbar";
 
 export interface DomRendererOptions {
   /** The container is turned into the terminal viewport. */
@@ -69,10 +70,6 @@ const TERM_CSS = `
 .chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,var(--ui-term-selection));}
 .chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,var(--ui-term-match));}
 .chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:var(--ui-term-pill-bg);color:var(--ui-term-pill-fg);font:var(--ui-size-caption) var(--ui-font-mono);pointer-events:none;}
-.chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
-.chappa-term-scrollbar:hover{background:var(--ui-term-scrollbar-hover);}
-.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:var(--ui-radius-sm);background:var(--ui-term-thumb);cursor:pointer;}
-.chappa-term-scrollbar .thumb:hover{background:var(--ui-term-thumb-hover);}
 `;
 
 let stylesInjected = false;
@@ -156,16 +153,12 @@ export class DomRenderer implements TermRenderer {
   private cursorEl: HTMLDivElement;
   private overlay: HTMLDivElement;
   private pill: HTMLDivElement;
-  private scrollbar: HTMLDivElement;
-  private thumb: HTMLDivElement;
+  private readonly scrollbar: TermScrollbar;
 
   private store: CellStore = { cols: 0, rows: 0, ch: new Uint32Array(0), fg: new Uint32Array(0), bg: new Uint32Array(0), flags: new Uint16Array(0), link: new Uint16Array(0) };
   private rowEls: (HTMLDivElement | null)[] = [];
   private cellW: number;
   private cellH: number;
-  private displayOffset = 0;
-  private historyLen = 0;
-  private scrollDrag = false;
   /** Terminal focus; an unfocused block cursor renders hollow. */
   private focused = true;
   /** Last frame, kept so focus() can repaint the cursor immediately. */
@@ -202,14 +195,8 @@ export class DomRenderer implements TermRenderer {
     this.pill.style.display = "none";
     this.pill.textContent = "⏶ scrolled";
 
-    this.scrollbar = document.createElement("div");
-    this.scrollbar.className = "chappa-term-scrollbar";
-    this.thumb = document.createElement("div");
-    this.thumb.className = "thumb";
-    this.scrollbar.appendChild(this.thumb);
-
-    container.append(this.pre, this.cursorEl, this.overlay, this.pill, this.scrollbar);
-    this.bindScrollbar();
+    container.append(this.pre, this.cursorEl, this.overlay, this.pill);
+    this.scrollbar = new TermScrollbar(container, (offset) => this.opts.onScrollbar?.(offset));
   }
 
   /** Font/metrics changed (ResizeObserver); repaint everything next frame. */
@@ -217,6 +204,7 @@ export class DomRenderer implements TermRenderer {
     this.cellW = cellW;
     this.cellH = cellH;
     this.container.style.setProperty("--chappa-cell-h", `${cellH}px`);
+    this.scrollbar.setCellH(cellH);
     // Drop the row cache AND its DOM: orphaned divs would keep painting the
     // old content on top of (or displacing) everything rebuilt after them.
     this.pre.textContent = "";
@@ -231,8 +219,6 @@ export class DomRenderer implements TermRenderer {
 
   render(frame: Frame): void {
     this.lastFrame = frame;
-    this.displayOffset = frame.displayOffset;
-    this.historyLen = frame.historyLen;
 
     this.ensureGrid(frame.cells.cols, frame.cells.rows);
     this.copyCells(frame);
@@ -244,7 +230,13 @@ export class DomRenderer implements TermRenderer {
     this.renderCursor(frame);
     this.renderOverlays(frame);
     this.pill.style.display = frame.displayOffset > 0 ? "block" : "none";
-    this.renderScrollbar();
+    this.scrollbar.update({
+      rows: this.store.rows,
+      cellH: this.cellH,
+      historyLen: frame.historyLen,
+      displayOffset: frame.displayOffset,
+      altScreen: frame.altScreen,
+    });
   }
 
   setLook(look: TermLook): void {
@@ -508,61 +500,6 @@ export class DomRenderer implements TermRenderer {
     el.style.top = `${rect.top}px`;
     el.style.width = `${rect.width}px`;
     el.style.height = `${rect.height}px`;
-  }
-
-  // --- scrollbar -----------------------------------------------------------
-
-  private renderScrollbar(): void {
-    const { rows } = this.store;
-    if (rows === 0 || this.historyLen === 0) {
-      this.thumb.style.display = "none";
-      return;
-    }
-    this.thumb.style.display = "block";
-    const trackH = rows * this.cellH;
-    const total = rows + this.historyLen;
-    const thumbH = Math.max(24, (rows / total) * trackH);
-    const travel = Math.max(1, trackH - thumbH);
-    // displayOffset counts up from the bottom (0 = live/newest); the thumb's
-    // top counts down from the top (0 = oldest history). Invert.
-    const pos = ((this.historyLen - this.displayOffset) / this.historyLen) * travel;
-    this.thumb.style.height = `${thumbH}px`;
-    this.thumb.style.top = `${Math.max(0, Math.min(trackH - thumbH, pos))}px`;
-  }
-
-  private bindScrollbar(): void {
-    const offsetFromEvent = (clientY: number): number => {
-      const { rows } = this.store;
-      if (rows === 0 || this.historyLen === 0) return 0;
-      const trackH = rows * this.cellH;
-      const rect = this.scrollbar.getBoundingClientRect();
-      const frac = Math.min(1, Math.max(0, (clientY - rect.top) / trackH));
-      // Track top = oldest history (max offset), bottom = live (offset 0).
-      return Math.round((1 - frac) * this.historyLen);
-    };
-
-    this.thumb.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      this.scrollDrag = true;
-      this.thumb.setPointerCapture(e.pointerId);
-      this.opts.onScrollbar?.(offsetFromEvent(e.clientY));
-    });
-    this.thumb.addEventListener("pointermove", (e) => {
-      if (!this.scrollDrag) return;
-      this.opts.onScrollbar?.(offsetFromEvent(e.clientY));
-    });
-    this.thumb.addEventListener("pointerup", (e) => {
-      this.scrollDrag = false;
-      try {
-        this.thumb.releasePointerCapture(e.pointerId);
-      } catch {
-        /* pointer already released */
-      }
-    });
-    this.scrollbar.addEventListener("click", (e) => {
-      if (e.target === this.thumb) return;
-      this.opts.onScrollbar?.(offsetFromEvent(e.clientY));
-    });
   }
 }
 

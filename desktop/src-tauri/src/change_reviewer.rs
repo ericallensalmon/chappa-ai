@@ -12,10 +12,12 @@
 //! read only for that origin: moving the address to another server never
 //! sends the key there. Nothing reads the key back to the window.
 //!
-//! The policy is the person's own text, kept beside the endpoint; a
-//! repository never replaces it. The reviewer is advisory and can only add
-//! concerns (see the `reviewer` crate), so an edit of the policy asks for
-//! no key.
+//! The policy ships as a default. A policy of the person's own is kept
+//! beside the endpoint and counts only while their signed grant covers
+//! exactly its text: a weaker policy flags less, so replacing the shipped
+//! one asks for the key, and a text written into the store by hand (or
+//! changed after it was approved) is ignored in favour of the default.
+//! Going back to the default asks nothing. A repository never replaces it.
 
 use broker::secrets::SecretStore;
 use person_gate::grant::ActionKind;
@@ -153,13 +155,56 @@ pub fn set_endpoint(
     Ok(s)
 }
 
-/// Keep the person's policy; empty text or the default text itself means
-/// the default.
-pub fn set_policy(store: &GateProject, text: Option<&str>) -> Result<Stored, String> {
+/// What the person's grant for a policy of their own is for.
+pub const POLICY_TARGET: &str = "change-reviewer-policy";
+
+/// What the person's key is asked to approve for a policy of their own.
+pub const POLICY_DESCRIPTION: &str = "The change reviewer will look for what your own policy asks \
+     instead of the shipped policy. A policy that asks for less makes the reviewer flag less.";
+
+/// The hash the person's grant for a policy text is over.
+pub fn policy_hash(text: &str) -> String {
+    crate::touch_gate::content_hash(&("change-reviewer-policy", text))
+}
+
+/// The stored policy of the person's own counts: their grant covers exactly
+/// its text.
+pub fn policy_approved(s: &Stored, granted: &dyn Fn(ActionKind, &str, &str) -> bool) -> bool {
+    s.policy
+        .as_deref()
+        .is_some_and(|p| granted(ActionKind::ReviewerPolicy, POLICY_TARGET, &policy_hash(p)))
+}
+
+/// The policy reviews use: the person's own when their grant covers exactly
+/// it, else the shipped default.
+pub fn policy_in_force<'a>(
+    s: &'a Stored,
+    granted: &dyn Fn(ActionKind, &str, &str) -> bool,
+) -> &'a str {
+    match s.policy.as_deref() {
+        Some(p) if policy_approved(s, granted) => p,
+        _ => policy::DEFAULT_POLICY,
+    }
+}
+
+/// Keep the person's policy. Empty text or the default text itself goes
+/// back to the default, which asks nothing; any other text asks for the
+/// person's key over exactly it first.
+pub fn set_policy(
+    store: &GateProject,
+    require: &dyn Fn(&Action<'_>) -> Result<(), String>,
+    text: Option<&str>,
+) -> Result<Stored, String> {
     let mut s = stored(store);
     s.policy = match text {
         Some(t) if !t.trim().is_empty() && t.trim() != policy::DEFAULT_POLICY.trim() => {
             policy::check(t)?;
+            require(&Action {
+                kind: ActionKind::ReviewerPolicy,
+                target: POLICY_TARGET,
+                content_hash: &policy_hash(t),
+                description: POLICY_DESCRIPTION,
+            })?;
             Some(t.to_owned())
         }
         _ => None,
@@ -233,7 +278,7 @@ pub fn review_with_settings(
     match effective(s, granted) {
         Ok(endpoint) => reviewer::review(
             input,
-            policy::in_force(s.policy.as_deref()),
+            policy_in_force(s, granted),
             &ChatEndpoint {
                 endpoint,
                 api_key: key_for(secrets, &s.base_url),
@@ -265,9 +310,14 @@ pub struct ReviewerDto {
     /// A key is kept for the endpoint's origin (the key itself never
     /// leaves the keychain for the window).
     pub has_key: bool,
-    /// The policy in force.
+    /// The policy text shown for editing: the person's own when one is
+    /// stored (approved or not), else the default.
     pub policy: String,
+    /// No policy of the person's own is stored.
     pub policy_is_default: bool,
+    /// The stored policy of the person's own is covered by their grant; when
+    /// it is not, reviews use the default.
+    pub policy_approved: bool,
     pub default_policy: &'static str,
 }
 
@@ -286,6 +336,7 @@ pub fn dto_of(
         has_key,
         policy: policy::in_force(s.policy.as_deref()).to_owned(),
         policy_is_default: s.policy.is_none(),
+        policy_approved: policy_approved(s, granted),
         default_policy: policy::DEFAULT_POLICY,
     }
 }
@@ -369,7 +420,11 @@ pub async fn set_change_reviewer_policy(
 ) -> Result<ReviewerDto, String> {
     crate::sources::main_window_only(&window)?;
     blocking(move || {
-        set_policy(&app_store()?, policy.as_deref())?;
+        set_policy(
+            &app_store()?,
+            &crate::touch_gate::require,
+            policy.as_deref(),
+        )?;
         dto()
     })
     .await

@@ -1,5 +1,6 @@
-//! The trust prompts of a project's `chappa.yml` and of the workspace file,
-//! as data the webview draws with one renderer.
+//! The trust prompts of a project's `chappa.yml`, of the workspace file and
+//! of a folder's agent settings, as data the webview draws with one
+//! renderer.
 //!
 //! What a prompt lists is exactly what the trust hash covers (see
 //! [`crate::stack_trust::project_trust_hash`]): every command of the file,
@@ -29,6 +30,9 @@ use crate::stack_trust::{HashTail, StackSource};
 pub enum PromptKind {
     Project,
     Workspace,
+    /// What agents started in a folder run on their own (see
+    /// [`crate::agent_files`]).
+    AgentFiles,
 }
 
 /// A trust prompt for a project file or the workspace file.
@@ -56,6 +60,10 @@ pub struct TrustPrompt {
     /// something was trusted before and the file is not that text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_text: Option<FileTextChange>,
+    /// Several files' texts: each in full when nothing was trusted before
+    /// (or it cannot be read for what it runs), else its changed lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_texts: Vec<FileTextChange>,
 }
 
 /// A file's line changes since the text that was trusted, or why they
@@ -529,6 +537,7 @@ pub fn file_prompt(i: FileInputs<'_>) -> TrustPrompt {
         notes,
         previous: i.previous,
         file_text: i.file_text,
+        file_texts: Vec::new(),
     }
 }
 

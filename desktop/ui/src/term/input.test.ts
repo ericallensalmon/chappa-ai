@@ -32,8 +32,10 @@ import {
   quotePath,
   quotePaths,
   rawWheelLines,
+  scrollKeyAction,
   wheelQuanta,
   type InputControllerOptions,
+  type ScrollKeyAction,
   type WheelState,
 } from "./input";
 import { setPlatform } from "../platform";
@@ -1215,5 +1217,125 @@ describe("keyboard elsewhere keeps Ctrl as the app modifier", () => {
       key: { kind: "char", ch: "@" },
       mods: MOD_ALT,
     });
+  });
+});
+
+// --- history-scroll keys ---------------------------------------------------
+
+describe("scrollKeyAction", () => {
+  const cases: [string, ScrollKeyAction][] = [
+    ["PageUp", "page_up"],
+    ["PageDown", "page_down"],
+    ["ArrowUp", "line_up"],
+    ["ArrowDown", "line_down"],
+    ["Home", "top"],
+    ["End", "bottom"],
+  ];
+
+  for (const platform of ["other", "mac"] as const) {
+    describe(`on ${platform}`, () => {
+      beforeEach(() => setPlatform(platform));
+      afterEach(() => setPlatform(null));
+
+      for (const [key, action] of cases) {
+        it(`Shift+${key} scrolls the history on the primary screen`, () => {
+          expect(scrollKeyAction({ key, shiftKey: true, ctrlKey: false, altKey: false, metaKey: false }, false)).toBe(
+            action,
+          );
+        });
+
+        it(`Shift+${key} is left to the program on the alternate screen`, () => {
+          expect(scrollKeyAction({ key, shiftKey: true, ctrlKey: false, altKey: false, metaKey: false }, true)).toBeNull();
+        });
+      }
+    });
+  }
+
+  it("needs Shift alone: bare keys and other modifiers stay the program's", () => {
+    const base = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    expect(scrollKeyAction({ ...base, key: "PageUp" }, false)).toBeNull();
+    expect(scrollKeyAction({ ...base, key: "ArrowUp" }, false)).toBeNull();
+    expect(scrollKeyAction({ ...base, key: "PageUp", shiftKey: true, ctrlKey: true }, false)).toBeNull();
+    expect(scrollKeyAction({ ...base, key: "ArrowUp", shiftKey: true, altKey: true }, false)).toBeNull();
+    expect(scrollKeyAction({ ...base, key: "Home", shiftKey: true, metaKey: true }, false)).toBeNull();
+  });
+
+  it("ignores keys that are not history-scroll keys", () => {
+    const shift = { shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
+    expect(scrollKeyAction({ ...shift, key: "ArrowLeft" }, false)).toBeNull();
+    expect(scrollKeyAction({ ...shift, key: "ArrowRight" }, false)).toBeNull();
+    expect(scrollKeyAction({ ...shift, key: "A" }, false)).toBeNull();
+  });
+});
+
+describe("InputController history-scroll keys", () => {
+  function scrollHarness(altScreen: { on: boolean }): { h: Harness; actions: ScrollKeyAction[] } {
+    const actions: ScrollKeyAction[] = [];
+    const h = makeHarness({ isAltScreen: () => altScreen.on, onScrollKey: (a) => actions.push(a) });
+    return { h, actions };
+  }
+
+  for (const platform of ["other", "mac"] as const) {
+    it(`moves the view and keeps Shift+PgUp/↑/Home/End from the program (${platform})`, () => {
+      setPlatform(platform);
+      try {
+        const { h, actions } = scrollHarness({ on: false });
+        const keys = ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"];
+        const events = keys.map((key) => new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true, cancelable: true }));
+        for (const ev of events) h.textarea.dispatchEvent(ev);
+        expect(actions).toEqual(["page_up", "page_down", "line_up", "line_down", "top", "bottom"]);
+        expect(h.onKey).toEqual([]);
+        for (const ev of events) expect(ev.defaultPrevented).toBe(true);
+        h.controller.destroy();
+      } finally {
+        setPlatform(null);
+      }
+    });
+  }
+
+  it("sends the Shift-encoded keys to the program on the alternate screen", () => {
+    const { h, actions } = scrollHarness({ on: true });
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", shiftKey: true, bubbles: true }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", shiftKey: true, bubbles: true }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "End", shiftKey: true, bubbles: true }));
+    expect(actions).toEqual([]);
+    expect(h.onKey).toEqual([
+      { key: { kind: "page_up" }, mods: MOD_SHIFT },
+      { key: { kind: "up" }, mods: MOD_SHIFT },
+      { key: { kind: "end" }, mods: MOD_SHIFT },
+    ]);
+    h.controller.destroy();
+  });
+
+  it("follows the screen live: leaving the alternate screen gives the keys back to the view", () => {
+    const alt = { on: true };
+    const { h, actions } = scrollHarness(alt);
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", shiftKey: true, bubbles: true }));
+    alt.on = false;
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", shiftKey: true, bubbles: true }));
+    expect(h.onKey).toEqual([{ key: { kind: "page_up" }, mods: MOD_SHIFT }]);
+    expect(actions).toEqual(["page_up"]);
+    h.controller.destroy();
+  });
+
+  it("leaves unshifted keys and other chords to the program", () => {
+    const { h, actions } = scrollHarness({ on: false });
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, shiftKey: true, bubbles: true }));
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "a", shiftKey: true, bubbles: true }));
+    expect(actions).toEqual([]);
+    expect(h.onKey).toEqual([
+      { key: { kind: "page_up" }, mods: 0 },
+      { key: { kind: "up" }, mods: MOD_CTRL | MOD_SHIFT },
+      { key: { kind: "char", ch: "a" }, mods: MOD_SHIFT },
+    ]);
+    h.controller.destroy();
+  });
+
+  it("without a scroll handler the keys reach the program as before", () => {
+    const h = makeHarness();
+    h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", shiftKey: true, bubbles: true }));
+    expect(h.onKey).toEqual([{ key: { kind: "page_up" }, mods: MOD_SHIFT }]);
+    h.controller.destroy();
   });
 });

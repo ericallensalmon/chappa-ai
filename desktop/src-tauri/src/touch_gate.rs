@@ -268,6 +268,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
         kind,
         ActionKind::TrustProject
             | ActionKind::TrustSource
+            | ActionKind::TrustAgentFiles
             | ActionKind::AckSecretScan
             | ActionKind::ToolArgs
             | ActionKind::BrokerLoosen
@@ -277,6 +278,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::JobRegistries
             | ActionKind::ModelEndpoints
             | ActionKind::ReviewerEndpoint
+            | ActionKind::ReviewerPolicy
     )
 }
 

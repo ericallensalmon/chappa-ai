@@ -1035,6 +1035,52 @@ describe("SettingsPane — sidebar parts", () => {
   });
 });
 
+describe("SettingsPane — layout", () => {
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  const options = (el: HTMLElement): HTMLButtonElement[] => [...el.querySelectorAll<HTMLButtonElement>("button")];
+  const active = (el: HTMLElement): string | undefined =>
+    options(el).find((b) => b.classList.contains("active"))?.textContent ?? undefined;
+
+  it("saves the icon bar's edge and the sidebar's side", async () => {
+    const { pane, harness } = await makePane();
+    const bar = control<HTMLElement>(pane, "navBarPosition");
+    const side = control<HTMLElement>(pane, "sidebarSide");
+    expect(bar.closest('[data-tab="appearance"]')).not.toBeNull();
+    expect(options(bar).map((b) => b.textContent)).toEqual(["Left", "Right", "Top", "Bottom"]);
+    expect(options(side).map((b) => b.textContent)).toEqual(["Left", "Right"]);
+    expect(active(bar)).toBe("Left");
+    expect(active(side)).toBe("Left");
+    options(bar)[2].click();
+    await flush();
+    expect(harness.store.get().navBarPosition).toBe("top");
+    expect(harness.api.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({ navBarPosition: "top" }));
+    options(side)[1].click();
+    await flush();
+    expect(harness.store.get().sidebarSide).toBe("right");
+    expect(active(side)).toBe("Right");
+    pane.dispose();
+  });
+
+  it("Reset layout puts every layout setting back and leaves the rest", async () => {
+    const { pane, harness } = await makePane({
+      navBarPosition: "bottom",
+      sidebarSide: "right",
+      sidebarWidth: 420,
+      sidebarSectionOrder: ["project.agents"],
+      activeRows: 8,
+    });
+    expect(active(control(pane, "navBarPosition"))).toBe("Bottom");
+    expect(active(control(pane, "sidebarSide"))).toBe("Right");
+    pane.element.querySelector<HTMLButtonElement>('[data-action="resetLayout"]')!.click();
+    await flush();
+    const s = harness.store.get();
+    expect([s.navBarPosition, s.sidebarSide, s.sidebarWidth, s.sidebarSectionOrder]).toEqual(["left", "left", 260, []]);
+    expect(s.activeRows).toBe(8);
+    expect(active(control(pane, "navBarPosition"))).toBe("Left");
+    pane.dispose();
+  });
+});
+
 describe("SettingsPane — the folder for work item projects", () => {
   it("is typed or picked with Browse…, and shows what is stored", async () => {
     const harness = stubSettings();

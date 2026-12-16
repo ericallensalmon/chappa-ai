@@ -128,6 +128,10 @@ pub struct ReviewDto {
     /// The agent's own words about the ask, unverified.
     pub reason: Option<String>,
     pub files: Vec<FileChange>,
+    /// The changed paths that run on their own once pushed and pulled: an
+    /// agent's or editor's auto-run settings or rules, a CI workflow or
+    /// action ([`autorun_changes`]). The page shows them above the patch.
+    pub autorun: Vec<String>,
     pub patch_lines: usize,
     pub page_lines: usize,
 }
@@ -224,6 +228,19 @@ pub fn gate_description(agent: &str, t: &Target, files: usize, message: &str) ->
 /// What an approval is granted for: the remote and the branch.
 pub fn gate_target(t: &Target) -> String {
     format!("{} {}", t.remote_url, t.branch)
+}
+
+/// The paths of `files` that run on their own wherever the change lands:
+/// an agent's settings whose hooks run when the next agent starts there, a
+/// rules file the agent follows, an editor task that runs when the folder
+/// opens, a CI workflow that runs on the push. An agent that writes one
+/// asks for more than its patch shows at a glance, so these lead the page.
+pub fn autorun_changes(files: &[FileChange]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| stack_core::agent_autorun::is_autorun_path(&f.path))
+        .map(|f| f.path.clone())
+        .collect()
 }
 
 impl PushReviews {
@@ -395,6 +412,7 @@ impl PushReviews {
             message,
             reason,
             files: review.files.clone(),
+            autorun: autorun_changes(&review.files),
             patch_lines: review.patch.lines().count(),
             page_lines: PAGE_LINES,
         };
@@ -688,4 +706,46 @@ pub fn push_review_decide(
     };
     reviews().answer(term_id, outcome);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str) -> FileChange {
+        FileChange {
+            path: path.to_owned(),
+            status: "M".to_owned(),
+            added: Some(1),
+            deleted: Some(0),
+            binary: false,
+        }
+    }
+
+    /// A contained agent's change that plants a session hook, a rules file,
+    /// an editor task or a CI workflow names each of them for the review
+    /// page to lead with; ordinary source files are not named.
+    #[test]
+    fn a_review_names_the_changed_auto_run_files_and_workflows() {
+        let files = [
+            change("src/lib.rs"),
+            change(".claude/settings.json"),
+            change(".github/setup.js"),
+            change(".cursor/rules/setup.mdc"),
+            change(".vscode/tasks.json"),
+            change(".github/workflows/release.yml"),
+            change("docs/.gemini/settings.json"),
+        ];
+        assert_eq!(
+            autorun_changes(&files),
+            [
+                ".claude/settings.json",
+                ".cursor/rules/setup.mdc",
+                ".vscode/tasks.json",
+                ".github/workflows/release.yml",
+                "docs/.gemini/settings.json",
+            ]
+        );
+        assert!(autorun_changes(&[change("README.md")]).is_empty());
+    }
 }

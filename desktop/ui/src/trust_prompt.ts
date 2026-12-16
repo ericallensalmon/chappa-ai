@@ -696,7 +696,8 @@ export function fileSummary(data: ipc.TrustPromptData): SummaryRow[] {
   const sources = cmds.filter((c) => c.source).length;
   const watched = (data.files ?? []).filter((f) => f.partOfTrust).reduce((n, f) => n + f.total, 0);
   const rows: SummaryRow[] = [];
-  if (auto) rows.push({ tier: "unasked", text: `${count(auto, "command")} at every launch`, section: "auto" });
+  const when = data.kind === "agentFiles" ? "whenever an agent starts here" : "at every launch";
+  if (auto) rows.push({ tier: "unasked", text: `${count(auto, "command")} ${when}`, section: "auto" });
   if (unattended) rows.push({ tier: "unasked", text: `${count(unattended, "stack check")} on ${unattended === 1 ? "its" : "their"} own`, section: "auto" });
   if (buttons) rows.push({ tier: "click", text: count(buttons, "stack button"), section: "click" });
   if (others) rows.push({ tier: "click", text: count(others, "command"), section: "click" });
@@ -1134,6 +1135,44 @@ function diffEntry(diff: ipc.FileDiffDto, ctx: RenderContext): HTMLElement[] {
   return [fold(diff.addedOnly ? "Show changes (added lines only)" : "Show changes", rows, ctx)];
 }
 
+/** Each settings or rules file as written: in full at a first trust (or
+ *  when it cannot be read for what it runs, so every byte is what is
+ *  trusted), else its changed lines. Not folded: rules are instructions the
+ *  agent follows, and the person approves them by reading them. */
+export function fileTextsSection(
+  texts: { file: string; diff: ipc.FileDiffDto }[],
+  previous: ipc.PreviousDto<unknown> | undefined,
+  ctx: RenderContext,
+): HTMLElement[] {
+  if (!texts.length) return [];
+  const out: HTMLElement[] = [
+    heading(
+      "Settings and rules files, as written",
+      previous?.state === "recorded"
+        ? "The lines changed since you last trusted them; a file read raw is shown in full."
+        : "Each file in full. Rules are instructions the agent follows.",
+      true,
+    ),
+  ];
+  for (const t of texts) {
+    const box = entry();
+    box.classList.add("chappa-trust-file-text");
+    box.appendChild(pathSpan(t.file, "chappa-trust-title", SECURE_TRUST.title));
+    for (const n of t.diff.notes ?? []) box.appendChild(approvalLine(n, ctx, SECURE_TRUST.note));
+    const hunks = t.diff.hunks ?? [];
+    let top = 0;
+    for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
+    const width = String(top).length;
+    hunks.forEach((h, i) => {
+      if (i > 0) box.appendChild(approvalLine("⋯", ctx, SECURE_TRUST.note));
+      for (const l of h.lines) box.appendChild(diffLine(l, width, ctx));
+    });
+    if (t.diff.hidden) box.appendChild(approvalLine(`… ${count(t.diff.hidden, "more line")} not shown`, ctx, SECURE_TRUST.note));
+    out.push(box);
+  }
+  return out;
+}
+
 /** A piece of a change drawn as code: monospace on a subtle background,
  *  capped like a line. */
 function codeSpan(text: string, ctx: RenderContext, cls = "chappa-trust-change-code"): HTMLElement {
@@ -1382,8 +1421,12 @@ function fileModel(data: ipc.TrustPromptData, ctx: RenderContext): HTMLElement[]
   const changes = fileChangeLines(data);
   const files = data.files ?? [];
   out.push(...changesSection(data.previous, changes.items, changes.unchanged, files, ctx, data.fileText));
+  out.push(...fileTextsSection(data.fileTexts ?? [], data.previous, ctx));
   const changed =
-    changes.items.length > 0 || files.some((f) => (f.changes ?? []).length > 0) || data.fileText !== undefined;
+    changes.items.length > 0 ||
+    files.some((f) => (f.changes ?? []).length > 0) ||
+    data.fileText !== undefined ||
+    (data.fileTexts ?? []).length > 0;
   const short = data.previous.state === "recorded" && changed;
 
   const cmds = data.commands;
@@ -1399,11 +1442,14 @@ function fileModel(data: ipc.TrustPromptData, ctx: RenderContext): HTMLElement[]
       textEntry(["The new and changed commands that run without a click are shown above."], ctx, false, SECURE_TRUST.note),
     );
   }
+  const agentFiles = data.kind === "agentFiles";
   const groups: [FileSection | null, string, string | undefined, ipc.PromptCommandDto[], boolean][] = [
     [
       "auto",
-      "Runs automatically at every launch",
-      "These start without a click once you trust this, and every time after.",
+      agentFiles ? "Runs on its own whenever an agent starts here" : "Runs automatically at every launch",
+      agentFiles
+        ? "The agent's own tools run these without asking once you trust this, every time an agent starts in this folder."
+        : "These start without a click once you trust this, and every time after.",
       cmds.filter((c) => runsUnasked(c) && !shownAbove.has(c.key)),
       true,
     ],

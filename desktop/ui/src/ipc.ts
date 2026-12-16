@@ -1254,6 +1254,18 @@ export interface SettingsDto {
    *  needing attention, plus the selected one; the rest fold behind an
    *  "N idle projects" line. Default true. FRONTEND-ONLY consumer. */
   sidebarHideIdleProjects: boolean;
+  /** Which window edge the icon bar sits on (default "left"); at the top
+   *  or bottom its tabs run in a row. FRONTEND-ONLY consumer. */
+  navBarPosition: NavBarPosition;
+  /** Which side of the terminals the sidebar sits on (default "left").
+   *  FRONTEND-ONLY consumer. */
+  sidebarSide: SidebarSide;
+  /** The sidebar's width in CSS px (200..=2000, default 260; the webview
+   *  also keeps it to half the window). FRONTEND-ONLY consumer. */
+  sidebarWidth: number;
+  /** The sidebar's sections in the order they were dragged into, as
+   *  section ids; empty = the built-in order. FRONTEND-ONLY consumer. */
+  sidebarSectionOrder: string[];
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
@@ -1367,6 +1379,8 @@ export type ThemeChoice = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
 export type SidebarShows = "both" | "projects" | "workspace";
 export type SidebarOrder = "projects-first" | "workspace-first";
+export type NavBarPosition = "left" | "right" | "top" | "bottom";
+export type SidebarSide = "left" | "right";
 
 // --- appearance -------------------------------------------------------------
 
@@ -1795,7 +1809,7 @@ export type PreviousDto<T> = { state: "first" } | { state: "unrecorded" } | { st
 
 /** A project file's or the workspace file's trust prompt. */
 export interface TrustPromptData {
-  kind: "project" | "workspace";
+  kind: "project" | "workspace" | "agentFiles";
   /** The folder the file belongs to. */
   root: string;
   commands: PromptCommandDto[];
@@ -1807,6 +1821,9 @@ export interface TrustPromptData {
    *  cannot be shown (absent at a first trust or when the file itself is
    *  the text that was trusted). */
   fileText?: { file: string; diff: FileDiffDto };
+  /** Several files' texts: each in full at a first trust (or when it cannot
+   *  be read for what it runs), else its changed lines. */
+  fileTexts?: { file: string; diff: FileDiffDto }[];
 }
 
 /** What was kept when a file's content was last trusted. `stacks` and
@@ -2974,9 +2991,14 @@ export interface ChangeReviewerDto {
   /** Requests go unencrypted (allowed on the local network only). */
   plainHttp: boolean;
   hasKey: boolean;
-  /** The policy in force. */
+  /** The policy text to edit: the person's own when one is stored, else
+   *  the default. */
   policy: string;
+  /** No policy of the person's own is stored. */
   policyIsDefault: boolean;
+  /** The stored policy of the person's own is approved with their key;
+   *  when it is not, reviews use the shipped default. */
+  policyApproved: boolean;
   defaultPolicy: string;
 }
 
@@ -3045,9 +3067,10 @@ export function clearChangeReviewerKey(): Promise<ChangeReviewerDto> {
   return call("clear_change_reviewer_key");
 }
 
-/** `null` returns to the default policy. */
+/** `null` returns to the default policy, which asks nothing; a policy of
+ *  the person's own asks for the security key over exactly its text. */
 export function setChangeReviewerPolicy(policy: string | null): Promise<ChangeReviewerDto> {
-  return call("set_change_reviewer_policy", { policy });
+  return gatedCall("set_change_reviewer_policy", { policy });
 }
 
 /** A tiny canned change, reviewed by the stored endpoint. */
@@ -3544,6 +3567,9 @@ export interface PushReviewDto {
   message: string;
   reason: string | null;
   files: PushReviewFileDto[];
+  /** Changed paths that run on their own once the change lands (agent or
+   *  editor auto-run settings and rules, CI workflows and actions). */
+  autorun?: string[];
   patchLines: number;
   pageLines: number;
 }
@@ -3586,6 +3612,54 @@ export function pushReviewPush(reviewId: string, message: string): Promise<Pushe
 
 export function pushReviewDecide(termId: number, decision: "refuse" | "changes", note: string): Promise<void> {
   return call("push_review_decide", { termId, decision, note });
+}
+
+/** What a spawn refused for untrusted agent settings begins with; the JSON
+ *  after it is an `AgentFilesRefusalDto`. */
+export const AGENT_FILES_REFUSAL = "agent-files-untrusted:";
+
+export interface AgentFilesRefusalDto {
+  folder: string;
+  hash: string;
+  agentStarted: boolean;
+  message: string;
+}
+
+/** A folder's agent settings prompt and the hash a Trust answers with. */
+export interface AgentFilesPromptDto {
+  folder: string;
+  hash: string;
+  prompt: TrustPromptData;
+}
+
+/** A folder an agent's spawn was refused in, waiting for the person. */
+export interface AgentFilesAskDto {
+  id: string;
+  folder: string;
+  processId: number;
+  ageSecs: number;
+}
+
+export function agentFilesPrompt(folder: string): Promise<AgentFilesPromptDto> {
+  return call("agent_files_prompt", { folder });
+}
+
+/** Trusts exactly `hash`, through the security key gate. */
+export function confirmAgentFilesTrust(folder: string, hash: string): Promise<void> {
+  return gatedCall("confirm_agent_files_trust", { folder, hash });
+}
+
+export function agentFilesWaiting(): Promise<AgentFilesAskDto[]> {
+  return call("agent_files_waiting");
+}
+
+export function agentFilesDismiss(id: string): Promise<void> {
+  return call("agent_files_dismiss", { id });
+}
+
+/** `agent-files-changed`: a folder started or stopped waiting. */
+export function onAgentFilesChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("agent-files-changed", () => handler());
 }
 
 /** `push-reviews-changed`: an ask started or stopped waiting. */

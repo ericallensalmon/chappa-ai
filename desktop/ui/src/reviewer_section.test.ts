@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import type * as ipc from "./ipc";
-import { ReviewerSection, endpointNote, outcomeLines, type ReviewerApi } from "./reviewer_section";
+import { ReviewerSection, endpointNote, outcomeLines, policyNote, type ReviewerApi } from "./reviewer_section";
 
 const DEFAULT = "Flag downloads that run.";
 
@@ -15,6 +15,7 @@ function dto(over: Partial<ipc.ChangeReviewerDto> = {}): ipc.ChangeReviewerDto {
     hasKey: false,
     policy: DEFAULT,
     policyIsDefault: true,
+    policyApproved: false,
     defaultPolicy: DEFAULT,
     ...over,
   };
@@ -42,7 +43,7 @@ function fake(start: ipc.ChangeReviewerDto = dto()) {
     }),
     setPolicy: vi.fn(async (policy: string | null) => {
       calls.push(["setPolicy", [policy]]);
-      state = { ...state, policy: policy ?? DEFAULT, policyIsDefault: policy === null };
+      state = { ...state, policy: policy ?? DEFAULT, policyIsDefault: policy === null, policyApproved: policy !== null };
       return state;
     }),
     test: vi.fn(
@@ -112,6 +113,18 @@ describe("outcomeLines", () => {
       truncation: null,
     });
     expect(quiet[0]).toContain("the app's own findings still stand");
+  });
+});
+
+describe("policyNote", () => {
+  it("an unapproved policy of your own says the default is used", () => {
+    expect(policyNote(dto())).toBe("The default policy.");
+    expect(policyNote(dto({ policy: "weak", policyIsDefault: false, policyApproved: false }))).toBe(
+      "Your own policy is not approved with your key, so reviews use the default policy.",
+    );
+    expect(policyNote(dto({ policy: "mine", policyIsDefault: false, policyApproved: true }))).toBe(
+      "Your own policy, approved with your key.",
+    );
   });
 });
 
@@ -190,7 +203,7 @@ describe("ReviewerSection", () => {
     el<HTMLButtonElement>(s, '[data-action="saveReviewerPolicy"]').click();
     await flush();
     expect(calls.at(-1)).toEqual(["setPolicy", ["Flag every new shell script."]]);
-    expect(el(s, '[data-role="reviewerPolicyNote"]').textContent).toBe("Your own policy.");
+    expect(el(s, '[data-role="reviewerPolicyNote"]').textContent).toBe("Your own policy, approved with your key.");
     el<HTMLButtonElement>(s, '[data-action="resetReviewerPolicy"]').click();
     await flush();
     expect(calls.at(-1)).toEqual(["setPolicy", [null]]);

@@ -72,6 +72,15 @@ export function endpointNote(d: ipc.ChangeReviewerDto): string {
   return parts.join(" ");
 }
 
+/** Which policy reviews use, in one line. A policy of the person's own
+ *  counts only once their key approved exactly its text. Pure. */
+export function policyNote(d: ipc.ChangeReviewerDto): string {
+  if (d.policyIsDefault) return "The default policy.";
+  return d.policyApproved
+    ? "Your own policy, approved with your key."
+    : "Your own policy is not approved with your key, so reviews use the default policy.";
+}
+
 /** The lines a review outcome is shown as. A missing review always reads
  *  "Not reviewed"; nothing here ever says the change is clean. Pure. */
 export function outcomeLines(o: ipc.ReviewOutcomeDto): string[] {
@@ -249,8 +258,9 @@ export class ReviewerSection {
     section.card.appendChild(
       settingsBlock(
         hint(
-          "Policy: what the reviewer is asked to look for. Your own text, kept by the app; a repository cannot " +
-            "replace it. Rules that keep the change's text as data are always added after it.",
+          "Policy: what the reviewer is asked to look for. Using your own text asks for your security key (a " +
+            "policy that asks for less makes the reviewer flag less); Reset to default asks nothing. A repository " +
+            "cannot replace it. Rules that keep the change's text as data are always added after it.",
         ),
         this.policyInput,
         policyButtons,
@@ -282,7 +292,7 @@ export class ReviewerSection {
     this.endpointNote.textContent = endpointNote(d);
     this.keyNote.textContent = d.hasKey ? "A key is kept for this address." : "No key kept for this address.";
     if (document.activeElement !== this.policyInput) this.policyInput.value = d.policy;
-    this.policyNote.textContent = d.policyIsDefault ? "The default policy." : "Your own policy.";
+    this.policyNote.textContent = policyNote(d);
   }
 
   private async saveEndpoint(): Promise<void> {

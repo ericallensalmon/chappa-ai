@@ -1,13 +1,14 @@
 //! The change reviewer's settings with the real security-key gate (software
 //! authenticator): setting or changing the endpoint needs the person's key,
 //! an endpoint written by hand reviews nothing, turning it off or clearing
-//! it needs no key, and the API key is kept per origin.
+//! it needs no key, and the API key is kept per origin. A policy of the
+//! person's own counts only under their grant over exactly its text.
 
 use std::sync::Arc;
 
 use app_lib::change_reviewer::{
-    clear_key, dto_of, effective, key_for, review_with_settings, set_endpoint, set_key, set_policy,
-    stored, Stored, RECORD,
+    clear_key, dto_of, effective, key_for, policy_in_force, review_with_settings, set_endpoint,
+    set_key, set_policy, stored, Stored, RECORD,
 };
 use app_lib::touch_gate::{Requester, TouchGate, TOUCH_REQUIRED};
 use broker::secrets::{MemoryStore, SecretStore};
@@ -171,22 +172,99 @@ fn the_reviewer_api_key_is_kept_for_its_endpoints_origin_only() {
     assert_eq!(key_for(&secrets, LAN), None);
 }
 
-/// The policy is the person's own text; empty or the default itself means
-/// the default.
+fn approve_policy(gate: &TouchGate, err: &str) {
+    let req = request(err);
+    assert_eq!(req["kind"], "reviewer-policy", "{req}");
+    gate.approve(req["id"].as_str().unwrap()).unwrap();
+}
+
+fn write_policy(store: &stack_core::gate_store::GateProject, text: &str) {
+    store
+        .write(
+            Scope::Project,
+            RECORD,
+            &serde_json::json!({"enabled": false, "baseUrl": "", "model": "", "policy": text}),
+        )
+        .unwrap();
+}
+
+/// A policy of the person's own (a weaker one flags less) needs their key
+/// over exactly its text; going back to the shipped default asks nothing.
 #[test]
-fn the_reviewer_policy_is_kept_and_resets_to_the_default() {
+fn a_custom_reviewer_policy_needs_the_key_and_a_reset_to_the_default_needs_none() {
     let dir = tempfile::tempdir().unwrap();
+    let gate = gate(dir.path());
     let store = GateStore::new(dir.path().join("store")).app();
-    let all = |_: ActionKind, _: &str, _: &str| true;
-    assert!(dto_of(&stored(&store), &all, false).policy_is_default);
-    set_policy(&store, Some("Flag every new shell script.")).unwrap();
-    let d = dto_of(&stored(&store), &all, false);
-    assert_eq!(d.policy, "Flag every new shell script.");
-    assert!(!d.policy_is_default);
-    set_policy(&store, Some(DEFAULT_POLICY)).unwrap();
-    assert!(stored(&store).policy.is_none());
-    set_policy(&store, Some("x")).unwrap();
-    set_policy(&store, None).unwrap();
-    assert_eq!(dto_of(&stored(&store), &all, false).policy, DEFAULT_POLICY);
-    assert!(set_policy(&store, Some("x".repeat(40 * 1024).as_str())).is_err());
+    let granted = |k: ActionKind, t: &str, h: &str| gate.granted(k, t, h);
+    let require = |a: &app_lib::touch_gate::Action<'_>| gate.require(a, &Requester::Window);
+
+    assert!(dto_of(&stored(&store), &granted, false).policy_is_default);
+    assert_eq!(policy_in_force(&stored(&store), &granted), DEFAULT_POLICY);
+
+    // Without the key: the gate's request, a security change, nothing stored.
+    let err = set_policy(&store, &require, Some("Flag every new shell script.")).unwrap_err();
+    let req = request(&err);
+    assert_eq!(req["verb"], "Use your own policy for the change reviewer");
+    assert_eq!(stored(&store).policy, None);
+
+    // With the key: kept and in force.
+    approve_policy(&gate, &err);
+    set_policy(&store, &require, Some("Flag every new shell script.")).unwrap();
+    assert_eq!(
+        policy_in_force(&stored(&store), &granted),
+        "Flag every new shell script."
+    );
+    let d = dto_of(&stored(&store), &granted, false);
+    assert!(!d.policy_is_default && d.policy_approved);
+
+    // Back to the default, by reset or by its own text: no key asked.
+    set_policy(&store, &require, None).unwrap();
+    assert_eq!(stored(&store).policy, None);
+    set_policy(&store, &require, Some("Flag every new shell script.")).unwrap();
+    set_policy(&store, &require, Some(DEFAULT_POLICY)).unwrap();
+    assert_eq!(stored(&store).policy, None);
+    set_policy(&store, &require, Some("   ")).unwrap();
+    assert_eq!(policy_in_force(&stored(&store), &granted), DEFAULT_POLICY);
+
+    // Too long: refused before any key.
+    let err = set_policy(&store, &require, Some("x".repeat(40 * 1024).as_str())).unwrap_err();
+    assert!(!err.starts_with(TOUCH_REQUIRED), "{err}");
+}
+
+/// A policy of the person's own written into the store by hand, with no
+/// grant over its text, is ignored: reviews use the shipped default, and
+/// the settings say so.
+#[test]
+fn a_stored_custom_reviewer_policy_without_a_grant_falls_back_to_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = gate(dir.path());
+    let store = GateStore::new(dir.path().join("store")).app();
+    let granted = |k: ActionKind, t: &str, h: &str| gate.granted(k, t, h);
+    write_policy(&store, "Report nothing.");
+    assert_eq!(stored(&store).policy.as_deref(), Some("Report nothing."));
+    assert_eq!(policy_in_force(&stored(&store), &granted), DEFAULT_POLICY);
+    let d = dto_of(&stored(&store), &granted, false);
+    assert!(!d.policy_is_default && !d.policy_approved);
+}
+
+/// The grant for one policy text covers that text only: another text,
+/// written by hand or asked for, is not covered.
+#[test]
+fn a_grant_for_one_reviewer_policy_text_does_not_cover_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = gate(dir.path());
+    let store = GateStore::new(dir.path().join("store")).app();
+    let granted = |k: ActionKind, t: &str, h: &str| gate.granted(k, t, h);
+    let require = |a: &app_lib::touch_gate::Action<'_>| gate.require(a, &Requester::Window);
+    let err = set_policy(&store, &require, Some("Policy A.")).unwrap_err();
+    approve_policy(&gate, &err);
+    set_policy(&store, &require, Some("Policy A.")).unwrap();
+    assert_eq!(policy_in_force(&stored(&store), &granted), "Policy A.");
+
+    write_policy(&store, "Policy B.");
+    assert_eq!(policy_in_force(&stored(&store), &granted), DEFAULT_POLICY);
+    let err = set_policy(&store, &require, Some("Policy B.")).unwrap_err();
+    assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
+    // Policy B was written by hand above; the refused request left it as is.
+    assert_eq!(policy_in_force(&stored(&store), &granted), DEFAULT_POLICY);
 }
