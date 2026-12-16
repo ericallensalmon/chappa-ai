@@ -369,8 +369,8 @@ impl Forge for AdoPr<'_> {
             target_ref: format!("refs/heads/{}", d.target_branch),
             head_is_merge: true,
             expected_head: d.head_sha.clone(),
-            head_fallback: Some(format!("refs/heads/{}", d.source_branch))
-                .filter(|_| stack_core::workspace::is_valid_branch(&d.source_branch)),
+            head_fallback: stack_core::workspace::is_valid_branch(&d.source_branch)
+                .then(|| format!("refs/heads/{}", d.source_branch)),
         })
     }
 }

@@ -461,7 +461,8 @@ fn forge_requests_never_leave_the_configured_host() {
     let d = Recorded::load("github.json", "x");
     let detail = {
         let c = Client::new(host.kind, &host.api_base, &d, None).unwrap();
-        forge_for(&host, &gh_ref(), &c).unwrap().detail().unwrap()
+        let forge = forge_for(&host, &gh_ref(), &c).unwrap();
+        forge.detail().unwrap()
     };
     let err = f.files(&detail).unwrap_err();
     assert!(
