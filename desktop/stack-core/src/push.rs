@@ -511,6 +511,91 @@ pub fn review(t: &Target, message: &str, scratch_root: &Path) -> Result<Review, 
     })
 }
 
+/// The most bytes [`write_tree_files`] writes out.
+pub const TREE_FILES_BYTES_CAP: u64 = 64 * 1024 * 1024;
+
+/// Whether `path` (relative, `/` separators) is a plain path inside a
+/// folder: no `..`, no root, no empty or `.` part.
+fn plain_rel(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\\')
+        && !path.contains(':')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Write the files of `tree` (a tree of `t`'s clone) at `paths` (relative
+/// to the tree's top, `/` separators) under `dest`, as plain files, and
+/// name those written. What the tree does not hold at a path as a regular
+/// file (nothing, a link, a submodule) is not written. Read through a
+/// scratch repository, like [`review`]: no config of the clone's or the
+/// worktree's is read. The files are exactly the tree's bytes, so what is
+/// read from `dest` is what the tree holds.
+pub fn write_tree_files(
+    t: &Target,
+    tree: &str,
+    paths: &[String],
+    scratch_root: &Path,
+    dest: &Path,
+) -> Result<Vec<String>, String> {
+    if !git::is_commit_shaped(tree) {
+        return Err(bad("the tree has no id"));
+    }
+    let wanted: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| plain_rel(p))
+        .collect();
+    let s = Scratch::new(scratch_root, t)?;
+    let mut written = Vec::new();
+    let mut total = 0u64;
+    let list: Vec<&str> = wanted.iter().copied().collect();
+    for chunk in list.chunks(200) {
+        let listed = bytes(
+            s.git(t)
+                .env("GIT_LITERAL_PATHSPECS", "1")
+                .args(["ls-tree", "-r", "-z", "--full-tree", tree, "--"])
+                .args(chunk),
+            "listing the tree",
+        )?;
+        for record in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let record = String::from_utf8_lossy(record);
+            let Some((meta, path)) = record.split_once('\t') else {
+                continue;
+            };
+            let mut fields = meta.split(' ');
+            let (Some(mode), Some(kind), Some(id)) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if kind != "blob"
+                || !(mode == "100644" || mode == "100755")
+                || !wanted.contains(path)
+                || !git::is_commit_shaped(id)
+            {
+                continue;
+            }
+            let data = bytes(s.git(t).args(["cat-file", "blob", id]), "reading a file")?;
+            total += data.len() as u64;
+            if total > TREE_FILES_BYTES_CAP {
+                return Err(bad(format!(
+                    "the files to read from the tree hold more than {} MiB",
+                    TREE_FILES_BYTES_CAP / (1024 * 1024)
+                )));
+            }
+            let out = dest.join(path);
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| bad(format!("{}: {e}", parent.display())))?;
+            }
+            fs::write(&out, &data).map_err(|e| bad(format!("{}: {e}", out.display())))?;
+            written.push(path.to_owned());
+        }
+    }
+    Ok(written)
+}
+
 /// What the remote says about the push: its default branch and the
 /// branch's commit there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
