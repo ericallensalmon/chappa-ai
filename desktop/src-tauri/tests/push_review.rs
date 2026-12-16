@@ -308,12 +308,12 @@ fn a_change_after_the_approval_is_refused_and_the_agent_reads_the_outcome() {
     assert!(page.lines.iter().any(|l| l == "+changed"), "{page:?}");
 
     let asked: Mutex<Vec<(ActionKind, String, String)>> = Mutex::new(Vec::new());
-    let approve = |a: &app_lib::touch_gate::Action<'_>| -> Result<(), String> {
+    let approve = |a: &app_lib::touch_gate::Action<'_>| -> Result<Option<person_gate::grant::SignedGrant>, String> {
         asked
             .lock()
             .unwrap()
             .push((a.kind, a.target.to_owned(), a.content_hash.to_owned()));
-        Ok(())
+        Ok(None)
     };
     // Changed after the review: refused before the key is asked.
     std::fs::write(f.wts[0].join("a.txt"), "changed again\n").unwrap();

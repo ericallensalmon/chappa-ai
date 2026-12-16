@@ -1121,11 +1121,11 @@ the_kept_content_lists_the_stack_runners_and_the_files_the_prompt_shows
 # helpers, tasks that run when the folder opens, rules files, and the files
 # they name) is trusted per folder, by hash, through the security key gate.
 # Every agent spawn is held to it: the person's, an agent's, on the host or
-# in a container. Permission lists do not move the hash; anything that does
-# asks again; an unreadable file is trusted by its raw bytes.
+# in a container. Anything that moves the hash asks again; an unreadable
+# file is trusted by its raw bytes.
 a_planted_session_start_hook_and_its_script_are_in_the_agent_set
 changed_script_bytes_under_the_same_settings_change_the_agent_hash
-a_permissions_allow_only_edit_leaves_the_agent_hash_unchanged
+an_allow_list_addition_in_shared_settings_changes_the_agent_hash
 a_malformed_settings_file_is_covered_by_its_raw_bytes
 a_settings_key_named_twice_is_read_raw
 a_folder_without_agent_files_has_the_fixed_empty_hash
@@ -1137,10 +1137,29 @@ the_folder_chain_stops_at_the_repository_top_and_never_reaches_home
 a_planted_session_hook_blocks_a_person_started_and_an_agent_started_agent
 contained_agents_are_held_to_the_agent_settings_trust_too
 changed_setup_script_bytes_under_the_same_settings_ask_again
-a_permissions_allow_only_edit_does_not_ask_again
+an_allow_list_addition_in_shared_settings_asks_again
 malformed_agent_settings_ask_with_the_raw_file
 an_approval_for_one_hash_never_starts_a_folder_that_now_hashes_to_another
 a_hand_written_trust_record_opens_nothing_while_the_key_gate_is_on
+# Instruction files (at the top, nested anywhere, and what they import),
+# commands, sub-agents and skills with their scripts, and permission lists
+# are in the same trust. An untracked local settings file's lists are left
+# out only while the person's key-approved exception is on. A reading bound
+# passed refuses the folder rather than trusting part of it. A push the
+# person approved trusts exactly the agent files it pushed.
+a_planted_root_instruction_file_and_a_nested_agents_md_are_in_the_agent_set
+an_import_target_change_changes_the_agent_hash
+a_skill_script_change_changes_the_agent_hash
+an_untracked_local_allow_list_counts_unless_the_exception_is_on
+the_index_reader_tells_tracked_from_untracked_files
+passing_a_reading_bound_refuses_the_agent_set
+a_planted_root_claude_md_blocks_an_agent
+a_nested_agents_md_blocks_an_agent
+an_import_target_change_asks_again
+a_skill_script_change_asks_again
+passing_the_walk_cap_fails_closed
+the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it_on
+a_push_approval_trusts_exactly_the_pushed_agent_files
 # A contained agent's change that touches auto-run files or CI workflows is
 # named at the top of its push review.
 auto_run_paths_are_recognised_in_a_change
@@ -1440,6 +1459,9 @@ refuses the app's own chords and the copy and paste keys
 a person-started launch refused for agent settings trusts only on Trust, and exactly the hash the prompt showed
 an agent's refused spawn waits in Needs you as a counted row with Review
 the prompt shows each settings hook and each rules file's text in full
+a resume, a drafted reply or a source launch refused for agent files asks, and runs once more only on Trust
+a long instruction file shown whole is folded after its first lines; changed lines never are
+the agent files exceptions are off by default, and one stored without the key's approval shows off
 lead the review page above the message and the patch, named one by one
 
 [node]

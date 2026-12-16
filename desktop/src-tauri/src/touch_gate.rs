@@ -269,6 +269,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
         ActionKind::TrustProject
             | ActionKind::TrustSource
             | ActionKind::TrustAgentFiles
+            | ActionKind::AgentFilesSettings
             | ActionKind::AckSecretScan
             | ActionKind::ToolArgs
             | ActionKind::BrokerLoosen
@@ -458,6 +459,19 @@ pub fn installed() -> Option<Arc<TouchGate>> {
 /// no gate installed (see [`installed`]): yes.
 pub fn granted(kind: ActionKind, target: &str, content_hash: &str) -> bool {
     installed().is_none_or(|g| g.granted(kind, target, content_hash))
+}
+
+/// [`TouchGate::forget`] on the installed gate.
+pub fn forget(kind: ActionKind, target: &str, content_hash: &str) {
+    if let Some(g) = installed() {
+        g.forget(kind, target, content_hash);
+    }
+}
+
+/// [`TouchGate::record_grant_counts`] on the installed gate. With no gate
+/// installed: yes, as [`granted`] says.
+pub fn record_grant_counts(sg: &SignedGrant, kind: ActionKind, content_hash: &str) -> bool {
+    installed().is_none_or(|g| g.record_grant_counts(sg, kind, content_hash))
 }
 
 /// [`TouchGate::require`] on the installed gate, for an action started in
@@ -683,6 +697,34 @@ impl TouchGate {
             Mode::Unprotected | Mode::Off(_) => true,
             Mode::SetupRequired(_) => false,
             Mode::On(state) => self.stored_grant(&state, kind, target, content_hash),
+        }
+    }
+
+    /// Drop the kept grant for exactly this, if there is one: a decision
+    /// the person took back needs the key again to be taken again.
+    pub fn forget(&self, kind: ActionKind, target: &str, content_hash: &str) {
+        let _ = self
+            .store
+            .remove(Scope::Project, &grant_name(kind, target, content_hash));
+    }
+
+    /// Whether a signed grant a record keeps (not this gate's own store)
+    /// counts as the person's approval of `kind` over exactly
+    /// `content_hash`. On: signed by a key registered now over exactly that
+    /// (its expiry is not judged: the record keeps the approval of the one
+    /// action it records). Unprotected or off: yes. Setup required: no.
+    pub fn record_grant_counts(
+        &self,
+        sg: &SignedGrant,
+        kind: ActionKind,
+        content_hash: &str,
+    ) -> bool {
+        match self.mode() {
+            Mode::Unprotected | Mode::Off(_) => true,
+            Mode::SetupRequired(_) => false,
+            Mode::On(state) => {
+                person_gate::proof::check_record_grant(&state, sg, kind, content_hash).is_ok()
+            }
         }
     }
 

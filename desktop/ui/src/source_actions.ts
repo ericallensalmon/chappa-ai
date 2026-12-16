@@ -11,6 +11,7 @@
 // views that do read `actionButtonState`, then `confirmEndpoint` /
 // `confirmAgentPrompt`, then `runAction`.
 
+import { withAgentFilesTrust } from "./agent_files";
 import { confirmDialog, fieldsDialog, promptDialog, trustDialog } from "./dialog";
 import * as ipc from "./ipc";
 import type { LaunchModel } from "./trust_prompt";
@@ -282,7 +283,10 @@ export async function runAction(
       confirmed = true;
     }
     // Not shown now: Rust runs it only if this exact launch was accepted before.
-    return api.run(sourceId, view, key, action.id, confirmed, note, opts.owner, undefined, entry.promptHash);
+    // A folder whose agent files are not trusted asks first, then launches once more.
+    return withAgentFilesTrust(() =>
+      api.run(sourceId, view, key, action.id, confirmed, note, opts.owner, undefined, entry.promptHash),
+    );
   }
   if (values) return api.run(sourceId, view, key, action.id, confirmed, note, opts.owner, values);
   return opts.owner

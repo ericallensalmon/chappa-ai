@@ -3457,6 +3457,9 @@ export interface PushReviewDto {
   /** Changed paths that run on their own once the change lands (agent or
    *  editor auto-run settings and rules, CI workflows and actions). */
   autorun?: string[];
+  /** Approving the push also trusts the agent files the change holds, for
+   *  agents started in the worktree. */
+  trustsAgentFiles?: boolean;
   patchLines: number;
   pageLines: number;
 }
@@ -3542,6 +3545,31 @@ export function agentFilesWaiting(): Promise<AgentFilesAskDto[]> {
 
 export function agentFilesDismiss(id: string): Promise<void> {
   return call("agent_files_dismiss", { id });
+}
+
+/** The exceptions to the agent files trust: each lets a kind of change
+ *  start agents without asking. All off by default. */
+export interface AgentFilesExemptionsDto {
+  /** The permission lists of an untracked local agent settings file are
+   *  left out. */
+  untrackedLocalLists: boolean;
+}
+
+export interface AgentFilesExemptionsStateDto {
+  /** As stored. */
+  stored: AgentFilesExemptionsDto;
+  /** What counts: an exception only with the person's signed grant. */
+  effective: AgentFilesExemptionsDto;
+}
+
+export function agentFilesExemptions(): Promise<AgentFilesExemptionsStateDto> {
+  return call("agent_files_exemptions");
+}
+
+/** Turning an exception on asks for the security key (gate permitting);
+ *  turning one off does not. */
+export function setAgentFilesExemptions(exemptions: AgentFilesExemptionsDto): Promise<AgentFilesExemptionsStateDto> {
+  return gatedCall("set_agent_files_exemptions", { exemptions });
 }
 
 /** `agent-files-changed`: a folder started or stopped waiting. */

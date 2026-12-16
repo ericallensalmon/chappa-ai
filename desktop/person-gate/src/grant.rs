@@ -70,10 +70,13 @@ pub enum ActionKind {
     /// servers, tasks and rules its agent and editor settings hold, and the
     /// files those name.
     TrustAgentFiles,
+    /// Let a kind of agent file change through without asking (an
+    /// exception to the agent files trust). Turning one off needs nothing.
+    AgentFilesSettings,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 19] = [
+    pub const ALL: [ActionKind; 20] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -93,6 +96,7 @@ impl ActionKind {
         ActionKind::PushReview,
         ActionKind::AgentStackAction,
         ActionKind::TrustAgentFiles,
+        ActionKind::AgentFilesSettings,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -116,6 +120,7 @@ impl ActionKind {
             ActionKind::PushReview => "push-review",
             ActionKind::AgentStackAction => "agent-stack-action",
             ActionKind::TrustAgentFiles => "trust-agent-files",
+            ActionKind::AgentFilesSettings => "agent-files-settings",
         }
     }
 
@@ -150,7 +155,8 @@ impl ActionKind {
             | ActionKind::JobMounts
             | ActionKind::JobRegistries
             | ActionKind::ModelEndpoints
-            | ActionKind::BrokerCredential => true,
+            | ActionKind::BrokerCredential
+            | ActionKind::AgentFilesSettings => true,
         }
     }
 
@@ -178,6 +184,9 @@ impl ActionKind {
             ActionKind::PushReview => "Commit and push an agent's work as you",
             ActionKind::AgentStackAction => "Run a stack action an agent asked for",
             ActionKind::TrustAgentFiles => "Trust what agents started in this folder run",
+            ActionKind::AgentFilesSettings => {
+                "Let a kind of agent file change start agents without asking"
+            }
         }
     }
 }

@@ -1135,10 +1135,17 @@ function diffEntry(diff: ipc.FileDiffDto, ctx: RenderContext): HTMLElement[] {
   return [fold(diff.addedOnly ? "Show changes (added lines only)" : "Show changes", rows, ctx)];
 }
 
-/** Each settings or rules file as written: in full at a first trust (or
- *  when it cannot be read for what it runs, so every byte is what is
- *  trusted), else its changed lines. Not folded: rules are instructions the
- *  agent follows, and the person approves them by reading them. */
+/** A file shown whole (every line added) longer than this many lines is
+ *  folded after its first `FILE_TEXT_LEAD` lines. */
+export const FILE_TEXT_FOLD_LINES = 40;
+export const FILE_TEXT_LEAD = 12;
+
+/** Each settings, instruction or rules file as written: in full at a first
+ *  trust (or when it cannot be read for what it runs, so every byte is what
+ *  is trusted), else its changed lines. A changed file's lines are never
+ *  folded: they are what the person approves. A long file shown whole shows
+ *  its first lines and folds the rest behind an expand, so a prompt with
+ *  many long instruction files stays readable. */
 export function fileTextsSection(
   texts: { file: string; diff: ipc.FileDiffDto }[],
   previous: ipc.PreviousDto<unknown> | undefined,
@@ -1147,10 +1154,10 @@ export function fileTextsSection(
   if (!texts.length) return [];
   const out: HTMLElement[] = [
     heading(
-      "Settings and rules files, as written",
+      "Agent files, as written",
       previous?.state === "recorded"
-        ? "The lines changed since you last trusted them; a file read raw is shown in full."
-        : "Each file in full. Rules are instructions the agent follows.",
+        ? "The lines changed since you last trusted them; a new file or one read raw is shown in full."
+        : "Each file in full (a long one folded after its first lines). Instructions and rules are what the agent follows.",
       true,
     ),
   ];
@@ -1163,10 +1170,21 @@ export function fileTextsSection(
     let top = 0;
     for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
     const width = String(top).length;
+    const rows: HTMLElement[] = [];
     hunks.forEach((h, i) => {
-      if (i > 0) box.appendChild(approvalLine("⋯", ctx, SECURE_TRUST.note));
-      for (const l of h.lines) box.appendChild(diffLine(l, width, ctx));
+      if (i > 0) rows.push(approvalLine("⋯", ctx, SECURE_TRUST.note));
+      for (const l of h.lines) rows.push(diffLine(l, width, ctx));
     });
+    const whole = hunks.length > 0 && hunks.every((h) => h.lines.every((l) => l.kind === "added"));
+    if (whole && rows.length > FILE_TEXT_FOLD_LINES) {
+      const rest = rows.slice(FILE_TEXT_LEAD);
+      box.append(...rows.slice(0, FILE_TEXT_LEAD));
+      const folded = fold(`Show the other ${count(rest.length, "line")}`, rest, ctx);
+      folded.classList.add("chappa-trust-file-text-rest");
+      box.appendChild(folded);
+    } else {
+      box.append(...rows);
+    }
     if (t.diff.hidden) box.appendChild(approvalLine(`… ${count(t.diff.hidden, "more line")} not shown`, ctx, SECURE_TRUST.note));
     out.push(box);
   }
