@@ -101,7 +101,14 @@ import { PushReviewPage } from "./push_review";
 import { PrPage } from "./pr_page";
 import { onForgeHost } from "./pr_page_model";
 import { forgeHosts } from "./forge_ipc";
-import { askAgentFilesTrust, parseAgentFilesRefusal, tauriAgentFiles, type AgentFilesRow } from "./agent_files";
+import {
+  askAgentFilesTrust,
+  parseAgentFilesRefusal,
+  setAgentFilesAsker,
+  tauriAgentFiles,
+  withAgentFilesTrust,
+  type AgentFilesRow,
+} from "./agent_files";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
 import { tauriStackJobs, type StackJobsApi } from "./sources/stack_jobs_page";
 import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type Source, type SourcesStore } from "./sources_store";
@@ -4192,7 +4199,7 @@ export class App {
         showInWork: (rowId) => this.openViewAt("work", rowId),
         searchWork: (query) => this.searchWorkFor(query),
         agentTools: () => this.agentTools.load(),
-        draftReply: (toolId, draftText) => ipc.draftReply(toolId, draftText),
+        draftReply: (toolId, draftText) => withAgentFilesTrust(() => ipc.draftReply(toolId, draftText)),
         agentEvents: (id, since) => ipc.getAgentEvents(id, since),
         closeAgent: (id) => ipc.closeTerminal(id),
         copyText: (reply) => (navigator.clipboard ? navigator.clipboard.writeText(reply) : ipc.writeClipboardText(reply)),
@@ -4294,6 +4301,10 @@ export class App {
     void this.refreshPushAsks();
     // A folder's agent settings refused an agent's spawn, or were trusted.
     on<unknown>("agent-files-changed", () => void this.refreshAgentFilesAsks());
+    // Every other launch the person starts (a resumed or restarted record, a
+    // drafted reply, a source's agent action) asks about the folder's agent
+    // files the same way the New agent launch does.
+    setAgentFilesAsker((folder) => this.askAgentFiles(folder));
     void this.refreshAgentFilesAsks();
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
@@ -7012,13 +7023,13 @@ export class App {
         // falls through to a plain start (nothing to continue); a refusal
         // is reported, never papered over with a fresh session.
         try {
-          const resumed = await this.api.resumeRecord(recordId, frames, opts.sessionId);
+          const resumed = await withAgentFilesTrust(() => this.api.resumeRecord(recordId, frames, opts.sessionId));
           return resumed.term_id;
         } catch (err) {
           if (!ipc.isResumeFailure(err) || err.kind !== "no_session") throw err;
         }
       }
-      const answer = await this.api.startRecord(recordId, frames);
+      const answer = await withAgentFilesTrust(() => this.api.startRecord(recordId, frames));
       if (answer.term_id === null) throw new Error(`${rec.name} did not start a terminal`);
       return answer.term_id;
     };

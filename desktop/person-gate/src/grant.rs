@@ -70,6 +70,9 @@ pub enum ActionKind {
     /// servers, tasks and rules its agent and editor settings hold, and the
     /// files those name.
     TrustAgentFiles,
+    /// Let a kind of agent file change through without asking (an
+    /// exception to the agent files trust). Turning one off needs nothing.
+    AgentFilesSettings,
     /// Send changes to this model endpoint for an advisory review (its
     /// address and model): the diffs the person is asked about leave the
     /// computer for it.
@@ -80,7 +83,7 @@ pub enum ActionKind {
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 21] = [
+    pub const ALL: [ActionKind; 22] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -100,6 +103,7 @@ impl ActionKind {
         ActionKind::PushReview,
         ActionKind::AgentStackAction,
         ActionKind::TrustAgentFiles,
+        ActionKind::AgentFilesSettings,
         ActionKind::ReviewerEndpoint,
         ActionKind::ReviewerPolicy,
     ];
@@ -125,6 +129,7 @@ impl ActionKind {
             ActionKind::PushReview => "push-review",
             ActionKind::AgentStackAction => "agent-stack-action",
             ActionKind::TrustAgentFiles => "trust-agent-files",
+            ActionKind::AgentFilesSettings => "agent-files-settings",
             ActionKind::ReviewerEndpoint => "reviewer-endpoint",
             ActionKind::ReviewerPolicy => "reviewer-policy",
         }
@@ -164,6 +169,7 @@ impl ActionKind {
             | ActionKind::JobRegistries
             | ActionKind::ModelEndpoints
             | ActionKind::BrokerCredential
+            | ActionKind::AgentFilesSettings
             | ActionKind::ReviewerEndpoint
             | ActionKind::ReviewerPolicy => true,
         }
@@ -193,6 +199,9 @@ impl ActionKind {
             ActionKind::PushReview => "Commit and push an agent's work as you",
             ActionKind::AgentStackAction => "Run a stack action an agent asked for",
             ActionKind::TrustAgentFiles => "Trust what agents started in this folder run",
+            ActionKind::AgentFilesSettings => {
+                "Let a kind of agent file change start agents without asking"
+            }
             ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
             ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
         }

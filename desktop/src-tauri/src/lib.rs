@@ -645,6 +645,8 @@ pub fn run() {
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,
         agent_files::agent_files_dismiss,
+        agent_files::agent_files_exemptions,
+        agent_files::set_agent_files_exemptions,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -825,6 +827,8 @@ pub fn run() {
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,
         agent_files::agent_files_dismiss,
+        agent_files::agent_files_exemptions,
+        agent_files::set_agent_files_exemptions,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

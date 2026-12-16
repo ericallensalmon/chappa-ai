@@ -92,6 +92,12 @@ export function autorunWarning(paths: readonly string[] | undefined): string | n
   );
 }
 
+/** What the page says when approving the push also trusts the change's
+ *  agent files for the worktree. */
+export const TRUSTS_AGENT_FILES =
+  "Commit and push also trusts the agent files this change holds (instructions, settings, commands, skills) for agents " +
+  "started in this worktree, exactly as pushed: a later change to them asks again.";
+
 /** A patch line's kind, for its colour. */
 export function lineKind(line: string): "add" | "del" | "hunk" | "meta" | "ctx" {
   if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) {
@@ -279,6 +285,11 @@ export class PushReviewPage {
       box.appendChild(el("div", "", warning));
       for (const p of r.autorun ?? []) box.appendChild(el("div", "chappa-pr-autorun-path", visibleText(p)));
       this.body.appendChild(box);
+    }
+    if (r.trustsAgentFiles) {
+      const trusts = el("div", "chappa-pr-autorun", TRUSTS_AGENT_FILES);
+      trusts.dataset.role = "trustsAgentFiles";
+      this.body.appendChild(trusts);
     }
 
     this.body.appendChild(el("h3", "chappa-pr-h", "Commit message"));
