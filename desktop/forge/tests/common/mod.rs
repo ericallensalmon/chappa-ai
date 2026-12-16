@@ -10,12 +10,15 @@ use forge::secret::{Secret, Source, Tokens};
 use serde_json::Value;
 use url::Url;
 
+/// One request: the full URL and its headers.
+pub type Seen = (String, Vec<(String, String)>);
+
 /// Replies by `path?query`, read from a fixture file. `{{TOKEN}}` in a
 /// body becomes `token`, as if the forge echoed it.
 pub struct Recorded {
     replies: HashMap<String, Reply>,
     /// Every URL asked for, in full, with its headers.
-    pub seen: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    pub seen: Mutex<Vec<Seen>>,
 }
 
 impl Recorded {
