@@ -262,7 +262,7 @@ fn scan_note(file: &LinkedFile, content: &Content) -> Option<crate::trust_prompt
     );
     Some(crate::trust_prompt::PromptNote {
         warn: scan.problem().is_some(),
-        text: scan.prompt_entry_as(ConfigOwner::Workspace, last.as_deref()),
+        ..scan.prompt_entry_as(ConfigOwner::Workspace, last.as_deref())
     })
 }
 
@@ -665,7 +665,7 @@ mod tests {
         assert_ne!(now.trust_hash, trusted.trust_hash);
         assert!(!is_trusted(&s, &f.trust_target(), &now.trust_hash, yes));
         let asked = prompt(&f, &now, Some(&trusted.trust_hash));
-        let note = &asked.notes[0].text;
+        let note = &asked.notes[0].plain();
         assert!(note.contains("changed since it was last trusted"), "{note}");
         assert!(note.contains("+ paths = ['''^.*''']"), "{note}");
 

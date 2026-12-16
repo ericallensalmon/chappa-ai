@@ -72,7 +72,11 @@ fn the_repositorys_own_trust_prompt_lists_its_commands_stack_and_jobs() {
     let scripts = app_lib::stack_trust::command_scripts(&root, &yml.processes);
     let notes = broker::policy::trust_lines(yml.broker.as_ref().unwrap())
         .into_iter()
-        .map(|text| app_lib::trust_prompt::PromptNote { warn: false, text })
+        .map(|text| app_lib::trust_prompt::PromptNote {
+            warn: false,
+            text,
+            file: None,
+        })
         .collect();
     let prompt = app_lib::trust_prompt::file_prompt(app_lib::trust_prompt::FileInputs {
         kind: app_lib::trust_prompt::PromptKind::Project,

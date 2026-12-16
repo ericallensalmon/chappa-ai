@@ -18,7 +18,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use project_model::yml::{CommandLine, ProcessDef};
 use serde::{Deserialize, Serialize};
-use stack_core::content_diff::FileDiff;
+use stack_core::content_diff::{text_diff, FileDiff, LineKind};
 use stack_core::content_trust::{ContentSet, FilesSummary};
 use stack_core::trust::{PromptCommand, PromptEnv, RunWhen};
 
@@ -93,12 +93,115 @@ pub struct StackRunner {
     pub error: Option<String>,
 }
 
-/// A note a prompt shows as it is: `warn` for a refusal.
+/// A note a prompt shows as it is: `warn` for a refusal. A note about a
+/// file the trust covers by content carries the file's text apart from
+/// the explanation, as lines with a kind, so the prompt draws it as code
+/// and colours what is new.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptNote {
     pub warn: bool,
+    /// What the note says, one fact per line.
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<NoteFile>,
+}
+
+impl PromptNote {
+    /// The note as plain text, the file's lines marked `+`, `-` or blank,
+    /// for logs and tests.
+    pub fn plain(&self) -> String {
+        let mut out = vec![self.text.clone()];
+        if let Some(f) = &self.file {
+            out.push(format!("    {}:", f.kind.label()));
+            out.extend(f.diff.notes.iter().map(|n| format!("    {n}")));
+            for (i, h) in f.diff.hunks.iter().enumerate() {
+                if i > 0 {
+                    out.push("    ⋯".to_owned());
+                }
+                for l in &h.lines {
+                    let sign = match l.kind {
+                        LineKind::Added => '+',
+                        LineKind::Removed => '-',
+                        LineKind::Context => ' ',
+                    };
+                    out.push(format!("    {sign} {}", l.text));
+                }
+            }
+            if f.diff.hidden > 0 {
+                out.push(format!("    … {} more lines not shown", f.diff.hidden));
+            }
+        }
+        out.join("\n")
+    }
+}
+
+/// A covered file's text as a note shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteFile {
+    pub kind: NoteFileKind,
+    /// Every line added for a new file, every line context for an
+    /// unchanged one, the changed lines with their context otherwise; cut
+    /// to the caps of one file, the rest counted in `hidden`.
+    pub diff: FileDiff,
+}
+
+/// How a covered file's text compares with the text trusted last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteFileKind {
+    /// No earlier trusted text: all of it is new to the person.
+    New,
+    /// Changed since it was last trusted.
+    Changed,
+    /// The text trusted last, unchanged.
+    Same,
+}
+
+impl NoteFileKind {
+    /// What the prompt calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteFileKind::New => "new — not trusted before",
+            NoteFileKind::Changed => "changed since it was last trusted",
+            NoteFileKind::Same => "unchanged since it was last trusted",
+        }
+    }
+}
+
+impl NoteFile {
+    /// `text` against `last_trusted`, the text when it was last trusted
+    /// (`None` when there is none).
+    pub fn of(text: &str, last_trusted: Option<&str>) -> NoteFile {
+        // The whole text, every line added and cut to the caps of one
+        // file. Its only note would count the cut "changed" lines; the
+        // count in `hidden` says it for a text shown in full.
+        let whole = || FileDiff {
+            notes: Vec::new(),
+            ..text_diff("", text)
+        };
+        match last_trusted {
+            None => NoteFile {
+                kind: NoteFileKind::New,
+                diff: whole(),
+            },
+            Some(old) if old != text => NoteFile {
+                kind: NoteFileKind::Changed,
+                diff: text_diff(old, text),
+            },
+            Some(_) => {
+                let mut diff = whole();
+                for l in diff.hunks.iter_mut().flat_map(|h| h.lines.iter_mut()) {
+                    l.kind = LineKind::Context;
+                }
+                NoteFile {
+                    kind: NoteFileKind::Same,
+                    diff,
+                }
+            }
+        }
+    }
 }
 
 /// What a prompt knows about the content trusted before.
@@ -525,6 +628,7 @@ pub fn file_prompt(i: FileInputs<'_>) -> TrustPrompt {
             PromptNote {
                 warn: true,
                 text: r,
+                file: None,
             },
         );
     }
@@ -600,7 +704,7 @@ impl TrustPrompt {
             out.extend(f.files.iter().map(|l| format!("    {l}")));
             out.extend(f.packages.iter().map(|l| format!("    {l}")));
         }
-        out.extend(self.notes.iter().map(|n| n.text.clone()));
+        out.extend(self.notes.iter().map(PromptNote::plain));
         out.join("\n")
     }
 }
@@ -676,6 +780,32 @@ mod tests {
         );
         let json = serde_json::to_value(Previous::<u8>::Unrecorded).unwrap();
         assert_eq!(json, serde_json::json!({"state": "unrecorded"}));
+    }
+
+    /// A covered file's text reaches the webview as lines with a kind, never
+    /// folded into the note's prose; a note without a file has no such key.
+    #[test]
+    fn a_notes_file_text_is_sent_as_kinded_lines_apart_from_its_text() {
+        let note = PromptNote {
+            warn: false,
+            text: "the config".into(),
+            file: Some(NoteFile::of("a\nb\n", None)),
+        };
+        let json = serde_json::to_value(&note).unwrap();
+        assert_eq!(json["text"], "the config");
+        assert_eq!(json["file"]["kind"], "new");
+        let lines = &json["file"]["diff"]["hunks"][0]["lines"];
+        assert_eq!(lines[0]["kind"], "added");
+        assert_eq!(lines[0]["text"], "a");
+        assert_eq!(lines[1]["text"], "b");
+        assert_eq!(
+            NoteFile::of("a\nc\n", Some("a\nb\n")).kind,
+            NoteFileKind::Changed
+        );
+        assert_eq!(NoteFile::of("a\n", Some("a\n")).kind, NoteFileKind::Same);
+        let plain = PromptNote { file: None, ..note };
+        assert!(serde_json::to_value(&plain).unwrap().get("file").is_none());
+        assert_eq!(plain.plain(), "the config");
     }
 
     const OLD: &str = "processes:\n  a:\n    command: echo a\n    auto_start: true\n";

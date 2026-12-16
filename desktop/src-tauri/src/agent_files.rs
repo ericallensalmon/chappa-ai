@@ -414,6 +414,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             text: format!(
                 "This folder's agent files cannot be trusted: {r}. Nothing is left out of a trust, so agents cannot start here until the folder holds less (or start them in a smaller folder)."
             ),
+            file: None,
         });
     }
     for (at, why) in set.not_covered() {
@@ -422,12 +423,14 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             text: format!(
                 "{at} imports a file {why}: not covered by this trust, so a change to it does not ask again."
             ),
+            file: None,
         });
     }
     if let Some(r) = set.scripts().refusal() {
         notes.push(PromptNote {
             warn: true,
             text: format!("This content cannot be trusted: the files the agent settings run: {r}."),
+            file: None,
         });
     }
     for (key, c) in set.configs() {
@@ -437,6 +440,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
                 text: format!(
                     "{key} cannot be read for what it runs ({reason}), so trusting covers its every byte; its text is shown below in full."
                 ),
+                file: None,
             });
         }
     }
@@ -444,6 +448,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         notes.push(PromptNote {
             warn: true,
             text: format!("{key}: {}.", flags.join("; ")),
+            file: None,
         });
     }
     let kept = kept_texts(dir, trusted);
@@ -454,6 +459,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             notes.push(PromptNote {
                 warn: true,
                 text: format!("{key} is not shown: it is not UTF-8 text or is too large; trusting covers its bytes."),
+                file: None,
             });
             continue;
         };

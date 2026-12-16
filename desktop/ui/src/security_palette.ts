@@ -137,6 +137,11 @@ export const SECURE_TRUST = Object.freeze({
   added: `font:11px ${MONO};color:${S.ok};${WRAP}`,
   removed: `font:11px ${MONO};color:${S.notice};${WRAP}`,
   changed: `font:11px ${MONO};color:${S.warn};${WRAP}`,
+  /** A covered file's text, set apart from the prose around it: a code box
+   *  of its own that scrolls past a height rather than growing the list. */
+  textBlock:
+    `margin:2px 0 4px;padding:4px 6px;border:1px solid ${S.border};border-radius:4px;background:${S.control};` +
+    `max-height:240px;overflow-y:auto;font:11px ${MONO};`,
   /** One item of what changed, its heading, its qualifier and its rows. */
   change: "margin:0 0 6px;",
   changeHead: `font:12px ${SANS};color:${S.text};line-height:1.6;${WRAP}`,
