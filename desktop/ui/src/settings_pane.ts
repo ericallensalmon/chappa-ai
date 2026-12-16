@@ -506,7 +506,8 @@ export class SettingsPane {
       settingsRow(
         "Scroll wheel speed",
         this.wheelPicker.element,
-        "Applies only while a TUI captures the mouse (vim, htop); plain scrollback stays at system speed.",
+        "Applies only while a TUI captures the mouse (vim, htop); plain scrollback stays at system speed. " +
+          "Without a wheel, Shift+PgUp/PgDn scroll the history a page, Shift+↑/↓ a line, Shift+Home/End to the top or bottom.",
       ),
     );
     this.marksToggle = this.toggle("syntheticPromptMarks");
