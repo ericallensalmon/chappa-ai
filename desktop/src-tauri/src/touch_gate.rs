@@ -277,6 +277,8 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::JobMounts
             | ActionKind::JobRegistries
             | ActionKind::ModelEndpoints
+            | ActionKind::ReviewerEndpoint
+            | ActionKind::ReviewerPolicy
     )
 }
 
