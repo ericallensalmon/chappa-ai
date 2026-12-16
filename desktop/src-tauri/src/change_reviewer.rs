@@ -19,7 +19,7 @@
 
 use broker::secrets::SecretStore;
 use person_gate::grant::ActionKind;
-use reviewer::endpoint::{self, Endpoint};
+use reviewer::endpoint::{self, ChatEndpoint, Endpoint};
 use reviewer::{
     policy, ChangeKind, ChangedFile, FixedFinding, NotReviewedReason, ReviewInput, ReviewOutcome,
     Severity,
@@ -231,11 +231,13 @@ pub fn review_with_settings(
     input: &ReviewInput,
 ) -> ReviewOutcome {
     match effective(s, granted) {
-        Ok(ep) => reviewer::review(
+        Ok(endpoint) => reviewer::review(
             input,
             policy::in_force(s.policy.as_deref()),
-            &ep,
-            key_for(secrets, &s.base_url).as_deref(),
+            &ChatEndpoint {
+                endpoint,
+                api_key: key_for(secrets, &s.base_url),
+            },
         ),
         Err(reason) => ReviewOutcome::not_reviewed(
             reason,

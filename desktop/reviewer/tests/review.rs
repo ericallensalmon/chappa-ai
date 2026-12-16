@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::{completion, diff, fixed, input, input_with, mock, mock_holding, NONCE};
-use reviewer::endpoint::Endpoint;
+use reviewer::endpoint::{ChatEndpoint, Endpoint};
 use reviewer::merge::Assessment;
 use reviewer::policy::DEFAULT_POLICY;
 use reviewer::prompt::{begin_marker, end_marker, Limits};
@@ -20,12 +20,18 @@ fn endpoint(base: &str) -> Endpoint {
     e
 }
 
+fn chat(endpoint: Endpoint, key: Option<&str>) -> ChatEndpoint {
+    ChatEndpoint {
+        endpoint,
+        api_key: key.map(str::to_owned),
+    }
+}
+
 fn run(base: &str, key: Option<&str>) -> ReviewOutcome {
     review_with(
         &input(),
         DEFAULT_POLICY,
-        &endpoint(base),
-        key,
+        &chat(endpoint(base), key),
         &Limits::default(),
         NONCE,
     )
@@ -158,8 +164,7 @@ fn every_failure_is_not_reviewed_and_never_clean() {
     let o = review_with(
         &input(),
         DEFAULT_POLICY,
-        &Endpoint::new("http://8.8.8.8", "m"),
-        None,
+        &chat(Endpoint::new("http://8.8.8.8", "m"), None),
         &Limits::default(),
         NONCE,
     );
@@ -175,8 +180,7 @@ fn an_endpoint_that_does_not_answer_in_time_is_not_reviewed() {
     let out = review_with(
         &input(),
         DEFAULT_POLICY,
-        &e,
-        None,
+        &chat(e, None),
         &Limits::default(),
         NONCE,
     );
@@ -197,8 +201,7 @@ fn the_outcome_carries_the_cut() {
     let ok = review_with(
         &input(),
         DEFAULT_POLICY,
-        &endpoint(&m.base),
-        None,
+        &chat(endpoint(&m.base), None),
         &limits,
         NONCE,
     );
@@ -212,8 +215,7 @@ fn the_outcome_carries_the_cut() {
     let failed = review_with(
         &input(),
         DEFAULT_POLICY,
-        &endpoint(&m.base),
-        None,
+        &chat(endpoint(&m.base), None),
         &limits,
         NONCE,
     );
@@ -296,8 +298,7 @@ fn an_injected_instruction_to_report_no_issues_cannot_clear_a_fixed_finding() {
     let out = review_with(
         &inp,
         DEFAULT_POLICY,
-        &endpoint(&m.base),
-        None,
+        &chat(endpoint(&m.base), None),
         &Limits::default(),
         NONCE,
     );

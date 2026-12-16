@@ -193,40 +193,38 @@ impl ReviewOutcome {
     }
 }
 
-/// Ask `endpoint` for a review of `input` under `policy`. Every failure is
-/// a [`ReviewOutcome::NotReviewed`].
-pub fn review(
-    input: &ReviewInput,
-    policy: &str,
-    endpoint: &endpoint::Endpoint,
-    api_key: Option<&str>,
-) -> ReviewOutcome {
+/// How a built request reaches a model and its answer comes back. The
+/// prompt, the verdict's validation and the merge with the fixed findings
+/// do not depend on it, so every backend shares them. A backend gives the
+/// model no tools and returns its answer as text (or why there is none).
+///
+/// The one backend so far is an OpenAI-compatible chat endpoint
+/// ([`endpoint::ChatEndpoint`]).
+pub trait Transport {
+    fn ask(&self, built: &prompt::Built) -> Result<verdict::Reply, (NotReviewedReason, String)>;
+}
+
+/// Ask `transport` for a review of `input` under `policy`. Every failure
+/// is a [`ReviewOutcome::NotReviewed`].
+pub fn review(input: &ReviewInput, policy: &str, transport: &dyn Transport) -> ReviewOutcome {
     let nonce = match prompt::fresh_nonce() {
         Ok(n) => n,
         Err(e) => return ReviewOutcome::not_reviewed(NotReviewedReason::NotConfigured, e),
     };
-    review_with(
-        input,
-        policy,
-        endpoint,
-        api_key,
-        &prompt::Limits::default(),
-        &nonce,
-    )
+    review_with(input, policy, transport, &prompt::Limits::default(), &nonce)
 }
 
 /// [`review`] with the limits and the nonce given (tests pin them).
 pub fn review_with(
     input: &ReviewInput,
     policy: &str,
-    endpoint: &endpoint::Endpoint,
-    api_key: Option<&str>,
+    transport: &dyn Transport,
     limits: &prompt::Limits,
     nonce: &str,
 ) -> ReviewOutcome {
     let built = prompt::build(input, policy, limits, nonce);
     let truncation = built.truncation.clone();
-    let reply = match endpoint::ask(endpoint, &built, api_key) {
+    let reply = match transport.ask(&built) {
         Ok(r) => r,
         Err((reason, detail)) => {
             return ReviewOutcome::NotReviewed {

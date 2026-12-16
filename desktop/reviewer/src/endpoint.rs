@@ -49,6 +49,19 @@ impl Endpoint {
 
 type Failure = (NotReviewedReason, String);
 
+/// The OpenAI-compatible backend: an endpoint and the API key for it.
+#[derive(Debug, Clone)]
+pub struct ChatEndpoint {
+    pub endpoint: Endpoint,
+    pub api_key: Option<String>,
+}
+
+impl crate::Transport for ChatEndpoint {
+    fn ask(&self, built: &Built) -> Result<Reply, Failure> {
+        ask(&self.endpoint, built, self.api_key.as_deref())
+    }
+}
+
 /// Whether `host` is this computer or the person's local network, where
 /// plain http is allowed.
 fn local_host(host: &Host<&str>) -> bool {
