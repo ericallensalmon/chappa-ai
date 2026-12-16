@@ -98,6 +98,9 @@ import {
 } from "./record_pane";
 import { firstLine } from "./markdown";
 import { PushReviewPage } from "./push_review";
+import { PrPage } from "./pr_page";
+import { onForgeHost } from "./pr_page_model";
+import { forgeHosts } from "./forge_ipc";
 import {
   askAgentFilesTrust,
   parseAgentFilesRefusal,
@@ -1809,6 +1812,11 @@ export class App {
   private dashboard: Dashboard | null = null;
   /** The review-and-push page, built on first use. */
   private pushReviewPage: PushReviewPage | null = null;
+  /** A pull request's own page (diff, files, threads, checks). */
+  private prPage: PrPage | null = null;
+  /** The forge hosts pull requests open in-app from (the defaults until
+   *  the app's list is read). */
+  private forgeHostNames: Set<string> = new Set(["github.com", "dev.azure.com"]);
   /** Contained agents' asks to have their work pushed (Needs you rows). */
   private pushAsks: ipc.PushReviewAskDto[] = [];
   /** Folders whose agent settings refused an agent's spawn. */
@@ -7787,6 +7795,31 @@ export class App {
     }));
   }
 
+  /** Read the forge host list again (it changes in Settings). */
+  private refreshForgeHosts(): void {
+    if (!ipc.inTauri()) return;
+    forgeHosts().then(
+      (hosts) => (this.forgeHostNames = new Set(hosts.map((h) => h.host))),
+      () => undefined,
+    );
+  }
+
+  /** Open the pull request at `url` on its own page, over the view it was
+   *  opened from. */
+  openPullRequest(url: string, backTo = "PRs"): void {
+    if (!this.prPage) {
+      this.prPage = new PrPage({
+        onClose: () => {
+          if (this.prsView?.active) this.prsView.host.focus?.();
+          else if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
+        },
+      });
+      this.root.appendChild(this.prPage.host);
+    }
+    this.refreshForgeHosts();
+    void this.prPage.open(url, backTo);
+  }
+
   /** Open the review page for agent `termId`'s worktree. */
   private async openPushReview(termId: number): Promise<void> {
     if (!this.pushReviewPage) {
@@ -9134,7 +9167,13 @@ export class App {
     }
     if (view === "prs") {
       if (!this.prsView) {
-        this.prsView = new PrsView({ ...deps, openView: (target, key) => this.openViewAt(target, key) });
+        this.prsView = new PrsView({
+          ...deps,
+          openView: (target, key) => this.openViewAt(target, key),
+          openPullRequest: (url) => this.openPullRequest(url, "PRs"),
+          readsPullRequest: (url) => onForgeHost(url, this.forgeHostNames),
+        });
+        this.refreshForgeHosts();
         mount(this.prsView);
       }
       return this.prsView;

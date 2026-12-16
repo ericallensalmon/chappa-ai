@@ -339,6 +339,25 @@ pub fn file_diff(
     Some(out)
 }
 
+/// Every line of `old` and `new`, matched: context, removed and added
+/// rows in order, each line cut to [`DIFF_LINE_CHARS`]. For a viewer that
+/// pages through a whole file's diff itself (no per-file cap).
+pub fn line_rows(old: &str, new: &str) -> Vec<DiffLine> {
+    full_rows(&split_lines(old), &split_lines(new))
+        .into_iter()
+        .map(|r| {
+            let total = r.text.chars().count();
+            DiffLine {
+                kind: r.kind,
+                old: r.old,
+                new: r.new,
+                text: r.text.chars().take(DIFF_LINE_CHARS).collect(),
+                cut: total.saturating_sub(DIFF_LINE_CHARS),
+            }
+        })
+        .collect()
+}
+
 /// The line diff from `old` to `new`, both known text (a trusted file's
 /// kept copy and the bytes a prompt is about), cut to the caps of one file.
 pub fn text_diff(old: &str, new: &str) -> FileDiff {

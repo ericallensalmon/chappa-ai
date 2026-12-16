@@ -48,6 +48,7 @@ stack-core = { path = "../stack-core" }
 person-gate = { path = "../person-gate" }
 # The credential broker: policy, decisions, transports, the audit log.
 broker = { path = "../broker" }
+forge = { path = "../forge" }
 # Contained agents: the container plan, the gateway's app side, the
 # stand-ins.
 contain = { path = "../contain" }

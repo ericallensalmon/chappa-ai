@@ -35,6 +35,7 @@ import { AgentsSection } from "./agents_section";
 import { SourcesSection } from "./sources_section";
 import { SecuritySection } from "./security_section";
 import { CredentialsSection } from "./credentials_section";
+import { ForgesSection, type ForgesApi } from "./forges_section";
 import type { BrokerApi } from "./broker_api";
 import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
@@ -235,6 +236,9 @@ export interface SettingsPaneOptions {
   /** The credential broker behind the Credentials tab. Defaults to the
    *  app's commands; tests inject a fake. */
   broker?: BrokerApi;
+  /** The forge hosts behind Credentials ▸ Forges. Defaults to the app's
+   *  commands; tests inject a fake. */
+  forges?: ForgesApi;
   /** Shows a terminal the app just started (a CLI login from the
    *  Credentials tab). */
   showTerminal?: (id: number) => void;
@@ -327,6 +331,8 @@ export class SettingsPane {
   private readonly security: SecuritySection;
   /** The Credentials tab: the credential broker. */
   private readonly credentials: CredentialsSection;
+  /** Credentials ▸ Forges: the hosts pull request pages read from. */
+  private readonly forges: ForgesSection;
   /** The Timers tab. */
   private readonly timers: TimersSection;
   /** The Projects tab, when the app lent its adapter. */
@@ -939,6 +945,8 @@ export class SettingsPane {
     // --- Credentials tab -------------------------------------------------------
     this.credentials = new CredentialsSection({ api: opts.broker, showTerminal: opts.showTerminal });
     this.panels.get("credentials")!.appendChild(this.credentials.element);
+    this.forges = new ForgesSection({ api: opts.forges });
+    this.panels.get("credentials")!.appendChild(this.forges.element);
 
     // --- Timers tab ------------------------------------------------------------
     this.timers = new TimersSection({ settings: this.store });
@@ -1078,6 +1086,7 @@ export class SettingsPane {
     this.sources.activate();
     this.security.activate();
     this.credentials.activate();
+    this.forges.activate();
     this.timers.activate();
     this.themeSection.activate();
     this.syncPreview();

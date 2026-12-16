@@ -1,0 +1,92 @@
+{
+  "/org/proj/_apis/git/repositories/repo/pullrequests/42?api-version=7.1": {
+    "body": {
+      "pullRequestId": 42,
+      "status": "active",
+      "isDraft": true,
+      "title": "Fix the parser",
+      "description": "Fixes the parser.",
+      "createdBy": { "displayName": "Erin Example" },
+      "creationDate": "2026-02-01T10:00:00Z",
+      "sourceRefName": "refs/heads/fix/parser",
+      "targetRefName": "refs/heads/main",
+      "mergeStatus": "conflicts",
+      "lastMergeSourceCommit": { "commitId": "3333333333333333333333333333333333333333" },
+      "lastMergeTargetCommit": { "commitId": "4444444444444444444444444444444444444444" },
+      "repository": { "id": "rid", "name": "repo", "project": { "id": "pid", "name": "proj" } },
+      "reviewers": [
+        { "displayName": "Frank", "vote": 10, "isRequired": true },
+        { "displayName": "Grace", "vote": -5 },
+        { "displayName": "[proj]\\Reviewers", "vote": 0, "isContainer": true, "isRequired": true }
+      ]
+    }
+  },
+  "/org/proj/_apis/git/repositories/repo/pullrequests/42/iterations?api-version=7.1": {
+    "body": { "count": 3, "value": [{ "id": 1 }, { "id": 3 }, { "id": 2 }] }
+  },
+  "/org/proj/_apis/git/repositories/repo/pullrequests/42/iterations/3/changes?api-version=7.1&$top=2000&$skip=0&$compareTo=0": {
+    "body": {
+      "changeEntries": [
+        { "changeType": "edit", "item": { "path": "/src/parser.rs" } },
+        { "changeType": "add", "item": { "path": "/src/lexer.rs" } },
+        { "changeType": "rename", "item": { "path": "/docs/new.md" }, "originalPath": "/docs/old.md" },
+        { "changeType": "add", "item": { "path": "/src/sub", "isFolder": true } }
+      ],
+      "nextSkip": 4,
+      "nextTop": 2000
+    }
+  },
+  "/org/proj/_apis/git/repositories/repo/pullrequests/42/iterations/3/changes?api-version=7.1&$top=2000&$skip=4&$compareTo=0": {
+    "body": {
+      "changeEntries": [
+        { "changeType": "delete", "item": { "path": "/old.txt" } }
+      ],
+      "nextSkip": 0,
+      "nextTop": 0
+    }
+  },
+  "/org/proj/_apis/git/repositories/repo/pullrequests/42/threads?api-version=7.1": {
+    "body": {
+      "value": [
+        {
+          "id": 1, "status": "active",
+          "threadContext": { "filePath": "/src/parser.rs", "rightFileStart": { "line": 10, "offset": 1 }, "rightFileEnd": { "line": 10, "offset": 5 } },
+          "pullRequestThreadContext": { "trackingCriteria": { "origRightFileStart": { "line": 8, "offset": 1 } } },
+          "comments": [
+            { "id": 1, "author": { "displayName": "Frank" }, "content": "Off by one?", "publishedDate": "2026-02-01T11:00:00Z", "commentType": "text" },
+            { "id": 2, "author": { "displayName": "Erin Example" }, "content": "Fixed.", "publishedDate": "2026-02-01T12:00:00Z", "commentType": "text" }
+          ]
+        },
+        {
+          "id": 2, "status": "fixed",
+          "threadContext": { "filePath": "/src/lexer.rs", "leftFileStart": { "line": 3, "offset": 1 } },
+          "comments": [{ "id": 1, "author": { "displayName": "Grace" }, "content": "Left side", "commentType": "text" }]
+        },
+        {
+          "id": 3,
+          "comments": [{ "id": 1, "author": { "displayName": "Azure DevOps" }, "content": "Frank voted 10", "commentType": "system" }]
+        },
+        {
+          "id": 4, "status": "active",
+          "comments": [{ "id": 1, "author": { "displayName": "Grace" }, "content": "General remark", "commentType": "text" }]
+        },
+        { "id": 5, "isDeleted": true, "comments": [{ "id": 1, "content": "gone", "commentType": "text" }] }
+      ]
+    }
+  },
+  "/org/proj/_apis/git/repositories/repo/pullrequests/42/statuses?api-version=7.1": {
+    "body": { "value": [{ "state": "failed", "description": "Lint failed", "context": { "name": "lint", "genre": "ci" } }] }
+  },
+  "/org/proj/_apis/policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2Fpid%2F42&api-version=7.1-preview.1": {
+    "body": {
+      "value": [
+        { "status": "approved", "configuration": { "isEnabled": true, "isBlocking": true, "type": { "displayName": "Minimum number of reviewers" } } },
+        { "status": "running", "configuration": { "isEnabled": true, "isBlocking": true, "type": { "displayName": "Build" } }, "context": { "buildId": 99, "buildDefinitionName": "CI" } },
+        { "status": "rejected", "configuration": { "isEnabled": false, "isBlocking": true, "type": { "displayName": "Off" } } }
+      ]
+    }
+  },
+  "/org/_apis/connectionData?api-version=7.1-preview.1": {
+    "body": { "authenticatedUser": { "providerDisplayName": "Erin Example" } }
+  }
+}

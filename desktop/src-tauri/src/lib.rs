@@ -36,6 +36,7 @@ pub mod delivery_hold;
 pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
+pub mod forges;
 pub mod hook_reports;
 pub mod item_project;
 pub mod launch_deny;
@@ -325,6 +326,9 @@ pub fn run() {
                     log::error!("[broker] {err}");
                 }
             }
+            // Pull request pages: hosts and viewed marks in the config
+            // folder, the git cache under the data folder.
+            forges::install(&config_dir, &dirs.data);
             // Review and push: scratch repositories under the config
             // folder; the window refreshes Needs you when an ask arrives.
             push_review::install(&config_dir, app.handle().clone());
@@ -618,6 +622,19 @@ pub fn run() {
         broker_app::broker_remove_override,
         broker_app::broker_set_option,
         broker_app::broker_audit,
+        forges::forge_hosts,
+        forges::forge_save_host,
+        forges::forge_remove_host,
+        forges::forge_set_token,
+        forges::forge_clear_token,
+        forges::forge_test,
+        forges::pr_open,
+        forges::pr_files,
+        forges::pr_file_diff,
+        forges::pr_threads,
+        forges::pr_checks,
+        forges::pr_set_viewed,
+        forges::pr_close,
         push_review::push_review_waiting,
         push_review::push_review_open,
         push_review::push_review_page,
@@ -787,6 +804,19 @@ pub fn run() {
         broker_app::broker_remove_override,
         broker_app::broker_set_option,
         broker_app::broker_audit,
+        forges::forge_hosts,
+        forges::forge_save_host,
+        forges::forge_remove_host,
+        forges::forge_set_token,
+        forges::forge_clear_token,
+        forges::forge_test,
+        forges::pr_open,
+        forges::pr_files,
+        forges::pr_file_diff,
+        forges::pr_threads,
+        forges::pr_checks,
+        forges::pr_set_viewed,
+        forges::pr_close,
         push_review::push_review_waiting,
         push_review::push_review_open,
         push_review::push_review_page,

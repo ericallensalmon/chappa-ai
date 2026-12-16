@@ -1198,6 +1198,20 @@ a_custom_reviewer_policy_needs_the_key_and_a_reset_to_the_default_needs_none
 a_stored_custom_reviewer_policy_without_a_grant_falls_back_to_the_default
 a_grant_for_one_reviewer_policy_text_does_not_cover_another
 
+# Pull request pages: fetching and diffing a pull request runs nothing from
+# it (no hooks, filters, diff drivers, submodules, person's config) and
+# writes nothing outside the app's cache; only https and ssh remotes; a
+# forge token goes only to its own host, never follows a redirect
+# elsewhere, and never reaches the window.
+a_hostile_pull_request_runs_nothing_and_writes_nothing_outside_the_cache
+a_fetch_refuses_remotes_that_are_not_https_or_ssh
+the_fetch_token_goes_in_the_environment_for_the_forge_origin_only
+forge_requests_never_leave_the_configured_host
+a_redirect_to_another_host_is_not_followed_on_the_network
+no_reply_to_the_window_carries_the_token
+an_api_base_on_another_host_is_refused
+a_kept_token_is_read_for_its_own_host_only
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1502,6 +1516,14 @@ lead the review page above the message and the patch, named one by one
 a missing review always reads as not reviewed, never as clean
 an unapproved policy of your own says the default is used
 sends the key once, clears the field, and never shows it again
+
+# Pull request pages draw the forge's text as text (no markup, links or
+# remote images); a forge token is write-only in Settings; rows open
+# in-app only for the forge hosts the app reads.
+shows the facts, the files and the overview, the forge's text as text
+shows a file's diff with every line anchored and its threads at their lines
+a token field is write-only: handed over, emptied, and never shown back
+tell which addresses are on a forge host the app reads
 
 [node]
 gh missing gives an empty list and one clear error

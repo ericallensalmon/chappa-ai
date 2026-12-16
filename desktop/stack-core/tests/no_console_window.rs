@@ -11,11 +11,12 @@
 use std::path::{Path, PathBuf};
 
 /// The crates whose code runs in the app's own process.
-const IN_APP: [&str; 4] = [
+const IN_APP: [&str; 5] = [
     "src-tauri/src",
     "stack-core/src",
     "project-model/src",
     "person-gate/src",
+    "forge/src",
 ];
 
 /// Files whose programs never start on Windows, or only in tests.
