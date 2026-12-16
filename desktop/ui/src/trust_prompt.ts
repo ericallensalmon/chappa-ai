@@ -1173,6 +1173,46 @@ export function fileTextsSection(
   return out;
 }
 
+/** What a covered file's text is next to what was trusted, as its tag. */
+const NOTE_FILE_TAG: Record<NonNullable<ipc.PromptNoteDto["file"]>["kind"], [string, string]> = {
+  new: ["new — not trusted before", SECURE_TRUST.tagAdded],
+  changed: ["changed since it was last trusted", SECURE_TRUST.tagChanged],
+  same: ["unchanged since it was last trusted", SECURE_TRUST.muted],
+};
+
+/** A note: its explanation as prose, then the file's text (when it carries
+ *  one) set apart as code, so the file cannot read as part of the
+ *  explanation, nor the explanation as part of the file. A new file's
+ *  lines are all additions; a changed one shows its diff. The lines past
+ *  the caps are counted below the box. */
+function noteEntry(n: ipc.PromptNoteDto, ctx: RenderContext): HTMLElement {
+  const box = textEntry(n.text.split("\n"), ctx, n.warn);
+  const f = n.file;
+  if (!f) return box;
+  const [label, css] = NOTE_FILE_TAG[f.kind] ?? NOTE_FILE_TAG.changed;
+  const tag = el("div", "chappa-trust-note-file-head", "margin:4px 0 2px;");
+  tag.appendChild(el("span", `chappa-trust-note-file-tag chappa-trust-note-file-tag--${f.kind}`, css, label));
+  box.appendChild(tag);
+  for (const note of f.diff.notes ?? []) box.appendChild(approvalLine(note, ctx, SECURE_TRUST.note));
+  const hunks = f.diff.hunks ?? [];
+  let top = 0;
+  for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
+  const width = String(top).length;
+  const block = el("div", "chappa-trust-text-block", SECURE_TRUST.textBlock);
+  hunks.forEach((h, i) => {
+    if (i > 0) block.appendChild(approvalLine("⋯", ctx, SECURE_TRUST.note));
+    for (const l of h.lines) block.appendChild(diffLine(l, width, ctx));
+  });
+  if (!hunks.length && !(f.diff.notes ?? []).length) block.appendChild(approvalLine("(empty file)", ctx, SECURE_TRUST.note));
+  if (block.childElementCount) box.appendChild(block);
+  if (f.diff.hidden) {
+    const more = approvalLine(`… ${count(f.diff.hidden, "more line")} not shown`, ctx, SECURE_TRUST.note);
+    more.classList.add("chappa-trust-more-lines");
+    box.appendChild(more);
+  }
+  return box;
+}
+
 /** A piece of a change drawn as code: monospace on a subtle background,
  *  capped like a line. */
 function codeSpan(text: string, ctx: RenderContext, cls = "chappa-trust-change-code"): HTMLElement {
@@ -1417,7 +1457,7 @@ function textEntry(lines: string[], ctx: RenderContext, warn = false, css: strin
 function fileModel(data: ipc.TrustPromptData, ctx: RenderContext): HTMLElement[] {
   const out: HTMLElement[] = [];
   const notes = data.notes ?? [];
-  for (const n of notes.filter((n) => n.warn)) out.push(textEntry(n.text.split("\n"), ctx, true));
+  for (const n of notes.filter((n) => n.warn)) out.push(noteEntry(n, ctx));
   const changes = fileChangeLines(data);
   const files = data.files ?? [];
   out.push(...changesSection(data.previous, changes.items, changes.unchanged, files, ctx, data.fileText));
@@ -1487,7 +1527,7 @@ function fileModel(data: ipc.TrustPromptData, ctx: RenderContext): HTMLElement[]
   const plain = notes.filter((n) => !n.warn);
   if (plain.length) {
     inventory.push(heading("Also covered"));
-    for (const n of plain) inventory.push(textEntry(n.text.split("\n"), ctx));
+    for (const n of plain) inventory.push(noteEntry(n, ctx));
   }
 
   let upFrontHeading: HTMLElement | undefined;

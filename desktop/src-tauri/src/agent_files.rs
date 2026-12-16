@@ -237,6 +237,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         notes.push(PromptNote {
             warn: true,
             text: format!("This content cannot be trusted: the files the agent settings run: {r}."),
+            file: None,
         });
     }
     for (key, c) in set.configs() {
@@ -246,6 +247,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
                 text: format!(
                     "{key} cannot be read for what it runs ({reason}), so trusting covers its every byte; its text is shown below in full."
                 ),
+                file: None,
             });
         }
     }
@@ -253,6 +255,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         notes.push(PromptNote {
             warn: true,
             text: format!("{key}: {}.", flags.join("; ")),
+            file: None,
         });
     }
     let kept = kept_texts(dir, trusted);
@@ -263,6 +266,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             notes.push(PromptNote {
                 warn: true,
                 text: format!("{key} is not shown: it is not UTF-8 text or is too large; trusting covers its bytes."),
+                file: None,
             });
             continue;
         };

@@ -1116,3 +1116,102 @@ describe("every prompt kind goes through the one renderer", () => {
     }
   });
 });
+
+describe("a covered file's text in Also covered", () => {
+  const head = "secretScan.config: tools/gitleaks.toml (a gitleaks config)\n    skips these files entirely: ^samples/";
+  const covered = (file: ipc.PromptNoteDto["file"], warn = false) =>
+    render({ kind: "file", data: fileData({ notes: [{ warn, text: head, file }] }) });
+  const lineRows = (block: Element) => [...block.querySelectorAll<HTMLElement>(".chappa-trust-diff-line")];
+
+  it("draws a new file's text apart as code, every line an addition, labelled new", () => {
+    const { root } = covered({
+      kind: "new",
+      diff: {
+        hunks: [
+          {
+            lines: [
+              { kind: "added", new: 1, text: "[extend]" },
+              { kind: "added", new: 2, text: "useDefault = true" },
+            ],
+          },
+        ],
+      },
+    });
+    const entry = root.querySelector<HTMLElement>(".chappa-trust-text-block")!.closest(".chappa-trust-entry")!;
+    // The explanation stays prose, outside the code box.
+    const block = entry.querySelector<HTMLElement>(".chappa-trust-text-block")!;
+    expect(block.textContent).not.toContain("secretScan.config");
+    expect(entry.textContent).toContain("skips these files entirely: ^samples/");
+    expect(block.getAttribute("style")).toBe(probeStyle(SECURE_TRUST.textBlock));
+    for (const want of ["monospace", "background", "border", "max-height", "overflow-y: auto"]) {
+      expect(block.getAttribute("style")).toContain(want);
+    }
+    const tag = entry.querySelector<HTMLElement>(".chappa-trust-note-file-tag")!;
+    expect(tag.textContent).toBe("new — not trusted before");
+    expect(tag.getAttribute("style")).toBe(probeStyle(SECURE_TRUST.tagAdded));
+    const rows = lineRows(block);
+    expect(rows.map((r) => r.textContent)).toEqual(["+ 1 │ [extend]", "+ 2 │ useDefault = true"]);
+    // The style every other diff line has: monospace, long lines wrap.
+    for (const r of rows) expect(r.getAttribute("style")).toBe(probeStyle(SECURE_TRUST.added));
+  });
+
+  it("draws a changed file's diff with removed and added lines coloured, and counts the lines past the cap", () => {
+    const { root } = covered({
+      kind: "changed",
+      diff: {
+        hunks: [
+          {
+            lines: [
+              { kind: "context", old: 4, new: 4, text: "[allowlist]" },
+              { kind: "removed", old: 5, text: "paths = ['''^samples/''']" },
+              { kind: "added", new: 5, text: "paths = ['''^.*''']" },
+            ],
+          },
+          { lines: [{ kind: "added", new: 30, text: "x" }] },
+        ],
+        hidden: 7,
+      },
+    });
+    const block = root.querySelector<HTMLElement>(".chappa-trust-text-block")!;
+    const entry = block.closest(".chappa-trust-entry")!;
+    expect(entry.querySelector(".chappa-trust-note-file-tag")!.textContent).toBe("changed since it was last trusted");
+    const rows = lineRows(block);
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "   4 │ [allowlist]",
+      "-  5 │ paths = ['''^samples/''']",
+      "+  5 │ paths = ['''^.*''']",
+      "+ 30 │ x",
+    ]);
+    expect(rows[1].getAttribute("style")).toBe(probeStyle(SECURE_TRUST.removed));
+    expect(rows[2].getAttribute("style")).toBe(probeStyle(SECURE_TRUST.added));
+    expect(block.textContent).toContain("⋯");
+    const more = entry.querySelector<HTMLElement>(".chappa-trust-more-lines")!;
+    expect(more.textContent).toBe("… 7 more lines not shown");
+    expect(block.contains(more)).toBe(false);
+  });
+
+  it("shows an unchanged file in full as plain code, and a note without a file as prose only", () => {
+    const { root } = render({
+      kind: "file",
+      data: fileData({
+        notes: [
+          { warn: false, text: head, file: { kind: "same", diff: { hunks: [{ lines: [{ kind: "context", new: 1, text: "a" }] }] } } },
+          { warn: false, text: "broker service github: http https://api.github.com" },
+        ],
+      }),
+    });
+    const blocks = root.querySelectorAll(".chappa-trust-text-block");
+    expect(blocks.length).toBe(1);
+    expect(root.querySelector(".chappa-trust-note-file-tag")!.textContent).toBe("unchanged since it was last trusted");
+    expect(lineRows(blocks[0])[0].getAttribute("style")).toBe(probeStyle(SECURE_TRUST.code));
+    expect(root.textContent).toContain("broker service github");
+  });
+
+  it("puts a refused config's entry, file and all, up top as a warning", () => {
+    const { root } = covered({ kind: "new", diff: { hunks: [{ lines: [{ kind: "added", new: 1, text: "<b>x</b>" }] }] } }, true);
+    const entry = root.querySelector<HTMLElement>(".chappa-trust-text-block")!.closest<HTMLElement>(".chappa-trust-entry")!;
+    expect(entry.getAttribute("style")).toBe(probeStyle(SECURE_TRUST.entryWarn));
+    expect(root.querySelector("b")).toBeNull();
+    expect(entry.textContent).toContain("<b>x</b>");
+  });
+});

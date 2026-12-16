@@ -1795,6 +1795,16 @@ export interface DiffLineDto {
   cut?: number;
 }
 
+/** A note a trust prompt shows as it is (`warn` for a refusal). A note
+ *  about a file the trust covers by content carries the file's text apart
+ *  from its explanation: every line added when nothing was trusted before
+ *  (`new`), the changed lines (`changed`), or the text as trusted (`same`). */
+export interface PromptNoteDto {
+  warn: boolean;
+  text: string;
+  file?: { kind: "new" | "changed" | "same"; diff: FileDiffDto };
+}
+
 /** A stack runner of a file and the definition it serves. */
 export interface StackRunnerDto {
   name: string;
@@ -1815,7 +1825,7 @@ export interface TrustPromptData {
   commands: PromptCommandDto[];
   stacks?: StackRunnerDto[];
   files?: FilesSummaryDto[];
-  notes?: { warn: boolean; text: string }[];
+  notes?: PromptNoteDto[];
   previous: PreviousDto<PromptContentDto>;
   /** The file's own line changes since it was last trusted, or why they
    *  cannot be shown (absent at a first trust or when the file itself is

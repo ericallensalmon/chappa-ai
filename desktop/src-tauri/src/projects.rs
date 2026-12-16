@@ -2739,10 +2739,7 @@ fn project_prompt(
     }
     let stored = store.and_then(|s| s.get(id));
     let mut notes: Vec<tp::PromptNote> = scan
-        .map(|s| tp::PromptNote {
-            warn: false,
-            text: s.prompt_entry(stored.and_then(|p| p.trusted_scan_config.as_deref())),
-        })
+        .map(|s| s.prompt_entry(stored.and_then(|p| p.trusted_scan_config.as_deref())))
         .into_iter()
         .collect();
     notes.extend(
@@ -2750,7 +2747,11 @@ fn project_prompt(
             .map(broker::policy::trust_lines)
             .unwrap_or_default()
             .into_iter()
-            .map(|text| tp::PromptNote { warn: false, text }),
+            .map(|text| tp::PromptNote {
+                warn: false,
+                text,
+                file: None,
+            }),
     );
     let previous = tp::Previous::of(
         stored.is_some_and(|p| p.trusted_hash.is_some()),
@@ -5802,7 +5803,9 @@ mod tests {
             .review
             .unwrap()
             .contains("changed since it was trusted"));
-        let prompt = scan.prompt_entry(store.get(pid).unwrap().trusted_scan_config.as_deref());
+        let prompt = scan
+            .prompt_entry(store.get(pid).unwrap().trusted_scan_config.as_deref())
+            .plain();
         assert!(
             prompt.contains("changed since it was last trusted"),
             "{prompt}"
