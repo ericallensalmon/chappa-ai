@@ -691,6 +691,7 @@ dependencies = [
  "person-gate",
  "project-model",
  "regex",
+ "reviewer",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3913,6 +3914,18 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+]
+
+[[package]]
+name = "reviewer"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "tiny_http",
+ "ureq",
+ "url",
 ]
 
 [[package]]

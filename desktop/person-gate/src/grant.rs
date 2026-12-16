@@ -73,10 +73,17 @@ pub enum ActionKind {
     /// Let a kind of agent file change through without asking (an
     /// exception to the agent files trust). Turning one off needs nothing.
     AgentFilesSettings,
+    /// Send changes to this model endpoint for an advisory review (its
+    /// address and model): the diffs the person is asked about leave the
+    /// computer for it.
+    ReviewerEndpoint,
+    /// Ask the change reviewer to look for something other than the shipped
+    /// policy, over exactly the person's text: a weaker policy flags less.
+    ReviewerPolicy,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 20] = [
+    pub const ALL: [ActionKind; 22] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -97,6 +104,8 @@ impl ActionKind {
         ActionKind::AgentStackAction,
         ActionKind::TrustAgentFiles,
         ActionKind::AgentFilesSettings,
+        ActionKind::ReviewerEndpoint,
+        ActionKind::ReviewerPolicy,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -121,13 +130,17 @@ impl ActionKind {
             ActionKind::AgentStackAction => "agent-stack-action",
             ActionKind::TrustAgentFiles => "trust-agent-files",
             ActionKind::AgentFilesSettings => "agent-files-settings",
+            ActionKind::ReviewerEndpoint => "reviewer-endpoint",
+            ActionKind::ReviewerPolicy => "reviewer-policy",
         }
     }
 
     /// Whether approving this weakens a protection: it lets agents or jobs
     /// reach further than before (more outside services, more tool
-    /// arguments, host jobs, host folders, registries, model servers) or
-    /// changes the gate itself (keys, settings, off). These need the key's
+    /// arguments, host jobs, host folders, registries, model servers), sends
+    /// the person's changes somewhere new (a reviewer endpoint), replaces
+    /// what the change reviewer looks for (its policy) or changes
+    /// the gate itself (keys, settings, off). These need the key's
     /// PIN or fingerprint as well as a touch. Everything else is an
     /// everyday approval of one thing the person is looking at (trusting
     /// content they reviewed, acknowledging a finding, one call, one job,
@@ -156,7 +169,9 @@ impl ActionKind {
             | ActionKind::JobRegistries
             | ActionKind::ModelEndpoints
             | ActionKind::BrokerCredential
-            | ActionKind::AgentFilesSettings => true,
+            | ActionKind::AgentFilesSettings
+            | ActionKind::ReviewerEndpoint
+            | ActionKind::ReviewerPolicy => true,
         }
     }
 
@@ -187,6 +202,8 @@ impl ActionKind {
             ActionKind::AgentFilesSettings => {
                 "Let a kind of agent file change start agents without asking"
             }
+            ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
+            ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
         }
     }
 }

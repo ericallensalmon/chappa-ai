@@ -1167,6 +1167,36 @@ a_push_approval_trusts_exactly_the_pushed_agent_files
 # named at the top of its push review.
 auto_run_paths_are_recognised_in_a_change
 a_review_names_the_changed_auto_run_files_and_workflows
+# The change reviewer: the repository's text reaches the model only as
+# marked, numbered data it cannot close early; the request offers no tools;
+# a verdict counts only in exactly its shape, its references checked; every
+# failure is "not reviewed"; the review can only add to the fixed findings;
+# the endpoint counts only under the person's grant over exactly it, and
+# its key stays with its origin; a policy of the person's own counts only
+# under their grant over exactly its text (else the shipped default), and
+# going back to the default asks nothing.
+the_repository_data_sits_between_markers_carrying_a_fresh_nonce
+marker_text_inside_the_repository_data_is_escaped
+every_diff_line_is_numbered_and_numbers_map_to_their_file
+a_change_too_large_is_cut_and_the_cut_is_said_in_the_prompt_and_the_outcome
+the_request_carries_no_tools_and_asks_for_the_verdict_schema
+plain_http_stays_on_the_local_network_and_no_credentials_ride_in_the_address
+the_chat_address_and_the_key_account_follow_the_base
+a_verdict_of_any_other_shape_is_not_a_review
+a_refusal_is_not_a_review
+unknown_file_and_line_references_are_dropped_and_counted
+the_overall_view_is_never_milder_than_its_concerns
+every_failure_is_not_reviewed_and_never_clean
+an_endpoint_that_does_not_answer_in_time_is_not_reviewed
+the_outcome_carries_the_cut
+combining_a_review_with_the_fixed_findings_only_adds
+an_injected_instruction_to_report_no_issues_cannot_clear_a_fixed_finding
+a_reviewer_endpoint_counts_only_with_the_persons_grant_over_exactly_it
+sending_changes_to_a_reviewer_endpoint_needs_the_persons_key_for_exactly_it
+the_reviewer_api_key_is_kept_for_its_endpoints_origin_only
+a_custom_reviewer_policy_needs_the_key_and_a_reset_to_the_default_needs_none
+a_stored_custom_reviewer_policy_without_a_grant_falls_back_to_the_default
+a_grant_for_one_reviewer_policy_text_does_not_cover_another
 
 [ui]
 # Review and push shows the whole change, and the agent's words and the
@@ -1466,6 +1496,12 @@ a resume, a drafted reply or a source launch refused for agent files asks, and r
 a long instruction file shown whole is folded after its first lines; changed lines never are
 the agent files exceptions are off by default, and one stored without the key's approval shows off
 lead the review page above the message and the patch, named one by one
+# The change reviewer's settings: a missing review never reads as clean,
+# the API key is sent once and never shown again, and an unapproved policy
+# of the person's own is said to be replaced by the default.
+a missing review always reads as not reviewed, never as clean
+an unapproved policy of your own says the default is used
+sends the key once, clears the field, and never shows it again
 
 [node]
 gh missing gives an empty list and one clear error

@@ -2979,6 +2979,105 @@ export function setModelEndpoints(toolId: number, endpoints: ModelServerAsk[]): 
   return gatedCall("set_model_endpoints", { toolId, endpoints });
 }
 
+/** The optional change reviewer's settings (Settings > Security). The API
+ *  key itself never comes back to the window: only whether one is kept. */
+export interface ChangeReviewerDto {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  /** The stored endpoint is covered by the person's key; an unapproved one
+   *  reviews nothing. */
+  approved: boolean;
+  /** Requests go unencrypted (allowed on the local network only). */
+  plainHttp: boolean;
+  hasKey: boolean;
+  /** The policy text to edit: the person's own when one is stored, else
+   *  the default. */
+  policy: string;
+  /** No policy of the person's own is stored. */
+  policyIsDefault: boolean;
+  /** The stored policy of the person's own is approved with their key;
+   *  when it is not, reviews use the shipped default. */
+  policyApproved: boolean;
+  defaultPolicy: string;
+}
+
+export type ReviewSeverity = "info" | "warn" | "high";
+
+export interface ReviewConcernDto {
+  file: string | null;
+  line: number | null;
+  severity: ReviewSeverity;
+  why: string;
+}
+
+/** What of a change the reviewer did not see. */
+export interface ReviewTruncationDto {
+  shownLines: number;
+  totalLines: number;
+  omittedBytes: number;
+  omittedFiles: number;
+  contextCut: boolean;
+}
+
+export type NotReviewedReason =
+  | "off"
+  | "not-approved"
+  | "not-configured"
+  | "timeout"
+  | "unreachable"
+  | "http-error"
+  | "refusal"
+  | "invalid-output";
+
+/** A review, or why there is none. "Not reviewed" is never a clean review. */
+export type ReviewOutcomeDto =
+  | {
+      status: "reviewed";
+      summary: string;
+      concerns: ReviewConcernDto[];
+      overall: "no-concerns" | "concerns" | "serious";
+      droppedReferences: number;
+      droppedConcerns: number;
+      truncation: ReviewTruncationDto | null;
+    }
+  | {
+      status: "not-reviewed";
+      reason: NotReviewedReason;
+      detail: string;
+      truncation: ReviewTruncationDto | null;
+    };
+
+export function changeReviewer(): Promise<ChangeReviewerDto> {
+  return call("change_reviewer");
+}
+
+/** Setting or changing the endpoint, or turning the reviewer on, asks for
+ *  the security key (the diffs leave the computer for it). */
+export function setChangeReviewer(enabled: boolean, baseUrl: string, model: string): Promise<ChangeReviewerDto> {
+  return gatedCall("set_change_reviewer", { enabled, baseUrl, model });
+}
+
+/** Kept in the OS keychain for the endpoint's origin only. */
+export function setChangeReviewerKey(key: string): Promise<ChangeReviewerDto> {
+  return call("set_change_reviewer_key", { key });
+}
+
+export function clearChangeReviewerKey(): Promise<ChangeReviewerDto> {
+  return call("clear_change_reviewer_key");
+}
+
+/** `null` returns to the default policy, which asks nothing; a policy of
+ *  the person's own asks for the security key over exactly its text. */
+export function setChangeReviewerPolicy(policy: string | null): Promise<ChangeReviewerDto> {
+  return gatedCall("set_change_reviewer_policy", { policy });
+}
+
+/** A tiny canned change, reviewed by the stored endpoint. */
+export function testChangeReviewer(): Promise<ReviewOutcomeDto> {
+  return call("test_change_reviewer");
+}
+
 /** One job a component declares, as the stack view lists it. */
 export interface StackJobDefDto {
   stack: string;
