@@ -1795,7 +1795,7 @@ export type PreviousDto<T> = { state: "first" } | { state: "unrecorded" } | { st
 
 /** A project file's or the workspace file's trust prompt. */
 export interface TrustPromptData {
-  kind: "project" | "workspace";
+  kind: "project" | "workspace" | "agentFiles";
   /** The folder the file belongs to. */
   root: string;
   commands: PromptCommandDto[];
@@ -1807,6 +1807,9 @@ export interface TrustPromptData {
    *  cannot be shown (absent at a first trust or when the file itself is
    *  the text that was trusted). */
   fileText?: { file: string; diff: FileDiffDto };
+  /** Several files' texts: each in full at a first trust (or when it cannot
+   *  be read for what it runs), else its changed lines. */
+  fileTexts?: { file: string; diff: FileDiffDto }[];
 }
 
 /** What was kept when a file's content was last trusted. `stacks` and
@@ -3451,6 +3454,9 @@ export interface PushReviewDto {
   message: string;
   reason: string | null;
   files: PushReviewFileDto[];
+  /** Changed paths that run on their own once the change lands (agent or
+   *  editor auto-run settings and rules, CI workflows and actions). */
+  autorun?: string[];
   patchLines: number;
   pageLines: number;
 }
@@ -3493,6 +3499,54 @@ export function pushReviewPush(reviewId: string, message: string): Promise<Pushe
 
 export function pushReviewDecide(termId: number, decision: "refuse" | "changes", note: string): Promise<void> {
   return call("push_review_decide", { termId, decision, note });
+}
+
+/** What a spawn refused for untrusted agent settings begins with; the JSON
+ *  after it is an `AgentFilesRefusalDto`. */
+export const AGENT_FILES_REFUSAL = "agent-files-untrusted:";
+
+export interface AgentFilesRefusalDto {
+  folder: string;
+  hash: string;
+  agentStarted: boolean;
+  message: string;
+}
+
+/** A folder's agent settings prompt and the hash a Trust answers with. */
+export interface AgentFilesPromptDto {
+  folder: string;
+  hash: string;
+  prompt: TrustPromptData;
+}
+
+/** A folder an agent's spawn was refused in, waiting for the person. */
+export interface AgentFilesAskDto {
+  id: string;
+  folder: string;
+  processId: number;
+  ageSecs: number;
+}
+
+export function agentFilesPrompt(folder: string): Promise<AgentFilesPromptDto> {
+  return call("agent_files_prompt", { folder });
+}
+
+/** Trusts exactly `hash`, through the security key gate. */
+export function confirmAgentFilesTrust(folder: string, hash: string): Promise<void> {
+  return gatedCall("confirm_agent_files_trust", { folder, hash });
+}
+
+export function agentFilesWaiting(): Promise<AgentFilesAskDto[]> {
+  return call("agent_files_waiting");
+}
+
+export function agentFilesDismiss(id: string): Promise<void> {
+  return call("agent_files_dismiss", { id });
+}
+
+/** `agent-files-changed`: a folder started or stopped waiting. */
+export function onAgentFilesChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("agent-files-changed", () => handler());
 }
 
 /** `push-reviews-changed`: an ask started or stopped waiting. */

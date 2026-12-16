@@ -72,6 +72,7 @@
 //! typo in a URL template fails at validation instead of at runtime.
 
 pub mod admin_policy;
+pub mod agent_autorun;
 pub mod approvals;
 pub mod atomic_file;
 pub mod checks;

@@ -88,6 +88,7 @@ import {
 } from "./record_pane";
 import { firstLine } from "./markdown";
 import { PushReviewPage } from "./push_review";
+import { askAgentFilesTrust, parseAgentFilesRefusal, tauriAgentFiles, type AgentFilesRow } from "./agent_files";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
 import { tauriStackJobs, type StackJobsApi } from "./sources/stack_jobs_page";
 import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type Source, type SourcesStore } from "./sources_store";
@@ -1793,6 +1794,8 @@ export class App {
   private pushReviewPage: PushReviewPage | null = null;
   /** Contained agents' asks to have their work pushed (Needs you rows). */
   private pushAsks: ipc.PushReviewAskDto[] = [];
+  /** Folders whose agent settings refused an agent's spawn. */
+  private agentFilesAsks: ipc.AgentFilesAskDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
   private dashboardPrev: PagePrev = null;
   // --- the source views -------------------------------------------
@@ -4176,6 +4179,9 @@ export class App {
     // An agent's ask to review and push its work started or stopped waiting.
     on<unknown>("push-reviews-changed", () => void this.refreshPushAsks());
     void this.refreshPushAsks();
+    // A folder's agent settings refused an agent's spawn, or were trusted.
+    on<unknown>("agent-files-changed", () => void this.refreshAgentFilesAsks());
+    void this.refreshAgentFilesAsks();
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
     // A run learned its provider session: keep it on the record's newest
@@ -5588,7 +5594,7 @@ export class App {
     toolId: number,
     projectId: number | null = null,
     launchAnyway?: string,
-    start: { workingDir?: string; startInHome?: boolean } = {},
+    start: { workingDir?: string; startInHome?: boolean; agentFilesAsked?: boolean } = {},
   ): Promise<ipc.SpawnAgentResponseDto | null> {
     const tool = this.agentTools.byId(toolId);
     if (!tool) return null;
@@ -5737,6 +5743,16 @@ export class App {
         const answer = await offerExposedStart(exposed, (title, at) => this.api.pickDirectory(title, at));
         if (answer?.kind === "anyway") return this.spawnAgent(toolId, projectId, launchAnyway, { ...start, startInHome: true });
         if (answer?.kind === "choose") return this.spawnAgent(toolId, projectId, launchAnyway, { workingDir: answer.folder });
+        return null;
+      }
+      // What the folder's agent settings run on their own is not trusted:
+      // its trust prompt, and on Trust the same launch once more. Asked
+      // once per launch; a second refusal is shown as is.
+      const agentFiles = parseAgentFilesRefusal(err);
+      if (agentFiles && !start.agentFilesAsked) {
+        if (await this.askAgentFiles(agentFiles.folder)) {
+          return this.spawnAgent(toolId, projectId, launchAnyway, { ...start, agentFilesAsked: true });
+        }
         return null;
       }
       // The pre-launch secret scan refused: name the findings (file and
@@ -7600,6 +7616,43 @@ export class App {
 
   /** The files not loaded, as Needs you lists them: the workspace file
    *  first, then the open projects in open order. */
+  /** Read the folders waiting for an agent settings review and repaint
+   *  Needs you. */
+  private async refreshAgentFilesAsks(): Promise<void> {
+    try {
+      this.agentFilesAsks = await ipc.agentFilesWaiting();
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private agentFilesRows(): AgentFilesRow[] {
+    return this.agentFilesAsks.map((ask) => {
+      const entry = this.entries.get(ask.processId);
+      return {
+        ask,
+        agent: entry ? this.entryLabel(entry) : `agent ${ask.processId}`,
+        review: () => void this.askAgentFiles(ask.folder),
+      };
+    });
+  }
+
+  /** The trust prompt for what agents started in `folder` run on their own;
+   *  true once the folder is trusted as it is now. */
+  private async askAgentFiles(folder: string): Promise<boolean> {
+    try {
+      return await askAgentFilesTrust(folder, {
+        ...tauriAgentFiles,
+        confirm: (question, prompt) => trustDialog(question, { kind: "file", data: prompt }, { okLabel: "Trust" }),
+      });
+    } catch (err) {
+      if (isStaleTrust(err)) this.showToast(`${errorText(err)}.`, "warn");
+      else if (!errorText(err).includes("cancelled")) void this.showError(errorText(err));
+      return false;
+    }
+  }
+
   /** Read the waiting push asks again and repaint Needs you. */
   private async refreshPushAsks(): Promise<void> {
     try {
@@ -9195,6 +9248,7 @@ export class App {
       brokerAsks: this.brokerAsks?.pending ?? [],
       fileProblems: this.fileProblemRows(),
       pushReviews: this.pushReviewRows(),
+      agentFiles: this.agentFilesRows(),
     });
     this.needsYouModel = model;
     this.renderRailViews();

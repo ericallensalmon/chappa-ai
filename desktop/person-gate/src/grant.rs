@@ -66,10 +66,14 @@ pub enum ActionKind {
     /// One run of a custom stack action an agent asked for (one whose
     /// definition lets agents ask), over exactly that call.
     AgentStackAction,
+    /// Trust what agents started in a folder run on their own: the hooks,
+    /// servers, tasks and rules its agent and editor settings hold, and the
+    /// files those name.
+    TrustAgentFiles,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 18] = [
+    pub const ALL: [ActionKind; 19] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -88,6 +92,7 @@ impl ActionKind {
         ActionKind::BrokerCredential,
         ActionKind::PushReview,
         ActionKind::AgentStackAction,
+        ActionKind::TrustAgentFiles,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -110,6 +115,7 @@ impl ActionKind {
             ActionKind::BrokerCredential => "broker-credential",
             ActionKind::PushReview => "push-review",
             ActionKind::AgentStackAction => "agent-stack-action",
+            ActionKind::TrustAgentFiles => "trust-agent-files",
         }
     }
 
@@ -135,7 +141,8 @@ impl ActionKind {
             | ActionKind::BrokerCall
             | ActionKind::HostJob
             | ActionKind::PushReview
-            | ActionKind::AgentStackAction => false,
+            | ActionKind::AgentStackAction
+            | ActionKind::TrustAgentFiles => false,
             ActionKind::ToolArgs
             | ActionKind::ChangeGate
             | ActionKind::BrokerLoosen
@@ -170,6 +177,7 @@ impl ActionKind {
             ActionKind::BrokerCredential => "Change a credential the credential broker holds",
             ActionKind::PushReview => "Commit and push an agent's work as you",
             ActionKind::AgentStackAction => "Run a stack action an agent asked for",
+            ActionKind::TrustAgentFiles => "Trust what agents started in this folder run",
         }
     }
 }

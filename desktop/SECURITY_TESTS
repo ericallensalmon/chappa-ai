@@ -1117,6 +1117,35 @@ a_kept_copy_of_the_workspace_files_text_never_grants_trust
 the_project_prompt_shows_the_files_own_lines_from_the_text_kept_when_trusted
 the_kept_content_lists_the_stack_runners_and_the_files_the_prompt_shows
 
+# What a folder's agent settings run on their own (session hooks, servers,
+# helpers, tasks that run when the folder opens, rules files, and the files
+# they name) is trusted per folder, by hash, through the security key gate.
+# Every agent spawn is held to it: the person's, an agent's, on the host or
+# in a container. Permission lists do not move the hash; anything that does
+# asks again; an unreadable file is trusted by its raw bytes.
+a_planted_session_start_hook_and_its_script_are_in_the_agent_set
+changed_script_bytes_under_the_same_settings_change_the_agent_hash
+a_permissions_allow_only_edit_leaves_the_agent_hash_unchanged
+a_malformed_settings_file_is_covered_by_its_raw_bytes
+a_settings_key_named_twice_is_read_raw
+a_folder_without_agent_files_has_the_fixed_empty_hash
+a_task_that_runs_when_the_folder_opens_is_covered
+rules_files_are_covered_by_their_bytes
+server_lists_and_other_agent_settings_are_covered
+scripts_that_look_large_or_packed_are_flagged
+the_folder_chain_stops_at_the_repository_top_and_never_reaches_home
+a_planted_session_hook_blocks_a_person_started_and_an_agent_started_agent
+contained_agents_are_held_to_the_agent_settings_trust_too
+changed_setup_script_bytes_under_the_same_settings_ask_again
+a_permissions_allow_only_edit_does_not_ask_again
+malformed_agent_settings_ask_with_the_raw_file
+an_approval_for_one_hash_never_starts_a_folder_that_now_hashes_to_another
+a_hand_written_trust_record_opens_nothing_while_the_key_gate_is_on
+# A contained agent's change that touches auto-run files or CI workflows is
+# named at the top of its push review.
+auto_run_paths_are_recognised_in_a_change
+a_review_names_the_changed_auto_run_files_and_workflows
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1404,6 +1433,14 @@ the clipboard is read only by the start work from text action and a terminal's P
 shows each item the text names with its source and its link host first, and opens nothing by itself
 is unbound until the person sets one
 refuses the app's own chords and the copy and paste keys
+
+# The agent settings trust in the window: Trust answers exactly the hash
+# the prompt showed, an agent's refusal waits in Needs you, the prompt shows
+# each rules file's text, and auto-run files lead a push review.
+a person-started launch refused for agent settings trusts only on Trust, and exactly the hash the prompt showed
+an agent's refused spawn waits in Needs you as a counted row with Review
+the prompt shows each settings hook and each rules file's text in full
+lead the review page above the message and the patch, named one by one
 
 [node]
 gh missing gives an empty list and one clear error

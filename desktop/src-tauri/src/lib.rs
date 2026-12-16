@@ -1,6 +1,7 @@
 use tauri::{Manager, RunEvent};
 
 pub mod agent_delivery;
+pub mod agent_files;
 pub mod agent_jobs;
 pub mod agent_json;
 pub mod agent_sessions;
@@ -326,6 +327,9 @@ pub fn run() {
             // Review and push: scratch repositories under the config
             // folder; the window refreshes Needs you when an ask arrives.
             push_review::install(&config_dir, app.handle().clone());
+            // Folders whose agent settings refused an agent's spawn: the
+            // window refreshes Needs you when one arrives or is trusted.
+            agent_files::install(app.handle().clone());
             let records = app.state::<Records>();
             records.init(
                 app.state::<Projects>().inner().clone(),
@@ -613,6 +617,10 @@ pub fn run() {
         push_review::push_review_close,
         push_review::push_review_push,
         push_review::push_review_decide,
+        agent_files::agent_files_prompt,
+        agent_files::confirm_agent_files_trust,
+        agent_files::agent_files_waiting,
+        agent_files::agent_files_dismiss,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -770,6 +778,10 @@ pub fn run() {
         push_review::push_review_close,
         push_review::push_review_push,
         push_review::push_review_decide,
+        agent_files::agent_files_prompt,
+        agent_files::confirm_agent_files_trust,
+        agent_files::agent_files_waiting,
+        agent_files::agent_files_dismiss,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

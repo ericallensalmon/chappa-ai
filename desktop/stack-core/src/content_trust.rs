@@ -640,6 +640,17 @@ impl ContentSet {
         })
     }
 
+    /// [`Self::covered_files`] with each file's key.
+    pub fn covered_keys(&self) -> impl Iterator<Item = (&str, &Path, &str)> {
+        self.entries.iter().filter_map(|(k, state)| match state {
+            FileState::File { sha256, .. } => self
+                .paths
+                .get(k)
+                .map(|p| (k.as_str(), p.as_path(), sha256.as_str())),
+            _ => None,
+        })
+    }
+
     /// `skip_build`: leave out build output beside its build file
     /// ([`BUILD_OUTPUT_DIRS`]), recording each folder left out.
     fn walk(&mut self, prefix: &str, dir: &Path, skipped: &[&str], skip_build: bool) {
@@ -1582,7 +1593,7 @@ fn package_prefix<'a>(prefixes: impl Iterator<Item = &'a str>, key: &str) -> Opt
 const PACKAGE_CHANGES_SHOWN: usize = 20;
 
 /// `12 KB`, `3.4 MB`: a size as a prompt shows it.
-fn size_text(bytes: u64) -> String {
+pub fn size_text(bytes: u64) -> String {
     const KB: u64 = 1024;
     if bytes < KB * KB {
         format!("{} KB", bytes.div_ceil(KB))

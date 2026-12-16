@@ -173,3 +173,34 @@ describe("push asks in Needs you", () => {
     expect(row.detail).not.toContain("body");
   });
 });
+
+describe("auto-run files in a contained agent's change", () => {
+  it("lead the review page above the message and the patch, named one by one", async () => {
+    const api = fakeApi({
+      open: vi.fn(async () =>
+        review({ autorun: [".claude/settings.json", ".github/workflows/ci.yml"] }),
+      ),
+    });
+    const page = new PushReviewPage({ api, onClose: () => undefined });
+    document.body.appendChild(page.host);
+    await page.open(7, "coder", "the workspace");
+    await FLUSH();
+    const box = q(page.host, "autorun");
+    expect(box.getAttribute("role")).toBe("alert");
+    expect(box.textContent).toContain("2 files that run on their own");
+    expect(box.textContent).toContain(".claude/settings.json");
+    expect(box.textContent).toContain(".github/workflows/ci.yml");
+    // Above the message and the patch.
+    const order = [...page.host.querySelectorAll("[data-role]")].map((e) => (e as HTMLElement).dataset.role);
+    expect(order.indexOf("autorun")).toBeLessThan(order.indexOf("message"));
+    expect(order.indexOf("autorun")).toBeLessThan(order.indexOf("patch"));
+    page.host.remove();
+    // A change that touches none carries no warning.
+    const plain = new PushReviewPage({ api: fakeApi(), onClose: () => undefined });
+    document.body.appendChild(plain.host);
+    await plain.open(7, "coder", "the workspace");
+    await FLUSH();
+    expect(plain.host.querySelector('[data-role="autorun"]')).toBeNull();
+    plain.host.remove();
+  });
+});
