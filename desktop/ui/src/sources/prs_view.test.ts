@@ -697,3 +697,61 @@ describe("PrsView: copying a row", () => {
     v.dispose();
   });
 });
+
+describe("PrsView: a pull request's own page", () => {
+  const onForge = (url: string): boolean => url.startsWith("https://registry.example/");
+
+  it("a row on a forge host opens the PR's own page; its menu offers it first, the details second", () => {
+    const opened: string[] = [];
+    const v = new PrsView(deps({ openPullRequest: (u) => void opened.push(u), readsPullRequest: onForge }));
+    v.update(input());
+    row(v, "github/owner/repo/#1").querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    expect(opened).toEqual(["https://registry.example/owner/repo/pull/1"]);
+    expect(v.openPrPage).toBeNull();
+    openMenu(v, "github/owner/repo/#1");
+    const entries = [...menu(v)!.querySelectorAll<HTMLButtonElement>(".chappa-dt-menu-entry")];
+    expect(entries.map((b) => b.textContent)).toEqual(["Open", "Open details"]);
+    entries[1].click();
+    expect(v.openPrPage?.id).toBe("github/owner/repo/#1");
+    v.dispose();
+  });
+
+  it("a row on a host the app does not read keeps opening its details", () => {
+    const opened: string[] = [];
+    const v = new PrsView(deps({ openPullRequest: (u) => void opened.push(u), readsPullRequest: () => false }));
+    v.update(input());
+    row(v, "github/owner/repo/#1").querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    expect(opened).toEqual([]);
+    expect(v.openPrPage?.id).toBe("github/owner/repo/#1");
+    v.dispose();
+  });
+
+  it("Open PR URL… asks for an address and opens only a pull request address", async () => {
+    const opened: string[] = [];
+    const d = deps({ openPullRequest: (u) => void opened.push(u) });
+    const v = new PrsView(d);
+    document.body.appendChild(v.host);
+    v.update(input());
+    const ask = async (text: string): Promise<void> => {
+      v.host.querySelector<HTMLButtonElement>('[data-action="openPrUrl"]')!.click();
+      await FLUSH();
+      const field = document.querySelector<HTMLInputElement>(".chappa-dialog-input")!;
+      field.value = text;
+      document.querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+      await FLUSH();
+    };
+    await ask("https://example.com/not/a/pr");
+    expect(opened).toEqual([]);
+    expect(d.said).toEqual(["That is not a GitHub or Azure DevOps pull request address."]);
+    await ask(" https://github.com/o/r/pull/9 ");
+    expect(opened).toEqual(["https://github.com/o/r/pull/9"]);
+    v.dispose();
+    v.host.remove();
+  });
+
+  it("without the page there is no Open PR URL… button", () => {
+    const v = new PrsView(deps());
+    expect(v.host.querySelector('[data-action="openPrUrl"]')).toBeNull();
+    v.dispose();
+  });
+});

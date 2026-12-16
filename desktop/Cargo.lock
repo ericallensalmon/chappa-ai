@@ -683,6 +683,7 @@ dependencies = [
  "broker",
  "chappa-ai-mcp",
  "contain",
+ "forge",
  "getrandom 0.3.4",
  "hmac",
  "indexmap 2.14.0",
@@ -1555,6 +1556,21 @@ name = "foreign-types-shared"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
+
+[[package]]
+name = "forge"
+version = "0.1.0"
+dependencies = [
+ "broker",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "stack-core",
+ "tempfile",
+ "tiny_http",
+ "ureq",
+ "url",
+]
 
 [[package]]
 name = "form_urlencoded"
