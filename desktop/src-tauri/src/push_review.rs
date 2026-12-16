@@ -25,14 +25,21 @@
 //!   run only if the worktree still stages to the approved hash, with the
 //!   person's git identity and credentials, from a scratch repository that
 //!   reads no config of the clone's or the worktree's (see
-//!   [`stack_core::push`]). Nothing of it reaches the container.
+//!   [`stack_core::push`]). Nothing of it reaches the container;
+//! - when the change's tree holds agent files (instructions, settings,
+//!   commands an agent started in the worktree follows), the approval also
+//!   covers their hash, computed from the tree's own bytes, and after the
+//!   push the worktree's agent files are trusted when they are exactly
+//!   those ([`crate::agent_files::trust_pushed`]): the person's own
+//!   approved change does not ask twice, and nothing the tree did not hold
+//!   is trusted.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use person_gate::grant::ActionKind;
+use person_gate::grant::{ActionKind, SignedGrant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stack_core::push::{self, FileChange, Pushed, Review, Target};
@@ -132,6 +139,9 @@ pub struct ReviewDto {
     /// agent's or editor's auto-run settings or rules, a CI workflow or
     /// action ([`autorun_changes`]). The page shows them above the patch.
     pub autorun: Vec<String>,
+    /// Approving the push also trusts the agent files the change's tree
+    /// holds, for agents started in the worktree.
+    pub trusts_agent_files: bool,
     pub patch_lines: usize,
     pub page_lines: usize,
 }
@@ -285,6 +295,20 @@ impl PushReviews {
         self.inner().recorded.get(&id).cloned()
     }
 
+    /// Every contained agent's worktree this run of the app made, with its
+    /// clone's shared git folder, as recorded when the agent started.
+    pub fn recorded_worktrees(&self) -> Vec<stack_core::agent_autorun::RecordedWorktree> {
+        self.inner()
+            .recorded
+            .values()
+            .filter_map(|r| r.target.as_ref().ok())
+            .map(|t| stack_core::agent_autorun::RecordedWorktree {
+                worktree: t.worktree.clone(),
+                common: t.common.clone(),
+            })
+            .collect()
+    }
+
     /// The agent `id` asks for a review of its worktree with `message`. A
     /// newer ask replaces a waiting older one of the same agent.
     pub fn ask(
@@ -413,6 +437,14 @@ impl PushReviews {
             reason,
             files: review.files.clone(),
             autorun: autorun_changes(&review.files),
+            trusts_agent_files: crate::agent_files::hash_of_tree(
+                &target,
+                &review.tree,
+                &self.scratch_root(),
+            )
+            .ok()
+            .flatten()
+            .is_some(),
             patch_lines: review.patch.lines().count(),
             page_lines: PAGE_LINES,
         };
@@ -457,14 +489,17 @@ impl PushReviews {
 
     /// The person's "Commit and push" on an open review with `message`:
     /// the worktree is staged again and must still be the reviewed change;
-    /// the security key approves exactly that change and message (through
-    /// `approve`, the gate's check: `Ok` to go ahead); then the commit and
-    /// the push run, and the agent's waiting asks are answered.
+    /// the security key approves exactly that change and message, and the
+    /// agent files its tree holds when it holds any (through `approve`, the
+    /// gate's check: `Ok` to go ahead, with the person's signed approval
+    /// when the gate is on); then the commit and the push run, the
+    /// worktree's agent files are trusted when they are exactly the pushed
+    /// ones, and the agent's waiting asks are answered.
     pub fn push_reviewed(
         &self,
         review_id: &str,
         message: &str,
-        approve: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<(), String>,
+        approve: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<Option<SignedGrant>, String>,
     ) -> Result<Pushed, String> {
         let (id, target, reviewed) = {
             let inner = self.inner();
@@ -480,14 +515,39 @@ impl PushReviews {
         if now.tree != reviewed.tree || now.base != reviewed.base {
             return Err(push::CHANGED.to_owned());
         }
-        let description = gate_description(&agent, &target, now.files.len(), message);
-        approve(&crate::touch_gate::Action {
+        let agent_files = match crate::agent_files::hash_of_tree(&target, &now.tree, &root) {
+            Ok(h) => h,
+            Err(e) => {
+                log::warn!("the pushed tree's agent files were not read: {e}");
+                None
+            }
+        };
+        let folder = crate::agent_files::target(&target.worktree);
+        let content = match &agent_files {
+            Some(af) => crate::agent_files::push_content_hash(&now.hash, &folder, af),
+            None => now.hash.clone(),
+        };
+        let mut description = gate_description(&agent, &target, now.files.len(), message);
+        if agent_files.is_some() {
+            description.push_str(
+                ", and trust the agent files it holds (instructions, settings, commands) for agents started in its worktree",
+            );
+        }
+        let grant = approve(&crate::touch_gate::Action {
             kind: ActionKind::PushReview,
             target: &gate_target(&target),
-            content_hash: &now.hash,
+            content_hash: &content,
             description: &description,
         })?;
-        let pushed = push::push(&target, message, &now.hash, &root)?;
+        let mut pushed = push::push(&target, message, &now.hash, &root)?;
+        if let Some(af) = &agent_files {
+            if let Err(e) = crate::agent_files::trust_pushed(&target.worktree, af, &now.hash, grant)
+            {
+                pushed
+                    .notes
+                    .push(format!("The agent files were not trusted: {e}"));
+            }
+        }
         self.inner().open.remove(review_id);
         self.answer(
             id,
@@ -662,6 +722,13 @@ pub fn push_review_close(window: tauri::Window, review_id: String) -> Result<(),
     Ok(())
 }
 
+/// The person's approval of a push in the window, with what the person
+/// signed (kept with an agent files trust the push gives).
+fn approve_in_window(a: &crate::touch_gate::Action<'_>) -> Result<Option<SignedGrant>, String> {
+    crate::touch_gate::require_signed(a, &crate::touch_gate::Requester::Window, false)
+        .map(|signed| signed.map(|(grant, _)| grant))
+}
+
 /// Commit and push the open review with `message`. Gated: the first answer
 /// is the gate's "touch required" for exactly this change, the window has
 /// the person approve it, then asks again.
@@ -673,7 +740,7 @@ pub async fn push_review_push(
 ) -> Result<Pushed, String> {
     crate::sources::main_window_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        reviews().push_reviewed(&review_id, &message, &crate::touch_gate::require)
+        reviews().push_reviewed(&review_id, &message, &approve_in_window)
     })
     .await
     .map_err(|e| e.to_string())?

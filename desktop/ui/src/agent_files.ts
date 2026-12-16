@@ -1,9 +1,12 @@
-// The webview side of the agent settings trust: a spawn refused because what
-// the folder's agent settings run on their own is not trusted (a session
-// hook, a server, an editor task, a rules file) becomes the trust prompt for
-// that folder, and on Trust (through the security key gate, for exactly the
-// hash the prompt showed) the same launch is tried once more. An agent's
-// refused spawn waits in Needs you, where Review opens the same prompt.
+// The webview side of the agent files trust: a spawn refused because what
+// the folder's agent files hold is not trusted (a session hook, a server, an
+// editor task, an instruction or rules file, a command or skill) becomes the
+// trust prompt for that folder, and on Trust (through the security key gate,
+// for exactly the hash the prompt showed) the same launch is tried once
+// more. Every launch the person starts goes through it: a new agent, a
+// resumed or restarted record, a drafted reply, a source's agent action.
+// An agent's refused spawn waits in Needs you, where Review opens the same
+// prompt.
 
 import * as ipc from "./ipc";
 import type { NeedsYouSection } from "./sources/needs_you";
@@ -11,7 +14,14 @@ import { visibleText } from "./visible";
 
 /** The refusal behind a spawn error, or null when the error is something else. */
 export function parseAgentFilesRefusal(err: unknown): ipc.AgentFilesRefusalDto | null {
-  const text = String(err instanceof Error ? err.message : err);
+  // An Error, a string, or a failure object with a message (a resume's).
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && typeof (err as { message?: unknown }).message === "string"
+        ? (err as { message: string }).message
+        : err;
+  const text = String(message);
   const at = text.indexOf(ipc.AGENT_FILES_REFUSAL);
   if (at < 0) return null;
   try {
@@ -31,9 +41,10 @@ export function parseAgentFilesRefusal(err: unknown): ipc.AgentFilesRefusalDto |
 /** The question above the prompt for `folder`. */
 export function trustQuestion(folder: string): string {
   return (
-    `Trust what agents started in ${visibleText(folder)} run on their own? ` +
+    `Trust what agents started in ${visibleText(folder)} run and follow? ` +
     "Its agent and editor settings run the commands below without asking whenever an agent starts there, " +
-    "and its rules files are instructions the agent follows. Trusting covers exactly what is listed; a change to any of it asks again."
+    "and its instruction, rules, command and skill files are instructions the agent follows. " +
+    "Trusting covers exactly what is listed; a change to any of it asks again."
   );
 }
 
@@ -60,6 +71,33 @@ export async function askAgentFilesTrust(folder: string, flow: AgentFilesFlow): 
   if (!yes) return false;
   await flow.trust(p.folder, p.hash);
   return true;
+}
+
+/** How the window asks about a folder: true once it is trusted as it is
+ *  now. Set once by the window; until then a refusal is passed on as is. */
+let asker: ((folder: string) => Promise<boolean>) | null = null;
+
+export function setAgentFilesAsker(ask: ((folder: string) => Promise<boolean>) | null): void {
+  asker = ask;
+}
+
+/** Run a launch the person started; when it is refused because the folder's
+ *  agent files are not trusted, show that folder's trust prompt and, on
+ *  Trust, run the same launch once more. Cancel, a second refusal or any
+ *  other error is passed on as is. An agent's own spawn is never retried
+ *  here (its refusal waits in Needs you). */
+export async function withAgentFilesTrust<T>(
+  run: () => Promise<T>,
+  ask: ((folder: string) => Promise<boolean>) | null = asker,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    const refusal = parseAgentFilesRefusal(err);
+    if (!refusal || refusal.agentStarted || !ask) throw err;
+    if (!(await ask(refusal.folder))) throw err;
+    return run();
+  }
 }
 
 /** One waiting folder as Needs you lists it. */

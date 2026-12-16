@@ -15,7 +15,7 @@ use person_gate::state::{
 };
 use person_gate::verify::Verification;
 
-const SECURITY_CHANGES: [ActionKind; 10] = [
+const SECURITY_CHANGES: [ActionKind; 11] = [
     ActionKind::ToolArgs,
     ActionKind::ChangeGate,
     ActionKind::BrokerLoosen,
@@ -24,6 +24,7 @@ const SECURITY_CHANGES: [ActionKind; 10] = [
     ActionKind::JobRegistries,
     ActionKind::ModelEndpoints,
     ActionKind::BrokerCredential,
+    ActionKind::AgentFilesSettings,
     ActionKind::ReviewerEndpoint,
     ActionKind::ReviewerPolicy,
 ];

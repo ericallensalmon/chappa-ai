@@ -26,16 +26,29 @@
 //! prompt's changes. A trust covers one hash: a folder that hashes to
 //! anything else at the next spawn asks again, so content that changes
 //! between the approval and the spawn is never started on that approval.
+//!
+//! A trust also comes from the person's approval of a contained agent's
+//! push ([`trust_pushed`]): the approval's hash covers the agent files of
+//! the pushed tree as well ([`push_content_hash`], computed from the tree's
+//! own bytes by [`hash_of_tree`]), and the worktree is trusted only when
+//! its files after the push hash to exactly that. The record keeps the
+//! signed push approval, checked again at every spawn: a record naming
+//! another hash than the approval covered counts for nothing.
+//!
+//! Every exception that lets a change through without asking is a setting
+//! ([`Exemptions`]), off unless the person turned it on with the key; a
+//! stored value without the person's signed grant for exactly it counts as
+//! off.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use person_gate::grant::ActionKind;
+use person_gate::grant::{ActionKind, SignedGrant};
 use serde::{Deserialize, Serialize};
-use stack_core::agent_autorun::{AutorunSet, ConfigState};
-use stack_core::gate_store::{for_dir, Scope};
+use stack_core::agent_autorun::{AutorunSet, ConfigState, Options};
+use stack_core::gate_store::{for_dir, GateProject, Scope};
 use stack_core::trust::{PromptCommand, PromptEnv, RunWhen};
 
 use crate::caller::Caller;
@@ -63,10 +76,145 @@ pub const STALE: &str = "changed after the prompt was shown";
 /// The heading of the files the settings name.
 pub const SCRIPTS_WHAT: &str = "Files the agent settings run";
 
-/// The stored trust: only the hash.
+/// The record the exceptions are kept in (app-private gate storage).
+pub const EXEMPTIONS_RECORD: &str = "agent-files-exemptions";
+/// What the exceptions' grant is for.
+pub const EXEMPTIONS_TARGET: &str = "agent-files-exemptions";
+
+/// The stored trust: the hash, and when it came from an approved push,
+/// that approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TrustRecord {
     hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pushed: Option<PushedProof>,
+}
+
+/// The person's approval of a push whose tree held the trusted agent
+/// files: the push review's hash and the signed approval over
+/// [`push_content_hash`] of it, the folder and the trusted hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushedProof {
+    pub review: String,
+    pub grant: SignedGrant,
+}
+
+/// The exceptions to the agent files trust: each lets a kind of change
+/// start agents without asking. All off by default; one counts only with
+/// the person's signed grant for exactly the stored value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Exemptions {
+    /// The permission lists of a local settings file the repository does
+    /// not track (where an agent records the person's "always allow"
+    /// answers) are left out of the hash.
+    pub untracked_local_lists: bool,
+}
+
+impl Exemptions {
+    /// What a grant for this value covers.
+    pub fn hash(&self) -> String {
+        crate::touch_gate::content_hash(&("agent-files-exemptions", self))
+    }
+
+    /// Whether `self` lets through something `other` does not.
+    pub fn loosens(&self, other: &Exemptions) -> bool {
+        self.untracked_local_lists && !other.untracked_local_lists
+    }
+
+    fn words(&self) -> String {
+        if self.untracked_local_lists {
+            "Don't ask about allow/deny edits in untracked local agent settings".to_owned()
+        } else {
+            "Ask about every agent file change".to_owned()
+        }
+    }
+}
+
+/// The exceptions as stored (an unreadable record reads as all off).
+pub fn stored_exemptions(store: &GateProject) -> Exemptions {
+    store
+        .read::<Exemptions>(Scope::Project, EXEMPTIONS_RECORD)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The exceptions that count: all off, unless the stored value carries
+/// the person's signed grant for exactly it (`granted`).
+pub fn effective_exemptions(
+    stored: Exemptions,
+    granted: &dyn Fn(ActionKind, &str, &str) -> bool,
+) -> Exemptions {
+    if stored == Exemptions::default()
+        || !granted(
+            ActionKind::AgentFilesSettings,
+            EXEMPTIONS_TARGET,
+            &stored.hash(),
+        )
+    {
+        return Exemptions::default();
+    }
+    stored
+}
+
+/// Change the exceptions to `new`. Turning one on asks the person's key
+/// (`require`) for exactly the new value; turning them off asks nothing,
+/// and the grant of the value left is dropped, so turning it on again needs
+/// the key again.
+pub fn set_exemptions(
+    store: &GateProject,
+    require: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<(), String>,
+    granted: &dyn Fn(ActionKind, &str, &str) -> bool,
+    new: Exemptions,
+) -> Result<(), String> {
+    let stored = stored_exemptions(store);
+    let now = effective_exemptions(stored, granted);
+    if new.loosens(&now) {
+        require(&crate::touch_gate::Action {
+            kind: ActionKind::AgentFilesSettings,
+            target: EXEMPTIONS_TARGET,
+            content_hash: &new.hash(),
+            description: &format!("Agent files: {}", new.words()),
+        })?;
+    }
+    store
+        .write(Scope::Project, EXEMPTIONS_RECORD, &new)
+        .map_err(|e| e.to_string())?;
+    if stored != new && stored != Exemptions::default() {
+        crate::touch_gate::forget(
+            ActionKind::AgentFilesSettings,
+            EXEMPTIONS_TARGET,
+            &stored.hash(),
+        );
+    }
+    Ok(())
+}
+
+fn app_store() -> Result<GateProject, String> {
+    stack_core::gate_store::GateStore::installed()
+        .map(|s| s.app())
+        .map_err(|e| e.to_string())
+}
+
+/// The exceptions that count now.
+pub fn exemptions() -> Exemptions {
+    app_store()
+        .map(|s| effective_exemptions(stored_exemptions(&s), &crate::touch_gate::granted))
+        .unwrap_or_default()
+}
+
+/// What the person's approval of a push covers when its tree holds agent
+/// files: the push review's hash, the folder those files are trusted for,
+/// and their hash.
+pub fn push_content_hash(review: &str, folder_target: &str, agent_files: &str) -> String {
+    crate::touch_gate::content_hash(&(
+        "push review with agent files",
+        review,
+        folder_target,
+        agent_files,
+    ))
 }
 
 /// The settings files' texts as trusted, with the hash they were trusted
@@ -93,9 +241,20 @@ pub fn folders_for(dir: &Path) -> Vec<PathBuf> {
     stack_core::agent_autorun::chain(dir, crate::start_folder::home_dir().as_deref())
 }
 
-/// The set of what an agent started in `dir` runs on its own, as it is now.
+/// The set of what an agent started in `dir` runs on its own, as it is now,
+/// read under the exceptions that count now. In a contained agent's
+/// worktree whether a file is tracked is read only from the git folder the
+/// app recorded for it, never from what the worktree's `.git` says now.
 pub fn set_for(dir: &Path) -> AutorunSet {
-    AutorunSet::collect(&folders_for(dir))
+    let recorded = crate::push_review::reviews().recorded_worktrees();
+    AutorunSet::collect_with(
+        &folders_for(dir),
+        &Options {
+            exempt_untracked_local_lists: exemptions().untracked_local_lists,
+            recorded: &recorded,
+            ..Options::default()
+        },
+    )
 }
 
 /// The grant target of `dir`'s trust: its canonical path.
@@ -103,24 +262,38 @@ pub fn target(dir: &Path) -> String {
     crate::touch_gate::project_target(dir)
 }
 
-/// The hash the store records as trusted for `dir`, if any.
-fn recorded(dir: &Path) -> Option<String> {
+/// The store's trust record for `dir`, if any.
+fn record_of(dir: &Path) -> Option<TrustRecord> {
     for_dir(dir)
         .ok()?
         .read::<TrustRecord>(Scope::Project, TRUST_RECORD)
         .ok()
         .flatten()
-        .map(|r| r.hash)
+}
+
+/// Whether a record's hash counts for `dir`: the person's signed grant for
+/// exactly that hash (while the security key gate is on), or the approved
+/// push it keeps covers exactly that hash for exactly this folder.
+fn counts(dir: &Path, r: &TrustRecord) -> bool {
+    let target = target(dir);
+    if crate::touch_gate::granted(ActionKind::TrustAgentFiles, &target, &r.hash) {
+        return true;
+    }
+    r.pushed.as_ref().is_some_and(|p| {
+        let content = push_content_hash(&p.review, &target, &r.hash);
+        p.grant.grant.kind == ActionKind::PushReview
+            && p.grant.grant.content_hash == content
+            && crate::touch_gate::record_grant_counts(&p.grant, ActionKind::PushReview, &content)
+    })
 }
 
 /// Whether `hash` is `dir`'s trusted set: the store's record names it and,
-/// while the security key gate is on, the person's signed grant for
-/// exactly that hash still verifies. The record alone is a file anything
-/// running as the person can write; the grant is signed by a key it does
-/// not hold.
+/// while the security key gate is on, the person's signed approval of
+/// exactly that hash still verifies ([`counts`]). The record alone is a
+/// file anything running as the person can write; the approval is signed
+/// by a key it does not hold.
 pub fn trusted(dir: &Path, hash: &str) -> bool {
-    recorded(dir).is_some_and(|r| r == hash)
-        && crate::touch_gate::granted(ActionKind::TrustAgentFiles, &target(dir), hash)
+    record_of(dir).is_some_and(|r| r.hash == hash && counts(dir, &r))
 }
 
 /// The refusal of a spawn in `dir` whose set hashes to `hash`.
@@ -227,12 +400,30 @@ fn content_of(set: &AutorunSet) -> PromptContent {
 /// packed, and each settings and rules file's text: in full at a first
 /// trust, as a diff against the text trusted last otherwise.
 pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
-    let had = recorded(dir);
-    let trusted = had
-        .as_deref()
-        .filter(|h| crate::touch_gate::granted(ActionKind::TrustAgentFiles, &target(dir), h));
+    let record = record_of(dir);
+    let had = record.as_ref().map(|r| r.hash.clone());
+    let trusted = record
+        .as_ref()
+        .filter(|r| counts(dir, r))
+        .map(|r| r.hash.as_str());
     let baseline = trusted.is_some();
     let mut notes = Vec::new();
+    if let Some(r) = set.refusal() {
+        notes.push(PromptNote {
+            warn: true,
+            text: format!(
+                "This folder's agent files cannot be trusted: {r}. Nothing is left out of a trust, so agents cannot start here until the folder holds less (or start them in a smaller folder)."
+            ),
+        });
+    }
+    for (at, why) in set.not_covered() {
+        notes.push(PromptNote {
+            warn: true,
+            text: format!(
+                "{at} imports a file {why}: not covered by this trust, so a change to it does not ask again."
+            ),
+        });
+    }
     if let Some(r) = set.scripts().refusal() {
         notes.push(PromptNote {
             warn: true,
@@ -348,6 +539,9 @@ pub fn confirm(
             crate::roots::display(dir),
         ));
     }
+    if let Some(r) = set.refusal() {
+        return Err(format!("This folder's agent files cannot be trusted: {r}."));
+    }
     if let Some(r) = set.scripts().refusal() {
         return Err(format!(
             "This content cannot be trusted: the files the agent settings run: {r}."
@@ -359,7 +553,7 @@ pub fn confirm(
         target: &target(dir),
         content_hash: &hash,
         description: &format!(
-            "Trust what agents started in \"{}\" run on their own (the hooks, servers, tasks and rules of its agent settings)",
+            "Trust what agents started in \"{}\" run and follow (the hooks, servers, tasks, instructions, rules, commands and skills of its agent files)",
             crate::touch_gate::prompt_part(&shown_dir)
         ),
     })?;
@@ -368,9 +562,105 @@ pub fn confirm(
             g.write(
                 Scope::Project,
                 TRUST_RECORD,
-                &TrustRecord { hash: hash.clone() },
+                &TrustRecord {
+                    hash: hash.clone(),
+                    pushed: None,
+                },
             )
         })
+        .map_err(|e| format!("the trust was not recorded: {e}"))?;
+    keep(dir, &set, &hash);
+    asks().remove_folder(dir);
+    Ok(())
+}
+
+// ---- trust from an approved push ------------------------------------------------
+
+/// A scratch folder, removed when dropped.
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The hash of the agent files `t`'s worktree would hold if it held exactly
+/// `tree` (a tree of its clone): the files the worktree's set reads now are
+/// written from the tree's own bytes into a scratch folder and read there,
+/// so nothing the tree does not hold is in it (an ignored or untracked file
+/// in the worktree is missing there, and its absence is in the hash). A
+/// local settings file counts as tracked when the tree holds it. `None`
+/// when the tree holds no agent files or the set read there cannot be
+/// trusted.
+pub fn hash_of_tree(
+    t: &stack_core::push::Target,
+    tree: &str,
+    scratch_root: &Path,
+) -> Result<Option<String>, String> {
+    let disk = set_for(&t.worktree);
+    let keys: Vec<String> = disk
+        .read_keys()
+        .into_iter()
+        .filter(|k| !k.starts_with("../") && !k.ends_with('/'))
+        .collect();
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(scratch_root).map_err(|e| e.to_string())?;
+    let name = crate::control_http::random_hex(12).map_err(|e| e.to_string())?;
+    let dir = ScratchDir(scratch_root.join(format!("agent-files-{name}")));
+    std::fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
+    let written = stack_core::push::write_tree_files(t, tree, &keys, scratch_root, &dir.0)?;
+    let present: std::collections::BTreeSet<String> = written.into_iter().collect();
+    let tracked = |p: &str| present.contains(p);
+    let set = AutorunSet::collect_with(
+        std::slice::from_ref(&dir.0),
+        &Options {
+            exempt_untracked_local_lists: exemptions().untracked_local_lists,
+            tracked: Some(&tracked),
+            ..Options::default()
+        },
+    );
+    if set.is_empty() || set.refusal().is_some() || set.scripts().refusal().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(set.hash()))
+}
+
+/// After the person's approved push of `dir` (a contained agent's
+/// worktree): trust its agent files when they hash to exactly `expected`,
+/// the hash the approval covered ([`hash_of_tree`] of the pushed tree),
+/// keeping `grant` (the signed approval of the push review `review`) as the
+/// proof. A worktree whose files differ from the pushed tree's (a file the
+/// tree did not hold, a change since) is not trusted and asks at the next
+/// spawn as usual.
+pub fn trust_pushed(
+    dir: &Path,
+    expected: &str,
+    review: &str,
+    grant: Option<SignedGrant>,
+) -> Result<(), String> {
+    let set = set_for(dir);
+    let hash = set.hash();
+    if hash != expected {
+        return Err(
+            "the worktree's agent files are not exactly the pushed ones; agents started there ask first"
+                .to_owned(),
+        );
+    }
+    if set.refusal().is_some() || set.scripts().refusal().is_some() {
+        return Err("the worktree's agent files cannot be trusted".to_owned());
+    }
+    let record = TrustRecord {
+        hash: hash.clone(),
+        pushed: grant.map(|grant| PushedProof {
+            review: review.to_owned(),
+            grant,
+        }),
+    };
+    for_dir(dir)
+        .and_then(|g| g.write(Scope::Project, TRUST_RECORD, &record))
         .map_err(|e| format!("the trust was not recorded: {e}"))?;
     keep(dir, &set, &hash);
     asks().remove_folder(dir);
@@ -549,6 +839,44 @@ pub async fn confirm_agent_files_trust(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Settings ▸ Security ▸ Agent files: the exceptions as stored and the
+/// ones that count.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExemptionsDto {
+    pub stored: Exemptions,
+    pub effective: Exemptions,
+}
+
+#[tauri::command]
+pub fn agent_files_exemptions(window: tauri::Window) -> Result<ExemptionsDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let store = app_store()?;
+    let stored = stored_exemptions(&store);
+    Ok(ExemptionsDto {
+        stored,
+        effective: effective_exemptions(stored, &crate::touch_gate::granted),
+    })
+}
+
+/// Gated when it turns an exception on: the first answer is the gate's
+/// "touch required", the window has the person approve, then asks again.
+#[tauri::command]
+pub fn set_agent_files_exemptions(
+    window: tauri::Window,
+    exemptions: Exemptions,
+) -> Result<ExemptionsDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let store = app_store()?;
+    set_exemptions(
+        &store,
+        &crate::touch_gate::require,
+        &crate::touch_gate::granted,
+        exemptions,
+    )?;
+    agent_files_exemptions(window)
 }
 
 #[tauri::command]
