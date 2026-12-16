@@ -79,6 +79,19 @@ export function whereText(r: Pick<ipc.PushReviewDto, "branch" | "remoteName" | "
   return `${visibleText(r.branch)} → ${visibleText(r.remoteName)} (${visibleText(r.remote)}), on ${r.base.slice(0, 8)}`;
 }
 
+/** The warning that leads a review whose change touches files that run on
+ *  their own once it lands (agent or editor auto-run settings, rules, CI
+ *  workflows), or null when it touches none. */
+export function autorunWarning(paths: readonly string[] | undefined): string | null {
+  if (!paths || paths.length === 0) return null;
+  const n = paths.length;
+  return (
+    `This change touches ${n} file${n === 1 ? "" : "s"} that run${n === 1 ? "s" : ""} on ${n === 1 ? "its" : "their"} own once it lands: ` +
+    "an agent's or editor's auto-run settings or rules run when the next agent starts or the folder opens, a CI workflow runs on the push. " +
+    "Read these before anything else."
+  );
+}
+
 /** A patch line's kind, for its colour. */
 export function lineKind(line: string): "add" | "del" | "hunk" | "meta" | "ctx" {
   if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) {
@@ -98,6 +111,8 @@ const CSS = `
 .chappa-pr-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:12px 32px 24px;}
 .chappa-pr-h{margin:0;font-weight:600;font-size:var(--ui-size-caption);color:var(--ui-text-muted);text-transform:uppercase;letter-spacing:.04em;}
 .chappa-pr-meta{color:var(--ui-text-muted);overflow-wrap:anywhere;}
+.chappa-pr-autorun{padding:8px 10px;border:1px solid var(--ui-danger);border-radius:var(--ui-radius-md);color:var(--ui-danger);overflow-wrap:anywhere;}
+.chappa-pr-autorun-path{font-family:var(--ui-font-mono);}
 .chappa-pr-reason{color:var(--ui-text-muted);font-style:italic;overflow-wrap:anywhere;}
 .chappa-pr-message,.chappa-pr-note{width:100%;box-sizing:border-box;min-height:72px;resize:vertical;font:var(--ui-size-body) var(--ui-font-mono);background:var(--ui-bg-control);color:var(--ui-text);border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);padding:6px 8px;}
 .chappa-pr-files{display:flex;flex-direction:column;gap:2px;font-family:var(--ui-font-mono);}
@@ -252,6 +267,18 @@ export class PushReviewPage {
       const reason = el("div", "chappa-pr-reason", `The agent says (its own words): ${visibleText(r.reason)}`);
       reason.dataset.role = "reason";
       this.body.appendChild(reason);
+    }
+
+    // Files that run on their own once the change lands lead the page,
+    // above the message and the patch.
+    const warning = autorunWarning(r.autorun);
+    if (warning) {
+      const box = el("div", "chappa-pr-autorun");
+      box.dataset.role = "autorun";
+      box.setAttribute("role", "alert");
+      box.appendChild(el("div", "", warning));
+      for (const p of r.autorun ?? []) box.appendChild(el("div", "chappa-pr-autorun-path", visibleText(p)));
+      this.body.appendChild(box);
     }
 
     this.body.appendChild(el("h3", "chappa-pr-h", "Commit message"));

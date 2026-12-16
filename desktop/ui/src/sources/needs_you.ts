@@ -8,6 +8,9 @@
 //    approval window, as its notification does, and nothing opens it unasked;
 //  - contained agents asking the person to commit and push their work: one
 //    row each, its click (and its "Review and push") opening the review page;
+//  - folders where an agent's spawn was refused because what their agent
+//    settings run on their own is not trusted: one row each, with Review
+//    (the folder's trust prompt);
 //  - terminals and agents that want the user: the attention the rail and the
 //    dashboard already derive (an agent waiting or a program reporting
 //    `blocked` outranks a bell; `done` / `failed` sit at bell rank until the
@@ -35,6 +38,7 @@
 // is listed but not counted: a stray `\a` should not keep a number on the
 // rail.
 
+import { agentFilesSection, type AgentFilesRow } from "../agent_files";
 import { attentionText, type CardAttention } from "../dashboard";
 import { NOT_LOADED, shortReason, whereText } from "../file_problems";
 import type * as ipc from "../ipc";
@@ -88,7 +92,7 @@ export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "agentFiles";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -159,6 +163,8 @@ export interface NeedsYouInput {
   fileProblems?: FileProblemRow[];
   /** Agents asking the person to review and push their work. */
   pushReviews?: readonly PushReviewRow[];
+  /** Folders whose agent settings refused an agent's spawn. */
+  agentFiles?: readonly AgentFilesRow[];
 }
 
 /** One agent's ask to review and push its work, as Needs you lists it. */
@@ -429,6 +435,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   if (broker) sections.push(broker);
   const pushes = pushReviewSection(input.pushReviews ?? []);
   if (pushes) sections.push(pushes);
+  const agentFiles = agentFilesSection(input.agentFiles ?? []);
+  if (agentFiles) sections.push(agentFiles);
 
   const settingsFiles = agentSettingsSection(input.agentSettings ?? []);
   if (settingsFiles) sections.push(settingsFiles);

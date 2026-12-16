@@ -9,6 +9,11 @@
 //!   [`crate::start_folder`]), then the
 //!   data-safety and secret-scan checks (the person may launch past an
 //!   unfinished scan from the app's own dialog).
+//! - **Every agent** (the person's or an agent's, on the host or in a
+//!   container) starts only where what the folder's agent settings run on
+//!   their own is trusted as it hashes now ([`crate::agent_files`]); the
+//!   person's launch turns the refusal into its trust prompt, an agent's
+//!   waits for the person in Needs you.
 //! - **Anything an agent starts**, terminal or agent alike, must start
 //!   inside the calling agent's own project roots (with no folder named it
 //!   starts in that project's root; an agent with no project must name a
@@ -187,6 +192,11 @@ impl SpawnGate for AppSpawnGate {
         let Some(dir) = cwd.as_deref() else {
             return Ok(GateOutcome::default());
         };
+        // Every agent, whoever starts it and wherever it runs, starts only
+        // where what its settings run on their own is trusted as it is now.
+        if matches!(req.kind, SpawnKind::Agent { .. }) {
+            crate::agent_files::check_spawn(dir, req.caller)?;
+        }
         crate::data_safety::check_launch(&self.projects.sources(), dir)?;
         let container = matches!(req.kind, SpawnKind::Agent { container: true });
         let notice = if container {
@@ -220,14 +230,15 @@ impl SpawnGate for AppSpawnGate {
     }
 }
 
-/// The HTTP status for a gate refusal: a blocked folder is a conflict
-/// (409), a folder outside the allowed roots or another project is
+/// The HTTP status for a gate refusal: a blocked folder or one whose
+/// agent settings are not trusted is a conflict (409), a folder outside the allowed roots or another project is
 /// forbidden (403), an unknown project 404.
 pub fn refusal_status(err: &str) -> u16 {
     if err.starts_with("no such") {
         404
     } else if crate::data_safety::is_refusal(err)
         || err.starts_with(crate::secret_scan::BLOCK_PREFIX)
+        || err.starts_with(crate::agent_files::REFUSAL_PREFIX)
     {
         409
     } else if err.starts_with("refused") {
@@ -255,6 +266,14 @@ mod tests {
             409
         );
         assert_eq!(refusal_status(&other_project_refusal(3, Some(1))), 403);
+        assert_eq!(
+            refusal_status(&crate::agent_files::refusal(
+                Path::new("/srv/app"),
+                "ab",
+                true
+            )),
+            409
+        );
         assert_eq!(refusal_status("no such project: 9"), 404);
         assert_eq!(refusal_status("pty spawn failed"), 500);
         let pass = GatePass::issue(Some(PathBuf::from("/srv/app")), &Caller::Person);
