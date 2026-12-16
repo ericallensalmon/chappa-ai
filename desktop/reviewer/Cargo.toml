@@ -1,0 +1,26 @@
+[package]
+name = "reviewer"
+version = "0.1.0"
+description = "Optional change reviewer: a model reads a change as quoted, untrusted data and can only add concerns beside the fixed checks"
+edition = "2021"
+rust-version = "1.90"
+
+# Headless and testable on every OS: the prompt, the verdict's validation,
+# the merge with the fixed checks' findings and the one HTTP request to an
+# OpenAI-compatible chat endpoint. The app keeps the settings, the API key
+# and the person's approval of the endpoint.
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# The per-request marker nonce, from the OS random source.
+getrandom = "0.3"
+# The endpoint's address is parsed, never pasted into a request by hand.
+url = "2"
+# The request: blocking, rustls, roots from the OS store, no redirect
+# followed. Already in the tree for the credential broker.
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
+
+[dev-dependencies]
+# A loopback server stands in for the model endpoint.
+tiny_http = "0.12"

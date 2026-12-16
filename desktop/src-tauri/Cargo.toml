@@ -52,6 +52,8 @@ forge = { path = "../forge" }
 # Contained agents: the container plan, the gateway's app side, the
 # stand-ins.
 contain = { path = "../contain" }
+# The optional change reviewer: its prompt, its verdict and its request.
+reviewer = { path = "../reviewer" }
 # A project's `broker:` section is kept as written until the broker parses
 # it. Already in the dependency tree.
 serde_yaml = "0.9"
