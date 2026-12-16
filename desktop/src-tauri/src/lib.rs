@@ -23,6 +23,7 @@ pub mod broker_app;
 mod build_commit;
 pub mod build_info;
 pub mod caller;
+pub mod change_reviewer;
 mod commands;
 pub mod contained;
 pub mod control_http;
@@ -540,6 +541,12 @@ pub fn run() {
         contained::start_podman_machine,
         model_endpoints::model_endpoints,
         model_endpoints::set_model_endpoints,
+        change_reviewer::change_reviewer,
+        change_reviewer::set_change_reviewer,
+        change_reviewer::set_change_reviewer_key,
+        change_reviewer::clear_change_reviewer_key,
+        change_reviewer::set_change_reviewer_policy,
+        change_reviewer::test_change_reviewer,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,
@@ -697,6 +704,12 @@ pub fn run() {
         contained::start_podman_machine,
         model_endpoints::model_endpoints,
         model_endpoints::set_model_endpoints,
+        change_reviewer::change_reviewer,
+        change_reviewer::set_change_reviewer,
+        change_reviewer::set_change_reviewer_key,
+        change_reviewer::clear_change_reviewer_key,
+        change_reviewer::set_change_reviewer_policy,
+        change_reviewer::test_change_reviewer,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,

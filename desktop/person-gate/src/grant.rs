@@ -66,10 +66,14 @@ pub enum ActionKind {
     /// One run of a custom stack action an agent asked for (one whose
     /// definition lets agents ask), over exactly that call.
     AgentStackAction,
+    /// Send changes to this model endpoint for an advisory review (its
+    /// address and model): the diffs the person is asked about leave the
+    /// computer for it.
+    ReviewerEndpoint,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 18] = [
+    pub const ALL: [ActionKind; 19] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -88,6 +92,7 @@ impl ActionKind {
         ActionKind::BrokerCredential,
         ActionKind::PushReview,
         ActionKind::AgentStackAction,
+        ActionKind::ReviewerEndpoint,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -110,13 +115,15 @@ impl ActionKind {
             ActionKind::BrokerCredential => "broker-credential",
             ActionKind::PushReview => "push-review",
             ActionKind::AgentStackAction => "agent-stack-action",
+            ActionKind::ReviewerEndpoint => "reviewer-endpoint",
         }
     }
 
     /// Whether approving this weakens a protection: it lets agents or jobs
     /// reach further than before (more outside services, more tool
-    /// arguments, host jobs, host folders, registries, model servers) or
-    /// changes the gate itself (keys, settings, off). These need the key's
+    /// arguments, host jobs, host folders, registries, model servers), sends
+    /// the person's changes somewhere new (a reviewer endpoint) or changes
+    /// the gate itself (keys, settings, off). These need the key's
     /// PIN or fingerprint as well as a touch. Everything else is an
     /// everyday approval of one thing the person is looking at (trusting
     /// content they reviewed, acknowledging a finding, one call, one job,
@@ -143,7 +150,8 @@ impl ActionKind {
             | ActionKind::JobMounts
             | ActionKind::JobRegistries
             | ActionKind::ModelEndpoints
-            | ActionKind::BrokerCredential => true,
+            | ActionKind::BrokerCredential
+            | ActionKind::ReviewerEndpoint => true,
         }
     }
 
@@ -170,6 +178,7 @@ impl ActionKind {
             ActionKind::BrokerCredential => "Change a credential the credential broker holds",
             ActionKind::PushReview => "Commit and push an agent's work as you",
             ActionKind::AgentStackAction => "Run a stack action an agent asked for",
+            ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
         }
     }
 }

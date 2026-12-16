@@ -48,8 +48,8 @@ export function pinText(platform: ipc.GateStatusDto["platform"] | undefined): st
   const base =
     "Everyday approvals (trusting a project, source or stack, acknowledging findings, approving a call, a job " +
     "or a move) take a touch of the security key. Security changes (letting agents or jobs reach further: " +
-    "outside services, tool arguments, host jobs and folders, registries, model servers; and changing this " +
-    "gate) also ask for the key's PIN, in the system's dialog. \"Always\" asks for the PIN every time; " +
+    "outside services, tool arguments, host jobs and folders, registries, model servers; sending changes to a " +
+    "reviewer endpoint; and changing this gate) also ask for the key's PIN, in the system's dialog. \"Always\" asks for the PIN every time; " +
     "decisions approved with a touch only are then asked again. Going back to \"Only for security changes\" " +
     "is itself a security change.";
   if (platform === "windows") return `${base} Windows Hello always verifies you, whichever is chosen.`;

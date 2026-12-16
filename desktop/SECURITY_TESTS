@@ -1117,6 +1117,32 @@ a_kept_copy_of_the_workspace_files_text_never_grants_trust
 the_project_prompt_shows_the_files_own_lines_from_the_text_kept_when_trusted
 the_kept_content_lists_the_stack_runners_and_the_files_the_prompt_shows
 
+# The change reviewer: the repository's text reaches the model only as
+# marked, numbered data it cannot close early; the request offers no tools;
+# a verdict counts only in exactly its shape, its references checked; every
+# failure is "not reviewed"; the review can only add to the fixed findings;
+# the endpoint counts only under the person's grant over exactly it, and
+# its key stays with its origin.
+the_repository_data_sits_between_markers_carrying_a_fresh_nonce
+marker_text_inside_the_repository_data_is_escaped
+every_diff_line_is_numbered_and_numbers_map_to_their_file
+a_change_too_large_is_cut_and_the_cut_is_said_in_the_prompt_and_the_outcome
+the_request_carries_no_tools_and_asks_for_the_verdict_schema
+plain_http_stays_on_the_local_network_and_no_credentials_ride_in_the_address
+the_chat_address_and_the_key_account_follow_the_base
+a_verdict_of_any_other_shape_is_not_a_review
+a_refusal_is_not_a_review
+unknown_file_and_line_references_are_dropped_and_counted
+the_overall_view_is_never_milder_than_its_concerns
+every_failure_is_not_reviewed_and_never_clean
+an_endpoint_that_does_not_answer_in_time_is_not_reviewed
+the_outcome_carries_the_cut
+combining_a_review_with_the_fixed_findings_only_adds
+an_injected_instruction_to_report_no_issues_cannot_clear_a_fixed_finding
+a_reviewer_endpoint_counts_only_with_the_persons_grant_over_exactly_it
+sending_changes_to_a_reviewer_endpoint_needs_the_persons_key_for_exactly_it
+the_reviewer_api_key_is_kept_for_its_endpoints_origin_only
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1404,6 +1430,11 @@ the clipboard is read only by the start work from text action and a terminal's P
 shows each item the text names with its source and its link host first, and opens nothing by itself
 is unbound until the person sets one
 refuses the app's own chords and the copy and paste keys
+
+# The change reviewer's settings: a missing review never reads as clean,
+# and the API key is sent once and never shown again.
+a missing review always reads as not reviewed, never as clean
+sends the key once, clears the field, and never shows it again
 
 [node]
 gh missing gives an empty list and one clear error
