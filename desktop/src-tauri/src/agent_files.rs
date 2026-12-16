@@ -414,6 +414,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             text: format!(
                 "This folder's agent files cannot be trusted: {r}. Nothing is left out of a trust, so agents cannot start here until the folder holds less (or start them in a smaller folder)."
             ),
+            file: None,
         });
     }
     for (at, why) in set.not_covered() {
@@ -422,6 +423,7 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             text: format!(
                 "{at} imports a file {why}: not covered by this trust, so a change to it does not ask again."
             ),
+            file: None,
         });
     }
     if let Some(r) = set.scripts().refusal() {
