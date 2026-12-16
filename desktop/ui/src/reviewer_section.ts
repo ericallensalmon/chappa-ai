@@ -181,7 +181,7 @@ export class ReviewerSection {
     this.modelInput.dataset.field = "reviewerModel";
     section.card.appendChild(settingsRow("Model", this.modelInput));
 
-    this.saveButton = button("Save endpoint", "saveReviewerEndpoint");
+    this.saveButton = button("Apply endpoint", "saveReviewerEndpoint");
     this.saveButton.addEventListener("click", () => void this.saveEndpoint());
     const saveRow = settingsRow(
       "Approve the endpoint",
@@ -201,7 +201,7 @@ export class ReviewerSection {
     this.keyInput.placeholder = "API key (optional)";
     this.keyInput.style.cssText = `${INPUT_CSS}width:180px;`;
     this.keyInput.dataset.field = "reviewerKey";
-    const keySave = button("Save key", "saveReviewerKey");
+    const keySave = button("Store key", "saveReviewerKey");
     keySave.addEventListener("click", () => void this.saveKey());
     const keyClear = button("Forget key", "clearReviewerKey");
     keyClear.addEventListener("click", () => void this.clearKey());
@@ -236,7 +236,7 @@ export class ReviewerSection {
     this.policyInput.spellcheck = false;
     this.policyInput.style.cssText = TEXTAREA_CSS;
     this.policyInput.dataset.field = "reviewerPolicy";
-    const policySave = button("Save policy", "saveReviewerPolicy");
+    const policySave = button("Apply policy", "saveReviewerPolicy");
     policySave.addEventListener("click", () => void this.savePolicy(this.policyInput.value));
     const policyReset = button("Reset to default", "resetReviewerPolicy");
     policyReset.addEventListener("click", () => void this.savePolicy(null));
