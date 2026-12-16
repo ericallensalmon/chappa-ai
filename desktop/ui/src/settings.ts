@@ -19,6 +19,13 @@ import type { TextStyle } from "./term/renderer";
 import * as ipc from "./ipc";
 import { clampDensity, clampThemeChoice } from "./theme";
 import { clampSidebarOrder, clampSidebarShows } from "./rail_split";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  clampNavBarPosition,
+  clampSectionOrder,
+  clampSidebarSide,
+  clampSidebarWidth,
+} from "./layout";
 
 export type ShellProfile = ipc.ShellProfileDto;
 export type Settings = ipc.SettingsDto;
@@ -219,6 +226,12 @@ export function defaultSettings(): Settings {
     sidebarShows: "both",
     sidebarOrder: "projects-first",
     sidebarHideIdleProjects: true,
+    // Icon bar and sidebar on the left, the sidebar at its built-in width
+    // and section order (matches `project_model`).
+    navBarPosition: "left",
+    sidebarSide: "left",
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+    sidebarSectionOrder: [],
   };
 }
 
@@ -417,6 +430,10 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     sidebarOrder: clampSidebarOrder(s.sidebarOrder),
     // Default TRUE: only an explicit false brings the idle rows back.
     sidebarHideIdleProjects: s.sidebarHideIdleProjects !== false,
+    navBarPosition: clampNavBarPosition(s.navBarPosition),
+    sidebarSide: clampSidebarSide(s.sidebarSide),
+    sidebarWidth: clampSidebarWidth(s.sidebarWidth),
+    sidebarSectionOrder: clampSectionOrder(s.sidebarSectionOrder),
   };
 }
 
@@ -480,7 +497,11 @@ export class SettingsStore {
   /** The current canonical settings (a copy — subscribers must not mutate the
    *  store's own object). */
   get(): Settings {
-    return { ...this.current, shellProfiles: this.current.shellProfiles.map((p) => ({ ...p })) };
+    return {
+      ...this.current,
+      shellProfiles: this.current.shellProfiles.map((p) => ({ ...p })),
+      sidebarSectionOrder: [...this.current.sidebarSectionOrder],
+    };
   }
 
   /** Boot load. A failure (not in Tauri, config unreadable) is not an error:
