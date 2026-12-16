@@ -242,12 +242,16 @@ pub fn folders_for(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The set of what an agent started in `dir` runs on its own, as it is now,
-/// read under the exceptions that count now.
+/// read under the exceptions that count now. In a contained agent's
+/// worktree whether a file is tracked is read only from the git folder the
+/// app recorded for it, never from what the worktree's `.git` says now.
 pub fn set_for(dir: &Path) -> AutorunSet {
+    let recorded = crate::push_review::reviews().recorded_worktrees();
     AutorunSet::collect_with(
         &folders_for(dir),
         &Options {
             exempt_untracked_local_lists: exemptions().untracked_local_lists,
+            recorded: &recorded,
             ..Options::default()
         },
     )
@@ -611,7 +615,7 @@ pub fn hash_of_tree(
         &Options {
             exempt_untracked_local_lists: exemptions().untracked_local_lists,
             tracked: Some(&tracked),
-            walk_entries_cap: None,
+            ..Options::default()
         },
     );
     if set.is_empty() || set.refusal().is_some() || set.scripts().refusal().is_some() {

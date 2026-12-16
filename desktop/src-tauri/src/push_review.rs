@@ -295,6 +295,20 @@ impl PushReviews {
         self.inner().recorded.get(&id).cloned()
     }
 
+    /// Every contained agent's worktree this run of the app made, with its
+    /// clone's shared git folder, as recorded when the agent started.
+    pub fn recorded_worktrees(&self) -> Vec<stack_core::agent_autorun::RecordedWorktree> {
+        self.inner()
+            .recorded
+            .values()
+            .filter_map(|r| r.target.as_ref().ok())
+            .map(|t| stack_core::agent_autorun::RecordedWorktree {
+                worktree: t.worktree.clone(),
+                common: t.common.clone(),
+            })
+            .collect()
+    }
+
     /// The agent `id` asks for a review of its worktree with `message`. A
     /// newer ask replaces a waiting older one of the same agent.
     pub fn ask(

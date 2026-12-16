@@ -1144,7 +1144,8 @@ a_hand_written_trust_record_opens_nothing_while_the_key_gate_is_on
 # Instruction files (at the top, nested anywhere, and what they import),
 # commands, sub-agents and skills with their scripts, and permission lists
 # are in the same trust. An untracked local settings file's lists are left
-# out only while the person's key-approved exception is on. A reading bound
+# out only while the person's key-approved exception is on, and only when
+# the index read is one the folder's own `.git` could not choose. A reading bound
 # passed refuses the folder rather than trusting part of it. A push the
 # person approved trusts exactly the agent files it pushed.
 a_planted_root_instruction_file_and_a_nested_agents_md_are_in_the_agent_set
@@ -1152,6 +1153,7 @@ an_import_target_change_changes_the_agent_hash
 a_skill_script_change_changes_the_agent_hash
 an_untracked_local_allow_list_counts_unless_the_exception_is_on
 the_index_reader_tells_tracked_from_untracked_files
+the_index_is_read_only_from_a_git_folder_the_folder_did_not_choose
 passing_a_reading_bound_refuses_the_agent_set
 a_planted_root_claude_md_blocks_an_agent
 a_nested_agents_md_blocks_an_agent
@@ -1159,6 +1161,7 @@ an_import_target_change_asks_again
 a_skill_script_change_asks_again
 passing_the_walk_cap_fails_closed
 the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it_on
+a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception
 a_push_approval_trusts_exactly_the_pushed_agent_files
 # A contained agent's change that touches auto-run files or CI workflows is
 # named at the top of its push review.

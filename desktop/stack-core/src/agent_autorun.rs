@@ -273,6 +273,19 @@ pub struct Options<'a> {
     /// The bound of the walk for nested instruction files; `None`:
     /// [`WALK_ENTRIES_CAP`].
     pub walk_entries_cap: Option<usize>,
+    /// The worktrees the app made for contained agents, with their clones:
+    /// in one of these the index is read only from the git folder the
+    /// recorded clone keeps for it ([`tracked_in_index`]).
+    pub recorded: &'a [RecordedWorktree],
+}
+
+/// A worktree the app made for a contained agent, and the shared git folder
+/// of the clone it belongs to, as the app recorded them when the agent
+/// started (not as the worktree's `.git` says now).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedWorktree {
+    pub worktree: PathBuf,
+    pub common: PathBuf,
 }
 
 /// What a covered file was when the set was read.
@@ -1007,7 +1020,7 @@ fn local_is_tracked(top: &Path, folder: &Path, opts: &Options<'_>) -> bool {
     let rel = parts.join("/");
     match opts.tracked {
         Some(tracked) => tracked(&rel),
-        None => tracked_in_index(top, &rel).unwrap_or(true),
+        None => tracked_in_index(top, &rel, opts.recorded).unwrap_or(true),
     }
 }
 
@@ -1063,19 +1076,59 @@ pub fn import_names(text: &str) -> Vec<String> {
 /// Whether the index of the repository at `top` lists `rel` (relative to
 /// `top`, `/` separators). Read from the index file itself, without
 /// running git or reading the repository's config. `None` when that cannot
-/// be told: no repository, no index, or one this does not read.
-pub fn tracked_in_index(top: &Path, rel: &str) -> Option<bool> {
-    let dotgit = top.join(".git");
-    let meta = std::fs::symlink_metadata(&dotgit).ok()?;
-    let gitdir = if meta.is_dir() {
-        dotgit
-    } else if meta.is_file() {
-        crate::git::linked_git_dir(top)?
-    } else {
-        return None;
-    };
+/// be told (no repository, no index, one this does not read), and whenever
+/// the git folder could be one the folder's own content chose, since
+/// whatever works in the folder can write its `.git`:
+///
+/// - in a worktree of `recorded` (one the app made for a contained agent)
+///   the index is read only from the git folder the recorded clone keeps
+///   for it, and only while `.git` is the plain file that names it and the
+///   clone names this worktree back ([`crate::git::check_worktree_link`]);
+///   a `.git` folder there, or a link naming any other folder, is `None`;
+/// - elsewhere `.git` must not be a link, a real `.git` folder must be
+///   `top`'s own, and the git folder a `.git` file names must lie outside
+///   `top` in a clone's `worktrees` folder that names this worktree back.
+pub fn tracked_in_index(top: &Path, rel: &str, recorded: &[RecordedWorktree]) -> Option<bool> {
+    let gitdir = index_git_dir(top, recorded)?;
     let bytes = std::fs::read(gitdir.join("index")).ok()?;
     index_has(&bytes, rel)
+}
+
+/// The git folder whose index [`tracked_in_index`] reads for `top`.
+fn index_git_dir(top: &Path, recorded: &[RecordedWorktree]) -> Option<PathBuf> {
+    let top_real = std::fs::canonicalize(top).ok()?;
+    let dotgit = top.join(".git");
+    let meta = std::fs::symlink_metadata(&dotgit).ok()?;
+    if let Some(r) = recorded
+        .iter()
+        .find(|r| std::fs::canonicalize(&r.worktree).is_ok_and(|w| w == top_real))
+    {
+        crate::git::check_worktree_link(top, std::slice::from_ref(&r.common)).ok()?;
+        let gitdir = std::fs::canonicalize(crate::git::linked_git_dir(top)?).ok()?;
+        let worktrees = std::fs::canonicalize(r.common.join("worktrees")).ok()?;
+        return (gitdir.parent() == Some(worktrees.as_path()) && !gitdir.starts_with(&top_real))
+            .then_some(gitdir);
+    }
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    if meta.is_dir() {
+        let real = std::fs::canonicalize(&dotgit).ok()?;
+        return (real == top_real.join(".git")).then_some(real);
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let gitdir = std::fs::canonicalize(crate::git::linked_git_dir(top)?).ok()?;
+    if gitdir.starts_with(&top_real) {
+        return None;
+    }
+    let common = gitdir.parent()?.parent()?.to_path_buf();
+    if common.starts_with(&top_real) {
+        return None;
+    }
+    crate::git::check_worktree_link(top, &[common]).ok()?;
+    Some(gitdir)
 }
 
 /// Whether a git index (versions 2 to 4) lists `path`. `None` when the
@@ -2083,7 +2136,7 @@ mod tests {
                 &Options {
                     exempt_untracked_local_lists: exempt,
                     tracked: Some(t),
-                    walk_entries_cap: None,
+                    ..Options::default()
                 },
             )
         };
@@ -2130,28 +2183,141 @@ mod tests {
         for version in ["2", "3", "4"] {
             assert!(git(&["update-index", "--index-version", version]));
             assert_eq!(
-                tracked_in_index(repo, LOCAL_SETTINGS),
+                tracked_in_index(repo, LOCAL_SETTINGS, &[]),
                 Some(true),
                 "v{version}"
             );
             assert_eq!(
-                tracked_in_index(repo, "a/b/long-name-to-pad.txt"),
+                tracked_in_index(repo, "a/b/long-name-to-pad.txt", &[]),
                 Some(true),
                 "v{version}"
             );
             assert_eq!(
-                tracked_in_index(repo, "untracked.txt"),
+                tracked_in_index(repo, "untracked.txt", &[]),
                 Some(false),
                 "v{version}"
             );
-            assert_eq!(tracked_in_index(repo, ".claude"), Some(false), "v{version}");
+            assert_eq!(
+                tracked_in_index(repo, ".claude", &[]),
+                Some(false),
+                "v{version}"
+            );
         }
         assert_eq!(index_has(b"not an index", "x"), None);
         assert_eq!(
-            tracked_in_index(&repo.join("a"), "b"),
+            tracked_in_index(&repo.join("a"), "b", &[]),
             None,
             "no repository"
         );
+    }
+
+    /// Whatever works in a folder can write its `.git`: the index is read
+    /// only from a git folder the folder's content did not choose. A
+    /// person's own clone and linked worktree read as they are; a `.git`
+    /// file naming a folder inside the worktree, or a folder outside that
+    /// no clone lists the worktree in, a `.git` folder where the app
+    /// recorded a linked worktree, and a linked `.git` all read as unknown
+    /// (so the file counts as tracked).
+    #[test]
+    fn the_index_is_read_only_from_a_git_folder_the_folder_did_not_choose() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().to_path_buf();
+        let git = |dir: &Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        let clone = base.join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        if !git(&clone, &["init", "-q"]) {
+            eprintln!("git not on PATH; skipping");
+            return;
+        }
+        write(&clone, "a.txt", "a");
+        assert!(git(&clone, &["add", "a.txt"]));
+        assert!(git(&clone, &["commit", "-q", "-m", "init"]));
+        let wt = base.join("wt");
+        let wt_arg = wt.to_string_lossy().replace('\\', "/");
+        assert!(git(
+            &clone,
+            &["worktree", "add", "-q", "-b", "agent", &wt_arg]
+        ));
+        write(&wt, LOCAL_SETTINGS, "{}");
+        write(&clone, LOCAL_SETTINGS, "{}");
+        let recorded = [RecordedWorktree {
+            worktree: wt.clone(),
+            common: clone.join(".git"),
+        }];
+        // The person's own clone and linked worktree, and the recorded one.
+        assert_eq!(tracked_in_index(&clone, "a.txt", &[]), Some(true));
+        assert_eq!(tracked_in_index(&clone, LOCAL_SETTINGS, &[]), Some(false));
+        assert_eq!(tracked_in_index(&wt, "a.txt", &[]), Some(true));
+        assert_eq!(tracked_in_index(&wt, LOCAL_SETTINGS, &[]), Some(false));
+        assert_eq!(
+            tracked_in_index(&wt, LOCAL_SETTINGS, &recorded),
+            Some(false)
+        );
+
+        let link = std::fs::read(wt.join(".git")).unwrap();
+        let forged_index = std::fs::read(clone.join(".git/index")).unwrap();
+        // A `.git` file naming a folder inside the worktree.
+        std::fs::create_dir_all(wt.join(".forged")).unwrap();
+        std::fs::write(wt.join(".forged/index"), &forged_index).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: .forged\n").unwrap();
+        assert_eq!(tracked_in_index(&wt, "a.txt", &[]), None);
+        assert_eq!(tracked_in_index(&wt, "a.txt", &recorded), None);
+        // A `.git` file naming a folder outside that lists no worktree.
+        let elsewhere = base.join("elsewhere/worktrees/wt");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("index"), &forged_index).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", elsewhere.to_string_lossy()),
+        )
+        .unwrap();
+        assert_eq!(tracked_in_index(&wt, "a.txt", &[]), None);
+        assert_eq!(tracked_in_index(&wt, "a.txt", &recorded), None);
+        // ... even one that names the worktree back, when the app recorded
+        // another clone for it.
+        std::fs::write(
+            elsewhere.join("gitdir"),
+            wt.join(".git").to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(tracked_in_index(&wt, "a.txt", &recorded), None);
+        // A `.git` folder where the app recorded a linked worktree.
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        std::fs::create_dir_all(wt.join(".git")).unwrap();
+        std::fs::write(wt.join(".git/index"), &forged_index).unwrap();
+        assert_eq!(tracked_in_index(&wt, "a.txt", &recorded), None);
+        // (Unrecorded, a `.git` folder at the top is a person's own clone.)
+        assert_eq!(tracked_in_index(&wt, "a.txt", &[]), Some(true));
+        std::fs::remove_dir_all(wt.join(".git")).unwrap();
+        std::fs::write(wt.join(".git"), &link).unwrap();
+        assert_eq!(
+            tracked_in_index(&wt, LOCAL_SETTINGS, &recorded),
+            Some(false)
+        );
+        // A linked `.git`.
+        let linked = base.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(clone.join(".git"), linked.join(".git")).is_ok();
+        #[cfg(windows)]
+        let made =
+            std::os::windows::fs::symlink_dir(clone.join(".git"), linked.join(".git")).is_ok();
+        if made {
+            assert_eq!(tracked_in_index(&linked, "a.txt", &[]), None);
+        } else {
+            eprintln!("no folder links here; the linked .git case is skipped");
+        }
     }
 
     /// Past a reading bound the set is refused, never read in part: the

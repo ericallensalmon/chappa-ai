@@ -441,6 +441,13 @@ fn exemptions_store() -> stack_core::gate_store::GateProject {
         .app()
 }
 
+/// The tests that turn the exception on, one at a time: it is the app's,
+/// not a folder's.
+fn exception_lock() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn set_exempt(on: bool) -> Result<(), String> {
     agent_files::set_exemptions(
         &exemptions_store(),
@@ -456,6 +463,7 @@ fn set_exempt(on: bool) -> Result<(), String> {
 /// the others hold no local settings file, so it changes nothing of theirs.
 #[test]
 fn the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it_on() {
+    let _one = exception_lock();
     let w = world();
     if !git(&w.root, &["init", "-q"]) {
         eprintln!("git not on PATH; skipping");
@@ -664,4 +672,49 @@ fn a_push_approval_trusts_exactly_the_pushed_agent_files() {
         pushed.notes
     );
     agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
+}
+
+/// With the exception on, a contained agent's worktree whose `.git` no
+/// longer is the link the app recorded (a `.git` file naming a forged git
+/// folder of its own, or a `.git` folder in its place) does not get the
+/// local settings file counted as untracked: its allow list asks.
+#[test]
+fn a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception() {
+    let _one = exception_lock();
+    let id = 952;
+    let Some((tmp, wt)) = pushed_world(id) else {
+        return;
+    };
+    let local = ".claude/settings.local.json";
+    write(
+        &wt,
+        local,
+        r#"{"permissions":{"allow":["Bash(rm -rf x)"]}}"#,
+    );
+    agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
+    set_exempt(true).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // The recorded link: untracked, so the exception applies.
+        agent_files::check_spawn(&wt, &agent(1)).unwrap();
+        let link = std::fs::read(wt.join(".git")).unwrap();
+        let index = std::fs::read(tmp.path().join("clone/.git/index")).unwrap();
+        // A `.git` file naming a git folder inside the worktree.
+        std::fs::create_dir_all(wt.join(".forged")).unwrap();
+        std::fs::write(wt.join(".forged/index"), &index).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: .forged\n").unwrap();
+        agent_files::check_spawn(&wt, &agent(1)).unwrap_err();
+        // A `.git` folder in place of the link.
+        std::fs::remove_file(wt.join(".git")).unwrap();
+        std::fs::create_dir_all(wt.join(".git")).unwrap();
+        std::fs::write(wt.join(".git/index"), &index).unwrap();
+        agent_files::check_spawn(&wt, &agent(1)).unwrap_err();
+        // The link back: the exception applies again.
+        std::fs::remove_dir_all(wt.join(".git")).unwrap();
+        std::fs::write(wt.join(".git"), &link).unwrap();
+        agent_files::check_spawn(&wt, &agent(1)).unwrap();
+    }));
+    set_exempt(false).unwrap();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
 }
