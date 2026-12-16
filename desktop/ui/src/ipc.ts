@@ -1254,6 +1254,18 @@ export interface SettingsDto {
    *  needing attention, plus the selected one; the rest fold behind an
    *  "N idle projects" line. Default true. FRONTEND-ONLY consumer. */
   sidebarHideIdleProjects: boolean;
+  /** Which window edge the icon bar sits on (default "left"); at the top
+   *  or bottom its tabs run in a row. FRONTEND-ONLY consumer. */
+  navBarPosition: NavBarPosition;
+  /** Which side of the terminals the sidebar sits on (default "left").
+   *  FRONTEND-ONLY consumer. */
+  sidebarSide: SidebarSide;
+  /** The sidebar's width in CSS px (200..=2000, default 260; the webview
+   *  also keeps it to half the window). FRONTEND-ONLY consumer. */
+  sidebarWidth: number;
+  /** The sidebar's sections in the order they were dragged into, as
+   *  section ids; empty = the built-in order. FRONTEND-ONLY consumer. */
+  sidebarSectionOrder: string[];
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
@@ -1367,6 +1379,8 @@ export type ThemeChoice = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
 export type SidebarShows = "both" | "projects" | "workspace";
 export type SidebarOrder = "projects-first" | "workspace-first";
+export type NavBarPosition = "left" | "right" | "top" | "bottom";
+export type SidebarSide = "left" | "right";
 
 // --- appearance -------------------------------------------------------------
 
