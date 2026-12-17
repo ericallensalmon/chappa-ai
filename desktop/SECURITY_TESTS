@@ -1163,13 +1163,16 @@ passing_the_walk_cap_fails_closed
 the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it_on
 a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception
 a_push_approval_trusts_exactly_the_pushed_agent_files
-# The walk for nested instruction files skips only git's own store: what a
-# package install or a build drops is covered, nested repositories too (their
+# The walk for nested instruction files skips no folder: what a package
+# install or a build drops is covered, so is a file planted in git's own
+# folder (an agent can read it), nested repositories too (their
 # files grouped under them in the prompt). It runs within a time limit only
 # the key can lengthen, fails closed when out of time or cancelled (naming
 # the largest folders), trusts nothing on a cancel, finds the same files on
 # any number of threads, and two starts of one folder share one walk.
 instruction_files_under_dependency_and_build_folders_are_in_the_agent_set
+an_instruction_file_planted_inside_the_git_folder_is_in_the_agent_set
+a_claude_md_planted_inside_the_git_folder_asks_again
 a_walk_out_of_time_fails_closed_and_names_the_largest_folders
 a_cancelled_walk_refuses_the_agent_set
 nested_repository_instruction_files_are_covered_and_grouped

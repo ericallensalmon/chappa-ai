@@ -844,10 +844,11 @@ the folders above it up to the repository's top, and anywhere below the
 top. The agent starts only when that set is empty or you have trusted
 exactly it (through the security key); any change asks again.
 
-- **The whole repository is looked through.** Only git's own store is left
-  out: installed dependencies and build output (`node_modules/`, `target/`)
-  are walked, since an install or a build can drop an instruction file
-  there. A nested clone or worktree is walked too, and the prompt shows its
+- **The whole repository is looked through.** No folder is left out:
+  installed dependencies and build output (`node_modules/`, `target/`) are
+  walked, since an install or a build can drop an instruction file there,
+  and so is git's own `.git/` folder, since an agent can read the files in
+  it. A nested clone or worktree is walked too, and the prompt shows its
   instruction files after the folder's own, under its path. The walk lists
   folders on several threads and reads only files with an instruction
   file's name; it never follows a link to a folder.
