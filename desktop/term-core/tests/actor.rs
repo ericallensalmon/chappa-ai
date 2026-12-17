@@ -648,11 +648,7 @@ fn select_all_takes_the_scrollback_and_the_screen() {
 /// feeds output must wait for the parse before it selects or copies. Each
 /// round asks for a full frame, so a scroll that damages nothing visible
 /// still reports its history length.
-fn wait_for_history(
-    handle: &term_core::actor::TermHandle,
-    rx: &Receiver<TermEvent>,
-    want: usize,
-) {
+fn wait_for_history(handle: &term_core::actor::TermHandle, rx: &Receiver<TermEvent>, want: usize) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         handle.request_full();
@@ -674,7 +670,10 @@ fn wait_for_history(
 fn wait_for_row(handle: &term_core::actor::TermHandle, row: usize, text: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while handle.dump_text(0).get(row).map(String::as_str) != Some(text) {
-        assert!(std::time::Instant::now() < deadline, "row {row} never read {text:?}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "row {row} never read {text:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -758,7 +757,10 @@ fn drag_scrolling_up_selects_every_line_it_crosses() {
     let copied = copied.strip_suffix('\n').unwrap_or(&copied);
     assert_eq!(copied, several_screens().join("\n"));
     // The view really moved: it stopped at the oldest row.
-    assert_eq!(handle.dump_text(0).first().map(String::as_str), Some("line00"));
+    assert_eq!(
+        handle.dump_text(0).first().map(String::as_str),
+        Some("line00")
+    );
 }
 
 /// Scroll and extend are one message: the point is read against the
