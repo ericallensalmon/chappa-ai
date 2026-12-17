@@ -132,13 +132,24 @@ const PROGRAMS: &[(&str, Ecosystem)] = &[
 ];
 
 /// Words that stand between a command position and the program it runs.
+/// Their options (and the values of [`WRAPPER_OPTION_VALUES`]) and their
+/// count or duration words (`nice -n 10`, `timeout 30s`) are passed over.
 const WRAPPERS: &[&str] = &[
     "env",
     "exec",
     "sudo",
+    "doas",
     "time",
     "nice",
+    "ionice",
+    "chrt",
     "nohup",
+    "setsid",
+    "timeout",
+    "stdbuf",
+    "xargs",
+    "command",
+    "builtin",
     "call",
     "start",
     "cmd",
@@ -164,6 +175,41 @@ const WRAPPERS: &[&str] = &[
     "-executionpolicy",
     "bypass",
 ];
+
+/// The options of a wrapper that take the next word as their value.
+const WRAPPER_OPTION_VALUES: &[(&str, &[&str])] = &[
+    ("nice", &["-n", "--adjustment"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"]),
+    ("time", &["-o", "--output", "-f", "--format"]),
+    (
+        "sudo",
+        &[
+            "-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "--user", "--group",
+        ],
+    ),
+    ("doas", &["-u", "-C"]),
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
+    ("exec", &["-a"]),
+    ("xargs", &["-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a"]),
+    ("stdbuf", &["-i", "-o", "-e"]),
+    ("ionice", &["-c", "-n", "-p"]),
+];
+
+/// Whether `option` of the wrapper `wrapper` takes the next word as its
+/// value.
+fn takes_value(wrapper: &str, option: &str) -> bool {
+    WRAPPER_OPTION_VALUES
+        .iter()
+        .any(|(w, opts)| *w == wrapper && opts.contains(&option))
+}
+
+/// A count or a duration a wrapper takes before the program (`10`, `-5`,
+/// `30s`, `1.5m`).
+fn is_count(word: &str) -> bool {
+    let w = word.trim_start_matches(['-', '+']);
+    let w = w.trim_end_matches(['s', 'm', 'h', 'd']);
+    !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
 
 /// Words after which the next word is a command again.
 const SEPARATORS: &[&str] = &[
@@ -209,7 +255,15 @@ fn tokens(words: &[String]) -> Vec<String> {
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
-            if c.is_whitespace() {
+            // A line break ends a command line, as `;` does.
+            if matches!(c, '\n' | '\r') {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                if out.last().map(String::as_str) != Some(";") {
+                    out.push(";".to_owned());
+                }
+            } else if c.is_whitespace() {
                 if !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));
                 }
@@ -242,27 +296,49 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// The package managers a command line runs: a package manager at a
-/// command position (the first word, or the first after a shell separator,
-/// past variable assignments and wrappers such as `cmd /c` or `sh -c`), or
-/// `python -m pip`.
+/// command position (the first word, or the first after a shell separator
+/// or a line break, past variable assignments and wrappers such as
+/// `cmd /c`, `sh -c`, `nice -n 10`, `env -u X` or `timeout 30s`, with
+/// their options), or `python -m pip`.
 pub fn ecosystems_in_command(words: &[String]) -> BTreeSet<Ecosystem> {
     let toks = tokens(words);
     let mut out = BTreeSet::new();
     let mut at_start = true;
+    // The wrapper whose options may come next, and whether the next word is
+    // the value of one of them.
+    let mut wrapper: Option<String> = None;
+    let mut value_next = false;
     for (i, t) in toks.iter().enumerate() {
         let lower = t.trim_matches(['"', '\'']).to_ascii_lowercase();
         if SEPARATORS.contains(&lower.as_str()) {
             at_start = true;
+            wrapper = None;
+            value_next = false;
             continue;
         }
         if !at_start {
             continue;
         }
+        if value_next {
+            value_next = false;
+            continue;
+        }
         let program = program_name(t);
-        if is_assignment(&lower)
-            || WRAPPERS.contains(&lower.as_str())
-            || WRAPPERS.contains(&program.as_str())
-        {
+        if WRAPPERS.contains(&lower.as_str()) || WRAPPERS.contains(&program.as_str()) {
+            wrapper = Some(program);
+            continue;
+        }
+        if let Some(w) = &wrapper {
+            let option = t.trim_matches(['"', '\'']);
+            if option.len() > 1 && option.starts_with('-') && !is_count(option) {
+                value_next = !option.contains('=') && takes_value(w, option);
+                continue;
+            }
+            if is_count(&lower) {
+                continue;
+            }
+        }
+        if is_assignment(&lower) {
             continue;
         }
         if let Some(e) = ecosystem_of(t) {
@@ -277,6 +353,7 @@ pub fn ecosystems_in_command(words: &[String]) -> BTreeSet<Ecosystem> {
             }
         }
         at_start = false;
+        wrapper = None;
     }
     out
 }
@@ -2150,8 +2227,34 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// What a dependency file says, read from its text. `path` is where it is
-/// (a Cargo manifest's `build.rs` is looked for beside it).
+/// (a Cargo manifest's `build.rs` is looked for beside it). Every text in
+/// it is masked as the prompt shows it ([`masked`]): the index is kept in
+/// the app's store as the baseline of the next prompt, and a spec or a
+/// version can carry a credential (`git+https://user:token@host/…`).
 pub fn parse(format: Format, text: &str, path: Option<&Path>) -> DepIndex {
+    masked(parse_raw(format, text, path))
+}
+
+/// `idx` with the user information in URLs and every secret-shaped span
+/// masked in each package's name, version and source and each fact.
+fn masked(mut idx: DepIndex) -> DepIndex {
+    for p in &mut idx.packages {
+        p.name = shown(&p.name);
+        p.version = shown(&p.version);
+        if let Some(src) = &mut p.source {
+            src.text = shown(&src.text);
+            if let Some(g) = &mut src.group {
+                *g = shown(g);
+            }
+        }
+    }
+    for fact in idx.facts.values_mut() {
+        fact.value = shown(&fact.value);
+    }
+    idx
+}
+
+fn parse_raw(format: Format, text: &str, path: Option<&Path>) -> DepIndex {
     match format {
         Format::PackageJson => parse_package_json(text),
         Format::NpmLock => parse_npm_lock(text),

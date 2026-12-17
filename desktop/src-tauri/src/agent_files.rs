@@ -48,7 +48,9 @@ use std::time::{Duration, Instant};
 
 use person_gate::grant::{ActionKind, SignedGrant};
 use serde::{Deserialize, Serialize};
-use stack_core::agent_autorun::{AutorunSet, ConfigState, LargeFolder, Options};
+use stack_core::agent_autorun::{
+    AutorunSet, ConfigState, FileKind, HashParts, LargeFolder, Options,
+};
 use stack_core::gate_store::{for_dir, GateProject, Scope};
 use stack_core::trust::{PromptCommand, PromptEnv, RunWhen};
 
@@ -536,11 +538,50 @@ pub fn push_content_hash(review: &str, folder_target: &str, agent_files: &str) -
 }
 
 /// The settings files' texts as trusted, with the hash they were trusted
-/// under: a copy is a baseline only for that hash.
+/// under and what that hash is made of: a copy is a baseline only for that
+/// hash, only while the parts kept with it still make it, and each text
+/// only while it still reads as the state kept for its file
+/// ([`KeptTexts::baseline`]). The store can be written by any program
+/// running as the person; the hash is the one the person approved.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct KeptTexts {
     hash: String,
     files: BTreeMap<String, String>,
+    #[serde(default)]
+    parts: Option<HashParts>,
+    #[serde(default)]
+    kinds: BTreeMap<String, FileKind>,
+}
+
+impl KeptTexts {
+    /// These texts as kept for `trusted`: every text that is not bound to
+    /// the approved hash is dropped (shown in full on the next prompt),
+    /// and with no parts kept, or parts that do not make `trusted`, none
+    /// is kept at all.
+    fn baseline(self, trusted: &str) -> Option<KeptTexts> {
+        if self.hash != trusted {
+            return None;
+        }
+        let parts = self.parts.as_ref().filter(|p| p.hash() == trusted)?.clone();
+        let files = self
+            .files
+            .into_iter()
+            .filter(
+                |(key, text)| match (self.kinds.get(key), parts.states.get(key)) {
+                    (Some(kind), Some(state)) => {
+                        stack_core::agent_autorun::text_matches(*kind, state, text)
+                    }
+                    _ => false,
+                },
+            )
+            .collect();
+        Some(KeptTexts {
+            hash: self.hash,
+            files,
+            parts: Some(parts),
+            kinds: self.kinds,
+        })
+    }
 }
 
 /// Why a spawn was refused, as the JSON after [`REFUSAL_PREFIX`].
@@ -688,7 +729,7 @@ fn kept_texts(dir: &Path, trusted: Option<&str>) -> Option<KeptTexts> {
         )
         .ok()
         .flatten()
-        .filter(|k| k.hash == trusted)
+        .and_then(|k| k.baseline(trusted))
 }
 
 /// One card per command the settings run, keyed by file and place.
@@ -835,16 +876,24 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
     }
     // A nested repository's files after the folder's own, under its path.
     file_texts.sort_by(|a, b| a.group.cmp(&b.group));
+    // The named files' record is a baseline only while its digest is the
+    // one inside the approved hash (the copies are checked against it).
+    let approved_scripts = kept
+        .as_ref()
+        .and_then(|k| k.parts.as_ref())
+        .and_then(|p| p.scripts.clone());
+    let trusted_scripts = baseline
+        .then(|| crate::stack_trust::trusted_scripts(dir, SCRIPTS_RECORD))
+        .flatten()
+        .filter(|m| approved_scripts.as_deref() == Some(m.digest().as_str()));
     let files = set
         .scripts()
         .summary(
             SCRIPTS_WHAT,
             true,
-            baseline
-                .then(|| crate::stack_trust::trusted_scripts(dir, SCRIPTS_RECORD))
-                .flatten()
-                .as_ref(),
-            baseline
+            trusted_scripts.as_ref(),
+            trusted_scripts
+                .is_some()
                 .then(|| crate::stack_trust::trusted_copies(dir, SCRIPTS_RECORD))
                 .flatten()
                 .as_ref(),
@@ -875,6 +924,8 @@ fn keep(dir: &Path, set: &AutorunSet, hash: &str) {
             .configs()
             .filter_map(|(k, c)| c.text.as_ref().map(|t| (k.to_owned(), t.clone())))
             .collect(),
+        parts: Some(set.parts()),
+        kinds: set.configs().map(|(k, c)| (k.to_owned(), c.kind)).collect(),
     };
     let name = stack_core::content_diff::copies_record(TEXTS_RECORD);
     if let Err(e) = for_dir(dir).and_then(|g| g.write(Scope::Project, &name, &texts)) {

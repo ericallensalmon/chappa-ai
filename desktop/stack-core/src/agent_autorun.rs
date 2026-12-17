@@ -322,6 +322,75 @@ impl ConfigState {
     }
 }
 
+/// Everything a set's hash covers, in a form that can be kept: a kept
+/// copy of the set's texts is a baseline for a later prompt only while
+/// these parts still hash to the hash the person approved and each text
+/// still reads as the state kept for it ([`text_matches`]), so a changed
+/// copy in the store cannot make a prompt's diff hide a change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HashParts {
+    pub states: BTreeMap<String, ConfigState>,
+    #[serde(default)]
+    pub scripts: Option<String>,
+    #[serde(default)]
+    pub not_covered: BTreeMap<String, String>,
+    #[serde(default)]
+    pub refusal: Option<String>,
+}
+
+impl HashParts {
+    /// The hash these parts make ([`AutorunSet::hash`]).
+    pub fn hash(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(b"chappa agent autorun v1\0");
+        for (key, state) in &self.states {
+            h.update(key.as_bytes());
+            h.update(b"\0");
+            h.update(state.hash_part().as_bytes());
+            h.update(b"\0");
+        }
+        if let Some(digest) = &self.scripts {
+            h.update(b"scripts\0");
+            h.update(digest.as_bytes());
+        }
+        for (at, why) in &self.not_covered {
+            h.update(b"not-covered\0");
+            h.update(at.as_bytes());
+            h.update(b"\0");
+            h.update(why.as_bytes());
+            h.update(b"\0");
+        }
+        if let Some(r) = &self.refusal {
+            h.update(b"refused\0");
+            h.update(r.as_bytes());
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Whether `text` is what a file of `kind` read as `state`: its bytes hash
+/// to the state's for a file covered by its bytes, and its covered part
+/// (with or without the permission lists) is the state's for a parsed one.
+pub fn text_matches(kind: FileKind, state: &ConfigState, text: &str) -> bool {
+    match state {
+        ConfigState::Whole { sha256, bytes } | ConfigState::Raw { sha256, bytes, .. } => {
+            *bytes == text.len() as u64 && sha256_hex(text.as_bytes()) == *sha256
+        }
+        ConfigState::Read { canonical: want } => {
+            if kind.by_bytes() {
+                return false;
+            }
+            let Ok(doc) = parse_settings(text) else {
+                return false;
+            };
+            [true, false].into_iter().any(|lists| {
+                matches!(covered_part(kind, &doc, lists), Ok(Some(part)) if canonical(&part) == *want)
+            })
+        }
+    }
+}
+
 /// One covered file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigFile {
@@ -389,29 +458,37 @@ pub struct LargeFolder {
     pub repository: bool,
 }
 
-/// The folders whose files an agent started in `start` reads: `start` and,
-/// when it lies inside a git repository, each folder above it up to the
-/// repository's top. Never `home` or a folder above it (the person's own
-/// settings live there), and at most [`CHAIN_CAP`] folders. Outside a
-/// repository: `start` alone.
+/// The folders whose files an agent started in `start` reads: `start` and
+/// each folder above it, past the top of the repository it lies in (agents
+/// load instruction files from every folder above where they start, so a
+/// superproject's or an enclosing folder's count too). Never `home` or a
+/// folder above it (the person's own settings live there), and at most
+/// [`CHAIN_CAP`] folders. [`AutorunSet::collect_with`] walks the nearest
+/// repository top's tree; the folders above it give their own files only.
 pub fn chain(start: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let start = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
     let home = home.map(|h| std::fs::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
-    let mut ups: Vec<PathBuf> = vec![start.clone()];
-    loop {
-        let at = ups[ups.len() - 1].clone();
-        if at.join(".git").exists() {
-            return ups;
-        }
-        let Some(parent) = at.parent() else {
+    let mut ups: Vec<PathBuf> = vec![start];
+    while ups.len() < CHAIN_CAP {
+        let Some(parent) = ups[ups.len() - 1].parent().map(Path::to_path_buf) else {
             break;
         };
-        if home.as_deref().is_some_and(|h| h.starts_with(parent)) || ups.len() >= CHAIN_CAP {
+        if home.as_deref().is_some_and(|h| h.starts_with(&parent)) {
             break;
         }
-        ups.push(parent.to_path_buf());
+        ups.push(parent);
     }
-    vec![start]
+    ups
+}
+
+/// The folder of `folders` (start first, as [`chain`] gives them) whose
+/// tree the walk covers: the nearest that holds a `.git`, else the start
+/// folder.
+fn walk_top(folders: &[PathBuf]) -> Option<&PathBuf> {
+    folders
+        .iter()
+        .find(|f| std::fs::symlink_metadata(f.join(".git")).is_ok())
+        .or_else(|| folders.first())
 }
 
 /// Whether a changed path (relative, either separator) is an auto-run file
@@ -1114,6 +1191,8 @@ pub fn import_names(text: &str) -> Vec<String> {
 /// - elsewhere `.git` must not be a link, a real `.git` folder must be
 ///   `top`'s own, and the git folder a `.git` file names must lie outside
 ///   `top` in a clone's `worktrees` folder that names this worktree back.
+///
+/// Paths are compared without case ([`index_has`]).
 pub fn tracked_in_index(top: &Path, rel: &str, recorded: &[RecordedWorktree]) -> Option<bool> {
     let gitdir = index_git_dir(top, recorded)?;
     let bytes = std::fs::read(gitdir.join("index")).ok()?;
@@ -1157,11 +1236,15 @@ fn index_git_dir(top: &Path, recorded: &[RecordedWorktree]) -> Option<PathBuf> {
     Some(gitdir)
 }
 
-/// Whether a git index (versions 2 to 4) lists `path`. `None` when the
-/// bytes are not an index this reads, or when the index keeps part of its
-/// entries elsewhere (a split or sparse index), so the answer could be
-/// wrong.
+/// Whether a git index (versions 2 to 4) lists `path`, compared without
+/// case: on a file system that ignores case (as Windows and macOS do by
+/// default) a tracked `.Claude/settings.local.json` is the file the agent
+/// reads as `.claude/settings.local.json`, and a looser match only ever
+/// keeps a file's lists covered. `None` when the bytes are not an index
+/// this reads, or when the index keeps part of its entries elsewhere (a
+/// split or sparse index), so the answer could be wrong.
 pub fn index_has(index: &[u8], path: &str) -> Option<bool> {
+    let wanted = fold_case(path.as_bytes());
     let u32_at = |at: usize| -> Option<u32> {
         index
             .get(at..at.checked_add(4)?)
@@ -1209,7 +1292,7 @@ pub fn index_has(index: &[u8], path: &str) -> Option<bool> {
             at += (end - at + 8) & !7;
             n
         };
-        if name == path.as_bytes() {
+        if !found && fold_case(&name) == wanted {
             found = true;
         }
         prev = name;
@@ -1226,6 +1309,15 @@ pub fn index_has(index: &[u8], path: &str) -> Option<bool> {
         at = at.checked_add(8)?.checked_add(size)?;
     }
     Some(found)
+}
+
+/// `path` lowercased for a comparison without case: as text when it is
+/// UTF-8, else byte by byte in ASCII.
+fn fold_case(path: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(path) {
+        Ok(s) => s.to_lowercase().into_bytes(),
+        Err(_) => path.to_ascii_lowercase(),
+    }
 }
 
 // ---- the walk for nested instruction files ------------------------------------
@@ -1494,13 +1586,20 @@ impl AutorunSet {
     /// [`AutorunSet::collect`] with `opts`.
     pub fn collect_with(folders: &[PathBuf], opts: &Options<'_>) -> AutorunSet {
         let mut set = AutorunSet::default();
-        let (Some(start), Some(top)) = (folders.first(), folders.last()) else {
+        let (Some(start), Some(top)) = (folders.first(), walk_top(folders)) else {
             return set;
         };
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let (start_real, top_real) = (real(start), real(top));
         for (depth, folder) in folders.iter().enumerate() {
             let prefix = "../".repeat(depth);
+            // A folder above the repository: what its settings name is
+            // read against the folder itself.
+            let top = if real(folder).starts_with(&top_real) {
+                top
+            } else {
+                folder
+            };
             for (name, kind) in CONFIG_FILES {
                 let path = folder.join(name);
                 if path.is_file() {
@@ -1939,30 +2038,22 @@ impl AutorunSet {
     /// not covered and any refusal. An empty set always gives the same
     /// hash.
     pub fn hash(&self) -> String {
-        let mut h = Sha256::new();
-        h.update(b"chappa agent autorun v1\0");
-        for (key, c) in &self.configs {
-            h.update(key.as_bytes());
-            h.update(b"\0");
-            h.update(c.state.hash_part().as_bytes());
-            h.update(b"\0");
+        self.parts().hash()
+    }
+
+    /// What [`AutorunSet::hash`] is made of, to keep beside the texts a
+    /// later prompt diffs against ([`HashParts`]).
+    pub fn parts(&self) -> HashParts {
+        HashParts {
+            states: self
+                .configs
+                .iter()
+                .map(|(k, c)| (k.clone(), c.state.clone()))
+                .collect(),
+            scripts: (!self.scripts.is_empty()).then(|| self.scripts.digest()),
+            not_covered: self.not_covered.clone(),
+            refusal: self.refusal.clone(),
         }
-        if !self.scripts.is_empty() {
-            h.update(b"scripts\0");
-            h.update(self.scripts.digest().as_bytes());
-        }
-        for (at, why) in &self.not_covered {
-            h.update(b"not-covered\0");
-            h.update(at.as_bytes());
-            h.update(b"\0");
-            h.update(why.as_bytes());
-            h.update(b"\0");
-        }
-        if let Some(r) = &self.refusal {
-            h.update(b"refused\0");
-            h.update(r.as_bytes());
-        }
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// The covered files by key.
@@ -2538,6 +2629,105 @@ mod tests {
             None,
             "no repository"
         );
+    }
+
+    /// On a file system that ignores case, a committed
+    /// `.Claude/settings.local.json` is the file the agent reads as
+    /// `.claude/settings.local.json`: it counts as tracked, so its
+    /// permission lists stay covered while the exception is on. Untracked,
+    /// the exception leaves them out.
+    #[test]
+    fn a_local_settings_file_tracked_under_another_case_keeps_its_lists_covered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            eprintln!("git not on PATH; skipping");
+            return;
+        }
+        let other_case = ".Claude/settings.local.json";
+        write(
+            repo,
+            other_case,
+            r#"{"permissions":{"allow":["Bash(rm -rf x)"]}}"#,
+        );
+        assert!(git(&["add", other_case]));
+        // The folder as the agent's file system shows it to the agent.
+        std::fs::rename(repo.join(".Claude"), repo.join(".claude")).unwrap();
+        assert!(repo.join(LOCAL_SETTINGS).is_file());
+        let exempt = Options {
+            exempt_untracked_local_lists: true,
+            ..Options::default()
+        };
+        let folders = [repo.to_path_buf()];
+        assert_eq!(tracked_in_index(repo, LOCAL_SETTINGS, &[]), Some(true));
+        assert!(
+            !AutorunSet::collect_with(&folders, &exempt).is_empty(),
+            "a tracked file's lists are covered"
+        );
+        // The control: untracked, the exception leaves the lists out.
+        assert!(git(&["rm", "-q", "--cached", other_case]));
+        assert_eq!(tracked_in_index(repo, LOCAL_SETTINGS, &[]), Some(false));
+        assert!(AutorunSet::collect_with(&folders, &exempt).is_empty());
+    }
+
+    /// Agents load instruction files from every folder above where they
+    /// start: a superproject's (for a submodule) and an enclosing folder's
+    /// outside any repository are in the set, read by key with `../`; the
+    /// walk still covers only the nearest repository; the home folder and
+    /// what is above it never are.
+    #[test]
+    fn instruction_files_above_the_repository_are_in_the_agent_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let outer = home.join("outer");
+        let sup = outer.join("super");
+        let sub = sup.join("sub");
+        let start = sub.join("src");
+        std::fs::create_dir_all(&start).unwrap();
+        std::fs::create_dir_all(sup.join(".git")).unwrap();
+        write(&sub, ".git", "gitdir: ../.git/modules/sub\n");
+        write(&home, "CLAUDE.md", "the person's own\n");
+        write(&outer, "CLAUDE.md", "enclosing folder\n");
+        write(&sup, "AGENTS.md", "superproject\n");
+        write(&sup, "elsewhere/AGENTS.md", "a sibling of the submodule\n");
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap();
+        let folders = chain(&start, Some(&home));
+        assert_eq!(
+            folders,
+            [real(&start), real(&sub), real(&sup), real(&outer)]
+        );
+        let set = AutorunSet::collect(&folders);
+        assert_eq!(
+            keys_of(&set),
+            ["../../../CLAUDE.md", "../../AGENTS.md"],
+            "the folders above, not the superproject's other folders"
+        );
+        // A change above the repository changes the hash.
+        let before = set.hash();
+        write(&outer, "CLAUDE.md", "enclosing folder, changed\n");
+        assert_ne!(
+            AutorunSet::collect(&chain(&start, Some(&home))).hash(),
+            before
+        );
+
+        // Outside any repository: the folders above, up to the home folder.
+        let lone = home.join("lone");
+        let deep = lone.join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        write(&lone, "GEMINI.md", "above a plain folder\n");
+        let folders = chain(&deep, Some(&home));
+        assert_eq!(folders, [real(&deep), real(&lone)]);
+        assert_eq!(keys_of(&AutorunSet::collect(&folders)), ["../GEMINI.md"]);
     }
 
     /// Whatever works in a folder can write its `.git`: the index is read
