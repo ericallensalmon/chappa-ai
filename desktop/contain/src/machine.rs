@@ -404,8 +404,8 @@ mod tests {
         assert!(linux_listen_at(Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED))).is_err());
         assert!(linux_listen_at(None).is_err());
         // Negative control: a real address is taken as it is.
-        let at = linux_listen_at(Some("192.168.4.49".parse().unwrap())).unwrap();
-        assert_eq!(at.bind, "192.168.4.49".parse::<IpAddr>().unwrap());
+        let at = linux_listen_at(Some("192.168.1.20".parse().unwrap())).unwrap();
+        assert_eq!(at.bind, "192.168.1.20".parse::<IpAddr>().unwrap());
         assert_eq!(at.dial, LINUX_HOST_ALIAS);
     }
 }
