@@ -50,7 +50,11 @@ what has and has not been tried by hand.
   on macOS) a file path in any output to open it in your editor at the line
   it names. Ctrl+arrow keys reach the program (word movement in a shell or
   editor); the app keeps Ctrl+Alt+↑/↓ (Cmd+Option+↑/↓ on macOS) for
-  jumping between prompts.
+  jumping between prompts. Scrollback scrolls with the wheel, the
+  scrollbar on the right edge, or the keyboard: Shift+PgUp/PgDn a page,
+  Shift+↑/↓ a line, Shift+Home/End to the top or bottom (Shift on macOS
+  too). While a full-screen program (vim, htop, less) has the screen,
+  those keys go to it instead; typing returns the view to the bottom.
 - **Projects and processes.** A project is a directory. Its commands live in
   a `chappa.yml` beside the code, so they can be committed, reviewed and
   shared like anything else in the repository. A command is either a shell
@@ -174,8 +178,9 @@ Settings ▸ Sources.
   mode with its commit and ref, uptime, probe, links) in folding groups,
   with each row's actions on hover and a page with everything about it.
 
-Bundled: a GitHub source (`desktop/sources/github`: issues assigned to you
-and your pull requests, through the `gh` CLI, so no token is held) and a
+Bundled: a GitHub source (`desktop/sources/github`: issues assigned to you,
+your pull requests, and the GitHub Actions runs of their repositories on the
+Environment view, through the `gh` CLI, so no token is held) and a
 fixture source that serves every view from JSON files. Writing your own, in
 any language: [`desktop/sources/README.md`](desktop/sources/README.md).
 
@@ -276,6 +281,129 @@ whether its Enter was taken: a Claude Code session confirms each prompt it
 accepts through a hook the app installs, and an agent that shows no sign
 gets one more Enter, never while a question is on screen or after you typed.
 
+### Credential broker
+
+Agents and scripts reach outside services (an issue tracker's REST API, a
+git forge, a cloud or metrics CLI) through the broker, which holds the
+credentials and runs a call only when a rule allows it, or when you approve
+it. Tokens live in the OS keychain; a CLI's login lives in a profile folder
+of the broker's own. A call is `POST /broker/call` on the control surface,
+the MCP tool `broker_call`, or the `broker` command for scripts. Calls that
+print or export a credential are always refused. Uncontained, this is an
+allowlist and an audit trail: an agent running as you can still run the
+CLI itself.
+
+A project declares its services under `broker:` in `chappa.yml` (trusted
+with the rest of the file); you can add personal ones in Settings ▸
+Credentials, which asks for your security key. A rule is `allow`, `gate`
+(waits for you) or `deny`, followed by `METHOD /path` for HTTP or the CLI's
+words; `{number}`, `{a|b}`, `*` (one word) and a trailing `*` (the rest)
+match, `{name}` or `{name:number}` capture for the `say:` sentence. Any CLI
+can be a service; for example a metrics CLI that logs in with
+`metrics-cli auth login` and keeps its login in the folder `METRICS_CONFIG_DIR`
+names:
+
+```yaml
+broker:
+  services:
+    metrics:
+      pack: metrics            # optional: the app's descriptions of common calls
+      cli:
+        program: metrics-cli   # a name on PATH, or a full path
+        login: [auth, login]   # what "Log in" in Settings runs, in a terminal
+        profile_env: [METRICS_CONFIG_DIR]  # pointed at the broker's profile too
+        timeout: 60            # seconds; the program and all it started end then
+      rules:
+        - allow: query *
+        - allow: "{what:dashboards|alerts} {list|get} *"
+        - gate: alerts mute {id:number}
+          say: Mute alert {id}
+    tracker:
+      http:
+        base: https://tracker.example.com
+        auth: bearer           # or basic (with user:) or header (with header:)
+      rules:
+        - allow: GET /rest/api/{2|3}/issue/{key}
+```
+
+The program runs without a shell, in a cleared environment whose home and
+config folders (and every variable `profile_env` names) point into the
+broker's profile for that service, so the CLI's login there never mixes with
+yours. HTTP goes to `https://` bases only (plain `http://` only to this
+machine), follows no redirect, and carries the token to the declared host
+only. A proxy comes from the app's own environment: `HTTPS_PROXY` (an
+`http://` proxy, used through CONNECT) and `NO_PROXY` (hosts that go
+direct); loopback always goes direct. Without `HTTPS_PROXY` the broker
+connects directly. Every call is in the audit log (Settings ▸ Credentials),
+kept 30 days.
+
+#### Agents as a GitHub App
+
+With a token or a `gh` login, an agent's pull requests and reviews are
+yours: you cannot be asked to review them, and a review cannot request
+changes on your own work. A service can act as a **GitHub App** instead.
+Its pull requests and reviews are then authored by the app's bot
+(`<app-name>[bot]`); you are the reviewer, and you approve and merge as
+yourself.
+
+```yaml
+broker:
+  services:
+    github:
+      githubApp: { host: github.com, installation: auto }
+      cli:
+        program: gh
+        profile_env: [GH_CONFIG_DIR]
+      rules:
+        - gate: pr create --repo {repo} --head {branch} *
+          say: "Open a pull request in {repo} from the branch {branch}"
+        - deny: pr merge *
+```
+
+`host` is `github.com` (the default) or a GitHub Enterprise Server host.
+`installation: auto` finds the app's installation on the repository each
+call names (`--repo owner/repo`, or `/repos/{owner}/{repo}/…` over HTTP);
+an installation id works too, and then a call may name no repository. An
+`http:` transport must use the app's API (`https://api.github.com`, or
+`https://<host>/api/v3`). The app's id is yours and stays out of the file:
+you enter it with the key in Settings ▸ Credentials (`appId:` in the file
+only pins which app the key must belong to).
+
+Per call, the broker signs a short request with the app's private key
+(RS256, valid for at most ten minutes), asks GitHub for an installation
+token limited to that repository, and keeps the token until five minutes
+before it expires. The token goes with that one call only: as
+`Authorization: token …` over HTTP, or as `GH_TOKEN` (`GH_ENTERPRISE_TOKEN`
+and `GH_HOST` for an enterprise host) in the program's environment; `gh`
+needs no login and keeps none. The key and the tokens never reach an agent,
+a job, a reply or the audit log.
+
+Setting it up:
+
+1. On GitHub, Settings ▸ Developer settings ▸ GitHub Apps ▸ New GitHub App.
+   Any name and homepage URL; untick **Webhook ▸ Active** (no webhook is
+   needed). Repository permissions: **Contents** read and write, **Pull
+   requests** read and write, **Issues** read and write, **Checks** read,
+   **Actions** read, **Metadata** read (always on). Install it on "Only on
+   this account".
+2. On the app's page note the **App ID**, then **Generate a private key**:
+   a `.pem` file downloads. GitHub keeps only its public half.
+3. **Install App** ▸ your account ▸ **Only select repositories** ▸ the
+   repositories agents work on.
+4. In Chappa'Ai, Settings ▸ Credentials, on the service: enter the App ID,
+   choose the `.pem` file (or paste its text) and **Import key**; this asks
+   for your security key. The key goes to the system keychain and is never
+   shown again; replacing or removing it asks again. Delete the downloaded
+   file afterwards. **Test** makes a token and shows "GitHub App: <name>,
+   installed on <account>" (never the token).
+5. Protect the default branch (Settings ▸ Branches, or a ruleset): require a
+   pull request with at least one approving review. An app cannot approve
+   its own pull request, so an agent cannot merge its own work; you review
+   and merge.
+
+Without an app, use a `gh` login instead: drop `githubApp:` and add
+`login: [auth, login]` under `cli:`, then **Log in** in Settings.
+
 ## Safety model
 
 A cloned repository can name any command. The rule: nothing a repository
@@ -322,6 +450,167 @@ windows; label the account's profile and the project folder for low
 integrity (`icacls <folder> /setintegritylevel (OI)(CI)low`) so it can
 write there. Give the account its own CLI login and git identity and reach
 the project through a group you grant; pushing stays with you.
+
+**Contained agents.** Settings ▸ Agents ▸ Runtime "Contained" starts each
+agent in a new rootless podman container (Linux hosts with podman, and
+Windows with a rootless podman machine on WSL2, e.g. from Podman Desktop;
+macOS is refused for now). The container sees only the agent's worktree,
+read-write (or read-only, for a reviewer: the tool's "Read-only worktree"
+switch, which needs no key since it only takes away): not your home, the
+app's folders, other projects, cloud CLI
+folders (`~/.azure`, `~/.kube` and the like), and never a container-engine
+socket. Its only peer is a gateway container on an internal network with
+no route out; every connection the gateway makes goes through one socket
+to the app, which decides: the stack instance's published ports of
+components running now (never the app's own ports), and an HTTPS proxy
+that reaches only the hosts the tool lists (its model API and package
+registries) at public addresses. The stack's hostname resolves to the
+gateway, and the stack's TLS root certificate (never its key) can be
+mounted as trusted. The agent reaches the app and the credential broker
+through two sockets made for it, which take only its own token; the
+broker's declared CLI programs, an `http-<service>` command per HTTP
+service and git's credential helper are stand-ins that ask the broker (the
+helper never hands out a credential; git fetch and push through the broker
+are not there yet). The CLI's own login lives in a podman volume per tool
+(`chappa-login-<id>`), separate from your own CLI config: it holds a token
+for your model account, usable only through the model API. The gateway, the
+stand-ins and the MCP server inside are static Linux programs
+(`chappa-gateway`, `broker`, `chappa-ai-mcp`) that every bundle carries
+(`helpers/linux-x86_64/`), so an image needs no MCP server of its own; a
+development build looks for them in `target/x86_64-unknown-linux-musl/`.
+
+On Windows podman runs its containers in a machine VM, which the app's
+sockets cannot be mounted into. There the gateway reaches the app over one
+TCP connection per agent instead: the app listens only on the address the
+VM reaches it by (with WSL's default NAT networking, the host's address on
+the WSL virtual switch; with user-mode networking, loopback), every
+connection must carry a secret made for that session and given only to the
+gateway container, and the gateway serves the agent's two sockets itself
+from a volume only the two containers share. That is a little weaker than
+the Linux sockets (other programs in the podman machine can try that port;
+the secret is what stops them). The worktree is mounted through the
+machine's drive share, with the same rules on the Windows path (your
+profile folder, AppData, other projects and the cloud CLIs' folders are
+refused, however the path is spelled). Settings ▸ Agents shows podman's
+state (not installed, no machine, stopped with a Start button, or a rootful
+machine, which is refused) and the launch refuses with the same reason.
+Windows Firewall may ask once to let the app accept connections from the
+WSL network. WSL's mirrored networking is not supported yet.
+
+**Model servers on your network.** A model server on your own network (an
+OpenAI-compatible server on another machine, plain HTTP on its own port)
+is outside the egress rules on every count, so a contained tool can list it as a
+model server of its own: Settings ▸ Agents ▸ the tool ▸ "Model servers",
+one per line as `name = address:port`, saved with your security key
+("Let this agent tool reach a model server on your network"). Each entry
+is a hole into your network for that tool's agents, limited to that one
+address and port, and is stated that way when you approve it. Inside the
+container the server is only a name, `name.chappa` on that port (also in
+`CHAPPA_MODEL_SERVERS`): it resolves to a small relay container of its
+own, which hands each connection to the app; the app connects to exactly
+the approved address and port. No other address or port of your network
+becomes routable, the egress rules are unchanged, and loopback (this
+computer) and link-local addresses are never allowed. A host name is
+resolved when you approve it and again at every connection, and must stay
+the kind of address it was approved for (your network, or the internet).
+Removing an entry (with the key, too) cuts running agents at once; one
+added later reaches agents started after. A list nobody approved with the
+key, or approved for another tool, reaches nothing.
+
+Building, running and testing are stack jobs an agent asks the app for,
+so agent-written build scripts and test runners never run on your
+computer as you. A component declares its jobs in the stack definition
+(`jobs:` with `build`, `run`, `test` or names of its own): the engine
+(podman, or docker for Windows containers), the image, the steps as argument
+lists (a shell line only with the image's shell named), where the source
+and the output go, named caches, memory, CPUs and a time limit per step, the
+network (`none`, the default, `internal`, or `registries`), extra host folders (read-only,
+and only inside folders you list in Settings ▸ Agents, which takes your
+security key; your home, credential folders, the app's folders, projects
+and engine sockets are refused whatever is listed), and which test reports
+and artifacts come back. A definition that asks for more is refused with
+the reason, and every job is part of the stack's trust: a changed job asks
+for trust again before it runs.
+
+An agent asks with `run_stack_job` (MCP), `POST /stack/jobs`, or the
+`chappa-job` command a contained agent finds on its path. The app takes the
+snapshot itself from the agent's own worktree (its commit plus every
+change, untracked files included, ignored files left out, links never
+followed out of it, size-capped), loads it read-only into a fresh volume,
+runs the steps, and keeps the log, the reports and the artifacts in a
+folder of its own with a record of what ran (the commit and patch hash, the
+image and its digest, the caps, the network, each step's exit and time).
+Jobs get no credentials. Jobs of one stack instance wait in one queue and
+run one at a time; an agent runs only its own project's jobs, for its own
+instance, and reads back only its own. The person runs, follows and
+cancels jobs from the stack's Jobs page in the Environment view, and opens
+a job's results folder from there.
+
+A job with `network: registries` gets package registries and nothing else.
+Its containers sit on an internal network whose only peer is a gateway
+container, like a contained agent's; the job's `HTTPS_PROXY` points at it,
+and the app decides every connection: an HTTPS `CONNECT` only to a host on
+your registry list (Settings ▸ Agents ▸ "Registries jobs may reach", which
+takes your security key; empty means the public npm, NuGet, PyPI, crates
+and Maven Central registries) and only at public addresses. Container
+image registries are never reachable from inside: the app pulls the image.
+The record lists the hosts the job reached and what was refused. Private
+feeds are credential-broker HTTP services the job names (`feeds:
+[corp-nuget]`): the job reaches `http://chappa-gateway:3129/<feed>/…`, the
+app asks the broker as the job's requester (a gated call waits in your list
+under that name), adds the service's token on its own side and streams the
+reply back with the token removed and the feed's own links pointing at the
+feed again. Only reads (`GET`, `HEAD`) of the job's own feeds go through.
+The job gets a `nuget.config` and an `npmrc` under `/chappa/feeds` that
+point at its feeds and hold no secret (`NPM_CONFIG_USERCONFIG` is set;
+NuGet takes `--configfile /chappa/feeds/nuget.config`), and each feed's
+address as `CHAPPA_FEED_<NAME>`. Registries run Linux containers under
+podman.
+
+Docker gives Windows containers no internal network, so a Windows job never
+reaches a registry itself. It names a `restore:` instead: a Linux job that
+runs first from the same snapshot (typically `network: registries` with its
+feeds, e.g. `cp -r /src /tmp/w && dotnet restore /tmp/w/App.sln --packages
+/out`, since the source is read-only). What the restore leaves in its output
+comes back as plain files (capped by `packagesMaxMb`, 2 GB by default) and
+is mounted read-only at `packages` (`C:\packages` by default) in every step
+of the Windows job, which runs with no network and restores from that folder
+as a local feed (`dotnet restore --source C:\packages`, `msbuild /restore
+/p:RestoreSources=C:\packages`). This covers PackageReference projects:
+what `dotnet restore` resolves on Linux (set `EnableWindowsTargeting=true`
+for Windows-only target frameworks, and `-r win-x64` for runtime packs). It
+does not cover `packages.config` projects restored by `nuget.exe`, projects
+whose evaluation needs Visual Studio's own targets, or package references
+conditioned on the build running on Windows: restore those into a cache by
+hand, or list the packages explicitly in a project the restore can
+evaluate. A Linux job may use `restore:` the same way, to build offline.
+
+A live-stack test job (`stack: true`, or `network: stack` for the stack
+alone) runs an end-to-end suite (Playwright, a curl script) in a container
+against the running instance, never in a browser on your machine. Its
+containers sit on the same kind of gateway network, where the gateway
+forwards the published ports of the instance's running components as the
+instance's stack runner lists them now: the list is re-read every half
+second while the job runs, so a component that stops loses its port within
+about a second, and the app's own ports (its control surface, its sources'
+listeners) are never forwarded even if listed. The stack's hostname
+resolves to the gateway inside, so the suite uses the same URLs you do.
+Nothing else is reachable unless the job also says `network: registries`.
+`tlsRoot:` names the stack's root certificate on your machine, inside a
+folder on "Folders jobs may read" (a certificate, never a key): the job
+gets it as `NODE_EXTRA_CA_CERTS`, and added to the image's own trusted
+roots (`SSL_CERT_FILE`, and over the image's system bundle where it has
+one). Browsers keep their own store: a Playwright suite passes
+`ignoreHTTPSErrors` or imports `/chappa/tls/stack-root.pem` itself. Reports,
+screenshots and traces come back as `reports`/`artifacts`. Only an agent
+whose work item is bound to that instance (or you) may run it, and it waits
+in the instance's queue. Linux containers under podman only.
+
+Settings ▸ Agents ▸ "Stack jobs" decides whether agents may ask for host
+jobs at all ("container jobs only", the default, or "host jobs, each with
+your key"); changing it asks for your security key, and a hand-edited
+setting counts for nothing. A job of another project's instance is
+refused.
 
 One guard rail raises that bar for Claude Code tools: at each launch the
 app hands the CLI deny rules for the app's own folders and your other open
@@ -739,6 +1028,7 @@ desktop/
   stack-core/        stacks: definition, planning, ports, secrets, data-safety and secret-scan engines
   chappa-stack/      the stack runner: serves the Environment view, runs stack jobs
   chappa-ai-mcp/     stdio MCP server over the control surface
+  broker/            the credential broker: policy, matcher, transports, waiting list, audit log
   src-tauri/         Tauri v2 shell (package chappa-ai-desktop): commands, registry, sources, trust
   ui/                Vite and vanilla TypeScript webview, no framework
   sources/           the source contract, the GitHub source, a fixture source, their tests

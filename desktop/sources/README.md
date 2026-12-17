@@ -311,6 +311,13 @@ visible text, at most 200 characters, else it is not shown). Say it when
 "done" would mislead: an activation that left a stopped stack stopped
 answers "Activated in slot 0; the stack is stopped — press Up".
 
+A job that did what it was asked but had something not apply (a data seed
+that failed) answers `{state: "done", outcome: "warnings", warnings:
+[...]}`, in the poll or in the answer to the exit report: the app shows it
+as done with warnings, a warning toast with its `summary`, and keeps its
+pane open. A caller that knows only `done` and `failed` still reads it as
+done.
+
 An endpoint action with `note: "required"` asks the user for a note
 before it is sent; the source refuses the call without one.
 
@@ -769,6 +776,21 @@ The view draws it as a header over a dense table:
   banner, "<label>: <state>" each (the first few, then "and N more"), each
   a link to its row. An alert with `kind: "state"` only restates such a
   row's state, so it is not drawn again as an alert line.
+- **Alert fixes**: an alert may carry `fix`, a reference the app turns
+  into a button it labels itself (no label is read from the source), drawn
+  only while what it names is offered now:
+  `{verb, component?, key, action}` names one of the source's own actions
+  as it is drawn (`key` null for the stack's, else a group or row id;
+  `action` the verb, or `<component>:<verb>`; the verb one of `up`,
+  `start`, `stop`, `restart`, `rebuild`, `down`), pressed exactly as that
+  action's button; `{log: "job", key: null, action: "job-log"}` opens the
+  last job's log the same way; `{check: "data-safety", key, action:
+  "data-safety-check"}` runs that row's own data-safety check the same
+  way; `{command}` starts that command of the
+  project (or workspace file) the source is launched from, after a confirm
+  that shows it, like its row's start; `{machine: "podman"}` starts a
+  stopped podman machine the way Settings does. Any other shape, and any
+  fix on what another source adds, shows no button.
 - **Drift**: an alert with `kind: "drift"` says a component runs from an
   older commit than its branch is at now. It shows like any alert, and the
   notification center keeps ONE entry per stack for all of them: added
@@ -1042,8 +1064,8 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:5055/chappa/v1/manifest
 
 ## GitHub source
 
-`github/` is a real source: it serves the Work and PRs views for the
-GitHub account the `gh` CLI is logged in to. It asks `gh api graphql` for the
+`github/` is a real source: it serves the Work, PRs and Environment views
+for the GitHub account the `gh` CLI is logged in to. It asks `gh api` for the
 data, so neither the app nor the source ever holds a GitHub token.
 
 Requirements: `gh` on `PATH` (or named by `GH_BIN`, an absolute path) and
@@ -1078,8 +1100,33 @@ What it serves:
   PRs are the item's `prs`, which the Work view joins to the PRs view.
   No `folder` (the source cannot know where a checkout lives) and no
   local workflow. Each item has one link action, "Open on GitHub".
+- `GET /api/env`: the GitHub Actions runs of the repositories the other
+  views cover, as an Environment entry titled "GitHub CI". The
+  repositories are the ones named in `CHAPPA_GITHUB_CI_REPOS` (`owner/repo`,
+  comma or space separated; anything else is left out and named in a
+  notice), then those of your open PRs, then those of the issues assigned
+  to you, at most 8. For each: the latest run of every workflow on the
+  default branch, and on each of your open PR branches (up to 10 per
+  repository). One group per repository, one row per workflow and branch:
+  "CI · main", "CI · PR #12". The row's state is its run's (queued or
+  running: starting; success: ran ok; failure, timed out or a startup
+  failure: failed; cancelled, skipped and the like: stopped), its duration
+  in the uptime column, the branch, event, start time and the failing jobs'
+  names in its hint, and links to the run and each failing job on
+  github.com, built from the repository and the ids (a URL in GitHub's
+  answer is never used). A failed run has one more action, "Re-run failed
+  jobs" (`mutates`, with a question): the source runs it only with
+  `confirmed: true` and an `X-Chappa-Actor` of `human:…`, and only for a
+  row it listed as failed in its last answer; the run id comes from that
+  row, never from the request. A repository or branch name is checked or
+  percent-encoded before it becomes part of a `gh api` path, so no name
+  can point gh at another endpoint. The runs are asked for only once the
+  Environment view is polled, on their own clock
+  (`CHAPPA_GITHUB_CI_REFRESH_SECONDS`, default the same as below); a
+  failed run's jobs are looked up once per attempt.
 - Link actions (the PR, its files, its checks) and one endpoint action,
-  `refresh`, which changes nothing on GitHub.
+  `refresh`, which changes nothing on GitHub (on Environment it refreshes
+  the runs).
 
 GitHub is asked at most once a minute (`CHAPPA_GITHUB_REFRESH_SECONDS`)
 however often the app polls; the last list is served with

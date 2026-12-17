@@ -1109,6 +1109,7 @@ fn job_records_a_saved_state_refers_to_are_never_pruned() {
             content: Default::default(),
             report: None,
             error: None,
+            warnings: Vec::new(),
             actor: None,
         };
         rec.save(&work).unwrap();
@@ -1747,6 +1748,157 @@ fn an_item_chooses_its_state_seeds_through_inputs_and_up_replays_them() {
         .unwrap()
         .data_seeds
         .is_empty());
+}
+
+/// The hooks run in db's container, in order.
+fn execs(f: &Fakes) -> Vec<String> {
+    f.cli
+        .with(|c| c.lines())
+        .into_iter()
+        .filter(|l| l.contains(&format!("exec {CONTAINER}")))
+        .map(|l| l.rsplit(CONTAINER).next().unwrap().trim().to_string())
+        .collect()
+}
+
+/// A recipe's state seed that fails is a warning: the other state seeds
+/// still run and the check after them still decides; the job ends done
+/// with warnings; the item keeps which seed failed; a saved state keeps
+/// it apart from the applied ones (a resume replays only those); Run seeds
+/// again runs only it, without scrub or the general seed, then the check.
+#[test]
+fn a_failing_state_seed_is_a_warning_and_runs_again_alone() {
+    let recipe = RECIPE.replace(
+        "            three-categories:",
+        "            two-users: [docker, exec, \"{container}\", /scripts/seeds/two.sh]\n            three-categories:",
+    );
+    let p = project(&recipe);
+    deploy(&p, DIGEST_A, DIGEST_A);
+    let dir = item(&p, "ABC-1", true);
+    let mut rec = ItemRecord::load(&dir).unwrap().unwrap();
+    rec.data_seeds.insert(
+        "db".into(),
+        vec![
+            stack_core::states::SeedChoice {
+                name: "two-users".into(),
+                params: Default::default(),
+            },
+            stack_core::states::SeedChoice {
+                name: "three-categories".into(),
+                params: [("count".to_string(), "3".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        ],
+    );
+    rec.save(&dir).unwrap();
+    let cli = with_docker_project(
+        docker_facts(FakeCli::new()),
+        PROJECT,
+        &[Ctr::running("api")],
+    )
+    .on(&["exec", CONTAINER, "/scripts/marker.sh"], MARKER_OK)
+    .on(&["exec", CONTAINER, "/scripts/sample.sh"], &clean_sample())
+    .failing(&["exec", CONTAINER, "/scripts/seeds/two.sh"], 1, "no table");
+    let (mut f, _) = world(cli);
+    let upping = Arc::new(Upping(f.cli.clone()));
+    f.world.cli = upping.clone();
+    f.world.steps = Arc::new(CliSteps(upping));
+    let src = source(f.world.clone(), &p.dir);
+
+    let up = stack_action(&src, "up").expect("up is offered while db is not running");
+    let (status, reply) = act(&src, "environment", "up", None, up["params"].clone());
+    assert_eq!(status, 202, "{reply}");
+    let id = reply["jobId"].as_str().unwrap().to_string();
+    f.cli.with(|c| c.clear_calls());
+    let (code, pane) = run(&f, &p.dir, &reply);
+    assert_eq!(code, EXIT_DONE, "{pane}");
+    let order = execs(&f);
+    let at = |hook: &str| order.iter().position(|l| l == hook).unwrap_or(usize::MAX);
+    let last_sample = order.iter().rposition(|l| l == "/scripts/sample.sh");
+    assert!(
+        at("sh stack/scrub.sh") < at("/scripts/seed.sh"),
+        "{order:?}"
+    );
+    assert!(
+        at("/scripts/seed.sh") < at("/scripts/seeds/two.sh"),
+        "{order:?}"
+    );
+    assert!(
+        at("/scripts/seeds/two.sh") < at("/scripts/seeds/three.sh 3"),
+        "the other seed still runs: {order:?}"
+    );
+    assert!(
+        last_sample > Some(at("/scripts/seeds/three.sh 3")),
+        "the check after the seeds still runs: {order:?}"
+    );
+    let job = JobRecord::load(&p.work(), &id).unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::DoneWithWarnings, "{pane}");
+    assert!(
+        job.warnings[0].starts_with("db: seeds two-users failed: "),
+        "{:?}",
+        job.warnings
+    );
+    let seeds = ItemRecord::load(&dir).unwrap().unwrap().seeds_run["db"].clone();
+    assert_eq!(seeds.seeds, ["two-users", "three-categories"]);
+    assert_eq!(seeds.failed_seeds(), ["two-users"]);
+    assert_eq!(seeds.applied_seeds(), ["three-categories"]);
+    assert_eq!(seeds.job.as_deref(), Some(id.as_str()));
+    src.work.invalidate();
+    src.refresh_work();
+    let r = row(&src, "ABC-1");
+    let banner = r["banners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == "seeds-ABC-1")
+        .unwrap_or_else(|| panic!("the alert: {}", r["banners"]))
+        .clone();
+    assert_eq!(banner["tone"], "warn");
+
+    // A saved state keeps the applied seeds and the failed one apart.
+    save(&src, &f, &p);
+    let state = &list_states(&dir)[0];
+    let recipe = state.data["db"].recipe.as_ref().unwrap();
+    let names = |l: &[stack_core::states::SeedChoice]| -> Vec<String> {
+        l.iter().map(|s| s.name.clone()).collect()
+    };
+    assert_eq!(names(&recipe.seeds), ["three-categories"]);
+    assert_eq!(names(&recipe.seeds_failed), ["two-users"]);
+
+    // Run seeds again: only the failed seed, then the check.
+    let again = find(&banner["actions"], "seeds-again")
+        .expect("Run seeds again")
+        .clone();
+    f.cli.0.lock().unwrap().add(
+        &["exec", CONTAINER, "/scripts/seeds/two.sh"],
+        CliOutput::success(""),
+    );
+    f.cli.with(|c| c.clear_calls());
+    let (status, reply) = act(
+        &src,
+        "work",
+        "seeds-again",
+        Some("ABC-1"),
+        again["params"].clone(),
+    );
+    assert_eq!(status, 202, "{reply}");
+    let id = reply["jobId"].as_str().unwrap().to_string();
+    let (code, pane) = run(&f, &p.dir, &reply);
+    assert_eq!(code, EXIT_DONE, "{pane}");
+    assert_eq!(
+        execs(&f),
+        [
+            "/scripts/seeds/two.sh",
+            "/scripts/marker.sh",
+            "/scripts/sample.sh"
+        ],
+        "{pane}"
+    );
+    let job = JobRecord::load(&p.work(), &id).unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Done, "{pane}");
+    let seeds = ItemRecord::load(&dir).unwrap().unwrap().seeds_run["db"].clone();
+    assert!(seeds.ok, "{seeds:?}");
+    assert_eq!(seeds.applied_seeds(), ["two-users", "three-categories"]);
 }
 
 // ----------------------------------------------------------- who asked

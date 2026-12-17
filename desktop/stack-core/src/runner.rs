@@ -352,6 +352,28 @@ impl<'a> StackRunner<'a> {
         )
     }
 
+    /// The custom action `name` of the stack (`component` `None`) or of one
+    /// component, resolved for `inst` with `values` for its parameters.
+    pub fn custom_action_run(
+        &self,
+        inst: &ResolvedInstance,
+        cache: &ProvenanceCache,
+        component: Option<&str>,
+        name: &str,
+        values: &IndexMap<String, String>,
+    ) -> Result<crate::custom_actions::ActionRun, String> {
+        crate::custom_actions::prepare(
+            inst,
+            self.stack,
+            self.project_dir,
+            component,
+            name,
+            values,
+            &self.script_binding(inst),
+            &self.known_images(cache),
+        )
+    }
+
     /// What the Environment shows for a script component right now.
     pub fn script_view(
         &self,

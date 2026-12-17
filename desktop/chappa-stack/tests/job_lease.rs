@@ -274,6 +274,12 @@ fn a_cancel_stops_the_running_step_ends_the_job_cancelled_and_frees_the_instance
         .expect("a job alert");
     assert_eq!(alert["severity"], "warn");
     assert_eq!(action(&env, "job-log")["label"], "Last job's log");
+    // The alert points at that log action, the one that is drawn: the app
+    // labels the button and opens the log through it.
+    assert_eq!(
+        alert["fix"],
+        json!({ "log": "job", "key": null, "action": "job-log" })
+    );
     assert!(action(&env, "up").get("disabled").is_none());
     // Nothing left to cancel.
     let (status, _) = post(

@@ -225,6 +225,43 @@ pub fn new_challenge() -> Result<String, ToolError> {
     Ok(hex(&bytes))
 }
 
+/// A connection the identity check and the request travel on: TCP to the
+/// app's loopback address, or (inside a contained agent) the per-agent
+/// Unix socket the app mounted.
+pub trait Conn: std::io::Read + Write {
+    /// Who answers, for messages.
+    fn describe(&self) -> Option<String>;
+    fn current_read_timeout(&self) -> Option<Duration>;
+    fn limit_reads(&self, timeout: Duration);
+}
+
+impl Conn for TcpStream {
+    fn describe(&self) -> Option<String> {
+        self.peer_addr().ok().map(|a| a.to_string())
+    }
+    fn current_read_timeout(&self) -> Option<Duration> {
+        self.read_timeout().ok().flatten()
+    }
+    fn limit_reads(&self, timeout: Duration) {
+        let _ = self.set_read_timeout(Some(timeout));
+    }
+}
+
+#[cfg(unix)]
+impl Conn for std::os::unix::net::UnixStream {
+    fn describe(&self) -> Option<String> {
+        self.peer_addr()
+            .ok()
+            .and_then(|a| a.as_pathname().map(|p| p.display().to_string()))
+    }
+    fn current_read_timeout(&self) -> Option<Duration> {
+        self.read_timeout().ok().flatten()
+    }
+    fn limit_reads(&self, timeout: Duration) {
+        let _ = self.set_read_timeout(Some(timeout));
+    }
+}
+
 /// Run the challenge on an open connection. `expected` = the endpoint file's
 /// record (the address and run the answer must describe); `None` = an
 /// explicitly configured URL, where only the proof itself is checked (a
@@ -233,27 +270,24 @@ pub fn new_challenge() -> Result<String, ToolError> {
 /// On success the connection is ready for the authenticated request and the
 /// verified `(addr, nonce)` is returned. Nothing token-bearing has been
 /// written to the socket either way.
-pub fn verify_connection(
-    stream: &mut TcpStream,
+pub fn verify_connection<S: Conn>(
+    stream: &mut S,
     host_header: &str,
     prefix: &str,
     token: &str,
     expected: Option<&Endpoint>,
 ) -> Result<(String, String), ToolError> {
-    let where_ = stream
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_else(|_| host_header.to_owned());
+    let where_ = stream.describe().unwrap_or_else(|| host_header.to_owned());
     let challenge = new_challenge()?;
     let digest = token_digest(token);
     let key = key_id(&digest, &challenge);
     // Capped, never raised: a caller that already set a shorter read
     // timeout on the stream keeps it.
-    let cap = match stream.read_timeout() {
-        Ok(Some(t)) if t < IDENTITY_READ_TIMEOUT => t,
+    let cap = match stream.current_read_timeout() {
+        Some(t) if t < IDENTITY_READ_TIMEOUT => t,
         _ => IDENTITY_READ_TIMEOUT,
     };
-    let _ = stream.set_read_timeout(Some(cap));
+    stream.limit_reads(cap);
     let req = format!(
         "GET {prefix}{IDENTITY_PATH}?challenge={challenge}&key_id={key} HTTP/1.1\r\nHost: {host_header}\r\nContent-Length: 0\r\n\r\n"
     );
@@ -322,7 +356,7 @@ pub fn probe_endpoint(
 /// [`MAX_IDENTITY_REPLY`]. The server writes nothing past this reply until
 /// the next request, so any leftover byte means something other than the
 /// app is talking, and the connection is not used for the token.
-fn read_one_reply(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), String> {
+fn read_one_reply<S: std::io::Read>(stream: &mut S) -> Result<(u16, Vec<u8>), String> {
     let mut buffered = Vec::new();
     let reply = crate::http::read_response(stream, &mut buffered, MAX_IDENTITY_REPLY)
         .map_err(|e| e.to_string())?;

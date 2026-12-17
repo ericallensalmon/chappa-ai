@@ -4,6 +4,7 @@ import { setPlatform } from "./platform";
 import { isAppChord } from "./term/input";
 import {
   ActivityBar,
+  NAV_BAR_CSS,
   NAV_TABS,
   navTabFor,
   readNavProject,
@@ -175,5 +176,54 @@ describe("remembered navigation", () => {
     expect(readNavProject()).toBeNull();
     spy.mockRestore();
     set.mockRestore();
+  });
+});
+
+describe("ActivityBar edges", () => {
+  it("starts on the left, a vertical tab list", () => {
+    const bar = new ActivityBar(() => {});
+    expect(bar.el.dataset.position).toBe("left");
+    expect(bar.edge).toBe("left");
+    expect(bar.el.classList.contains("chappa-nav-horizontal")).toBe(false);
+    expect(bar.el.querySelector(".chappa-nav-tabs")!.getAttribute("aria-orientation")).toBe("vertical");
+  });
+
+  it("lays its tabs out in a row at the top or bottom and in a column at either side", () => {
+    const bar = new ActivityBar(() => {});
+    const list = bar.el.querySelector(".chappa-nav-tabs")!;
+    for (const [edge, across] of [
+      ["top", true],
+      ["right", false],
+      ["bottom", true],
+      ["left", false],
+    ] as const) {
+      bar.setPosition(edge);
+      expect(bar.el.dataset.position).toBe(edge);
+      expect(bar.edge).toBe(edge);
+      expect(bar.el.classList.contains("chappa-nav-horizontal")).toBe(across);
+      expect(list.getAttribute("aria-orientation")).toBe(across ? "horizontal" : "vertical");
+    }
+  });
+
+  it("arrow keys still walk the tabs in a row", () => {
+    const bar = new ActivityBar(() => {});
+    bar.setPosition("top");
+    bar.update("work", states());
+    document.body.appendChild(bar.el);
+    bar.button("work").focus();
+    bar.button("work").dispatchEvent(key({ key: "ArrowRight" }));
+    expect(document.activeElement).toBe(bar.button("attention"));
+    bar.el.remove();
+  });
+
+  it("puts the selected tab's accent and the bar's border on the matching edge", () => {
+    const css = NAV_BAR_CSS.replace(/\s+/g, "");
+    expect(css).toContain(".chappa-nav-tab.selected{background:var(--ui-bg-selected);color:var(--ui-text-strong);box-shadow:inset2px00var(--ui-accent);}");
+    expect(css).toContain('.chappa-activity-bar[data-position="right"].chappa-nav-tab.selected{box-shadow:inset-2px00var(--ui-accent);}');
+    expect(css).toContain('.chappa-activity-bar[data-position="top"].chappa-nav-tab.selected{box-shadow:inset02px0var(--ui-accent);}');
+    expect(css).toContain('.chappa-activity-bar[data-position="bottom"].chappa-nav-tab.selected{box-shadow:inset0-2px0var(--ui-accent);}');
+    expect(css).toContain('.chappa-activity-bar[data-position="right"]{border-right:0;border-left:1pxsolidvar(--ui-divider);}');
+    expect(css).toContain('.chappa-activity-bar[data-position="top"]{border-bottom:1pxsolidvar(--ui-divider);}');
+    expect(css).toContain('.chappa-activity-bar[data-position="bottom"]{border-top:1pxsolidvar(--ui-divider);}');
   });
 });

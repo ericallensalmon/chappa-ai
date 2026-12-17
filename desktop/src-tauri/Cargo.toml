@@ -46,6 +46,17 @@ stack-core = { path = "../stack-core" }
 # grants, the platform authenticator. Never with its software authenticator
 # here: that feature is for tests only (see the dev-dependency below).
 person-gate = { path = "../person-gate" }
+# The credential broker: policy, decisions, transports, the audit log.
+broker = { path = "../broker" }
+forge = { path = "../forge" }
+# Contained agents: the container plan, the gateway's app side, the
+# stand-ins.
+contain = { path = "../contain" }
+# The optional change reviewer: its prompt, its verdict and its request.
+reviewer = { path = "../reviewer" }
+# A project's `broker:` section is kept as written until the broker parses
+# it. Already in the dependency tree.
+serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }
 # The per-tool session-id capture pattern (`session_capture: regex`).
 regex = "1"

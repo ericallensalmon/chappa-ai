@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::attest::{Attestation, KeyKind};
 use crate::authenticator::{Assertion, Registration};
+use crate::grant::ActionKind;
 use crate::roots::Roots;
-use crate::verify::{self, Asserted, VerifiedKey};
+use crate::verify::{self, Asserted, Verification, VerifiedKey};
 use crate::{hex, tagged_hash, GateError};
 
 /// The log's format version.
@@ -49,6 +50,53 @@ pub struct Settings {
     /// Only security keys approve gated actions: a platform authenticator
     /// (Windows Hello) does not. Face recognition needs no deliberate act.
     pub require_security_key: bool,
+    /// When an approval needs the key's PIN or fingerprint as well as a
+    /// touch. Left out at its default, so every state written before this
+    /// field existed hashes and verifies as it did.
+    #[serde(default, skip_serializing_if = "PinPolicy::is_default")]
+    pub pin: PinPolicy,
+}
+
+/// When an approval needs user verification (the security key's PIN or
+/// fingerprint, Windows Hello, Touch ID) rather than a touch alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PinPolicy {
+    /// Only for security changes ([`ActionKind::is_security_change`]).
+    #[default]
+    SecurityChanges,
+    /// For every approval.
+    Always,
+}
+
+impl PinPolicy {
+    pub fn is_default(&self) -> bool {
+        *self == PinPolicy::SecurityChanges
+    }
+
+    /// What an approval of `kind` needs under this policy.
+    pub fn verification_for(self, kind: ActionKind) -> Verification {
+        if self == PinPolicy::Always || kind.is_security_change() {
+            Verification::Required
+        } else {
+            Verification::Presence
+        }
+    }
+}
+
+/// What the approval of a change of the gate from `current` to `next`
+/// needs. Every change of the gate is a security change, with one
+/// exception: a change that only turns "ask for the PIN always" on
+/// tightens the gate and takes a touch, so a person is never kept from
+/// making their own gate stricter.
+pub fn change_verification(current: &StateBody, next: &StateBody) -> Verification {
+    let mut tightened = current.clone();
+    tightened.settings.pin = PinPolicy::Always;
+    if current.settings.pin == PinPolicy::SecurityChanges && *next == tightened {
+        Verification::Presence
+    } else {
+        Verification::Required
+    }
 }
 
 /// Which system interface made a credential, so the app asks the same
@@ -232,12 +280,19 @@ impl VerifiedState {
         !(self.body.settings.require_security_key && key.kind != KeyKind::SecurityKey)
     }
 
-    /// Verify an assertion by one of the keys over `challenge`.
+    /// What an approval of `kind` needs under the person's signed settings.
+    pub fn verification_for(&self, kind: ActionKind) -> Verification {
+        self.body.settings.pin.verification_for(kind)
+    }
+
+    /// Verify an assertion by one of the keys over `challenge`, with user
+    /// verification when `need` says so.
     pub fn verify_assertion(
         &self,
         a: &Assertion,
         challenge: &[u8; 32],
         last_count: u32,
+        need: Verification,
     ) -> Result<Asserted, GateError> {
         let key = self
             .key(&a.credential_id)
@@ -247,7 +302,7 @@ impl VerifiedState {
                 "only a security key approves this: a built-in authenticator is not accepted under the current setting",
             ));
         }
-        verify::verify_assertion(&key.key, a, challenge, last_count)
+        verify::verify_assertion_with(&key.key, a, challenge, last_count, need)
     }
 }
 
@@ -308,7 +363,12 @@ pub fn verify_entry(
                 .assertion
                 .as_ref()
                 .ok_or_else(|| GateError::refused("a change of the gate needs a touch"))?;
-            p.verify_assertion(a, &change_challenge(prev_hash, body), 0)?;
+            p.verify_assertion(
+                a,
+                &change_challenge(prev_hash, body),
+                0,
+                change_verification(&p.body, body),
+            )?;
             if body.enabled && body.credentials.is_empty() {
                 return Err(GateError::refused("an enabled gate needs a key"));
             }

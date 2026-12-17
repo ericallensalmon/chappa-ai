@@ -398,6 +398,37 @@ pub fn run_action_as(
     )
 }
 
+/// Run `action_id` under `key` in `source_id`'s cached `view` for
+/// `caller`, with `answers` (the confirm and the input values): what the
+/// control surface's stack-action route runs for the person or an agent.
+pub fn run_action_for(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    view: &str,
+    key: Option<&str>,
+    action_id: &str,
+    answers: Answers<'_>,
+) -> Result<ActionOutcome, String> {
+    let (action, info, target) = deps
+        .sources
+        .action_for_call(source_id, view, key, action_id)?;
+    run_found(
+        deps, caller, source_id, view, key, action, info, target, answers,
+    )
+}
+
+/// Whether `id` is a stack's custom action: `action:<name>`, or a
+/// several-row script's `<component>:action:<name>`.
+pub fn is_custom_action_id(id: &str) -> bool {
+    let rest = match id.split_once(':') {
+        Some(("action", _)) => id,
+        Some((_, rest)) => rest,
+        None => return false,
+    };
+    rest.strip_prefix("action:").is_some_and(|n| !n.is_empty())
+}
+
 /// Run the item action `action_id` that `source_id` offers on the `view`
 /// row `key` of the source `owner`. The call goes to `source_id` and its
 /// target names the owner and carries the owner's row.
@@ -537,7 +568,15 @@ fn run_found(
             // key, over exactly this call (its plan fingerprint, inputs and
             // note), before it is sent; the proof goes with it, and the
             // stack runner checks it again.
-            let label = format!("{}: {action_label}", info.label);
+            // The prompt names the source as it is shown everywhere else, and
+            // both labels come from its manifest: hidden characters visible.
+            let label = format!(
+                "{}: {}",
+                deps.sources
+                    .gate_name(source_id)
+                    .unwrap_or_else(|| stack_core::trust::visible(&info.label)),
+                stack_core::trust::visible(&action_label)
+            );
             if let Some(kind) = crate::touch_gate::source_action_kind(&id) {
                 attach_person_proof(deps, caller, source_id, &info, &label, kind, &mut body)?;
             }
@@ -557,6 +596,27 @@ fn run_found(
                     &info,
                     &label,
                     person_gate::grant::ActionKind::PersonMove,
+                    &mut body,
+                )?;
+                reply = deps.sources.call_endpoint(source_id, &body, caller)?;
+            }
+            // A custom stack action an agent asked for, which its definition
+            // lets agents ask for: the runner wants the person's approval of
+            // exactly this run. Until they give it, this raises the gate's
+            // request and the agent's call ends waiting for it.
+            if reply.status == 403
+                && reply.body["kind"] == PERSON_PROOF_KIND
+                && body.get(person_gate::proof::PROOF_FIELD).is_none()
+                && matches!(caller, CallActor::Agent(_))
+                && is_custom_action_id(&id)
+            {
+                attach_person_proof(
+                    deps,
+                    caller,
+                    source_id,
+                    &info,
+                    &label,
+                    person_gate::grant::ActionKind::AgentStackAction,
                     &mut body,
                 )?;
                 reply = deps.sources.call_endpoint(source_id, &body, caller)?;
@@ -1197,13 +1257,14 @@ fn report_job_exit(
     let code = exit_code.unwrap_or(-1);
     let ended = iso_utc(epoch_ms());
     let report = json!({ "exitCode": code, "endedUtc": ended, "output": output });
-    let state = if code == 0 { "done" } else { "failed" };
+    let mut state = if code == 0 { "done" } else { "failed" };
     let mut summary = None;
     let note = match sources.job_report(source_id, job_id, &report) {
         Ok(reply) if (200..300).contains(&reply.status) => {
             summary = (code == 0)
                 .then(|| crate::sources::job_summary(&reply.body))
                 .flatten();
+            state = crate::sources::job_end_state(state, &reply.body);
             None
         }
         Ok(reply) => Some(format!("the exit report was refused: {}", reply.as_error())),
@@ -1242,7 +1303,8 @@ fn poll_job(sources: Sources, source_id: String, job_id: String) {
                         let state = status["state"].as_str().unwrap_or("").to_owned();
                         let log = status["log"].as_str().map(str::to_owned);
                         if state == "done" || state == "failed" {
-                            let summary = (state == "done")
+                            let state = crate::sources::job_end_state(&state, &status).to_owned();
+                            let summary = (state != "failed")
                                 .then(|| crate::sources::job_summary(&status))
                                 .flatten();
                             sources.job_update(&source_id, &job_id, |j| {

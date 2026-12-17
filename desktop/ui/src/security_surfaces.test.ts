@@ -26,6 +26,8 @@ import {
 } from "./security_palette";
 import { COMFORTABLE, DARK, TOKEN_NAMES, applyAppearance, contrastRatio } from "./theme";
 import { GateIndicators, askTouch } from "./touch_gate";
+import { FakeBroker, fakeAsk } from "./broker_fake";
+import { openBrokerAsk } from "./broker_window";
 
 /** Every colour token the same grey, every size zero, an odd font. */
 function hostileTokens(): Record<string, string> {
@@ -201,6 +203,33 @@ describe("security surfaces under a hostile theme", () => {
     }
   });
 
+  it("the tags and values of what changed in a trust prompt keep the fixed palette", () => {
+    const dev: ipc.PromptCommandDto = { key: "dev", name: "dev", runs: "auto", shell: "npm run dev" };
+    const old: ipc.PromptCommandDto = { key: "old", name: "old", runs: "click", shell: "npm run old" };
+    void trustDialog("Run these commands?", {
+      kind: "file",
+      data: {
+        kind: "project",
+        root: "/p",
+        commands: [{ ...dev, shell: "npm run evil" }, { key: "new", name: "new", runs: "click", shell: "npm run new" }],
+        previous: { state: "recorded", content: { commands: [dev, old] } },
+      },
+    });
+    const box = document.querySelector<HTMLElement>(".chappa-dialog")!;
+    expectFixed(box.parentElement!);
+    for (const [action, fg, bg] of [
+      ["added", SECURITY.ok, SECURITY.addedBg],
+      ["removed", SECURITY.notice, SECURITY.removedBg],
+      ["changed", SECURITY.warn, SECURITY.unprotectedBg],
+    ] as const) {
+      const tag = box.querySelector<HTMLElement>(`.chappa-trust-tag[data-action=${action}]`)!;
+      expect(tag.textContent).toBe(action);
+      expectColours(tag, fg, bg);
+    }
+    const code = box.querySelector<HTMLElement>(".chappa-trust-change-code")!;
+    expectColours(code, SECURITY.title, SECURITY.control);
+  });
+
   it("the gate status lines in Settings and the agent-boundary lines keep the fixed palette", () => {
     const section = new GateSection();
     document.body.appendChild(section.element);
@@ -269,6 +298,32 @@ describe("the protection label on an agent tool's row", () => {
     expect(line.style.color).toBe(canon(SECURITY.muted));
     expect(contrastRatio(SECURITY.muted, SECURITY.card)!).toBeGreaterThanOrEqual(4.5);
     section.dispose();
+  });
+
+  it("the broker approval window and its scope step keep the fixed palette", async () => {
+    const api = new FakeBroker();
+    const opts = { api, gateOff: false, windowMinutes: 5, focused: () => true };
+    void openBrokerAsk(fakeAsk({ highlight: true }), opts);
+    const box = document.querySelector<HTMLElement>("[data-role=brokerAsk]")!;
+    expectFixed(box.parentElement!);
+    expectColours(box, SECURITY.text, SECURITY.surface);
+    const say = box.querySelector<HTMLElement>("[data-role=brokerSay]")!;
+    expect(say.style.color).toBe(canon(SECURITY.warn));
+    expect(contrastRatio(SECURITY.warn, SECURITY.surface)!).toBeGreaterThanOrEqual(4.5);
+    const tag = box.querySelector<HTMLElement>("[data-role=brokerKind]")!;
+    expectColours(tag, SECURITY.warn, SECURITY.unprotectedBg);
+    const agentLabel = box.querySelector<HTMLElement>("[data-role=brokerAgentSays]")!.firstElementChild as HTMLElement;
+    expect(agentLabel.style.color).toBe(canon(SECURITY.notice));
+    expect(contrastRatio(SECURITY.notice, SECURITY.surface)!).toBeGreaterThanOrEqual(4.5);
+    box.querySelector<HTMLButtonElement>("[data-role=brokerAlwaysAllow]")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expectFixed(box.parentElement!);
+    const warning = box.querySelector<HTMLElement>("[data-role=brokerLoosenWarning]")!;
+    expectColours(warning, SECURITY.unprotectedFg, SECURITY.unprotectedBg);
+    document.body.replaceChildren();
+    void openBrokerAsk(fakeAsk({ highlight: false }), opts);
+    const plain = document.querySelector<HTMLElement>("[data-role=brokerKind]")!;
+    expectColours(plain, SECURITY.accent, SECURITY.accentBg);
   });
 });
 

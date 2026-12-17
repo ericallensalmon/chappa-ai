@@ -758,6 +758,9 @@ pub struct Registry {
     /// The settings file each launched agent CLI was given its deny rules
     /// in, removed when that row exits or closes.
     launch_files: LaunchFiles,
+    /// Each contained agent's sockets, gateway and containers, ended when
+    /// its row exits or closes.
+    contained: crate::contained::Sessions,
     /// The launch gate the spawn path runs when a spawn arrives without a
     /// pass (set once at app setup; see [`crate::spawn_gate`]).
     spawn_gate: Arc<Mutex<Option<Arc<dyn SpawnGate>>>>,
@@ -815,6 +818,7 @@ impl Registry {
             submits: Submits::default(),
             tokens: AgentTokens::default(),
             launch_files: LaunchFiles::default(),
+            contained: crate::contained::Sessions::default(),
             spawn_gate: Arc::default(),
             control_url: Arc::default(),
             agent_scratch: Arc::default(),
@@ -848,6 +852,11 @@ impl Registry {
     /// The launch files of live agent rows ([`crate::launch_deny`]).
     pub fn launch_files(&self) -> &LaunchFiles {
         &self.launch_files
+    }
+
+    /// The contained agents' running sessions.
+    pub fn contained(&self) -> &crate::contained::Sessions {
+        &self.contained
     }
 
     /// Set the workspace agents' scratch folder ([`crate::start_folder`]).
@@ -2346,6 +2355,7 @@ impl Registry {
         let entry = self.inner.lock().unwrap().entries.remove(&id)?;
         self.tokens.revoke(id);
         self.launch_files.forget(id);
+        self.contained.forget(id);
         self.drafts.forget(id);
         self.submits.forget(id);
         // The json agent is marked closing (no more events) but its
@@ -3080,6 +3090,7 @@ fn spawn_pump(
                     // restarted row is given a new one.
                     registry_owned.tokens.revoke(term_id);
                     registry_owned.launch_files.forget(term_id);
+                    registry_owned.contained.forget(term_id);
                     // An exit during a clean stop is the stop's to report:
                     // the row reads stopped, no exit hook runs (nothing is
                     // restarted), and the stop records the run.

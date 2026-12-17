@@ -368,6 +368,12 @@ pub struct ProjectYml {
         skip_serializing_if = "Option::is_none"
     )]
     pub secret_scan: Option<SecretScanOptions>,
+    /// `broker:`, the credential broker's baseline for this project: the
+    /// services agents may reach and the rules for each. Kept as written:
+    /// the broker parses it, only from content the person trusted (it is
+    /// part of the file, so a change asks for trust again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker: Option<YamlValue>,
     /// Top-level keys chappa-ai does not model, preserved through write-back.
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
@@ -404,6 +410,7 @@ impl Default for ProjectYml {
             icon_initials: None,
             processes: IndexMap::new(),
             secret_scan: None,
+            broker: None,
             unknown: IndexMap::new(),
         }
     }
@@ -418,6 +425,8 @@ struct ProjectYmlRaw {
     processes: Option<IndexMap<String, ProcessDefRaw>>,
     #[serde(default, rename = "secretScan")]
     secret_scan: Option<SecretScanOptions>,
+    #[serde(default)]
+    broker: Option<YamlValue>,
     #[serde(flatten)]
     unknown: IndexMap<String, YamlValue>,
 }
@@ -430,6 +439,7 @@ impl Default for ProjectYmlRaw {
             icon_initials: None,
             processes: None,
             secret_scan: None,
+            broker: None,
             unknown: IndexMap::new(),
         }
     }
@@ -606,6 +616,7 @@ impl ProjectYml {
             icon_initials: raw.icon_initials,
             processes,
             secret_scan: raw.secret_scan,
+            broker: raw.broker,
             unknown: raw.unknown,
         })
     }
@@ -1027,8 +1038,19 @@ processes:
             .into_iter()
             .collect(),
             secret_scan: None,
+            broker: None,
             unknown: IndexMap::new(),
         }
+    }
+
+    #[test]
+    fn the_broker_section_is_read_and_kept_through_write_back() {
+        let text = "processes:\n  web:\n    command: npm run dev\nbroker:\n  services:\n    t:\n      cli: { program: tool }\n";
+        let yml = ProjectYml::parse(text).unwrap();
+        assert!(yml.broker.is_some());
+        assert!(yml.unknown.is_empty(), "modelled, not passed through");
+        let again = ProjectYml::parse(&yml.to_yaml_string().unwrap()).unwrap();
+        assert_eq!(again.broker, yml.broker);
     }
 
     #[test]

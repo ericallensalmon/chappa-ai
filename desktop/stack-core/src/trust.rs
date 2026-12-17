@@ -103,6 +103,19 @@ pub fn is_unattended(path: &str) -> bool {
     ) || (path.starts_with("modes.") && (path.ends_with(".catalog") || path.ends_with(".resolve")))
 }
 
+/// Whether `c`'s hook at `path` runs without the person clicking it: an
+/// unattended verb, or a custom action agents may ask for (an agent's run
+/// is approved by the person, but its files are not looked at again, so a
+/// changed file must be trusted again first).
+pub fn component_hook_unattended(c: &ComponentDef, path: &str) -> bool {
+    is_unattended(path)
+        || path
+            .strip_prefix("actions.")
+            .and_then(|r| r.strip_suffix(".run"))
+            .and_then(|n| c.actions.get(n))
+            .is_some_and(|a| a.agents)
+}
+
 /// The project files the definition's hooks name, split into those the
 /// runner runs on its own (with every stack's data-safety rules file) and
 /// those a click runs. Each hook's words are read against the component's
@@ -114,6 +127,14 @@ pub fn definition_content(dir: &Path, doc: &StacksDocument) -> (ContentSet, Cont
         if let Some(rules) = stack.data_safety.as_ref().and_then(|d| d.rules.as_ref()) {
             unattended.add_named(dir, dir, rules);
         }
+        // The stack's own custom actions run in the project folder.
+        for a in stack.actions.values() {
+            if a.agents {
+                unattended.add_argv(dir, dir, &a.run);
+            } else {
+                on_click.add_argv(dir, dir, &a.run);
+            }
+        }
         for c in stack.components.values() {
             let cwd = c
                 .cwd
@@ -121,7 +142,7 @@ pub fn definition_content(dir: &Path, doc: &StacksDocument) -> (ContentSet, Cont
                 .map(|d| dir.join(d))
                 .unwrap_or_else(|| dir.to_path_buf());
             for (path, argv) in c.hooks() {
-                if is_unattended(&path) {
+                if component_hook_unattended(c, &path) {
                     unattended.add_argv(dir, &cwd, argv);
                 } else {
                     on_click.add_argv(dir, &cwd, argv);
@@ -193,7 +214,10 @@ impl StackBaseline {
     }
 }
 
-/// Keep `t`'s files as the trusted ones for the stack in `dir`.
+/// Keep `t`'s files as the trusted ones for the stack in `dir`, with copies
+/// of the text of the files the runner runs on its own (see
+/// [`crate::content_diff`]) so a later prompt can show their line changes.
+/// The copies are a record of their own, which the runner never reads.
 pub fn save_baseline(dir: &Path, t: &DefinitionTrust) -> Result<(), String> {
     crate::gate_store::for_dir(dir)
         .and_then(|g| {
@@ -203,7 +227,15 @@ pub fn save_baseline(dir: &Path, t: &DefinitionTrust) -> Result<(), String> {
                 &StackBaseline::of(t),
             )
         })
+        .and_then(|()| {
+            crate::content_diff::keep_copies(dir, BASELINE_RECORD, &t.unattended.copies())
+        })
         .map_err(|e| e.to_string())
+}
+
+/// The copies kept with the baseline of the stack in `dir`, if any.
+pub fn load_baseline_copies(dir: &Path) -> Option<crate::content_diff::ContentCopies> {
+    crate::content_diff::kept_copies(dir, BASELINE_RECORD)
 }
 
 /// The kept baseline for the stack in `dir`, when there is a readable one.
@@ -262,11 +294,12 @@ pub fn content_prompt(t: &DefinitionTrust, baseline: Option<&StackBaseline>) -> 
 }
 
 /// [`content_prompt`] as data: what the runner runs on its own (part of
-/// the trust, changed ones first against the kept baseline), then what
-/// clicks run (listed only).
+/// the trust, changed ones first against the kept baseline, with line
+/// diffs from its `copies`), then what clicks run (listed only).
 pub fn content_summaries(
     t: &DefinitionTrust,
     baseline: Option<&StackBaseline>,
+    copies: Option<&crate::content_diff::ContentCopies>,
 ) -> Vec<crate::content_trust::FilesSummary> {
     let mut out: Vec<crate::content_trust::FilesSummary> = t
         .unattended
@@ -274,6 +307,7 @@ pub fn content_summaries(
             "Files the stack runs on its own",
             true,
             baseline.map(|b| &b.unattended),
+            copies,
         )
         .into_iter()
         .collect();
@@ -527,6 +561,17 @@ pub fn definition_commands(
             }
             out.push(entry);
         }
+        if !stack.actions.is_empty() {
+            let mut entry = format!("stack `{}`: its custom actions", visible(stack_name));
+            for (name, a) in &stack.actions {
+                entry.push_str(&format!(
+                    "\n    {}: {}",
+                    visible(&format!("actions.{name}.run")),
+                    prompt_argv(&a.run)
+                ));
+            }
+            out.push(entry);
+        }
         for (name, c) in &stack.components {
             let mut lines: Vec<String> = Vec::new();
             for (path, argv) in c.hooks() {
@@ -576,6 +621,11 @@ pub fn definition_commands(
             }
             for (k, v) in &c.env {
                 lines.push(format!("env {}", prompt_env(k, v)));
+            }
+            for (job, def) in &c.jobs {
+                for l in job_lines(def) {
+                    lines.push(format!("job {}: {l}", visible(job)));
+                }
             }
             if lines.is_empty() {
                 continue;
@@ -679,6 +729,37 @@ pub struct PromptCommand {
     /// definition tells (its own prompt says for certain when it answers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
+    /// Where it sits, outermost first (`stack app`, `db`, `job build`), for
+    /// a heading that names it in a few words; empty for a file's own
+    /// command, which its name alone names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
+    /// How and when it runs, in a few words beside its path (`in a
+    /// container, on a click or an agent's request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualifier: Option<String>,
+    /// Its single-valued settings by name (`image`, `network`, `step
+    /// limit`), values exactly as written, so a change can name the one
+    /// setting that differs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<PromptField>,
+}
+
+/// One named setting of a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptField {
+    pub name: String,
+    pub value: String,
+}
+
+impl PromptField {
+    fn of(name: impl Into<String>, value: impl Into<String>) -> PromptField {
+        PromptField {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
 }
 
 impl PromptCommand {
@@ -700,6 +781,9 @@ impl PromptCommand {
             details: Vec::new(),
             source: false,
             hold: None,
+            path: Vec::new(),
+            qualifier: None,
+            fields: Vec::new(),
         }
     }
 
@@ -788,19 +872,44 @@ pub fn definition_cards(
                 "environment of every component".to_owned(),
             );
             card.group = Some(format!("stack {stack_name}"));
+            card.path = vec![format!("stack {stack_name}"), card.name.clone()];
             card.env = stack.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
+            out.push(card);
+        }
+        for (name, a) in &stack.actions {
+            let runs = if a.agents {
+                RunWhen::Unattended
+            } else {
+                RunWhen::Click
+            };
+            let mut card = PromptCommand::argv(
+                format!("stack/{stack_name}/actions/{name}"),
+                format!("actions.{name}.run"),
+                runs,
+                &a.run,
+            );
+            card.group = Some(format!("stack {stack_name}"));
+            card.path = vec![format!("stack {stack_name}"), card.name.clone()];
             out.push(card);
         }
         for (name, c) in &stack.components {
             let driver = format!("{:?}", c.driver).to_lowercase();
-            let group = format!(
-                "stack {stack_name} · {} ({driver})",
-                c.label.as_deref().unwrap_or(name)
-            );
+            let label = c.label.as_deref().unwrap_or(name);
+            let group = format!("stack {stack_name} · {label} ({driver})");
+            let place = |card: &mut PromptCommand, leaf: &str, qualifier: String| {
+                card.group = Some(group.clone());
+                card.path = vec![
+                    format!("stack {stack_name}"),
+                    label.to_owned(),
+                    leaf.to_owned(),
+                ];
+                card.qualifier = Some(qualifier);
+            };
+            let component = format!("{driver} component");
             let cwd = c.cwd.as_ref().map(|d| d.display().to_string());
             let env: Vec<PromptEnv> = c.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
             for (path, argv) in c.hooks() {
-                let runs = if is_unattended(&path) {
+                let runs = if component_hook_unattended(c, &path) {
                     RunWhen::Unattended
                 } else {
                     RunWhen::Click
@@ -811,7 +920,7 @@ pub fn definition_cards(
                     runs,
                     argv,
                 );
-                card.group = Some(group.clone());
+                place(&mut card, &path, component.clone());
                 card.working_dir = cwd.clone();
                 card.env = env.clone();
                 out.push(card);
@@ -822,43 +931,64 @@ pub fn definition_cards(
                     format!("starts the command {cmd}"),
                     processes.get(cmd),
                 );
-                card.group = Some(group.clone());
+                let leaf = card.name.clone();
+                place(&mut card, &leaf, component.clone());
                 out.push(card);
             }
-            let mut details = Vec::new();
+            let mut fields = Vec::new();
             if let Some(f) = &c.file {
-                details.push(format!("compose file {}", f.display()));
+                fields.push(PromptField::of("compose file", f.display().to_string()));
             }
             if let Some(d) = &c.dir {
-                details.push(format!("terraform in {}", d.display()));
+                fields.push(PromptField::of("terraform in", d.display().to_string()));
             }
             for (mode, m) in &c.modes {
                 if let Some(image) = &m.image {
                     let tag = m.tag.as_deref().unwrap_or("latest");
-                    details.push(format!("{mode}: image {image}:{tag}"));
+                    fields.push(PromptField::of(
+                        format!("{mode}: image"),
+                        format!("{image}:{tag}"),
+                    ));
                 }
                 if m.context.is_some() || m.dockerfile.is_some() {
-                    details.push(format!(
-                        "{mode}: builds {} with {}",
-                        m.repo
-                            .as_deref()
-                            .unwrap_or(Path::new("."))
-                            .join(m.context.as_deref().unwrap_or(Path::new(".")))
-                            .display(),
-                        m.dockerfile
-                            .as_deref()
-                            .unwrap_or(Path::new("Dockerfile"))
-                            .display()
+                    fields.push(PromptField::of(
+                        format!("{mode}: builds"),
+                        format!(
+                            "{} with {}",
+                            m.repo
+                                .as_deref()
+                                .unwrap_or(Path::new("."))
+                                .join(m.context.as_deref().unwrap_or(Path::new(".")))
+                                .display(),
+                            m.dockerfile
+                                .as_deref()
+                                .unwrap_or(Path::new("Dockerfile"))
+                                .display()
+                        ),
                     ));
                 }
             }
-            if !details.is_empty() {
+            for (job, def) in &c.jobs {
+                const HOW: &str = "in a container, on a click or an agent's request";
+                let mut card = PromptCommand::setting(
+                    format!("stack/{stack_name}/{name}/jobs/{job}"),
+                    format!("job {job} ({HOW})"),
+                );
+                card.runs = RunWhen::Click;
+                place(&mut card, &format!("job {job}"), HOW.to_owned());
+                card.fields = job_fields(def);
+                // The first line restates the fields; the rest are lists.
+                card.details = job_lines(def).into_iter().skip(1).collect();
+                card.env = def.env.iter().map(|(k, v)| PromptEnv::of(k, v)).collect();
+                out.push(card);
+            }
+            if !fields.is_empty() {
                 let mut card = PromptCommand::setting(
                     format!("stack/{stack_name}/{name}"),
                     "what it brings up".to_owned(),
                 );
-                card.group = Some(group.clone());
-                card.details = details;
+                place(&mut card, "what it brings up", component.clone());
+                card.fields = fields;
                 card.working_dir = cwd.clone();
                 card.env = env.clone();
                 out.push(card);
@@ -866,6 +996,101 @@ pub fn definition_cards(
         }
     }
     out
+}
+
+/// A component job's single-valued settings, by name, as written.
+fn job_fields(def: &crate::component_jobs::JobDef) -> Vec<PromptField> {
+    vec![
+        PromptField::of("engine", def.engine.program()),
+        PromptField::of(
+            "system",
+            match def.os() {
+                crate::component_jobs::JobOs::Linux => "linux",
+                crate::component_jobs::JobOs::Windows => "windows",
+            },
+        ),
+        PromptField::of("image", def.image.clone()),
+        PromptField::of("network", def.network.as_str()),
+        PromptField::of(
+            "memory",
+            def.memory_mb
+                .map(|m| format!("{m} MB"))
+                .unwrap_or_else(|| "default".into()),
+        ),
+        PromptField::of(
+            "cpus",
+            def.cpus
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "default".into()),
+        ),
+        PromptField::of("step limit", def.timeout.as_deref().unwrap_or("default")),
+    ]
+}
+
+/// What a component job runs and may touch, one line each, values shown
+/// exactly ([`visible`]). The first line is its settings
+/// ([`job_fields`] as one line).
+fn job_lines(def: &crate::component_jobs::JobDef) -> Vec<String> {
+    use crate::component_jobs::{SourceDef, StepDef};
+    let mut lines = vec![visible(&format!(
+        "{} {} image {}; network {}; memory {}; cpus {}; step limit {}",
+        def.engine.program(),
+        match def.os() {
+            crate::component_jobs::JobOs::Linux => "linux",
+            crate::component_jobs::JobOs::Windows => "windows",
+        },
+        def.image,
+        def.network.as_str(),
+        def.memory_mb
+            .map(|m| format!("{m} MB"))
+            .unwrap_or_else(|| "default".into()),
+        def.cpus
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "default".into()),
+        def.timeout.as_deref().unwrap_or("default"),
+    ))];
+    for s in &def.steps {
+        lines.push(match s {
+            StepDef::Argv(a) | StepDef::Full { argv: a, .. } => format!("step {}", prompt_argv(a)),
+            StepDef::Shell { shell, run, .. } => {
+                format!("step in {}: {}", visible(shell), prompt_line(run))
+            }
+            StepDef::Line(l) => format!("step (refused, a shell string) {}", prompt_line(l)),
+        });
+    }
+    if let Some(SourceDef::Full {
+        read_only: Some(false),
+        ..
+    }) = &def.source
+    {
+        lines.push("asks for a writable source (refused)".into());
+    }
+    for m in &def.mounts {
+        lines.push(visible(&format!(
+            "reads host folder {} at {}",
+            m.host, m.at
+        )));
+    }
+    for (name, at) in &def.caches {
+        lines.push(visible(&format!("cache {name} at {at}")));
+    }
+    for f in &def.feeds {
+        lines.push(visible(&format!("feed {f}")));
+    }
+    if def.reaches_stack() {
+        lines.push("reaches the running stack instance's ports".into());
+    }
+    if let Some(t) = &def.tls_root {
+        lines.push(visible(&format!("trusts the TLS root certificate {t}")));
+    }
+    if let Some(r) = &def.restore {
+        lines.extend(job_lines(r).into_iter().map(|l| format!("restore: {l}")));
+        lines.push(visible(&format!(
+            "restored packages read-only at {}",
+            def.packages.as_deref().unwrap_or("the default folder")
+        )));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -914,6 +1139,68 @@ stacks:
         cwd: tools
         env: { API: "http://localhost:{port:app}" }
 "#;
+
+    const ACTIONS: &str = r#"
+stacks:
+  app:
+    actions:
+      pull:
+        label: Pull images
+        run: [node, scripts/pull.js, "{param:env}"]
+        params:
+          env: { choices: [qa, staging], default: qa }
+    components:
+      api:
+        driver: script
+        up: [node, scripts/up.js]
+        actions:
+          reindex:
+            run: [node, scripts/reindex.js]
+            agents: true
+"#;
+
+    /// A custom action is part of what the person trusts: its argv, its
+    /// choices, its default and whether agents may ask each change the
+    /// hash, so a changed action runs nothing until it is trusted again.
+    #[test]
+    fn a_changed_custom_action_changes_the_trusted_hash() {
+        let base = hash_of(ACTIONS, None);
+        for (from, to) in [
+            ("scripts/pull.js", "scripts/other.js"),
+            ("[qa, staging]", "[qa, staging, prod]"),
+            ("default: qa", "default: staging"),
+            ("agents: true", "agents: false"),
+            ("scripts/reindex.js", "scripts/wipe.js"),
+            ("label: Pull images", "label: Pull"),
+        ] {
+            assert_ne!(
+                hash_of(&ACTIONS.replace(from, to), None),
+                base,
+                "{from} -> {to}"
+            );
+        }
+        // Negative control: the same document hashes the same.
+        assert_eq!(hash_of(ACTIONS, None), base);
+    }
+
+    /// The files an action an agent may ask for runs are pinned with the
+    /// definition (no click shows them again); a click-only action's files
+    /// are checked when it is clicked.
+    #[test]
+    fn an_agent_enabled_actions_files_are_pinned_and_a_click_only_ones_checked_on_click() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("scripts")).unwrap();
+        for f in ["pull.js", "up.js", "reindex.js"] {
+            std::fs::write(tmp.path().join("scripts").join(f), "x").unwrap();
+        }
+        let doc = StacksDocument::parse(ACTIONS).unwrap();
+        let (unattended, on_click) = definition_content(tmp.path(), &doc);
+        let has = |set: &ContentSet, f: &str| set.entries().any(|(k, _)| k.ends_with(f));
+        assert!(has(&unattended, "reindex.js"));
+        assert!(!has(&on_click, "reindex.js"));
+        assert!(has(&on_click, "pull.js"));
+        assert!(!has(&unattended, "pull.js"));
+    }
 
     #[test]
     fn the_hash_ignores_formatting_comments_and_key_order() {
@@ -968,6 +1255,145 @@ stacks:
             "        plan: [node, scripts/plan.js]\n        down: [node, scripts/down.js]\n",
         );
         assert_ne!(hash_of(&more, None), base);
+    }
+
+    /// A component job is part of what is trusted: any change to what it
+    /// runs or may touch is a new definition, and the prompt shows it.
+    #[test]
+    fn a_changed_component_job_asks_for_trust_again() {
+        let with_job = BASE.replace(
+            "        env: { API: \"http://localhost:{port:app}\" }
+",
+            "        env: { API: \"http://localhost:{port:app}\" }
+        jobs:
+          build:
+            image: docker.io/library/alpine:3.20
+            steps: [[make, all]]
+            network: none
+            memoryMb: 1024
+            artifacts: [\"bin/**\"]
+",
+        );
+        assert_ne!(with_job, BASE);
+        let base = hash_of(&with_job, None);
+        assert_ne!(base, hash_of(BASE, None), "adding a job");
+        for (from, to) in [
+            ("[[make, all]]", "[[make, evil]]"),
+            ("network: none", "network: internal"),
+            ("network: none", "network: stack"),
+            ("network: none", "network: none\n            stack: true"),
+            ("alpine:3.20", "alpine:3.21"),
+            ("memoryMb: 1024", "memoryMb: 4096"),
+            ("\"bin/**\"", "\"**\""),
+            (
+                "          build:
+",
+                "          test:
+",
+            ),
+        ] {
+            assert!(with_job.contains(from), "{from}");
+            assert_ne!(
+                hash_of(&with_job.replace(from, to), None),
+                base,
+                "{from} -> {to}"
+            );
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("chappa.yml"), &with_job).unwrap();
+        let t = definition_trust(tmp.path()).unwrap().unwrap();
+        let card = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/app/jobs/build")
+            .expect("a job card");
+        assert!(
+            card.details.iter().any(|d| d.contains("[make, all]")),
+            "{card:?}"
+        );
+        assert!(t
+            .commands
+            .iter()
+            .any(|c| c.contains("job build: step [make, all]")));
+        // A job that reaches the running stack says so, with its TLS root.
+        let live = with_job.replace(
+            "network: none",
+            "network: stack\n            tlsRoot: /opt/certs/root.pem",
+        );
+        std::fs::write(tmp.path().join("chappa.yml"), &live).unwrap();
+        let t = definition_trust(tmp.path()).unwrap().unwrap();
+        let card = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/app/jobs/build")
+            .expect("a job card");
+        assert!(
+            card.details
+                .iter()
+                .any(|d| d.contains("reaches the running stack")),
+            "{card:?}"
+        );
+        assert!(
+            card.details
+                .iter()
+                .any(|d| d.contains("/opt/certs/root.pem")),
+            "{card:?}"
+        );
+    }
+
+    /// A job's and a component's cards carry their place and their settings
+    /// by name, so a changed setting can be named on its own; the lists
+    /// (steps, mounts) stay lines.
+    #[test]
+    fn a_job_card_names_its_place_and_its_settings() {
+        let with_job = format!(
+            "{BASE}        jobs:\n          build:\n            image: docker.io/library/alpine:3.20\n            steps: [[make, all]]\n            network: none\n            memoryMb: 1024\n"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("chappa.yml"), &with_job).unwrap();
+        let t = definition_trust(tmp.path()).unwrap().unwrap();
+        let job = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/app/jobs/build")
+            .expect("a job card");
+        assert_eq!(job.path, ["stack app", "app", "job build"]);
+        assert_eq!(
+            job.qualifier.as_deref(),
+            Some("in a container, on a click or an agent's request")
+        );
+        let field = |c: &PromptCommand, name: &str| {
+            c.fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.value.clone())
+        };
+        assert_eq!(
+            field(job, "image").as_deref(),
+            Some("docker.io/library/alpine:3.20")
+        );
+        assert_eq!(field(job, "network").as_deref(), Some("none"));
+        assert_eq!(field(job, "memory").as_deref(), Some("1024 MB"));
+        assert_eq!(field(job, "step limit").as_deref(), Some("default"));
+        assert_eq!(job.details.len(), 1, "{job:?}");
+        assert!(job.details[0].starts_with("step "), "{job:?}");
+        assert!(job.details[0].contains("make"), "{job:?}");
+        let db = t
+            .cards
+            .iter()
+            .find(|c| c.key == "stack/app/db")
+            .expect("the compose component's card");
+        assert_eq!(db.path, ["stack app", "db", "what it brings up"]);
+        assert_eq!(db.qualifier.as_deref(), Some("compose component"));
+        assert_eq!(
+            field(db, "compose file").as_deref(),
+            Some("stack/db.compose.yml")
+        );
+        assert_eq!(
+            field(db, "prebuilt: image").as_deref(),
+            Some("registry.example/db:16")
+        );
+        assert!(db.details.is_empty(), "{db:?}");
     }
 
     #[test]
@@ -1253,6 +1679,31 @@ stacks:
             "{prompt}"
         );
         assert!(prompt.contains("scripts/up.js"), "{prompt}");
+    }
+
+    #[test]
+    fn a_stack_prompt_shows_the_lines_of_a_changed_file_from_the_copies_kept_with_its_baseline() {
+        crate::gate_store::install_for_tests();
+        let tmp = scripted();
+        let d = tmp.path();
+        let t = definition_trust(d).unwrap().unwrap();
+        save_baseline(d, &t).unwrap();
+        let before = std::fs::read_to_string(d.join("scripts/status.js")).unwrap();
+        std::fs::write(d.join("scripts/status.js"), format!("{before}// more\n")).unwrap();
+        let now = definition_trust(d).unwrap().unwrap();
+        let baseline = load_baseline(d).unwrap();
+        let copies = load_baseline_copies(d).expect("copies are kept with the baseline");
+        let files = content_summaries(&now, Some(&baseline), Some(&copies));
+        let diff = files[0].changes[0].diff.as_ref().unwrap();
+        assert!(!diff.added_only, "{diff:?}");
+        let added: Vec<&str> = diff
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter(|l| l.kind == crate::content_diff::LineKind::Added)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, ["// more"]);
     }
 
     #[test]

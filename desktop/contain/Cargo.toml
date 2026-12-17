@@ -1,0 +1,22 @@
+[package]
+name = "contain"
+version = "0.1.0"
+description = "Contained agents: an agent CLI in a rootless container that sees its own worktree and reaches the app, the stack and the outside only through a gateway the app controls"
+edition = "2021"
+rust-version = "1.77.2"
+
+# Headless and testable without the app: the container plan (what is
+# mounted, which network, which variables), the host side of the gateway
+# (instance ports kept current, the egress allowlist), the gateway's
+# forwarder that runs inside its container, and the stand-in folder.
+
+[[bin]]
+name = "chappa-gateway"
+path = "src/bin/chappa-gateway.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3"

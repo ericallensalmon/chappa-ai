@@ -101,7 +101,8 @@
 //!                     "exitCode": 0, "detail": "…", "links": [{"label": "API", "url": "http://…"}] } ],
 //!   "facts":  [{"label": "Built from", "value": "main @ 1a2b3c4d"},
 //!              {"label": "Bridge", "value": "up", "severity": "ok", "section": "Network"}],
-//!   "alerts": [{"tone": "warn", "text": "…"}] }
+//!   "alerts": [{"tone": "warn", "text": "…"},
+//!              {"tone": "warn", "text": "The api keeps crashing.", "fix": {"verb": "restart", "component": "api"}}] }
 //! ```
 //!
 //! `state` is one of the nine Environment states (`up`, `starting`,
@@ -160,6 +161,30 @@
 //! fact is a check at least as loud as the alert (`bad` needs a
 //! `problem`, `warn` a `warning` or `problem`), the alert is marked as
 //! restating it, so the stack's verdict counts the one cause once.
+//!
+//! **Fixes.** An alert may name what fixes it, `"fix"`, as a reference to
+//! something the app already offers for this stack:
+//!
+//! | `fix` | names |
+//! |---|---|
+//! | `{"verb": "start"}` | a stack-wide verb |
+//! | `{"verb": "restart", "component": "api"}` | a verb of one component: a definition component, or a row this script reported |
+//! | `{"command": "allow-relay"}` | a command of the same project's `chappa.yml` (the workspace file's, for the workspace's stack) |
+//!
+//! `verb` is one of `up`, `start`, `stop`, `restart`, `rebuild`, `down`
+//! (`status` and `plan` only report, so they are refused); `component`
+//! follows the name rule (`[A-Za-z0-9._-]`, at most 40 characters); a
+//! `command` name is matched exactly, at most 100 printable characters.
+//! Exactly one of `verb` or `command`; `action` is kept for custom stack
+//! actions and reads as no fix until they exist. The app draws a button
+//! only when the reference names what is offered right now (the verb is
+//! on that component or the stack, the component and the command exist),
+//! labels it itself ("Start", "Restart api", "Run allow-relay"; there is
+//! no label field), and runs it exactly as the button it stands for: the
+//! same confirm with the exact command, trust, one change at a time, the
+//! job record. A fix that is malformed, unknown or not offered shows no
+//! button; the alert stays as it is and the reason is printed once on
+//! the runner's error output. Facts carry no fix.
 //!
 //! **Where the verbs go.** A script's verbs act on everything it runs, so
 //! each is drawn once, not on every row: on the group header when every
@@ -283,10 +308,13 @@ pub enum ScriptVerb {
     Down,
     Status,
     Plan,
+    /// Runs the seeds a work item chose, their names appended; the app
+    /// runs it after up, resume and rebuild, never as a button.
+    Seed,
 }
 
 impl ScriptVerb {
-    pub const ALL: [ScriptVerb; 8] = [
+    pub const ALL: [ScriptVerb; 9] = [
         ScriptVerb::Up,
         ScriptVerb::Start,
         ScriptVerb::Stop,
@@ -295,6 +323,7 @@ impl ScriptVerb {
         ScriptVerb::Down,
         ScriptVerb::Status,
         ScriptVerb::Plan,
+        ScriptVerb::Seed,
     ];
 
     /// The verbs that change the stack, in the order they are offered.
@@ -317,6 +346,7 @@ impl ScriptVerb {
             ScriptVerb::Down => "down",
             ScriptVerb::Status => "status",
             ScriptVerb::Plan => "plan",
+            ScriptVerb::Seed => "seed",
         }
     }
 
@@ -328,7 +358,7 @@ impl ScriptVerb {
     pub fn default_timeout(self) -> Duration {
         let mins = |m: u64| Duration::from_secs(m * 60);
         match self {
-            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart => mins(15),
+            ScriptVerb::Up | ScriptVerb::Start | ScriptVerb::Restart | ScriptVerb::Seed => mins(15),
             ScriptVerb::Stop | ScriptVerb::Down => mins(5),
             ScriptVerb::Rebuild => mins(60),
             ScriptVerb::Status => Duration::from_secs(20),
@@ -344,7 +374,7 @@ impl ScriptVerb {
             }
             ScriptVerb::Stop => Some(Desired::Stopped),
             ScriptVerb::Down => Some(Desired::Absent),
-            ScriptVerb::Status | ScriptVerb::Plan => None,
+            ScriptVerb::Status | ScriptVerb::Plan | ScriptVerb::Seed => None,
         }
     }
 
@@ -372,6 +402,7 @@ pub fn argv(def: &ComponentDef, verb: ScriptVerb) -> Option<&[String]> {
         ScriptVerb::Down => def.down.as_deref(),
         ScriptVerb::Status => def.status.as_deref(),
         ScriptVerb::Plan => def.plan.as_deref(),
+        ScriptVerb::Seed => def.seed.as_deref(),
     }
 }
 
@@ -486,6 +517,9 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
         if !c.repos.is_empty() {
             unused.push("repos");
         }
+        if !c.seeds.is_empty() {
+            unused.push("seeds");
+        }
         for key in unused {
             push(
                 Severity::Warning,
@@ -545,7 +579,7 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             );
         }
     }
-    for verb in [ScriptVerb::Status, ScriptVerb::Plan] {
+    for verb in [ScriptVerb::Status, ScriptVerb::Plan, ScriptVerb::Seed] {
         if takes_row(c, verb) {
             push(
                 Severity::Error,
@@ -585,7 +619,7 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
                 Severity::Error,
                 Rule::UnknownKey,
                 path,
-                format!("`{key}` is not a script verb (up, start, stop, restart, rebuild, down, status, plan)"),
+                format!("`{key}` is not a script verb (up, start, stop, restart, rebuild, down, status, plan, seed)"),
             );
             continue;
         };
@@ -612,6 +646,42 @@ pub fn validate_component(c: &ComponentDef, cpath: &str) -> Vec<Diagnostic> {
             ),
             Some(_) => {}
         }
+    }
+    for name in c.seeds.keys() {
+        if row_name_problem(name).is_some() {
+            push(
+                Severity::Error,
+                Rule::InvalidKey,
+                format!("{cpath}.seeds.{name}"),
+                format!("seed `{name}` must be [A-Za-z0-9._-], at most 40 characters, and must not start with `-`"),
+            );
+        }
+    }
+    for (name, line) in &c.seeds {
+        if line.chars().count() > SEED_LINE_CAP || line.chars().any(char::is_control) {
+            push(
+                Severity::Error,
+                Rule::OutOfRange,
+                format!("{cpath}.seeds.{name}"),
+                format!("a seed's description is one line of at most {SEED_LINE_CAP} characters"),
+            );
+        }
+    }
+    match (c.seed.is_some(), c.seeds.is_empty()) {
+        (true, true) => push(
+            Severity::Warning,
+            Rule::MissingField,
+            format!("{cpath}.seeds"),
+            "the `seed` script offers no seeds; list them under `seeds:` (name: what it puts in)"
+                .into(),
+        ),
+        (false, false) => push(
+            Severity::Error,
+            Rule::MissingField,
+            format!("{cpath}.seed"),
+            "`seeds:` needs a `seed` script to run them".into(),
+        ),
+        _ => {}
     }
     if !c.modes.is_empty() {
         push(
@@ -987,6 +1057,148 @@ pub enum AlertTone {
     Info,
 }
 
+/// What an alert says would fix it: a reference to something the app
+/// already offers for this stack, never something to run. The app turns
+/// it into a button only when the reference names what is offered right
+/// now, labels that button itself, and runs it through the path the
+/// referenced verb or command always takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AlertFix {
+    /// A verb that changes the stack: for the whole stack, or for one
+    /// component (a definition component or a row the script reported).
+    Verb {
+        verb: ScriptVerb,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<String>,
+    },
+    /// A command of the same project's `chappa.yml` (the workspace file's,
+    /// for the workspace's stack), by name.
+    Command { command: String },
+    /// A custom action of the stack (`component` `None`) or of one
+    /// component, by name: what a script writes as `"action"`. Its button
+    /// is labelled from the definition, never from the script.
+    Custom {
+        custom: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<String>,
+    },
+}
+
+/// Most characters of a command name a fix may give.
+pub const FIX_COMMAND_CAP: usize = 100;
+/// Most characters of a seed's one-line description.
+pub const SEED_LINE_CAP: usize = 200;
+
+/// Read an alert's `fix`. `Ok(None)` when there is none; `Err` says why one
+/// was given but cannot be used, and the alert then shows without a
+/// button (a fix never fails the report).
+pub fn parse_fix(v: Option<&Value>) -> Result<Option<AlertFix>, String> {
+    let o = match v {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err("`fix` is not an object".into()),
+    };
+    if let Some(k) = o
+        .keys()
+        .find(|k| !matches!(k.as_str(), "verb" | "component" | "command" | "action"))
+    {
+        return Err(format!(
+            "`fix` has an unknown field `{}`",
+            clean_text(k, 40)
+        ));
+    }
+    let component = || match o.get("component") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(c)) if is_valid_key(c) => Ok(Some(c.clone())),
+        Some(_) => Err(
+            "`fix.component` must match [A-Za-z0-9._-] and be at most 40 characters".to_string(),
+        ),
+    };
+    if let Some(action) = o.get("action") {
+        if o.contains_key("verb") || o.contains_key("command") {
+            return Err("`fix` names an `action` and a `verb` or `command`; name one".into());
+        }
+        // Matched exactly against the definition's action names.
+        let name = action
+            .as_str()
+            .filter(|n| is_valid_key(n))
+            .ok_or("`fix.action` must be an action name ([A-Za-z0-9._-], at most 40 characters)")?;
+        return Ok(Some(AlertFix::Custom {
+            custom: name.to_string(),
+            component: component()?,
+        }));
+    }
+    match (o.get("verb"), o.get("command")) {
+        (Some(_), Some(_)) => Err("`fix` names both a `verb` and a `command`".into()),
+        (None, None) => Err("`fix` names neither a `verb`, a `command` nor an `action`".into()),
+        (Some(verb), None) => {
+            let Some(word) = verb.as_str() else {
+                return Err("`fix.verb` is not a string".into());
+            };
+            // `status` and `plan` only report; a fix changes something.
+            let verb = ScriptVerb::parse(word)
+                .filter(|v| ScriptVerb::MUTATING.contains(v))
+                .ok_or_else(|| {
+                    format!(
+                        "`fix.verb` is not one of {}",
+                        ScriptVerb::MUTATING.map(ScriptVerb::as_str).join(", ")
+                    )
+                })?;
+            let component =
+                match o.get("component") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(c)) if is_valid_key(c) => Some(c.clone()),
+                    Some(_) => return Err(
+                        "`fix.component` must match [A-Za-z0-9._-] and be at most 40 characters"
+                            .into(),
+                    ),
+                };
+            Ok(Some(AlertFix::Verb { verb, component }))
+        }
+        (None, Some(command)) => {
+            if o.contains_key("component") {
+                return Err("`fix.component` goes with a `verb`, not a `command`".into());
+            }
+            let Some(name) = command.as_str() else {
+                return Err("`fix.command` is not a string".into());
+            };
+            // Matched exactly against the file's names, so it is refused
+            // rather than cleaned: a cleaned name could match another one.
+            if name.trim().is_empty()
+                || name.trim() != name
+                || name.chars().count() > FIX_COMMAND_CAP
+                || name.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "`fix.command` must be a command name of at most {FIX_COMMAND_CAP} printable characters"
+                ));
+            }
+            Ok(Some(AlertFix::Command {
+                command: name.to_string(),
+            }))
+        }
+    }
+}
+
+/// Say once, on this program's error output, why a fix shows no button:
+/// a status refreshes every few seconds, and the same reason each time is
+/// noise.
+pub fn note_unused_fix(component: &str, reason: &str) {
+    use std::collections::BTreeSet;
+    use std::sync::{Mutex, OnceLock};
+    static SAID: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    let line = format!("{component}: an alert's fix shows no button: {reason}");
+    let fresh = SAID
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut s| s.len() < 1000 && s.insert(line.clone()))
+        .unwrap_or(false);
+    if fresh {
+        eprintln!("{line}");
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedAlert {
     pub tone: AlertTone,
@@ -994,6 +1206,9 @@ pub struct ReportedAlert {
     /// The label of the fact it restates, as the script named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact: Option<String>,
+    /// What would fix it, when the script named something usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<AlertFix>,
 }
 
 impl ReportedAlert {
@@ -1002,6 +1217,7 @@ impl ReportedAlert {
             tone,
             text: text.into(),
             fact: None,
+            fix: None,
         }
     }
 
@@ -1399,10 +1615,17 @@ pub fn parse_status(stdout: &str, component: &str) -> Result<ScriptStatus, Strin
             Some(Value::String(l)) => Some(clean_text(l, 60)).filter(|l| !l.is_empty()),
             _ => None,
         };
+        // Read leniently, unlike `tone`: a fix this version cannot use drops
+        // the button, never the alert or the report.
+        let fix = parse_fix(a.get("fix")).unwrap_or_else(|why| {
+            note_unused_fix(component, &format!("{at}: {why}"));
+            None
+        });
         alerts.push(ReportedAlert {
             tone,
             text: clean_text(&text, TEXT_CAP),
             fact,
+            fix,
         });
     }
     Ok(ScriptStatus {

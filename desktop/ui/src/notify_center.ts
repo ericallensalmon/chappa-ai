@@ -49,6 +49,9 @@ export interface CenterEntryInput {
   /** A rail view the entry belongs to (a source's news has no terminal):
    *  clicking the entry opens that view. */
   view?: string;
+  /** A credential broker call waiting for the person: clicking the entry
+   *  opens its approval window. */
+  brokerAsk?: string;
   /** The terminal is waiting for the person to answer it: read once they go
    *  to it, gone once it stops waiting or closes. */
   waiting?: boolean;

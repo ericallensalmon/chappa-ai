@@ -14,6 +14,7 @@
 // with the same multi-line list shape the project trust prompt uses.
 
 import { trustDialog } from "./dialog";
+import { CHANGED_AGAIN_TEXT, TrustSlots, errorText, isStaleTrust } from "./trust_slots";
 import type * as ipc from "./ipc";
 import { DEFAULT_KEY_PATTERN, keyPatternError } from "./sources/work_merge";
 import { visibleText } from "./visible";
@@ -62,16 +63,36 @@ export interface SourcesSectionOptions {
   store: SourcesStore;
   /** Where the trust dialog mounts. Defaults to document.body. */
   modalContainer?: HTMLElement;
-  /** Restart a launched source's command the way its row's Restart does.
-   *  Absent: a source that is down offers no Restart here. */
-  restart?: (source: Source) => Promise<void>;
+  /** Restart the process that runs a launched source: the command's own
+   *  restart (a project's process, or a workspace command when its
+   *  `project_id` is null), with the same rules as its process row, so
+   *  content not trusted does not start. Rejects with a message to show.
+   *  Without it, no Restart button. */
+  restartSource?: (source: Source) => Promise<void>;
+}
+
+/** How long a source has been starting, as the status chip says it. Pure. */
+export function startingLabel(waitingSinceMs: number | null | undefined, now: number): string {
+  if (waitingSinceMs == null) return "Starting";
+  const secs = Math.max(0, Math.floor((now - waitingSinceMs) / 1000));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `Starting… ${m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`}`;
+}
+
+/** Whether a source gets a Restart button: launched by the app (a command
+ *  it can restart) and down. One starting again (a failed start being
+ *  retried) already restarts. Pure. */
+export function canRestart(source: Source): boolean {
+  return source.origin.kind === "launched" && source.status === "down";
 }
 
 export class SourcesSection {
   readonly element: HTMLDivElement;
   private readonly store: SourcesStore;
+  private readonly restartSource: SourcesSectionOptions["restartSource"];
+  private ticker: ReturnType<typeof setInterval> | null = null;
   private readonly modalContainer: HTMLElement;
-  private readonly restartSource: ((source: Source) => Promise<void>) | null;
   private readonly list: HTMLDivElement;
   /** Above the list while a trusted source is in it. */
   private readonly refreshAll: HTMLButtonElement;
@@ -81,12 +102,14 @@ export class SourcesSection {
   private readonly attachFile: HTMLInputElement;
   private readonly attachError: HTMLDivElement;
   private listSig = "\u0000never";
+  /** One live trust prompt per source. */
+  private readonly trustSlots = new TrustSlots();
   private unsubscribe: (() => void) | null = null;
 
   constructor(opts: SourcesSectionOptions) {
     this.store = opts.store;
+    this.restartSource = opts.restartSource;
     this.modalContainer = opts.modalContainer ?? document.body;
-    this.restartSource = opts.restart ?? null;
     this.element = document.createElement("div");
     this.element.className = "chappa-sources-section";
 
@@ -181,11 +204,32 @@ export class SourcesSection {
     void this.store.listen();
     this.unsubscribe?.();
     this.unsubscribe = this.store.subscribe((listing) => this.sync(listing));
+    // A starting source's chip counts the seconds it has been waiting.
+    if (this.ticker === null) this.ticker = setInterval(() => this.tick(), 1000);
   }
 
   deactivate(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    if (this.ticker !== null) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  /** Refresh the elapsed time on every starting source's chip. */
+  tick(now = Date.now()): void {
+    for (const chip of this.list.querySelectorAll<HTMLElement>("[data-waiting-since]")) {
+      chip.textContent = startingLabel(Number(chip.dataset.waitingSince), now);
+    }
+  }
+
+  private async restart(source: Source): Promise<void> {
+    if (!canRestart(source) || !this.restartSource) return;
+    try {
+      await this.restartSource(source);
+      this.showError("");
+    } catch (e) {
+      this.showError(String(e instanceof Error ? e.message : e));
+    }
   }
 
   dispose(): void {
@@ -238,22 +282,54 @@ export class SourcesSection {
   async review(source: Source): Promise<void> {
     const trust = source.trust;
     if (!trust) return;
-    // Like every trust prompt: a stray Enter answers "Not now", and Trust
-    // waits until the list has been scrolled to its end.
-    const ok = await trustDialog(
-      `Trust the source "${visibleText(trust.label)}"? Trusting covers everything listed below; a change to any of it asks again.`,
-      { kind: "source", source, trust },
-      { okLabel: "Trust", cancelLabel: "Not now", container: this.modalContainer },
+    // One prompt per source: a manifest that changed while its prompt was
+    // open replaces the prompt (see `followOpenPrompts`), and the replaced
+    // one answers nothing.
+    const ok = await this.trustSlots.ask(source.id, trust.hash, (slot) =>
+      // Like every trust prompt: a stray Enter answers "Not now", and Trust
+      // waits until the list has been scrolled to its end.
+      trustDialog(
+        `Trust the source "${visibleText(trust.label)}"? Trusting covers everything listed below; a change to any of it asks again.`,
+        { kind: "source", source, trust },
+        {
+          okLabel: "Trust",
+          cancelLabel: "Not now",
+          container: this.modalContainer,
+          signal: slot.signal,
+          notice: slot.changedAgain ? CHANGED_AGAIN_TEXT : undefined,
+        },
+      ),
     );
+    if (ok === null || ok === "superseded") return;
     try {
       await this.store.answerTrust(source.id, ok, trust.hash);
       this.showError("");
     } catch (e) {
-      this.showError(String(e instanceof Error ? e.message : e));
+      // Refused because the manifest changed meanwhile, and its newer
+      // prompt is already up: that prompt asks again, nothing to say.
+      if (isStaleTrust(e) && this.trustSlots.hasNewer(source.id, trust.hash)) return;
+      this.showError(errorText(e));
+    }
+  }
+
+  /** Keep each open trust prompt on its source's current manifest: newer
+   *  content replaces it, and one with nothing left to decide (trusted,
+   *  or the source is gone) closes. */
+  private followOpenPrompts(listing: SourcesListing): void {
+    for (const id of this.trustSlots.openKeys()) {
+      const source = listing.sources.find((s) => s.id === id);
+      if (!source) {
+        this.trustSlots.close(id);
+      } else if (source.status === "needs_review" && source.trust) {
+        if (source.trust.hash !== this.trustSlots.openContent(id)) void this.review(source);
+      } else {
+        this.trustSlots.settle(id, source.trust?.hash ?? "trusted");
+      }
     }
   }
 
   private sync(listing: SourcesListing): void {
+    this.followOpenPrompts(listing);
     const hidden = new Set(listing.hiddenViews);
     for (const [view, toggle] of this.hideToggles) toggle.checked = !hidden.has(view);
     const sig = listing.sources
@@ -262,6 +338,7 @@ export class SourcesSection {
           s.id,
           s.label,
           s.status,
+          s.waitingSinceMs ?? "",
           s.lastError ?? "",
           s.trusted ? 1 : 0,
           s.trust?.hash ?? "",
@@ -308,7 +385,27 @@ export class SourcesSection {
     chip.style.cssText = CHIP_BASE_CSS + CHIP_CSS[source.status];
     chip.textContent = statusLabel(source.status);
     chip.dataset.role = "status";
+    if (source.status === "starting" && source.waitingSinceMs != null) {
+      chip.dataset.waitingSince = String(source.waitingSinceMs);
+      chip.textContent = startingLabel(source.waitingSinceMs, Date.now());
+    }
     head.append(name, chip);
+    if (canRestart(source) && this.restartSource) {
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.textContent = "Restart";
+      restartBtn.style.cssText = SMALL_BTN_CSS;
+      restartBtn.dataset.action = "restartSource";
+      restartBtn.title = "Restart the command that runs this source";
+      restartBtn.addEventListener("click", () => {
+        // One press, one restart: the button waits for the one it started.
+        restartBtn.disabled = true;
+        void this.restart(source).finally(() => {
+          restartBtn.disabled = false;
+        });
+      });
+      head.appendChild(restartBtn);
+    }
     if (source.status === "needs_review" && source.trust) {
       const trustBtn = document.createElement("button");
       trustBtn.type = "button";
@@ -385,26 +482,6 @@ export class SourcesSection {
       err.textContent = source.lastError;
       err.dataset.role = "lastError";
       row.appendChild(err);
-      // A launched source that is down is started again from here, by its
-      // command's own restart: the error offers what fixes it.
-      const restart = this.restartSource;
-      if (restart && source.status === "down" && source.origin.kind === "launched") {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.textContent = "Restart";
-        btn.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
-        btn.dataset.action = "restartSource";
-        btn.addEventListener("click", () => {
-          btn.disabled = true;
-          void restart(source)
-            .then(() => this.showError(""))
-            .catch((e) => this.showError(String(e instanceof Error ? e.message : e)))
-            .finally(() => {
-              btn.disabled = false;
-            });
-        });
-        row.appendChild(btn);
-      }
     }
     if (source.warning) {
       const warn = document.createElement("div");

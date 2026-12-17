@@ -27,6 +27,9 @@ function shellLines(prompt: ipc.TrustPromptData): string[] {
   return prompt.commands.map((c) => c.shell ?? "");
 }
 import type { Settings } from "./settings";
+import { resetLayoutPatch } from "./layout";
+import { BrokerAsks } from "./broker_asks";
+import { FakeBroker, fakeAsk, fakeState } from "./broker_fake";
 
 function makeEntry(id: number, over: Partial<RailEntry> = {}): RailEntry {
   return {
@@ -7059,6 +7062,33 @@ describe("App adopted backend terminals", () => {
     panelDispose(app);
   });
 
+  it("a terminal the person asked for from Settings (a CLI login) comes to the front whichever arrives first, its broadcast or the answer", async () => {
+    const { api } = stubApi();
+    const root = document.createElement("div");
+    const app = new App({ root, api, confirm: async () => true });
+    await app.mount();
+    const activate = vi.spyOn(app, "activate");
+    const settingsOpen = (): boolean =>
+      (app as unknown as { settingsPane?: { isOpen(): boolean } }).settingsPane?.isOpen() ?? false;
+    app.openSettings("credentials");
+    expect(settingsOpen()).toBe(true);
+    // The answer first: settings close, the terminal shows once adopted.
+    app.showTerminalSoon(81);
+    expect(settingsOpen()).toBe(false);
+    expect(activate).not.toHaveBeenCalled();
+    drive(app).applyCreated({ term_id: 82, name: "other", kind: "terminal", project_id: null, agent_tool_id: null, parent_process_id: null });
+    expect(activate).not.toHaveBeenCalled();
+    drive(app).applyCreated({ term_id: 81, name: "log in: boards", kind: "terminal", project_id: null, agent_tool_id: null, parent_process_id: null });
+    expect(activate).toHaveBeenCalledWith(81);
+    // The broadcast first: shown at once.
+    activate.mockClear();
+    drive(app).applyCreated({ term_id: 83, name: "log in: forge", kind: "terminal", project_id: null, agent_tool_id: null, parent_process_id: null });
+    expect(activate).not.toHaveBeenCalled();
+    app.showTerminalSoon(83);
+    expect(activate).toHaveBeenCalledWith(83);
+    panelDispose(app);
+  });
+
   it("adopts a shell bound to the expanded project into that project's TERMINALS section, not the workspace rail", async () => {
     const { root, app } = mountedProject();
     await app.mount();
@@ -9941,6 +9971,103 @@ describe("App source views", () => {
   });
 });
 
+// --- credential broker asks ------------------------------------------
+
+describe("credential broker asks", () => {
+  it("a waiting broker call is announced with what it is and never opens its approval window by itself", async () => {
+    const { api, notified } = stubApi();
+    const broker = new FakeBroker(fakeState(), []);
+    const asks = new BrokerAsks(broker, () => true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false, brokerAsks: asks });
+    await app.mount();
+    const d = drive(app);
+
+    // Window not focused: an OS notification naming the call, no window.
+    d.windowFocused = false;
+    broker.pendingValue = [fakeAsk()];
+    await asks.start();
+    expect(notified).toEqual([
+      ["Waiting for your approval: Merge pull request #12", "forge: PUT /repos/shop/pulls/12/merge"],
+    ]);
+    expect(document.querySelector("[data-role=brokerAsk]")).toBeNull();
+
+    // Window focused: a banner instead, and still no window.
+    d.windowFocused = true;
+    broker.pendingValue = [fakeAsk(), fakeAsk({ id: "ask-2", say: "Delete branch old", exact: { argv: ["forge", "branch", "delete", "old"] } })];
+    broker.emitPendingChanged();
+    await FLUSH();
+    expect(notified).toHaveLength(1);
+    const banner = root.querySelector<HTMLElement>(".chappa-banner")!;
+    expect(banner.querySelector(".chappa-banner-title")!.textContent).toBe("Waiting for your approval: Delete branch old");
+    expect(document.querySelector("[data-role=brokerAsk]")).toBeNull();
+
+    // The person clicks the banner: now the approval window opens, for that call.
+    banner.click();
+    await FLUSH();
+    const box = document.querySelector<HTMLElement>("[data-role=brokerAsk]")!;
+    expect(box).not.toBeNull();
+    expect(box.querySelector("[data-role=brokerSay]")!.textContent).toContain("Delete branch old");
+    box.querySelector<HTMLButtonElement>("[data-role=brokerLater]")!.click();
+    await FLUSH();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a waiting broker call is a Needs you row read by its sentence, counted, opening its window on a click and gone once decided", async () => {
+    const { api } = stubApi();
+    const broker = new FakeBroker(fakeState(), []);
+    const asks = new BrokerAsks(broker, () => true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false, brokerAsks: asks });
+    await app.mount();
+    const tab = root.querySelector<HTMLButtonElement>('.chappa-activity-bar .chappa-nav-tab[data-tab="attention"]')!;
+    const badge = (): string => tab.querySelector(".chappa-nav-badge")?.textContent ?? "";
+    expect(badge()).toBe("");
+    broker.pendingValue = [
+      fakeAsk({
+        id: "ask-9",
+        say: "Open a pull request in owner/repo from the branch fix\u202e",
+        actor: { kind: "agent", label: "agent 4 (pi)", project: "shop" },
+        exact: { argv: ["gh", "pr", "create", "--repo", "owner/repo", "--head", "fix"] },
+        ageSecs: 125,
+      }),
+    ];
+    await asks.start();
+    await FLUSH();
+    expect(badge()).toBe("1");
+    // Nothing opened by itself.
+    expect(document.querySelector("[data-role=brokerAsk]")).toBeNull();
+    tab.click();
+    const needs = root.querySelector<HTMLElement>('.chappa-stack > .chappa-source-view[data-view="attention"]')!;
+    const row = needs.querySelector<HTMLElement>('.chappa-needs-row[data-id="broker:ask-9"]')!;
+    expect(row).not.toBeNull();
+    const title = row.querySelector<HTMLElement>(".chappa-sv-title")!.textContent!;
+    // The sentence, its invisible character shown; never the raw command.
+    expect(title).toBe("Open a pull request in owner/repo from the branch fix\\u{202e}");
+    expect(row.textContent).not.toContain("pr create");
+    expect(row.querySelector(".chappa-sv-detail")!.textContent).toBe("agent 4 (pi) · project shop · through forge · waiting 2 min");
+    // A click opens that call's approval window, as its notification does.
+    row.querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    await FLUSH();
+    const box = document.querySelector<HTMLElement>("[data-role=brokerAsk]")!;
+    expect(box).not.toBeNull();
+    expect(box.querySelector("[data-role=brokerSay]")!.textContent).toContain("Open a pull request in owner/repo");
+    box.querySelector<HTMLButtonElement>("[data-role=brokerLater]")!.click();
+    await FLUSH();
+    // Decided elsewhere (or expired): the row and the count go.
+    broker.pendingValue = [];
+    broker.emitPendingChanged();
+    await FLUSH();
+    expect(needs.querySelector('.chappa-needs-row[data-id="broker:ask-9"]')).toBeNull();
+    expect(badge()).toBe("");
+    panelDispose(app);
+    root.remove();
+  });
+});
+
 // --- a command's pane is its card: never a TERMINALS row, and exactly the
 // card whose pane is on screen reads selected -------------------------
 
@@ -10362,5 +10489,307 @@ describe("App projects part: idle projects fold away", () => {
     expect(listed(root)).toEqual(["beta"]);
     panelDispose(app);
     root.remove();
+  });
+});
+
+describe("App window layout", () => {
+  async function mounted(seed: Partial<Settings> = {}) {
+    const { api } = stubApi();
+    const settings = stubSettings(seed);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, settings: settings.store, confirm: async () => false });
+    await app.mount();
+    await FLUSH();
+    const done = (): void => {
+      panelDispose(app);
+      root.remove();
+    };
+    return { api, settings, root, app, done };
+  }
+  const rail = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-rail")!;
+  const bar = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-activity-bar")!;
+  const grip = (root: HTMLElement): HTMLElement => root.querySelector<HTMLElement>(".chappa-sidebar-grip")!;
+  const width = (root: HTMLElement): string => rail(root).style.getPropertyValue("--chappa-sidebar-width");
+  /** The Workspace part's sections, top to bottom, by their own classes. */
+  const workspaceOrder = (root: HTMLElement): string[] =>
+    [...root.querySelector(".chappa-rail-workspace-part .chappa-rail-part-body")!.children].map((el) =>
+      el.classList.contains("chappa-workspace-header")
+        ? "title"
+        : el.classList.contains("chappa-active-section")
+          ? "active"
+          : el.classList.contains("chappa-workspace-cmds")
+            ? "commands"
+            : el.classList.contains("chappa-rail-header")
+              ? "terminals"
+              : el.classList.contains("chappa-rail-list")
+                ? "terminal-rows"
+                : el.classList.contains("chappa-workspace-agents")
+                  ? "agents"
+                  : el.className,
+    );
+  const projectOrder = (root: HTMLElement): string[] =>
+    [...root.querySelector(".chappa-project-section")!.children].map((el) =>
+      el.classList.contains("chappa-project-header")
+        ? "header"
+        : el.classList.contains("chappa-project-terms")
+          ? "terminals"
+          : el.classList.contains("chappa-project-yml-error")
+            ? "yml-error"
+            : el.classList.contains("chappa-project-processes")
+              ? "commands"
+              : el.classList.contains("chappa-project-agents")
+                ? "agents"
+                : el.classList.contains("chappa-scratchpads")
+                  ? "scratchpads"
+                  : el.className,
+    );
+
+  it("starts with the bar and the sidebar on the left, the edge handle right after the sidebar", async () => {
+    const { root, done } = await mounted();
+    expect(root.dataset.nav).toBe("left");
+    expect(root.dataset.sidebar).toBe("left");
+    expect(bar(root).dataset.position).toBe("left");
+    expect(rail(root).nextElementSibling).toBe(grip(root));
+    expect(grip(root).nextElementSibling?.classList.contains("chappa-stack")).toBe(true);
+    expect(width(root)).toBe("");
+    expect(workspaceOrder(root)).toEqual(["title", "active", "commands", "terminals", "terminal-rows", "agents"]);
+    expect(projectOrder(root)).toEqual(["header", "terminals", "yml-error", "commands", "agents", "scratchpads"]);
+    done();
+  });
+
+  it("moves the bar and the sidebar live, and keeps the sidebar to half the window", async () => {
+    const { root, settings, done } = await mounted();
+    await settings.store.update({ navBarPosition: "bottom", sidebarSide: "right", sidebarWidth: 320 });
+    await FLUSH();
+    expect(root.dataset.nav).toBe("bottom");
+    expect(root.dataset.sidebar).toBe("right");
+    expect(bar(root).dataset.position).toBe("bottom");
+    expect(bar(root).classList.contains("chappa-nav-horizontal")).toBe(true);
+    expect(width(root)).toBe("320px");
+    await settings.store.update({ sidebarWidth: 2000 });
+    await FLUSH();
+    expect(width(root)).toBe(`${Math.floor(window.innerWidth / 2)}px`);
+    done();
+  });
+
+  it("stores the width a drag of the sidebar's edge ends at", async () => {
+    const { root, settings, done } = await mounted();
+    const press = (target: EventTarget, type: string, clientX: number): void => {
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }));
+    };
+    press(grip(root), "pointerdown", 260);
+    press(window, "pointermove", 330);
+    press(window, "pointerup", 330);
+    await FLUSH();
+    expect(settings.store.get().sidebarWidth).toBe(330);
+    expect(width(root)).toBe("330px");
+    grip(root).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await FLUSH();
+    expect(settings.store.get().sidebarWidth).toBe(260);
+    expect(width(root)).toBe("");
+    done();
+  });
+
+  it("draws a stored section order, ignoring ids it does not know", async () => {
+    const { root, done } = await mounted({
+      sidebarSectionOrder: ["workspace.agents", "no.such-section", "workspace.active", "project.scratchpads", "project.terminals"],
+    });
+    // Sections the list does not name go to their built-in places.
+    expect(workspaceOrder(root)).toEqual(["title", "agents", "active", "commands", "terminals", "terminal-rows"]);
+    expect(projectOrder(root)).toEqual(["header", "scratchpads", "terminals", "yml-error", "commands", "agents"]);
+    done();
+  });
+
+  it("moves a section from its header's menu, remembers it, and Reset layout puts it back", async () => {
+    const { root, settings, done } = await mounted();
+    const header = root.querySelector<HTMLElement>(".chappa-active-header")!;
+    header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    const menu = root.querySelector<HTMLElement>(".chappa-section-menu")!;
+    expect(menu.style.display).toBe("block");
+    menu.querySelector<HTMLButtonElement>('[data-action="move-down"]')!.click();
+    expect(workspaceOrder(root)).toEqual(["title", "commands", "active", "terminals", "terminal-rows", "agents"]);
+    await FLUSH();
+    const stored = settings.store.get().sidebarSectionOrder;
+    expect(stored.slice(0, 4)).toEqual(["workspace.commands", "workspace.active", "workspace.terminals", "workspace.agents"]);
+    // The workspace TERMINALS section moves as one: header and rows.
+    const terminals = root.querySelector<HTMLElement>(".chappa-rail-workspace-part .chappa-rail-header")!;
+    terminals.focus();
+    terminals.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
+    expect(workspaceOrder(root)).toEqual(["title", "commands", "terminals", "terminal-rows", "active", "agents"]);
+    expect(document.activeElement).toBe(terminals);
+    await FLUSH();
+    await settings.store.update({ navBarPosition: "top", sidebarWidth: 400 });
+    await FLUSH();
+    expect(workspaceOrder(root)).toEqual(["title", "commands", "terminals", "terminal-rows", "active", "agents"]);
+    await settings.store.update(resetLayoutPatch());
+    await FLUSH();
+    expect(workspaceOrder(root)).toEqual(["title", "active", "commands", "terminals", "terminal-rows", "agents"]);
+    expect(root.dataset.nav).toBe("left");
+    expect(width(root)).toBe("");
+    done();
+  });
+
+  it("a header still folds its section on a click, and on Enter once focused", async () => {
+    const { root, done } = await mounted();
+    const header = root.querySelector<HTMLElement>(".chappa-active-header")!;
+    const list = root.querySelector<HTMLElement>(".chappa-active-list")!;
+    const before = list.hidden;
+    header.click();
+    expect(list.hidden).toBe(!before);
+    header.focus();
+    header.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(list.hidden).toBe(before);
+    done();
+  });
+});
+
+// --- one live trust prompt per project file -------------------------
+
+describe("trust prompts follow the newest content", () => {
+  // Dialogs another test left open would be counted here.
+  beforeEach(() => document.querySelectorAll(".chappa-dialog-backdrop").forEach((e) => e.remove()));
+
+  /** An open app whose project 1 is trusted, with the real trust dialog
+   *  (no confirmProjectTrust override) unless `confirmProjectTrust` is given. */
+  async function openTrusted(extra: Partial<AppOptions> = {}) {
+    const { api, calls } = projectApi();
+    const confirmed: Array<[number, boolean, string | undefined]> = [];
+    api.confirmProjectTrust = vi.fn(async (id: number, run: boolean, hash?: string) => {
+      confirmed.push([id, run, hash]);
+    });
+    const shown: string[] = [];
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({ root, api, confirm: async () => false, showError: async (m) => void shown.push(m), staleTrustGraceMs: 0, ...extra });
+    await app.mount();
+    await app.openProject(1);
+    await FLUSH();
+    const d = ymlDrive(app);
+    const reload = (hash: string, line: string) =>
+      d.applyYmlReloaded({ project_id: 1, error: null, trust_pending: true, trust_prompt: promptOf([line]), trust_hash: hash });
+    const dialogs = () => [...document.querySelectorAll<HTMLElement>(".chappa-trust-dialog")];
+    const done = () => {
+      for (const b of document.querySelectorAll<HTMLButtonElement>(".chappa-dialog-cancel")) b.click();
+      panelDispose(app);
+      root.remove();
+    };
+    return { app, api, calls, confirmed, shown, root, reload, dialogs, done };
+  }
+
+  it("two reloads in a row show one prompt, with the second content and a note that the file changed again", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    expect(t.dialogs().length).toBe(1);
+    const text = t.dialogs()[0].textContent ?? "";
+    expect(text).toContain("py second.py");
+    expect(text).not.toContain("py first.py");
+    expect(t.dialogs()[0].querySelector(".chappa-trust-notice")?.textContent).toContain("changed again");
+    expect(t.confirmed).toEqual([]);
+    t.done();
+  });
+
+  it("a trust answer is sent with the hash of the prompt the person was shown", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    t.dialogs()[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(t.confirmed).toEqual([[1, true, "h2"]]);
+    expect(t.dialogs().length).toBe(0);
+    t.done();
+  });
+
+  it("a superseded trust prompt never confirms, even when its dialog still answers Run", async () => {
+    // A prompt that ignores being replaced and answers Run late: that answer
+    // must never reach the backend.
+    const pending: Array<(v: boolean) => void> = [];
+    const t = await openTrusted({
+      confirmProjectTrust: () => new Promise<boolean>((resolve) => pending.push(resolve)),
+    });
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    expect(pending.length).toBe(2);
+    pending[0](true);
+    await FLUSH();
+    await FLUSH();
+    expect(t.confirmed).toEqual([]);
+    pending[1](true);
+    await FLUSH();
+    await FLUSH();
+    expect(t.confirmed).toEqual([[1, true, "h2"]]);
+    t.done();
+  });
+
+  it("the same content's prompt is not opened twice", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    expect(t.dialogs().length).toBe(1);
+    expect(t.dialogs()[0].querySelector(".chappa-trust-notice")).toBeNull();
+    t.done();
+  });
+
+  it("a stale refusal while a newer prompt is open opens no error dialog and no toast", async () => {
+    const t = await openTrusted();
+    let refuse!: (e: Error) => void;
+    (t.api.confirmProjectTrust as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (refuse = reject)),
+    );
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    // Run on the first prompt: the answer is on its way (a security key
+    // touch, say) when the file changes again.
+    t.dialogs()[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await t.reload("h2", "py second.py");
+    await FLUSH();
+    refuse(new Error("chappa.yml changed after the prompt was shown; nothing was trusted"));
+    await FLUSH();
+    await FLUSH();
+    expect(t.shown).toEqual([]);
+    expect(t.root.querySelectorAll(".chappa-toast").length).toBe(0);
+    expect(document.querySelectorAll(".chappa-dialog-backdrop").length).toBe(1);
+    expect(t.dialogs()[0].textContent).toContain("py second.py");
+    t.done();
+  });
+
+  it("a stale refusal with nothing newer says so in a toast, not a dialog", async () => {
+    const t = await openTrusted();
+    (t.api.confirmProjectTrust as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      throw new Error("chappa.yml changed after the prompt was shown; nothing was trusted");
+    });
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    t.dialogs()[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await FLUSH();
+    await FLUSH();
+    expect(t.shown).toEqual([]);
+    expect(document.querySelectorAll(".chappa-dialog-backdrop").length).toBe(0);
+    const toasts = [...t.root.querySelectorAll(".chappa-toast")].map((e) => e.textContent ?? "");
+    expect(toasts.some((x) => x.includes("nothing was trusted"))).toBe(true);
+    t.done();
+  });
+
+  it("a reload of trusted content closes a prompt about older content without answering it", async () => {
+    const t = await openTrusted();
+    await t.reload("h1", "py first.py");
+    await FLUSH();
+    await ymlDrive(t.app).applyYmlReloaded({ project_id: 1, error: null, trust_pending: false, trust_hash: "h0" });
+    await FLUSH();
+    expect(t.dialogs().length).toBe(0);
+    expect(t.confirmed).toEqual([]);
+    t.done();
   });
 });

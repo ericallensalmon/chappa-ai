@@ -42,10 +42,27 @@ import {
 } from "./settings";
 import { settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 import {
+  agentJobsPolicy,
   checkRunAsAccount,
+  containedEngineState,
   forgetRunAsPassword,
+  jobMounts,
+  jobRegistries,
+  modelEndpoints,
+  setAgentJobsPolicy,
+  setJobMounts,
+  setJobRegistries,
+  setModelEndpoints,
+  startPodmanMachine,
   storeRunAsPassword,
   type AccountReportDto,
+  type AgentJobsPolicy,
+  type AgentJobsPolicyDto,
+  type ContainedEngineStateDto,
+  type JobMountsDto,
+  type JobRegistriesDto,
+  type ModelEndpointsDto,
+  type ModelServerAsk,
 } from "./ipc";
 
 const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
@@ -105,6 +122,84 @@ const CAPTURE_HINTS: Record<SessionCaptureKind, string> = {
   none: "No automatic capture; the row never offers Resume. The announce paths still record an id if the process sends one.",
 };
 
+/** Under the runtime picker for a contained tool: what it is, and the
+ *  login it keeps. */
+export const CONTAINED_HINT =
+  "Contained: each agent runs in a new rootless podman container (Linux hosts). It sees only its own worktree, " +
+  "not your home, the app's folders or other projects, and no container engine. It reaches the app and the " +
+  "credential broker through sockets made for it, the stack only through a gateway (the instance's running " +
+  "ports), and the outside only at the hosts listed below (the model API, package registries). This is the " +
+  "boundary the docs mean. The CLI's own login is kept in a podman volume for this tool, separate from your " +
+  "own CLI config: it holds a token for your model account, which the container can use only through the " +
+  "model API.";
+
+/** The same on Windows: podman runs its containers in a machine VM. */
+export const CONTAINED_HINT_WINDOWS =
+  "Contained: each agent runs in a new rootless container in your podman machine (install Podman Desktop, or " +
+  "the podman CLI and `podman machine init`; WSL2 with its default networking). It sees only its own worktree, " +
+  "not your home, AppData, the app's folders or other projects, and no container engine. It reaches the app " +
+  "and the credential broker through sockets made for it, the stack only through a gateway (the instance's " +
+  "running ports), and the outside only at the hosts listed below (the model API, package registries). The " +
+  "gateway reaches the app over one connection per agent with a secret only it holds: other programs in the " +
+  "podman machine could try that port, so this is a little weaker than on Linux, where the app's sockets are " +
+  "mounted in. The CLI's own login is kept in a podman volume for this tool, separate from your own CLI " +
+  "config: it holds a token for your model account, which the container can use only through the model API.";
+
+/** The tooltip of a contained tool's read-only worktree switch. */
+export const READ_ONLY_WORKTREE_HINT =
+  "The agent's worktree is mounted read-only: it reads the code and changes none of it (a reviewer). Its " +
+  "own home in the login volume stays writable, and it still asks the broker for anything outside.";
+
+/** Podman's state and starting its machine (Tauri by default). */
+export interface ContainedEngineApi {
+  state(): Promise<ContainedEngineStateDto>;
+  /** Starts the stopped machine the state names. */
+  start(): Promise<ContainedEngineStateDto>;
+}
+
+const tauriEngine: ContainedEngineApi = { state: containedEngineState, start: startPodmanMachine };
+
+/** A contained tool's model servers on the person's network (Tauri by
+ *  default). */
+export interface ModelServersApi {
+  get(toolId: number): Promise<ModelEndpointsDto>;
+  /** Asks for the security key when the gate is on. */
+  set(toolId: number, servers: ModelServerAsk[]): Promise<ModelEndpointsDto>;
+}
+
+const tauriModels: ModelServersApi = { get: modelEndpoints, set: setModelEndpoints };
+
+/** Beside the model-servers list: what each line opens, stated plainly. */
+export const MODEL_SERVERS_HINT =
+  "Model servers on your network (an OpenAI-compatible model server on another computer), one per line as " +
+  "name = address:port. This is a hole into your network for this tool's agents, limited to that one " +
+  "address and port: inside the container the server is reachable only as name.chappa on that port, and " +
+  "the agent can send it anything. No other address or port of your network becomes reachable, and this " +
+  "computer itself (localhost) never does. A host name must keep resolving to the kind of address it was " +
+  "approved for (your network, or the internet). Changing the list asks for your security key; a new " +
+  "server reaches agents started after, a removed one is cut at once.";
+
+/** `name = host:port` lines, or what is wrong with one. */
+export function parseModelServers(text: string): { servers: ModelServerAsk[] } | { error: string } {
+  const servers: ModelServerAsk[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const eq = line.indexOf("=");
+    const name = eq < 0 ? "" : line.slice(0, eq).trim();
+    const target = eq < 0 ? "" : line.slice(eq + 1).trim();
+    const colon = target.lastIndexOf(":");
+    const host = colon < 0 ? "" : target.slice(0, colon).trim();
+    const portText = colon < 0 ? "" : target.slice(colon + 1).trim();
+    const port = /^[0-9]{1,5}$/.test(portText) ? Number(portText) : NaN;
+    if (name === "" || host === "" || !(port >= 1 && port <= 65535)) {
+      return { error: `"${line}" is not name = address:port (for example models = 192.168.1.20:4000)` };
+    }
+    servers.push({ name, host, port });
+  }
+  return { servers };
+}
+
 /** Under "Run as" on Linux and macOS. */
 export const RUN_AS_HINT_UNIX =
   "Empty = the CLI runs as you. Name a local account to run it as that account instead: a separate, limited " +
@@ -138,6 +233,54 @@ const tauriRunAs: RunAsApi = {
   forgetPassword: forgetRunAsPassword,
 };
 
+/** The stack-jobs setting (Tauri by default). */
+export interface AgentJobsApi {
+  get(): Promise<AgentJobsPolicyDto>;
+  /** Asks for the security key when the gate is on. */
+  set(policy: AgentJobsPolicy): Promise<AgentJobsPolicyDto>;
+}
+
+const tauriJobs: AgentJobsApi = { get: agentJobsPolicy, set: setAgentJobsPolicy };
+
+/** Under the stack-jobs setting. */
+export const JOBS_HINT =
+  "Building and deploying are stack jobs an agent asks the app to run. Container jobs run from a snapshot of " +
+  "the agent's worktree, read-only, with no secrets; host jobs build agent-written code as you (build scripts, " +
+  "test runners), so each one asks for your security key over the job and its inputs. Changing this setting " +
+  "asks for your key too.";
+
+/** The host folders jobs may read (Tauri by default). */
+export interface JobMountsApi {
+  get(): Promise<JobMountsDto>;
+  /** Asks for the security key when the gate is on. */
+  set(folders: string[]): Promise<JobMountsDto>;
+}
+
+const tauriMounts: JobMountsApi = { get: jobMounts, set: setJobMounts };
+
+/** Under the folders list. */
+export const MOUNTS_HINT =
+  "Host folders a stack job may mount, read-only (an SDK, a shared toolchain), one per line. A job's definition " +
+  "may name only folders inside these; your home itself, credential folders, the app's folders, projects and " +
+  "engine sockets are refused whatever is listed. Changing the list asks for your security key.";
+
+/** The hosts jobs on the registries network may reach (Tauri by default). */
+export interface JobRegistriesApi {
+  get(): Promise<JobRegistriesDto>;
+  /** Asks for the security key when the gate is on. */
+  set(hosts: string[]): Promise<JobRegistriesDto>;
+}
+
+const tauriRegistries: JobRegistriesApi = { get: jobRegistries, set: setJobRegistries };
+
+/** Under the registries list. */
+export const REGISTRIES_HINT =
+  "Package registries a stack job with `network: registries` may reach over HTTPS, one host per line (a name, or " +
+  "*.domain for every name under it). Empty means the public npm, NuGet, PyPI, crates and Maven Central " +
+  "registries. Names that resolve to a private address are refused whatever is listed, and container image " +
+  "registries are never reached from inside a job. A job's private feeds go through the credential broker " +
+  "instead. Changing the list asks for your security key.";
+
 export interface AgentsSectionOptions {
   store: AgentToolsStore;
   settings: SettingsStore;
@@ -147,6 +290,16 @@ export interface AgentsSectionOptions {
   accounts?: RunAsApi;
   /** Whether this is Windows (the password buttons, the hint). */
   windows?: boolean;
+  /** The stack-jobs setting; tests pass a fake. */
+  jobs?: AgentJobsApi;
+  /** The folders jobs may read; tests pass a fake. */
+  mounts?: JobMountsApi;
+  /** The registries jobs may reach; tests pass a fake. */
+  registries?: JobRegistriesApi;
+  /** Podman's state for contained tools; tests pass a fake. */
+  engine?: ContainedEngineApi;
+  /** A contained tool's model servers; tests pass a fake. */
+  models?: ModelServersApi;
 }
 
 /** What the modal edits: a tool draft plus what the paste box could not
@@ -176,8 +329,10 @@ export class AgentsSection {
   private unsubscribe: (() => void) | null = null;
   private unsubscribeSettings: (() => void) | null = null;
   private modal: HTMLDivElement | null = null;
-  private modalPicker: Segmented<"host" | "docker_exec"> | null = null;
+  private modalPicker: Segmented<"host" | "docker_exec" | "contained"> | null = null;
   private readonly accounts: RunAsApi;
+  private readonly engine: ContainedEngineApi;
+  private readonly models: ModelServersApi;
   private readonly windows: boolean;
   /** The last check per "account\0program", for the list rows. */
   private readonly runAsChecks = new Map<string, AccountReportDto | string>();
@@ -187,6 +342,8 @@ export class AgentsSection {
     this.settings = opts.settings;
     this.modalContainer = opts.modalContainer ?? document.body;
     this.accounts = opts.accounts ?? tauriRunAs;
+    this.engine = opts.engine ?? tauriEngine;
+    this.models = opts.models ?? tauriModels;
     this.windows = opts.windows ?? detectHostOs() === "windows";
 
     this.element = document.createElement("div");
@@ -313,8 +470,165 @@ export class AgentsSection {
         "(orphans of a hard restart or a mid-close docker hiccup) and kill them — at app start and on the bridge probe.",
     );
 
+    this.element.appendChild(
+      this.jobsSetting(opts.jobs ?? tauriJobs, opts.mounts ?? tauriMounts, opts.registries ?? tauriRegistries),
+    );
+
     this.sync(this.store.get());
     this.syncSettings(this.settings.get());
+  }
+
+  /** "Stack jobs agents may ask for": container jobs only, or host jobs
+   *  each approved with the key. What counts is what the app reports back
+   *  (a wider setting without the person's grant reads as the default). */
+  private jobsSetting(api: AgentJobsApi, mounts: JobMountsApi, registries: JobRegistriesApi): HTMLElement {
+    const section = settingsSection("Stack jobs");
+    const select = document.createElement("select");
+    select.style.cssText = SELECT_CSS;
+    select.dataset.field = "agentJobs";
+    for (const [value, label] of [
+      ["container-only", "Container jobs only"],
+      ["host-with-approval", "Host jobs, each with your key"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = label;
+      select.appendChild(opt);
+    }
+    select.disabled = true;
+    const note = hint("");
+    note.className = "chappa-agent-jobs-note";
+    let shown: AgentJobsPolicy = "container-only";
+    const apply = (dto: AgentJobsPolicyDto | undefined): void => {
+      if (!dto) return;
+      shown = dto.effective;
+      select.value = dto.effective;
+      select.disabled = false;
+      note.textContent =
+        dto.policy !== dto.effective ? "The stored setting is not approved with your key, so container jobs only." : "";
+    };
+    select.addEventListener("change", () => {
+      const want = select.value as AgentJobsPolicy;
+      select.disabled = true;
+      api
+        .set(want)
+        .then(apply)
+        .catch((err: unknown) => {
+          select.value = shown;
+          select.disabled = false;
+          note.textContent = String(err);
+        });
+    });
+    api.get().then(apply, () => {
+      note.textContent = "The setting could not be read.";
+    });
+    section.card.appendChild(settingsRow("Agents may ask for", select, JOBS_HINT));
+    section.card.appendChild(note);
+    section.card.appendChild(this.mountsSetting(mounts));
+    section.card.appendChild(this.registriesSetting(registries));
+    return section.element;
+  }
+
+  /** "Registries jobs may reach": the person's list, saved with the key;
+   *  empty means the public registries. What is shown is what the app
+   *  reports back. */
+  private registriesSetting(api: JobRegistriesApi): HTMLElement {
+    const box = document.createElement("div");
+    const area = document.createElement("textarea");
+    area.dataset.field = "jobRegistries";
+    area.rows = 3;
+    area.spellcheck = false;
+    area.style.cssText = "width:100%;box-sizing:border-box;font:var(--ui-size-caption) var(--ui-font-mono);";
+    area.disabled = true;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = "Use these registries";
+    save.dataset.action = "saveJobRegistries";
+    save.disabled = true;
+    const note = hint("");
+    note.className = "chappa-job-registries-note";
+    let shown: string[] = [];
+    const apply = (dto: JobRegistriesDto | undefined): void => {
+      if (!dto) return;
+      shown = dto.hosts;
+      area.value = dto.hosts.join("\n");
+      area.placeholder = dto.defaults.join("\n");
+      area.disabled = false;
+      save.disabled = false;
+      note.textContent = dto.approved
+        ? dto.hosts.length === 0
+          ? `Jobs reach the public registries: ${dto.defaults.join(", ")}.`
+          : ""
+        : "The stored list is not approved with your key, so jobs reach the public registries only.";
+    };
+    save.addEventListener("click", () => {
+      const want = area.value
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "");
+      save.disabled = true;
+      api
+        .set(want)
+        .then(apply)
+        .catch((err: unknown) => {
+          area.value = shown.join("\n");
+          save.disabled = false;
+          note.textContent = String(err);
+        });
+    });
+    api.get().then(apply, () => {
+      note.textContent = "The list could not be read.";
+    });
+    box.append(settingsRow("Registries jobs may reach", area, REGISTRIES_HINT), save, note);
+    return box;
+  }
+
+  /** "Folders jobs may read": the person's list, saved with the key. What
+   *  is shown is what the app reports back. */
+  private mountsSetting(api: JobMountsApi): HTMLElement {
+    const box = document.createElement("div");
+    const area = document.createElement("textarea");
+    area.dataset.field = "jobMounts";
+    area.rows = 3;
+    area.spellcheck = false;
+    area.style.cssText = "width:100%;box-sizing:border-box;font:var(--ui-size-caption) var(--ui-font-mono);";
+    area.disabled = true;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = "Use these folders";
+    save.dataset.action = "saveJobMounts";
+    save.disabled = true;
+    const note = hint("");
+    note.className = "chappa-job-mounts-note";
+    let shown: string[] = [];
+    const apply = (dto: JobMountsDto | undefined): void => {
+      if (!dto) return;
+      shown = dto.folders;
+      area.value = dto.folders.join("\n");
+      area.disabled = false;
+      save.disabled = false;
+      note.textContent = dto.approved ? "" : "The stored list is not approved with your key, so jobs may read no host folder.";
+    };
+    save.addEventListener("click", () => {
+      const want = area.value
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "");
+      save.disabled = true;
+      api
+        .set(want)
+        .then(apply)
+        .catch((err: unknown) => {
+          area.value = shown.join("\n");
+          save.disabled = false;
+          note.textContent = String(err);
+        });
+    });
+    api.get().then(apply, () => {
+      note.textContent = "The list could not be read.";
+    });
+    box.append(settingsRow("Folders jobs may read", area, MOUNTS_HINT), save, note);
+    return box;
   }
 
   /** Called by the pane on open: re-load the registry and subscribe. */
@@ -684,7 +998,7 @@ export class AgentsSection {
     field("Model", modelInput);
 
     // Runtime picker + the docker-only fields it reveals.
-    let runtimeKind: "host" | "docker_exec" = tool.runtime.kind;
+    let runtimeKind: "host" | "docker_exec" | "contained" = tool.runtime.kind;
     const docker = tool.runtime.kind === "docker_exec" ? tool.runtime : null;
     const containerInput = textInput("container", docker?.container ?? "", "container name");
     const userInput = textInput("user", docker?.user ?? "", "-u (optional)");
@@ -702,16 +1016,151 @@ export class AgentsSection {
     busyContainerInput.style.cssText = `${INPUT_CSS}width:90px;`;
     busyContainerInput.dataset.field = "max_busy_in_container";
     const dockerRows: HTMLDivElement[] = [];
-    this.modalPicker = new Segmented<"host" | "docker_exec">({
+    const contained = tool.runtime.kind === "contained" ? tool.runtime : null;
+    const imageInput = textInput("image", contained?.image ?? "", "image with the agent CLI");
+    const egressInput = document.createElement("textarea");
+    egressInput.value = (contained?.egress ?? []).join("\n");
+    egressInput.rows = 3;
+    egressInput.spellcheck = false;
+    egressInput.placeholder = "one host per line (api.example.com, *.registry.example)";
+    egressInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
+    egressInput.dataset.field = "egress";
+    const stackHostInput = textInput("stack_host", contained?.stack_host ?? "", "stack hostname (optional)");
+    const tlsRootInput = textInput("tls_root", contained?.tls_root ?? "", "the stack's root certificate file (optional)");
+    // Read-only only takes away (the agent can no longer change its
+    // worktree), so it is saved with the tool like any field, no key.
+    const readOnlyToggle = document.createElement("input");
+    readOnlyToggle.type = "checkbox";
+    readOnlyToggle.checked = contained?.worktree === "read-only";
+    readOnlyToggle.dataset.field = "worktree_read_only";
+    readOnlyToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
+    readOnlyToggle.title = READ_ONLY_WORKTREE_HINT;
+    const containedHint = document.createElement("div");
+    containedHint.className = "chappa-agent-contained-hint";
+    containedHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
+    containedHint.textContent = this.windows ? CONTAINED_HINT_WINDOWS : CONTAINED_HINT;
+    // Podman's state, read when the contained rows first show (it runs
+    // podman), with a Start button for a stopped machine.
+    const engineLine = document.createElement("div");
+    engineLine.className = "chappa-agent-contained-state";
+    engineLine.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;white-space:normal;";
+    const engineText = document.createElement("span");
+    engineText.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);";
+    engineText.textContent = "Checking podman…";
+    const engineStart = document.createElement("button");
+    engineStart.type = "button";
+    engineStart.className = "chappa-agent-contained-start";
+    engineStart.textContent = "Start";
+    engineStart.style.cssText = SMALL_BTN_CSS;
+    engineStart.style.display = "none";
+    engineLine.append(engineText, engineStart);
+    const showEngine = (s: ContainedEngineStateDto): void => {
+      engineLine.dataset.state = s.state;
+      engineText.textContent = s.say;
+      engineStart.style.display = s.can_start ? "" : "none";
+      engineStart.textContent = s.machine ? `Start ${s.machine}` : "Start";
+      engineStart.disabled = false;
+    };
+    const engineFailed = (e: unknown): void => {
+      engineLine.dataset.state = "error";
+      engineText.textContent = `Podman's state could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      engineStart.style.display = "none";
+    };
+    let engineAsked = false;
+    const askEngine = (): void => {
+      if (engineAsked) return;
+      engineAsked = true;
+      this.engine.state().then(showEngine).catch(engineFailed);
+    };
+    engineStart.addEventListener("click", () => {
+      engineStart.disabled = true;
+      engineText.textContent = "Starting the podman machine…";
+      this.engine.start().then(showEngine).catch(engineFailed);
+    });
+    // The model servers on the person's network: approved per saved tool
+    // with the key, apart from the tool's own Save.
+    const modelsBox = document.createElement("div");
+    modelsBox.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
+    const modelsInput = document.createElement("textarea");
+    modelsInput.rows = 2;
+    modelsInput.spellcheck = false;
+    modelsInput.placeholder = "models = 192.168.1.20:4000";
+    modelsInput.style.cssText = `${INPUT_CSS}resize:vertical;`;
+    modelsInput.dataset.field = "modelServers";
+    modelsInput.disabled = true;
+    const modelsSave = document.createElement("button");
+    modelsSave.type = "button";
+    modelsSave.textContent = "Allow with your key";
+    modelsSave.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
+    modelsSave.dataset.action = "saveModelServers";
+    modelsSave.disabled = true;
+    const modelsNote = document.createElement("div");
+    modelsNote.className = "chappa-agent-models-note";
+    modelsNote.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
+    const modelsHint = document.createElement("div");
+    modelsHint.className = "chappa-agent-models-hint";
+    modelsHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
+    modelsHint.textContent = MODEL_SERVERS_HINT;
+    modelsBox.append(modelsInput, modelsSave, modelsNote, modelsHint);
+    let modelsShown: ModelEndpointsDto = { endpoints: [], approved: true };
+    const showModels = (dto: ModelEndpointsDto): void => {
+      modelsShown = dto;
+      modelsInput.value = dto.endpoints.map((e) => `${e.name} = ${e.host}:${e.port}`).join("\n");
+      modelsInput.disabled = false;
+      modelsSave.disabled = false;
+      modelsNote.textContent = !dto.approved
+        ? "The stored list is not approved with your key, so this tool's agents reach no model server."
+        : dto.endpoints.length === 0
+          ? ""
+          : `Inside the container: ${dto.endpoints.map((e) => `${e.name}.chappa:${e.port}`).join(", ")}.`;
+    };
+    let modelsAsked = false;
+    const askModels = (): void => {
+      if (modelsAsked) return;
+      modelsAsked = true;
+      if (!draft.originalId) {
+        modelsNote.textContent = "Save the tool first; model servers are approved for a saved tool.";
+        return;
+      }
+      this.models.get(draft.originalId).then(showModels, () => {
+        modelsNote.textContent = "The list could not be read.";
+      });
+    };
+    modelsSave.addEventListener("click", () => {
+      const parsed = parseModelServers(modelsInput.value);
+      if ("error" in parsed) {
+        modelsNote.textContent = parsed.error;
+        return;
+      }
+      modelsSave.disabled = true;
+      this.models
+        .set(draft.originalId, parsed.servers)
+        .then(showModels)
+        .catch((err: unknown) => {
+          showModels(modelsShown);
+          modelsNote.textContent = err instanceof Error ? err.message : String(err);
+        });
+    });
+    const containedRows: HTMLDivElement[] = [];
+    const showRuntimeRows = (kind: typeof runtimeKind): void => {
+      for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
+      for (const row of containedRows) row.style.display = kind === "contained" ? "" : "none";
+      if (kind === "contained") {
+        askEngine();
+        askModels();
+      }
+    };
+    this.modalPicker = new Segmented<"host" | "docker_exec" | "contained">({
       label: "Runtime",
       options: [
         { value: "host", label: "Host" },
         { value: "docker_exec", label: "Docker" },
+        { value: "contained", label: "Contained" },
       ],
       value: runtimeKind,
       onChange: (kind) => {
         runtimeKind = kind;
-        for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
+        showRuntimeRows(kind);
       },
     });
     this.modalPicker.element.dataset.field = "runtime";
@@ -723,7 +1172,17 @@ export class AgentsSection {
       field("TTY (-it)", ttyToggle),
       field("Max busy in container", busyContainerInput),
     );
-    for (const row of dockerRows) row.style.display = runtimeKind === "docker_exec" ? "" : "none";
+    containedRows.push(
+      field("Image", imageInput),
+      field("Egress hosts", egressInput),
+      field("Model servers", modelsBox),
+      field("Stack host", stackHostInput),
+      field("Stack TLS root", tlsRootInput),
+      field("Read-only worktree (reviewers)", readOnlyToggle),
+      field("", containedHint),
+      field("Podman", engineLine),
+    );
+    showRuntimeRows(runtimeKind);
 
     // Transport picker. `json` is OFFERED only for types with a
     // machine mode (claude, opencode); switching the type to anything else
@@ -1103,6 +1562,25 @@ export class AgentsSection {
           workdir: workdirInput.value.trim() || null,
           tty: ttyToggle.checked,
           max_busy_in_container: limit(busyContainerInput),
+        };
+      } else if (runtimeKind === "contained") {
+        const image = imageInput.value.trim();
+        if (image === "") {
+          error.textContent = "An image is required for a contained runtime.";
+          error.style.display = "";
+          return;
+        }
+        runtime = {
+          kind: "contained",
+          image,
+          egress: egressInput.value
+            .split("\n")
+            .map((h) => h.trim())
+            .filter((h) => h !== ""),
+          stack_host: stackHostInput.value.trim() || null,
+          tls_root: tlsRootInput.value.trim() || null,
+          tty: true,
+          worktree: readOnlyToggle.checked ? "read-only" : "writable",
         };
       } else {
         runtime = { kind: "host" };

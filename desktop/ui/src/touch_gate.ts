@@ -18,6 +18,8 @@
 
 import * as ipc from "./ipc";
 import { SECURE_GATE } from "./security_palette";
+import { brokerAsks, type BrokerAsks } from "./broker_asks";
+import { actorText } from "./broker_window";
 
 // Fixed palette: this module draws security surfaces only (see
 // security_palette.ts for why no theme reaches them).
@@ -31,9 +33,12 @@ const BTN_CSS = SECURE_GATE.button;
 const OK_CSS = SECURE_GATE.ok;
 const PILL_CSS = SECURE_GATE.pill;
 
-/** The in-app text while the system dialog is open (Windows' wording; the
- *  status names each platform's own, see `setPromptText`). */
-export const TOUCH_PROMPT = "Touch your security key or confirm with Windows Hello";
+/** The in-app text while the system dialog is open, only until the gate
+ *  says better: the backend words it by what can answer (only security
+ *  keys, only Windows Hello, both; the PIN when asked) and each platform's
+ *  own (see `setPromptText`, `promptFor`). */
+export const TOUCH_PROMPT =
+  "Wait for the Windows Security prompt, then touch your security key or confirm with Windows Hello";
 /** What a locked gated action says. */
 export const LOCKED_TEXT = "Set up confirmation of protected actions to trust projects";
 /** The banner while an administrator's policy turns the gate off. */
@@ -83,6 +88,20 @@ let promptText = TOUCH_PROMPT;
 /** This platform's in-app prompt (from the gate's status). */
 export function setPromptText(text: string | undefined): void {
   if (text) promptText = text;
+}
+
+/** What the window says while the system dialog for `request` is open: the
+ *  request's own words from the backend, else the status's, else the
+ *  general wording. Pure apart from the remembered status prompt. */
+export function promptFor(request: Pick<ipc.GatePendingDto, "prompt">): string {
+  return request.prompt || promptText;
+}
+
+/** What the window says while the system dialog for a change of the gate is
+ *  open: the status's words for it, else its everyday ones, else the
+ *  general wording. Pure. */
+export function changePromptOf(status: ipc.GateStatusDto | null | undefined): string {
+  return status?.changePrompt || status?.prompt || TOUCH_PROMPT;
 }
 
 /** One way to set up the gate (or add a key) on a platform. */
@@ -211,7 +230,7 @@ export function askTouch(request: ipc.GatePendingDto, deps: TouchGateDeps = real
   box.appendChild(el("div", TITLE_CSS, request.verb));
   box.appendChild(el("p", LINE_CSS, request.description));
   if (request.waitsForApprove) box.appendChild(el("p", MUTED_CSS, `Asked by ${request.requester}.`));
-  box.appendChild(el("p", LINE_CSS, `${promptText}.`));
+  box.appendChild(el("p", LINE_CSS, `${promptFor(request)}.`));
   const row = el("div", ROW_CSS);
   const cancel = el("button", BTN_CSS, "Cancel");
   cancel.dataset.role = "touchCancel";
@@ -236,12 +255,18 @@ export function askTouch(request: ipc.GatePendingDto, deps: TouchGateDeps = real
 }
 
 /** The countdown after the touch before a high-impact change takes effect.
- *  `run` is the command (it returns after the hold); Cancel stops it. */
-export async function withHold<T>(what: string, run: () => Promise<T>, holdSecs = 5): Promise<T> {
+ *  `run` is the command (it returns after the hold); Cancel stops it.
+ *  `prompt`: what to say while the system dialog is open. */
+export async function withHold<T>(
+  what: string,
+  run: () => Promise<T>,
+  holdSecs = 5,
+  prompt: string = promptText,
+): Promise<T> {
   const { box, close } = overlay();
   box.dataset.role = "gateHold";
   box.appendChild(el("div", TITLE_CSS, what));
-  const line = el("p", LINE_CSS, `${promptText}.`);
+  const line = el("p", LINE_CSS, `${prompt}.`);
   box.appendChild(line);
   const row = el("div", ROW_CSS);
   const cancel = el("button", BTN_CSS, "Cancel");
@@ -275,7 +300,12 @@ export class GateIndicators {
   /** The dismissed fingerprint where storage is unavailable. */
   private dismissed: string | null = null;
 
-  constructor(private readonly deps: TouchGateDeps = realDeps) {
+  /** The broker's waiting calls share the pill and the list: each opens
+   *  its own approval window when the person picks it. */
+  constructor(
+    private readonly deps: TouchGateDeps = realDeps,
+    private readonly broker: BrokerAsks | null = null,
+  ) {
     this.pill = el("button", `${PILL_CSS}right:16px;bottom:16px;display:none;`);
     this.pill.dataset.role = "gateWaiting";
     this.pill.addEventListener("click", () => void this.openList());
@@ -290,6 +320,15 @@ export class GateIndicators {
     );
     this.banner.dataset.role = "gateUnprotected";
     document.body.append(this.pill, this.windowPill, this.banner);
+    broker?.subscribe(() => this.paintPill());
+  }
+
+  /** Gate requests from outside the window plus broker calls. */
+  private paintPill(): void {
+    const n =
+      (this.status?.pending ?? []).filter((p) => p.waitsForApprove).length + (this.broker?.pending.length ?? 0);
+    this.pill.style.display = n ? "" : "none";
+    this.pill.textContent = waitingLabel(n);
   }
 
   private readDismissed(): string | null {
@@ -339,9 +378,7 @@ export class GateIndicators {
       });
       this.banner.appendChild(close);
     }
-    const waiting = status.pending.filter((p) => p.waitsForApprove);
-    this.pill.style.display = waiting.length ? "" : "none";
-    this.pill.textContent = waitingLabel(waiting.length);
+    this.paintPill();
     this.windowLeft = status.windowSecsLeft ?? 0;
     this.paintWindow();
     if (this.windowLeft > 0 && !this.tick) {
@@ -368,14 +405,21 @@ export class GateIndicators {
     const { box, close } = overlay();
     box.dataset.role = "gateList";
     box.appendChild(el("div", TITLE_CSS, "Waiting for your approval"));
-    box.appendChild(
-      el(
-        "p",
-        MUTED_CSS,
-        "These were asked for from outside this window. Nothing happens until you press Approve here and then " +
-          "touch your key. Approve only what you expected.",
-      ),
-    );
+    if (waiting.length) {
+      box.appendChild(
+        el(
+          "p",
+          MUTED_CSS,
+          "These were asked for from outside this window. Nothing happens until you press Approve here and then " +
+            "confirm with your key as the prompt says. Approve only what you expected.",
+        ),
+      );
+    }
+    if (this.broker?.pending.length) {
+      box.appendChild(
+        el("p", MUTED_CSS, "Calls to outside services, waiting for you. Review shows what each one would do."),
+      );
+    }
     for (const p of waiting) {
       const item = el("div", SECURE_GATE.item);
       item.dataset.role = "gatePending";
@@ -400,6 +444,23 @@ export class GateIndicators {
           .then(() => this.refresh());
       });
       row.append(dismiss, approve);
+      item.appendChild(row);
+      box.appendChild(item);
+    }
+    const broker = this.broker;
+    for (const a of broker?.pending ?? []) {
+      const item = el("div", SECURE_GATE.item);
+      item.dataset.role = "brokerPending";
+      item.appendChild(el("div", "font-weight:600;", a.say));
+      item.appendChild(el("div", MUTED_CSS, `${a.service} · ${a.kind} · asked by ${actorText(a.actor)}`));
+      const row = el("div", ROW_CSS);
+      const review = el("button", OK_CSS, "Review");
+      review.dataset.role = "brokerReview";
+      review.addEventListener("click", () => {
+        close();
+        void broker!.open(a.id);
+      });
+      row.appendChild(review);
       item.appendChild(row);
       box.appendChild(item);
     }
@@ -475,7 +536,7 @@ export async function offerSetup(status: ipc.GateStatusDto): Promise<boolean> {
  *  the indicators, and the first-launch setup. */
 export async function installTouchGate(): Promise<void> {
   if (!ipc.inTauri()) return;
-  const indicators = new GateIndicators();
+  const indicators = new GateIndicators(realDeps, brokerAsks);
   ipc.setTouchHandler(async (request) => {
     try {
       await askTouch(request);
@@ -485,6 +546,7 @@ export async function installTouchGate(): Promise<void> {
   });
   await ipc.onGateChanged(() => void indicators.refresh());
   await indicators.refresh();
+  void brokerAsks.start().catch(() => undefined);
   try {
     const status = await ipc.gateStatus();
     if (await offerSetup(status)) await indicators.refresh();

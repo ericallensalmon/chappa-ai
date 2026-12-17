@@ -704,6 +704,7 @@ fn record(id: &str, created: &str, status: JobStatus) -> JobRecord {
         content: Default::default(),
         report: None,
         error: None,
+        warnings: Vec::new(),
         actor: None,
     }
 }

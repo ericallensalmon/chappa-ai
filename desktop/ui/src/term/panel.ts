@@ -17,7 +17,7 @@ import { DomRenderer } from "./renderer_dom";
 import { WebGLRenderer } from "./renderer_webgl";
 import { onTermLook, termLook } from "./look";
 import type { RendererMetrics, TermRenderer } from "./renderer";
-import { InputController, isMarkNavShortcut, isSearchShortcut } from "./input";
+import { InputController, isMarkNavShortcut, isSearchShortcut, type ScrollKeyAction } from "./input";
 import { linkAt, LinkIndex, rowText, schemeAllowed } from "./links";
 import { describeTarget, pathRunAt, resolvePath, type PathBase, type ResolvedPath } from "./paths";
 import { SearchBar } from "./search";
@@ -511,6 +511,9 @@ export class TerminalPanel {
   /** Wire flags bit 1: the TUI owns the mouse (suppress local selection/
    *  wheel→scroll unless Shift). Fed to the InputController. */
   private frameMouseCapture = false;
+  /** Frame header: the program has the alternate screen, which has no
+   *  scrollback, so the history-scroll keys go to the program. */
+  private frameAltScreen = false;
   private hud: Hud;
   /** Panel not rendering (document hidden, zero-size host, or not the active
    *  panel): acking stops so the actor's gate stays closed and damage
@@ -642,6 +645,8 @@ export class TerminalPanel {
       onSelectionEnd: () => this.copyOnSelect(),
       hasSelection: () => this.hasSelection,
       hasMouseCapture: () => this.frameMouseCapture,
+      isAltScreen: () => this.frameAltScreen,
+      onScrollKey: (action) => this.scrollByKey(action),
       // The clipboard-key settings, read LIVE so a settings-pane
       // toggle changes this open panel without a rebuild (the same pattern as
       // the copy-on-select UI half below).
@@ -721,6 +726,9 @@ export class TerminalPanel {
 
   private buildRendererOf(kind: RendererKind): TermRenderer {
     const look = termLook();
+    const onScrollbar = (offset: number): void => {
+      if (this.termId >= 0) void this.api.setDisplayOffset(this.termId, offset);
+    };
     const domOptions = {
       container: this.viewport,
       defaultBg: look.defaultBg,
@@ -728,9 +736,7 @@ export class TerminalPanel {
       cellH: this.cellH,
       fontFamily: this.fontFamily,
       fontSize: this.fontSize,
-      onScrollbar: (offset: number): void => {
-        if (this.termId >= 0) void this.api.setDisplayOffset(this.termId, offset);
-      },
+      onScrollbar,
     };
     if (kind === "gl") {
       try {
@@ -744,6 +750,7 @@ export class TerminalPanel {
           fontSize: this.fontSize,
           defaultBg: look.defaultBg,
           cursorColor: look.cursor,
+          onScrollbar,
           onRequestFull: () => {
             if (this.termId >= 0) void this.api.requestFull(this.termId);
           },
@@ -931,6 +938,35 @@ export class TerminalPanel {
     if (target === null) return;
     const offset = this.marks.offsetForMark(target, this.lastHistoryLen, rows);
     void this.api.setDisplayOffset(this.termId, offset);
+  }
+
+  /** A history-scroll key (Shift+PgUp/PgDn, Shift+↑/↓, Shift+Home/End):
+   *  move the local scrollback view through the same commands the wheel and
+   *  the scrollbar use. A page keeps one line of the old view in sight. */
+  private scrollByKey(action: ScrollKeyAction): void {
+    if (this.termId < 0 || !this.active) return;
+    this.userTouched = true;
+    const page = Math.max(1, (this.grid?.rows ?? 0) - 1);
+    switch (action) {
+      case "line_up":
+        void this.api.scroll(this.termId, 1);
+        break;
+      case "line_down":
+        void this.api.scroll(this.termId, -1);
+        break;
+      case "page_up":
+        void this.api.scroll(this.termId, page);
+        break;
+      case "page_down":
+        void this.api.scroll(this.termId, -page);
+        break;
+      case "top":
+        void this.api.setDisplayOffset(this.termId, this.lastHistoryLen);
+        break;
+      case "bottom":
+        void this.api.setDisplayOffset(this.termId, 0);
+        break;
+    }
   }
 
   /** `term://search` event: the "N matches" count (a scan-time snapshot). */
@@ -1358,6 +1394,7 @@ export class TerminalPanel {
     // still copyable, and Ctrl+C must not fall through as an interrupt.
     this.hasSelection = frame.selectionActive;
     this.frameMouseCapture = frame.mouseCapture;
+    this.frameAltScreen = frame.altScreen;
     this.lastCursor = { row: frame.cursor.row, col: frame.cursor.col };
     // Marks math reads the frame-header geometry; a scroll invalidates the
     // hover position (the hovered cell moved under the pointer).

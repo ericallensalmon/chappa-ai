@@ -498,6 +498,11 @@ fn edit_verb_allowed(path: &Path) -> bool {
     !NO_VERB_EXTENSIONS.contains(&ext.as_str())
 }
 
+/// Show `dir` in the OS file manager.
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    open_with_shell(&SystemShell, dir, PathKind::Dir, false).map(|_| ())
+}
+
 /// With no editor configured: hand `path` to the OS default handler when it
 /// is passive (a directory opens in the file manager). Anything else, when
 /// `edit_verb` is on (Windows), gets the type's Edit action, and a type

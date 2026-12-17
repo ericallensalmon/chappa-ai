@@ -4,11 +4,15 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   STATE_ORDER,
+  FIX_COMMAND_CAP,
   buildEnvironmentModel,
+  fixLabel,
+  fixOffered,
   groupCountText,
   headerCounts,
   jobChips,
   problemsText,
+  readFix,
   readProbe,
   readSourceCell,
   stateInfo,
@@ -453,6 +457,11 @@ describe("the stack's jobs in the header", () => {
     expect(jobChips({ last: { label: "s", status: "done" } })[0].tone).toBe("ok");
     expect(jobChips({ last: { label: "s", status: "cancelled" } })[0].tone).toBe("warn");
     expect(jobChips({ last: { label: "s", status: "interrupted" } })[0].tone).toBe("bad");
+    // Done with warnings: amber, never green, and the title lists them.
+    const warned = jobChips({ last: { label: "s", status: "done-with-warnings", exitCode: 0, warnings: ["app: seeds demo failed: exited with code 3"] } });
+    expect(warned[0]).toMatchObject({ text: "last: s done with warnings", tone: "warn" });
+    expect(warned[0].title).toContain("app: seeds demo failed: exited with code 3");
+    expect(warned[0].title).not.toContain("exit code 0");
     // While one runs, the last one is not shown.
     expect(jobChips({ active: { label: "a", status: "running" }, last: { label: "b", status: "done" } }).length).toBe(1);
   });
@@ -596,5 +605,131 @@ describe("the quieter status header", () => {
     expect(b.factsLine.map((f) => f.label)).toEqual(["Node", "Memory"]);
     // A tone alone does not switch it; an unknown severity reads as none.
     expect(old({ facts: [{ id: "x", title: "X", rows: [{ label: "Engine", value: "down", tone: "bad", severity: "dire" }] }] }).quiet).toBeNull();
+  });
+});
+
+describe("alert fixes", () => {
+  it("reads the four shapes and nothing else", () => {
+    expect(readFix({ verb: "restart", component: "api", key: "core/api", action: "restart" })).toEqual({
+      kind: "action",
+      verb: "restart",
+      component: "api",
+      key: "core/api",
+      action: "restart",
+    });
+    expect(readFix({ verb: "stop", component: "core", key: null, action: "core:stop" })).toEqual({ kind: "action", verb: "stop", component: "core", key: null, action: "core:stop" });
+    expect(readFix({ verb: "up", key: null, action: "up" })).toEqual({ kind: "action", verb: "up", component: null, key: null, action: "up" });
+    expect(readFix({ log: "job", key: null, action: "job-log" })).toEqual({ kind: "log", key: null, action: "job-log" });
+    expect(readFix({ command: "allow-relay" })).toEqual({ kind: "command", command: "allow-relay" });
+    expect(readFix({ machine: "podman" })).toEqual({ kind: "machine" });
+    expect(readFix({ check: "data-safety", key: "db", action: "data-safety-check" })).toEqual({ kind: "check", key: "db", action: "data-safety-check" });
+    expect(readFix({ custom: "pull", key: null, action: "action:pull", label: "Pull images" })).toEqual({
+      kind: "custom",
+      name: "pull",
+      component: null,
+      key: null,
+      action: "action:pull",
+      label: "Pull images",
+    });
+    expect(readFix({ custom: "reseed", component: "db", key: "data", action: "db:action:reseed", label: "Reseed" })).toEqual({
+      kind: "custom",
+      name: "reseed",
+      component: "db",
+      key: "data",
+      action: "db:action:reseed",
+      label: "Reseed",
+    });
+    for (const bad of [
+      undefined,
+      null,
+      "up",
+      ["up"],
+      {},
+      // status and plan only report; an unknown verb is nothing.
+      { verb: "status", key: null, action: "status" },
+      { verb: "plan", key: null, action: "plan" },
+      { verb: "explode", key: null, action: "explode" },
+      // The action must be the verb it claims, or that verb of one component.
+      { verb: "start", key: null, action: "up" },
+      { verb: "start", key: null, action: "delete-all:stop" },
+      { verb: "start", key: null, action: "a/b:start" },
+      // The target is said outright.
+      { verb: "up", action: "up" },
+      { verb: "up", key: 3, action: "up" },
+      { verb: "up", key: null },
+      { verb: "up", component: "../x", key: null, action: "up" },
+      { verb: "up", component: 4, key: null, action: "up" },
+      // The log is the job log, on the stack.
+      { log: "job", key: "api", action: "job-log" },
+      { log: "job", key: null, action: "up" },
+      // A command name exactly, and nothing beside it.
+      { command: "" },
+      { command: " dev" },
+      { command: "dev\u000arm -rf" },
+      { command: "c".repeat(FIX_COMMAND_CAP + 1) },
+      { command: "dev", component: "api" },
+      { command: 5 },
+      // A custom action as the script wrote it, before the runner matched it
+      // to a drawn button and its label, is nothing; machine is podman's only.
+      { action: "pull-images" },
+      // A custom action's id is its own, its label one plain line.
+      { custom: "pull", key: null, action: "up", label: "Pull" },
+      { custom: "pull", key: null, action: "action:push", label: "Pull" },
+      { custom: "pull", key: null, action: "a/b:action:pull", label: "Pull" },
+      { custom: "pull", key: null, action: "action:pull" },
+      { custom: "pull", key: null, action: "action:pull", label: "" },
+      { custom: "pull", key: null, action: "action:pull", label: "Pull\nnow" },
+      { custom: "pull", key: null, action: "action:pull", label: "P".repeat(61) },
+      { custom: "pull images", key: null, action: "action:pull images", label: "Pull" },
+      { custom: "pull", component: "../x", key: null, action: "action:pull", label: "Pull" },
+      { machine: "docker" },
+      { machine: "podman", label: "Fix it" },
+      // A data-safety check is the component's own check, on its row.
+      { check: "data-safety", key: null, action: "data-safety-check" },
+      { check: "data-safety", key: "db", action: "up" },
+      { check: "secrets", key: "db", action: "data-safety-check" },
+      { check: "data-safety", key: "../db", action: "data-safety-check" },
+    ]) {
+      expect(readFix(bad), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+
+  it("labels come from the app: the verb, the component's name, the command", () => {
+    expect(fixLabel({ kind: "action", verb: "start", component: null, key: null, action: "start" })).toBe("Start");
+    expect(fixLabel({ kind: "action", verb: "restart", component: "api", key: "api", action: "restart" })).toBe("Restart api");
+    expect(fixLabel({ kind: "action", verb: "restart", component: "api", key: "api", action: "restart" }, "API")).toBe("Restart API");
+    expect(fixLabel({ kind: "action", verb: "up", component: null, key: null, action: "up" })).toBe("Bring up");
+    expect(fixLabel({ kind: "action", verb: "down", component: "db", key: "data", action: "db:down" })).toBe("Take down db");
+    expect(fixLabel({ kind: "command", command: "allow-relay" })).toBe("Run allow-relay");
+    expect(fixLabel({ kind: "machine" })).toBe("Start the podman machine");
+    expect(fixLabel({ kind: "log", key: null, action: "job-log" })).toBe("Open the job's log");
+    expect(fixLabel({ kind: "check", key: "db", action: "data-safety-check" }, "Database")).toBe("Run Database's data-safety check");
+    // A custom action: the label the stack definition gives it (the runner
+    // passes it with the drawn button), whatever component it is drawn for.
+    expect(fixLabel({ kind: "custom", name: "pull", component: null, key: null, action: "action:pull", label: "Pull images" }, "API")).toBe("Pull images");
+  });
+
+  it("an alert carries its fix into the model, offered only where its action is drawn", () => {
+    const body = fixture("environment") as unknown as Record<string, unknown>;
+    body.actions = [{ kind: "endpoint", id: "up", label: "Bring up" }];
+    body.alerts = [
+      { text: "a", severity: "bad", fix: { verb: "up", key: null, action: "up" } },
+      { text: "b", severity: "bad", fix: { verb: "start", key: null, action: "start" } },
+      { text: "c", severity: "bad", componentId: "api", fix: { verb: "restart", component: "api", key: "api", action: "restart" } },
+      { text: "d", severity: "warn", fix: { verb: "up", label: "Whatever", key: null, action: "up" } },
+      { text: "e", severity: "warn", fix: { nonsense: true } },
+    ];
+    const block = buildEnvironmentModel([payload("fx", body)]).blocks[0];
+    const offered = block.alerts.map((a) => [a.text, a.fix ? fixOffered(block, a.fix) : null]);
+    // api's own actions are `ping` only: no restart is drawn there.
+    expect(offered).toEqual([
+      ["a", true],
+      ["b", false],
+      ["c", false],
+      ["d", true],
+      ["e", null],
+    ]);
+    // A script's label is never kept.
+    expect(JSON.stringify(block.alerts[3].fix)).not.toContain("Whatever");
   });
 });

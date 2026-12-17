@@ -58,6 +58,10 @@ pub struct AssertRequest {
     pub client_data_json: Vec<u8>,
     pub allow: Vec<Vec<u8>>,
     pub timeout_ms: u32,
+    /// What the dialog asks for: a touch only (user verification
+    /// discouraged) or the PIN or fingerprint too (required). Only a hint
+    /// to the system: the checks read the answer's own flags.
+    pub user_verification: crate::verify::Verification,
 }
 
 /// What an assertion returns.

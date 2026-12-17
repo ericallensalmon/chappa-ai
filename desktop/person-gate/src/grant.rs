@@ -38,10 +38,52 @@ pub enum ActionKind {
     /// person may leave, entering one a person must approve, approving or
     /// sending back a waiting move.
     PersonMove,
+    /// One call through the credential broker that a rule says waits for
+    /// the person.
+    BrokerCall,
+    /// Let the credential broker allow more than the project's policy: an
+    /// "always allow" override, a service of the person's own, asking about
+    /// calls the policy does not name.
+    BrokerLoosen,
+    /// Let agents ask for stack jobs that run on the host (building
+    /// agent-written code as the person), each with the person's approval.
+    AgentJobs,
+    /// One host job an agent asked for, over the hash of its inputs.
+    HostJob,
+    /// Let stack jobs read these host folders (read-only).
+    JobMounts,
+    /// Let stack jobs on the registries network reach these hosts.
+    JobRegistries,
+    /// Let one contained agent tool reach these model servers on the
+    /// person's network (each an exact address and port).
+    ModelEndpoints,
+    /// Add, replace or remove a credential the credential broker holds
+    /// (a GitHub App's private key).
+    BrokerCredential,
+    /// Commit an agent's worktree and push it, as the person, over the
+    /// hash of exactly the reviewed change, message, branch and remote.
+    PushReview,
+    /// One run of a custom stack action an agent asked for (one whose
+    /// definition lets agents ask), over exactly that call.
+    AgentStackAction,
+    /// Trust what agents started in a folder run on their own: the hooks,
+    /// servers, tasks and rules its agent and editor settings hold, and the
+    /// files those name.
+    TrustAgentFiles,
+    /// Let a kind of agent file change through without asking (an
+    /// exception to the agent files trust). Turning one off needs nothing.
+    AgentFilesSettings,
+    /// Send changes to this model endpoint for an advisory review (its
+    /// address and model): the diffs the person is asked about leave the
+    /// computer for it.
+    ReviewerEndpoint,
+    /// Ask the change reviewer to look for something other than the shipped
+    /// policy, over exactly the person's text: a weaker policy flags less.
+    ReviewerPolicy,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 8] = [
+    pub const ALL: [ActionKind; 22] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -50,6 +92,20 @@ impl ActionKind {
         ActionKind::ToolArgs,
         ActionKind::ChangeGate,
         ActionKind::PersonMove,
+        ActionKind::BrokerCall,
+        ActionKind::BrokerLoosen,
+        ActionKind::AgentJobs,
+        ActionKind::HostJob,
+        ActionKind::JobMounts,
+        ActionKind::JobRegistries,
+        ActionKind::ModelEndpoints,
+        ActionKind::BrokerCredential,
+        ActionKind::PushReview,
+        ActionKind::AgentStackAction,
+        ActionKind::TrustAgentFiles,
+        ActionKind::AgentFilesSettings,
+        ActionKind::ReviewerEndpoint,
+        ActionKind::ReviewerPolicy,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -62,6 +118,60 @@ impl ActionKind {
             ActionKind::ToolArgs => "tool-args",
             ActionKind::ChangeGate => "change-gate",
             ActionKind::PersonMove => "person-move",
+            ActionKind::BrokerCall => "broker-call",
+            ActionKind::BrokerLoosen => "broker-loosen",
+            ActionKind::AgentJobs => "agent-jobs",
+            ActionKind::HostJob => "host-job",
+            ActionKind::JobMounts => "job-mounts",
+            ActionKind::JobRegistries => "job-registries",
+            ActionKind::ModelEndpoints => "model-endpoints",
+            ActionKind::BrokerCredential => "broker-credential",
+            ActionKind::PushReview => "push-review",
+            ActionKind::AgentStackAction => "agent-stack-action",
+            ActionKind::TrustAgentFiles => "trust-agent-files",
+            ActionKind::AgentFilesSettings => "agent-files-settings",
+            ActionKind::ReviewerEndpoint => "reviewer-endpoint",
+            ActionKind::ReviewerPolicy => "reviewer-policy",
+        }
+    }
+
+    /// Whether approving this weakens a protection: it lets agents or jobs
+    /// reach further than before (more outside services, more tool
+    /// arguments, host jobs, host folders, registries, model servers), sends
+    /// the person's changes somewhere new (a reviewer endpoint), replaces
+    /// what the change reviewer looks for (its policy) or changes
+    /// the gate itself (keys, settings, off). These need the key's
+    /// PIN or fingerprint as well as a touch. Everything else is an
+    /// everyday approval of one thing the person is looking at (trusting
+    /// content they reviewed, acknowledging a finding, one call, one job,
+    /// one move, one destructive stack action, one reviewed push of an
+    /// agent's work), which a touch approves.
+    ///
+    /// An exhaustive match, so a new kind cannot be added without deciding.
+    pub fn is_security_change(self) -> bool {
+        match self {
+            ActionKind::TrustProject
+            | ActionKind::TrustSource
+            | ActionKind::AckSecretScan
+            | ActionKind::AckDataSafety
+            | ActionKind::DestructiveStack
+            | ActionKind::PersonMove
+            | ActionKind::BrokerCall
+            | ActionKind::HostJob
+            | ActionKind::PushReview
+            | ActionKind::AgentStackAction
+            | ActionKind::TrustAgentFiles => false,
+            ActionKind::ToolArgs
+            | ActionKind::ChangeGate
+            | ActionKind::BrokerLoosen
+            | ActionKind::AgentJobs
+            | ActionKind::JobMounts
+            | ActionKind::JobRegistries
+            | ActionKind::ModelEndpoints
+            | ActionKind::BrokerCredential
+            | ActionKind::AgentFilesSettings
+            | ActionKind::ReviewerEndpoint
+            | ActionKind::ReviewerPolicy => true,
         }
     }
 
@@ -76,6 +186,24 @@ impl ActionKind {
             ActionKind::ToolArgs => "Let agents pass this tool more arguments",
             ActionKind::ChangeGate => "Change the security key gate",
             ActionKind::PersonMove => "Make a workflow move only a person may make",
+            ActionKind::BrokerCall => "Approve a call to an outside service",
+            ActionKind::BrokerLoosen => "Let agents reach more outside services without asking",
+            ActionKind::AgentJobs => "Change which stack jobs agents may ask for",
+            ActionKind::HostJob => "Run a job an agent asked for on this computer",
+            ActionKind::JobMounts => "Change which host folders stack jobs may read",
+            ActionKind::JobRegistries => "Change which package registries stack jobs may reach",
+            ActionKind::ModelEndpoints => {
+                "Let this agent tool reach a model server on your network"
+            }
+            ActionKind::BrokerCredential => "Change a credential the credential broker holds",
+            ActionKind::PushReview => "Commit and push an agent's work as you",
+            ActionKind::AgentStackAction => "Run a stack action an agent asked for",
+            ActionKind::TrustAgentFiles => "Trust what agents started in this folder run",
+            ActionKind::AgentFilesSettings => {
+                "Let a kind of agent file change start agents without asking"
+            }
+            ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
+            ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
         }
     }
 }
@@ -145,7 +273,8 @@ pub struct SignedGrant {
 
 /// Verify a signed grant against the gate's current keys: signed by a key
 /// still registered (and of an accepted kind), over this grant's own hash,
-/// not expired at `now`.
+/// not expired at `now`, with user verification when its kind or the
+/// gate's PIN setting asks for it ([`VerifiedState::verification_for`]).
 pub fn verify_grant(
     state: &VerifiedState,
     sg: &SignedGrant,
@@ -154,5 +283,10 @@ pub fn verify_grant(
     if sg.grant.expiry.is_some_and(|e| now > e) {
         return Err(GateError::refused("the approval has expired"));
     }
-    state.verify_assertion(&sg.assertion, &sg.grant.challenge(), 0)
+    state.verify_assertion(
+        &sg.assertion,
+        &sg.grant.challenge(),
+        0,
+        state.verification_for(sg.grant.kind),
+    )
 }

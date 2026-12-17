@@ -24,8 +24,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+pub mod broker_cli;
 pub mod http;
 pub mod identity;
+pub mod job_cli;
 pub mod profile;
 pub mod session_hook;
 pub use identity::{identity_proof, Endpoint, ENDPOINT_FILE, IDENTITY_PATH};
@@ -138,7 +140,15 @@ pub enum Target {
     /// sent, but its address is not checked against the endpoint file:
     /// behind a proxy it is the app's address, not the URL's.
     Url(String),
+    /// A Unix socket the app serves for one contained agent
+    /// (`CHAPPA_AI_CONTROL_SOCKET`): the app mounted it into the container,
+    /// and it answers only that agent's token. The identity check still
+    /// runs on it before the token is sent.
+    Socket(PathBuf),
 }
+
+/// The control socket's variable (set inside a contained agent).
+pub const CONTROL_SOCKET_ENV: &str = "CHAPPA_AI_CONTROL_SOCKET";
 
 #[derive(Debug, Clone)]
 pub enum TokenSource {
@@ -203,7 +213,9 @@ impl Client {
             .ok()
             .and_then(|p| p.trim().parse().ok());
         let token_file = std::env::var_os("CHAPPA_AI_CONTROL_TOKEN_FILE").map(PathBuf::from);
-        let target = if let Ok(url) = std::env::var("CHAPPA_AI_CONTROL_URL") {
+        let target = if let Some(p) = std::env::var_os(CONTROL_SOCKET_ENV) {
+            Target::Socket(PathBuf::from(p))
+        } else if let Ok(url) = std::env::var("CHAPPA_AI_CONTROL_URL") {
             Target::Url(url)
         } else if let Some(p) = std::env::var_os("CHAPPA_AI_CONTROL_ENDPOINT_FILE") {
             Target::EndpointFile(PathBuf::from(p))
@@ -311,7 +323,46 @@ impl Client {
                 }
                 Ok((addr, format!("{host}:{port}"), prefix, None))
             }
+            Target::Socket(path) => Err(ToolError::Invalid(format!(
+                "{} is a socket, not a network address",
+                path.display()
+            ))),
         }
+    }
+
+    /// Connect to the per-agent socket (Unix only: the socket exists only
+    /// inside a contained agent on a Linux host).
+    #[cfg(unix)]
+    fn send_socket(
+        &self,
+        path: &std::path::Path,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+        token: &str,
+    ) -> Result<(u16, Value), ToolError> {
+        let mut stream = std::os::unix::net::UnixStream::connect(path)
+            .map_err(|e| ToolError::Unreachable(format!("{}: {e}", path.display())))?;
+        let _ = stream.set_write_timeout(Some(self.connect_timeout));
+        let _ = stream.set_read_timeout(Some(self.read_timeout));
+        identity::verify_connection(&mut stream, "localhost", "", token, None)?;
+        let _ = stream.set_read_timeout(Some(self.read_timeout));
+        self.exchange(&mut stream, "localhost", method, target, body, token)
+    }
+
+    #[cfg(not(unix))]
+    fn send_socket(
+        &self,
+        path: &std::path::Path,
+        _method: &str,
+        _target: &str,
+        _body: Option<&Value>,
+        _token: &str,
+    ) -> Result<(u16, Value), ToolError> {
+        Err(ToolError::Unreachable(format!(
+            "{}: the control socket is a Linux contained agent's",
+            path.display()
+        )))
     }
 
     /// One verified HTTP/1.1 round trip on a fresh connection: the identity
@@ -324,6 +375,9 @@ impl Client {
         body: Option<&Value>,
         token: &str,
     ) -> Result<(u16, Value), ToolError> {
+        if let Target::Socket(socket) = &self.target {
+            return self.send_socket(socket, method, path, body, token);
+        }
         let (addr, host, prefix, expected) = self.resolve()?;
         let mut stream = TcpStream::connect_timeout(&addr, self.connect_timeout)
             .map_err(|e| ToolError::Unreachable(format!("{addr}: {e}")))?;
@@ -331,11 +385,24 @@ impl Client {
         let _ = stream.set_read_timeout(Some(self.read_timeout));
         identity::verify_connection(&mut stream, &host, &prefix, token, expected.as_ref())?;
         let _ = stream.set_read_timeout(Some(self.read_timeout));
-        let payload = body.map(|b| b.to_string()).unwrap_or_default();
         // A path PREFIX in CHAPPA_AI_CONTROL_URL is honoured (e.g. a reverse
         // proxy in front of a container's app at `http://host:8324/chappa`);
         // route paths are appended to it verbatim.
         let target = format!("{prefix}{path}");
+        self.exchange(&mut stream, &host, method, &target, body, token)
+    }
+
+    /// The authenticated request and its reply, on a verified connection.
+    fn exchange<S: identity::Conn>(
+        &self,
+        stream: &mut S,
+        host: &str,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+        token: &str,
+    ) -> Result<(u16, Value), ToolError> {
+        let payload = body.map(|b| b.to_string()).unwrap_or_default();
         let actor = self
             .actor
             .as_deref()
@@ -356,7 +423,7 @@ impl Client {
         // malformed, cut off or over the cap is an error, never a partial
         // body passed on as the answer; only a failed read (a timeout, a
         // reset) means the app is gone.
-        let reply = http::read_control_reply(&mut stream).map_err(|e| match e {
+        let reply = http::read_control_reply(stream).map_err(|e| match e {
             http::HttpError::Io(detail) => {
                 ToolError::Unreachable(format!("reading reply: {detail}"))
             }
@@ -706,6 +773,92 @@ pub fn tools() -> Vec<Value> {
             "name": "reap_orphans",
             "description": "Sweep every ENABLED docker_exec tool's distinct (container, user) pair for container processes carrying CHAPPA_AI_SPAWN_UUID that no LIVE chappa-ai row owns — orphans left by a hard app restart or a docker hiccup mid-close — and kill each orphan root through the normal close sequence (TERM, poll, KILL, verify), as the tool's user. Returns [{container, user, pid, uuid, verdict}], verdict = gone | still-present | container-down | unresolved. A down or unreachable container is skipped silently; processes without the marker and the app's live rows are never touched; `docker top` is never consulted.",
             "inputSchema": schema(json!({}), &[]),
+            "annotations": annotations(false, false, true),
+        }),
+        json!({
+            "name": "list_broker_services",
+            "description": "The outside services this caller may reach through the app's credential broker: [{name, layer, http (base URL), cli (program), rules: [\"allow: ...\", \"gate: ...\", \"deny: ...\"]}]. An `allow` rule runs at once, a `gate` rule waits for the person, anything else is refused. Tokens and logins stay with the app; none is ever returned.",
+            "inputSchema": schema(json!({
+                "project": {"type": "integer", "minimum": 0, "description": "Project whose rules apply (the person's token only; an agent always gets its own project's)."},
+            }), &[]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "broker_call",
+            "description": "Call an outside service through the app's credential broker, which adds the credential and checks the call against the project's allowlist. CLI: `argv` = the arguments for the service's program (never a shell line; one array item per argument). HTTP: `method` + `path` (under the service's base, may carry `?query`) + optional JSON `body`. Answers {outcome: ran, exit/stdout/stderr or status/body, say, rule, layer}; {outcome: waiting, id, say, expiresSecs} when the person must approve (then call broker_call_result with the id); a refusal is an error naming the rule. `reason` is shown to the person as your own words.",
+            "inputSchema": schema(json!({
+                "service": {"type": "string", "description": "Service name from list_broker_services."},
+                "argv": {"type": "array", "items": {"type": "string"}, "description": "CLI arguments, one per item, without the program."},
+                "method": {"type": "string", "description": "HTTP method (GET, POST, PUT, PATCH, DELETE, HEAD)."},
+                "path": {"type": "string", "description": "HTTP path under the service's base, starting with /."},
+                "body": {"description": "HTTP body: JSON, or a string sent as it is."},
+                "reason": {"type": "string", "description": "Why you need this call, shown to the person (marked unverified)."},
+                "project": {"type": "integer", "minimum": 0, "description": "Project whose rules apply (the person's token only)."},
+            }), &["service"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "broker_call_result",
+            "description": "The answer to a broker call that was waiting for the person: still waiting, refused, expired, or (once approved) the call runs now and its result comes back, once. Only the caller that made the call gets it.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "The id broker_call answered with."},
+                "wait_ms": wait("How long to wait for the person's decision before answering", 0, 5000),
+            }), &["id"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "list_stack_jobs",
+            "description": "The stack jobs of your project: `definitions` (each component's build/run/test jobs from the trusted stack definition: engine, image, network, caps, and `refused` reasons when the definition asks for more than a job may have) and `jobs` (the jobs you asked for, newest first, with their status and queue position). Jobs run in containers the app starts; you never run build tools or product code on the host.",
+            "inputSchema": schema(json!({
+                "project": {"type": "integer", "minimum": 0, "description": "Project id (the person's token only; an agent always gets its own)."},
+            }), &[]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "run_stack_job",
+            "description": "Run one of a component's jobs (build, run, test …) in a container. The app takes the snapshot itself from YOUR worktree (its commit plus every uncommitted and untracked change; ignored files left out), loads it read-only, runs the job's steps under the definition's caps and network, and keeps the log, test reports and artifacts. Jobs of your stack instance wait in one queue. Answers {id, position, status: queued}; then poll get_stack_job and read get_stack_job_log / get_stack_job_file.",
+            "inputSchema": schema(json!({
+                "component": {"type": "string", "description": "Component name from list_stack_jobs."},
+                "job": {"type": "string", "description": "Job name (build, run, test, or a custom one)."},
+                "stack": {"type": "string", "description": "Stack name when the project has several."},
+                "slot": {"type": "integer", "minimum": 0, "description": "Slot (the person's token; an agent always runs its own instance)."},
+                "reason": {"type": "string", "description": "Why you run it, kept on the record as your own words."},
+                "project": {"type": "integer", "minimum": 0, "description": "Project id (the person's token only)."},
+            }), &["component", "job"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "get_stack_job",
+            "description": "One job's record: status (queued | running | done | failed | timed-out | cancelled | error | interrupted), queue position, the snapshot's commit and patch hash, the image and its digest, caps, network, each step's argv, exit and time, and the reports and artifacts brought back.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id from run_stack_job."},
+            }), &["id"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "get_stack_job_log",
+            "description": "A job's log from byte `offset` (at most 64 KB per call): {text, offset (pass it back for the next part), done}. Lines starting with `==` are the runner's own.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Where to start (default 0)."},
+            }), &["id"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "get_stack_job_file",
+            "description": "One test report or artifact a job brought back, by the path its record lists: {path, bytes, text} (or base64), at most 4 MB.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id."},
+                "path": {"type": "string", "description": "A path from the record's reports or artifacts."},
+            }), &["id", "path"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "cancel_stack_job",
+            "description": "Cancel a job you asked for: a waiting one leaves the queue, a running one is stopped with its container.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "Job id."},
+            }), &["id"]),
             "annotations": annotations(false, false, true),
         }),
     ]
@@ -1399,6 +1552,85 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
                 "POST",
                 &format!("/processes/{process_id}/session"),
                 Some(&json!({"session_id": session_id})),
+            )
+        }
+        "list_broker_services" => match opt_u64(args, "project")? {
+            Some(p) => client.request("GET", &format!("/broker/services?project={p}"), None),
+            None => client.request("GET", "/broker/services", None),
+        },
+        "broker_call" => {
+            if let Some(a) = args.get("argv") {
+                if !a.as_array().is_some_and(|a| a.iter().all(Value::is_string)) {
+                    return Err(ToolError::Invalid(
+                        "`argv` must be an array of strings".into(),
+                    ));
+                }
+            }
+            let body = pick(
+                args,
+                &[
+                    "service", "argv", "method", "path", "body", "reason", "project",
+                ],
+            );
+            client.request("POST", "/broker/call", Some(&body))
+        }
+        "broker_call_result" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::Invalid("`id` is required".into()))?;
+            let wait = opt_u64(args, "wait_ms")?.unwrap_or(0);
+            client.request(
+                "GET",
+                &format!("/broker/calls/{}?wait_ms={wait}", encode_segment(id)),
+                None,
+            )
+        }
+        "list_stack_jobs" => match opt_u64(args, "project")? {
+            Some(p) => client.request("GET", &format!("/stack/jobs?project={p}"), None),
+            None => client.request("GET", "/stack/jobs", None),
+        },
+        "run_stack_job" => {
+            arg_str(args, "component")?;
+            arg_str(args, "job")?;
+            let body = pick(
+                args,
+                &["component", "job", "stack", "slot", "reason", "project"],
+            );
+            client.request("POST", "/stack/jobs", Some(&body))
+        }
+        "get_stack_job" => {
+            let id = arg_str(args, "id")?;
+            client.request("GET", &format!("/stack/jobs/{}", encode_segment(&id)), None)
+        }
+        "get_stack_job_log" => {
+            let id = arg_str(args, "id")?;
+            let offset = opt_u64(args, "offset")?.unwrap_or(0);
+            client.request(
+                "GET",
+                &format!("/stack/jobs/{}/log?offset={offset}", encode_segment(&id)),
+                None,
+            )
+        }
+        "get_stack_job_file" => {
+            let id = arg_str(args, "id")?;
+            let path = arg_str(args, "path")?;
+            client.request(
+                "GET",
+                &format!(
+                    "/stack/jobs/{}/file?path={}",
+                    encode_segment(&id),
+                    encode_segment(&path)
+                ),
+                None,
+            )
+        }
+        "cancel_stack_job" => {
+            let id = arg_str(args, "id")?;
+            client.request(
+                "POST",
+                &format!("/stack/jobs/{}/cancel", encode_segment(&id)),
+                Some(&json!({})),
             )
         }
         "set_summary" => {

@@ -116,6 +116,18 @@ impl LinkedFile {
     /// ([`crate::yml::trust_file_hash`]): the content hash pins a write,
     /// the trust hash is what trusting the file records.
     pub fn load_hashes(&self) -> Result<(ProjectYml, String, String), String> {
+        self.load_with_bytes().map(|(yml, bytes)| {
+            (
+                yml,
+                crate::hash::content_hash(&bytes),
+                crate::yml::trust_file_hash(&bytes),
+            )
+        })
+    }
+
+    /// Read and check the file: its definitions and the exact bytes parsed,
+    /// for a caller that hashes them and keeps or shows those same bytes.
+    pub fn load_with_bytes(&self) -> Result<(ProjectYml, Vec<u8>), String> {
         let meta =
             std::fs::metadata(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         if meta.len() as usize > MAX_YML_BYTES {
@@ -129,11 +141,7 @@ impl LinkedFile {
         let text =
             std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let yml = parse(text, &self.file_name())?;
-        Ok((
-            yml,
-            crate::hash::content_hash(&bytes),
-            crate::yml::trust_file_hash(&bytes),
-        ))
+        Ok((yml, bytes))
     }
 
     /// Whether the file defines stacks (a `stacks:` key).

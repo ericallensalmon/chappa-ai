@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPane } from "./settings_pane";
-import { SourcesSection } from "./sources_section";
+import { SourcesSection, startingLabel } from "./sources_section";
 import { SourcesStore, type Source, type SourcesApi, type SourcesListing } from "./sources_store";
 import { stubSettings } from "./term/test-utils";
 
@@ -137,7 +137,7 @@ describe("SourcesSection", () => {
     });
     const store = new SourcesStore(api);
     const restart = vi.fn(async (_s: Source) => {});
-    const section = new SourcesSection({ store, restart });
+    const section = new SourcesSection({ store, restartSource: restart });
     document.body.appendChild(section.element);
     section.activate();
     await FLUSH();
@@ -151,6 +151,9 @@ describe("SourcesSection", () => {
     expect(starting.querySelector('[data-action="restartSource"]')).toBeNull();
     expect(att.querySelector('[data-action="restartSource"]')).toBeNull();
     expect(fine.querySelector('[data-action="restartSource"]')).toBeNull();
+    // One Restart per row, whether or not the row shows an error.
+    expect(feed.querySelectorAll('[data-action="restartSource"]')).toHaveLength(1);
+    expect(ws.querySelectorAll('[data-action="restartSource"]')).toHaveLength(1);
     feed.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
     ws.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
     await FLUSH();
@@ -260,6 +263,34 @@ describe("SourcesSection", () => {
     const err = section.element.querySelector<HTMLDivElement>('[data-role="sourcesError"]')!;
     expect(err.style.display).not.toBe("none");
     expect(err.textContent).toMatch(/nothing was trusted/);
+    section.dispose();
+  });
+
+  it("a manifest that changes under the open prompt replaces it, and only the newer hash is answered", async () => {
+    const before = "c0ffee".padEnd(64, "0");
+    const after = "beef".padEnd(64, "0");
+    const { api, store, section } = await mount({
+      sources: [source("a", { trusted: false, status: "needs_review" })],
+      hiddenViews: [],
+    });
+    for (const b of document.querySelectorAll<HTMLButtonElement>(".chappa-dialog-cancel")) b.click();
+    rows(section)[0].querySelector<HTMLButtonElement>('[data-action="trustSource"]')!.click();
+    await FLUSH();
+    expect(document.querySelectorAll(".chappa-trust-dialog").length).toBe(1);
+    const base = source("a", { trusted: false, status: "needs_review" });
+    api.set({ sources: [{ ...base, trust: { ...base.trust!, hash: after } }], hiddenViews: [] });
+    await store.load();
+    await FLUSH();
+    const dialogs = document.querySelectorAll<HTMLElement>(".chappa-trust-dialog");
+    expect(dialogs.length).toBe(1);
+    expect(dialogs[0].querySelector(".chappa-trust-notice")?.textContent).toContain("changed again");
+    expect(api.sourceTrustAnswer).not.toHaveBeenCalled();
+    dialogs[0].querySelector<HTMLButtonElement>(".chappa-dialog-ok")!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(api.sourceTrustAnswer).toHaveBeenCalledTimes(1);
+    expect(api.sourceTrustAnswer).toHaveBeenCalledWith("a", true, after);
+    expect(api.sourceTrustAnswer).not.toHaveBeenCalledWith("a", expect.anything(), before);
     section.dispose();
   });
 
@@ -413,12 +444,90 @@ describe("SettingsPane — Sources tab", () => {
     const api = fakeApi({ sources: [source("a")], hiddenViews: [] });
     const pane = new SettingsPane({ store: harness.store, sources: new SourcesStore(api) });
     const labels = [...pane.element.querySelectorAll<HTMLButtonElement>(".chappa-settings-tab")].map((b) => b.textContent);
-    expect(labels).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Timers", "About"]);
+    expect(labels).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Credentials", "Timers", "About"]);
     pane.open("sources");
     await FLUSH();
     expect(pane.activeTab).toBe("sources");
     expect(api.listSources).toHaveBeenCalled();
     expect(pane.sourcesSection.element.querySelectorAll(".chappa-source-row")).toHaveLength(1);
     pane.dispose();
+  });
+});
+
+describe("a source that is down or still starting", () => {
+  async function mountWith(initial: SourcesListing, restartSource?: (s: Source) => Promise<void>) {
+    const api = fakeApi(initial);
+    const store = new SourcesStore(api);
+    const section = new SourcesSection({ store, restartSource });
+    document.body.appendChild(section.element);
+    section.activate();
+    await FLUSH();
+    return section;
+  }
+
+  it("a launched source that is down gets Restart, which restarts its command", async () => {
+    const restart = vi.fn(async (_source: Source) => undefined);
+    const section = await mountWith(
+      {
+        sources: [
+          source("stack", { status: "down", lastError: "the source process exited with code 101" }),
+          source("ok"),
+          source("att", { status: "down", origin: { kind: "attached", addr: "127.0.0.1:7000", token_file: "/t" } }),
+          source("ws", {
+            status: "down",
+            origin: { kind: "launched", project_id: null as unknown as number, project_path: "/w.yml", command: "ws-cmd" },
+          }),
+        ],
+        hiddenViews: [],
+      },
+      restart,
+    );
+    const [down, up, attached, ws] = rows(section);
+    const btn = down.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!;
+    expect(btn.textContent).toBe("Restart");
+    expect(up.querySelector('[data-action="restartSource"]')).toBeNull();
+    expect(attached.querySelector('[data-action="restartSource"]'), "an attached source runs elsewhere").toBeNull();
+    btn.click();
+    await FLUSH();
+    expect(restart.mock.calls[0][0].origin).toMatchObject({ kind: "launched", project_id: 1, command: "stack-cmd" });
+    ws.querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    await FLUSH();
+    expect(restart.mock.lastCall![0].origin).toMatchObject({ kind: "launched", project_id: null, command: "ws-cmd" });
+    section.dispose();
+  });
+
+  it("a refused restart says why, and without a restart handler there is no button", async () => {
+    const section = await mountWith(
+      { sources: [source("stack", { status: "down" })], hiddenViews: [] },
+      vi.fn(async () => {
+        throw new Error('Open its project to restart "stack-cmd".');
+      }),
+    );
+    rows(section)[0].querySelector<HTMLButtonElement>('[data-action="restartSource"]')!.click();
+    await FLUSH();
+    const error = section.element.querySelector<HTMLElement>('[data-role="sourcesError"]')!;
+    expect(error.style.display).toBe("");
+    expect(error.textContent).toContain("Open its project");
+    section.dispose();
+    const plain = await mountWith({ sources: [source("stack", { status: "down" })], hiddenViews: [] });
+    expect(rows(plain)[0].querySelector('[data-action="restartSource"]')).toBeNull();
+    plain.dispose();
+  });
+
+  it("a starting source shows how long it has been waiting, and the count moves", async () => {
+    const since = Date.now() - 75_000;
+    const section = await mountWith({
+      sources: [source("build", { status: "starting", waitingSinceMs: since }), source("quick", { status: "starting" })],
+      hiddenViews: [],
+    });
+    const [build, quick] = rows(section);
+    const chip = build.querySelector<HTMLElement>('[data-role="status"]')!;
+    expect(chip.textContent).toMatch(/^Starting… 1m 1[5-6]s$/);
+    expect(quick.querySelector('[data-role="status"]')?.textContent).toBe("Starting");
+    section.tick(since + 130_000);
+    expect(chip.textContent).toBe("Starting… 2m 10s");
+    expect(startingLabel(since, since + 9_000)).toBe("Starting… 9s");
+    expect(startingLabel(null, since)).toBe("Starting");
+    section.dispose();
   });
 });

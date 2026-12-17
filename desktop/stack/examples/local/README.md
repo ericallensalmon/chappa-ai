@@ -342,7 +342,14 @@ A component whose data comes from a recipe (`strategy: recipe`) can
 define `stateSeeds`; the row's **State seeds** action picks the ones the
 item wants (with a box for each `{param:x}`). They are replayed after
 scrub and seed when a resume rebuilds that data, and when an up creates
-or recreates the component while the item is active.
+or recreates the component while the item is active. A state seed that
+fails is a warning, not a failed job: the other state seeds still run,
+then the data-safety check; the job ends **done with warnings** (amber,
+never green only) and the stack stays up. The item shows which seed
+failed and why, with the job's log and **Run seeds again**, which runs
+only the failed state seeds (no scrub, no general seed) and the check
+after them. A saved state keeps the applied state seeds (`seeds`, what a
+resume replays) and the failed ones (`seedsFailed`) apart.
 
 ## Review workspaces
 

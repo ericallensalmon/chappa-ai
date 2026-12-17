@@ -31,14 +31,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::trust_prompt::{NoteFile, PromptNote};
 use project_model::settings::Settings;
 use project_model::yml::ProjectYml;
 use stack_core::safety::secrets::config::{
     path_problem, read, resolve_in_project, settings_path_refusal, ConfigFacts, ProjectScanConfig,
 };
-
-/// The most lines of a config the prompt shows in full or compares.
-const PROMPT_LINES: usize = 400;
 
 /// The config a project's `chappa.yml` names, as read now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,15 +129,17 @@ impl ScanConfigSource {
 
     /// The trust prompt's entry for a project's config (see
     /// [`prompt_entry_as`](Self::prompt_entry_as)).
-    pub fn prompt_entry(&self, last_trusted: Option<&str>) -> String {
+    pub fn prompt_entry(&self, last_trusted: Option<&str>) -> PromptNote {
         self.prompt_entry_as(ConfigOwner::Project, last_trusted)
     }
 
     /// The trust prompt's entry: what the file is for (where it applies, by
-    /// `owner`), any rule it fails, the files it skips entirely, then its
-    /// text, or the lines that changed since `last_trusted` (the text when
-    /// the file naming it was last trusted).
-    pub fn prompt_entry_as(&self, owner: ConfigOwner, last_trusted: Option<&str>) -> String {
+    /// `owner`), any rule it fails and the files it skips entirely as its
+    /// text; then the file's own text apart, in full, or the lines that
+    /// changed since `last_trusted` (the text when the file naming it was
+    /// last trusted). A plain note (`warn` unset): the caller decides how
+    /// loudly a config that will not be used is shown.
+    pub fn prompt_entry_as(&self, owner: ConfigOwner, last_trusted: Option<&str>) -> PromptNote {
         let mut out = vec![format!(
             "secretScan.config: {} (a gitleaks config, added to the built-in rules: {}, and it can let findings through)",
             self.rel,
@@ -153,25 +153,11 @@ impl ScanConfigSource {
         if let Ok((_, _, Ok(facts))) = &self.read {
             out.extend(facts.prompt_lines().into_iter().map(|l| format!("    {l}")));
         }
-        if let Some(text) = self.text() {
-            match last_trusted.filter(|old| *old != text) {
-                Some(old) => {
-                    out.push("    changed since it was last trusted:".into());
-                    out.extend(line_diff(old, text).into_iter().map(|l| format!("    {l}")));
-                }
-                None => {
-                    out.push("    contents:".into());
-                    let lines: Vec<&str> = text.lines().collect();
-                    for l in lines.iter().take(PROMPT_LINES) {
-                        out.push(format!("    | {l}"));
-                    }
-                    if lines.len() > PROMPT_LINES {
-                        out.push(format!("    | … {} more lines", lines.len() - PROMPT_LINES));
-                    }
-                }
-            }
+        PromptNote {
+            warn: false,
+            text: out.join("\n"),
+            file: self.text().map(|text| NoteFile::of(text, last_trusted)),
         }
-        out.join("\n")
     }
 }
 
@@ -224,45 +210,6 @@ pub fn kept_trusted_text(folder: &Path, record: &str) -> Option<String> {
         .flatten()
 }
 
-/// The lines that differ between `old` and `new`: `- ` removed, `+ ` added,
-/// in order, by a longest-common-subsequence match of whole lines. Files
-/// too long to compare are shown as their new text, said so.
-pub fn line_diff(old: &str, new: &str) -> Vec<String> {
-    let a: Vec<&str> = old.lines().collect();
-    let b: Vec<&str> = new.lines().collect();
-    if a.len() > PROMPT_LINES || b.len() > PROMPT_LINES {
-        let mut out = vec!["(too long to compare line by line; the new text:)".to_owned()];
-        out.extend(b.iter().take(PROMPT_LINES).map(|l| format!("+ {l}")));
-        return out;
-    }
-    // lcs[i][j]: the common lines of a[i..] and b[j..].
-    let mut lcs = vec![vec![0u16; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            lcs[i][j] = if a[i] == b[j] {
-                lcs[i + 1][j + 1] + 1
-            } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
-            };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    let mut out = Vec::new();
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            i += 1;
-            j += 1;
-        } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
-            out.push(format!("- {}", a[i]));
-            i += 1;
-        } else {
-            out.push(format!("+ {}", b[j]));
-            j += 1;
-        }
-    }
-    out
-}
-
 /// The Settings ▸ Security config the scans may use: the one set, unless it
 /// lies inside one of the open project folders `roots` (refused: logged,
 /// and treated as not set, so the built-in default applies).
@@ -287,6 +234,8 @@ pub fn settings_config<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trust_prompt::NoteFileKind;
+    use stack_core::content_diff::LineKind;
 
     const CONFIG: &str = "[extend]\nuseDefault = true\ndisabledRules = [\"generic-api-key\"]\n\n[allowlist]\npaths = ['''^samples/''']\n";
 
@@ -309,26 +258,57 @@ mod tests {
         ScanConfigSource::of(root, &ProjectYml::load_result(root).unwrap())
     }
 
+    /// The lines of a note's file, kind and text, in order.
+    fn file_lines(note: &PromptNote) -> Vec<(LineKind, String)> {
+        note.file
+            .as_ref()
+            .unwrap()
+            .diff
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter().map(|l| (l.kind, l.text.clone())))
+            .collect()
+    }
+
     #[test]
     fn the_prompt_shows_the_file_what_it_skips_and_then_what_changed() {
         let (_t, root) = project(Some(CONFIG), "secretScan:\n  config: tools/gitleaks.toml\n");
         let s = source(&root).unwrap();
         assert_eq!(s.problem(), None);
         let first = s.prompt_entry(None);
+        let head = &first.text;
         assert!(
-            first.contains("secretScan.config: tools/gitleaks.toml"),
-            "{first}"
+            head.contains("secretScan.config: tools/gitleaks.toml"),
+            "{head}"
         );
         assert!(
-            first.contains("turns off these rules: generic-api-key"),
-            "{first}"
+            head.contains("turns off these rules: generic-api-key"),
+            "{head}"
         );
         assert!(
-            first.contains("skips these files entirely: ^samples/"),
-            "{first}"
+            head.contains("skips these files entirely: ^samples/"),
+            "{head}"
         );
-        assert!(first.contains("| useDefault = true"), "{first}");
-        // Edited: the same entry, with the changed lines only.
+        // The file's text is apart from the explanation: never trusted
+        // before, so every line of it is new.
+        assert!(!head.contains("useDefault = true"), "{head}");
+        assert_eq!(first.file.as_ref().unwrap().kind, NoteFileKind::New);
+        let lines = file_lines(&first);
+        assert_eq!(lines.len(), CONFIG.lines().count());
+        assert!(lines.iter().all(|(k, _)| *k == LineKind::Added));
+        assert_eq!(lines[1].1, "useDefault = true");
+        assert!(first.plain().contains("new — not trusted before"));
+        // Trusted and unchanged: still shown in full, as it is.
+        let same = s.prompt_entry(Some(CONFIG));
+        assert_eq!(same.file.as_ref().unwrap().kind, NoteFileKind::Same);
+        assert_eq!(
+            file_lines(&same),
+            lines
+                .iter()
+                .map(|(_, t)| (LineKind::Context, t.clone()))
+                .collect::<Vec<_>>()
+        );
+        // Edited: the same entry, the changed lines with their context.
         std::fs::write(
             root.join("tools").join("gitleaks.toml"),
             CONFIG.replace("^samples/", "^.*"),
@@ -337,13 +317,56 @@ mod tests {
         let s = source(&root).unwrap();
         let again = s.prompt_entry(Some(CONFIG));
         assert!(
-            again.contains("changed since it was last trusted:"),
-            "{again}"
+            again.text.contains("skips these files entirely: ^.*"),
+            "{}",
+            again.text
         );
-        assert!(again.contains("- paths = ['''^samples/''']"), "{again}");
-        assert!(again.contains("+ paths = ['''^.*''']"), "{again}");
-        assert!(again.contains("skips these files entirely: ^.*"), "{again}");
-        assert!(!again.contains("| useDefault"), "{again}");
+        assert_eq!(again.file.as_ref().unwrap().kind, NoteFileKind::Changed);
+        let changed: Vec<_> = file_lines(&again)
+            .into_iter()
+            .filter(|(k, _)| *k != LineKind::Context)
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                (LineKind::Removed, "paths = ['''^samples/''']".to_owned()),
+                (LineKind::Added, "paths = ['''^.*''']".to_owned()),
+            ]
+        );
+        let plain = again.plain();
+        assert!(
+            plain.contains("changed since it was last trusted:"),
+            "{plain}"
+        );
+        assert!(plain.contains("- paths = ['''^samples/''']"), "{plain}");
+        assert!(plain.contains("+ paths = ['''^.*''']"), "{plain}");
+    }
+
+    #[test]
+    fn a_long_config_is_cut_to_the_lines_one_file_shows_and_the_rest_counted() {
+        let long: String = std::iter::once("[extend]\nuseDefault = true\n".to_owned())
+            .chain((0..500).map(|i| format!("# line {i}\n")))
+            .collect();
+        let (_t, root) = project(Some(&long), "secretScan:\n  config: tools/gitleaks.toml\n");
+        let s = source(&root).unwrap();
+        for last in [None, Some(long.as_str())] {
+            let note = s.prompt_entry(last);
+            let f = note.file.as_ref().unwrap();
+            let shown = file_lines(&note).len();
+            assert_eq!(shown, stack_core::content_diff::FILE_DIFF_LINES);
+            assert_eq!(shown + f.diff.hidden, long.lines().count());
+            assert!(f.diff.notes.is_empty(), "{:?}", f.diff.notes);
+            assert!(note.plain().contains("… 102 more lines not shown"));
+        }
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_carries_no_file_text() {
+        let (_t, root) = project(None, "secretScan:\n  config: tools/gitleaks.toml\n");
+        let s = source(&root).unwrap();
+        let note = s.prompt_entry(None);
+        assert!(note.file.is_none());
+        assert!(note.text.contains("✗ it will not be used"), "{}", note.text);
     }
 
     #[test]
@@ -357,7 +380,7 @@ mod tests {
         ] {
             let (_t, root) = project(Some(config), "secretScan:\n  config: tools/gitleaks.toml\n");
             let s = source(&root).unwrap();
-            let entry = s.prompt_entry(None);
+            let entry = s.prompt_entry(None).text;
             assert!(entry.contains("✗ it will not be used"), "{entry}");
             assert!(entry.contains(says), "{entry}");
             assert!(
@@ -410,14 +433,5 @@ mod tests {
         );
         settings.secret_scan_config = "  ".into();
         assert_eq!(settings_config(&settings, [root.as_path()]), None);
-    }
-
-    #[test]
-    fn the_line_diff_names_removed_and_added_lines_in_order() {
-        assert_eq!(
-            line_diff("a\nb\nc\n", "a\nx\nc\nd\n"),
-            ["- b", "+ x", "+ d"].map(String::from).to_vec()
-        );
-        assert!(line_diff("same\n", "same\n").is_empty());
     }
 }

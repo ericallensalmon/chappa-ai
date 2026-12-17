@@ -1,0 +1,8 @@
+{
+  "total_count": 3,
+  "jobs": [
+    { "id": 501, "name": "build (ubuntu)", "status": "completed", "conclusion": "failure", "html_url": "https://evil.example/job/501" },
+    { "id": 502, "name": "lint", "status": "completed", "conclusion": "success" },
+    { "id": 503, "name": "test (windows)", "status": "completed", "conclusion": "timed_out" }
+  ]
+}

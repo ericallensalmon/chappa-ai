@@ -19,14 +19,16 @@
 //! The same trust covers what the commands run by its bytes: the files
 //! every command names inside the project ([`command_scripts`]), and
 //! through the definition hash the files a runner runs on its own. A
-//! copy of what was trusted (file hashes and salted line hashes, never the
-//! text) is kept in the app-private store ([`keep_trusted_content`]) so the
-//! next prompt can list the changed files first with the lines added and
-//! removed; it decides nothing.
+//! record of what was trusted (file hashes and salted line hashes) and,
+//! in a record of its own, a copy of each text file's content are kept in
+//! the app-private store ([`keep_trusted_content`]) so the next prompt can
+//! list the changed files first with the lines added and removed and show
+//! them; neither decides anything.
 
 use std::path::{Path, PathBuf};
 
 use project_model::yml::{CommandLine, ProcessDef, ProjectYml};
+use stack_core::content_diff::ContentCopies;
 use stack_core::content_trust::{ContentManifest, ContentSet};
 use stack_core::safety::secrets::config::ProjectScanConfig;
 use stack_core::trust::{definition_trust, DefinitionTrust, UNTRUSTED};
@@ -163,24 +165,82 @@ pub fn project_trust_hash(
     scan_config: Option<&ScanConfigSource>,
     scripts: &ContentSet,
 ) -> String {
-    if stacks.is_empty() && scan_config.is_none() && scripts.is_empty() {
-        return file_hash.to_owned();
+    HashTail::project(stacks, scan_config, scripts).hash(file_hash)
+}
+
+/// Everything a trust hash mixes in beside the file's own hash, as the
+/// text it is hashed from. Kept with the copy of a trusted file's text, so
+/// a later prompt can check that the copy is exactly the bytes the trusted
+/// hash was computed from: the copy's file hash and this tail must give
+/// that hash again, or the copy is not used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HashTail {
+    /// What follows the file hash in a project's trust hash; `None` when
+    /// the trust hash is the file hash alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// The workspace file's: the definition hash of the stack file beside
+    /// it that no runner of the file serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
+}
+
+impl HashTail {
+    /// A project file's tail (see [`project_trust_hash`]).
+    pub fn project(
+        stacks: &[StackSource],
+        scan_config: Option<&ScanConfigSource>,
+        scripts: &ContentSet,
+    ) -> HashTail {
+        if stacks.is_empty() && scan_config.is_none() && scripts.is_empty() {
+            return HashTail::default();
+        }
+        let mut text = String::new();
+        for s in stacks {
+            text.push_str(&format!("\0{}\0{}", s.name, s.hash()));
+        }
+        // The project's own gitleaks config is trusted like a command: its
+        // path and content hash, so an edit of the file alone asks again.
+        if let Some(c) = scan_config {
+            text.push_str(&format!("\0secretScan.config\0{}", c.hash_part()));
+        }
+        // What a command runs is its file as much as its line: a changed
+        // script is new content and asks again before the next start.
+        if !scripts.is_empty() {
+            text.push_str(&format!("\0scripts\0{}", scripts.digest()));
+        }
+        HashTail {
+            content: Some(text),
+            beside: None,
+        }
     }
-    let mut text = format!("chappa project trust v1\0{file_hash}");
-    for s in stacks {
-        text.push_str(&format!("\0{}\0{}", s.name, s.hash()));
+
+    /// This tail with the workspace file's stack file mixed in.
+    pub fn with_beside(mut self, beside: Option<&str>) -> HashTail {
+        self.beside = beside.map(str::to_owned);
+        self
     }
-    // The project's own gitleaks config is trusted like a command: its
-    // path and content hash, so an edit of the file alone asks again.
-    if let Some(c) = scan_config {
-        text.push_str(&format!("\0secretScan.config\0{}", c.hash_part()));
+
+    /// The trust hash of a file whose own hash is `file_hash`.
+    pub fn hash(&self, file_hash: &str) -> String {
+        let base = match &self.content {
+            None => file_hash.to_owned(),
+            Some(tail) => project_model::hash::content_hash(
+                format!("chappa project trust v1\0{file_hash}{tail}").as_bytes(),
+            ),
+        };
+        match &self.beside {
+            None => base,
+            Some(def) => project_model::hash::content_hash(
+                format!(
+                    "chappa workspace trust v1\0{base}\0{}\0{def}",
+                    project_model::workspace_file::STACK_FILE_NAME
+                )
+                .as_bytes(),
+            ),
+        }
     }
-    // What a command runs is its file as much as its line: a changed
-    // script is new content and asks again before the next start.
-    if !scripts.is_empty() {
-        text.push_str(&format!("\0scripts\0{}", scripts.digest()));
-    }
-    project_model::hash::content_hash(text.as_bytes())
 }
 
 /// The files the commands name in their command lines, read against each
@@ -242,6 +302,12 @@ pub fn keep_trusted_content(
             folder.display()
         );
     }
+    if let Err(e) = stack_core::content_diff::keep_copies(folder, record, &scripts.copies()) {
+        log::warn!(
+            "{}: the copies of the trusted files were not kept: {e}",
+            folder.display()
+        );
+    }
     for s in stacks {
         if let Ok(Some(t)) = &s.definition {
             if let Err(e) = stack_core::trust::save_baseline(&s.folder, t) {
@@ -262,6 +328,35 @@ pub fn trusted_scripts(folder: &Path, record: &str) -> Option<ContentManifest> {
         .read(Scope::Project, record)
         .ok()
         .flatten()
+}
+
+/// The copies of the commands' files kept with the record `record`, if any.
+pub fn trusted_copies(folder: &Path, record: &str) -> Option<ContentCopies> {
+    stack_core::content_diff::kept_copies(folder, record)
+}
+
+/// Remove the copies of trusted files kept for the project at `root`: its
+/// own, its sources' and those of the stacks its `processes` serve. Called
+/// when the project is removed, which takes its trust with it; the copies
+/// are file contents and must not outlive the decision they explain.
+pub fn forget_kept_text<'a>(
+    root: &Path,
+    processes: impl IntoIterator<Item = (&'a str, &'a ProcessDef)>,
+) {
+    let mut folders = vec![root.to_path_buf()];
+    for (_, def) in processes {
+        if is_stack_serve(def) {
+            folders.push(served_folder(root, def));
+        }
+    }
+    for folder in folders {
+        if let Err(e) = stack_core::content_diff::forget_copies(&folder) {
+            log::warn!(
+                "{}: the copies of trusted files were not removed: {e}",
+                folder.display()
+            );
+        }
+    }
 }
 
 /// Why this content cannot be trusted at all: a covered set over its cap
@@ -538,7 +633,7 @@ mod tests {
             "a command started by a click is covered by content too"
         );
         // The prompt lists what it covers.
-        let listed = scripts.summary("x", true, None).unwrap();
+        let listed = scripts.summary("x", true, None, None).unwrap();
         assert_eq!(listed.total, 2);
         assert_eq!(listed.files, ["scripts/manual.mjs", "scripts/serve.mjs"]);
     }

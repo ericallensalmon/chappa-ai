@@ -1,6 +1,8 @@
 use tauri::{Manager, RunEvent};
 
 pub mod agent_delivery;
+pub mod agent_files;
+pub mod agent_jobs;
 pub mod agent_json;
 pub mod agent_sessions;
 pub mod agent_settings;
@@ -12,6 +14,7 @@ pub mod appearance;
 pub mod boundary;
 #[cfg(test)]
 mod branding_build;
+pub mod broker_app;
 // Build-time code, run only by build.rs (so it lives outside `src/`, which
 // is what the app runs); here only for its tests, which leave the git
 // runner unused.
@@ -21,7 +24,9 @@ mod branding_build;
 mod build_commit;
 pub mod build_info;
 pub mod caller;
+pub mod change_reviewer;
 mod commands;
+pub mod contained;
 pub mod control_http;
 pub mod coordination;
 pub mod coordination_http;
@@ -31,14 +36,17 @@ pub mod delivery_hold;
 pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
+pub mod forges;
 pub mod hook_reports;
 pub mod item_project;
 pub mod launch_deny;
 pub mod login_path;
+pub mod model_endpoints;
 pub mod open_path;
 pub mod person_draft;
 pub mod profile;
 pub mod projects;
+pub mod push_review;
 pub mod quit_guard;
 pub mod records;
 pub mod registry;
@@ -51,7 +59,9 @@ pub mod settings;
 pub mod source_actions;
 pub mod sources;
 pub mod spawn_gate;
+pub mod stack_actions;
 pub mod stack_bind;
+pub mod stack_jobs;
 pub mod stack_trust;
 pub mod start_folder;
 pub mod startup_questions;
@@ -297,6 +307,34 @@ pub fn run() {
             // The durable row records over both stores + the run ledger,
             // AFTER the stores loaded (it reconciles runs a crash left open),
             // and the registry reports every run's end to it.
+            // The credential broker: baselines from the projects' trusted
+            // files, the person's layer in the gate storage, tokens in the
+            // OS keychain. The window is told when the waiting list changes
+            // (it raises the notification for a new ask itself) and
+            // decides.
+            {
+                let b = std::sync::Arc::new(broker_app::create(
+                    &config_dir,
+                    app.state::<Projects>().inner().clone(),
+                ));
+                let handle = app.handle().clone();
+                b.set_listener(Box::new(move |_| {
+                    use tauri::Emitter;
+                    let _ = handle.emit(broker_app::PENDING_EVENT, ());
+                }));
+                if let Err(err) = broker_app::install(b) {
+                    log::error!("[broker] {err}");
+                }
+            }
+            // Pull request pages: hosts and viewed marks in the config
+            // folder, the git cache under the data folder.
+            forges::install(&config_dir, &dirs.data);
+            // Review and push: scratch repositories under the config
+            // folder; the window refreshes Needs you when an ask arrives.
+            push_review::install(&config_dir, app.handle().clone());
+            // Folders whose agent settings refused an agent's spawn: the
+            // window refreshes Needs you when one arrives or is trusted.
+            agent_files::install(app.handle().clone());
             let records = app.state::<Records>();
             records.init(
                 app.state::<Projects>().inner().clone(),
@@ -344,6 +382,7 @@ pub fn run() {
                     records: app.state::<Records>().inner().clone(),
                     workspace: app.state::<Workspace>().inner().clone(),
                     sources: app.state::<Sources>().inner().clone(),
+                    stack_jobs: stack_jobs::StackJobs::installed(&config_dir),
                     timers,
                     // The webview adoption broadcast rides this.
                     app: Some(app.handle().clone()),
@@ -493,6 +532,29 @@ pub fn run() {
         agent_tools::delete_agent_tool,
         agent_tools::parse_agent_command,
         agent_tools::agent_tool_template,
+        agent_jobs::agent_jobs_policy,
+        agent_jobs::set_agent_jobs_policy,
+        stack_jobs::job_mounts,
+        stack_jobs::set_job_mounts,
+        stack_jobs::stack_jobs_list,
+        stack_jobs::stack_job_run,
+        stack_jobs::stack_job_get,
+        stack_jobs::stack_job_log,
+        stack_jobs::stack_job_cancel,
+        stack_jobs::stack_job_folder,
+        stack_jobs::stack_job_open_folder,
+        stack_jobs::job_registries,
+        stack_jobs::set_job_registries,
+        contained::contained_engine_state,
+        contained::start_podman_machine,
+        model_endpoints::model_endpoints,
+        model_endpoints::set_model_endpoints,
+        change_reviewer::change_reviewer,
+        change_reviewer::set_change_reviewer,
+        change_reviewer::set_change_reviewer_key,
+        change_reviewer::clear_change_reviewer_key,
+        change_reviewer::set_change_reviewer_policy,
+        change_reviewer::test_change_reviewer,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,
@@ -545,6 +607,46 @@ pub fn run() {
         touch_gate::gate_dismiss,
         touch_gate::gate_cancel,
         touch_gate::gate_close_window,
+        broker_app::broker_state,
+        broker_app::broker_pending,
+        broker_app::broker_preview_always,
+        broker_app::broker_decide,
+        broker_app::broker_set_token,
+        broker_app::broker_clear_token,
+        broker_app::broker_set_github_app,
+        broker_app::broker_clear_github_app,
+        broker_app::broker_test_github_app,
+        broker_app::broker_login,
+        broker_app::broker_add_service,
+        broker_app::broker_remove_service,
+        broker_app::broker_remove_override,
+        broker_app::broker_set_option,
+        broker_app::broker_audit,
+        forges::forge_hosts,
+        forges::forge_save_host,
+        forges::forge_remove_host,
+        forges::forge_set_token,
+        forges::forge_clear_token,
+        forges::forge_test,
+        forges::pr_open,
+        forges::pr_files,
+        forges::pr_file_diff,
+        forges::pr_threads,
+        forges::pr_checks,
+        forges::pr_set_viewed,
+        forges::pr_close,
+        push_review::push_review_waiting,
+        push_review::push_review_open,
+        push_review::push_review_page,
+        push_review::push_review_close,
+        push_review::push_review_push,
+        push_review::push_review_decide,
+        agent_files::agent_files_prompt,
+        agent_files::confirm_agent_files_trust,
+        agent_files::agent_files_waiting,
+        agent_files::agent_files_dismiss,
+        agent_files::agent_files_exemptions,
+        agent_files::set_agent_files_exemptions,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -612,6 +714,29 @@ pub fn run() {
         agent_tools::delete_agent_tool,
         agent_tools::parse_agent_command,
         agent_tools::agent_tool_template,
+        agent_jobs::agent_jobs_policy,
+        agent_jobs::set_agent_jobs_policy,
+        stack_jobs::job_mounts,
+        stack_jobs::set_job_mounts,
+        stack_jobs::stack_jobs_list,
+        stack_jobs::stack_job_run,
+        stack_jobs::stack_job_get,
+        stack_jobs::stack_job_log,
+        stack_jobs::stack_job_cancel,
+        stack_jobs::stack_job_folder,
+        stack_jobs::stack_job_open_folder,
+        stack_jobs::job_registries,
+        stack_jobs::set_job_registries,
+        contained::contained_engine_state,
+        contained::start_podman_machine,
+        model_endpoints::model_endpoints,
+        model_endpoints::set_model_endpoints,
+        change_reviewer::change_reviewer,
+        change_reviewer::set_change_reviewer,
+        change_reviewer::set_change_reviewer_key,
+        change_reviewer::clear_change_reviewer_key,
+        change_reviewer::set_change_reviewer_policy,
+        change_reviewer::test_change_reviewer,
         run_as::check_run_as_account,
         run_as::store_run_as_password,
         run_as::forget_run_as_password,
@@ -664,6 +789,46 @@ pub fn run() {
         touch_gate::gate_dismiss,
         touch_gate::gate_cancel,
         touch_gate::gate_close_window,
+        broker_app::broker_state,
+        broker_app::broker_pending,
+        broker_app::broker_preview_always,
+        broker_app::broker_decide,
+        broker_app::broker_set_token,
+        broker_app::broker_clear_token,
+        broker_app::broker_set_github_app,
+        broker_app::broker_clear_github_app,
+        broker_app::broker_test_github_app,
+        broker_app::broker_login,
+        broker_app::broker_add_service,
+        broker_app::broker_remove_service,
+        broker_app::broker_remove_override,
+        broker_app::broker_set_option,
+        broker_app::broker_audit,
+        forges::forge_hosts,
+        forges::forge_save_host,
+        forges::forge_remove_host,
+        forges::forge_set_token,
+        forges::forge_clear_token,
+        forges::forge_test,
+        forges::pr_open,
+        forges::pr_files,
+        forges::pr_file_diff,
+        forges::pr_threads,
+        forges::pr_checks,
+        forges::pr_set_viewed,
+        forges::pr_close,
+        push_review::push_review_waiting,
+        push_review::push_review_open,
+        push_review::push_review_page,
+        push_review::push_review_close,
+        push_review::push_review_push,
+        push_review::push_review_decide,
+        agent_files::agent_files_prompt,
+        agent_files::confirm_agent_files_trust,
+        agent_files::agent_files_waiting,
+        agent_files::agent_files_dismiss,
+        agent_files::agent_files_exemptions,
+        agent_files::set_agent_files_exemptions,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,
         workspace::delete_workspace_command,

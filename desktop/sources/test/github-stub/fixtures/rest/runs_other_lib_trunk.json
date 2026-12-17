@@ -1,0 +1,6 @@
+{
+  "total_count": 1,
+  "workflow_runs": [
+    { "id": 9030, "name": "Build", "workflow_id": 21, "head_branch": "trunk", "head_sha": "1234567890abcdef1234567890abcdef12345678", "event": "schedule", "status": "completed", "conclusion": "success", "run_attempt": 1, "run_started_at": "__MINUTES_AGO_120__", "created_at": "__MINUTES_AGO_120__", "updated_at": "__MINUTES_AGO_100__" }
+  ]
+}

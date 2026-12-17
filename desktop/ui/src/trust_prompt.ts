@@ -307,10 +307,53 @@ export function commandFlags(card: ipc.PromptCommandDto, root: string): string[]
 
 // --- what changed ---------------------------------------------------------
 
+/** What happened to an item since the last trust. */
+export type ChangeAction = "added" | "removed" | "changed";
+
+/**
+ * One row under a changed item: a named value (`image` | `node:22`), a
+ * value that changed (`step limit` | `45m → 30m`), or a line of its own
+ * (`name` empty). `prose` marks a sentence, drawn as text rather than as a
+ * value.
+ */
+export interface ChangeRow {
+  name: string;
+  value?: string;
+  old?: string;
+  now?: string;
+  /** Muted words after the value (`added`, `removed`). */
+  note?: string;
+  prose?: boolean;
+}
+
+/** One item of the "what changed" list: what happened, the item's path
+ *  (outermost first), how it runs, and its rows. */
+export interface ChangeItem {
+  action: ChangeAction;
+  path: string[];
+  qualifier?: string;
+  rows: ChangeRow[];
+}
+
+/** One row as one line of text (`step limit: 45m → 30m`). */
+export function rowText(r: ChangeRow): string {
+  const value = r.old !== undefined || r.now !== undefined ? `${r.old ?? ""} → ${r.now ?? ""}` : (r.value ?? "");
+  const text = r.note ? `${value} ${r.note}` : value;
+  return r.name ? `${r.name}: ${text}` : text;
+}
+
+/** An item as one line of text: its action, its path, its rows. */
+export function changeText(item: ChangeItem): string {
+  const head = `${item.action} ${item.path.join(" › ")}`;
+  return item.rows.length ? `${head}: ${item.rows.map(rowText).join("; ")}` : head;
+}
+
 export interface CommandChange {
   before: ipc.PromptCommandDto;
   after: ipc.PromptCommandDto;
-  /** What differs, one short line each. */
+  /** What differs, by row. */
+  rows: ChangeRow[];
+  /** The same, one short line each. */
   what: string[];
 }
 
@@ -331,44 +374,229 @@ function envMap(card: ipc.PromptCommandDto): Map<string, string> {
   return new Map((card.env ?? []).map((e) => [e.name, e.value]));
 }
 
-/** What differs between two versions of one card. */
-function cardChanges(a: ipc.PromptCommandDto, b: ipc.PromptCommandDto): string[] {
-  const what: string[] = [];
+/** Rows that differ between two lists of rows: a named row by its name
+ *  (`old → now` when both have it), a line of its own by its text. */
+function diffRows(before: ChangeRow[], after: ChangeRow[]): ChangeRow[] {
+  const out: ChangeRow[] = [];
+  const named = (rows: ChangeRow[]) => new Map(rows.filter((r) => r.name).map((r) => [r.name, r.value ?? ""]));
+  const lines = (rows: ChangeRow[]) => rows.filter((r) => !r.name).map((r) => r.value ?? "");
+  const a = named(before);
+  const b = named(after);
+  for (const [name, value] of b) {
+    if (!a.has(name)) out.push({ name, value, note: "added" });
+    else if (a.get(name) !== value) out.push({ name, old: a.get(name), now: value });
+  }
+  for (const [name, value] of a) if (!b.has(name)) out.push({ name, value, note: "removed" });
+  const la = new Set(lines(before));
+  const lb = new Set(lines(after));
+  for (const l of lb) if (!la.has(l)) out.push({ name: "added", value: l });
+  for (const l of la) if (!lb.has(l)) out.push({ name: "removed", value: l });
+  return out;
+}
+
+/** What differs between two versions of one card, by row. */
+function cardChanges(a: ipc.PromptCommandDto, b: ipc.PromptCommandDto): ChangeRow[] {
+  const rows: ChangeRow[] = [];
   const la = exactLine(a);
   const lb = exactLine(b);
-  if (la !== lb || Boolean(a.argv) !== Boolean(b.argv)) what.push(`command: ${la} → ${lb}`);
+  if (la !== lb || Boolean(a.argv) !== Boolean(b.argv)) rows.push({ name: "command", old: la, now: lb });
   const ra = runsInFile(a);
   const rb = runsInFile(b);
   if (ra !== rb) {
-    if (rb === "auto") what.push("now runs automatically at every launch");
-    else if (ra === "auto") what.push("no longer runs automatically");
-    else what.push(`now ${runsWords(rb)}`);
+    const text =
+      rb === "auto" ? "now runs automatically at every launch" : ra === "auto" ? "no longer runs automatically" : `now ${runsWords(rb)}`;
+    rows.push({ name: "", value: text, prose: true });
   }
   if ((a.workingDir ?? "") !== (b.workingDir ?? "")) {
-    what.push(`working folder: ${a.workingDir || "(the project folder)"} → ${b.workingDir || "(the project folder)"}`);
+    rows.push({ name: "working folder", old: a.workingDir || "(the project folder)", now: b.workingDir || "(the project folder)" });
   }
+  // Variables by name only: a value may be a secret, and the card below
+  // shows it in full.
   const ea = envMap(a);
   const eb = envMap(b);
   for (const [k, v] of eb) {
-    if (!ea.has(k)) what.push(`environment: ${k} added`);
-    else if (ea.get(k) !== v) what.push(`environment: ${k} changed`);
+    if (!ea.has(k)) rows.push({ name: "environment", value: k, note: "added" });
+    else if (ea.get(k) !== v) rows.push({ name: "environment", value: k, note: "changed" });
   }
-  for (const k of ea.keys()) if (!eb.has(k)) what.push(`environment: ${k} removed`);
-  if ((a.description ?? "") !== (b.description ?? "")) what.push("the author's description changed");
-  if (JSON.stringify(a.details ?? []) !== JSON.stringify(b.details ?? [])) {
-    const da = new Set(a.details ?? []);
-    const db = new Set(b.details ?? []);
-    for (const d of db) if (!da.has(d)) what.push(`added: ${d}`);
-    for (const d of da) if (!db.has(d)) what.push(`removed: ${d}`);
+  for (const k of ea.keys()) if (!eb.has(k)) rows.push({ name: "environment", value: k, note: "removed" });
+  if ((a.description ?? "") !== (b.description ?? "")) {
+    rows.push({ name: "", value: "the author's description changed", prose: true });
   }
-  if (Boolean(a.source) !== Boolean(b.source)) what.push(b.source ? "is now a source" : "is no longer a source");
-  return what;
+  rows.push(...diffRows(fieldRows(a), fieldRows(b)));
+  const da = new Set(a.details ?? []);
+  const db = new Set(b.details ?? []);
+  for (const d of db) if (!da.has(d)) rows.push({ name: "added", value: d });
+  for (const d of da) if (!db.has(d)) rows.push({ name: "removed", value: d });
+  if (Boolean(a.source) !== Boolean(b.source)) {
+    rows.push({ name: "", value: b.source ? "is now a source" : "is no longer a source", prose: true });
+  }
+  if ((a.hold ?? "") !== (b.hold ?? "")) rows.push({ name: "how it is held", old: a.hold || "(not held)", now: b.hold || "(not held)" });
+  return rows;
+}
+
+/** A card's settings by name. */
+function fieldRows(card: ipc.PromptCommandDto): ChangeRow[] {
+  return (card.fields ?? []).map((f) => ({ name: f.name, value: f.value }));
+}
+
+/** Where a card sits, outermost first: the path it carries, else its group
+ *  and name. */
+export function cardPath(card: ipc.PromptCommandDto): string[] {
+  if (card.path?.length) return card.path;
+  return card.group ? [card.group, card.name] : [card.name];
+}
+
+/** A card added or removed, in full: its command, folder, settings and
+ *  further facts. */
+function cardRows(card: ipc.PromptCommandDto): ChangeRow[] {
+  const rows: ChangeRow[] = [];
+  const line = exactLine(card);
+  if (line) rows.push({ name: "command", value: line });
+  if (card.workingDir) rows.push({ name: "working folder", value: card.workingDir });
+  rows.push(...fieldRows(card));
+  for (const d of card.details ?? []) rows.push({ name: "", value: d });
+  return rows;
+}
+
+/** How a card runs, in a few words beside its path. */
+function cardQualifier(card: ipc.PromptCommandDto): string | undefined {
+  if (card.qualifier) return card.qualifier;
+  return card.group || card.runs === "setting" ? undefined : runsWords(card.runs);
+}
+
+/** An added and a removed item at the same path are one item that changed:
+ *  one "changed" item naming only the rows that differ, in the added one's
+ *  place. The rest stay as they are. */
+export function pairItems(items: ChangeItem[]): ChangeItem[] {
+  const at = (it: ChangeItem) => it.path.join("\u0000");
+  const removed = new Map<string, number>();
+  items.forEach((it, i) => {
+    if (it.action === "removed" && !removed.has(at(it))) removed.set(at(it), i);
+  });
+  const partner = new Map<number, number>();
+  const used = new Set<number>();
+  items.forEach((it, i) => {
+    if (it.action !== "added") return;
+    const j = removed.get(at(it));
+    if (j === undefined || used.has(j)) return;
+    used.add(j);
+    partner.set(i, j);
+  });
+  const out: ChangeItem[] = [];
+  items.forEach((it, i) => {
+    if (used.has(i)) return;
+    const j = partner.get(i);
+    if (j === undefined) {
+      out.push(it);
+      return;
+    }
+    const was = items[j];
+    const rows = diffRows(was.rows, it.rows);
+    if ((was.qualifier ?? "") !== (it.qualifier ?? "")) {
+      rows.unshift({ name: "how it runs", old: was.qualifier ?? "", now: it.qualifier ?? "" });
+    }
+    // Removed and added back the same: nothing changed.
+    if (rows.length) out.push({ action: "changed", path: it.path, qualifier: it.qualifier, rows });
+  });
+  return out;
+}
+
+/** A stack runner's rows: what it serves and what its definition is. */
+function runnerRows(s: ipc.StackRunnerDto): ChangeRow[] {
+  const rows: ChangeRow[] = [{ name: "serves", value: s.folder }];
+  if (s.file) rows.push({ name: "definition file", value: s.file });
+  rows.push({ name: "its definition", value: s.state });
+  return rows;
+}
+
+/** A stack runner as one line: what it serves and what its definition is
+ *  (the inventory's form). */
+function runnerLine(s: ipc.StackRunnerDto): string {
+  if (s.state === "loaded") return `${s.name} runs the stack definition in ${s.file ?? s.folder}`;
+  if (s.state === "none") return `${s.name} serves ${s.folder}, which defines no stack`;
+  return `${s.name} serves ${s.folder}, whose stack definition does not load`;
+}
+
+/** What changed in the stack runners since `before`, by name. */
+export function diffStacks(before: ipc.StackRunnerDto[], after: ipc.StackRunnerDto[]): ChangeItem[] {
+  const items: ChangeItem[] = [];
+  const old = new Map(before.map((s) => [s.name, s]));
+  const now = new Set(after.map((s) => s.name));
+  for (const s of after) {
+    const was = old.get(s.name);
+    const path = ["stack runner", s.name];
+    if (!was) {
+      items.push({ action: "added", path, rows: runnerRows(s) });
+      continue;
+    }
+    const rows = diffRows(runnerRows(was), runnerRows(s));
+    if (rows.length) items.push({ action: "changed", path, rows });
+  }
+  for (const s of before) {
+    if (!now.has(s.name)) items.push({ action: "removed", path: ["stack runner", s.name], rows: runnerRows(s) });
+  }
+  return items;
+}
+
+/** Whether `line` (a row of a file list: a path, then maybe ` (missing)`
+ *  or another note) lists `path`. */
+function listsPath(line: string, path: string): boolean {
+  return line === path || line.startsWith(`${path} (`);
+}
+
+/** What changed in the listed files since `before`, by group: files added
+ *  to or dropped from a group, a group gained or lost, and a group moving
+ *  into or out of the trust. A file the group's own change rows name
+ *  (changed, new, removed, no longer named) is left to them, so it is
+ *  listed once. */
+export function diffListedFiles(
+  before: { what: string; partOfTrust: boolean; files: string[] }[],
+  after: ipc.FilesSummaryDto[],
+): ChangeItem[] {
+  const items: ChangeItem[] = [];
+  const old = new Map(before.map((f) => [f.what, f]));
+  const now = new Set(after.map((f) => f.what));
+  for (const f of after) {
+    const was = old.get(f.what);
+    const files = f.files ?? [];
+    if (!was) {
+      items.push({
+        action: "added",
+        path: [f.what],
+        rows: files.length ? files.map((x) => ({ name: "", value: x })) : [{ name: "", value: count(f.total, "file"), prose: true }],
+      });
+      continue;
+    }
+    if (was.partOfTrust !== f.partOfTrust) {
+      items.push({
+        action: "changed",
+        path: [f.what],
+        rows: [{ name: "", value: f.partOfTrust ? "now part of the trust" : "no longer part of the trust", prose: true }],
+      });
+    }
+    const reported = (f.changes ?? []).flatMap((c) => (c.change ? [c.change.path] : []));
+    const told = (x: string) => reported.some((p) => listsPath(x, p));
+    const a = new Set(was.files);
+    const b = new Set(files);
+    for (const x of files) if (!a.has(x) && !told(x)) items.push({ action: "added", path: [f.what, x], rows: [] });
+    for (const x of was.files) if (!b.has(x) && !told(x)) items.push({ action: "removed", path: [f.what, x], rows: [] });
+  }
+  for (const f of before) {
+    if (!now.has(f.what)) {
+      items.push({
+        action: "removed",
+        path: [f.what],
+        rows: f.files.length ? f.files.map((x) => ({ name: "", value: x })) : [{ name: "", value: "(no files)", prose: true }],
+      });
+    }
+  }
+  return items;
 }
 
 /** The cards added, removed and changed since `before`, by key; the rest
  *  unchanged. */
 export function diffCommands(before: ipc.PromptCommandDto[], after: ipc.PromptCommandDto[]): CommandDiff {
-  const old = new Map(before.map((c) => [c.key, c]));
+  const old = new Map(before.map((c) => [c.key, withFields(c)]));
   const now = new Set(after.map((c) => c.key));
   const out: CommandDiff = { added: [], removed: [], changed: [], unchanged: [] };
   for (const card of after) {
@@ -377,12 +605,37 @@ export function diffCommands(before: ipc.PromptCommandDto[], after: ipc.PromptCo
       out.added.push(card);
       continue;
     }
-    const what = cardChanges(prev, card);
-    if (what.length > 0) out.changed.push({ before: prev, after: card, what });
+    const rows = cardChanges(prev, card);
+    if (rows.length > 0) out.changed.push({ before: prev, after: card, rows, what: rows.map(rowText) });
     else out.unchanged.push(card);
   }
-  for (const card of before) if (!now.has(card.key)) out.removed.push(card);
+  for (const card of before) if (!now.has(card.key)) out.removed.push(withFields(card));
   return out;
+}
+
+/** A card from a record kept before cards carried their settings by name
+ *  (a stack job's settings line, a component's compose file, images and
+ *  builds as lines): those lines read back as fields, so comparing it with
+ *  a card of today names only the settings that differ. Any other card,
+ *  and a line of another shape, is left as it is. */
+function withFields(card: ipc.PromptCommandDto): ipc.PromptCommandDto {
+  const details = card.details ?? [];
+  if (card.fields !== undefined || details.length === 0 || card.argv || card.shell) return card;
+  if (/\/jobs\/[^/]+$/.test(card.key)) {
+    const m = /^(\S+) (\S+) image (.*); network (.*); memory (.*); cpus (.*); step limit (.*)$/.exec(details[0]);
+    if (!m) return card;
+    const names = ["engine", "system", "image", "network", "memory", "cpus", "step limit"];
+    return { ...card, fields: names.map((name, i) => ({ name, value: m[i + 1] })), details: details.slice(1) };
+  }
+  if (card.runs !== "setting" || card.name !== "what it brings up") return card;
+  const fields: ipc.PromptFieldDto[] = [];
+  const rest: string[] = [];
+  for (const d of details) {
+    const m = /^(compose file|terraform in) (.*)$/.exec(d) ?? /^(.+?: (?:image|builds)) (.*)$/.exec(d);
+    if (m) fields.push({ name: m[1], value: m[2] });
+    else rest.push(d);
+  }
+  return { ...card, fields, details: rest };
 }
 
 // --- the summary line -----------------------------------------------------
@@ -410,9 +663,31 @@ function capitalize(text: string): string {
   return text ? text[0].toUpperCase() + text.slice(1) : text;
 }
 
-/** A file prompt in one line: what runs on its own, what is offered, what
- *  is connected and watched. */
-export function fileSummary(data: ipc.TrustPromptData): string {
+/** The sections of a file prompt a summary row leads to. */
+export type FileSection = "auto" | "click" | "sources" | "files";
+
+/** How much a summary row matters: what runs without asking, what runs on
+ *  a click, what is connected or watched. */
+export type SummaryTier = "unasked" | "click" | "connected";
+
+/** One row of a file prompt's summary: a count and what it counts. */
+export interface SummaryRow {
+  tier: SummaryTier;
+  text: string;
+  /** The section below that lists them. */
+  section: FileSection;
+}
+
+/** The headings of the summary's tiers, in the order they are drawn. */
+export const SUMMARY_TIERS: [SummaryTier, string][] = [
+  ["unasked", "Runs without asking"],
+  ["click", "Runs when you click"],
+  ["connected", "Connected and watched"],
+];
+
+/** A file prompt's summary: one row per kind of thing it runs, count
+ *  first, most consequential first; kinds it has none of are left out. */
+export function fileSummary(data: ipc.TrustPromptData): SummaryRow[] {
   const cmds = data.commands;
   const auto = cmds.filter((c) => !c.source && !c.group && (c.runs === "auto" || c.runs === "wasRunning")).length;
   const unattended = cmds.filter((c) => c.runs === "unattended").length;
@@ -420,15 +695,15 @@ export function fileSummary(data: ipc.TrustPromptData): string {
   const others = cmds.filter((c) => !c.source && !c.group && c.runs === "click").length;
   const sources = cmds.filter((c) => c.source).length;
   const watched = (data.files ?? []).filter((f) => f.partOfTrust).reduce((n, f) => n + f.total, 0);
-  const parts: string[] = [];
-  if (auto) parts.push(`runs ${count(auto, "command")} automatically at every launch`);
-  if (unattended) parts.push(`its stacks run ${count(unattended, "check")} on their own`);
-  if (buttons) parts.push(`offers ${count(buttons, "stack button")}`);
-  if (others) parts.push(`${count(others, "command")} ${others === 1 ? "starts" : "start"} when you click`);
-  if (sources) parts.push(`connects ${count(sources, "source")}`);
-  if (watched) parts.push(`watches ${count(watched, "file")} for changes`);
-  if (parts.length === 0) return "Nothing here runs without a click.";
-  return capitalize(parts.join(" · "));
+  const rows: SummaryRow[] = [];
+  const when = data.kind === "agentFiles" ? "whenever an agent starts here" : "at every launch";
+  if (auto) rows.push({ tier: "unasked", text: `${count(auto, "command")} ${when}`, section: "auto" });
+  if (unattended) rows.push({ tier: "unasked", text: `${count(unattended, "stack check")} on ${unattended === 1 ? "its" : "their"} own`, section: "auto" });
+  if (buttons) rows.push({ tier: "click", text: count(buttons, "stack button"), section: "click" });
+  if (others) rows.push({ tier: "click", text: count(others, "command"), section: "click" });
+  if (sources) rows.push({ tier: "connected", text: count(sources, "source"), section: "sources" });
+  if (watched) rows.push({ tier: "connected", text: `${count(watched, "file")} watched for changes`, section: "files" });
+  return rows;
 }
 
 /** The names of a source's views as the app shows them. */
@@ -509,6 +784,12 @@ export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
     `It can do anything you can on this machine: ${plainWhy(h.why)}.`,
     `So it is trusted by every file in ${where}: a change to any of them asks again.`,
   ];
+  const skipped = h.skippedBuildOutput ?? [];
+  if (skipped.length) {
+    out.push(
+      `Build output left out of the trust: ${joinNames(skipped)}. It is rebuilt from the files that are covered, so a build does not ask again; a program built there runs as you.`,
+    );
+  }
   if (h.needs.includes("child_process")) {
     out.push("It can start programs. Programs it starts from outside that folder are not covered by this trust.");
   } else {
@@ -539,68 +820,103 @@ export function exampleKey(pattern: string): string | null {
   return /[\\[\](){}+*?|^$.]/.test(t) || t === "" ? null : t;
 }
 
-/** What changed in a source since it was last trusted, one line each, and
- *  how many of its declared items did not change. */
+/** What changed in a source since it was last trusted, one item each, and
+ *  which of its declared items did not change. */
 export function diffSource(
   before: ipc.SourceContentDto,
   trust: ipc.SourceTrustDto,
-): { lines: string[]; unchanged: string[] } {
-  const lines: string[] = [];
+): { items: ChangeItem[]; unchanged: string[] } {
+  const items: ChangeItem[] = [];
   const unchanged: string[] = [];
   const list = (what: string, a: string[], b: string[], show: (x: string) => string = (x) => x): void => {
     const sa = new Set(a);
     const sb = new Set(b);
-    for (const x of b) (sa.has(x) ? unchanged : lines).push(sa.has(x) ? `${what}: ${show(x)}` : `added ${what}: ${show(x)}`);
-    for (const x of a) if (!sb.has(x)) lines.push(`removed ${what}: ${show(x)}`);
+    for (const x of b) {
+      if (sa.has(x)) unchanged.push(`${what}: ${show(x)}`);
+      else items.push({ action: "added", path: [what, show(x)], rows: [] });
+    }
+    for (const x of a) if (!sb.has(x)) items.push({ action: "removed", path: [what, show(x)], rows: [] });
   };
-  if (before.label !== trust.label) lines.push(`changed name: ${before.label} → ${trust.label}`);
+  if (before.label !== trust.label) {
+    items.push({ action: "changed", path: ["name"], rows: [{ name: "", old: before.label, now: trust.label }] });
+  }
   list("view", before.views, trust.views, viewName);
   list("link site", before.linkHosts, trust.linkHosts, linkHostText);
   list("folder", before.roots, trust.roots);
   const acts = (xs: { id: string; label: string; mutates: boolean; confirm?: string | null }[] | undefined) =>
     new Map((xs ?? []).map((a) => [a.id, a]));
+  const changesThings = (mutates: boolean): ChangeRow[] =>
+    mutates ? [{ name: "", value: "changes things", prose: true }] : [];
   for (const [kind, a, b] of [
     ["action", acts(before.actions), acts(trust.actions)],
     ["action on other sources' rows", acts(before.itemActions), acts(trust.itemActions)],
   ] as const) {
     for (const [id, now] of b) {
       const was = a.get(id);
-      if (!was) lines.push(`added ${kind}: ${now.label}${now.mutates ? " (changes things)" : ""}`);
+      if (!was) items.push({ action: "added", path: [kind, now.label], rows: changesThings(now.mutates) });
       else if (was.label !== now.label || was.mutates !== now.mutates || (was.confirm ?? null) !== (now.confirm ?? null)) {
-        const notes: string[] = [];
-        if (was.label !== now.label) notes.push(`${was.label} → ${now.label}`);
-        if (was.mutates !== now.mutates) notes.push(now.mutates ? "now changes things" : "no longer changes things");
-        if ((was.confirm ?? null) !== (now.confirm ?? null)) notes.push("its confirm text changed");
-        lines.push(`changed ${kind}: ${now.label} (${notes.join("; ")})`);
+        const rows: ChangeRow[] = [];
+        if (was.label !== now.label) rows.push({ name: "label", old: was.label, now: now.label });
+        if (was.mutates !== now.mutates) {
+          rows.push({ name: "", value: now.mutates ? "now changes things" : "no longer changes things", prose: true });
+        }
+        if ((was.confirm ?? null) !== (now.confirm ?? null)) rows.push({ name: "", value: "its confirm text changed", prose: true });
+        items.push({ action: "changed", path: [kind, now.label], rows });
       } else unchanged.push(`${kind}: ${now.label}`);
     }
-    for (const [id, was] of a) if (!b.has(id)) lines.push(`removed ${kind}: ${was.label}`);
+    for (const [id, was] of a) if (!b.has(id)) items.push({ action: "removed", path: [kind, was.label], rows: [] });
   }
   if (Boolean(before.ownerUpdates) !== Boolean(trust.ownerUpdates)) {
-    lines.push(trust.ownerUpdates ? "it is now sent the rows of other sources' items it adds to" : "it is no longer sent other sources' rows");
+    items.push({
+      action: trust.ownerUpdates ? "added" : "removed",
+      path: ["rows it is sent"],
+      rows: [
+        {
+          name: "",
+          value: trust.ownerUpdates
+            ? "it is now sent the rows of other sources' items it adds to"
+            : "it is no longer sent other sources' rows",
+          prose: true,
+        },
+      ],
+    });
   }
   const ka = before.issueKeys ?? null;
   const kb = trust.issueKeys ?? null;
-  if (!ka && kb) lines.push(`added issue keys: ${kb.pattern} → ${kb.host}`);
-  else if (ka && !kb) lines.push("removed issue keys");
+  const keyRows = (k: { pattern: string; host: string }): ChangeRow[] => [
+    { name: "pattern", value: k.pattern },
+    { name: "links to", value: k.host },
+  ];
+  if (!ka && kb) items.push({ action: "added", path: ["issue keys"], rows: keyRows(kb) });
+  else if (ka && !kb) items.push({ action: "removed", path: ["issue keys"], rows: keyRows(ka) });
   else if (ka && kb && (ka.host !== kb.host || ka.pattern !== kb.pattern || ka.url !== kb.url)) {
-    lines.push(`changed issue keys: ${ka.pattern} → ${ka.host} became ${kb.pattern} → ${kb.host}`);
+    const rows = diffRows(
+      [...keyRows(ka), { name: "address", value: ka.url }],
+      [...keyRows(kb), { name: "address", value: kb.url }],
+    );
+    items.push({ action: "changed", path: ["issue keys"], rows });
   }
   const ha = before.hold ?? null;
   const hb = trust.hold?.tag ?? null;
-  if (ha !== hb) lines.push(`changed how it is held: ${ha ?? "(not recorded)"} → ${hb ?? "(not held)"}`);
-  return { lines, unchanged };
+  if (ha !== hb) {
+    items.push({
+      action: "changed",
+      path: ["how it is held"],
+      rows: [{ name: "", old: ha ?? "(not recorded)", now: hb ?? "(not held)" }],
+    });
+  }
+  return { items, unchanged };
 }
 
 // --- drawing --------------------------------------------------------------
 
-/** One line of text: shown up to `cap` characters, the rest behind a
- *  toggle that says how much is hidden. Nothing is ever dropped silently. */
-export function approvalLine(line: string, ctx: RenderContext, css = ""): HTMLElement {
-  const row = document.createElement("div");
-  row.className = "chappa-trust-line";
+/** Text shown up to `cap` characters, the rest behind a toggle that says
+ *  how much is hidden. Nothing is ever dropped silently. */
+function cappedText(text: string, ctx: RenderContext, tag: string, cls: string, css: string): HTMLElement {
+  const row = document.createElement(tag);
+  row.className = cls;
   if (css) row.style.cssText = css;
-  const chars = [...visibleText(line)];
+  const chars = [...visibleText(text)];
   if (chars.length <= ctx.cap) {
     row.textContent = chars.join("");
     return row;
@@ -624,6 +940,11 @@ export function approvalLine(line: string, ctx: RenderContext, css = ""): HTMLEl
   });
   row.append(head, more);
   return row;
+}
+
+/** One line of text, capped ({@link cappedText}). */
+export function approvalLine(line: string, ctx: RenderContext, css = ""): HTMLElement {
+  return cappedText(line, ctx, "div", "chappa-trust-line", css);
 }
 
 function el(tag: string, cls: string, css: string, text?: string): HTMLElement {
@@ -784,16 +1105,237 @@ function filesEntry(f: ipc.FilesSummaryDto, ctx: RenderContext): HTMLElement {
   return box;
 }
 
-/** The section of what changed since the last trust. */
+/** One line of a file's diff: `+`/`-`/space, its line number, the text.
+ *  Drawn like every other line here (as text, control and invisible
+ *  characters shown as glyphs, long lines wrapped or folded). */
+function diffLine(l: ipc.DiffLineDto, width: number, ctx: RenderContext): HTMLElement {
+  const sign = l.kind === "added" ? "+" : l.kind === "removed" ? "-" : " ";
+  const num = String((l.kind === "removed" ? l.old : l.new) ?? "").padStart(width);
+  const cut = l.cut ? ` …(${l.cut} more characters not shown)` : "";
+  const css = l.kind === "added" ? SECURE_TRUST.added : l.kind === "removed" ? SECURE_TRUST.removed : SECURE_TRUST.code;
+  const row = approvalLine(`${sign} ${num} │ ${l.text}${cut}`, ctx, css);
+  row.classList.add("chappa-trust-diff-line");
+  return row;
+}
+
+/** A changed file's line changes, folded behind "Show changes" (the row
+ *  above already says what changed). Without lines to show, only why. */
+function diffEntry(diff: ipc.FileDiffDto, ctx: RenderContext): HTMLElement[] {
+  const notes = (diff.notes ?? []).map((n) => approvalLine(n, ctx, SECURE_TRUST.note));
+  const hunks = diff.hunks ?? [];
+  if (!hunks.length) return notes;
+  let top = 0;
+  for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
+  const width = String(top).length;
+  const rows: HTMLElement[] = [...notes];
+  hunks.forEach((h, i) => {
+    if (i > 0) rows.push(approvalLine("⋯", ctx, SECURE_TRUST.note));
+    for (const l of h.lines) rows.push(diffLine(l, width, ctx));
+  });
+  return [fold(diff.addedOnly ? "Show changes (added lines only)" : "Show changes", rows, ctx)];
+}
+
+/** A file shown whole (every line added) longer than this many lines is
+ *  folded after its first `FILE_TEXT_LEAD` lines. */
+export const FILE_TEXT_FOLD_LINES = 40;
+export const FILE_TEXT_LEAD = 12;
+
+/** Each settings, instruction or rules file as written: in full at a first
+ *  trust (or when it cannot be read for what it runs, so every byte is what
+ *  is trusted), else its changed lines. A changed file's lines are never
+ *  folded: they are what the person approves. A long file shown whole shows
+ *  its first lines and folds the rest behind an expand, so a prompt with
+ *  many long instruction files stays readable. */
+export function fileTextsSection(
+  texts: { file: string; diff: ipc.FileDiffDto }[],
+  previous: ipc.PreviousDto<unknown> | undefined,
+  ctx: RenderContext,
+): HTMLElement[] {
+  if (!texts.length) return [];
+  const out: HTMLElement[] = [
+    heading(
+      "Agent files, as written",
+      previous?.state === "recorded"
+        ? "The lines changed since you last trusted them; a new file or one read raw is shown in full."
+        : "Each file in full (a long one folded after its first lines). Instructions and rules are what the agent follows.",
+      true,
+    ),
+  ];
+  for (const t of texts) {
+    const box = entry();
+    box.classList.add("chappa-trust-file-text");
+    box.appendChild(pathSpan(t.file, "chappa-trust-title", SECURE_TRUST.title));
+    for (const n of t.diff.notes ?? []) box.appendChild(approvalLine(n, ctx, SECURE_TRUST.note));
+    const hunks = t.diff.hunks ?? [];
+    let top = 0;
+    for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
+    const width = String(top).length;
+    const rows: HTMLElement[] = [];
+    hunks.forEach((h, i) => {
+      if (i > 0) rows.push(approvalLine("⋯", ctx, SECURE_TRUST.note));
+      for (const l of h.lines) rows.push(diffLine(l, width, ctx));
+    });
+    const whole = hunks.length > 0 && hunks.every((h) => h.lines.every((l) => l.kind === "added"));
+    if (whole && rows.length > FILE_TEXT_FOLD_LINES) {
+      const rest = rows.slice(FILE_TEXT_LEAD);
+      box.append(...rows.slice(0, FILE_TEXT_LEAD));
+      const folded = fold(`Show the other ${count(rest.length, "line")}`, rest, ctx);
+      folded.classList.add("chappa-trust-file-text-rest");
+      box.appendChild(folded);
+    } else {
+      box.append(...rows);
+    }
+    if (t.diff.hidden) box.appendChild(approvalLine(`… ${count(t.diff.hidden, "more line")} not shown`, ctx, SECURE_TRUST.note));
+    out.push(box);
+  }
+  return out;
+}
+
+/** What a covered file's text is next to what was trusted, as its tag. */
+const NOTE_FILE_TAG: Record<NonNullable<ipc.PromptNoteDto["file"]>["kind"], [string, string]> = {
+  new: ["new — not trusted before", SECURE_TRUST.tagAdded],
+  changed: ["changed since it was last trusted", SECURE_TRUST.tagChanged],
+  same: ["unchanged since it was last trusted", SECURE_TRUST.muted],
+};
+
+/** A note: its explanation as prose, then the file's text (when it carries
+ *  one) set apart as code, so the file cannot read as part of the
+ *  explanation, nor the explanation as part of the file. A new file's
+ *  lines are all additions; a changed one shows its diff. The lines past
+ *  the caps are counted below the box. */
+function noteEntry(n: ipc.PromptNoteDto, ctx: RenderContext): HTMLElement {
+  const box = textEntry(n.text.split("\n"), ctx, n.warn);
+  const f = n.file;
+  if (!f) return box;
+  const [label, css] = NOTE_FILE_TAG[f.kind] ?? NOTE_FILE_TAG.changed;
+  const tag = el("div", "chappa-trust-note-file-head", "margin:4px 0 2px;");
+  tag.appendChild(el("span", `chappa-trust-note-file-tag chappa-trust-note-file-tag--${f.kind}`, css, label));
+  box.appendChild(tag);
+  for (const note of f.diff.notes ?? []) box.appendChild(approvalLine(note, ctx, SECURE_TRUST.note));
+  const hunks = f.diff.hunks ?? [];
+  let top = 0;
+  for (const h of hunks) for (const l of h.lines) top = Math.max(top, l.old ?? 0, l.new ?? 0);
+  const width = String(top).length;
+  const block = el("div", "chappa-trust-text-block", SECURE_TRUST.textBlock);
+  hunks.forEach((h, i) => {
+    if (i > 0) block.appendChild(approvalLine("⋯", ctx, SECURE_TRUST.note));
+    for (const l of h.lines) block.appendChild(diffLine(l, width, ctx));
+  });
+  if (!hunks.length && !(f.diff.notes ?? []).length) block.appendChild(approvalLine("(empty file)", ctx, SECURE_TRUST.note));
+  if (block.childElementCount) box.appendChild(block);
+  if (f.diff.hidden) {
+    const more = approvalLine(`… ${count(f.diff.hidden, "more line")} not shown`, ctx, SECURE_TRUST.note);
+    more.classList.add("chappa-trust-more-lines");
+    box.appendChild(more);
+  }
+  return box;
+}
+
+/** A piece of a change drawn as code: monospace on a subtle background,
+ *  capped like a line. */
+function codeSpan(text: string, ctx: RenderContext, cls = "chappa-trust-change-code"): HTMLElement {
+  return cappedText(text, ctx, "span", cls, SECURE_TRUST.changeCode);
+}
+
+/** The tag that says what happened, in its own colour. */
+function actionTag(action: ChangeAction): HTMLElement {
+  const css = action === "added" ? SECURE_TRUST.tagAdded : action === "removed" ? SECURE_TRUST.tagRemoved : SECURE_TRUST.tagChanged;
+  const tag = el("span", "chappa-trust-tag", css, action);
+  tag.dataset.action = action;
+  return tag;
+}
+
+/** One value of a row: as code, or `old → now` for one that changed, then
+ *  any muted note. */
+function rowValue(r: ChangeRow, ctx: RenderContext): HTMLElement {
+  const cell = el("span", "chappa-trust-change-value", SECURE_TRUST.changeValue);
+  if (r.prose) {
+    cell.appendChild(cappedText(r.value ?? "", ctx, "span", "chappa-trust-change-prose", SECURE_TRUST.changeProse));
+  } else if (r.old !== undefined || r.now !== undefined) {
+    cell.append(
+      codeSpan(r.old ?? "", ctx, "chappa-trust-change-code chappa-trust-change-old"),
+      el("span", "chappa-trust-change-arrow", SECURE_TRUST.muted, " → "),
+      codeSpan(r.now ?? "", ctx, "chappa-trust-change-code chappa-trust-change-new"),
+    );
+  } else {
+    cell.appendChild(codeSpan(r.value ?? "", ctx));
+  }
+  if (r.note) cell.appendChild(el("span", "chappa-trust-change-note", SECURE_TRUST.muted, ` ${r.note}`));
+  return cell;
+}
+
+/**
+ * One item of what changed, laid out to scan: a heading with the action's
+ * tag and the item's path as breadcrumbs, how it runs muted under it, then
+ * its rows as a two-column list (name, value as code). A changed item's
+ * rows are only the ones that differ, each `old → new`.
+ */
+export function changeItem(item: ChangeItem, ctx: RenderContext): HTMLElement {
+  const box = el("div", "chappa-trust-change", SECURE_TRUST.change);
+  box.dataset.action = item.action;
+  const head = el("div", "chappa-trust-change-head", SECURE_TRUST.changeHead);
+  head.append(actionTag(item.action), " ");
+  item.path.forEach((p, i) => {
+    if (i > 0) head.appendChild(el("span", "chappa-trust-crumb-sep", SECURE_TRUST.muted, " › "));
+    head.appendChild(codeSpan(p, ctx, "chappa-trust-change-code chappa-trust-crumb"));
+  });
+  box.appendChild(head);
+  if (item.qualifier) {
+    box.appendChild(cappedText(item.qualifier, ctx, "div", "chappa-trust-change-qualifier", SECURE_TRUST.changeQualifier));
+  }
+  if (item.rows.length) {
+    const grid = el("div", "chappa-trust-change-rows", SECURE_TRUST.changeRows);
+    for (const r of item.rows) {
+      const row = el("div", "chappa-trust-change-row", "display:contents;");
+      if (r.name) {
+        row.append(el("span", "chappa-trust-change-name", SECURE_TRUST.changeName, r.name), rowValue(r, ctx));
+      } else {
+        const whole = rowValue(r, ctx);
+        whole.style.gridColumn = "1 / -1";
+        row.appendChild(whole);
+      }
+      grid.appendChild(row);
+    }
+    box.appendChild(grid);
+  }
+  return box;
+}
+
+/** What a covered path's change is, as an action and a few words. */
+function fileChangeItem(
+  what: string,
+  c: { text: string; files?: string[]; change?: { path: string; kind: ipc.FileChangeKind; added?: number; removed?: number } },
+): ChangeItem {
+  const ch = c.change;
+  if (!ch) {
+    // A package's row: its changed files under it.
+    return { action: "changed", path: [what, c.text], rows: (c.files ?? []).map((f) => ({ name: "", value: f })) };
+  }
+  const action: ChangeAction =
+    ch.kind === "added" || ch.kind === "newlyNamed" ? "added" : ch.kind === "removed" || ch.kind === "noLongerNamed" ? "removed" : "changed";
+  const words: Record<ipc.FileChangeKind, string> = {
+    changed: "its content changed",
+    added: "new",
+    removed: "the file is gone",
+    newlyNamed: "newly named",
+    noLongerNamed: "no longer named",
+  };
+  const lines = ch.added !== undefined && ch.removed !== undefined ? ` (+${ch.added} −${ch.removed} lines)` : "";
+  return { action, path: [what, ch.path], qualifier: `${words[ch.kind]}${lines}`, rows: [] };
+}
+
+/** The section of what changed since the last trust: the file's own line
+ *  changes first (`fileText`), then each item that changed. */
 function changesSection(
   previous: ipc.PreviousDto<unknown> | undefined,
-  lines: { text: string; tone: "added" | "removed" | "changed" }[],
+  items: ChangeItem[],
   unchanged: string[],
   files: ipc.FilesSummaryDto[],
   ctx: RenderContext,
+  fileText?: { file: string; diff: ipc.FileDiffDto },
 ): HTMLElement[] {
   const fileChanges = files.filter((f) => (f.changes ?? []).length > 0);
-  if ((!previous || previous.state === "first") && fileChanges.length === 0) return [];
+  if ((!previous || previous.state === "first") && fileChanges.length === 0 && !fileText) return [];
   const out: HTMLElement[] = [heading("What changed since you last trusted it")];
   const box = entry();
   box.classList.add("chappa-trust-changes");
@@ -806,18 +1348,28 @@ function changesSection(
       ),
     );
   }
-  for (const l of lines) {
-    const css = l.tone === "added" ? SECURE_TRUST.added : l.tone === "removed" ? SECURE_TRUST.removed : SECURE_TRUST.changed;
-    box.appendChild(approvalLine(l.text, ctx, css));
+  if (fileText) {
+    const shown = (fileText.diff.hunks ?? []).length > 0;
+    const item = changeItem(
+      { action: "changed", path: [fileText.file], qualifier: shown ? "its text changed" : undefined, rows: [] },
+      ctx,
+    );
+    item.append(...diffEntry(fileText.diff, ctx));
+    box.appendChild(item);
   }
+  for (const it of items) box.appendChild(changeItem(it, ctx));
   for (const f of fileChanges) {
     for (const c of f.changes ?? []) {
-      box.appendChild(approvalLine(`${f.what}: ${c.text}`, ctx, SECURE_TRUST.changed));
-      for (const l of c.files ?? []) box.appendChild(approvalLine(`  ${l}`, ctx, SECURE_TRUST.changed));
+      const item = changeItem(fileChangeItem(f.what, c), ctx);
+      if (c.diff) item.append(...diffEntry(c.diff, ctx));
+      box.appendChild(item);
     }
   }
-  if (previous?.state === "recorded" && lines.length === 0 && fileChanges.length === 0) {
-    box.appendChild(approvalLine("Nothing listed here changed; what changed is outside these items.", ctx, SECURE_TRUST.note));
+  if (previous?.state === "recorded" && items.length === 0 && fileChanges.length === 0) {
+    const text = (fileText?.diff.hunks ?? []).length
+      ? "No command, stack, source or file listed below changed; the change is in the lines above."
+      : "Nothing listed here changed; what changed is outside these items.";
+    box.appendChild(approvalLine(text, ctx, SECURE_TRUST.note));
   }
   if (unchanged.length) {
     box.appendChild(
@@ -834,20 +1386,36 @@ function oneLiner(card: ipc.PromptCommandDto): string {
   return line ? `${label}: ${line}` : label;
 }
 
-function fileChangeLines(data: ipc.TrustPromptData): {
-  lines: { text: string; tone: "added" | "removed" | "changed" }[];
+/** A card added or removed, as an item. */
+function cardItem(action: "added" | "removed", card: ipc.PromptCommandDto): ChangeItem {
+  return { action, path: cardPath(card), qualifier: cardQualifier(card), rows: cardRows(card) };
+}
+
+/** What changed in a file prompt since the recorded previous content: the
+ *  commands (with the stacks' cards and the sources), the stack runners and
+ *  the listed files, one item each (an item removed and added back at the
+ *  same place is one changed item); the unchanged cards; and the keys of
+ *  the cards that are new or changed. */
+export function fileChangeLines(data: ipc.TrustPromptData): {
+  items: ChangeItem[];
   unchanged: string[];
+  fresh: Set<string>;
 } {
-  if (data.previous.state !== "recorded") return { lines: [], unchanged: [] };
-  const d = diffCommands(data.previous.content.commands, data.commands);
-  const lines: { text: string; tone: "added" | "removed" | "changed" }[] = [];
-  for (const c of d.added) lines.push({ text: `added ${oneLiner(c)}`, tone: "added" });
-  for (const c of d.removed) lines.push({ text: `removed ${oneLiner(c)}`, tone: "removed" });
+  if (data.previous.state !== "recorded") return { items: [], unchanged: [], fresh: new Set() };
+  const before = data.previous.content;
+  const d = diffCommands(before.commands, data.commands);
+  const items: ChangeItem[] = [];
+  for (const c of d.added) items.push(cardItem("added", c));
+  for (const c of d.removed) items.push(cardItem("removed", c));
   for (const c of d.changed) {
-    const label = c.after.group ? `${c.after.group} · ${c.after.name}` : c.after.name;
-    for (const w of c.what) lines.push({ text: `changed ${label}: ${w}`, tone: "changed" });
+    items.push({ action: "changed", path: cardPath(c.after), qualifier: cardQualifier(c.after), rows: c.rows });
   }
-  return { lines, unchanged: d.unchanged.map(oneLiner) };
+  // A record kept before runners and files were kept says nothing about
+  // them: compared, every one would read as added.
+  if (before.stacks) items.push(...diffStacks(before.stacks, data.stacks ?? []));
+  if (before.files) items.push(...diffListedFiles(before.files, data.files ?? []));
+  const fresh = new Set([...d.added.map((c) => c.key), ...d.changed.map((c) => c.after.key)]);
+  return { items: pairItems(items), unchanged: d.unchanged.map(oneLiner), fresh };
 }
 
 function summaryEntry(text: string): HTMLElement {
@@ -857,61 +1425,153 @@ function summaryEntry(text: string): HTMLElement {
   return box;
 }
 
+/** A file prompt's summary as a short list under its tiers; each row leads
+ *  to its section below (`go`). */
+function fileSummaryEntry(rows: SummaryRow[], go: (section: FileSection) => void): HTMLElement {
+  if (rows.length === 0) return summaryEntry("Nothing here runs without a click.");
+  const box = entry();
+  box.classList.add("chappa-trust-summary");
+  for (const [tier, title] of SUMMARY_TIERS) {
+    const mine = rows.filter((r) => r.tier === tier);
+    if (mine.length === 0) continue;
+    box.appendChild(el("div", "chappa-trust-summary-tier", SECURE_TRUST.summaryTier, title));
+    for (const r of mine) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "chappa-trust-summary-text chappa-trust-summary-row";
+      row.style.cssText = SECURE_TRUST.summaryRow;
+      row.dataset.section = r.section;
+      row.dataset.enterClicks = "true";
+      row.textContent = visibleText(r.text);
+      row.addEventListener("click", () => go(r.section));
+      box.appendChild(row);
+    }
+  }
+  return box;
+}
+
+/** Open every fold around `target`, then bring it into view. */
+function reveal(target: HTMLElement): void {
+  for (let f = target.closest<HTMLElement>(".chappa-trust-fold"); f; f = f.parentElement?.closest<HTMLElement>(".chappa-trust-fold") ?? null) {
+    const toggle = Array.from(f.children).find((c) => c.classList.contains("chappa-trust-fold-toggle"));
+    if (toggle instanceof HTMLButtonElement && toggle.getAttribute("aria-expanded") === "false") toggle.click();
+  }
+  target.scrollIntoView?.({ block: "start" });
+}
+
 function textEntry(lines: string[], ctx: RenderContext, warn = false, css: string = SECURE_TRUST.detail): HTMLElement {
   const box = entry(warn);
   for (const l of lines) box.appendChild(approvalLine(l, ctx, warn ? SECURE_TRUST.flag : css));
   return box;
 }
 
+/**
+ * A file prompt. At a first trust, or when the previous version is not on
+ * record, everything is listed in full. On a re-trust with something
+ * changed it is shorter: what changed first, then the summary, then any
+ * command that runs without a click and is new or changed (never folded),
+ * then everything else the file runs behind one fold.
+ */
 function fileModel(data: ipc.TrustPromptData, ctx: RenderContext): HTMLElement[] {
   const out: HTMLElement[] = [];
   const notes = data.notes ?? [];
-  for (const n of notes.filter((n) => n.warn)) out.push(textEntry(n.text.split("\n"), ctx, true));
+  for (const n of notes.filter((n) => n.warn)) out.push(noteEntry(n, ctx));
   const changes = fileChangeLines(data);
-  out.push(...changesSection(data.previous, changes.lines, changes.unchanged, data.files ?? [], ctx));
-  out.push(summaryEntry(fileSummary(data)));
+  const files = data.files ?? [];
+  out.push(...changesSection(data.previous, changes.items, changes.unchanged, files, ctx, data.fileText));
+  out.push(...fileTextsSection(data.fileTexts ?? [], data.previous, ctx));
+  const changed =
+    changes.items.length > 0 ||
+    files.some((f) => (f.changes ?? []).length > 0) ||
+    data.fileText !== undefined ||
+    (data.fileTexts ?? []).length > 0;
+  const short = data.previous.state === "recorded" && changed;
+
   const cmds = data.commands;
-  const groups: [string, string | undefined, ipc.PromptCommandDto[], boolean][] = [
+  const runsUnasked = (c: ipc.PromptCommandDto): boolean =>
+    !c.source && (c.runs === "auto" || c.runs === "wasRunning" || c.runs === "unattended");
+  const upFront = short ? cmds.filter((c) => runsUnasked(c) && changes.fresh.has(c.key)) : [];
+  const shownAbove = new Set(upFront.map((c) => c.key));
+
+  const anchors = new Map<FileSection, HTMLElement>();
+  const inventory: HTMLElement[] = [];
+  if (upFront.length) {
+    inventory.push(
+      textEntry(["The new and changed commands that run without a click are shown above."], ctx, false, SECURE_TRUST.note),
+    );
+  }
+  const agentFiles = data.kind === "agentFiles";
+  const groups: [FileSection | null, string, string | undefined, ipc.PromptCommandDto[], boolean][] = [
     [
-      "Runs automatically at every launch",
-      "These start without a click once you trust this, and every time after.",
-      cmds.filter((c) => !c.source && (c.runs === "auto" || c.runs === "wasRunning" || c.runs === "unattended")),
+      "auto",
+      agentFiles ? "Runs on its own whenever an agent starts here" : "Runs automatically at every launch",
+      agentFiles
+        ? "The agent's own tools run these without asking once you trust this, every time an agent starts in this folder."
+        : "These start without a click once you trust this, and every time after.",
+      cmds.filter((c) => runsUnasked(c) && !shownAbove.has(c.key)),
       true,
     ],
-    ["Starts when you click", "Stack buttons and the other commands; nothing here runs until you click it.", cmds.filter((c) => !c.source && c.runs === "click"), false],
-    ["Sources it connects", "The app starts these, connects to them and shows what they serve.", cmds.filter((c) => c.source), false],
-    ["What the stacks bring up", "Settings the stack commands above use.", cmds.filter((c) => !c.source && c.runs === "setting"), false],
+    ["click", "Starts when you click", "Stack buttons and the other commands; nothing here runs until you click it.", cmds.filter((c) => !c.source && c.runs === "click"), false],
+    ["sources", "Sources it connects", "The app starts these, connects to them and shows what they serve.", cmds.filter((c) => c.source), false],
+    [null, "What the stacks bring up", "Settings the stack commands above use.", cmds.filter((c) => !c.source && c.runs === "setting"), false],
   ];
-  for (const [title, note, list, warn] of groups) {
+  for (const [section, title, note, list, warn] of groups) {
     if (list.length === 0) continue;
-    out.push(heading(title, note, warn));
-    for (const c of list) out.push(commandCard(c, data.root, ctx));
+    const h = heading(title, note, warn);
+    if (section) anchors.set(section, h);
+    inventory.push(h);
+    for (const c of list) inventory.push(commandCard(c, data.root, ctx));
   }
   const runners = data.stacks ?? [];
   if (runners.length) {
-    out.push(heading("Stack definitions", "Each stack runner runs its definition's commands without asking again."));
-    out.push(
+    inventory.push(heading("Stack definitions", "Each stack runner runs its definition's commands without asking again."));
+    inventory.push(
       textEntry(
         runners.map((s) =>
-          s.state === "loaded"
-            ? `${s.name} runs the stack definition in ${s.file ?? s.folder}`
-            : s.state === "none"
-              ? `${s.name} serves ${s.folder}, which defines no stack`
-              : `${s.name} serves ${s.folder}, whose stack definition does not load (${s.error ?? "unknown error"}); nothing in it will run`,
+          s.state === "unreadable"
+            ? `${s.name} serves ${s.folder}, whose stack definition does not load (${s.error ?? "unknown error"}); nothing in it will run`
+            : runnerLine(s),
         ),
         ctx,
       ),
     );
   }
-  const files = data.files ?? [];
   if (files.length) {
-    out.push(heading("Files", "Checked files are part of the trust by their contents."));
-    for (const f of files) out.push(filesEntry(f, ctx));
+    const h = heading("Files", "Checked files are part of the trust by their contents.");
+    anchors.set("files", h);
+    inventory.push(h);
+    for (const f of files) inventory.push(filesEntry(f, ctx));
   }
   const plain = notes.filter((n) => !n.warn);
   if (plain.length) {
-    out.push(heading("Also covered"));
-    for (const n of plain) out.push(textEntry(n.text.split("\n"), ctx));
+    inventory.push(heading("Also covered"));
+    for (const n of plain) inventory.push(noteEntry(n, ctx));
+  }
+
+  let upFrontHeading: HTMLElement | undefined;
+  out.push(
+    fileSummaryEntry(fileSummary(data), (section) => {
+      // A section whose cards were all shown above leads to them instead.
+      const target = anchors.get(section) ?? (section === "auto" ? upFrontHeading : undefined);
+      if (target) reveal(target);
+    }),
+  );
+  if (upFront.length) {
+    upFrontHeading = heading(
+      "New or changed, runs without a click",
+      "These start without a click once you trust this, and every time after.",
+      true,
+    );
+    out.push(upFrontHeading);
+    for (const c of upFront) out.push(commandCard(c, data.root, ctx));
+  }
+  if (short) {
+    const box = entry();
+    box.classList.add("chappa-trust-everything");
+    box.appendChild(fold("Everything this file runs", inventory, ctx));
+    out.push(box);
+  } else {
+    out.push(...inventory);
   }
   out.push(footer("Trust covers everything above, folded parts included. A change to any of it asks again.", ctx));
   return out;
@@ -944,17 +1604,14 @@ function sourceModel(source: ipc.SourceDto, trust: ipc.SourceTrustDto, ctx: Rend
   }
   // What changed.
   const previous = trust.previous;
-  let lines: { text: string; tone: "added" | "removed" | "changed" }[] = [];
+  let items: ChangeItem[] = [];
   let unchanged: string[] = [];
   if (previous?.state === "recorded") {
     const d = diffSource(previous.content, trust);
-    lines = d.lines.map((text) => ({
-      text,
-      tone: text.startsWith("added") ? "added" : text.startsWith("removed") ? "removed" : "changed",
-    }));
+    items = pairItems(d.items);
     unchanged = d.unchanged;
   }
-  out.push(...changesSection(previous, lines, unchanged, trust.files ?? [], ctx));
+  out.push(...changesSection(previous, items, unchanged, trust.files ?? [], ctx));
   out.push(summaryEntry(sourceSummary(source, trust)));
   // What it can do on the machine.
   const can = holdSentences(source, trust);

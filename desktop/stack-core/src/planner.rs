@@ -307,7 +307,9 @@ impl Change {
                 ScriptVerb::Restart => Verb::Restart,
                 ScriptVerb::Rebuild => Verb::Rebuild,
                 ScriptVerb::Down => Verb::Down,
-                ScriptVerb::Up | ScriptVerb::Status | ScriptVerb::Plan => Verb::Up,
+                ScriptVerb::Up | ScriptVerb::Status | ScriptVerb::Plan | ScriptVerb::Seed => {
+                    Verb::Up
+                }
             },
         }
     }

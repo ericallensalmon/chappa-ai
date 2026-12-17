@@ -141,7 +141,14 @@ fn a_secure_enclave_assertion_is_refused_while_a_security_key_is_required() {
     let (_, state) = ops::change(key.as_ref(), &roots, &log, body, Attachment::Any).unwrap();
     let challenge = random_bytes().unwrap();
     let a = mac.sign_with(0, &client_data(Ceremony::Get, &challenge));
-    let err = state.verify_assertion(&a, &challenge, 0).unwrap_err();
+    let err = state
+        .verify_assertion(
+            &a,
+            &challenge,
+            0,
+            person_gate::verify::Verification::Presence,
+        )
+        .unwrap_err();
     assert!(err.to_string().contains("only a security key"), "{err}");
 }
 

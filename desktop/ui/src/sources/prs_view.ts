@@ -79,6 +79,8 @@ import {
   type Subpage,
 } from "./view_common";
 import { CopyMenu, prCopyId, type CopyData, type CopyRow } from "./copy_menu";
+import { promptDialog } from "../dialog";
+import { looksLikePrUrl } from "../pr_page_model";
 
 export type { PrsTab } from "./prs_model";
 
@@ -121,6 +123,12 @@ export interface PrsViewDeps extends SourceViewDeps {
   /** Open another view at an item (an item-key chip → Work); false when
    *  that view is not available. */
   openView?(view: string, key: string): boolean;
+  /** Open a pull request's own page (its diff, files, threads and checks)
+   *  by its web address; absent where the app has none. */
+  openPullRequest?(url: string): void;
+  /** Whether `url` is on a forge host the app reads pull requests from
+   *  (rows elsewhere keep opening their details). */
+  readsPullRequest?(url: string): boolean;
 }
 
 /** An item-key chip's tooltip: the item, and how the PR joined it. */
@@ -367,6 +375,16 @@ export class PrsView {
     };
     this.tabs = { mine: mk("mine"), reviewing: mk("reviewing"), all: mk("all") };
     this.frame.headerSlot.appendChild(tabs);
+    if (deps.openPullRequest) {
+      const byUrl = document.createElement("button");
+      byUrl.type = "button";
+      byUrl.className = "chappa-sv-tab";
+      byUrl.dataset.action = "openPrUrl";
+      byUrl.textContent = "Open PR URL…";
+      byUrl.title = "Open a GitHub or Azure DevOps pull request by its address";
+      byUrl.addEventListener("click", () => void this.openByUrl());
+      this.frame.headerSlot.appendChild(byUrl);
+    }
     this.table = div("chappa-dt");
     this.table.setAttribute("role", "table");
     this.body = div("chappa-dt-body");
@@ -732,7 +750,8 @@ export class PrsView {
     const input = this.input;
     if (!row || !input) return;
     const targets = prAllTargets(row, input.sources, false);
-    const entries = [{ label: "Open details", run: () => this.openPage(row.id) }];
+    const entries = [{ label: "Open details", run: () => this.openDetails(row.id) }];
+    if (this.canOpenPr(row)) entries.unshift({ label: "Open", run: () => this.deps.openPullRequest!(row.url) });
     this.menu.toggle(row.id, btn, entries, targets, versionOf(targets, input.versions));
   }
 
@@ -820,7 +839,41 @@ export class PrsView {
     return this.page && this.frame.subpages.includes(this.page) ? this.page : null;
   }
 
+  /** Whether the row's PR opens on its own page (a GitHub or Azure DevOps
+   *  address, and an app that has the page). */
+  private canOpenPr(row: PrRow): boolean {
+    return !!this.deps.openPullRequest && looksLikePrUrl(row.url) && (this.deps.readsPullRequest?.(row.url) ?? true);
+  }
+
+  /** "Open PR URL…": a pull request by its address. */
+  private async openByUrl(): Promise<void> {
+    const url = await promptDialog("Pull request address", {
+      placeholder: "https://github.com/owner/repo/pull/123",
+      okLabel: "Open",
+    });
+    if (url === null || url.trim() === "") return;
+    if (!looksLikePrUrl(url)) {
+      this.deps.say("That is not a GitHub or Azure DevOps pull request address.", "error");
+      return;
+    }
+    this.deps.openPullRequest?.(url.trim());
+  }
+
+  /** A row clicked (or Enter on its title): the PR's own page where it has
+   *  one, else the page of what its sources say. */
   openPage(id: string): void {
+    const row = this.findRow(id);
+    if (row && this.canOpenPr(row)) {
+      this.menu.close();
+      this.copy.close();
+      this.deps.openPullRequest!(row.url);
+      return;
+    }
+    this.openDetails(id);
+  }
+
+  /** The page of what the PR's sources say about it. */
+  openDetails(id: string): void {
     const row = this.findRow(id);
     if (!row) return;
     this.menu.close();

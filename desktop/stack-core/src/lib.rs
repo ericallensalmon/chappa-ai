@@ -32,6 +32,7 @@
 //! | [`states`] | saved stack states: the format, listing, pruning without deleting a snapshot another state keeps, the job ids they refer to, the snapshots in a volume, the differences from what runs now |
 //! | [`trust`] | the hash over everything a stack definition can run, which the app trusts and the runner checks, and the prompt's list of it |
 //! | [`content_trust`] | the bytes of the files a trusted command runs without a click: which files an argv names, folder walks with a cap, the digest a trust hash takes in, and the kept manifest that names what changed |
+//! | [`content_diff`] | copies of trusted text files in the app-private store (caps, owner-only, kept and removed with the decision) and the line diffs a trust prompt shows from them |
 //! | [`credentials`] | credential-shaped argv words and env values written inline in a committed file, and how rows and logs mask them |
 //! | [`git`] | the one way git is run: config overrides that keep a repository from running commands, the worktree link check, commit-id shapes |
 //! | [`child_env`] | the variables no child process may inherit (a source's token and address, gitleaks' config overrides), and starting a background program without a console window |
@@ -40,6 +41,9 @@
 //! | [`atomic_file`] | replacing a file through a temp beside it: the brief waits a Windows replace needs, per-file turns for fixed temp names |
 //! | [`owner_only`] | files and folders only the current user can open: mode bits on Unix, a single access entry on Windows |
 //! | [`workdir`] | the work folder's own `.gitignore` and the sweep of stale scanner scratch |
+//! | [`component_jobs`] | a component's `jobs:` (build, run, test in a container): the settings, their defaults and caps, and the refusals (writable source, private mounts, shell strings) |
+//! | [`push`] | committing and pushing an agent's worktree as the person: the recorded target, a scratch repository that reads no config of the clone's, the review and the hash its approval covers |
+//! | [`snapshot`] | the snapshot a job builds from: a worktree's commit and changes, read without following a link out, with the patch hash a job record keeps |
 //! | [`workflow`] | an item's local status flow: moves, human gates, pending approvals, rounds, history, the tracker mismatch, the status block the app shows |
 //!
 //! Engines are CLIs run argv-only through [`cli::EngineCli`]; a verb hands
@@ -68,14 +72,18 @@
 //! typo in a URL template fails at validation instead of at runtime.
 
 pub mod admin_policy;
+pub mod agent_autorun;
 pub mod approvals;
 pub mod atomic_file;
 pub mod checks;
 pub mod child_env;
 pub mod cli;
+pub mod component_jobs;
 pub mod compose;
+pub mod content_diff;
 pub mod content_trust;
 pub mod credentials;
+pub mod custom_actions;
 pub mod definition;
 pub mod driver;
 pub mod gate_store;
@@ -94,9 +102,11 @@ pub mod ports;
 pub mod probe;
 pub mod process;
 pub mod provenance;
+pub mod push;
 pub mod runner;
 pub mod safety;
 pub mod script;
+pub mod snapshot;
 pub mod states;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -608,3 +608,67 @@ fn status_never_waits_for_a_slow_registry() {
     bg.shutdown();
     refresher.join().unwrap();
 }
+
+const PODMAN_YML: &str = r#"name: pod
+stacks:
+  app:
+    groups:
+      apis: { engine: podman }
+    components:
+      api:
+        group: apis
+        driver: compose
+        file: stack/c.yml
+        service: api
+        modes: { prebuilt: { image: registry.example/api, tag: "1" } }
+"#;
+
+/// The engine alert, once the background has asked the engine.
+fn podman_alert(cli: FakeCli) -> Value {
+    let p = Project::with(
+        PODMAN_YML,
+        &[(
+            "stack/c.yml",
+            "services:\n  api:\n    image: registry.example/api:1\n",
+        )],
+    );
+    let f = fakes(cli, FakeHttp::default());
+    let src = source(f.world.clone(), &p.dir);
+    get(&src, "/api/environment");
+    src.background.refresh_once(&f.world);
+    let (_, env) = get(&src, "/api/environment");
+    env["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| {
+            a["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("podman is not reachable"))
+        })
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn an_unreachable_podman_engine_offers_the_machine_start_where_podman_runs_in_a_machine() {
+    let alert = podman_alert(FakeCli::new().failing(
+        &["podman", "info"],
+        125,
+        "Cannot connect to Podman. Please verify your connection",
+    ));
+    assert_eq!(alert["severity"], "bad", "{alert}");
+    // A reference only: the app labels the button, checks that it sees a
+    // stopped machine, and starts it the way Settings does.
+    if cfg!(target_os = "linux") {
+        assert!(alert["fix"].is_null(), "{alert}");
+    } else {
+        assert_eq!(alert["fix"], serde_json::json!({ "machine": "podman" }));
+    }
+    // Negative control: a podman that answers raises no alert at all.
+    let fine = podman_alert(FakeCli::new().on(
+        &["podman", "info"],
+        r#"{"host":{"os":"linux","memTotal":8589934592,"memFree":4294967296},"version":{"Version":"5.2.0"}}"#,
+    ));
+    assert!(fine.is_null(), "{fine}");
+}

@@ -13,8 +13,19 @@
 // `target/<profile>/` under its bundled name, which is the name of the
 // workspace's own `chappa-ai-mcp` binary there, and every cargo build of the
 // app would need the target-suffixed copy to exist first.
+//
+// Contained agents mount static Linux builds of the gateway, the broker
+// command and the MCP server into their containers, on every OS (on Windows
+// and macOS the containers run in podman's machine VM). They are built
+// elsewhere (cross-compiled for Linux, musl) and named here by
+// CHAPPA_LINUX_HELPERS: a folder with `linux-x86_64/` (and optionally
+// `linux-aarch64/`) holding the three programs. They become resources at
+// `helpers/<arch>/<program>`, where the app looks for them. Without the
+// variable the bundle is built without them and says so; contained launches
+// from it then refuse with the reason.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,6 +88,28 @@ if (triple.includes("apple-darwin")) {
   bundle = { linux: { deb: { files }, rpm: { files }, appimage: { files } } };
 }
 console.log(`bundling ${server}`);
+
+const HELPERS = ["chappa-gateway", "broker", "chappa-ai-mcp"];
+const helperRoot = process.env.CHAPPA_LINUX_HELPERS;
+if (helperRoot) {
+  const resources = { ...(bundle.resources ?? {}) };
+  let found = 0;
+  for (const arch of ["linux-x86_64", "linux-aarch64"]) {
+    const dir = join(helperRoot, arch);
+    if (!existsSync(dir)) continue;
+    for (const name of HELPERS) {
+      const file = join(dir, name);
+      if (!existsSync(file)) throw new Error(`${file} is missing (CHAPPA_LINUX_HELPERS)`);
+      resources[file] = `helpers/${arch}/${name}`;
+      found++;
+    }
+  }
+  if (!found) throw new Error(`${helperRoot} holds no linux-x86_64/ or linux-aarch64/ helpers`);
+  bundle.resources = resources;
+  console.log(`bundling ${found} contained-agent helpers from ${helperRoot}`);
+} else {
+  console.warn("CHAPPA_LINUX_HELPERS is not set: the bundle has no contained-agent helpers");
+}
 
 const cli = join(desktop, "node_modules", "@tauri-apps", "cli", "tauri.js");
 const run = spawnSync(

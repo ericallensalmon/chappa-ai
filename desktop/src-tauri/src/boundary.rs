@@ -15,6 +15,8 @@
 //! loads ([`agent_env_refusal`]), and a terminal that would run an agent CLI
 //! around the per-tool argument allowlist ([`agent_cli_refusal`]).
 
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 
 use crate::agent_tools::{AgentTool, Runtime};
@@ -40,12 +42,26 @@ pub enum Boundary {
         container: String,
         user: Option<String>,
     },
+    /// In a contained tool's own container, which sees only `worktree`: it
+    /// may start another agent of the same tool with the same limits (the
+    /// same runtime, inside the same worktree), and nothing on the host.
+    Contained {
+        tool: u32,
+        runtime: Runtime,
+        worktree: PathBuf,
+    },
 }
 
 impl Boundary {
-    /// The boundary a row of `tool` started as `account` runs in.
-    pub fn of_tool(tool: &AgentTool, account: Option<&str>) -> Boundary {
+    /// The boundary a row of `tool` started as `account` in `worktree` runs
+    /// in.
+    pub fn of_tool(tool: &AgentTool, account: Option<&str>, worktree: Option<&Path>) -> Boundary {
         match &tool.runtime {
+            Runtime::Contained { .. } => Boundary::Contained {
+                tool: tool.id,
+                runtime: tool.runtime.clone(),
+                worktree: worktree.map(Path::to_path_buf).unwrap_or_default(),
+            },
             Runtime::DockerExec {
                 container, user, ..
             } => Boundary::Container {
@@ -82,6 +98,9 @@ impl Boundary {
             Boundary::Container { container, .. } => Some(format!(
                 "{REFUSAL_LEAD} an agent in container `{container}` cannot start a terminal on the host"
             )),
+            Boundary::Contained { .. } => Some(format!(
+                "{REFUSAL_LEAD} a contained agent cannot start a terminal on the host"
+            )),
             Boundary::Host | Boundary::RunAs { .. } => None,
         }
     }
@@ -94,7 +113,7 @@ impl Boundary {
         match self {
             Boundary::Host => Ok(tool.run_as.clone()),
             Boundary::RunAs { account } => {
-                if tool.runtime.is_docker() {
+                if !matches!(tool.runtime, Runtime::Host) {
                     return Err(format!(
                         "{REFUSAL_LEAD} an agent running as `{account}` cannot start a container tool (\"{}\"), which would not run as that account",
                         tool.name
@@ -119,7 +138,52 @@ impl Boundary {
                     tool.name
                 )),
             },
+            Boundary::Contained {
+                tool: own, runtime, ..
+            } => {
+                if tool.id == *own && tool.runtime == *runtime {
+                    Ok(None)
+                } else {
+                    Err(format!(
+                        "{REFUSAL_LEAD} a contained agent may start only another agent of its own tool with the same limits, and \"{}\" is not that",
+                        tool.name
+                    ))
+                }
+            }
         }
+    }
+
+    /// The folder a spawn under this boundary starts in when the request
+    /// names none: a contained agent's own worktree (the project root would
+    /// be wider than what it sees).
+    pub fn default_folder(&self) -> Option<&Path> {
+        match self {
+            Boundary::Contained { worktree, .. } => Some(worktree),
+            _ => None,
+        }
+    }
+
+    /// Why a spawn under this boundary may not start in `cwd`, as the
+    /// launch gate resolved it: a contained agent's spawns stay inside its
+    /// worktree. Compared as the folders resolve, so a link out of the
+    /// worktree does not count as inside it.
+    pub fn folder_refusal(&self, cwd: Option<&Path>) -> Option<String> {
+        let Boundary::Contained { worktree, .. } = self else {
+            return None;
+        };
+        let resolve = |p: &Path| crate::roots::resolve_best_effort(p);
+        match cwd {
+            Some(cwd) if resolve(cwd).starts_with(resolve(worktree)) => None,
+            _ => Some(format!(
+                "{REFUSAL_LEAD} a contained agent's spawn stays inside its worktree ({})",
+                worktree.display()
+            )),
+        }
+    }
+
+    /// Whether this is a contained tool's boundary.
+    pub fn is_contained(&self) -> bool {
+        matches!(self, Boundary::Contained { .. })
     }
 }
 
@@ -464,7 +528,7 @@ mod tests {
         assert_eq!(run_as.terminal_refusal(), None, "applied, not refused");
         assert_eq!(run_as.account(), Some("agent-a"));
 
-        let contained = Boundary::of_tool(&in_c, None);
+        let contained = Boundary::of_tool(&in_c, None, None);
         assert_eq!(
             contained,
             Boundary::Container {
@@ -487,11 +551,62 @@ mod tests {
         assert_eq!(Boundary::Host.agent_account(&host), Ok(None));
         assert_eq!(Boundary::Host.terminal_refusal(), None);
         assert_eq!(
-            Boundary::of_tool(&host, Some("agent-a")),
+            Boundary::of_tool(&host, Some("agent-a"), None),
             run_as,
             "a host tool started as an account is bounded by it"
         );
-        assert_eq!(Boundary::of_tool(&host, None), Boundary::Host);
+        assert_eq!(Boundary::of_tool(&host, None, None), Boundary::Host);
+    }
+
+    fn contained(image: &str) -> Runtime {
+        Runtime::Contained {
+            image: image.into(),
+            egress: vec!["api.model.test".into()],
+            stack_host: None,
+            tls_root: None,
+            tty: true,
+            worktree: Default::default(),
+        }
+    }
+
+    /// A contained agent starts nothing on the host and no other tool: only
+    /// another agent of its own tool with the same runtime, inside its own
+    /// worktree. An agent running as an account cannot start a contained
+    /// tool, which could not run as that account.
+    #[test]
+    fn a_contained_agent_may_start_only_its_own_tool_inside_its_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        let mut own = tool("own", "claude", contained("img:1"), None);
+        own.id = 5;
+        let boundary = Boundary::of_tool(&own, None, Some(&work));
+        assert!(boundary.is_contained());
+        assert_eq!(boundary.agent_account(&own), Ok(None));
+        let mut wider = own.clone();
+        wider.runtime = contained("img:2");
+        let mut other = tool("other", "claude", contained("img:1"), None);
+        other.id = 6;
+        let host = tool("host", "sh", Runtime::Host, None);
+        let in_c = tool("in-c", "opencode", docker("c", None), None);
+        for refused in [&wider, &other, &host, &in_c] {
+            let err = boundary.agent_account(refused).unwrap_err();
+            assert!(err.starts_with(REFUSAL_LEAD), "{}: {err}", refused.name);
+        }
+        assert!(boundary.terminal_refusal().is_some());
+        assert_eq!(boundary.default_folder(), Some(work.as_path()));
+        assert_eq!(boundary.folder_refusal(Some(&work)), None);
+        assert_eq!(boundary.folder_refusal(Some(&work.join("sub"))), None);
+        for outside in [Some(dir.path()), Some(work.join("..").as_path()), None] {
+            let err = boundary.folder_refusal(outside).unwrap();
+            assert!(err.starts_with(REFUSAL_LEAD), "{err}");
+        }
+        let run_as = Boundary::RunAs {
+            account: "agent-a".into(),
+        };
+        assert!(run_as.agent_account(&own).is_err());
+        assert_eq!(Boundary::Host.agent_account(&own), Ok(None));
+        assert_eq!(Boundary::Host.folder_refusal(None), None);
     }
 
     /// An agent may not set what changes which code runs, where settings

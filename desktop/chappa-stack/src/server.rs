@@ -11,8 +11,8 @@
 //! | `GET /api/work/archived` | bearer | the Archived panel |
 //! | `GET /api/work/reviews` | bearer | the Review workspaces panel (see [`crate::reviews`]) |
 //! | `POST /api/work/owner` | bearer | an owner row the app polled, `{source, key, item}` (the manifest's `ownerUpdates`): refreshes the workspace's copy of it; `200` also for rows with no workspace |
-//! | `GET /api/jobs/{id}` | bearer | `{state: running\|done\|failed, log?, exitCode?, error?}` |
-//! | `POST /api/jobs/{id}` | bearer | the pane's exit report, recorded; `200 {}` |
+//! | `GET /api/jobs/{id}` | bearer | `{state: running\|done\|failed, outcome?, log?, exitCode?, error?, summary?, warnings?}`; a job done with warnings is `done` with `outcome: "warnings"` and its `warnings` |
+//! | `POST /api/jobs/{id}` | bearer | the pane's exit report, recorded; `200 {summary?, outcome?, warnings?}` |
 //!
 //! `X-Chappa-Actor` on an actions call names who acted (an acknowledgement
 //! records it, and so does a `bind`: the Work view's "bind without Up",
@@ -90,6 +90,9 @@ use crate::world::World;
 pub const ENVIRONMENT_PATH: &str = "/api/environment";
 pub const ACTIONS_PATH: &str = "/api/actions";
 pub const JOBS_PREFIX: &str = "/api/jobs/";
+/// The ports a contained agent's gateway may forward now (see
+/// [`relay::gateway_ports`]), as of the last Environment build.
+pub const GATEWAY_PORTS_PATH: &str = "/api/gateway-ports";
 pub const RUNS_JOBS_HEADER: &str = "X-Chappa-Runs-Jobs";
 pub const ACTOR_HEADER: &str = "X-Chappa-Actor";
 /// The action that stops the running job (`params.jobId`; none = the
@@ -302,7 +305,17 @@ pub struct Source {
     /// How the person's proof on gated calls is checked (see
     /// [`crate::person`]).
     person: Mutex<Arc<PersonCheck>>,
+    /// What contained agents' gateways may forward, kept current by every
+    /// Environment build (the app polls it), and when it was last worked
+    /// out.
+    gateway_ports: Mutex<std::collections::BTreeSet<u16>>,
+    gateway_ports_at: Mutex<Option<std::time::Instant>>,
 }
+
+/// How old the gateway's port list may be when it is asked for: a
+/// component that stops loses its port within about this long (plus the
+/// asker's own poll), not only at the next Environment build.
+pub const GATEWAY_PORTS_FRESH: std::time::Duration = std::time::Duration::from_millis(750);
 
 /// The least time between two looks at the workspaces on the refresher
 /// thread (each entry has its own, longer, time to live).
@@ -346,6 +359,8 @@ impl Source {
             pin: Mutex::new(DefinitionPin::Unchecked),
             last_work_dir: Mutex::new(None),
             jobs_seen: Mutex::new(None),
+            gateway_ports: Mutex::new(std::collections::BTreeSet::new()),
+            gateway_ports_at: Mutex::new(None),
             // Until told otherwise: started by hand, reading the gate in
             // the installed gate storage.
             person: Mutex::new(Arc::new(PersonCheck::new(
@@ -611,6 +626,10 @@ impl Source {
             ("GET", MANIFEST_PATH) => (200, self.manifest()),
             ("GET", ENVIRONMENT_PATH) => (200, self.environment()),
             ("GET", WORK_PATH) => self.work_view(),
+            ("GET", GATEWAY_PORTS_PATH) => (
+                200,
+                json!({ "ports": self.fresh_gateway_ports(), "instance": self.instance_name() }),
+            ),
             ("GET", reviews::REVIEWS_PATH) => self.reviews_view(),
             ("GET", ARCHIVED_PATH) => match self.load() {
                 Ok(l) => (
@@ -681,8 +700,91 @@ impl Source {
             "ownerUpdates": OWNER_PATH,
             "actions": ACTIONS_PATH,
             "jobs": format!("{JOBS_PREFIX}{{id}}"),
+            "gatewayPorts": GATEWAY_PORTS_PATH,
             "linkHosts": hosts,
         })
+    }
+
+    /// The instance this runner serves (`<stack>-<slot>`), so the app can
+    /// tell one instance's ports from another's.
+    pub fn instance_name(&self) -> String {
+        match self.load() {
+            Ok(l) => stack_core::intent::instance_id(&l.stack_name, l.slot),
+            Err(_) => stack_core::intent::instance_id(
+                self.config.stack.as_deref().unwrap_or("unknown"),
+                self.config.slot,
+            ),
+        }
+    }
+
+    /// What the gateways may forward now: worked out again when the last
+    /// answer is older than [`GATEWAY_PORTS_FRESH`] (only the running
+    /// components are looked at, no status script runs). Nothing while the
+    /// definition does not load or is not trusted.
+    pub fn fresh_gateway_ports(&self) -> Vec<u16> {
+        let stale = self
+            .gateway_ports_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none_or(|t| t.elapsed() >= GATEWAY_PORTS_FRESH);
+        if stale {
+            let ports = match self.load() {
+                Ok(loaded) => {
+                    let trusted = self.is_trusted(&loaded);
+                    self.running_ports(&loaded, trusted).unwrap_or_default()
+                }
+                Err(_) => Default::default(),
+            };
+            self.set_gateway_ports(ports);
+        }
+        self.gateway_ports()
+    }
+
+    /// The published ports of the instance's running components, under the
+    /// gateway rules ([`relay::gateway_ports`]).
+    fn running_ports(
+        &self,
+        loaded: &Loaded,
+        trusted: bool,
+    ) -> Result<std::collections::BTreeSet<u16>, String> {
+        if !trusted {
+            return Ok(Default::default());
+        }
+        let runner = loaded.runner(&self.world, &utc_now());
+        let (inst, _) = runner.instance(loaded.slot).map_err(|e| e.to_string())?;
+        let table = ProcessTable::load(&loaded.work_dir(), &inst.id);
+        let obs = runner
+            .observe(&inst, &table.statuses(&*self.world.procs))
+            .map_err(|e| e.to_string())?;
+        let running: Vec<u16> = inst
+            .components
+            .iter()
+            .filter(|(name, _)| obs.actual.get(*name).is_some_and(|a| a.running))
+            .flat_map(|(_, c)| c.ports.iter().copied())
+            .collect();
+        Ok(relay::gateway_ports(
+            trusted,
+            running,
+            &relay::reserved_ports(&self.addr),
+        ))
+    }
+
+    fn set_gateway_ports(&self, ports: std::collections::BTreeSet<u16>) {
+        *self.gateway_ports.lock().unwrap_or_else(|p| p.into_inner()) = ports;
+        *self
+            .gateway_ports_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
+    }
+
+    /// What contained agents' gateways may forward now.
+    pub fn gateway_ports(&self) -> Vec<u16> {
+        self.gateway_ports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// The Environment payload, built fresh. Never waits on a registry or
@@ -718,6 +820,17 @@ impl Source {
         let obs = runner
             .observe(&inst, &table.statuses(&*self.world.procs))
             .map_err(|e| e.to_string())?;
+        let running: Vec<u16> = inst
+            .components
+            .iter()
+            .filter(|(name, _)| obs.actual.get(*name).is_some_and(|a| a.running))
+            .flat_map(|(_, c)| c.ports.iter().copied())
+            .collect();
+        self.set_gateway_ports(relay::gateway_ports(
+            trusted,
+            running,
+            &relay::reserved_ports(&self.addr),
+        ));
         let reports = runner.status_with(&inst, &obs, &*self.world.http, &*self.background);
         let channel = channel_for(&obs, &self.config.channel);
         let offered: Vec<Offered> = if loaded.has_errors() {
@@ -1155,6 +1268,29 @@ impl Source {
             .pointer("/target/view")
             .and_then(Value::as_str)
             .unwrap_or("environment");
+        // The active item's page offers the stack's custom actions: a call
+        // from there is the Environment's call on the stack.
+        if view == "work" && stack_core::custom_actions::parse_id(id).is_some() {
+            let loaded = match self.load_trusted() {
+                Ok(l) => l,
+                Err(r) => return r,
+            };
+            let item = body.pointer("/target/key").and_then(Value::as_str);
+            let active = loaded.binding.without_up_by.is_none()
+                && item.is_some()
+                && loaded.binding.item.as_deref() == item;
+            if !active {
+                return error(
+                    409,
+                    "not-offered",
+                    format!("`{id}` runs on the item the slot runs only; look again"),
+                );
+            }
+            let mut on_stack = body.clone();
+            on_stack["target"] = json!({ "view": "environment", "key": Value::Null });
+            drop(_one_at_a_time);
+            return self.action_as(&on_stack, caller);
+        }
         if view == "work" || view == "prs" || view.starts_with("panel:") {
             return self.work_action(body, caller);
         }
@@ -1266,6 +1402,35 @@ impl Source {
                 format!("`{id}` is not offered for {what} now (the stack changed, or there is nothing to do); look again"),
             );
         };
+        // A custom action runs what the definition says on this computer, so
+        // only a person runs one, unless the action lets agents ask; each
+        // such run then needs the person's approval (below).
+        let agent_asks = match &chosen.work {
+            JobWork::Custom { run, .. } => {
+                let by_person = caller
+                    .actor
+                    .as_deref()
+                    .is_some_and(stack_core::workflow::is_human);
+                let opted_in = stack_core::custom_actions::find(
+                    &loaded.stack,
+                    run.component.as_deref(),
+                    &run.action,
+                )
+                .is_some_and(|d| d.agents);
+                if !by_person && !opted_in {
+                    return error(
+                        403,
+                        "agents-not-allowed",
+                        format!(
+                            "`{}` is run by a person only; its definition does not let agents ask for it (`agents: true`)",
+                            run.action
+                        ),
+                    );
+                }
+                !by_person
+            }
+            _ => false,
+        };
         // Offered disabled while a plan preview is pending: nobody has seen
         // what it would run, so it is not accepted (the app refuses it too).
         // Disabled for any other reason (a script that cannot be resolved
@@ -1321,6 +1486,13 @@ impl Source {
             Ok(None) => chosen,
             Err(e) => return error(409, "bad-selection", e),
         };
+        // A custom action's parameters: each value one of its choices, or
+        // the call is refused (nothing else ever reaches its argv).
+        let chosen = match crate::actions::with_choices(&runner, &inst, &obs, &chosen, &params) {
+            Ok(Some(picked)) => picked,
+            Ok(None) => chosen,
+            Err(e) => return error(400, "bad-input", e),
+        };
         if let JobWork::Plan { plan, .. } = &chosen.work {
             if let Err(e) = runner.guard_plan(&inst, &obs, plan) {
                 return error(409, "shared-checkout", e.to_string());
@@ -1329,6 +1501,11 @@ impl Source {
                 return error(409, "script", e.to_string());
             }
         }
+        let gated = if agent_asks {
+            Some(person_gate::grant::ActionKind::AgentStackAction)
+        } else {
+            gated
+        };
         if let Some(kind) = gated {
             let original = body.get("id").and_then(Value::as_str).unwrap_or("");
             if let Err(r) = self.prove(kind, original, body, caller, &loaded) {
@@ -1396,6 +1573,7 @@ impl Source {
             content: states::ran_with(&states::clicked_content(loaded, &chosen.work)),
             report: None,
             error: None,
+            warnings: Vec::new(),
             actor: caller
                 .actor
                 .as_deref()
@@ -1918,16 +2096,23 @@ impl Source {
                 self.forget_jobs_view();
                 self.background.invalidate_facts();
                 self.work.invalidate();
-                // What the job came to, for the app's "done" message.
-                let summary = JobRecord::load(&work_dir, id)
+                // What the job came to, for the app's "done" message, and
+                // whether it ended with warnings (the app marks it so).
+                let done = JobRecord::load(&work_dir, id)
                     .ok()
                     .flatten()
-                    .filter(|_| body.get("exitCode").and_then(Value::as_i64) == Some(0))
-                    .and_then(|r| records::summary_of(&r));
-                match summary {
-                    Some(s) => (200, json!({ "summary": s })),
-                    None => (200, json!({})),
+                    .filter(|_| body.get("exitCode").and_then(Value::as_i64) == Some(0));
+                let mut answer = json!({});
+                if let Some(r) = &done {
+                    if let Some(s) = records::summary_of(r) {
+                        answer["summary"] = s.into();
+                    }
+                    if r.status == JobStatus::DoneWithWarnings {
+                        answer["outcome"] = records::WARNINGS_OUTCOME.into();
+                        answer["warnings"] = r.warnings.clone().into();
+                    }
                 }
+                (200, answer)
             }
             Err(e) => error(500, "job", e),
         }

@@ -628,3 +628,321 @@ describe("the launch protection line", () => {
     s.dispose();
   });
 });
+
+describe("stack jobs setting and contained tools", () => {
+  it("shows what counts, not what is stored, and reverts a refused change", async () => {
+    const api = fakeApi([]);
+    const store = new AgentToolsStore(api);
+    const settings = stubSettings();
+    await settings.store.load();
+    const jobs = {
+      get: vi.fn(async () => ({ policy: "host-with-approval" as const, effective: "container-only" as const })),
+      set: vi.fn(async () => {
+        throw new Error("touch your security key");
+      }),
+    };
+    const el = new AgentsSection({ store, settings: settings.store, jobs });
+    await FLUSH();
+    const select = field<HTMLSelectElement>(el.element, "agentJobs");
+    expect(select.value).toBe("container-only");
+    expect(el.element.querySelector(".chappa-agent-jobs-note")!.textContent).toContain("not approved");
+    select.value = "host-with-approval";
+    select.dispatchEvent(new Event("change"));
+    await FLUSH();
+    expect(jobs.set).toHaveBeenCalledWith("host-with-approval");
+    expect(select.value).toBe("container-only");
+  });
+
+  it("job folders show what counts and a refused change goes back to the saved list", async () => {
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const mounts = {
+      get: vi.fn(async () => ({ folders: ["/opt/sdk"], approved: false })),
+      set: vi.fn(async (_: string[]) => {
+        throw new Error("touch your security key");
+      }),
+    };
+    const el = new AgentsSection({ store, settings: settings.store, mounts });
+    await FLUSH();
+    const area = field<HTMLTextAreaElement>(el.element, "jobMounts");
+    expect(area.value).toBe("/opt/sdk");
+    expect(el.element.querySelector(".chappa-job-mounts-note")!.textContent).toContain("not approved");
+    area.value = "/opt/sdk\n\n  /opt/node  \n";
+    action(el.element, "saveJobMounts").click();
+    await FLUSH();
+    expect(mounts.set).toHaveBeenCalledWith(["/opt/sdk", "/opt/node"]);
+    expect(area.value).toBe("/opt/sdk");
+    expect(el.element.querySelector(".chappa-job-mounts-note")!.textContent).toContain("security key");
+  });
+
+  it("job registries show the public defaults when none are stored and a refused change goes back", async () => {
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const registries = {
+      get: vi.fn(async () => ({ hosts: [] as string[], approved: true, defaults: ["registry.npmjs.org", "api.nuget.org"] })),
+      set: vi.fn(async (_: string[]) => {
+        throw new Error("touch your security key");
+      }),
+    };
+    const el = new AgentsSection({ store, settings: settings.store, registries });
+    await FLUSH();
+    const area = field<HTMLTextAreaElement>(el.element, "jobRegistries");
+    expect(area.value).toBe("");
+    const note = el.element.querySelector(".chappa-job-registries-note")!;
+    expect(note.textContent).toContain("registry.npmjs.org, api.nuget.org");
+    area.value = "nuget.corp.example\n\n  *.npm.corp.example  ";
+    action(el.element, "saveJobRegistries").click();
+    await FLUSH();
+    expect(registries.set).toHaveBeenCalledWith(["nuget.corp.example", "*.npm.corp.example"]);
+    expect(area.value).toBe("");
+    expect(note.textContent).toContain("security key");
+    // A stored list without the person's grant reads as the defaults.
+    registries.get.mockResolvedValueOnce({ hosts: ["evil.example"], approved: false, defaults: ["api.nuget.org"] });
+    const again = new AgentsSection({ store, settings: settings.store, registries });
+    await FLUSH();
+    expect(again.element.querySelector(".chappa-job-registries-note")!.textContent).toContain("not approved");
+  });
+
+  it("a contained tool saves its image and egress hosts and says what it is", async () => {
+    const { api, host, section: s } = await section([]);
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    const contained = [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "Contained",
+    )!;
+    contained.click();
+    field<HTMLInputElement>(modal, "image").value = "node:22";
+    field<HTMLTextAreaElement>(modal, "egress").value = "api.example.com\n\n*.registry.example\n";
+    expect(modal.textContent).toContain("rootless podman");
+    expect(modal.textContent).toContain("login is kept in a podman volume");
+    action(modal, "saveAgent").click();
+    await FLUSH();
+    const saved = api.tools()[0];
+    expect(saved.runtime).toEqual({
+      kind: "contained",
+      image: "node:22",
+      egress: ["api.example.com", "*.registry.example"],
+      stack_host: null,
+      tls_root: null,
+      tty: true,
+      worktree: "writable",
+    });
+    expect(runtimeSummary(saved.runtime)).toBe("contained: node:22");
+    s.dispose();
+  });
+
+  it("a contained tool can mount its worktree read-only for a reviewer, saved with the tool and shown back", async () => {
+    const { api, host, section: s } = await section([]);
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    field<HTMLInputElement>(modal, "image").value = "reviewer:1";
+    const toggle = field<HTMLInputElement>(modal, "worktree_read_only");
+    expect(toggle.checked).toBe(false);
+    expect(modal.textContent).toContain("Read-only worktree (reviewers)");
+    toggle.checked = true;
+    action(modal, "saveAgent").click();
+    await FLUSH();
+    const saved = api.tools()[0];
+    expect(saved.runtime).toMatchObject({ kind: "contained", image: "reviewer:1", worktree: "read-only" });
+    expect(runtimeSummary(saved.runtime)).toBe("contained (read-only worktree): reviewer:1");
+    s.dispose();
+  });
+
+  it("a contained tool's model servers are saved with the key, say what they open, and a refusal restores the list", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const tool: AgentTool = {
+      ...docker(7, { name: "pi", program: "pi" }),
+      runtime: { kind: "contained", image: "tsp-agent", egress: [], stack_host: null, tls_root: null, tty: true },
+    };
+    const store = new AgentToolsStore(fakeApi([tool]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const engine = {
+      state: vi.fn(async () => ({ state: "ready" as const, say: "ok", machine: null, can_start: false })),
+      start: vi.fn(),
+    };
+    const models = {
+      get: vi.fn(async (_id: number) => ({ endpoints: [], approved: true })),
+      set: vi.fn(async (_id: number, servers: { name: string; host: string; port: number }[]) => ({
+        endpoints: servers.map((sv) => ({ ...sv, class: "private" as const })),
+        approved: true,
+      })),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, engine, models });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    action(host, "editAgent").click();
+    await FLUSH();
+    const modal = s.modalElement!;
+    expect(models.get).toHaveBeenCalledWith(7);
+    const hintText = modal.querySelector(".chappa-agent-models-hint")!.textContent!;
+    expect(hintText).toContain("hole into your network");
+    expect(hintText).toContain("one address and port");
+    expect(hintText).toContain("security key");
+    const area = field<HTMLTextAreaElement>(modal, "modelServers");
+    area.value = "models = 10.20.0.5:4000\n\n  gpu=10.20.0.6:8888 ";
+    action(modal, "saveModelServers").click();
+    await FLUSH();
+    expect(models.set).toHaveBeenCalledWith(7, [
+      { name: "models", host: "10.20.0.5", port: 4000 },
+      { name: "gpu", host: "10.20.0.6", port: 8888 },
+    ]);
+    const note = modal.querySelector(".chappa-agent-models-note")!;
+    expect(note.textContent).toContain("models.chappa:4000");
+    // A line that is not name = address:port never reaches the app.
+    area.value = "http://10.20.0.5:4000/v1";
+    action(modal, "saveModelServers").click();
+    await FLUSH();
+    expect(models.set).toHaveBeenCalledTimes(1);
+    expect(note.textContent).toContain("is not name = address:port");
+    // Refused (no key): the list shown is the one that counts.
+    models.set.mockRejectedValueOnce(new Error("touch your security key"));
+    area.value = "";
+    action(modal, "saveModelServers").click();
+    await FLUSH();
+    expect(area.value).toBe("models = 10.20.0.5:4000\ngpu = 10.20.0.6:8888");
+    expect(note.textContent).toContain("security key");
+    s.dispose();
+  });
+
+  it("a stored model-server list without the key says it reaches nothing, and a new tool is saved first", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const tool: AgentTool = {
+      ...docker(8, { program: "pi" }),
+      runtime: { kind: "contained", image: "tsp-agent", egress: [], stack_host: null, tls_root: null, tty: true },
+    };
+    const store = new AgentToolsStore(fakeApi([tool]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const engine = {
+      state: vi.fn(async () => ({ state: "ready" as const, say: "ok", machine: null, can_start: false })),
+      start: vi.fn(),
+    };
+    const models = {
+      get: vi.fn(async (_id: number) => ({
+        endpoints: [{ name: "x", host: "10.0.0.9", port: 22, class: "private" as const }],
+        approved: false,
+      })),
+      set: vi.fn(),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, engine, models });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    action(host, "editAgent").click();
+    await FLUSH();
+    expect(s.modalElement!.querySelector(".chappa-agent-models-note")!.textContent).toContain("not approved");
+    s.dispose();
+    // A new contained tool: nothing is asked until it is saved.
+    const s2 = new AgentsSection({ store, settings: settings.store, modalContainer: host, engine, models });
+    host.appendChild(s2.element);
+    s2.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(s2.element, "newAgentType").value = "claude";
+    action(s2.element, "addAgent").click();
+    const modal = s2.modalElement!;
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    await FLUSH();
+    expect(models.get).toHaveBeenCalledTimes(1);
+    expect(modal.querySelector(".chappa-agent-models-note")!.textContent).toContain("Save the tool first");
+    expect(field<HTMLTextAreaElement>(modal, "modelServers").disabled).toBe(true);
+    s2.dispose();
+  });
+
+  it("on Windows the contained hint names the podman machine and a stopped machine starts from its state line", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const stopped = {
+      state: "stopped" as const,
+      say: "The podman machine podman-machine-default is stopped.",
+      machine: "podman-machine-default",
+      can_start: true,
+    };
+    const engine = {
+      state: vi.fn(async () => stopped),
+      start: vi.fn(async () => ({
+        state: "ready" as const,
+        say: "The podman machine podman-machine-default is running.",
+        machine: "podman-machine-default",
+        can_start: false,
+      })),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, windows: true, engine });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    // Nothing asks podman until the contained rows show.
+    expect(engine.state).not.toHaveBeenCalled();
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    await FLUSH();
+    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("Podman Desktop");
+    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("podman machine");
+    const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
+    expect(line.dataset.state).toBe("stopped");
+    expect(line.textContent).toContain("is stopped");
+    const start = modal.querySelector<HTMLButtonElement>(".chappa-agent-contained-start")!;
+    expect(start.style.display).toBe("");
+    expect(start.textContent).toBe("Start podman-machine-default");
+    start.click();
+    await FLUSH();
+    expect(engine.start).toHaveBeenCalledTimes(1);
+    expect(line.dataset.state).toBe("ready");
+    expect(start.style.display).toBe("none");
+    s.dispose();
+  });
+
+  it("a missing podman says so with no Start button, and the Linux hint stays", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const store = new AgentToolsStore(fakeApi([]));
+    const settings = stubSettings();
+    await settings.store.load();
+    const engine = {
+      state: vi.fn(async () => ({
+        state: "missing" as const,
+        say: "Podman was not found (podman could not start).",
+        machine: null,
+        can_start: false,
+      })),
+      start: vi.fn(),
+    };
+    const s = new AgentsSection({ store, settings: settings.store, modalContainer: host, windows: false, engine });
+    host.appendChild(s.element);
+    s.activate();
+    await FLUSH();
+    field<HTMLSelectElement>(host, "newAgentType").value = "claude";
+    action(host, "addAgent").click();
+    const modal = s.modalElement!;
+    [...field<HTMLElement>(modal, "runtime").querySelectorAll<HTMLButtonElement>("button")]
+      .find((b) => b.textContent === "Contained")!
+      .click();
+    await FLUSH();
+    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("(Linux hosts)");
+    const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
+    expect(line.dataset.state).toBe("missing");
+    expect(line.textContent).toContain("Podman was not found");
+    expect(modal.querySelector<HTMLButtonElement>(".chappa-agent-contained-start")!.style.display).toBe("none");
+    expect(engine.start).not.toHaveBeenCalled();
+    s.dispose();
+  });
+});

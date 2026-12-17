@@ -523,6 +523,39 @@ const TOOL_ROUTES: &[ToolRoute] = &[
         &[("POST", "/todos/{rid}/delete")],
         &["todo_id"],
     ),
+    ("list_broker_services", &[("GET", "/broker/services")], &[]),
+    ("broker_call", &[("POST", "/broker/call")], &[]),
+    (
+        "broker_call_result",
+        &[("GET", "/broker/calls/{name}")],
+        &["id"],
+    ),
+    ("list_stack_jobs", &[("GET", "/stack/jobs")], &[]),
+    ("run_stack_job", &[("POST", "/stack/jobs")], &[]),
+    ("get_stack_job", &[("GET", "/stack/jobs/{name}")], &["id"]),
+    (
+        "get_stack_job_log",
+        &[("GET", "/stack/jobs/{name}/log")],
+        &["id"],
+    ),
+    (
+        "get_stack_job_file",
+        &[("GET", "/stack/jobs/{name}/file")],
+        &["id"],
+    ),
+    (
+        "cancel_stack_job",
+        &[("POST", "/stack/jobs/{name}/cancel")],
+        &["id"],
+    ),
+];
+
+/// Route fields a tool leaves out on purpose because the route refuses
+/// them from an agent token: offering them would only produce a 403.
+const PERSON_ONLY_FIELDS: &[(&str, &[&str])] = &[
+    // A job runs from the asking agent's own worktree; naming another
+    // folder is the person's only.
+    ("run_stack_job", &["path"]),
 ];
 
 /// Each MCP tool's schema lists exactly the fields of the route(s) it
@@ -554,6 +587,14 @@ fn every_mcp_tool_offers_exactly_the_fields_of_its_route() {
                     panic!("`{name}` maps to {method} {path}, which is not a route")
                 });
             takes.extend(route.fields.iter().map(|f| f.trim_end_matches('?')));
+        }
+        if let Some((_, left_out)) = PERSON_ONLY_FIELDS.iter().find(|(t, _)| *t == name) {
+            for field in *left_out {
+                assert!(
+                    takes.remove(field),
+                    "`{name}` leaves out `{field}`, which its route does not take"
+                );
+            }
         }
         assert_eq!(
             offered, takes,

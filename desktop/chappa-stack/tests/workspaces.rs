@@ -1226,6 +1226,7 @@ fn the_manifest_offers_start_work_on_every_work_row_or_the_listed_sources() {
             "ownerUpdates": "/api/work/owner",
             "actions": "/api/actions",
             "jobs": "/api/jobs/{id}",
+            "gatewayPorts": "/api/gateway-ports",
             "linkHosts": ["127.0.0.1:*", "localhost:*"],
         })
     );

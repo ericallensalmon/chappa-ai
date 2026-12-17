@@ -472,7 +472,7 @@ describe("SettingsPane — full-window layout", () => {
     expect(pane.element.style.overflow).toBe("hidden");
     // One panel per tab, each with at least one section.
     const panels = [...column.querySelectorAll<HTMLElement>(".chappa-settings-panel")];
-    expect(panels.map((p) => p.dataset.tab)).toEqual(["terminal", "appearance", "agents", "sources", "security", "timers", "about"]);
+    expect(panels.map((p) => p.dataset.tab)).toEqual(["terminal", "appearance", "agents", "sources", "security", "credentials", "timers", "about"]);
     for (const p of panels) expect(p.querySelectorAll(".chappa-settings-section").length).toBeGreaterThan(0);
     pane.dispose();
   });
@@ -564,14 +564,14 @@ describe("SettingsPane — tabs", () => {
   it("shows Terminal first and exactly one tab's panel at a time", async () => {
     localStorage.removeItem(TAB_KEY);
     const { pane } = await makePane();
-    expect(tabs(pane).map((t) => t.textContent)).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Timers", "About"]);
+    expect(tabs(pane).map((t) => t.textContent)).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Credentials", "Timers", "About"]);
     expect(pane.activeTab).toBe("terminal");
     expect(visiblePanels(pane)).toEqual(["terminal"]);
-    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false", "false"]);
+    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false", "false", "false"]);
     tabs(pane)[2].click();
     expect(pane.activeTab).toBe("agents");
     expect(visiblePanels(pane)).toEqual(["agents"]);
-    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "false", "true", "false", "false", "false", "false"]);
+    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "false", "true", "false", "false", "false", "false", "false"]);
     // The timer knobs live on their own tab, not under Agents.
     expect(pane.element.querySelector('[data-tab="timers"] [data-setting="timerConfirmMs"]')).not.toBeNull();
     expect(pane.element.querySelector('[data-tab="agents"] [data-setting="timerConfirmMs"]')).toBeNull();
@@ -605,6 +605,8 @@ describe("SettingsPane — tabs", () => {
     key("ArrowRight");
     expect(pane.activeTab).toBe("security");
     key("ArrowRight");
+    expect(pane.activeTab).toBe("credentials");
+    key("ArrowRight");
     key("ArrowRight");
     key("ArrowRight"); // wraps
     expect(pane.activeTab).toBe("terminal");
@@ -620,7 +622,7 @@ describe("SettingsPane — tabs", () => {
   it("remembers the last tab across panes, and a bogus stored value falls back to Terminal", async () => {
     localStorage.removeItem(TAB_KEY);
     const first = await makePane();
-    tabs(first.pane)[5].click();
+    tabs(first.pane)[6].click();
     expect(localStorage.getItem(TAB_KEY)).toBe("timers");
     first.pane.dispose();
     const second = await makePane();
@@ -675,7 +677,7 @@ describe("SettingsPane — Projects tab", () => {
     localStorage.removeItem(TAB_KEY);
     const bare = await makePane();
     expect([...bare.pane.element.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-      "Terminal", "Appearance", "Agents", "Sources", "Security", "Timers", "About",
+      "Terminal", "Appearance", "Agents", "Sources", "Security", "Credentials", "Timers", "About",
     ]);
     bare.pane.dispose();
 
@@ -684,7 +686,7 @@ describe("SettingsPane — Projects tab", () => {
     const pane = new SettingsPane({ store: harness.store, projects: adapter() });
     pane.open("projects");
     expect([...pane.element.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-      "Terminal", "Appearance", "Projects", "Agents", "Sources", "Security", "Timers", "About",
+      "Terminal", "Appearance", "Projects", "Agents", "Sources", "Security", "Credentials", "Timers", "About",
     ]);
     expect(pane.activeTab).toBe("projects");
     const rows = [...pane.element.querySelectorAll<HTMLElement>('[data-tab="projects"] .chappa-projects-row')];
@@ -1029,6 +1031,52 @@ describe("SettingsPane — sidebar parts", () => {
     expect(active(control(pane, "sidebarShows"))).toBe("Workspace only");
     expect(active(control(pane, "sidebarOrder"))).toBe("Workspace on top");
     expect(control(pane, "sidebarOrder").closest<HTMLElement>(".chappa-settings-row")!.style.display).toBe("none");
+    pane.dispose();
+  });
+});
+
+describe("SettingsPane — layout", () => {
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  const options = (el: HTMLElement): HTMLButtonElement[] => [...el.querySelectorAll<HTMLButtonElement>("button")];
+  const active = (el: HTMLElement): string | undefined =>
+    options(el).find((b) => b.classList.contains("active"))?.textContent ?? undefined;
+
+  it("saves the icon bar's edge and the sidebar's side", async () => {
+    const { pane, harness } = await makePane();
+    const bar = control<HTMLElement>(pane, "navBarPosition");
+    const side = control<HTMLElement>(pane, "sidebarSide");
+    expect(bar.closest('[data-tab="appearance"]')).not.toBeNull();
+    expect(options(bar).map((b) => b.textContent)).toEqual(["Left", "Right", "Top", "Bottom"]);
+    expect(options(side).map((b) => b.textContent)).toEqual(["Left", "Right"]);
+    expect(active(bar)).toBe("Left");
+    expect(active(side)).toBe("Left");
+    options(bar)[2].click();
+    await flush();
+    expect(harness.store.get().navBarPosition).toBe("top");
+    expect(harness.api.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({ navBarPosition: "top" }));
+    options(side)[1].click();
+    await flush();
+    expect(harness.store.get().sidebarSide).toBe("right");
+    expect(active(side)).toBe("Right");
+    pane.dispose();
+  });
+
+  it("Reset layout puts every layout setting back and leaves the rest", async () => {
+    const { pane, harness } = await makePane({
+      navBarPosition: "bottom",
+      sidebarSide: "right",
+      sidebarWidth: 420,
+      sidebarSectionOrder: ["project.agents"],
+      activeRows: 8,
+    });
+    expect(active(control(pane, "navBarPosition"))).toBe("Bottom");
+    expect(active(control(pane, "sidebarSide"))).toBe("Right");
+    pane.element.querySelector<HTMLButtonElement>('[data-action="resetLayout"]')!.click();
+    await flush();
+    const s = harness.store.get();
+    expect([s.navBarPosition, s.sidebarSide, s.sidebarWidth, s.sidebarSectionOrder]).toEqual(["left", "left", 260, []]);
+    expect(s.activeRows).toBe(8);
+    expect(active(control(pane, "navBarPosition"))).toBe("Left");
     pane.dispose();
   });
 });

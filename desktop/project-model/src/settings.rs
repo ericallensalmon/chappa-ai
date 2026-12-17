@@ -251,6 +251,16 @@ pub const ACTIVE_ROWS_RANGE: (u8, u8) = (2, 20);
 fn default_active_rows() -> u8 {
     5
 }
+/// The sidebar's width in CSS px. The upper bound only stops a hand edit
+/// from storing nonsense; the webview also keeps the sidebar to half the
+/// window, which only it can measure.
+pub const SIDEBAR_WIDTH_RANGE: (u16, u16) = (200, 2000);
+/// The sidebar width before anyone drags its edge.
+pub const DEFAULT_SIDEBAR_WIDTH: u16 = 260;
+/// The most section ids the remembered sidebar order keeps, and the longest
+/// id: far more than the sidebar has, so only a hand edit hits either.
+pub const SIDEBAR_SECTION_ORDER_MAX: usize = 64;
+pub const SIDEBAR_SECTION_ID_MAX_CHARS: usize = 64;
 fn default_command_stop_grace_s() -> u32 {
     3
 }
@@ -559,6 +569,99 @@ impl<'de> Deserialize<'de> for SidebarOrder {
     }
 }
 
+/// `nav_bar_position` — which window edge the icon bar (the view tabs, the
+/// gear and the bell) sits on. At the top or bottom it lays its tabs out in
+/// a row. FRONTEND-ONLY consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavBarPosition {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl NavBarPosition {
+    /// Lenient parse: anything but the four known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for NavBarPosition {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
+/// `sidebar_side` — which side of the terminals the sidebar sits on.
+/// FRONTEND-ONLY consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl SidebarSide {
+    /// Lenient parse: anything but the two known words is the default.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Same lenient rule as [`ClipboardWrites`].
+impl<'de> Deserialize<'de> for SidebarSide {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
+/// `sidebar_width` on the wire: a number (clamped later by `normalize`);
+/// anything else (a hand edit) loads as the default instead of failing the
+/// whole file.
+fn deserialize_sidebar_width<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(n) = value.as_f64().filter(|n| n.is_finite()) else {
+        return Ok(DEFAULT_SIDEBAR_WIDTH);
+    };
+    let (lo, hi) = SIDEBAR_WIDTH_RANGE;
+    Ok(n.round().clamp(f64::from(lo), f64::from(hi)) as u16)
+}
+
+/// `sidebar_section_order` on the wire: a list of section ids. Entries that
+/// are not strings are dropped, and anything but a list loads as empty (the
+/// default order), so a hand edit never fails the whole file.
+fn deserialize_section_order<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// `command_activity_notice` on the wire: a bad value (a hand edit) loads as
 /// the default, `prompts`, instead of failing the whole file.
 fn deserialize_activity_notice<'de, D: serde::Deserializer<'de>>(
@@ -766,6 +869,21 @@ pub struct Settings {
     /// the default. FRONTEND-ONLY consumer.
     #[serde(deserialize_with = "deserialize_default_true")]
     pub sidebar_hide_idle_projects: bool,
+    /// Which window edge the icon bar sits on. FRONTEND-ONLY consumer.
+    pub nav_bar_position: NavBarPosition,
+    /// Which side of the terminals the sidebar sits on. FRONTEND-ONLY
+    /// consumer.
+    pub sidebar_side: SidebarSide,
+    /// The sidebar's width in CSS px, set by dragging its inner edge.
+    /// FRONTEND-ONLY consumer.
+    #[serde(deserialize_with = "deserialize_sidebar_width")]
+    pub sidebar_width: u16,
+    /// The order the sidebar's sections were dragged into, as section ids.
+    /// Empty = the built-in order. The webview drops ids it does not know
+    /// and puts sections missing from the list at their built-in place.
+    /// FRONTEND-ONLY consumer.
+    #[serde(deserialize_with = "deserialize_section_order")]
+    pub sidebar_section_order: Vec<String>,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -825,6 +943,10 @@ impl Default for Settings {
             sidebar_shows: SidebarShows::default(),
             sidebar_order: SidebarOrder::default(),
             sidebar_hide_idle_projects: true,
+            nav_bar_position: NavBarPosition::default(),
+            sidebar_side: SidebarSide::default(),
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            sidebar_section_order: Vec::new(),
         }
     }
 }
@@ -898,6 +1020,19 @@ impl Settings {
         self.active_rows = self
             .active_rows
             .clamp(ACTIVE_ROWS_RANGE.0, ACTIVE_ROWS_RANGE.1);
+        self.sidebar_width = self
+            .sidebar_width
+            .clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1);
+        // Section ids are short words; a duplicate or an oversized entry is
+        // a hand edit and is dropped rather than carried along.
+        let mut seen = std::collections::HashSet::new();
+        self.sidebar_section_order.retain(|id| {
+            !id.is_empty()
+                && id.chars().count() <= SIDEBAR_SECTION_ID_MAX_CHARS
+                && seen.insert(id.clone())
+        });
+        self.sidebar_section_order
+            .truncate(SIDEBAR_SECTION_ORDER_MAX);
         for grace in [
             &mut self.command_stop_grace_s,
             &mut self.job_stop_grace_s,
@@ -1510,6 +1645,107 @@ mod tests {
         assert_eq!(
             s.font_size, 16,
             "a bad sidebar value must not reset other fields"
+        );
+    }
+
+    /// The window layout: icon bar on the left, sidebar on the left at its
+    /// built-in width and order by default; each known word round-trips, a
+    /// width is clamped, and a bad value of any of them loads as its default
+    /// without resetting anything else.
+    #[test]
+    fn window_layout_defaults_parse_clamp_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!(d.nav_bar_position, NavBarPosition::Left);
+        assert_eq!(d.sidebar_side, SidebarSide::Left);
+        assert_eq!(d.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+        assert!(d.sidebar_section_order.is_empty());
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["navBarPosition"], "left");
+        assert_eq!(json["sidebarSide"], "left");
+        assert_eq!(json["sidebarWidth"], 260);
+        assert_eq!(json["sidebarSectionOrder"], serde_json::json!([]));
+        for (word, want) in [
+            ("left", NavBarPosition::Left),
+            ("right", NavBarPosition::Right),
+            ("top", NavBarPosition::Top),
+            ("bottom", NavBarPosition::Bottom),
+        ] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "navBarPosition": word })).unwrap();
+            assert_eq!(s.nav_bar_position, want);
+            assert_eq!(serde_json::to_value(&s).unwrap()["navBarPosition"], word);
+        }
+        for (word, want) in [("left", SidebarSide::Left), ("right", SidebarSide::Right)] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "sidebarSide": word })).unwrap();
+            assert_eq!(s.sidebar_side, want);
+            assert_eq!(serde_json::to_value(&s).unwrap()["sidebarSide"], word);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"navBarPosition": "top", "sidebarSide": "right", "sidebarWidth": 333,
+                "sidebarSectionOrder": ["project.agents", 7, "project.agents", "", "workspace.active"]}"#,
+        )
+        .unwrap();
+        let mut store = SettingsStore::new(path.clone());
+        let s = store.get().clone();
+        assert_eq!(s.nav_bar_position, NavBarPosition::Top);
+        assert_eq!(s.sidebar_side, SidebarSide::Right);
+        assert_eq!(s.sidebar_width, 333);
+        assert_eq!(
+            s.sidebar_section_order,
+            vec!["project.agents".to_owned(), "workspace.active".to_owned()],
+            "non-strings, blanks and repeats are dropped"
+        );
+        store.set(s.clone()).unwrap();
+        let again = SettingsStore::new(path.clone()).get().clone();
+        assert_eq!(again.nav_bar_position, NavBarPosition::Top);
+        assert_eq!(again.sidebar_side, SidebarSide::Right);
+        assert_eq!(again.sidebar_width, 333);
+        assert_eq!(again.sidebar_section_order, s.sidebar_section_order);
+
+        for (width, want) in [
+            (serde_json::json!(10), SIDEBAR_WIDTH_RANGE.0),
+            (serde_json::json!(99999), SIDEBAR_WIDTH_RANGE.1),
+            (serde_json::json!(300.4), 300),
+            (serde_json::json!("wide"), DEFAULT_SIDEBAR_WIDTH),
+            (serde_json::json!(null), DEFAULT_SIDEBAR_WIDTH),
+        ] {
+            let s: Settings =
+                serde_json::from_value(serde_json::json!({ "sidebarWidth": width })).unwrap();
+            assert_eq!(s.sidebar_width, want, "{width}");
+        }
+
+        fs::write(
+            &path,
+            r#"{"fontSize": 16, "navBarPosition": "diagonal", "sidebarSide": 2,
+                "sidebarWidth": "wide", "sidebarSectionOrder": "project.agents"}"#,
+        )
+        .unwrap();
+        let s = SettingsStore::new(path.clone()).get().clone();
+        assert_eq!(s.nav_bar_position, NavBarPosition::Left);
+        assert_eq!(s.sidebar_side, SidebarSide::Left);
+        assert_eq!(s.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+        assert!(s.sidebar_section_order.is_empty());
+        assert_eq!(
+            s.font_size, 16,
+            "a bad layout value must not reset other fields"
+        );
+
+        let mut long = Settings {
+            sidebar_section_order: (0..100).map(|i| format!("s{i}")).collect(),
+            ..Settings::default()
+        };
+        long.sidebar_section_order
+            .insert(0, "x".repeat(SIDEBAR_SECTION_ID_MAX_CHARS + 1));
+        long.normalize();
+        assert_eq!(long.sidebar_section_order.len(), SIDEBAR_SECTION_ORDER_MAX);
+        assert_eq!(
+            long.sidebar_section_order[0], "s0",
+            "the oversized id is dropped"
         );
     }
 

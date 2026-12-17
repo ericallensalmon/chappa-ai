@@ -238,6 +238,14 @@ pub fn common_dir(repo: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The git folder a linked worktree's `.git` file names (its own folder
+/// under the clone's `worktrees/`), read from the file. Check the link
+/// with [`check_worktree_link`] before trusting the answer: the file is
+/// written by whatever works in the worktree.
+pub fn linked_git_dir(worktree: &Path) -> Option<PathBuf> {
+    gitdir_of(&worktree.join(".git"), worktree)
+}
+
 /// The folder a `gitdir: <path>` file names, relative paths against `base`.
 fn gitdir_of(file: &Path, base: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(file).ok()?;

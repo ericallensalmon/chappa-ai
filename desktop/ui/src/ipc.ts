@@ -317,6 +317,22 @@ export type AgentRuntimeDto =
       tty?: boolean;
       /** Shared across every tool naming this container. */
       max_busy_in_container?: number | null;
+    }
+  | {
+      /** A new rootless podman container per spawn: only the worktree
+       *  mounted, an internal network behind the app's gateway. */
+      kind: "contained";
+      image: string;
+      /** Hosts the gateway's proxy reaches (model API, package registries). */
+      egress?: string[];
+      /** The stack's hostname, resolved to the gateway inside. */
+      stack_host?: string | null;
+      /** The stack's TLS root certificate (never its key). */
+      tls_root?: string | null;
+      tty?: boolean;
+      /** How the agent's worktree is mounted (default `writable`);
+       *  `read-only` for a reviewer that only reads the code. */
+      worktree?: "writable" | "read-only";
     };
 
 /**
@@ -1238,6 +1254,18 @@ export interface SettingsDto {
    *  needing attention, plus the selected one; the rest fold behind an
    *  "N idle projects" line. Default true. FRONTEND-ONLY consumer. */
   sidebarHideIdleProjects: boolean;
+  /** Which window edge the icon bar sits on (default "left"); at the top
+   *  or bottom its tabs run in a row. FRONTEND-ONLY consumer. */
+  navBarPosition: NavBarPosition;
+  /** Which side of the terminals the sidebar sits on (default "left").
+   *  FRONTEND-ONLY consumer. */
+  sidebarSide: SidebarSide;
+  /** The sidebar's width in CSS px (200..=2000, default 260; the webview
+   *  also keeps it to half the window). FRONTEND-ONLY consumer. */
+  sidebarWidth: number;
+  /** The sidebar's sections in the order they were dragged into, as
+   *  section ids; empty = the built-in order. FRONTEND-ONLY consumer. */
+  sidebarSectionOrder: string[];
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;
@@ -1351,6 +1379,8 @@ export type ThemeChoice = "dark" | "light" | "system";
 export type Density = "comfortable" | "compact";
 export type SidebarShows = "both" | "projects" | "workspace";
 export type SidebarOrder = "projects-first" | "workspace-first";
+export type NavBarPosition = "left" | "right" | "top" | "bottom";
+export type SidebarSide = "left" | "right";
 
 // --- appearance -------------------------------------------------------------
 
@@ -1705,17 +1735,74 @@ export interface PromptCommandDto {
   source?: boolean;
   /** For a source: how it will be held to what is trusted. */
   hold?: string;
+  /** Where it sits, outermost first (`stack app`, `db`, `job build`);
+   *  absent for a file's own command. */
+  path?: string[];
+  /** How and when it runs, in a few words beside its path. */
+  qualifier?: string;
+  /** Its single-valued settings by name, values as written. */
+  fields?: PromptFieldDto[];
 }
+
+/** One named setting of a trust card. */
+export interface PromptFieldDto {
+  name: string;
+  value: string;
+}
+
+/** How a covered path changed since it was trusted. */
+export type FileChangeKind = "changed" | "added" | "removed" | "newlyNamed" | "noLongerNamed";
 
 /** One group of files a trust covers by content (or only lists). */
 export interface FilesSummaryDto {
   what: string;
   partOfTrust: boolean;
   total: number;
-  changes?: { text: string; files?: string[] }[];
+  /** What changed since it was last trusted; a changed file outside an
+   *  installed package carries its line diff. */
+  changes?: {
+    text: string;
+    files?: string[];
+    diff?: FileDiffDto;
+    /** The change as data (absent for a package's row): the path as the
+     *  file list keys it, the kind of change, and its line counts. */
+    change?: { path: string; kind: FileChangeKind; added?: number; removed?: number };
+  }[];
   files?: string[];
   packages?: string[];
   refusal?: string;
+}
+
+/** A changed file's line changes. Every text is the file's own, raw. */
+export interface FileDiffDto {
+  hunks?: { lines: DiffLineDto[] }[];
+  /** Only the added lines are known: no usable copy of the trusted text. */
+  addedOnly?: boolean;
+  /** Changed lines not shown (past the caps). */
+  hidden?: number;
+  /** Why the diff is partial or absent. */
+  notes?: string[];
+}
+
+export interface DiffLineDto {
+  kind: "context" | "added" | "removed";
+  /** Its number in the trusted text. */
+  old?: number;
+  /** Its number in the current text. */
+  new?: number;
+  text: string;
+  /** Characters of the line not sent. */
+  cut?: number;
+}
+
+/** A note a trust prompt shows as it is (`warn` for a refusal). A note
+ *  about a file the trust covers by content carries the file's text apart
+ *  from its explanation: every line added when nothing was trusted before
+ *  (`new`), the changed lines (`changed`), or the text as trusted (`same`). */
+export interface PromptNoteDto {
+  warn: boolean;
+  text: string;
+  file?: { kind: "new" | "changed" | "same"; diff: FileDiffDto };
 }
 
 /** A stack runner of a file and the definition it serves. */
@@ -1732,14 +1819,29 @@ export type PreviousDto<T> = { state: "first" } | { state: "unrecorded" } | { st
 
 /** A project file's or the workspace file's trust prompt. */
 export interface TrustPromptData {
-  kind: "project" | "workspace";
+  kind: "project" | "workspace" | "agentFiles";
   /** The folder the file belongs to. */
   root: string;
   commands: PromptCommandDto[];
   stacks?: StackRunnerDto[];
   files?: FilesSummaryDto[];
-  notes?: { warn: boolean; text: string }[];
-  previous: PreviousDto<{ commands: PromptCommandDto[] }>;
+  notes?: PromptNoteDto[];
+  previous: PreviousDto<PromptContentDto>;
+  /** The file's own line changes since it was last trusted, or why they
+   *  cannot be shown (absent at a first trust or when the file itself is
+   *  the text that was trusted). */
+  fileText?: { file: string; diff: FileDiffDto };
+  /** Several files' texts: each in full at a first trust (or when it cannot
+   *  be read for what it runs), else its changed lines. */
+  fileTexts?: { file: string; diff: FileDiffDto }[];
+}
+
+/** What was kept when a file's content was last trusted. `stacks` and
+ *  `files` are absent in a record kept before they were. */
+export interface PromptContentDto {
+  commands: PromptCommandDto[];
+  stacks?: StackRunnerDto[];
+  files?: { what: string; partOfTrust: boolean; files: string[] }[];
 }
 
 export function projectTrustPrompt(id: number): Promise<TrustPromptDto> {
@@ -2263,6 +2365,9 @@ export interface SourceHoldDto {
   refusal?: string;
   /** The whole explanation as text, for the exact details. */
   exact: string;
+  /** `folder`: build output folders left out of the trust (a Cargo
+   *  `target` beside its `Cargo.toml`). Absent from older builds. */
+  skippedBuildOutput?: string[];
 }
 
 /** What was kept of a source's prompt when it was trusted. */
@@ -2353,6 +2458,9 @@ export interface SourceDto {
    *  other rows' text link. Absent or null when it declares none, and from
    *  listings of older builds. */
   issueKeys?: SourceIssueKeysDto | null;
+  /** While a launched source is starting and has not answered its identity
+   *  check: since when (epoch ms). Absent from older builds. */
+  waitingSinceMs?: number | null;
 }
 
 /** A source's issue-key rule: a pattern in the small key grammar and the
@@ -2373,7 +2481,10 @@ export interface SourceJobDto {
   view: string;
   key: string | null;
   startedUtc: string;
-  state: "running" | "done" | "failed" | "lost" | string;
+  /** `warnings`: done, but something its source named did not apply (a
+   *  data seed that failed); the stack is as asked. Never shown as a plain
+   *  success. */
+  state: "running" | "done" | "warnings" | "failed" | "lost" | string;
   /** True when the job's CLI runs in a pane of this app. */
   run: boolean;
   termId: number | null;
@@ -2714,6 +2825,10 @@ export interface GatePendingDto {
   /** Not started in the app's window: it waits for Approve. */
   waitsForApprove: boolean;
   ageSecs: number;
+  /** The in-app text while the system dialog for this request is open:
+   *  only what can answer it, and the PIN when it asks for one. Absent from
+   *  an older backend: the status's prompt stands in. */
+  prompt?: string;
 }
 
 export interface GateKeyDto {
@@ -2737,12 +2852,19 @@ export interface GateStatusDto {
   keys: GateKeyDto[];
   touchWindowMinutes: number;
   requireSecurityKey: boolean;
+  /** Every approval asks for the key's PIN, not only security changes.
+   *  Absent from an older backend: read as false. */
+  pinAlways?: boolean;
   windowSecsLeft: number | null;
   pending: GatePendingDto[];
   /** Which platform's options and words apply. */
   platform: "windows" | "macos" | "linux" | "other";
-  /** The in-app text while the system dialog is open. */
+  /** The in-app text while the system dialog is open for an everyday
+   *  approval, naming only the registered keys that can answer. */
   prompt: string;
+  /** The same for a change of the gate (keys, settings, off), which asks a
+   *  security key for its PIN too. Absent from an older backend. */
+  changePrompt?: string;
   /** The administrator's command that turns the gate off for this machine
    *  (shown to the person, never run by the app). */
   adminCommand: string;
@@ -2781,6 +2903,327 @@ export function setTouchHandler(handler: TouchHandler | null): void {
 /** A gated command: when it answers that it needs the person's touch, the
  *  handler shows the request and asks for the touch, and the command is
  *  sent once more. Without a handler the error goes to the caller. */
+/** Which stack jobs agents may ask for (Settings ▸ Agents). */
+export type AgentJobsPolicy = "container-only" | "host-with-approval";
+
+export interface AgentJobsPolicyDto {
+  /** As stored. */
+  policy: AgentJobsPolicy;
+  /** What counts: a wider setting only with the person's signed grant. */
+  effective: AgentJobsPolicy;
+}
+
+export function agentJobsPolicy(): Promise<AgentJobsPolicyDto> {
+  return call("agent_jobs_policy");
+}
+
+/** Changing it asks for the security key (gate permitting). */
+export function setAgentJobsPolicy(policy: AgentJobsPolicy): Promise<AgentJobsPolicyDto> {
+  return gatedCall("set_agent_jobs_policy", { policy });
+}
+
+/** The host folders stack jobs may read (Settings ▸ Agents). Only a list
+ *  approved with the person's key counts. */
+export interface JobMountsDto {
+  folders: string[];
+  approved: boolean;
+}
+
+export function jobMounts(): Promise<JobMountsDto> {
+  return call("job_mounts");
+}
+
+/** Changing it asks for the security key (gate permitting). */
+export function setJobMounts(folders: string[]): Promise<JobMountsDto> {
+  return gatedCall("set_job_mounts", { folders });
+}
+
+/** The hosts a stack job on the registries network may reach (Settings ▸
+ *  Agents). Only a list approved with the person's key counts; without one
+ *  the public package registries (`defaults`) do. */
+export interface JobRegistriesDto {
+  hosts: string[];
+  approved: boolean;
+  defaults: string[];
+}
+
+export function jobRegistries(): Promise<JobRegistriesDto> {
+  return call("job_registries");
+}
+
+/** Changing it asks for the security key (gate permitting). */
+export function setJobRegistries(hosts: string[]): Promise<JobRegistriesDto> {
+  return gatedCall("set_job_registries", { hosts });
+}
+
+/** One model server on the person's network a contained tool may reach. */
+export interface ModelEndpointDto {
+  /** Reached inside the container as `<name>.chappa`. */
+  name: string;
+  host: string;
+  port: number;
+  /** The class of address it was approved for. */
+  class: "private" | "public";
+}
+
+/** A tool's model servers as stored, and whether the person's key covers
+ *  them (an unapproved list reaches nothing). */
+export interface ModelEndpointsDto {
+  endpoints: ModelEndpointDto[];
+  approved: boolean;
+}
+
+/** A model server as the person asks for it. */
+export interface ModelServerAsk {
+  name: string;
+  host: string;
+  port: number;
+}
+
+export function modelEndpoints(toolId: number): Promise<ModelEndpointsDto> {
+  return call("model_endpoints", { toolId });
+}
+
+/** Changing the list (adding or removing) asks for the security key. */
+export function setModelEndpoints(toolId: number, endpoints: ModelServerAsk[]): Promise<ModelEndpointsDto> {
+  return gatedCall("set_model_endpoints", { toolId, endpoints });
+}
+
+/** The optional change reviewer's settings (Settings > Security). The API
+ *  key itself never comes back to the window: only whether one is kept. */
+export interface ChangeReviewerDto {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  /** The stored endpoint is covered by the person's key; an unapproved one
+   *  reviews nothing. */
+  approved: boolean;
+  /** Requests go unencrypted (allowed on the local network only). */
+  plainHttp: boolean;
+  hasKey: boolean;
+  /** The policy text to edit: the person's own when one is stored, else
+   *  the default. */
+  policy: string;
+  /** No policy of the person's own is stored. */
+  policyIsDefault: boolean;
+  /** The stored policy of the person's own is approved with their key;
+   *  when it is not, reviews use the shipped default. */
+  policyApproved: boolean;
+  defaultPolicy: string;
+}
+
+export type ReviewSeverity = "info" | "warn" | "high";
+
+export interface ReviewConcernDto {
+  file: string | null;
+  line: number | null;
+  severity: ReviewSeverity;
+  why: string;
+}
+
+/** What of a change the reviewer did not see. */
+export interface ReviewTruncationDto {
+  shownLines: number;
+  totalLines: number;
+  omittedBytes: number;
+  omittedFiles: number;
+  contextCut: boolean;
+}
+
+export type NotReviewedReason =
+  | "off"
+  | "not-approved"
+  | "not-configured"
+  | "timeout"
+  | "unreachable"
+  | "http-error"
+  | "refusal"
+  | "invalid-output";
+
+/** A review, or why there is none. "Not reviewed" is never a clean review. */
+export type ReviewOutcomeDto =
+  | {
+      status: "reviewed";
+      summary: string;
+      concerns: ReviewConcernDto[];
+      overall: "no-concerns" | "concerns" | "serious";
+      droppedReferences: number;
+      droppedConcerns: number;
+      truncation: ReviewTruncationDto | null;
+    }
+  | {
+      status: "not-reviewed";
+      reason: NotReviewedReason;
+      detail: string;
+      truncation: ReviewTruncationDto | null;
+    };
+
+export function changeReviewer(): Promise<ChangeReviewerDto> {
+  return call("change_reviewer");
+}
+
+/** Setting or changing the endpoint, or turning the reviewer on, asks for
+ *  the security key (the diffs leave the computer for it). */
+export function setChangeReviewer(enabled: boolean, baseUrl: string, model: string): Promise<ChangeReviewerDto> {
+  return gatedCall("set_change_reviewer", { enabled, baseUrl, model });
+}
+
+/** Kept in the OS keychain for the endpoint's origin only. */
+export function setChangeReviewerKey(key: string): Promise<ChangeReviewerDto> {
+  return call("set_change_reviewer_key", { key });
+}
+
+export function clearChangeReviewerKey(): Promise<ChangeReviewerDto> {
+  return call("clear_change_reviewer_key");
+}
+
+/** `null` returns to the default policy, which asks nothing; a policy of
+ *  the person's own asks for the security key over exactly its text. */
+export function setChangeReviewerPolicy(policy: string | null): Promise<ChangeReviewerDto> {
+  return gatedCall("set_change_reviewer_policy", { policy });
+}
+
+/** A tiny canned change, reviewed by the stored endpoint. */
+export function testChangeReviewer(): Promise<ReviewOutcomeDto> {
+  return call("test_change_reviewer");
+}
+
+/** One job a component declares, as the stack view lists it. */
+export interface StackJobDefDto {
+  stack: string;
+  component: string;
+  job: string;
+  engine: string;
+  os: string;
+  image: string;
+  pinned: boolean;
+  network: string;
+  memoryMb: number | null;
+  cpus: number | null;
+  steps: number;
+  /** Why it may not run, when the definition asks for too much. */
+  refused?: string[];
+}
+
+export interface StackJobFileDto {
+  path: string;
+  bytes: number;
+}
+
+/** What a job's network let through. */
+export interface StackJobNetworkLogDto {
+  /** `host:port (connections)`. */
+  reached: string[];
+  /** One line per feed request. */
+  feeds: string[];
+  refused: string[];
+}
+
+/** How a job's restore ran. */
+export interface StackJobRestoreDto {
+  image: { name: string; pinned: boolean; id?: string; digests?: string[] };
+  network: string;
+  feeds?: string[];
+  packagesAt: string;
+  status: string;
+  steps: { argv: string[]; exit?: number; timedOut: boolean; cancelled: boolean; millis: number }[];
+  files: number;
+  bytes: number;
+  networkLog?: StackJobNetworkLogDto;
+  notes?: string[];
+  error?: string;
+}
+
+/** One job's record. */
+export interface StackJobDto {
+  id: string;
+  projectId: number;
+  stack: string;
+  slot: number;
+  instance: string;
+  component: string;
+  job: string;
+  requester: { kind: "person" } | { kind: "agent"; processId: number; label?: string };
+  reason?: string;
+  status: string;
+  queuedUtc: string;
+  startedUtc?: string;
+  endedUtc?: string;
+  snapshot: { head?: string; patchHash: string; added: number; changed: number; deleted: number; files: number; bytes: number; notes?: string[] };
+  image: { name: string; pinned: boolean; id?: string; digests?: string[] };
+  engine: string;
+  os: string;
+  network: string;
+  /** The private feeds it reached through the app. */
+  feeds?: string[];
+  caps: { memoryMb: number; cpus: number; pidsLimit: number; stepTimeoutsSecs: number[] };
+  /** The restore that ran first, when the job has one. */
+  restore?: StackJobRestoreDto;
+  /** What its own network let through (`registries` only). */
+  networkLog?: StackJobNetworkLogDto;
+  steps: { argv: string[]; exit?: number; timedOut: boolean; cancelled: boolean; millis: number }[];
+  reports: StackJobFileDto[];
+  artifacts: StackJobFileDto[];
+  notes?: string[];
+  error?: string;
+  /** 0 = running now, 1 = next … (while it waits or runs). */
+  position?: number;
+}
+
+export interface StackJobsListDto {
+  project: number;
+  definitions: StackJobDefDto[];
+  jobs: StackJobDto[];
+  /** Why no job may run now (the definition is not trusted, …). */
+  refusal: string | null;
+}
+
+export function stackJobsList(project: number): Promise<StackJobsListDto> {
+  return call("stack_jobs_list", { project });
+}
+
+export function stackJobRun(args: { project: number; stack: string | null; slot: number | null; component: string; job: string; path: string | null }): Promise<{ id: string; position: number }> {
+  return call("stack_job_run", args);
+}
+
+export function stackJobLog(id: string, offset: number): Promise<{ text: string; offset: number; done: boolean }> {
+  return call("stack_job_log", { id, offset });
+}
+
+export function stackJobCancel(id: string): Promise<StackJobDto> {
+  return call("stack_job_cancel", { id });
+}
+
+/** The folder a job's reports and artifacts were brought back to. */
+export function stackJobFolder(id: string): Promise<string> {
+  return call("stack_job_folder", { id });
+}
+
+/** Show that folder in the file manager. */
+export function stackJobOpenFolder(id: string): Promise<void> {
+  return call("stack_job_open_folder", { id });
+}
+
+/** Podman's state for contained tools (Settings ▸ Agents). */
+export interface ContainedEngineStateDto {
+  state: "ready" | "missing" | "error" | "no-machine" | "stopped" | "starting" | "rootful" | "unsupported";
+  /** One sentence for the person. */
+  say: string;
+  /** The podman machine (Windows), when there is one. */
+  machine: string | null;
+  /** A stopped machine the app can start. */
+  can_start: boolean;
+}
+
+export function containedEngineState(): Promise<ContainedEngineStateDto> {
+  return call("contained_engine_state");
+}
+
+/** Starts the stopped machine the state names; answers the new state. */
+export function startPodmanMachine(): Promise<ContainedEngineStateDto> {
+  return call("start_podman_machine");
+}
+
 export async function gatedCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await call<T>(cmd, args);
@@ -2808,8 +3251,12 @@ export function gateRemoveKey(id: string): Promise<GateStatusDto> {
   return call("gate_remove_key", { id });
 }
 
-export function gateSetSettings(touchWindowMinutes: number, requireSecurityKey: boolean): Promise<GateStatusDto> {
-  return call("gate_set_settings", { touchWindowMinutes, requireSecurityKey });
+export function gateSetSettings(
+  touchWindowMinutes: number,
+  requireSecurityKey: boolean,
+  pinAlways: boolean,
+): Promise<GateStatusDto> {
+  return call("gate_set_settings", { touchWindowMinutes, requireSecurityKey, pinAlways });
 }
 
 export function gateDisable(): Promise<GateStatusDto> {
@@ -2837,4 +3284,423 @@ export function gateCloseWindow(): Promise<void> {
 /** `gate://changed`: the gate's state or its waiting list changed. */
 export function onGateChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("gate://changed", () => handler());
+}
+
+// --- The credential broker -------------------------------------------------------
+//
+// Agents and scripts reach outside services only through the broker: it holds
+// the credentials (tokens in the OS keychain, CLI logins in a profile folder
+// of its own) and runs a call only when the policy allows it, or when the
+// person approves it. Everything below that comes from the broker or from the
+// asking agent is drawn as text.
+
+/** Which policy layer a service, a rule or a call's outcome comes from. */
+export type BrokerServiceLayer = "baseline" | "personal";
+export type BrokerCallLayer = "builtin" | "baseline" | "override" | "unknown";
+export type BrokerTransport = "http" | "cli";
+export type BrokerKind = "read" | "change" | "delete";
+export type BrokerEffect = "allow" | "gate" | "deny";
+/** "exact": this one call; "shape": calls of the same rule with its
+ *  captures as wildcards. */
+export type BrokerScope = "exact" | "shape";
+export type BrokerDecision = "deny" | "once" | "window" | "always-allow" | "always-deny";
+
+export interface BrokerServiceDto {
+  /** Empty for the entry that stands for a project whose broker section
+   *  cannot be used (its `problem` says why, `projects` names it). */
+  name: string;
+  layer: BrokerServiceLayer;
+  /** The token itself never crosses the wire: only whether one is stored. */
+  http?: { base: string; tokenSet: boolean };
+  /** `loggedIn` null: the broker cannot tell. */
+  cli?: { program: string; loggedIn: boolean | null };
+  /** Git fetch/push through the broker, for this host. */
+  git?: { host: string };
+  /** The service acts as a GitHub App. The private key itself never
+   *  crosses the wire: only whether one is kept and its fingerprint. */
+  githubApp?: BrokerGithubAppDto;
+  /** The projects whose files declare it; empty for a personal one. */
+  projects: string[];
+  /** Why it is not used: a section that does not parse or is not trusted,
+   *  or a personal service whose key approval does not verify. */
+  problem?: string;
+}
+
+export interface BrokerGithubAppDto {
+  host: string;
+  /** "auto" or the installation id the project file names. */
+  installation: string;
+  /** The app the project file pins, if it does. */
+  configAppId?: number;
+  /** The app the imported key belongs to. */
+  appId?: number;
+  keySet: boolean;
+  keyFingerprint?: string;
+  /** The last successful test. */
+  tested?: { appName?: string; accounts: string[]; installation: number; testedUtc: string };
+}
+
+/** What a test of a GitHub App found. Never a token. */
+export interface BrokerGithubAppReport {
+  appId: number;
+  appName?: string;
+  appSlug?: string;
+  accounts: string[];
+  installation: number;
+  testedUtc: number;
+}
+
+export interface BrokerOverrideDto {
+  id: string;
+  service: string;
+  effect: BrokerEffect;
+  rule: string;
+  say?: string;
+  scope: BrokerScope;
+  /** RFC 3339 UTC. */
+  createdUtc: string;
+  /** The ask it was made from ("always" in the approval window). */
+  fromAsk?: string;
+  /** False for an allow whose key approval does not verify: it counts for
+   *  nothing. */
+  active: boolean;
+}
+
+export interface BrokerStateDto {
+  services: BrokerServiceDto[];
+  overrides: BrokerOverrideDto[];
+  options: BrokerOptions;
+  /** An administrator turned the security-key gate off on this machine:
+   *  approvals are a plain confirmation. */
+  gateOff: boolean;
+}
+
+export interface BrokerActorDto {
+  kind: "person" | "agent";
+  label: string;
+  project?: string;
+}
+
+export type BrokerExactDto = { argv: string[] } | { method: string; path: string };
+
+/** A call waiting for the person. */
+export interface BrokerPendingDto {
+  id: string;
+  service: string;
+  transport: BrokerTransport;
+  kind: BrokerKind;
+  /** The plain sentence: the rule's `say:`, the app's catalog, or a guess. */
+  say: string;
+  /** Not in the policy: `say` is a best-effort reading. */
+  guess: boolean;
+  /** Delete, force, merge or admin: drawn with the warning tone. */
+  highlight: boolean;
+  layer: BrokerCallLayer;
+  actor: BrokerActorDto;
+  /** What the asking agent says about why. Unverified. */
+  agentReason?: string;
+  exact: BrokerExactDto;
+  ageSecs: number;
+  expiresSecs: number;
+}
+
+export interface BrokerPreviewDto {
+  rule: string;
+  say: string;
+}
+
+/** A refusal (a "touch required" request, a call no longer waiting, the
+ *  window not in front) rejects with its text, like every gated command. */
+export type BrokerDecideResult = { ok: true };
+
+/** A personal service as Settings ▸ Credentials declares it. Rules come
+ *  later, from "always" answers or a service pack. */
+export interface BrokerServiceDef {
+  name: string;
+  http?: { base: string };
+  cli?: { program: string; login: string[] };
+  git?: { host: string };
+}
+
+export interface BrokerAuditQuery {
+  /** RFC 3339 UTC: only entries at or after it. */
+  since?: string;
+  service?: string;
+  limit: number;
+}
+
+export interface BrokerAuditEntryDto {
+  utc: string;
+  actor: string;
+  service: string;
+  transport: BrokerTransport;
+  rule: string;
+  /** "one-time": an unknown call approved once; "window": a read under a
+   *  rule approved for a while. */
+  layer: BrokerCallLayer | "one-time" | "window";
+  call: string;
+  /** allowed | approved | denied | expired | failed */
+  outcome: string;
+  /** The exit code or HTTP status, when the call ran. */
+  status: number | null;
+  bytes: number;
+}
+
+export interface BrokerOptions {
+  /** Ask once about calls the policy does not know (turning it on needs
+   *  the key). */
+  oneTimeUnknown: boolean;
+  /** How long a call waits for the person before it is refused (1..60). */
+  waitMinutes: number;
+}
+
+export type BrokerOptionName = keyof BrokerOptions;
+
+export function brokerState(): Promise<BrokerStateDto> {
+  return call("broker_state");
+}
+
+export function brokerPending(): Promise<BrokerPendingDto[]> {
+  return call("broker_pending");
+}
+
+export function brokerPreviewAlways(id: string, scope: BrokerScope): Promise<BrokerPreviewDto> {
+  return call("broker_preview_always", { id, scope });
+}
+
+/** Gated: a decision that needs the person's key asks for it through the
+ *  gate (the person pressed the button in this window). */
+export function brokerDecide(id: string, decision: BrokerDecision, scope?: BrokerScope): Promise<BrokerDecideResult> {
+  return gatedCall("broker_decide", scope ? { id, decision, scope } : { id, decision });
+}
+
+export function brokerSetToken(service: string, token: string): Promise<void> {
+  return gatedCall("broker_set_token", { service, token });
+}
+
+export function brokerClearToken(service: string): Promise<void> {
+  return gatedCall("broker_clear_token", { service });
+}
+
+/** Import a GitHub App's private key (the .pem text) and id for a service.
+ *  A credential change: the gate asks for the security key. */
+export function brokerSetGithubApp(service: string, appId: number, key: string): Promise<void> {
+  return gatedCall("broker_set_github_app", { service, appId, key });
+}
+
+export function brokerClearGithubApp(service: string): Promise<void> {
+  return gatedCall("broker_clear_github_app", { service });
+}
+
+/** Mints a token for the app and reports the app and where it is
+ *  installed. Never the token. */
+export function brokerTestGithubApp(service: string): Promise<BrokerGithubAppReport> {
+  return call("broker_test_github_app", { service });
+}
+
+/** Opens a terminal pane running the service's CLI login with the broker's
+ *  own profile; resolves with that terminal's id. */
+export function brokerLogin(service: string): Promise<number> {
+  return call("broker_login", { service });
+}
+
+export function brokerAddService(def: BrokerServiceDef): Promise<void> {
+  return gatedCall("broker_add_service", { def });
+}
+
+export function brokerRemoveService(name: string): Promise<void> {
+  return gatedCall("broker_remove_service", { name });
+}
+
+export function brokerRemoveOverride(id: string): Promise<void> {
+  return gatedCall("broker_remove_override", { id });
+}
+
+export function brokerSetOption<K extends BrokerOptionName>(name: K, value: BrokerOptions[K]): Promise<void> {
+  return gatedCall("broker_set_option", { name, value });
+}
+
+export function brokerAudit(query: BrokerAuditQuery): Promise<BrokerAuditEntryDto[]> {
+  const args: Record<string, unknown> = { limit: query.limit };
+  if (query.since !== undefined) args.since = query.since;
+  if (query.service !== undefined) args.service = query.service;
+  return call("broker_audit", args);
+}
+
+/** `broker-pending-changed`: a call started or stopped waiting. */
+export function onBrokerPendingChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("broker-pending-changed", () => handler());
+}
+
+// --- Review and push ---------------------------------------------------------------
+//
+// A contained agent cannot commit or push from its container. It asks the
+// app (its ask waits in Needs you), the person reads the whole change on the
+// review page and commits and pushes it as themselves, approving exactly that
+// change and message with the security key; or refuses, or asks for changes
+// with a note the agent reads.
+
+/** One ask waiting for the person. Text from the agent and the clone is shown
+ *  through `visibleText`. */
+export interface PushReviewAskDto {
+  id: string;
+  processId: number;
+  projectId: number | null;
+  agent: string;
+  branch: string;
+  remote: string;
+  message: string;
+  /** The agent's own words, unverified. */
+  reason: string | null;
+  ageSecs: number;
+}
+
+/** One changed path. `added` / `deleted` are null for a binary file. */
+export interface PushReviewFileDto {
+  path: string;
+  status: string;
+  added: number | null;
+  deleted: number | null;
+  binary: boolean;
+}
+
+export interface PushReviewDto {
+  reviewId: string;
+  processId: number;
+  agent: string;
+  worktree: string;
+  branch: string;
+  remote: string;
+  remoteName: string;
+  base: string;
+  /** The message the agent proposed ("" when it asked for nothing). */
+  message: string;
+  reason: string | null;
+  files: PushReviewFileDto[];
+  /** Changed paths that run on their own once the change lands (agent or
+   *  editor auto-run settings and rules, CI workflows and actions). */
+  autorun?: string[];
+  /** Approving the push also trusts the agent files the change holds, for
+   *  agents started in the worktree. */
+  trustsAgentFiles?: boolean;
+  patchLines: number;
+  pageLines: number;
+}
+
+export interface PushReviewPageDto {
+  page: number;
+  pages: number;
+  lines: string[];
+}
+
+export interface PushedDto {
+  commit: string;
+  branch: string;
+  remoteUrl: string;
+  /** What did not follow on this computer after the push. */
+  notes: string[];
+}
+
+export function pushReviewWaiting(): Promise<PushReviewAskDto[]> {
+  return call("push_review_waiting");
+}
+
+export function pushReviewOpen(termId: number): Promise<PushReviewDto> {
+  return call("push_review_open", { termId });
+}
+
+export function pushReviewPage(reviewId: string, page: number): Promise<PushReviewPageDto> {
+  return call("push_review_page", { reviewId, page });
+}
+
+export function pushReviewClose(reviewId: string): Promise<void> {
+  return call("push_review_close", { reviewId });
+}
+
+/** Asks for the security key for exactly this change and message (gate
+ *  permitting). */
+export function pushReviewPush(reviewId: string, message: string): Promise<PushedDto> {
+  return gatedCall("push_review_push", { reviewId, message });
+}
+
+export function pushReviewDecide(termId: number, decision: "refuse" | "changes", note: string): Promise<void> {
+  return call("push_review_decide", { termId, decision, note });
+}
+
+/** What a spawn refused for untrusted agent settings begins with; the JSON
+ *  after it is an `AgentFilesRefusalDto`. */
+export const AGENT_FILES_REFUSAL = "agent-files-untrusted:";
+
+export interface AgentFilesRefusalDto {
+  folder: string;
+  hash: string;
+  agentStarted: boolean;
+  message: string;
+}
+
+/** A folder's agent settings prompt and the hash a Trust answers with. */
+export interface AgentFilesPromptDto {
+  folder: string;
+  hash: string;
+  prompt: TrustPromptData;
+}
+
+/** A folder an agent's spawn was refused in, waiting for the person. */
+export interface AgentFilesAskDto {
+  id: string;
+  folder: string;
+  processId: number;
+  ageSecs: number;
+}
+
+export function agentFilesPrompt(folder: string): Promise<AgentFilesPromptDto> {
+  return call("agent_files_prompt", { folder });
+}
+
+/** Trusts exactly `hash`, through the security key gate. */
+export function confirmAgentFilesTrust(folder: string, hash: string): Promise<void> {
+  return gatedCall("confirm_agent_files_trust", { folder, hash });
+}
+
+export function agentFilesWaiting(): Promise<AgentFilesAskDto[]> {
+  return call("agent_files_waiting");
+}
+
+export function agentFilesDismiss(id: string): Promise<void> {
+  return call("agent_files_dismiss", { id });
+}
+
+/** The exceptions to the agent files trust: each lets a kind of change
+ *  start agents without asking. All off by default. */
+export interface AgentFilesExemptionsDto {
+  /** The permission lists of an untracked local agent settings file are
+   *  left out. */
+  untrackedLocalLists: boolean;
+}
+
+export interface AgentFilesExemptionsStateDto {
+  /** As stored. */
+  stored: AgentFilesExemptionsDto;
+  /** What counts: an exception only with the person's signed grant. */
+  effective: AgentFilesExemptionsDto;
+}
+
+export function agentFilesExemptions(): Promise<AgentFilesExemptionsStateDto> {
+  return call("agent_files_exemptions");
+}
+
+/** Turning an exception on asks for the security key (gate permitting);
+ *  turning one off does not. */
+export function setAgentFilesExemptions(exemptions: AgentFilesExemptionsDto): Promise<AgentFilesExemptionsStateDto> {
+  return gatedCall("set_agent_files_exemptions", { exemptions });
+}
+
+/** `agent-files-changed`: a folder started or stopped waiting. */
+export function onAgentFilesChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("agent-files-changed", () => handler());
+}
+
+/** `push-reviews-changed`: an ask started or stopped waiting. */
+export function onPushReviewsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("push-reviews-changed", () => handler());
 }

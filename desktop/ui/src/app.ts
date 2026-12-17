@@ -73,6 +73,16 @@ import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { ScratchpadsSection, type ScratchpadsApi } from "./scratchpads_section";
 import { makeCollapsibleSection, SIDEBAR_SECTIONS_CSS } from "./sidebar_sections";
 import { RailSplit, RAIL_SPLIT_CSS } from "./rail_split";
+import {
+  LAYOUT_CSS,
+  SidebarResizer,
+  applySectionOrder,
+  applyWindowLayout,
+  layoutPrefs,
+  moveSectionBefore,
+  sectionGroup,
+} from "./layout";
+import { SORTABLE_CSS, SectionSorter, type SortableSection } from "./sortable";
 import { idleLineLabel, planProjectRows, type ProjectRowCandidate, type ProjectRowsPlan } from "./idle_projects";
 import {
   FrozenStrip,
@@ -87,12 +97,25 @@ import {
   type RunSummary,
 } from "./record_pane";
 import { firstLine } from "./markdown";
+import { PushReviewPage } from "./push_review";
+import { PrPage } from "./pr_page";
+import { onForgeHost } from "./pr_page_model";
+import { forgeHosts } from "./forge_ipc";
+import {
+  askAgentFilesTrust,
+  parseAgentFilesRefusal,
+  setAgentFilesAsker,
+  tauriAgentFiles,
+  withAgentFilesTrust,
+  type AgentFilesRow,
+} from "./agent_files";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
+import { tauriStackJobs, type StackJobsApi } from "./sources/stack_jobs_page";
 import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type Source, type SourcesStore } from "./sources_store";
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
-import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
+import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
 import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
@@ -112,6 +135,8 @@ import {
   waitsOnDraft,
 } from "./sources/data_safety";
 import type { SourceViewDeps } from "./sources/view_common";
+import { brokerAsks as appBrokerAsks, type BrokerAsks } from "./broker_asks";
+import { exactText } from "./broker_window";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
 import { PAGE_FEEDS, isRefreshKey, refreshStarted } from "./sources/refresh";
 import {
@@ -123,6 +148,10 @@ import {
   sessionChoiceLabel,
 } from "./resume_offer";
 import { ActivityBar, NAV_BAR_CSS, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
+import { CHANGED_AGAIN_TEXT, TrustSlots, errorText, isStaleTrust, type TrustAnswer, type TrustShow } from "./trust_slots";
+
+/** The trust-prompt slot of the workspace file. */
+const WORKSPACE_TRUST = "trust:workspace";
 
 /** The process-status vocabulary. */
 export type RailStatus = "starting" | "running" | "stopped" | "exited" | "failed";
@@ -292,6 +321,7 @@ export type AgentMenuAction =
   | "auto-rename"
   | "dismiss"
   | "resume"
+  | "review-push"
   | "remove";
 
 /** One entry of the agent row menu, in display order: a plain item, a
@@ -320,6 +350,9 @@ export interface AgentMenuTerminal {
   status: RailStatus;
   exitCode: number | null;
   bell: boolean;
+  /** It runs in a container with a worktree of its own: its work reaches
+   *  the remote only through Review and push. */
+  contained?: boolean;
 }
 
 /**
@@ -386,6 +419,9 @@ export function agentMenuEntries(
   return [
     ...lifecycle,
     ...agentResumeEntries(record, terminal),
+    // A contained agent cannot commit or push from its container: the
+    // person reviews its worktree and pushes it from here.
+    ...(terminal?.contained ? [item("review-push", "Review and push…", false)] : []),
     { type: "separator" },
     item("favorite", favorite ? "Remove from favorites" : "Add to favorites"),
     item("rename", "Rename agent…"),
@@ -927,6 +963,10 @@ export class GlLru {
 
 export interface AppOptions {
   root: HTMLElement;
+  /** The credential broker's waiting calls: each new one becomes a
+   *  notification whose click opens its approval window. Defaults to the
+   *  app-wide list. */
+  brokerAsks?: BrokerAsks;
   api?: TerminalApi;
   /** The agent-tool registry behind New agent and the settings
    *  Agents section. Defaults to the app-wide store. */
@@ -944,8 +984,13 @@ export interface AppOptions {
    *  content-hash isn't recorded as trusted. Resolve true = Run (record the
    *  hash + start the auto-start commands), false = Skip (decline; the gate
    *  re-arms on the next open). Defaults to the in-app trust dialog listing
-   *  every command the file defines and every stack entry. */
-  confirmProjectTrust?: (prompt: ipc.TrustPromptData) => Promise<boolean>;
+   *  every command the file defines and every stack entry. `slot` closes
+   *  the prompt when one for newer content replaces it, and says when this
+   *  prompt is such a replacement. */
+  confirmProjectTrust?: (prompt: ipc.TrustPromptData, slot?: TrustShow) => Promise<boolean>;
+  /** How long a "changed after the prompt was shown" refusal waits for the
+   *  newer content's prompt before it says so in a toast. Default 1500 ms. */
+  staleTrustGraceMs?: number;
   /** Close-project confirm: shown when the explicit "Close project"
    *  would stop RUNNING processes, listing them. Resolve true = stop + close.
    *  Never shown when nothing is running. Defaults to an in-app modal. */
@@ -1039,6 +1084,8 @@ export interface AppOptions {
   /** What the source views call: judged actions, running one, opening a
    *  checked link. Defaults to the Tauri commands. */
   sourceActions?: Pick<SourceViewDeps, "actions" | "run" | "openLink" | "panel">;
+  /** The stack-job commands; tests pass a fake. */
+  stackJobs?: StackJobsApi;
   /** What data safety holds back (blocks in force, agents inside them,
    *  held deliveries). Defaults to the Tauri command and its broadcast. */
   dataSafety?: DataSafetyApi;
@@ -1124,7 +1171,7 @@ const APP_CSS = `
 .chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px var(--ui-text-strong);}
 .chappa-badge-bar-add{width:32px;height:32px;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-lg);background:var(--ui-bg-control);color:var(--ui-text-muted);font:16px var(--ui-font-mono);line-height:1;cursor:pointer;padding:0;}
 .chappa-badge-bar-add:hover{background:var(--ui-bg-control-hover);color:var(--ui-text);}
-.chappa-rail{width:260px;min-width:260px;border-right:1px solid var(--ui-divider);display:flex;flex-direction:column;background:var(--ui-bg-rail);}
+.chappa-rail{width:var(--chappa-sidebar-width,260px);min-width:var(--chappa-sidebar-width,260px);border-right:1px solid var(--ui-divider);display:flex;flex-direction:column;background:var(--ui-bg-rail);}
 .chappa-rail[hidden]{display:none;}
 .chappa-rail-header{padding:5px 10px 4px;border-top:1px solid var(--ui-border-subtle);font:var(--ui-header-size) var(--ui-header-font);color:var(--ui-text-faint);letter-spacing:.06em;}
 .chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid var(--ui-border-subtle);}
@@ -1530,7 +1577,7 @@ function injectAppStyles(): void {
   if (appStylesInjected || typeof document === "undefined") return;
   appStylesInjected = true;
   const el = document.createElement("style");
-  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + RAIL_SPLIT_CSS + NAV_BAR_CSS + SOURCE_PICKER_CSS;
+  el.textContent = APP_CSS + SIDEBAR_SECTIONS_CSS + RAIL_SPLIT_CSS + NAV_BAR_CSS + LAYOUT_CSS + SORTABLE_CSS + SOURCE_PICKER_CSS;
   document.head.appendChild(el);
 }
 
@@ -1608,7 +1655,10 @@ export class App {
   private readonly renameWorkspaceFile: () => Promise<ipc.WorkspaceFileStatusDto>;
   private readonly workItemProjects: WorkItemProjectsApi;
   private readonly confirmClose: (name: string) => Promise<boolean>;
-  private readonly confirmTrust: (prompt: ipc.TrustPromptData) => Promise<boolean>;
+  private readonly confirmTrust: (prompt: ipc.TrustPromptData, slot?: TrustShow) => Promise<boolean>;
+  /** One live trust prompt per project file and for the workspace file. */
+  private readonly trustSlots = new TrustSlots();
+  private readonly staleTrustGraceMs: number;
   private readonly confirmProjectClose: (name: string, running: string[]) => Promise<boolean>;
   private readonly confirmProjectRemove: (name: string, running: string[]) => Promise<boolean>;
   /** OSC 52 stores from terminal output go through this (see clipboard_gate.ts). */
@@ -1760,6 +1810,17 @@ export class App {
   /** The page of cards, built lazily on first open and mounted in the stack
    *  like the record pane. */
   private dashboard: Dashboard | null = null;
+  /** The review-and-push page, built on first use. */
+  private pushReviewPage: PushReviewPage | null = null;
+  /** A pull request's own page (diff, files, threads, checks). */
+  private prPage: PrPage | null = null;
+  /** The forge hosts pull requests open in-app from (the defaults until
+   *  the app's list is read). */
+  private forgeHostNames: Set<string> = new Set(["github.com", "dev.azure.com"]);
+  /** Contained agents' asks to have their work pushed (Needs you rows). */
+  private pushAsks: ipc.PushReviewAskDto[] = [];
+  /** Folders whose agent settings refused an agent's spawn. */
+  private agentFilesAsks: ipc.AgentFilesAskDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
   private dashboardPrev: PagePrev = null;
   // --- the source views -------------------------------------------
@@ -1768,6 +1829,7 @@ export class App {
   /** The cached payloads the views read, kept current from the store. */
   private readonly viewsData: SourceViewsData;
   private readonly sourceActionsApi: Pick<SourceViewDeps, "actions" | "run" | "openLink" | "panel">;
+  private readonly stackJobsApi: StackJobsApi;
   /** The activity bar: a tab per view and one for the projects. */
   private readonly activityBar: ActivityBar;
   /** The project sidebar, shown while the Projects tab is selected. */
@@ -1775,6 +1837,16 @@ export class App {
   /** The rail's projects part and Workspace part, each scrolling on its own,
    *  with the divider between them. */
   private readonly railSplit: RailSplit;
+  /** The handle on the sidebar's inner edge. */
+  private readonly sidebarGrip: SidebarResizer;
+  /** The sidebar's sections, per group, as the sorters and the order
+   *  apply see them. */
+  private readonly sidebarSections: SortableSection[] = [];
+  private readonly sectionSorters: SectionSorter[] = [];
+  /** The section order last drawn (the full, normalized list). */
+  private sectionOrder: string[] = [];
+  /** A window resize waiting for its frame (the sidebar refits to it). */
+  private layoutFrame: number | null = null;
   /** The "N sources need review" hint at the foot of the activity bar. */
   private readonly reviewHint: HTMLButtonElement;
   /** Each view's source selector, built with its page. */
@@ -1910,6 +1982,8 @@ export class App {
   /** The right-side center drawer, built lazily on first open. */
   private drawer: NotifyDrawer | null = null;
   private unsubscribeCenter: (() => void) | null = null;
+  private readonly brokerAsks: BrokerAsks;
+  private unsubscribeBroker: (() => void) | null = null;
   private readonly now: () => number;
   /** Per terminal, the last bell / text notification and the center entry
    *  it made: a bell and a text sent together are one event. */
@@ -1951,6 +2025,7 @@ export class App {
     this.attention = new AttentionMerge<CenterEntry>(this.now);
     this.sources = opts.sources ?? sourcesStore;
     this.sourceActionsApi = opts.sourceActions ?? tauriSourceActions;
+    this.stackJobsApi = opts.stackJobs ?? tauriStackJobs;
     this.dataSafetyApi = opts.dataSafety ?? tauriDataSafety;
     this.viewsData = new SourceViewsData(this.sources, (change) => this.onSourceData(change));
     this.jobPanes = new JobPaneCloser({
@@ -1958,6 +2033,7 @@ export class App {
       closable: (termId) => this.jobPaneClosable(termId),
       close: (termId) => this.forceClosePanel(termId),
       say: (text) => this.showToast(text),
+      warn: (text) => this.showToast(text, "warn"),
       setTimer: (fn, ms) => void setTimeout(fn, ms),
     });
     this.sources.subscribe?.((listing) => this.jobPanes.observe(listing.sources));
@@ -2424,6 +2500,36 @@ export class App {
     });
     this.applySidebarLayout(this.settings.get());
     rail.append(this.railSplit.el);
+    // The sidebar's sections, each its own block: the order they are drawn
+    // in is a setting, changed by dragging a header or from its menu.
+    const scratchpadsHeader = this.scratchpads.element.querySelector<HTMLElement>(".chappa-subsection-header")!;
+    this.sidebarSections.push(
+      { id: "workspace.active", header: activeHeader, els: [this.activeSection] },
+      { id: "workspace.commands", header: wsHeader, els: [this.wsCmdsEl] },
+      { id: "workspace.terminals", header, els: [header, this.railList] },
+      { id: "workspace.agents", header: wsAgentsHeader, els: [this.wsAgentsEl] },
+      { id: "project.terminals", header: termsHeader, els: [this.projectTermsEl] },
+      // The parse-error line stays right above the commands it disables.
+      { id: "project.commands", header: cmdsHeader, els: [this.projectYmlErrorEl, this.projectProcessesEl] },
+      { id: "project.agents", header: agentsHeader, els: [this.projectAgentsEl] },
+      { id: "project.scratchpads", header: scratchpadsHeader, els: [this.scratchpads.element] },
+    );
+    for (const group of ["workspace", "project"]) {
+      const sections = this.sidebarSections.filter((s) => sectionGroup(s.id) === group);
+      this.sectionSorters.push(
+        new SectionSorter({
+          sections: () => sections,
+          onMove: (id, beforeId) => this.moveSidebarSection(id, beforeId),
+          menuHost: this.root,
+        }),
+      );
+    }
+    this.sidebarGrip = new SidebarResizer({
+      sidebar: rail,
+      side: () => this.settings.get().sidebarSide,
+      width: () => this.settings.get().sidebarWidth,
+      commit: (px) => void this.settings.update({ sidebarWidth: px }),
+    });
 
     this.stack = document.createElement("main");
     this.stack.className = "chappa-stack";
@@ -2632,6 +2738,9 @@ export class App {
     this.root.append(
       this.activityBar.el,
       rail,
+      // Right after the sidebar: the stylesheet hides it with a hidden
+      // sidebar by that adjacency.
+      this.sidebarGrip.el,
       this.stack,
       this.rowMenu,
       this.projectCtxMenu,
@@ -2639,6 +2748,8 @@ export class App {
       this.agentMenu,
       this.toasts,
     );
+    this.applyWindowLayout(this.settings.get());
+    window.addEventListener("resize", this.onWindowResize);
     // Banner stack: bottom-right INSIDE the window, in the app root
     // so it tears down with the app. The drawer is built lazily on first open.
     this.banners = new NotifyBanners({
@@ -2648,6 +2759,14 @@ export class App {
       projectLabel: (id) => this.projectLabel(id),
     });
     this.unsubscribeCenter = this.center.subscribe(() => this.updateBellBadge());
+    this.brokerAsks = opts.brokerAsks ?? appBrokerAsks;
+    const offNew = this.brokerAsks.onNew((ask) => this.noteBrokerAsk(ask));
+    // The waiting calls are Needs you rows: the list changing repaints it.
+    const offList = this.brokerAsks.subscribe(() => this.renderNeedsYou());
+    this.unsubscribeBroker = () => {
+      offNew();
+      offList();
+    };
     // In-app modals, never the webview's native dialogs — those render the
     // origin ("localhost:5173 says") and ignore the app palette entirely.
     this.confirmClose =
@@ -2655,13 +2774,14 @@ export class App {
       ((name) => confirmDialog(`Close terminal "${name}"?`, { okLabel: "Close" }));
     this.confirmTrust =
       opts.confirmProjectTrust ??
-      ((prompt) =>
+      ((prompt, slot) =>
         trustDialog(
           "Trust this project's commands? Trusting covers everything listed below, exactly as written; " +
             "what runs automatically then starts without asking.",
           { kind: "file", data: prompt },
-          { okLabel: "Run" },
+          { okLabel: "Run", signal: slot?.signal, notice: slot?.changedAgain ? CHANGED_AGAIN_TEXT : undefined },
         ));
+    this.staleTrustGraceMs = opts.staleTrustGraceMs ?? 1500;
     this.confirmProjectClose =
       opts.confirmProjectClose ??
       ((name, running) =>
@@ -2765,6 +2885,41 @@ export class App {
     } finally {
       this.pendingDialogs.delete(key);
     }
+  }
+
+  /**
+   * A project's trust prompt for `content` (the hash it was built from). A
+   * prompt open for other content of the same project is replaced; one open
+   * for this content keeps the decision (null here). "superseded": a newer
+   * prompt took over — the caller sends nothing.
+   */
+  private askProjectTrust(id: number, content: string, prompt: ipc.TrustPromptData): Promise<TrustAnswer | null> {
+    return this.trustSlots.ask(`trust:${id}`, content, (slot) => this.confirmTrust(prompt, slot));
+  }
+
+  /**
+   * A trust answer the backend refused. "Changed after the prompt was
+   * shown" needs no dialog: when newer content was (or is about to be)
+   * asked about, that prompt already asks again; otherwise a toast says it,
+   * never a modal that could land behind another one. Any other refusal goes
+   * to `other` (null: say nothing).
+   */
+  private async trustRefused(
+    key: string,
+    content: string,
+    err: unknown,
+    other: ((message: string) => Promise<void>) | null,
+  ): Promise<void> {
+    if (!isStaleTrust(err)) {
+      if (other) await other(errorText(err));
+      return;
+    }
+    if (this.trustSlots.hasNewer(key, content)) return;
+    // The change that made the answer stale is usually on its way as a
+    // reload: give its prompt a moment to arrive before saying anything.
+    if (this.staleTrustGraceMs > 0) await new Promise((r) => setTimeout(r, this.staleTrustGraceMs));
+    if (this.trustSlots.hasNewer(key, content)) return;
+    this.showToast(`${errorText(err)}.`, "warn");
   }
 
   /** Start the app: project switcher + event wiring + keyboard listener.
@@ -2968,8 +3123,52 @@ export class App {
     this.fontSig = fontSignature(s);
     this.applyActiveRows(s.activeRows);
     this.applySidebarLayout(s);
+    this.applyWindowLayout(s);
     this.unsubscribeSettings = this.settings.subscribe((next) => this.onSettingsChanged(next));
   }
+
+  /** The icon bar's edge, the sidebar's side and width, and the order of
+   *  its sections, as the settings say. A drag of the sidebar's edge in
+   *  progress keeps the width it is drawing. */
+  private applyWindowLayout(s: Settings): void {
+    const prefs = layoutPrefs(s);
+    if (!this.sidebarGrip.dragging) {
+      applyWindowLayout({ root: this.root, sidebar: this.rail, navBar: this.activityBar }, prefs, window.innerWidth);
+    }
+    this.drawSectionOrder(prefs.sectionOrder);
+  }
+
+  private drawSectionOrder(order: string[]): void {
+    this.sectionOrder = order;
+    for (const group of ["workspace", "project"]) {
+      applySectionOrder(
+        this.sidebarSections.filter((sec) => sectionGroup(sec.id) === group),
+        order,
+      );
+    }
+  }
+
+  /** A section dropped in front of another (or at its group's end): drawn
+   *  at once, then remembered. */
+  private moveSidebarSection(id: string, beforeId: string | null): void {
+    const next = moveSectionBefore(this.sectionOrder, id, beforeId);
+    this.drawSectionOrder(next);
+    void this.settings.update({ sidebarSectionOrder: next });
+  }
+
+  /** The window was resized: the sidebar keeps to its share of it. One
+   *  refit per frame. */
+  private readonly onWindowResize = (): void => {
+    if (typeof requestAnimationFrame === "undefined") {
+      this.applyWindowLayout(this.settings.get());
+      return;
+    }
+    if (this.layoutFrame !== null) return;
+    this.layoutFrame = requestAnimationFrame(() => {
+      this.layoutFrame = null;
+      this.applyWindowLayout(this.settings.get());
+    });
+  };
 
   /** Which rail parts show, in which order. Hiding a part only detaches it:
    *  nothing in it stops or closes, and the app keeps rendering into it. An
@@ -2983,6 +3182,7 @@ export class App {
   private onSettingsChanged(s: Settings): void {
     this.applyActiveRows(s.activeRows);
     this.applySidebarLayout(s);
+    this.applyWindowLayout(s);
     this.syncProjectRows();
     const sig = fontSignature(s);
     if (sig === this.fontSig) return;
@@ -3071,6 +3271,10 @@ export class App {
   /** `term://created` — a terminal the app did NOT initiate appeared on the
    *  backend (MCP/control spawn, agent spawn, project process). Adopt it as a
    *  rail row in the right section; no pane until the user clicks it. */
+  /** A terminal to bring to the front once it is adopted (see
+   *  `showTerminalSoon`). */
+  private showAfterAdopt: number | null = null;
+
   private applyCreated(p: ipc.TerminalCreatedEvent): void {
     // A spawn this window made itself (a shell from the ＋) learns its record
     // only from this broadcast: bind it, so closing the row leaves the record.
@@ -3105,6 +3309,10 @@ export class App {
       ended_at_ms: p.last_run?.ended_at_ms ?? null,
       summary: runSummary(p.last_run),
     });
+    if (this.showAfterAdopt === p.term_id) {
+      this.showAfterAdopt = null;
+      this.activate(p.term_id);
+    }
   }
 
   /** The stored agent, shell and source-job records (`list_records`), as
@@ -3869,6 +4077,11 @@ export class App {
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
     this.railSplit.dispose();
+    this.sidebarGrip.dispose();
+    for (const sorter of this.sectionSorters.splice(0)) sorter.dispose();
+    window.removeEventListener("resize", this.onWindowResize);
+    if (this.layoutFrame !== null && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(this.layoutFrame);
+    this.layoutFrame = null;
     this.settingsPane?.dispose();
     this.scratchpads.dispose();
     this.settingsPane = null;
@@ -3887,6 +4100,8 @@ export class App {
     this.drawer = null;
     this.unsubscribeCenter?.();
     this.unsubscribeCenter = null;
+    this.unsubscribeBroker?.();
+    this.unsubscribeBroker = null;
     for (const unbind of this.dismissUnbinds) unbind();
     this.dismissUnbinds.length = 0;
     window.removeEventListener("focus", this.onWindowFocus);
@@ -3984,7 +4199,7 @@ export class App {
         showInWork: (rowId) => this.openViewAt("work", rowId),
         searchWork: (query) => this.searchWorkFor(query),
         agentTools: () => this.agentTools.load(),
-        draftReply: (toolId, draftText) => ipc.draftReply(toolId, draftText),
+        draftReply: (toolId, draftText) => withAgentFilesTrust(() => ipc.draftReply(toolId, draftText)),
         agentEvents: (id, since) => ipc.getAgentEvents(id, since),
         closeAgent: (id) => ipc.closeTerminal(id),
         copyText: (reply) => (navigator.clipboard ? navigator.clipboard.writeText(reply) : ipc.writeClipboardText(reply)),
@@ -4081,6 +4296,16 @@ export class App {
     // The clean stop of a pane that stays (a cancelled job's) is over: it
     // shows how its run ended, and its × closes it again.
     on<ipc.TerminalStoppingEvent>("term://stopped", (p) => this.applyStopped(p.term_id));
+    // An agent's ask to review and push its work started or stopped waiting.
+    on<unknown>("push-reviews-changed", () => void this.refreshPushAsks());
+    void this.refreshPushAsks();
+    // A folder's agent settings refused an agent's spawn, or were trusted.
+    on<unknown>("agent-files-changed", () => void this.refreshAgentFilesAsks());
+    // Every other launch the person starts (a resumed or restarted record, a
+    // drafted reply, a source's agent action) asks about the folder's agent
+    // files the same way the New agent launch does.
+    setAgentFilesAsker((folder) => this.askAgentFiles(folder));
+    void this.refreshAgentFilesAsks();
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
     // A run learned its provider session: keep it on the record's newest
@@ -4227,6 +4452,9 @@ export class App {
     if (this.openProjects.get(p.project_id)?.reloadSeq !== seq) return;
     this.applyProcessList(p.project_id, rows);
     if (p.trust_pending) void this.reloadTrustGate(p.project_id, p.trust_prompt ?? null, p.trust_hash);
+    // The content on disk is trusted now (reverted, or trusted elsewhere):
+    // a prompt still open about other content has nothing left to decide.
+    else this.trustSlots.settle(`trust:${p.project_id}`, p.trust_hash ?? "trusted");
   }
 
   /** The trust gate re-armed by a reload of UNTRUSTED content (
@@ -4237,17 +4465,26 @@ export class App {
    *  a click) is recorded silently, as at open. */
   private async reloadTrustGate(id: number, prompt: ipc.TrustPromptData | null, hash?: string): Promise<void> {
     if (!this.openProjects.has(id)) return;
-    let run: boolean | null = true;
+    const key = `trust:${id}`;
+    const content = hash ?? JSON.stringify(prompt);
+    let run = true;
     if (prompt) {
-      run = await this.ask(`trust:${id}`, () => this.confirmTrust(prompt));
-      if (run === null) return; // the same gate is already on screen
+      const answer = await this.askProjectTrust(id, content, prompt);
+      // null: this content's prompt is already on screen and owns the
+      // answer; superseded: newer content's prompt replaced this one.
+      if (answer === null || answer === "superseded") return;
+      run = answer;
+    } else {
+      // Nothing in this content runs unasked: an open prompt about older
+      // content has nothing left to decide.
+      this.trustSlots.settle(key, content);
     }
     try {
       await this.api.confirmProjectTrust(id, run, hash);
-    } catch {
-      // The file changed while the dialog was open (its own reload brings a
-      // fresh prompt), or a transient IPC failure: nothing was trusted and
-      // the gate re-arms on the next reload/open.
+    } catch (err) {
+      // Nothing was trusted; the gate re-arms on the next reload/open. A
+      // transient failure stays quiet, as before.
+      if (run) await this.trustRefused(key, content, err, null);
     }
   }
 
@@ -4586,6 +4823,12 @@ export class App {
    *  project (the entry stays readable in the center). */
   private focusCenterEntry(entry: CenterEntry): void {
     this.center.markRead(entry);
+    if (entry.brokerAsk !== undefined) {
+      // The person clicked the notification in this window: only now does
+      // the approval window open.
+      void this.brokerAsks.open(entry.brokerAsk);
+      return;
+    }
     if (entry.view !== undefined) {
       if (BUILT_VIEWS.includes(entry.view as RailView) && this.tabViews().includes(entry.view as RailView)) {
         this.openSourceView(entry.view as RailView);
@@ -5225,6 +5468,7 @@ export class App {
           this.gear.classList.remove("open");
           if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
         },
+        showTerminal: (id) => this.showTerminalSoon(id),
       });
     }
     return this.settingsPane;
@@ -5262,6 +5506,23 @@ export class App {
       add: () => this.addProjectFlow(),
       stackLine: async (id) => ipc.stackChoiceLine(await ipc.projectStackChoice(id)),
     };
+  }
+
+  /** Show terminal `id`, which the backend just started for the person (a
+   *  CLI login): settings close, and the terminal comes to the front as soon
+   *  as this window knows it (its `term://created` broadcast may land before
+   *  or after the command's answer). */
+  showTerminalSoon(id: number): void {
+    if (this.settingsPane?.isOpen()) {
+      this.settingsPane.close();
+      this.gear.classList.remove("open");
+    }
+    if (this.entries.has(id)) {
+      this.showAfterAdopt = null;
+      this.activate(id);
+    } else {
+      this.showAfterAdopt = id;
+    }
   }
 
   toggleSettings(): void {
@@ -5413,7 +5674,7 @@ export class App {
       btn.className = "chappa-new-agent-option";
       btn.dataset.toolId = String(tool.id);
       btn.textContent = tool.model ? `${tool.name} · ${tool.model}` : tool.name;
-      btn.title = `${tool.tool_type} · ${tool.runtime.kind === "docker_exec" ? tool.runtime.container : "host"}`;
+      btn.title = `${tool.tool_type} · ${tool.runtime.kind === "docker_exec" ? tool.runtime.container : tool.runtime.kind}`;
       btn.addEventListener("mousedown", (e) => e.stopPropagation());
       btn.addEventListener("click", () => {
         this.hideAgentMenus();
@@ -5457,7 +5718,7 @@ export class App {
     toolId: number,
     projectId: number | null = null,
     launchAnyway?: string,
-    start: { workingDir?: string; startInHome?: boolean } = {},
+    start: { workingDir?: string; startInHome?: boolean; agentFilesAsked?: boolean } = {},
   ): Promise<ipc.SpawnAgentResponseDto | null> {
     const tool = this.agentTools.byId(toolId);
     if (!tool) return null;
@@ -5606,6 +5867,16 @@ export class App {
         const answer = await offerExposedStart(exposed, (title, at) => this.api.pickDirectory(title, at));
         if (answer?.kind === "anyway") return this.spawnAgent(toolId, projectId, launchAnyway, { ...start, startInHome: true });
         if (answer?.kind === "choose") return this.spawnAgent(toolId, projectId, launchAnyway, { workingDir: answer.folder });
+        return null;
+      }
+      // What the folder's agent settings run on their own is not trusted:
+      // its trust prompt, and on Trust the same launch once more. Asked
+      // once per launch; a second refusal is shown as is.
+      const agentFiles = parseAgentFilesRefusal(err);
+      if (agentFiles && !start.agentFilesAsked) {
+        if (await this.askAgentFiles(agentFiles.folder)) {
+          return this.spawnAgent(toolId, projectId, launchAnyway, { ...start, agentFilesAsked: true });
+        }
         return null;
       }
       // The pre-launch secret scan refused: name the findings (file and
@@ -6378,6 +6649,7 @@ export class App {
       // without a click (no auto-start command, no stack): a dialog over it
       // is noise (a bare chappa.yml). Record the hash as trusted so the gate
       // doesn't re-arm on every open; there are no commands to start.
+      this.trustSlots.settle(`trust:${id}`, result.trustHash);
       try {
         await this.api.confirmProjectTrust(id, true, result.trustHash);
       } catch {
@@ -6387,20 +6659,24 @@ export class App {
     }
     if (result.trustPending) {
       const prompt = result.trustPrompt;
-      const run = prompt ? await this.ask(`trust:${id}`, () => this.confirmTrust(prompt)) : null;
-      // null = the same project's gate is already on screen; the live dialog
+      const content = result.trustHash || JSON.stringify(prompt);
+      const run = prompt ? await this.askProjectTrust(id, content, prompt) : null;
+      // null = this content's gate is already on screen; the live dialog
       // owns the decision, so this open must not answer it a second time.
-      if (run === null) return;
+      // superseded = the file changed and the newer prompt decides; a reload
+      // never auto-starts, so neither does this open.
+      if (run === null || run === "superseded") return;
       let trusted = false;
       try {
         await this.api.confirmProjectTrust(id, run, result.trustHash);
         trusted = run;
-      } catch {
+      } catch (err) {
         // Nothing was trusted: the file changed while the dialog was open
         // (its reload brings a fresh prompt for the new content), or a
         // transient IPC failure (the gate re-arms on the next open). Either
         // way nothing auto-starts — the loaded definitions may not be the
         // ones the prompt listed.
+        if (run) void this.trustRefused(`trust:${id}`, content, err, null);
       }
       // The gate's Run targets the project THIS open answered for, even if
       // another project was expanded while the dialog sat on screen.
@@ -6441,6 +6717,8 @@ export class App {
     if (this.paneFor?.kind === "command" && this.paneFor.projectId === id) this.hideRecordPane();
     state.summaryEl?.remove();
     this.openProjects.delete(id);
+    // Its trust prompt has nothing left to decide.
+    this.trustSlots.close(`trust:${id}`);
     if (state.ymlProblem) this.fileProblemChanged(`project:${id}`, "", null, id);
     if (this.expandedProjectId === id) {
       this.expandedProjectId = null;
@@ -6526,13 +6804,16 @@ export class App {
     } catch {
       return false;
     }
-    const run = await this.ask(`trust:${projectId}`, () => this.confirmTrust(prompt.prompt));
-    if (!run) return false;
+    const run = await this.askProjectTrust(projectId, prompt.hash, prompt.prompt);
+    // null: this content's prompt is already open; superseded: newer
+    // content's prompt replaced it. Neither is a Run for this start.
+    if (run !== true) return false;
     try {
       await this.api.confirmProjectTrust(projectId, true, prompt.hash);
       return true;
-    } catch {
+    } catch (err) {
       // The content changed while the prompt was open: its reload asks again.
+      void this.trustRefused(`trust:${projectId}`, prompt.hash, err, null);
       return false;
     }
   }
@@ -6742,13 +7023,13 @@ export class App {
         // falls through to a plain start (nothing to continue); a refusal
         // is reported, never papered over with a fresh session.
         try {
-          const resumed = await this.api.resumeRecord(recordId, frames, opts.sessionId);
+          const resumed = await withAgentFilesTrust(() => this.api.resumeRecord(recordId, frames, opts.sessionId));
           return resumed.term_id;
         } catch (err) {
           if (!ipc.isResumeFailure(err) || err.kind !== "no_session") throw err;
         }
       }
-      const answer = await this.api.startRecord(recordId, frames);
+      const answer = await withAgentFilesTrust(() => this.api.startRecord(recordId, frames));
       if (answer.term_id === null) throw new Error(`${rec.name} did not start a terminal`);
       return answer.term_id;
     };
@@ -7330,15 +7611,6 @@ export class App {
     });
   }
 
-  /** Settings ▸ Sources' Restart: the source's command restarts the way its
-   *  row's Restart does (a workspace command, or a project's process). */
-  private async restartSource(source: Source): Promise<void> {
-    const o = source.origin;
-    if (o.kind !== "launched") return;
-    if (o.project_id === null) await this.restartWorkspace(o.command);
-    else await this.restartProcess(o.project_id, o.command);
-  }
-
   /** Restart = stop if live, then start (a stopped process just starts).
    *  The start waits for the stop to finish, so the new run finds the old
    *  one's ports free. */
@@ -7347,6 +7619,25 @@ export class App {
     const row = this.rowFor(projectId, name);
     if (row) await this.untilStopped(row);
     await this.startProcess(projectId, name);
+  }
+
+  /** Settings ▸ Sources' Restart on a launched source that is down: the
+   *  same restart as the command's own row, a workspace command or a
+   *  project's process (Rust starts nothing whose content is not trusted).
+   *  A project that is not open has no row to restart, so it says so
+   *  instead of doing nothing. */
+  private async restartSource(source: Source): Promise<void> {
+    const o = source.origin;
+    if (o.kind !== "launched") return;
+    if (o.project_id === null) {
+      if (!this.wsCmds.has(o.command)) throw new Error(`The workspace command "${o.command}" is no longer listed.`);
+      await this.restartWorkspace(o.command);
+      return;
+    }
+    if (!this.rowFor(o.project_id, o.command)) {
+      throw new Error(`Open its project to restart "${o.command}".`);
+    }
+    await this.restartProcess(o.project_id, o.command);
   }
 
   // --- workspace commands -----------------------------------------
@@ -7449,6 +7740,108 @@ export class App {
 
   /** The files not loaded, as Needs you lists them: the workspace file
    *  first, then the open projects in open order. */
+  /** Read the folders waiting for an agent settings review and repaint
+   *  Needs you. */
+  private async refreshAgentFilesAsks(): Promise<void> {
+    try {
+      this.agentFilesAsks = await ipc.agentFilesWaiting();
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private agentFilesRows(): AgentFilesRow[] {
+    return this.agentFilesAsks.map((ask) => {
+      const entry = this.entries.get(ask.processId);
+      return {
+        ask,
+        agent: entry ? this.entryLabel(entry) : `agent ${ask.processId}`,
+        review: () => void this.askAgentFiles(ask.folder),
+      };
+    });
+  }
+
+  /** The trust prompt for what agents started in `folder` run on their own;
+   *  true once the folder is trusted as it is now. */
+  private async askAgentFiles(folder: string): Promise<boolean> {
+    try {
+      return await askAgentFilesTrust(folder, {
+        ...tauriAgentFiles,
+        confirm: (question, prompt) => trustDialog(question, { kind: "file", data: prompt }, { okLabel: "Trust" }),
+      });
+    } catch (err) {
+      if (isStaleTrust(err)) this.showToast(`${errorText(err)}.`, "warn");
+      else if (!errorText(err).includes("cancelled")) void this.showError(errorText(err));
+      return false;
+    }
+  }
+
+  /** Read the waiting push asks again and repaint Needs you. */
+  private async refreshPushAsks(): Promise<void> {
+    try {
+      this.pushAsks = await ipc.pushReviewWaiting();
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private pushReviewRows(): PushReviewRow[] {
+    return this.pushAsks.map((ask) => ({
+      ask,
+      project: ask.projectId !== null ? (this.projects.get(ask.projectId)?.name ?? null) : null,
+      open: () => void this.openPushReview(ask.processId),
+    }));
+  }
+
+  /** Read the forge host list again (it changes in Settings). */
+  private refreshForgeHosts(): void {
+    if (!ipc.inTauri()) return;
+    forgeHosts().then(
+      (hosts) => (this.forgeHostNames = new Set(hosts.map((h) => h.host))),
+      () => undefined,
+    );
+  }
+
+  /** Open the pull request at `url` on its own page, over the view it was
+   *  opened from. */
+  openPullRequest(url: string, backTo = "PRs"): void {
+    if (!this.prPage) {
+      this.prPage = new PrPage({
+        onClose: () => {
+          if (this.prsView?.active) this.prsView.host.focus?.();
+          else if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
+        },
+      });
+      this.root.appendChild(this.prPage.host);
+    }
+    this.refreshForgeHosts();
+    void this.prPage.open(url, backTo);
+  }
+
+  /** Open the review page for agent `termId`'s worktree. */
+  private async openPushReview(termId: number): Promise<void> {
+    if (!this.pushReviewPage) {
+      this.pushReviewPage = new PushReviewPage({
+        onClose: () => {
+          if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
+        },
+        onDone: (text) => this.showToast(text),
+      });
+      this.root.appendChild(this.pushReviewPage.host);
+    }
+    const entry = this.entries.get(termId);
+    const ask = this.pushAsks.find((a) => a.processId === termId);
+    const agent = entry ? this.entryLabel(entry) : (ask?.agent ?? `agent ${termId}`);
+    const backTo = this.needsYouView?.active
+      ? VIEW_LABELS.attention
+      : this.activeId !== null && this.entries.has(this.activeId)
+        ? `“${this.entryLabel(this.entries.get(this.activeId)!)}”`
+        : "the workspace";
+    await this.pushReviewPage.open(termId, agent, backTo);
+  }
+
   private fileProblemRows(): FileProblemRow[] {
     const rows: FileProblemRow[] = [];
     const open = (p: ipc.FileProblemDto) => () => this.openProblemFile(p);
@@ -7490,27 +7883,38 @@ export class App {
   private async askWorkspaceTrust(status: ipc.WorkspaceFileStatusDto | null | undefined): Promise<string[]> {
     // Anything but a status naming an untrusted, loaded file asks nothing
     // (no workspace state answers nothing at all).
+    if (status?.path && status.trusted && !status.error && status.trustHash) {
+      // Trusted content now: a prompt still open about other content has
+      // nothing left to decide.
+      this.trustSlots.settle(WORKSPACE_TRUST, status.trustHash);
+    }
     if (!status?.path || status.trusted || status.error || !status.trustHash) return [];
     const hash = status.trustHash;
-    const ok = await this.ask("trust:workspace", () => this.workspaceTrustDialog(status.prompt));
-    if (!ok) return [];
+    const ok = await this.askWorkspaceTrustDialog(status.prompt, hash);
+    // null/superseded: a prompt for this or newer content decides instead.
+    if (ok !== true) return [];
     try {
       const answer = await ipc.trustWorkspaceFile(hash);
       await this.reloadWorkspaceRows();
       return answer.start;
     } catch (err) {
-      await this.showError(`The workspace file was not trusted: ${err}`);
+      await this.trustRefused(WORKSPACE_TRUST, hash, err, (m) =>
+        this.showError(`The workspace file was not trusted: ${m}`),
+      );
       return [];
     }
   }
 
-  private workspaceTrustDialog(prompt: ipc.TrustPromptData | null): Promise<boolean> {
+  /** The workspace file's one live trust prompt, for content `hash`. */
+  private askWorkspaceTrustDialog(prompt: ipc.TrustPromptData | null, hash: string): Promise<TrustAnswer | null> {
     if (!prompt) return Promise.resolve(false);
-    return trustDialog(
-      "Trust the workspace file's commands? Trusting covers everything listed below, exactly as written; " +
-        "what runs automatically then starts at every launch without asking, and its sources are connected.",
-      { kind: "file", data: prompt },
-      { okLabel: "Trust" },
+    return this.trustSlots.ask(WORKSPACE_TRUST, hash, (slot) =>
+      trustDialog(
+        "Trust the workspace file's commands? Trusting covers everything listed below, exactly as written; " +
+          "what runs automatically then starts at every launch without asking, and its sources are connected.",
+        { kind: "file", data: prompt },
+        { okLabel: "Trust", signal: slot.signal, notice: slot.changedAgain ? CHANGED_AGAIN_TEXT : undefined },
+      ),
     );
   }
 
@@ -7535,8 +7939,7 @@ export class App {
       confirmRename: (path) =>
         confirmDialog(renameText(path), { okLabel: "Rename", safeDefault: true }),
       trust: (hash) => ipc.trustWorkspaceFile(hash),
-      confirmTrust: async (prompt) =>
-        (await this.ask("trust:workspace", () => this.workspaceTrustDialog(prompt))) === true,
+      confirmTrust: async (prompt, hash) => (await this.askWorkspaceTrustDialog(prompt, hash)) === true,
       confirmUnlink: (path) =>
         confirmDialog(
           `Unlink the workspace file ${path}?\n\nIts commands stop and its sources disconnect. The file stays on disk.`,
@@ -8764,14 +9167,37 @@ export class App {
     }
     if (view === "prs") {
       if (!this.prsView) {
-        this.prsView = new PrsView({ ...deps, openView: (target, key) => this.openViewAt(target, key) });
+        this.prsView = new PrsView({
+          ...deps,
+          openView: (target, key) => this.openViewAt(target, key),
+          openPullRequest: (url) => this.openPullRequest(url, "PRs"),
+          readsPullRequest: (url) => onForgeHost(url, this.forgeHostNames),
+        });
+        this.refreshForgeHosts();
         mount(this.prsView);
       }
       return this.prsView;
     }
     if (view === "environment") {
       if (!this.environmentView) {
-        this.environmentView = new EnvironmentView(deps);
+        this.environmentView = new EnvironmentView({
+          ...deps,
+          jobs: {
+            api: this.stackJobsApi,
+            projectOf: (id) => {
+              const origin = this.sources.byId(id)?.origin;
+              return origin?.kind === "launched" ? origin.project_id : null;
+            },
+          },
+          fixes: {
+            command: (sourceId, name) => {
+              const row = this.fixCommandRow(sourceId, name);
+              return row && row.status !== "starting" && row.status !== "running" ? { command: row.command } : null;
+            },
+            runCommand: (sourceId, name) => this.runFixCommand(sourceId, name),
+            engine: { state: () => ipc.containedEngineState(), start: () => ipc.startPodmanMachine() },
+          },
+        });
         mount(this.environmentView);
       }
       return this.environmentView;
@@ -8781,10 +9207,38 @@ export class App {
         ...deps,
         selectTerminal: (key) => this.selectAttentionRow(key),
         openView: (target, key, sourceId) => this.openViewAt(target, key, sourceId),
+        openBrokerAsk: (id) => void this.brokerAsks.open(id),
       });
       mount(this.needsYouView);
     }
     return this.needsYouView;
+  }
+
+  /** The command an alert's fix names, of the project the stack source is
+   *  launched from (the workspace file's when it belongs to no project):
+   *  the row its ▶ starts. Attached sources have no commands here. */
+  private fixCommandRow(sourceId: string, name: string): { command: string; status: RailStatus } | undefined {
+    const origin = this.sources.byId(sourceId)?.origin;
+    if (origin?.kind !== "launched") return undefined;
+    const projectId: number | null = origin.project_id;
+    return projectId === null ? this.wsCmds.get(name) : this.rowFor(projectId, name);
+  }
+
+  /** An alert's command fix: a confirm that shows the command exactly as
+   *  its row does, then the row's own start (which asks for trust when the
+   *  project's content is not trusted, as the ▶ does). */
+  private async runFixCommand(sourceId: string, name: string): Promise<void> {
+    const row = this.fixCommandRow(sourceId, name);
+    if (!row) {
+      this.showToast(`The command ${name} is not here any more.`, "error");
+      return;
+    }
+    if (!(await confirmDialog(`Run ${name}?\n\n${row.command}`, { okLabel: "Run" }))) return;
+    const origin = this.sources.byId(sourceId)?.origin;
+    if (origin?.kind !== "launched") return;
+    const projectId: number | null = origin.project_id;
+    if (projectId === null) await this.startWorkspace(name);
+    else await this.startProcess(projectId, name);
   }
 
   /** A link from one view into another (a Needs you row, a Work item's PR
@@ -8946,7 +9400,10 @@ export class App {
       attention: data.payloadsFor("attention"),
       needsUpdate: data.needsUpdate(),
       agentSettings: [...this.agentSettings.values()],
+      brokerAsks: this.brokerAsks?.pending ?? [],
       fileProblems: this.fileProblemRows(),
+      pushReviews: this.pushReviewRows(),
+      agentFiles: this.agentFilesRows(),
     });
     this.needsYouModel = model;
     this.renderRailViews();
@@ -9037,6 +9494,29 @@ export class App {
         else void this.api.osNotify(n.title, n.body);
       }
     }
+  }
+
+  /**
+   * A broker call started waiting for the person: a notification that says
+   * what (the sentence, the service, the exact call), through the same
+   * center, banner and OS-notification routing as the rest. It never opens
+   * the approval window: that waits for a click on the notification or the
+   * waiting list.
+   */
+  private noteBrokerAsk(ask: ipc.BrokerPendingDto): void {
+    const title = `Waiting for your approval: ${ask.say}`;
+    const body = `${ask.service}: ${exactText(ask.exact)}`;
+    const recorded = this.center.record({
+      termId: 0,
+      projectId: null,
+      processName: ask.actor.label,
+      kind: "notify",
+      title,
+      body,
+      brokerAsk: ask.id,
+    });
+    if (this.windowFocused) this.banners.show(recorded);
+    else void this.api.osNotify(title, body);
   }
 
   /** A stack's drift as ONE standing center entry: added when a component
@@ -10238,7 +10718,9 @@ export class App {
           canPickSession: this.canPickSession(rec),
         }
       : null;
-    const terminal = entry ? { status: entry.status, exitCode: entry.exitCode, bell: entry.bell } : null;
+    const terminal = entry
+      ? { status: entry.status, exitCode: entry.exitCode, bell: entry.bell, contained: entry.agent?.runtime.kind === "contained" }
+      : null;
     for (const item of agentMenuEntries(record, terminal)) {
       if (item.type === "separator") {
         const sep = document.createElement("div");
@@ -10395,6 +10877,9 @@ export class App {
         return;
       case "resume":
         if (rec) void this.startRecordRow(rec.recordId, { resume: true });
+        return;
+      case "review-push":
+        if (termId !== null) void this.openPushReview(termId);
         return;
       case "remove":
         if (rec) void this.removeAgent(rec.recordId);

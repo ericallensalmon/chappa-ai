@@ -585,6 +585,7 @@ fn an_alert_restates_only_a_named_fact_at_least_as_loud_as_itself() {
         tone,
         text: "x".into(),
         fact: fact.map(String::from),
+        fix: None,
     };
     assert!(alert(AlertTone::Bad, Some("Bridge")).restates(&s.facts));
     assert!(alert(AlertTone::Warn, Some("Bridge")).restates(&s.facts));
@@ -596,6 +597,174 @@ fn an_alert_restates_only_a_named_fact_at_least_as_loud_as_itself() {
     assert!(!alert(AlertTone::Bad, Some("Nope")).restates(&s.facts));
     assert!(!alert(AlertTone::Bad, None).restates(&s.facts));
     assert!(!alert(AlertTone::Info, Some("Bridge")).restates(&s.facts));
+}
+
+/// The fixes of a report whose alerts carry `fixes`, one alert each.
+fn fixes_of(fixes: &[&str]) -> Vec<Option<AlertFix>> {
+    let alerts: Vec<String> = fixes
+        .iter()
+        .map(|f| format!(r#"{{"tone":"warn","text":"t","fix":{f}}}"#))
+        .collect();
+    let s = parse_status(
+        &format!(r#"{{"components":[],"alerts":[{}]}}"#, alerts.join(",")),
+        "stack",
+    )
+    .expect("a fix never fails the report");
+    assert_eq!(s.alerts.len(), fixes.len(), "every alert stays");
+    s.alerts.into_iter().map(|a| a.fix).collect()
+}
+
+#[test]
+fn an_alert_fix_names_a_stack_verb_a_component_verb_or_a_command() {
+    let got = fixes_of(&[
+        r#"{"verb":"start"}"#,
+        r#"{"verb":"restart","component":"api"}"#,
+        r#"{"command":"allow-relay"}"#,
+        r#"{"command":"chappa-ai dev"}"#,
+        r#"null"#,
+    ]);
+    assert_eq!(
+        got,
+        [
+            Some(AlertFix::Verb {
+                verb: ScriptVerb::Start,
+                component: None
+            }),
+            Some(AlertFix::Verb {
+                verb: ScriptVerb::Restart,
+                component: Some("api".into())
+            }),
+            Some(AlertFix::Command {
+                command: "allow-relay".into()
+            }),
+            Some(AlertFix::Command {
+                command: "chappa-ai dev".into()
+            }),
+            None,
+        ]
+    );
+    for verb in ScriptVerb::MUTATING {
+        let f = parse_fix(Some(&serde_json::json!({ "verb": verb.as_str() }))).unwrap();
+        assert_eq!(
+            f,
+            Some(AlertFix::Verb {
+                verb,
+                component: None
+            })
+        );
+    }
+    // On the wire it is the same small shape, nothing added.
+    let s = parse_status(
+        r#"{"components":[],"alerts":[{"tone":"bad","text":"t","fix":{"verb":"restart","component":"api"}},
+            {"tone":"warn","text":"u","fix":{"command":"allow-relay"}}]}"#,
+        "stack",
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&s.alerts).unwrap(),
+        r#"[{"tone":"bad","text":"t","fix":{"verb":"restart","component":"api"}},{"tone":"warn","text":"u","fix":{"command":"allow-relay"}}]"#
+    );
+    let back: Vec<ReportedAlert> =
+        serde_json::from_str(&serde_json::to_string(&s.alerts).unwrap()).unwrap();
+    assert_eq!(back, s.alerts);
+}
+
+#[test]
+fn a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert() {
+    let long_command = format!(r#"{{"command":"{}"}}"#, "c".repeat(FIX_COMMAND_CAP + 1));
+    let long_component = format!(r#"{{"verb":"start","component":"{}"}}"#, "a".repeat(41));
+    let bad = [
+        // Status and plan only report: never a fix.
+        r#"{"verb":"status"}"#,
+        r#"{"verb":"plan"}"#,
+        r#"{"verb":"explode"}"#,
+        r#"{"verb":7}"#,
+        // Exactly one of verb or command.
+        r#"{"verb":"start","command":"x"}"#,
+        r#"{}"#,
+        r#"{"component":"api"}"#,
+        r#"{"command":"x","component":"api"}"#,
+        // An action is named alone, by a name of the definition's shape.
+        r#"{"action":"pull-images","verb":"start"}"#,
+        r#"{"action":"pull-images","command":"x"}"#,
+        r#"{"action":"pull images"}"#,
+        r#"{"action":7}"#,
+        r#"{"action":"pull","label":"Make it all better"}"#,
+        r#"{"action":"pull","component":"api/../db"}"#,
+        // A label is the app's to give, never the script's.
+        r#"{"verb":"start","label":"Make it all better"}"#,
+        // Names bounded like every other field.
+        r#"{"verb":"start","component":"api/../db"}"#,
+        r#"{"verb":"start","component":5}"#,
+        long_component.as_str(),
+        long_command.as_str(),
+        r#"{"command":""}"#,
+        r#"{"command":"  "}"#,
+        r#"{"command":" dev"}"#,
+        r#"{"command":"dev\nrm"}"#,
+        r#"{"command":["dev"]}"#,
+        r#""start""#,
+        r#"["start"]"#,
+    ];
+    for (b, got) in bad.iter().zip(fixes_of(&bad)) {
+        assert_eq!(got, None, "{b}");
+    }
+    // Each says why (the runner prints it once).
+    assert!(
+        parse_fix(Some(&serde_json::json!({"action": "x", "verb": "start"})))
+            .unwrap_err()
+            .contains("name one")
+    );
+    // A custom action, for the stack or one component, is a fix.
+    assert_eq!(
+        parse_fix(Some(&serde_json::json!({"action": "pull-images"}))).unwrap(),
+        Some(AlertFix::Custom {
+            custom: "pull-images".into(),
+            component: None
+        })
+    );
+    assert_eq!(
+        parse_fix(Some(
+            &serde_json::json!({"action": "reindex", "component": "api"})
+        ))
+        .unwrap(),
+        Some(AlertFix::Custom {
+            custom: "reindex".into(),
+            component: Some("api".into())
+        })
+    );
+    assert!(parse_fix(Some(&serde_json::json!({"verb": "status"})))
+        .unwrap_err()
+        .contains("`fix.verb` is not one of up, start, stop, restart, rebuild, down"));
+    // Negative control: the same alerts with a usable fix keep it, so the
+    // drops above are the checks at work, not a parser that never reads one.
+    assert!(fixes_of(&[r#"{"verb":"start","component":"api"}"#])[0].is_some());
+    // A view carries the fix as the script gave it, with rows or without.
+    let restart = Some(AlertFix::Verb {
+        verb: ScriptVerb::Restart,
+        component: Some("api".into()),
+    });
+    for components in [r#"[{"name":"api","state":"crashloop"}]"#, "[]"] {
+        let report = status_of(&format!(
+            r#"{{"components":{components},"alerts":[{{"tone":"bad","text":"crashing","fix":{{"verb":"restart","component":"api"}}}}]}}"#
+        ));
+        let v = view(
+            "stack",
+            ComponentKind::Service,
+            Desired::Running,
+            true,
+            Some(&report),
+            None,
+        );
+        assert_eq!(v.alerts[0].fix, restart, "{components}");
+    }
+    // A bad tone still fails the report, as it always did: the leniency is
+    // the fix's alone.
+    assert!(parse_status(
+        r#"{"components":[],"alerts":[{"tone":"loud","text":"t","fix":{"verb":"start"}}]}"#,
+        "stack"
+    )
+    .is_err());
 }
 
 fn run_of(component: &str) -> ScriptRun {
@@ -1666,4 +1835,46 @@ fn a_rows_own_desired_state_judges_it_until_the_whole_component_is_asked_again()
     intent.record_plan(&whole, NOW);
     assert_eq!(intent.components["stack"].desired, Desired::Running);
     assert!(intent.components["stack"].rows.is_empty());
+}
+
+// ---------------------------------------------------------------- seeds
+
+const SEED_BASE: &str = "stacks:\n  app:\n    components:\n      s:\n        driver: script\n";
+const SEED_UP: &str = "        up: [node, up.js]\n";
+const SEED_RUN: &str = "        seed: [node, seed.js]\n";
+
+fn seed_errors(extra: &str) -> Vec<String> {
+    diags(&format!("{SEED_BASE}{SEED_UP}{extra}"))
+        .into_iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.path)
+        .collect()
+}
+
+#[test]
+fn a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them() {
+    let offered = "        seeds:\n          demo: A demo user\n          empty: Just the schema\n";
+    let ok = format!("{SEED_RUN}{offered}");
+    assert!(seed_errors(&ok).is_empty(), "{:?}", seed_errors(&ok));
+    // The seed verb runs with the names appended; it is never a button.
+    let stack = stack_of(&format!("{SEED_BASE}{SEED_UP}{ok}"));
+    let def = &stack.components["s"];
+    let seed = argv(def, ScriptVerb::Seed).unwrap();
+    assert_eq!(seed, words(&["node", "seed.js"]));
+    assert!(!ScriptVerb::MUTATING.contains(&ScriptVerb::Seed));
+    assert_eq!(ScriptVerb::Seed.desired_after(), None);
+    // Seeds with nothing to run them.
+    let path = "stacks.app.components.s";
+    assert_eq!(seed_errors(offered), [format!("{path}.seed")]);
+    // A name that could read as an option, or is not a plain key.
+    for bad in ["-rf", "a b", "../x"] {
+        let text = format!("{SEED_RUN}        seeds:\n          \"{bad}\": x\n");
+        assert_eq!(seed_errors(&text), [format!("{path}.seeds.{bad}")], "{bad}");
+    }
+    // One line each.
+    let text = format!("{SEED_RUN}        seeds:\n          demo: \"a\\nb\"\n");
+    assert_eq!(seed_errors(&text), [format!("{path}.seeds.demo")]);
+    // `{row}` names a row; a seed run is for the whole component.
+    let row = "        seed: [node, seed.js, \"{row}\"]\n        seeds:\n          demo: x\n";
+    assert_eq!(seed_errors(row), [format!("{path}.seed")]);
 }

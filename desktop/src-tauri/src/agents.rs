@@ -574,7 +574,7 @@ pub fn build_spawn_plan(
     let mut program_args: Vec<String> = tool.args.clone();
     program_args.extend(extra_args.iter().cloned()); // VERBATIM
     match &tool.runtime {
-        Runtime::Host => SpawnPlan {
+        Runtime::Host | Runtime::Contained { .. } => SpawnPlan {
             command: tool.program.clone(),
             args: program_args,
             cwd: project_root,
@@ -1381,7 +1381,7 @@ fn exec_args_user(container: &str, user: Option<&str>, cmd: &[&str]) -> Vec<Stri
 fn runtime_user(runtime: &Runtime) -> Option<&str> {
     match runtime {
         Runtime::DockerExec { user, .. } => user.as_deref(),
-        Runtime::Host => None,
+        Runtime::Host | Runtime::Contained { .. } => None,
     }
 }
 
@@ -2148,6 +2148,7 @@ impl Drop for TokenGuard<'_> {
         if self.armed {
             self.registry.tokens().revoke(self.id);
             self.registry.launch_files().forget(self.id);
+            self.registry.contained().forget(self.id);
         }
     }
 }
@@ -2238,6 +2239,13 @@ pub fn spawn_agent_with(
         Some(grant) => grant.boundary.agent_account(&tool)?,
         None => tool.run_as.clone(),
     };
+    // A contained agent's spawn starts in its own worktree unless it names
+    // a folder inside it (checked once the gate has resolved the folder).
+    if let Some(folder) = caller.grant().and_then(|g| g.boundary.default_folder()) {
+        if req.working_dir.is_none() {
+            req.working_dir = Some(folder.display().to_string());
+        }
+    }
     crate::sources::actions::validate_env(
         &req.env
             .iter()
@@ -2328,13 +2336,34 @@ pub fn spawn_agent_with(
         },
     )?;
     let cwd: Option<PathBuf> = pass.cwd().map(Path::to_path_buf);
+    if let Some(why) = caller
+        .grant()
+        .and_then(|g| g.boundary.folder_refusal(cwd.as_deref()))
+    {
+        return Err(why);
+    }
     // A tool that runs as another account starts only while that account
     // is a separate limited user: checked again at every launch, since its
     // groups or the folders' permissions can change after Settings showed
     // it. Refused before a token, a record or a row exists.
+    // A contained tool sees only the folder it works in, mounted as its
+    // worktree: with no folder there is nothing to mount, and mounting
+    // anything wider is what containment is there to prevent.
+    if tool.runtime.is_contained() && cwd.is_none() {
+        return Err(format!(
+            "{} a contained agent needs a project folder to work in",
+            contain::plan::REFUSAL_LEAD
+        ));
+    }
     let run_as = match &account {
         // A hand-edited store can pair the two; the container decides its
         // user, so nothing would run as the account.
+        Some(_) if tool.runtime.is_contained() => {
+            return Err(format!(
+                "{} a contained tool cannot run as another account",
+                crate::run_as::REFUSAL_LEAD
+            ))
+        }
         Some(_) if tool.runtime.is_docker() => {
             return Err(format!(
                 "{} a docker-exec tool cannot run as another account",
@@ -2390,7 +2419,7 @@ pub fn spawn_agent_with(
         parent_process_id: caller.grant().map(|g| g.process_id),
         tool: Some(tool.id),
         created_ms: now,
-        boundary: crate::boundary::Boundary::of_tool(&tool, account.as_deref()),
+        boundary: crate::boundary::Boundary::of_tool(&tool, account.as_deref(), cwd.as_deref()),
     })?;
     let mut token_guard = TokenGuard {
         registry: ctx.registry,
@@ -2406,7 +2435,13 @@ pub fn spawn_agent_with(
     }
     // Where to send the token: below the tool's and the request's own env,
     // which may name a proxy in front of a container.
-    if let Some(url) = ctx.registry.control_url() {
+    // A contained agent reaches the app through its own socket instead (the
+    // loopback address means nothing inside its container).
+    if let Some(url) = ctx
+        .registry
+        .control_url()
+        .filter(|_| !tool.runtime.is_contained())
+    {
         tool_env
             .entry(crate::caller::URL_ENV.to_owned())
             .or_insert(url);
@@ -2479,7 +2514,14 @@ pub fn spawn_agent_with(
     // app's folders and the other open projects, in a settings file made
     // for this launch (see [`crate::launch_deny`]). Fails closed: a launch
     // whose rules cannot be written does not start.
-    if let Some(config) = ctx.registry.launch_files().config() {
+    // (A contained agent cannot see those folders at all, and could not
+    // read a settings file on the host either.)
+    if let Some(config) = ctx
+        .registry
+        .launch_files()
+        .config()
+        .filter(|_| !tool.runtime.is_contained())
+    {
         if crate::launch_deny::applies(&tool) {
             // Compared as they resolve, so a symlinked or differently
             // spelled folder is still recognised as the agent's own.
@@ -2515,6 +2557,29 @@ pub fn spawn_agent_with(
     // As another account: through sudo, keeping by name only the variables
     // set here for the agent (its tool env, identity and scoped token; the
     // person token is never among them), or through the relay.
+    // Contained: the planned program becomes `podman run …` with only the
+    // worktree, the per-agent sockets and the stand-ins mounted, on an
+    // internal network behind a gateway (see [`crate::contained`]). Its
+    // sockets, gateway and containers live until the row ends.
+    if tool.runtime.is_contained() {
+        let worktree = cwd.clone().unwrap_or_default();
+        let (command, args) = crate::contained::launch(crate::contained::Launch {
+            registry: ctx.registry,
+            projects: ctx.projects,
+            id,
+            tool: &tool,
+            project_id: req.project_id,
+            worktree: &worktree,
+            program: &plan.command,
+            args: &plan.args,
+            env_names: plan.env.iter().map(|(k, _)| k.clone()).collect(),
+        })?;
+        plan.command = command;
+        plan.args = args;
+        // Where its work goes, read now from the clone's git folder (out
+        // of the agent's reach): review and push uses this record only.
+        crate::push_review::record_launch(ctx.projects, id, req.project_id, &tool.name, &worktree);
+    }
     let mut relay = None;
     match run_as {
         Some(crate::run_as::Launch::Sudo {

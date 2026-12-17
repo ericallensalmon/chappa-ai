@@ -24,6 +24,12 @@ a_project_files_trust_hash_is_the_one_its_records_hold
 a_source_manifests_trust_hash_is_the_one_its_records_hold
 no_command_starts_while_the_loaded_content_is_not_trusted
 control_errors_map_to_statuses_by_variant
+# A command-line switch is not listed as a file, and leaving switches out
+# never drops a file inside the folder from what the trust covers (a
+# switch-shaped word naming a file in the folder is covered as before).
+a_switch_is_never_listed_and_a_file_inside_the_folder_stays_covered
+a_switch_shaped_word_naming_a_file_in_the_folder_is_covered_and_one_outside_is_not_listed
+a_switch_beside_an_in_folder_script_leaves_the_trusted_digest_unchanged
 
 # An in-app save of chappa.yml never trusts content the person has not
 # trusted: an external edit waiting for its prompt stays untrusted, a copied
@@ -615,6 +621,144 @@ bind_refuses_an_unknown_item_one_without_the_stacks_repos_and_a_busy_instance
 activating_after_a_bind_still_saves_and_releases_the_item_that_was_running
 a_binding_without_up_names_its_actor_until_an_up
 
+# The credential broker: credential-printing calls are refused whatever any
+# layer says; overrides beat the baseline but only a key-approved allow
+# loosens; a call no rule names is refused (asked about once only with the
+# keyed option); the token never appears in a reply, an error, the audit log
+# or Settings, and goes only to the host it was set for; no redirect is
+# followed; CLI calls run without a shell in a scrubbed environment with a
+# timeout; an approval is never asked for while the window is not in front;
+# a plain confirmation approves only with the gate off (the admin policy);
+# an agent token calls for its own project and gets only its own answers.
+credential_printing_calls_are_denied_and_ordinary_reads_are_not
+the_locked_layer_beats_every_other_layer
+overrides_beat_the_baseline_but_only_an_approved_allow_loosens
+an_unknown_call_is_refused_unless_the_one_time_ask_is_on
+an_unknown_call_is_refused_by_default_and_asks_once_only_with_the_keyed_option
+a_loosening_needs_the_key_and_a_tightening_does_not
+a_personal_service_needs_the_key_to_count
+the_token_never_appears_in_a_reply_an_error_or_the_audit_log
+a_secret_never_reaches_the_audit_file
+a_token_goes_only_to_the_host_it_was_set_for
+a_redirect_to_another_host_is_never_followed
+a_base_is_https_or_loopback_http_without_credentials
+the_request_url_stays_on_the_base
+a_path_that_could_leave_its_base_is_refused
+the_child_env_holds_only_harmless_names_and_points_homes_at_the_profile
+batch_scripts_refuse_interpreter_syntax
+a_cli_call_runs_without_a_shell_in_a_scrubbed_environment @unix
+a_cli_call_is_killed_at_its_timeout_and_its_output_capped @unix
+the_approval_is_never_asked_for_while_the_window_is_not_in_front
+with_the_gate_off_a_decision_is_the_plain_confirmation
+only_the_caller_that_asked_gets_the_approved_call
+an_agent_reaches_only_its_own_projects_services
+an_approval_for_a_while_covers_reads_of_that_rule_only
+a_gated_broker_call_needs_the_key_while_the_gate_is_on
+a_plain_confirmation_approves_only_under_the_admin_policy
+an_always_allow_is_a_signed_grant_and_a_widened_one_counts_for_nothing
+an_agent_token_calls_the_broker_for_its_own_project_only
+# A timed-out CLI call ends everything it started (process group / job
+# object); the HTTP transport uses the app's own https proxy but never for
+# loopback; end to end, an agent's gated call waits for the person's keyed
+# decision and the token reaches only the service; the window commands
+# answer in the shapes the window reads (shared fixture).
+a_timed_out_cli_call_ends_everything_it_started
+a_request_uses_the_apps_https_proxy_except_for_no_proxy_hosts_and_loopback
+an_agent_call_waits_for_the_person_and_the_token_stays_with_the_broker
+the_window_commands_answer_in_the_shapes_the_window_reads
+# A CLI call whose program cannot be put in the kill-on-close job is
+# refused and never runs (Windows).
+a_program_that_cannot_be_placed_in_its_job_never_runs @windows
+# A GitHub App as a broker credential: its private key is imported,
+# replaced or removed only with the person's key (the approval covers that
+# exact key) and is never shown again; the app's signed request is RS256 by
+# that key, short-lived and issued by the app; each call's installation
+# token is for the repository the call names, kept until shortly before it
+# expires, carried by that one call (its header, or the program's
+# environment) and never comes back, never reaches the audit log or the
+# CLI's profile; an http base off the app's API host is refused.
+the_apps_signed_request_is_rs256_by_its_key_short_lived_and_issued_by_the_app
+a_key_is_taken_from_its_pem_text_and_anything_else_is_refused
+the_repository_comes_from_the_calls_own_words
+a_github_app_is_used_with_a_transport_and_its_token_goes_to_its_api_host_only
+an_app_token_is_minted_per_repository_and_kept_until_shortly_before_it_expires
+a_token_close_to_expiry_is_minted_again_and_a_configured_installation_needs_no_lookup
+a_key_github_does_not_know_or_an_app_the_file_does_not_name_is_refused_with_what_to_check
+importing_replacing_or_removing_an_app_key_needs_the_persons_key_and_it_is_never_shown
+the_app_test_reports_the_app_and_where_it_is_installed_never_a_token
+a_cli_call_gets_the_app_token_in_its_environment_only_and_never_back @unix
+an_app_key_is_kept_replaced_or_removed_only_with_the_persons_key
+under_the_admin_policy_an_app_key_is_imported_with_the_plain_confirmation
+
+# Contained agents: the container sees only its worktree (never the home,
+# the app's folders, other projects, cloud CLI folders or an engine
+# socket), the token goes by name, the app-side folders stay outside the
+# worktree; the per-agent sockets take only their own agent's token and the
+# broker socket only the broker's routes; the gateway forwards only the
+# instance's running, unreserved ports and lets out only listed hosts at
+# public addresses; stand-ins reach the broker with the agent's token and a
+# gated call waits; with real rootless podman, everything else is out of
+# reach.
+a_contained_agent_mounts_only_its_worktree_writable_and_the_app_side_read_only
+the_token_is_passed_by_name_and_engine_variables_are_refused
+a_worktree_that_is_or_holds_a_private_folder_is_refused
+an_engine_socket_is_never_mounted
+app_side_folders_inside_the_worktree_are_refused
+the_gateway_is_on_the_internal_network_only_and_answers_for_the_stack_host
+a_tls_root_is_a_certificate_never_a_key
+only_public_addresses_count_as_egress
+the_egress_list_matches_names_exactly_or_under_a_domain
+the_gateway_forwards_only_the_instances_current_ports @linux
+the_apps_reserved_ports_are_never_forwarded @linux
+egress_reaches_only_listed_hosts_at_public_addresses @linux
+the_forwarder_listens_on_the_list_and_hands_every_connection_to_the_app @linux
+the_gateway_list_follows_running_components_and_never_holds_the_apps_ports
+a_stand_in_name_becomes_the_broker_call_it_stands_for
+the_broker_socket_answers_the_brokers_routes_only
+the_keep_list_holds_every_other_project_and_the_cloud_folders @unix
+a_contained_runtime_needs_an_image_and_plain_host_names
+an_agents_socket_takes_only_that_agents_token @unix
+the_broker_socket_answers_nothing_but_the_broker @unix
+a_stand_in_reaches_the_broker_with_the_agents_token_and_a_gated_call_waits_for_the_person @unix
+a_contained_agent_reaches_only_its_worktree_its_instance_ports_its_egress_and_the_broker @linux
+# A tool whose worktree is read-only (a reviewer) gets it mounted read-only
+# and writes nothing of it; the default stays writable.
+a_read_only_worktree_is_mounted_read_only_and_nothing_else_changes
+a_contained_tools_worktree_is_writable_unless_it_says_read_only
+a_read_only_worktree_cannot_be_written_from_inside_and_the_default_can @linux
+
+# Contained agents on Windows (podman machine): the gateway reaches the app
+# over one TCP link per agent that takes only the session's secret and is
+# never bound to every interface, holds that secret alone and serves the
+# agent's sockets from a volume; Windows paths are compared as Windows
+# reads them (case, separators, trailing dots, long and short forms) and
+# keep the worktree off the home, AppData and the cloud CLIs' folders;
+# podman's state (missing, no machine, stopped, rootful) is read from its
+# own JSON; the endpoints behind the link take only their agent's token;
+# with real rootless podman, the TCP link gives the same boundary.
+over_the_tcp_link_the_gateway_alone_holds_the_secret_and_serves_the_sockets_from_a_volume
+windows_paths_are_compared_as_windows_reads_them
+the_mount_guards_hold_on_windows_paths
+the_podman_state_is_read_from_the_machine_list_and_inspect
+the_link_is_bound_to_the_address_the_vm_reaches_never_every_interface
+the_link_refuses_a_connection_without_the_sessions_secret
+the_link_listens_on_the_one_address_it_is_given_never_every_interface
+the_forwarder_reaches_the_app_over_the_link_and_serves_the_agents_sockets @linux
+on_windows_the_app_data_folders_and_cloud_clis_are_kept_from_the_worktree
+the_helpers_are_found_in_the_bundle_or_a_development_build
+an_agents_loopback_endpoint_takes_only_that_agents_token
+over_the_tcp_link_a_contained_agent_reaches_the_same_and_nothing_more @linux
+
+# Agents and stack jobs: a host job from an agent is refused without the
+# key-gated setting, waits for the key over its inputs with it, a job of
+# another project's instance is refused, and the setting changes only with
+# the key (a hand-written one counts for nothing).
+a_host_job_from_an_agent_is_refused_without_the_setting
+with_the_setting_a_host_job_waits_for_the_key_over_its_inputs
+a_job_outside_the_agents_own_project_is_refused
+a_stored_wider_setting_counts_only_with_the_persons_grant
+changing_the_agent_jobs_setting_needs_the_key_and_a_hand_written_one_counts_for_nothing
+
 # A status script's marks can only make its report louder where it says
 # so, never hide a cause: an alert drops out of the verdict only when it
 # names a fact of the same report that is a check at least as loud as the
@@ -640,6 +784,13 @@ an_agent_token_cannot_reach_around_the_allowlist_by_env_or_a_terminal
 an_agent_token_cannot_hide_characters_in_env_values
 a_bounded_agent_cannot_start_a_terminal_record_as_the_person
 
+# A contained agent starts only its own tool with the same limits inside
+# its worktree, nothing on the host; its endpoints take only a token with
+# the contained boundary.
+a_contained_agent_may_start_only_its_own_tool_inside_its_worktree
+an_agents_endpoint_takes_no_token_without_the_contained_boundary
+a_contained_agent_cannot_start_anything_on_the_host_through_its_socket @linux
+
 # A row's run marker is always its own: one in the spawn's env is
 # replaced, so a stop cannot be pointed at another row's processes.
 a_spawn_marker_in_the_requested_env_is_replaced_by_the_runs_own
@@ -657,6 +808,10 @@ env_values_must_be_one_line_of_visible_text
 a_source_name_with_an_invisible_character_is_refused
 sources_whose_labels_look_alike_are_shown_apart
 a_mixed_script_label_shows_its_manifest_id
+# The security-key prompt names a source by the name it is shown by and its
+# project, never its registry hash, with its label's hidden characters
+# visible and its quotes escaped.
+the_trust_prompt_names_the_source_by_its_label_and_project_and_shows_hidden_characters
 # A command's `notify:` is display only and stays out of the trust hash,
 # but leaving it out never hides anything else: a `notify:` line that is
 # part of a command, a stack or the top level, or that comes with any other
@@ -691,6 +846,97 @@ a_timed_out_call_returns_even_while_a_process_it_started_holds_its_output
 an_unreadable_project_list_is_kept_aside_and_never_overwritten
 a_project_list_saved_with_a_byte_order_mark_loads_and_saves
 
+# Stack jobs: a definition that asks for more than a job may have is
+# refused with the reason (a writable source, an engine socket, a
+# credential folder, the home, a shell string, limits out of range, a mount
+# not on the person's own list); a changed job asks for trust again.
+a_job_that_asks_for_a_writable_source_is_refused
+a_job_mount_of_an_engine_socket_a_credential_folder_or_the_home_is_refused
+a_shell_string_step_is_refused_unless_the_shell_is_named
+limits_and_names_outside_what_a_job_may_have_are_refused
+a_refused_job_is_a_definition_error_at_its_path
+a_changed_component_job_asks_for_trust_again
+an_extra_mount_must_be_on_the_list_and_never_private
+engine_variables_are_never_set_in_a_job
+a_stored_mount_list_counts_only_with_the_persons_grant
+# The snapshot is the app's: the commit plus every change (untracked files
+# included), never a link followed out of the worktree, git only in a
+# worktree of a known clone.
+a_snapshot_holds_the_commit_the_diff_and_untracked_files
+a_snapshot_never_follows_a_link_out_of_the_worktree @unix
+a_worktree_of_an_unknown_repository_is_not_read
+# A job's container: caps, a read-only source, no network or an internal
+# one; results come back only as plain files inside the app's folder.
+a_job_container_gets_its_caps_a_read_only_source_and_no_network
+an_internal_network_has_no_route_out
+a_windows_container_job_is_spelled_for_docker
+a_member_name_that_leaves_its_folder_is_refused
+results_come_back_as_plain_files_inside_the_apps_folder_within_the_caps
+a_linux_job_runs_from_its_snapshot_read_only_without_a_network_and_brings_results_back @linux
+a_step_past_its_limit_is_stopped_with_its_container @linux
+a_job_container_carries_its_caps_and_a_read_only_source @linux
+a_real_podman_job_builds_the_worktrees_snapshot_and_brings_its_results_back @linux
+# Who may run and read which job: an agent only its own project's, its own
+# instance's, from its own worktree, and reads back only its own jobs; one
+# queue per instance, in order; the record says what ran.
+an_agent_sees_only_the_jobs_it_asked_for
+an_agent_runs_only_its_own_instances_jobs_from_its_own_worktree
+an_agents_instance_is_the_slot_its_worktree_is_bound_to
+an_agent_cannot_read_another_jobs_record_log_or_artifacts @unix
+a_changed_job_definition_is_refused_until_trusted_again @unix
+jobs_of_one_instance_run_one_at_a_time_in_order @unix
+a_job_record_holds_its_snapshot_image_caps_steps_and_results @unix
+the_job_client_reaches_only_its_own_agents_jobs_over_the_control_socket @unix
+# A job's network: `registries` reaches only the hosts on the person's list
+# (their grant, else the public package registries), only through its
+# gateway, never directly; never for Windows containers, whose packages
+# come from a Linux restore mounted read-only into a step with no network.
+# Private feeds: reads of the job's own feeds only, decided by the broker as
+# the job's requester, the token added on the app's side and never inside.
+# A crash leaves nothing a later start does not sweep, and the sweep takes
+# only what carries a job's label.
+a_registries_job_reaches_out_only_through_its_gateway
+the_apps_folders_for_a_job_are_read_only_and_apart
+a_windows_build_reads_packages_a_linux_restore_fetched_with_no_network_of_its_own
+a_restore_job_is_a_linux_job_whose_output_is_the_packages
+a_stored_registry_list_counts_only_with_the_persons_grant
+a_feed_call_is_made_as_the_jobs_requester
+the_feed_files_point_at_the_gateway_and_hold_no_secret
+a_location_under_the_base_comes_back_through_the_feed
+a_secret_split_across_reads_is_still_replaced
+a_feed_request_gets_the_token_added_app_side_and_never_back
+a_job_reads_only_its_own_feeds
+a_gated_feed_call_waits_for_the_person_as_the_jobs_requester
+a_job_objects_name_carries_its_id
+a_registries_job_reaches_only_listed_hosts_through_its_gateway @linux
+a_crash_sweep_removes_only_labelled_job_leftovers @linux
+a_feeds_job_gets_the_credential_added_app_side_and_the_container_never_sees_it @linux
+# Live-stack test jobs: only the instance's running components' published
+# ports, kept current (a stopped one is lost within two seconds), never the
+# app's own ports, the stack's name resolved to the gateway, the TLS root a
+# certificate from the person's list (never a key), Linux under podman,
+# only for an agent bound to that instance, and in the trust hash (the
+# trust test above covers `stack`).
+a_job_reaches_the_running_stack_only_as_a_linux_podman_job
+a_stack_job_reaches_the_stack_by_name_only_through_its_gateway
+a_live_stack_job_runs_only_for_an_agent_bound_to_that_instance
+a_stopped_components_port_leaves_the_gateway_list_at_once
+a_live_stack_job_reaches_only_the_instances_running_ports_and_loses_a_stopped_one @linux
+
+# Model servers on the person's network, per contained tool: an exact
+# address and port approved with the key (adding and removing), reached
+# inside only as <name>.chappa through a relay of its own; never loopback
+# or link-local; a name must keep resolving to the class it was approved
+# for; another port of the same host, another host and the egress proxy
+# stay closed; removing one cuts running agents.
+a_model_server_address_is_private_or_public_never_this_computer_or_link_local
+a_model_server_is_approved_for_one_class_and_refused_when_its_name_moves
+a_list_of_model_servers_has_unique_names_and_a_limit
+a_model_relay_takes_a_plain_name_and_a_port @unix
+a_model_server_is_reached_only_through_its_own_relay_under_its_name
+the_app_reaches_only_the_approved_model_server_and_stops_when_it_is_removed @linux
+a_stored_model_server_list_counts_only_with_the_persons_grant_for_that_tool
+reaching_a_model_server_on_the_network_needs_the_key_to_add_and_to_remove
 # A save replaces its file whole even while Windows briefly holds it or its
 # folder, never leaves its temp behind, and writers of one file take turns;
 # a private folder is never re-secured under writers already using it.
@@ -706,6 +952,27 @@ a_reader_holding_the_file_does_not_stop_a_replace @windows
 a_brief_hold_on_the_file_is_waited_out @windows
 a_save_waits_out_a_brief_hold_on_the_file @windows
 
+# Approvals: a touch is enough for everyday kinds, the key's PIN (user
+# verification, read from the signed flags) for security changes, and for
+# every kind with "ask for the PIN always"; relaxing that setting needs it.
+the_security_change_kinds_are_exactly_these
+an_everyday_approval_with_a_touch_only_passes_and_is_asked_as_a_touch
+a_security_change_approval_without_user_verification_is_refused
+with_the_pin_always_asked_every_approval_needs_it
+a_touch_window_opened_by_a_touch_covers_everyday_actions_only_while_the_pin_is_not_always_asked
+relaxing_the_pin_setting_needs_the_pin_and_tightening_it_takes_a_touch
+a_touch_without_presence_is_refused_even_for_everyday_approvals
+a_touch_only_answer_is_refused_for_a_security_change_and_for_relaxing_the_pin_setting
+
+# A whole-folder trust leaves out only Cargo's build output beside its
+# Cargo.toml: any other target folder is hashed, and source edits ask again.
+a_whole_folder_skips_cargo_build_output_beside_its_cargo_toml_and_lists_it
+a_target_folder_not_beside_a_cargo_toml_is_still_hashed
+
+# A launched source keeps waiting for its identity answer only while its
+# process runs, up to a bound.
+a_running_source_that_never_answers_is_down_once_the_bound_passes
+a_source_whose_process_exits_while_starting_is_down_at_once
 # A work item's checkouts take only what the person saw: branch names from a
 # row are checked, a worktree with uncommitted changes is never moved (also
 # when it changed after the confirm), only a linked worktree of the clone is
@@ -768,7 +1035,189 @@ a_draft_folder_is_empty_owner_only_and_removed
 # token is refused before anything is polled.
 an_agent_token_cannot_refresh_a_source
 
+# An alert's fix adds no new way to run anything: it names a verb the stack
+# offers now, a project command or the podman machine, and runs through that
+# thing's own path; the label is the app's, never the script's; a fix that
+# names anything else (status, plan, a custom action, an unknown target, a
+# label) shows no button and keeps the alert.
+a_fix_that_cannot_be_used_drops_the_button_and_keeps_the_alert
+an_alerts_fix_names_the_button_that_runs_it_now_or_shows_none
+a_verb_fix_names_only_an_action_that_is_drawn
+a_data_safety_fix_stays_only_while_its_row_offers_the_check
+
+# Review and push: a contained agent's work is committed and pushed on the
+# host, from a scratch repository, with nothing of the worktree's or the
+# clone's own git setup in effect: no hook, no filter, no fsmonitor, no
+# command from an include. It goes only to the remote and branch recorded
+# when the agent started, never forced and never to the default branch, and
+# only as the exact change and message the person approved. An agent asks
+# with its own token, for its own recorded worktree only.
+a_pushed_review_runs_no_hook_the_repository_sets
+config_the_clone_or_the_worktree_sets_runs_no_command_in_a_review_or_push
+a_push_goes_only_to_the_remote_recorded_when_the_agent_started
+a_change_after_the_review_needs_a_new_review
+the_default_branch_and_a_forced_push_are_refused
+a_remote_helper_url_is_refused
+a_token_for_another_agents_worktree_is_refused
+a_foreign_remote_or_branch_in_an_ask_is_refused
+an_agent_on_the_host_cannot_ask_for_a_push_review
+a_change_after_the_approval_is_refused_and_the_agent_reads_the_outcome
+
+# Custom stack actions: a parameter is a fixed choice, substituted as one
+# whole argv word (never split, never expanded, never free text); the
+# actions are part of the trusted definition (a changed one runs nothing
+# until trusted again, and the files an agent-enabled one runs are pinned);
+# a run is one change of the instance at a time; an agent runs only an
+# action that lets agents ask, and only with the person's approval of that
+# call; an alert's action fix is labelled from the definition.
+choose_refuses_a_value_off_the_list_or_a_parameter_it_lacks
+a_custom_action_parameter_must_be_a_whole_word_with_fixed_choices
+a_changed_custom_action_changes_the_trusted_hash
+an_agent_enabled_actions_files_are_pinned_and_a_click_only_ones_checked_on_click
+a_custom_action_refuses_a_choice_outside_its_list
+a_custom_action_parameter_is_one_argv_word_never_split_or_expanded
+a_custom_action_is_refused_while_another_change_runs
+an_agent_runs_a_custom_action_only_when_it_lets_agents_ask_and_the_person_approves
+a_changed_custom_action_is_refused_until_trusted_again
+an_alert_may_offer_a_declared_custom_action_labelled_from_the_definition
+parameter_values_are_text_choices_by_parameter_name
+
+# A script stack's seeds: only a name the definition offers is accepted
+# from the person and passed to the seed script (never one the item holds
+# that the definition does not offer); seed names follow the row-name rule.
+the_item_page_lists_a_scripts_seeds_and_refuses_an_unknown_seed_name
+after_up_the_seed_script_runs_with_only_the_offered_names_the_item_chose
+a_script_offers_seeds_by_name_and_needs_a_seed_script_to_run_them
+# Run seeds again runs only the seeds that failed, only names the
+# definition offers and the item still chooses (checked when it is
+# accepted and again when it runs), only while the item is the slot's; a
+# call's own params add nothing.
+run_seeds_again_runs_only_offered_failed_names_and_only_while_the_item_is_active
+a_seeds_again_job_runs_nothing_once_the_item_left_the_slot
+
+# Copies of trusted files only explain a change: they are read only from the
+# app-private store, a copy that does not hash to what was trusted is
+# ignored, one that is not owner-only is refused, and they go with the
+# project.
+copies_are_read_only_from_the_app_private_store_never_from_the_project
+a_kept_copy_that_does_not_hash_to_what_was_trusted_is_ignored
+a_kept_copy_that_is_not_owner_only_is_not_read @unix
+copies_of_trusted_files_go_with_the_removed_project
+
+# A project file's or the workspace file's own text, kept when it is trusted,
+# is a diff baseline only when its bytes and the rest of what the hash covers
+# give exactly the trusted hash; any other copy is ignored, and no copy (or
+# a missing one) ever trusts anything. The prompt names changes to stack
+# runners, sources and listed files from the record kept with the trust.
+the_file_diff_shows_exactly_the_bytes_whose_hash_is_trusted
+a_kept_file_text_that_does_not_give_the_trusted_hash_is_not_the_baseline
+a_file_text_over_the_copy_cap_is_not_kept_and_replaces_an_older_copy
+the_workspace_files_line_diff_shows_exactly_the_trusted_bytes_and_ignores_any_other_copy
+a_kept_copy_of_the_workspace_files_text_never_grants_trust
+the_project_prompt_shows_the_files_own_lines_from_the_text_kept_when_trusted
+the_kept_content_lists_the_stack_runners_and_the_files_the_prompt_shows
+
+# What a folder's agent settings run on their own (session hooks, servers,
+# helpers, tasks that run when the folder opens, rules files, and the files
+# they name) is trusted per folder, by hash, through the security key gate.
+# Every agent spawn is held to it: the person's, an agent's, on the host or
+# in a container. Anything that moves the hash asks again; an unreadable
+# file is trusted by its raw bytes.
+a_planted_session_start_hook_and_its_script_are_in_the_agent_set
+changed_script_bytes_under_the_same_settings_change_the_agent_hash
+an_allow_list_addition_in_shared_settings_changes_the_agent_hash
+a_malformed_settings_file_is_covered_by_its_raw_bytes
+a_settings_key_named_twice_is_read_raw
+a_folder_without_agent_files_has_the_fixed_empty_hash
+a_task_that_runs_when_the_folder_opens_is_covered
+rules_files_are_covered_by_their_bytes
+server_lists_and_other_agent_settings_are_covered
+scripts_that_look_large_or_packed_are_flagged
+the_folder_chain_stops_at_the_repository_top_and_never_reaches_home
+a_planted_session_hook_blocks_a_person_started_and_an_agent_started_agent
+contained_agents_are_held_to_the_agent_settings_trust_too
+changed_setup_script_bytes_under_the_same_settings_ask_again
+an_allow_list_addition_in_shared_settings_asks_again
+malformed_agent_settings_ask_with_the_raw_file
+an_approval_for_one_hash_never_starts_a_folder_that_now_hashes_to_another
+a_hand_written_trust_record_opens_nothing_while_the_key_gate_is_on
+# Instruction files (at the top, nested anywhere, and what they import),
+# commands, sub-agents and skills with their scripts, and permission lists
+# are in the same trust. An untracked local settings file's lists are left
+# out only while the person's key-approved exception is on, and only when
+# the index read is one the folder's own `.git` could not choose. A reading bound
+# passed refuses the folder rather than trusting part of it. A push the
+# person approved trusts exactly the agent files it pushed.
+a_planted_root_instruction_file_and_a_nested_agents_md_are_in_the_agent_set
+an_import_target_change_changes_the_agent_hash
+a_skill_script_change_changes_the_agent_hash
+an_untracked_local_allow_list_counts_unless_the_exception_is_on
+the_index_reader_tells_tracked_from_untracked_files
+the_index_is_read_only_from_a_git_folder_the_folder_did_not_choose
+passing_a_reading_bound_refuses_the_agent_set
+a_planted_root_claude_md_blocks_an_agent
+a_nested_agents_md_blocks_an_agent
+an_import_target_change_asks_again
+a_skill_script_change_asks_again
+passing_the_walk_cap_fails_closed
+the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it_on
+a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception
+a_push_approval_trusts_exactly_the_pushed_agent_files
+# A contained agent's change that touches auto-run files or CI workflows is
+# named at the top of its push review.
+auto_run_paths_are_recognised_in_a_change
+a_review_names_the_changed_auto_run_files_and_workflows
+# The change reviewer: the repository's text reaches the model only as
+# marked, numbered data it cannot close early; the request offers no tools;
+# a verdict counts only in exactly its shape, its references checked; every
+# failure is "not reviewed"; the review can only add to the fixed findings;
+# the endpoint counts only under the person's grant over exactly it, and
+# its key stays with its origin; a policy of the person's own counts only
+# under their grant over exactly its text (else the shipped default), and
+# going back to the default asks nothing.
+the_repository_data_sits_between_markers_carrying_a_fresh_nonce
+marker_text_inside_the_repository_data_is_escaped
+every_diff_line_is_numbered_and_numbers_map_to_their_file
+a_change_too_large_is_cut_and_the_cut_is_said_in_the_prompt_and_the_outcome
+the_request_carries_no_tools_and_asks_for_the_verdict_schema
+plain_http_stays_on_the_local_network_and_no_credentials_ride_in_the_address
+the_chat_address_and_the_key_account_follow_the_base
+a_verdict_of_any_other_shape_is_not_a_review
+a_refusal_is_not_a_review
+unknown_file_and_line_references_are_dropped_and_counted
+the_overall_view_is_never_milder_than_its_concerns
+every_failure_is_not_reviewed_and_never_clean
+an_endpoint_that_does_not_answer_in_time_is_not_reviewed
+the_outcome_carries_the_cut
+combining_a_review_with_the_fixed_findings_only_adds
+an_injected_instruction_to_report_no_issues_cannot_clear_a_fixed_finding
+a_reviewer_endpoint_counts_only_with_the_persons_grant_over_exactly_it
+sending_changes_to_a_reviewer_endpoint_needs_the_persons_key_for_exactly_it
+the_reviewer_api_key_is_kept_for_its_endpoints_origin_only
+a_custom_reviewer_policy_needs_the_key_and_a_reset_to_the_default_needs_none
+a_stored_custom_reviewer_policy_without_a_grant_falls_back_to_the_default
+a_grant_for_one_reviewer_policy_text_does_not_cover_another
+
+# Pull request pages: fetching and diffing a pull request runs nothing from
+# it (no hooks, filters, diff drivers, submodules, person's config) and
+# writes nothing outside the app's cache; only https and ssh remotes; a
+# forge token goes only to its own host, never follows a redirect
+# elsewhere, and never reaches the window.
+a_hostile_pull_request_runs_nothing_and_writes_nothing_outside_the_cache
+a_fetch_refuses_remotes_that_are_not_https_or_ssh
+the_fetch_token_goes_in_the_environment_for_the_forge_origin_only
+forge_requests_never_leave_the_configured_host
+a_redirect_to_another_host_is_not_followed_on_the_network
+no_reply_to_the_window_carries_the_token
+an_api_base_on_another_host_is_refused
+a_kept_token_is_read_for_its_own_host_only
+
 [ui]
+# Review and push shows the whole change, and the agent's words and the
+# patch only ever as text: what the person approves is what they read.
+shows the whole change: every path with binary files named, the patch paged, agent text as text
+shows the agent's message with its invisible characters made visible, first line only
+
 # The home-folder warning: Cancel is the default, and only its Start anyway
 # lets the launch start there.
 warns with Choose folder / Start anyway / Cancel, Cancel first
@@ -781,6 +1230,11 @@ a Hello key without hardware proof allowed by an administrator shows a permanent
 the window line about a key without hardware proof can be dismissed but the Unprotected banner cannot
 the line about a Hello key without hardware proof keeps the fixed palette in the window and Settings
 a start refused for untrusted content asks the trust prompt, and starts once the person chose Run
+# One live trust prompt per file: a prompt replaced by newer content never
+# answers, and the answer carries the hash of the content shown.
+a superseded trust prompt never confirms, even when its dialog still answers Run
+a trust answer is sent with the hash of the prompt the person was shown
+a superseded prompt's late Run is never its answer
 ask: names the terminal by its row's name, never the title its program set
 shows the start and the end, and says how much lies between
 makes whitespace and control characters visible
@@ -817,6 +1271,7 @@ the security-key prompt keeps its fixed palette
 the waiting list, the countdown pill and the Unprotected banner keep their fixed palette
 confirmation, trust and choice dialogs keep the fixed palette
 the gate status lines in Settings and the agent-boundary lines keep the fixed palette
+the tags and values of what changed in a trust prompt keep the fixed palette
 
 # A source's trust dialog shows what it runs, changed files first.
 lists the files a source runs, the ones changed since trusted before everything else
@@ -879,6 +1334,66 @@ the PR's page links the keys in its title, branch and why lines, as text otherwi
 header buttons: the manifest's declared ones, then the answer's stack-wide ones, in the page header only; a change confirms first
 two stacks offering the same header action each name their source on the button
 
+# The credential broker's approval window and Settings ▸ Credentials: a
+# waiting call is announced and opens only when the person acts on it in the
+# focused window; everything from the broker or the agent is text, the
+# agent's reason is marked unverified, the exact call is folded unless the
+# description is a guess, risky kinds carry the warning tone; under the
+# Unprotected policy approving is a plain confirm; "always" shows the scope
+# and the resulting rule before saving, and a loosening warns; tokens are
+# write-only; loosening overrides stay marked.
+shows the sentence and kind, service and layer, who asked, the agent's reason marked unverified, and the exact call folded
+the agent's reason is never shown as the description, and an ask without one shows no reason block
+a guessed description is marked as a guess and its exact call is unfolded
+delete, force, merge and admin calls carry the warning tone; ordinary calls do not
+nothing from the broker or the agent is drawn as markup
+the exact command shows each word's boundaries and control characters as glyphs
+under the administrator's Unprotected policy approving is a plain confirm with no key wording
+the approval window does not open while the app's window is not focused
+a stray Enter answers nothing: focus sits on the window, not a button
+Always allow asks the scope and shows the rule in plain words with the loosening warning before saving
+Always deny asks the scope too and saves a tightening without the loosening warning
+a slower preview for the other scope does not land under the chosen one
+a call that starts waiting is announced, never opened by itself, and opens from the waiting list
+the waiting list does not open the window while the app's window is not focused
+the window takes the gate's state: under the Unprotected policy it says nothing about a key
+a waiting broker call is announced with what it is and never opens its approval window by itself
+# On Needs you a waiting call reads as its sentence with every invisible
+# character shown, never as the raw command, and opens its window only on a
+# click.
+a waiting broker call is a Needs you row read by its sentence, counted, opening its window on a click and gone once decided
+a broker call waiting for the person is a counted row of its own, titled by its sentence made visible, first on the page
+a token is write-only: the field is emptied when sent and the tab says only set or not set
+adding a personal service shows the loosening warning, names the key only while the gate is on, and adds nothing when cancelled
+a personal service reaches https only, plain http only on this computer, and never carries credentials in its URL
+overrides are listed with when and from which ask, loosening ones stay marked, and Revoke removes one in one click
+the audit log filters by service and period and marks calls allowed by an override
+service names, rules and audit text from the broker are drawn as text
+the broker approval window and its scope step keep the fixed palette
+# A GitHub App's key is write-only in Settings (emptied when sent, never on
+# the page), its test reports the app and accounts but never a token, and
+# removing it asks first.
+a GitHub App key is write-only: the field is emptied when sent, the key never reaches the page, and the app id goes with it
+Test reports the app and where it is installed, never a token, and the row then says it
+removing a GitHub App key asks first and does nothing when cancelled
+# Against the broker's real answers: a keyed approval goes through the gate's
+# prompt and is sent again; a refusal leaves the call waiting; the key prompt
+# says what a broker call or loosening is; an allow override that does not
+# count is not shown as allowing.
+an approval that needs the key rejects with the gate's request, the prompt answers it, and the decision is sent again
+a refusal from the broker is shown in the window and the call keeps waiting
+the key prompt for a broker call and for a loosening says what is being approved
+Settings ▸ Credentials draws the broker's state: where each service comes from, what does not count, and the options
+
+# Settings > Agents: the stack-jobs setting shows what counts, and a
+# contained tool says what it is and where its login lives.
+shows what counts, not what is stored, and reverts a refused change
+a contained tool saves its image and egress hosts and says what it is
+on Windows the contained hint names the podman machine and a stopped machine starts from its state line
+a missing podman says so with no Start button, and the Linux hint stays
+a contained tool's model servers are saved with the key, say what they open, and a refusal restores the list
+a stored model-server list without the key says it reaches nothing, and a new tool is saved first
+
 # A status script's alert leaves the verdict only with the runner's
 # restating mark; without it the alert counts as a cause of its own.
 without the restating mark the alert is a cause of its own
@@ -889,6 +1404,7 @@ without the restating mark the alert is a cause of its own
 renders every value as text, never as markup
 shows a line break inside a name as a glyph, so it cannot fake a card
 shows a line break in the source's own text as a glyph
+shows every character of a path and a value visibly, as text
 flags code written inline, and not a script file
 flags a download piped into an interpreter, and not a plain download
 flags a program or script outside the project, and not one inside or on PATH
@@ -930,6 +1446,41 @@ asks the source first, shows its question and choices, and sends confirmed only 
 backing out of the question, or a source that refuses to ask it, sends nothing
 a question's lines are shown as lines, anything hidden in them made visible; other questions stay one line
 
+# Stack jobs in the app: a refused or untrusted job cannot be run from the
+# stack view, and the folders jobs may read show what counts.
+lists the declared jobs with where they run, and a refused one cannot run
+an untrusted definition runs nothing and says why
+job folders show what counts and a refused change goes back to the saved list
+job registries show the public defaults when none are stored and a refused change goes back
+
+
+# The PIN setting is sent with the gate's settings and says what it covers.
+shows the PIN setting, sends it with the other settings, and says Windows Hello always verifies
+
+# An alert's fix: the app labels the button, draws it only while what it
+# names is offered, and pressing it makes the same call as that action's own
+# button (or the command's and the machine's own start); a source cannot
+# relabel one action as another.
+a fix is a button with the app's own label, only while what it names is offered
+pressing a fix makes the same call as the action's own button
+a fix whose action went away or is disabled meanwhile says so and runs nothing
+a command fix starts the command through the app's own start
+a data-safety check that has not run offers the row's own check, pressed as the row's button
+what another source adds keeps no fix: its alerts run through it alone
+reads the four shapes and nothing else
+labels come from the app: the verb, the component's name, the command
+
+# A trusted file's line diff is drawn as text, its control and invisible
+# characters made visible.
+draws diff lines as inert text with invisible and control characters made visible
+# A re-trust names what changed beyond the commands, shows the file's own
+# lines first, and folds only what did not change: a new or changed command
+# that runs without a click is never folded, and a first trust lists all.
+names changes to stack runners, sources and watched files instead of calling them outside the items
+shows the file's own line changes first in what changed, folded behind Show changes
+keeps a new or changed command that runs without a click outside the fold, and folds everything else
+lists everything in full at a first trust and when the previous version is not recorded
+
 # The session picker passes on only an id it listed, and only plain ids.
 resuming an agent whose saved id its tool does not know asks which session to continue and passes only the one picked
 only plain ids pass the shape check
@@ -949,8 +1500,40 @@ shows each item the text names with its source and its link host first, and open
 is unbound until the person sets one
 refuses the app's own chords and the copy and paste keys
 
+# The agent settings trust in the window: Trust answers exactly the hash
+# the prompt showed, an agent's refusal waits in Needs you, the prompt shows
+# each rules file's text, and auto-run files lead a push review.
+a person-started launch refused for agent settings trusts only on Trust, and exactly the hash the prompt showed
+an agent's refused spawn waits in Needs you as a counted row with Review
+the prompt shows each settings hook and each rules file's text in full
+a resume, a drafted reply or a source launch refused for agent files asks, and runs once more only on Trust
+a long instruction file shown whole is folded after its first lines; changed lines never are
+the agent files exceptions are off by default, and one stored without the key's approval shows off
+lead the review page above the message and the patch, named one by one
+# The change reviewer's settings: a missing review never reads as clean,
+# the API key is sent once and never shown again, and an unapproved policy
+# of the person's own is said to be replaced by the default.
+a missing review always reads as not reviewed, never as clean
+an unapproved policy of your own says the default is used
+sends the key once, clears the field, and never shows it again
+
+# Pull request pages draw the forge's text as text (no markup, links or
+# remote images); a forge token is write-only in Settings; rows open
+# in-app only for the forge hosts the app reads.
+shows the facts, the files and the overview, the forge's text as text
+shows a file's diff with every line anchored and its threads at their lines
+a token field is write-only: handed over, emptied, and never shown back
+tell which addresses are on a forge host the app reads
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up
 a gh in the folder the source was started in never runs
+# The CI view: names that become `gh api` paths are checked or encoded,
+# links are built, never copied, and a re-run is the person's confirmed call
+# on a run the source listed.
+a repository name from the environment never reaches gh unless it is plain owner/repo
+a branch reaches gh encoded, so it can never change the endpoint
+links are built from the checked repository and ids, never taken from the answer
+re-running failed jobs needs the person, a confirmation and a failed run this source listed
 the checker passes only when every listed test ran and passed

@@ -16,6 +16,7 @@ use app_lib::settings::SettingsState;
 use app_lib::sources::store::SourceStore;
 use app_lib::sources::{OriginDto, Sources, SourcesEmitter};
 use app_lib::touch_gate::{self, TouchGate, TOUCH_REQUIRED};
+use app_lib::trust_prompt::{kept_text, WORKSPACE_TEXT_RECORD};
 use app_lib::workspace::Workspace;
 use person_gate::authenticator::{Attachment, Authenticator};
 use person_gate::soft::{test_roots, Mode as SoftMode, SoftAuthenticator};
@@ -314,7 +315,17 @@ fn unlinking_the_workspace_file_stops_its_commands_and_disconnects_its_sources()
         other => panic!("{other:?}"),
     }
 
+    let folder = LinkedFile::locate(&path).unwrap().folder;
+    assert!(
+        kept_text(&folder, WORKSPACE_TEXT_RECORD).is_some(),
+        "trusting keeps the file's text"
+    );
     ws.unlink(&w.registry, None).unwrap();
+    assert_eq!(
+        kept_text(&folder, WORKSPACE_TEXT_RECORD),
+        None,
+        "unlinking removes the copy of the file's text"
+    );
     assert!(w.sources.listing().sources.is_empty(), "disconnected");
     assert!(
         ws.rows().unwrap().is_empty(),

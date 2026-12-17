@@ -64,7 +64,8 @@ exports[`built-in Dark draws what the literal colours drew > dialogs 1`] = `
     "div.chappa-dialog-message => margin: 0px 0px 14px; white-space: pre-wrap; font: 13px ui-monospace, monospace; color: rgb(214, 216, 220); word-break: break-word;",
     "div.chappa-trust-list => flex: 1 1 auto; min-height: 0px; overflow-y: auto; margin: 0px 0px 10px; border-radius: 4px; background: rgb(13, 14, 16); outline: none; border: 1px solid rgb(42, 44, 49);",
     "div.chappa-trust-entry.chappa-trust-summary => padding: 6px 8px; white-space: normal; overflow-wrap: anywhere; font: 12px system-ui, sans-serif; color: rgb(214, 216, 220); border-bottom: 1px solid rgb(34, 37, 42); border-left: 3px solid transparent;",
-    "div.chappa-trust-summary-text => font: 600 12px system-ui, sans-serif; color: rgb(230, 232, 236);",
+    "div.chappa-trust-summary-tier => margin: 4px 0px 0px; font: 600 11px system-ui, sans-serif; color: rgb(139, 148, 158);",
+    "button.chappa-trust-summary-text.chappa-trust-summary-row => display: block; padding: 1px 0px 1px 8px; margin: 0px; color: rgb(230, 232, 236); cursor: pointer; font: 12px system-ui, sans-serif; text-align: left; border: medium;",
     "div.chappa-trust-heading => margin: 10px 8px 4px; font: 600 12px system-ui, sans-serif; color: rgb(240, 180, 41);",
     "div.chappa-trust-note => margin: 0px 8px 4px; font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); white-space: normal;",
     "div.chappa-trust-entry.chappa-trust-card => padding: 6px 8px; white-space: normal; overflow-wrap: anywhere; font: 12px system-ui, sans-serif; color: rgb(214, 216, 220); border-bottom: 1px solid rgb(34, 37, 42); border-left: 3px solid transparent;",
@@ -73,10 +74,10 @@ exports[`built-in Dark draws what the literal colours drew > dialogs 1`] = `
     "div.chappa-trust-command => font: 12px ui-monospace, monospace; color: rgb(214, 216, 220); overflow-wrap: anywhere;",
     "span.chappa-trust-kind => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158);",
     "span.chappa-trust-main => font: 600 12px ui-monospace, monospace; color: rgb(94, 166, 255);",
-    "div.chappa-trust-line => font: 11px ui-monospace, monospace; color: rgb(139, 148, 158); white-space: pre-wrap; word-break: break-all;",
+    "div.chappa-trust-line => font: 11px ui-monospace, monospace; color: rgb(139, 148, 158); white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;",
     "button.chappa-trust-fold-toggle => display: block; padding: 2px 0px; margin: 2px 0px 0px; color: rgb(94, 166, 255); cursor: pointer; font: 11px system-ui, sans-serif; text-align: left; border: medium;",
     "div.chappa-trust-fold-body => margin: 2px 0px 0px 12px;",
-    "div.chappa-trust-line => font: 11px ui-monospace, monospace; color: rgb(214, 216, 220); white-space: pre-wrap; word-break: break-all;",
+    "div.chappa-trust-line => font: 11px ui-monospace, monospace; color: rgb(214, 216, 220); white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;",
     "div.chappa-trust-heading => margin: 10px 8px 4px; font: 600 12px system-ui, sans-serif; color: rgb(230, 232, 236);",
     "span.chappa-trust-sep => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158);",
     "div.chappa-trust-entry.chappa-trust-footer => padding: 6px 8px; white-space: normal; overflow-wrap: anywhere; font: 12px system-ui, sans-serif; color: rgb(214, 216, 220); border-bottom: 1px solid rgb(34, 37, 42); border-left: 3px solid transparent;",
@@ -108,7 +109,7 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-badge-bar-item.expanded{box-shadow:0 0 0 2px #e6e8ec;}
 .chappa-badge-bar-add{width:32px;height:32px;border:1px solid #262a31;border-radius:8px;background:#16181d;color:#8b949e;font:16px ui-monospace,monospace;line-height:1;cursor:pointer;padding:0;}
 .chappa-badge-bar-add:hover{background:#1d2127;color:#d6d8dc;}
-.chappa-rail{width:260px;min-width:260px;border-right:1px solid #22252a;display:flex;flex-direction:column;background:#101216;}
+.chappa-rail{width:var(--chappa-sidebar-width,260px);min-width:var(--chappa-sidebar-width,260px);border-right:1px solid #22252a;display:flex;flex-direction:column;background:#101216;}
 .chappa-rail[hidden]{display:none;}
 .chappa-rail-header{padding:5px 10px 4px;border-top:1px solid #1c1f24;font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;}
 .chappa-project-bar{position:relative;padding:8px 8px 4px;border-bottom:1px solid #1c1f24;}
@@ -396,6 +397,47 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-nav-footer .chappa-notify-bell-count{right:12px;}
 .chappa-nav-footer .chappa-views-hint{width:100%;padding:4px 2px;border:1px solid #3a3320;border-radius:6px;background:#1f1b10;color:#f0b429;font:10px system-ui,sans-serif;cursor:pointer;white-space:normal;}
 .chappa-nav-footer .chappa-views-hint:hover{background:#2a2414;}
+.chappa-activity-bar[data-position="right"]{border-right:0;border-left:1px solid #22252a;}
+.chappa-activity-bar[data-position="right"] .chappa-nav-tab.selected{box-shadow:inset -2px 0 0 #5ea6ff;}
+.chappa-nav-horizontal{width:auto;flex-direction:row;align-items:center;gap:8px;padding:4px 8px;border-right:0;min-width:0;}
+.chappa-activity-bar[data-position="top"]{border-bottom:1px solid #22252a;}
+.chappa-activity-bar[data-position="bottom"]{border-top:1px solid #22252a;}
+.chappa-nav-horizontal .chappa-nav-tabs{flex-direction:row;flex:0 1 auto;min-width:0;gap:2px;}
+.chappa-nav-horizontal .chappa-nav-tab{flex:0 1 auto;flex-direction:row;width:auto;min-width:0;gap:6px;padding:5px 10px;font-size:12px;}
+.chappa-nav-horizontal .chappa-nav-glyph{flex:none;}
+.chappa-nav-horizontal .chappa-nav-label{min-width:0;}
+.chappa-activity-bar[data-position="top"] .chappa-nav-tab.selected{box-shadow:inset 0 2px 0 #5ea6ff;}
+.chappa-activity-bar[data-position="bottom"] .chappa-nav-tab.selected{box-shadow:inset 0 -2px 0 #5ea6ff;}
+.chappa-nav-horizontal .chappa-nav-footer{flex:none;margin-top:0;margin-left:auto;flex-direction:row;align-items:center;border-top:0;border-left:1px solid #1c1f24;padding:0 0 0 6px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-rail-gear{flex-direction:row;gap:6px;padding:5px 8px;font-size:12px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-notify-bell{width:34px;height:30px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-notify-bell-count{right:2px;}
+.chappa-nav-horizontal .chappa-nav-footer .chappa-views-hint{width:auto;white-space:nowrap;}
+
+.chappa-app{display:grid;grid-template-columns:auto auto auto minmax(0,1fr);grid-template-rows:minmax(0,1fr);grid-template-areas:"nav side grip main";}
+.chappa-app > .chappa-activity-bar{grid-area:nav;min-width:0;min-height:0;}
+.chappa-app > .chappa-rail{grid-area:side;min-height:0;}
+.chappa-app > .chappa-sidebar-grip{grid-area:grip;}
+.chappa-app > .chappa-stack{grid-area:main;min-height:0;}
+.chappa-app[data-nav="left"][data-sidebar="right"]{grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"nav main grip side";}
+.chappa-app[data-nav="right"][data-sidebar="left"]{grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-areas:"side grip main nav";}
+.chappa-app[data-nav="right"][data-sidebar="right"]{grid-template-columns:minmax(0,1fr) auto auto auto;grid-template-areas:"main grip side nav";}
+.chappa-app[data-nav="top"]{grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"nav nav nav" "side grip main";}
+.chappa-app[data-nav="top"][data-sidebar="right"]{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"nav nav nav" "main grip side";}
+.chappa-app[data-nav="bottom"]{grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"side grip main" "nav nav nav";}
+.chappa-app[data-nav="bottom"][data-sidebar="right"]{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"main grip side" "nav nav nav";}
+.chappa-app[data-sidebar="right"] > .chappa-rail{border-right:0;border-left:1px solid #22252a;}
+.chappa-sidebar-grip{position:relative;z-index:6;width:6px;margin:0 -3px;cursor:col-resize;outline:none;touch-action:none;}
+.chappa-sidebar-grip::before{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:transparent;}
+.chappa-sidebar-grip:hover::before,.chappa-sidebar-grip:focus-visible::before,.chappa-sidebar-grip.dragging::before{background:#5ea6ff;}
+.chappa-rail[hidden] + .chappa-sidebar-grip{display:none;}
+.chappa-sidebar-resizing,.chappa-sidebar-resizing *{cursor:col-resize !important;user-select:none !important;}
+.chappa-section-dragging{opacity:.55;}
+.chappa-drop-before{box-shadow:0 -2px 0 0 #5ea6ff;}
+.chappa-drop-after{box-shadow:0 2px 0 0 #5ea6ff;}
+
+.chappa-sortable-header:focus-visible{outline:1px solid #5ea6ff;outline-offset:-1px;}
+.chappa-section-sorting,.chappa-section-sorting *{cursor:grabbing !important;user-select:none !important;}
 
 .chappa-source-picker{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 10px;}
 .chappa-source-picker[hidden]{display:none;}
@@ -895,6 +937,10 @@ button.chappa-env-check{cursor:pointer;}
 .chappa-lt-sub:empty{display:none;}
 .chappa-lt-sub{max-width:100%;min-width:0;}
 .chappa-lt-subline{font:11px system-ui,sans-serif;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
+.chappa-term-scrollbar:hover{background:rgba(255,255,255,.04);}
+.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:4px;background:rgba(255,255,255,.22);cursor:pointer;}
+.chappa-term-scrollbar .thumb:hover{background:rgba(255,255,255,.35);}",
   ".chappa-term-viewport{position:relative;overflow:hidden;background:#181818;}
 .chappa-term-viewport .term{position:absolute;inset:0;margin:0;white-space:pre;overflow:hidden;}
 .chappa-term-viewport .term-row{position:absolute;left:0;right:0;white-space:pre;height:var(--chappa-cell-h,14px);line-height:var(--chappa-cell-h,14px);}
@@ -906,11 +952,7 @@ button.chappa-env-check{cursor:pointer;}
 .chappa-term-overlay{position:absolute;top:0;left:0;pointer-events:none;}
 .chappa-term-overlay .term-sel{position:absolute;background:var(--chappa-selection-bg,rgba(94,166,255,.3));}
 .chappa-term-overlay .term-match{position:absolute;background:var(--chappa-match-bg,rgba(255,191,0,.28));}
-.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:#2a2c31;color:#9aa0aa;font:11px ui-monospace,monospace;pointer-events:none;}
-.chappa-term-scrollbar{position:absolute;top:0;right:0;width:10px;bottom:0;background:transparent;}
-.chappa-term-scrollbar:hover{background:rgba(255,255,255,.04);}
-.chappa-term-scrollbar .thumb{position:absolute;left:2px;right:2px;border-radius:4px;background:rgba(255,255,255,.22);cursor:pointer;}
-.chappa-term-scrollbar .thumb:hover{background:rgba(255,255,255,.35);}",
+.chappa-term-pill{position:absolute;top:4px;right:14px;padding:1px 8px;border-radius:10px;background:#2a2c31;color:#9aa0aa;font:11px ui-monospace,monospace;pointer-events:none;}",
   ".chappa-work-filters{display:flex;align-items:center;gap:8px;}
 .chappa-work-assigned{border:1px solid #262a31;border-radius:6px;background:#16181d;color:#8b949e;font:12px system-ui,sans-serif;cursor:pointer;padding:3px 10px;}
 .chappa-work-assigned[aria-pressed="true"]{background:#1d232b;color:#e6e8ec;border-color:#353a43;}
@@ -964,6 +1006,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
   "about": [],
   "agents": [],
   "appearance": [],
+  "credentials": [],
   "first": [
     "div.chappa-settings-pane => position: fixed; top: 0px; right: 0px; bottom: 0px; left: 0px; z-index: 60; display: flex; flex-direction: column; overflow: hidden; background: rgb(13, 14, 16); color: rgb(214, 216, 220); font: 13px system-ui, sans-serif;",
     "div.chappa-settings-header => flex: 0 0 auto; padding: 12px 32px 0px; border-bottom: 1px solid rgb(28, 31, 36);",
@@ -1078,6 +1121,9 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-segmented[sidebarShows] => display: inline-flex; align-items: stretch; gap: 2px;",
     "div.chappa-segmented[sidebarOrder] => display: inline-flex; align-items: stretch; gap: 2px;",
     "input[sidebarHideIdleProjects] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div.chappa-segmented[navBarPosition] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "div.chappa-segmented[sidebarSide] => display: inline-flex; align-items: stretch; gap: 2px;",
+    "button[resetLayout] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
     "select[themeName] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div[themePreview] => display: flex; flex-direction: column; gap: 6px;",
     "div => display: flex; gap: 4px; align-items: center;",
@@ -1124,6 +1170,10 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "input[agentReadyMaxWaitMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentStaleAfterS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentReapOrphans] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
+    "div.chappa-agent-jobs-note => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
+    "textarea => width: 100%; box-sizing: border-box; font: 11px ui-monospace, monospace;",
+    "div.chappa-job-mounts-note => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
+    "div.chappa-job-registries-note => font: 11px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 0px 0px 6px;",
     "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px;",
     "div[sourcesError] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41); white-space: pre-wrap; display: none;",
     "div => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",
@@ -1145,6 +1195,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62); padding: 2px 0px 6px;",
     "select[gateWindow] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "input[gateRequireKey] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "select[gatePin] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "select[secretScanBeforeAgents] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "div.chappa-security-scan-hint[scanHint] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%;",
     "select[secretScanPolicy] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
@@ -1152,6 +1203,46 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "input[secretScanConfig] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
     "div.chappa-security-config-hint[configHint] => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62); flex: 1 1 100%;",
     "div.chappa-security-configs[configsInEffect] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px;",
+    "div.chappa-settings-section[agentFilesSettings] => padding: 18px 0px 4px;",
+    "div[agentFilesNote] => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62);",
+    "div.chappa-settings-section.chappa-reviewer-section => padding: 18px 0px 4px;",
+    "select => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
+    "button[saveReviewerEndpoint] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div[reviewerEndpointNote] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; white-space: pre-wrap;",
+    "div => display: flex; gap: 6px; align-items: center;",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 180px; border: 1px solid rgb(42, 44, 49);",
+    "button[saveReviewerKey] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "button[clearReviewerKey] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div[reviewerKeyNote] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; white-space: pre-wrap;",
+    "button[testReviewer] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div[reviewerTestResult] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; white-space: pre-wrap;",
+    "textarea => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 100%; box-sizing: border-box; min-height: 180px; resize: vertical; border: 1px solid rgb(42, 44, 49);",
+    "div => display: flex; gap: 6px; align-items: center; padding-top: 6px;",
+    "button[saveReviewerPolicy] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "button[resetReviewerPolicy] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div[reviewerPolicyNote] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; white-space: pre-wrap;",
+    "div[brokerStatus] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); padding: 2px 0px 6px;",
+    "div => display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 4px 0px;",
+    "input[brokerAddName] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 160px; border: 1px solid rgb(42, 44, 49);",
+    "input[brokerAddBase] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 160px; border: 1px solid rgb(42, 44, 49);",
+    "input[brokerAddProgram] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 160px; border: 1px solid rgb(42, 44, 49);",
+    "input[brokerAddLogin] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 160px; border: 1px solid rgb(42, 44, 49);",
+    "input[brokerAddGit] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 160px; border: 1px solid rgb(42, 44, 49);",
+    "button[brokerAddService] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div[brokerAddNote] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41);",
+    "input[brokerOneTimeUnknown] => flex: 0 0 auto; width: 16px; height: 16px; margin: 0px; accent-color: rgb(94, 166, 255);",
+    "div[brokerUnknownKeyNote] => font: 12px system-ui, sans-serif; color: rgb(240, 180, 41);",
+    "input[brokerWaitMinutes] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 64px; border: 1px solid rgb(42, 44, 49);",
+    "select[brokerAuditService] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "select[brokerAuditPeriod] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "button[brokerAuditRefresh] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
+    "div.chappa-settings-section[forges] => padding: 18px 0px 4px;",
+    "div[forgeStatus] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere;",
+    "select[forgeAddKind] => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
+    "input[forgeAddHost] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; border: 1px solid rgb(42, 44, 49);",
+    "input[forgeAddBase] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; border: 1px solid rgb(42, 44, 49);",
+    "button[forgeAdd] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
     "input[idleThresholdMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[timerConfirmMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[timerDeliveryTimeoutMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",

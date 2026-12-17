@@ -39,10 +39,10 @@ async function start(env = {}, cwd = undefined) {
     child.stderr.on("data", (c) => { log += c; if (log.includes("listening")) ok(); });
     child.once("exit", (code) => no(new Error(`source exited ${code}: ${log}`)));
   });
-  const call = async (path, { method = "GET", body, auth = true } = {}) => {
+  const call = async (path, { method = "GET", body, auth = true, headers = {} } = {}) => {
     const res = await fetch(`http://${addr}${path}`, {
       method,
-      headers: { ...(auth ? { authorization: `Bearer ${TOKEN}` } : {}), ...(body ? { "content-type": "application/json" } : {}) },
+      headers: { ...(auth ? { authorization: `Bearer ${TOKEN}` } : {}), ...(body ? { "content-type": "application/json" } : {}), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     return { status: res.status, body: await res.json() };
@@ -78,17 +78,18 @@ test("identity first, then the token; everything else is closed without it", () 
   assert.equal(id.status, 200);
   assert.equal(id.body.proof, proof(TOKEN, CHALLENGE, src.addr));
   assert.equal((await src.call("/chappa/v1/identity?challenge=nope", { auth: false })).status, 400);
-  for (const path of ["/chappa/v1/manifest", "/api/prs", "/api/work"]) assert.equal((await src.call(path, { auth: false })).status, 401, path);
-  assert.equal((await src.call("/api/env")).status, 404);
+  for (const path of ["/chappa/v1/manifest", "/api/prs", "/api/work", "/api/env"]) assert.equal((await src.call(path, { auth: false })).status, 401, path);
+  assert.equal((await src.call("/api/attention")).status, 404);
   assert.match(src.log(), /GET \/api\/prs 401/);
 }));
 
-test("the manifest offers the Work and PRs views, github.com links and an actions endpoint", () => withSource({}, async (src) => {
+test("the manifest offers the Work, PRs and Environment views, github.com links and an actions endpoint", () => withSource({}, async (src) => {
   const { status, body } = await src.call("/chappa/v1/manifest");
   assert.equal(status, 200);
   assert.equal(body.contract, 1);
   assert.equal(body.source.id, "github");
-  assert.deepEqual(Object.keys(body.views), ["work", "prs"]);
+  assert.deepEqual(Object.keys(body.views), ["work", "prs", "environment"]);
+  assert.deepEqual(body.views.environment, { list: "/api/env", pollSeconds: 60 });
   assert.deepEqual(body.views.work, { list: "/api/work", pollSeconds: 300 });
   assert.deepEqual(body.views.prs, { list: "/api/prs", pollSeconds: 300 });
   assert.deepEqual(body.linkHosts, ["github.com"]);
@@ -285,3 +286,132 @@ test("Work: gh not logged in empties Work too, with one clear error", () => with
   assert.equal(body.freshness.errors.length, 1);
   assert.match(body.freshness.errors[0].message, /not logged in/);
 }));
+
+// ---- Environment: GitHub Actions runs ------------------------------------
+
+const comp = (body, label) => body.components.find((c) => c.label === label);
+const restCalls = (file) => readFileSync(file, "utf8").trim().split("\n").filter((l) => l.startsWith("rest "));
+
+test("Environment: the latest run per workflow on each default branch and on my open PR branches", () => withSource({}, async (src) => {
+  const { status, body } = await src.call("/api/env");
+  assert.equal(status, 200);
+  assert.equal(body.title, "GitHub CI");
+  assert.equal(body.freshness.errors, undefined);
+  assert.deepEqual(body.groups.map((g) => g.id), ["owner/repo", "other/lib"]);
+  assert.deepEqual(body.components.map((c) => `${c.group} ${c.label} ${c.state}`).sort(), [
+    "other/lib Build · trunk oneshot-ok",
+    "owner/repo CI · PR #1 oneshot-failed",
+    "owner/repo CI · PR #2 stopped-idle",
+    "owner/repo CI · main oneshot-ok",
+    "owner/repo Lint · PR #1 oneshot-ok",
+    "owner/repo Release · main starting",
+  ]);
+  // The newest CI run on main wins over the older failure; a run GitHub
+  // matched on another branch and one without a usable id are left out.
+  const main = comp(body, "CI · main");
+  assert.equal(main.kind, "oneshot");
+  assert.equal(main.uptime, "4m 00s");
+  assert.deepEqual(main.links, [{ label: "Run", url: "https://github.com/owner/repo/actions/runs/9001" }]);
+  assert.deepEqual(main.actions, []);
+  assert.equal("run" in main, false, "the source's own lookup field stays off the wire");
+  // The failed PR run names its failing jobs, links them on github.com
+  // (never the answer's own html_url), and offers the re-run.
+  const failed = comp(body, "CI · PR #1");
+  assert.match(failed.hint, /^12-login-retry · pull_request · started .* · failed in build \(ubuntu\), test \(windows\)$/);
+  assert.deepEqual(failed.links, [
+    { label: "Run", url: "https://github.com/owner/repo/actions/runs/9010" },
+    { label: "Failing job: build (ubuntu)", url: "https://github.com/owner/repo/actions/runs/9010/job/501" },
+    { label: "Failing job: test (windows)", url: "https://github.com/owner/repo/actions/runs/9010/job/503" },
+  ]);
+  assert.deepEqual(failed.badges, [{ text: "PR #1", tone: "info" }, { text: "attempt 2", tone: "muted" }]);
+  assert.deepEqual(failed.actions.map((a) => [a.id, a.mutates, a.confirm]), [
+    ["rerun-failed", true, "Re-run the failed jobs of CI on PR #1 in owner/repo?"],
+  ]);
+  for (const c of body.components) for (const l of c.links) assert.match(l.url, /^https:\/\/github\.com\//);
+  assert.deepEqual(comp(body, "CI · PR #2").badges, [{ text: "PR #2", tone: "info" }, { text: "cancelled", tone: "muted" }]);
+  assert.deepEqual(body.actions, [{ kind: "endpoint", id: "refresh", label: "Refresh", mutates: false }]);
+}));
+
+test("Environment: GitHub is asked only once the view is polled, and at most once per interval", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-ci-"));
+  const logFile = join(dir, "calls.log");
+  try {
+    await withSource({ GH_STUB_LOG: logFile }, async (src) => {
+      await src.call("/api/prs");
+      await src.call("/api/work");
+      assert.deepEqual(restCalls(logFile), [], "the PR and Work views ask nothing of Actions");
+      for (let i = 0; i < 3; i++) assert.equal((await src.call("/api/env")).status, 200);
+      const calls = restCalls(logFile);
+      // Two repositories, three branches with runs asked, plus the two PR
+      // branches without runs, plus the one failed run's jobs.
+      assert.equal(calls.filter((c) => c.startsWith("rest GET repos/owner/repo/actions/runs?")).length, 5);
+      assert.equal(calls.filter((c) => c.includes("/jobs?")).length, 1);
+      assert.equal(calls.length, 2 + 5 + 1 + 1);
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Environment: a failing repository is an error of its own and the rest still render", () => withSource({ GH_STUB_FAIL: "runs:other/lib" }, async (src) => {
+  const { body } = await src.call("/api/env");
+  assert.equal(body.freshness.errors.length, 1);
+  assert.equal(body.freshness.errors[0].source, "github:ci:other/lib");
+  assert.match(body.freshness.errors[0].message, /^trunk: HTTP 502/);
+  assert.ok(comp(body, "CI · main"));
+  assert.equal(comp(body, "Build · trunk"), undefined);
+}));
+
+test("Environment: gh not logged in gives an empty CI list and one clear error", () => withSource({ GH_STUB_MODE: "logged-out" }, async (src) => {
+  const { status, body } = await src.call("/api/env");
+  assert.equal(status, 200);
+  assert.deepEqual(body.components, []);
+  assert.equal(body.freshness.errors.length, 1);
+  assert.match(body.freshness.errors[0].message, /not logged in/);
+}));
+
+test("a repository name from the environment never reaches gh unless it is plain owner/repo", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-ci-"));
+  const logFile = join(dir, "calls.log");
+  try {
+    const bad = ["{owner}/{repo}", "a/../../user", "a/b?x=1", "-X/DELETE", "a/b/c", "a/.."];
+    await withSource({ GH_STUB_LOG: logFile, CHAPPA_GITHUB_CI_REPOS: ["extra/tools", ...bad].join(",") }, async (src) => {
+      const { body } = await src.call("/api/env");
+      assert.deepEqual(body.groups.map((g) => g.id), ["extra/tools", "owner/repo", "other/lib"]);
+      assert.equal(body.freshness.notices.length, 1);
+      for (const b of bad) assert.ok(body.freshness.notices[0].includes(JSON.stringify(b)), b);
+      // extra/tools has no fixture: its default branch is an error of its own.
+      assert.match(body.freshness.errors[0].source, /extra\/tools/);
+    });
+    for (const c of restCalls(logFile)) {
+      const endpoint = c.split(" ")[2];
+      assert.match(endpoint, /^repos\/(extra\/tools|owner\/repo|other\/lib)(\/|$|\?)/, c);
+      assert.equal(endpoint.includes("{"), false, c);
+      assert.equal(endpoint.includes(".."), false, c);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("re-running failed jobs needs the person, a confirmation and a failed run this source listed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-ci-"));
+  const logFile = join(dir, "calls.log");
+  try {
+    await withSource({ GH_STUB_LOG: logFile }, async (src) => {
+      const { body } = await src.call("/api/env");
+      const failed = comp(body, "CI · PR #1");
+      const ok = comp(body, "CI · main");
+      const act = (o, headers = { "x-chappa-actor": "human:alex" }) =>
+        src.call("/api/actions", { method: "POST", body: { id: "rerun-failed", target: { view: "environment", key: failed.id }, confirmed: true, ...o }, headers });
+      const reruns = () => restCalls(logFile).filter((c) => c.startsWith("rest POST"));
+      assert.equal((await act({ confirmed: false })).status, 409);
+      assert.equal((await act({}, {})).status, 403, "no actor header");
+      assert.equal((await act({}, { "x-chappa-actor": "agent:7" })).status, 403);
+      assert.equal((await act({ target: { view: "environment", key: ok.id } })).status, 409, "a passed run");
+      assert.equal((await act({ target: { view: "environment", key: "owner/repo:11:main/../9010" } })).status, 404);
+      assert.deepEqual(reruns(), [], "nothing was asked of GitHub before an accepted call");
+      // Extra fields naming another run are ignored: the run comes from the listed row.
+      const done = await act({ target: { view: "environment", key: failed.id, run: 1 }, runId: 1 });
+      assert.equal(done.status, 200);
+      assert.equal(done.body.message, "Re-running the failed jobs of CI · PR #1");
+      assert.deepEqual(reruns(), ["rest POST repos/owner/repo/actions/runs/9010/rerun-failed-jobs"]);
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

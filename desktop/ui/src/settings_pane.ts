@@ -11,7 +11,8 @@
 //
 // Tabs: Terminal (behavior, stopping programs, opening files, appearance, shell profiles),
 // Appearance (the app's theme, theme files and density), Agents (the tool
-// registry and the agent knobs), Timers (the idle-timer knobs), About (the
+// registry and the agent knobs), Credentials (the credential broker's
+// services, overrides and audit log), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
 // with content exist; the last tab used is remembered.
 //
@@ -33,6 +34,9 @@ import { isMac } from "./platform";
 import { AgentsSection } from "./agents_section";
 import { SourcesSection } from "./sources_section";
 import { SecuritySection } from "./security_section";
+import { CredentialsSection } from "./credentials_section";
+import { ForgesSection, type ForgesApi } from "./forges_section";
+import type { BrokerApi } from "./broker_api";
 import { TimersSection } from "./timers_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
@@ -50,6 +54,7 @@ import type {
   ThemeChoice,
 } from "./ipc";
 import { SIDEBAR_ORDERS, SIDEBAR_SHOWS } from "./rail_split";
+import { NAV_BAR_POSITIONS, SIDEBAR_SIDES, resetLayoutPatch, type NavBarPosition, type SidebarSide } from "./layout";
 import { TermPreview } from "./term/preview";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
@@ -105,6 +110,7 @@ export type SettingsTab =
   | "agents"
   | "sources"
   | "security"
+  | "credentials"
   | "timers"
   | "about";
 
@@ -118,6 +124,7 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "agents", label: "Agents" },
   { id: "sources", label: "Sources" },
   { id: "security", label: "Security" },
+  { id: "credentials", label: "Credentials" },
   { id: "timers", label: "Timers" },
   { id: "about", label: "About" },
 ];
@@ -204,8 +211,8 @@ export interface SettingsPaneOptions {
   agentTools?: AgentToolsStore;
   /** The sources listing behind the Sources tab. Same default and seam. */
   sources?: SourcesStore;
-  /** Restarts a launched source's command (the Sources tab's Restart).
-   *  Absent: no Restart there. */
+  /** Restarts the command that runs a launched source that is down (the
+   *  Sources tab's Restart). Absent: no Restart there. */
   restartSource?: (source: Source) => Promise<void>;
   /** Where the pane attaches. Defaults to document.body. */
   container?: HTMLElement;
@@ -226,6 +233,15 @@ export interface SettingsPaneOptions {
   /** The theme files and branding behind the Appearance and About tabs.
    *  Defaults to the app-wide catalogue; tests inject one. */
   themeCatalog?: ThemeCatalogStore;
+  /** The credential broker behind the Credentials tab. Defaults to the
+   *  app's commands; tests inject a fake. */
+  broker?: BrokerApi;
+  /** The forge hosts behind Credentials ▸ Forges. Defaults to the app's
+   *  commands; tests inject a fake. */
+  forges?: ForgesApi;
+  /** Shows a terminal the app just started (a CLI login from the
+   *  Credentials tab). */
+  showTerminal?: (id: number) => void;
   /** The folder picker behind Sources ▸ Work items' Browse…. Defaults to
    *  the app's picker inside the app and to none outside it (the field is
    *  typed then); tests inject one. */
@@ -271,6 +287,9 @@ export class SettingsPane {
   /** The order row: hidden while only one part shows (no order to pick). */
   private readonly sidebarOrderRow: HTMLElement;
   private readonly hideIdleToggle: HTMLInputElement;
+  /** Appearance ▸ Layout: the icon bar's edge and the sidebar's side. */
+  private readonly navBarPicker: Segmented<NavBarPosition>;
+  private readonly sidebarSidePicker: Segmented<SidebarSide>;
   /** Terminal ▸ Notifications: what hidden command output earns a notice. */
   private readonly commandNoticePicker: Segmented<ActivityNotice>;
   /** Appearance ▸ Theme file: the theme files, preview, errors, import. */
@@ -310,6 +329,10 @@ export class SettingsPane {
   private readonly sources: SourcesSection;
   /** The Security tab: the pre-launch secret scan. */
   private readonly security: SecuritySection;
+  /** The Credentials tab: the credential broker. */
+  private readonly credentials: CredentialsSection;
+  /** Credentials ▸ Forges: the hosts pull request pages read from. */
+  private readonly forges: ForgesSection;
   /** The Timers tab. */
   private readonly timers: TimersSection;
   /** The Projects tab, when the app lent its adapter. */
@@ -493,7 +516,8 @@ export class SettingsPane {
       settingsRow(
         "Scroll wheel speed",
         this.wheelPicker.element,
-        "Applies only while a TUI captures the mouse (vim, htop); plain scrollback stays at system speed.",
+        "Applies only while a TUI captures the mouse (vim, htop); plain scrollback stays at system speed. " +
+          "Without a wheel, Shift+PgUp/PgDn scroll the history a page, Shift+↑/↓ a line, Shift+Home/End to the top or bottom.",
       ),
     );
     this.marksToggle = this.toggle("syntheticPromptMarks");
@@ -745,6 +769,52 @@ export class SettingsPane {
       ),
     );
     this.panels.get("appearance")!.appendChild(sidebar.element);
+    const layout = settingsSection("Layout");
+    const edgeLabel = (v: string): string => v.charAt(0).toUpperCase() + v.slice(1);
+    this.navBarPicker = new Segmented<NavBarPosition>({
+      label: "Icon bar",
+      options: NAV_BAR_POSITIONS.map((v) => ({ value: v, label: edgeLabel(v) })),
+      value: "left",
+      onChange: (v) => void this.store.update({ navBarPosition: v }),
+    });
+    this.navBarPicker.element.dataset.setting = "navBarPosition";
+    layout.card.appendChild(
+      settingsRow(
+        "Icon bar",
+        this.navBarPicker.element,
+        "The window edge the view tabs, Settings and the bell sit on. At the top or bottom the tabs run in a row.",
+      ),
+    );
+    this.sidebarSidePicker = new Segmented<SidebarSide>({
+      label: "Sidebar side",
+      options: SIDEBAR_SIDES.map((v) => ({ value: v, label: edgeLabel(v) })),
+      value: "left",
+      onChange: (v) => void this.store.update({ sidebarSide: v }),
+    });
+    this.sidebarSidePicker.element.dataset.setting = "sidebarSide";
+    layout.card.appendChild(
+      settingsRow(
+        "Sidebar side",
+        this.sidebarSidePicker.element,
+        "Which side of the terminals the sidebar sits on. Drag its inner edge to change its width; " +
+          "double-click the edge to reset it. Drag a section by its header to reorder the sections, " +
+          "or right-click the header for Move up and Move down.",
+      ),
+    );
+    const resetLayout = document.createElement("button");
+    resetLayout.type = "button";
+    resetLayout.textContent = "Reset layout";
+    resetLayout.style.cssText = SMALL_BTN_CSS;
+    resetLayout.dataset.action = "resetLayout";
+    resetLayout.addEventListener("click", () => void this.store.update(resetLayoutPatch()));
+    layout.card.appendChild(
+      settingsRow(
+        "Reset layout",
+        resetLayout,
+        "Icon bar and sidebar back on the left, the sidebar at its usual width and its sections in their usual order.",
+      ),
+    );
+    this.panels.get("appearance")!.appendChild(layout.element);
     this.themeSection = new ThemeSection({ settings: this.store, catalog: opts.themeCatalog });
     this.panels.get("appearance")!.appendChild(this.themeSection.element);
 
@@ -824,7 +894,7 @@ export class SettingsPane {
     this.sources = new SourcesSection({
       store: opts.sources ?? sourcesStore,
       modalContainer: opts.container,
-      ...(opts.restartSource ? { restart: opts.restartSource } : {}),
+      restartSource: opts.restartSource,
     });
     this.panels.get("sources")!.appendChild(this.sources.element);
     const workItems = settingsSection(
@@ -871,6 +941,12 @@ export class SettingsPane {
     // --- Security tab ----------------------------------------------------------
     this.security = new SecuritySection({ settings: this.store });
     this.panels.get("security")!.appendChild(this.security.element);
+
+    // --- Credentials tab -------------------------------------------------------
+    this.credentials = new CredentialsSection({ api: opts.broker, showTerminal: opts.showTerminal });
+    this.panels.get("credentials")!.appendChild(this.credentials.element);
+    this.forges = new ForgesSection({ api: opts.forges });
+    this.panels.get("credentials")!.appendChild(this.forges.element);
 
     // --- Timers tab ------------------------------------------------------------
     this.timers = new TimersSection({ settings: this.store });
@@ -1009,6 +1085,8 @@ export class SettingsPane {
     this.agents.activate();
     this.sources.activate();
     this.security.activate();
+    this.credentials.activate();
+    this.forges.activate();
     this.timers.activate();
     this.themeSection.activate();
     this.syncPreview();
@@ -1027,6 +1105,7 @@ export class SettingsPane {
     this.agents.deactivate();
     this.sources.deactivate();
     this.security.deactivate();
+    this.credentials.deactivate();
     this.timers.deactivate();
     this.themeSection.deactivate();
     this.opts.onClose?.();
@@ -1047,6 +1126,11 @@ export class SettingsPane {
     return this.security;
   }
 
+  /** The Credentials section (tests drive its controls through it). */
+  get credentialsSection(): CredentialsSection {
+    return this.credentials;
+  }
+
   toggleOpen(): void {
     if (this.opened) this.close();
     else this.open();
@@ -1061,6 +1145,8 @@ export class SettingsPane {
     this.activeRowsPicker.dispose();
     this.sidebarShowsPicker.dispose();
     this.sidebarOrderPicker.dispose();
+    this.navBarPicker.dispose();
+    this.sidebarSidePicker.dispose();
     this.commandNoticePicker.dispose();
     this.atLaunchPicker.dispose();
     this.lineHeightPicker.dispose();
@@ -1096,6 +1182,8 @@ export class SettingsPane {
     this.sidebarShowsPicker.setValue(s.sidebarShows);
     this.sidebarOrderPicker.setValue(s.sidebarOrder);
     this.hideIdleToggle.checked = s.sidebarHideIdleProjects;
+    this.navBarPicker.setValue(s.navBarPosition);
+    this.sidebarSidePicker.setValue(s.sidebarSide);
     // The row's own inline display is flex; only while one part shows does
     // it go away (an order of one part means nothing).
     this.sidebarOrderRow.style.display = s.sidebarShows === "both" ? "flex" : "none";

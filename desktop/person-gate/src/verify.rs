@@ -132,14 +132,58 @@ pub struct Asserted {
     pub uv: bool,
 }
 
-/// Verify `a` as an assertion by `key` over `challenge`. `last_count`: the
-/// highest signature counter seen for this key; when either side counts
-/// (non-zero), the new count must be higher, or the key may be cloned.
+/// What an assertion must show beyond the person's presence.
+///
+/// A touch proves someone is at the key; the key's PIN (or a fingerprint
+/// on the key) proves it is the person who set it up. Everyday approvals
+/// take the touch alone, so a key with a PIN is not unlocked a dozen times
+/// a day; a change that weakens a protection takes the PIN too, so a key
+/// that was lost or borrowed cannot loosen anything on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verification {
+    /// User presence (a touch) is enough; user verification is optional.
+    Presence,
+    /// The authenticator must report user verification (PIN, biometric).
+    Required,
+}
+
+impl Verification {
+    /// The stricter of the two.
+    pub fn max(self, other: Verification) -> Verification {
+        if self == Verification::Required || other == Verification::Required {
+            Verification::Required
+        } else {
+            Verification::Presence
+        }
+    }
+}
+
+/// [`verify_assertion_with`] requiring user verification wherever the key
+/// can give it.
 pub fn verify_assertion(
     key: &VerifiedKey,
     a: &Assertion,
     challenge: &[u8; 32],
     last_count: u32,
+) -> Result<Asserted, GateError> {
+    verify_assertion_with(key, a, challenge, last_count, Verification::Required)
+}
+
+/// Verify `a` as an assertion by `key` over `challenge`. `last_count`: the
+/// highest signature counter seen for this key; when either side counts
+/// (non-zero), the new count must be higher, or the key may be cloned.
+///
+/// `need`: whether the assertion must carry user verification. The flag is
+/// read from the signed authenticator data, never taken from what the app
+/// asked the dialog for. A key registered without verification (a key with
+/// no PIN, or a backend that only ever asks for a touch) has nothing more
+/// to give, so it answers with presence alone either way.
+pub fn verify_assertion_with(
+    key: &VerifiedKey,
+    a: &Assertion,
+    challenge: &[u8; 32],
+    last_count: u32,
+    need: Verification,
 ) -> Result<Asserted, GateError> {
     if a.credential_id != key.credential_id {
         return Err(GateError::refused("the assertion is by another credential"));
@@ -153,9 +197,9 @@ pub fn verify_assertion(
             "an assertion carries no new credential",
         ));
     }
-    if key.uv && !auth.user_verified() {
+    if need == Verification::Required && key.uv && !auth.user_verified() {
         return Err(GateError::refused(
-            "the key was registered with verification and this assertion skipped it",
+            "this needs the key's PIN or fingerprint, and the approval was a touch only",
         ));
     }
     if (auth.sign_count != 0 || last_count != 0) && auth.sign_count <= last_count {

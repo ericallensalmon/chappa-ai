@@ -154,6 +154,11 @@ pub struct ControlState {
     /// The sources, for the routes that ask a stack runner. The default
     /// holds none.
     pub sources: crate::sources::Sources,
+    /// The credential broker; `None` = the app's installed one.
+    pub broker: Option<Arc<broker::engine::Broker>>,
+    /// Stack jobs: their queues, runners and records. The default refuses
+    /// every job.
+    pub stack_jobs: crate::stack_jobs::StackJobs,
     /// What session hooks report, recorded off the request path. [`serve`]
     /// starts its worker unless the caller already started one.
     pub hook_reports: HookReports,
@@ -315,7 +320,7 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/whoami",
         fields: &[],
-        description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, boundary?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), where it runs and so where everything it spawns runs (boundary: {kind: host} | {kind: run_as, account} | {kind: container, container, user}), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
+        description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, boundary?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), where it runs and so where everything it spawns runs (boundary: {kind: host} | {kind: run_as, account} | {kind: container, container, user} | {kind: contained, tool, runtime, worktree}), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
         handler: whoami,
         access: Access::Any,
     },
@@ -470,6 +475,102 @@ pub const ROUTES: &[Route] = &[
         description: "Record that `slot` of a project's stack works on work item `item` (one with a workspace, started from the Work view), without bringing anything up: the stack runner's `bind`. Builds, scripts and the safety checks use the item's worktrees from then on; nothing is stopped, started or rebuilt, and the Environment shows the binding as made without Up, and by whom, until an up or an activation runs. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks. An agent token binds only in its own project (403 otherwise; it is a statement of what the agent works on, not a gate), recorded as the agent's row; the person's token binds anywhere, recorded as the person. Asks the stack runners the app launched for that project (404 when none runs); the runner refuses an item without a workspace (404), an item with no worktree for the stack's repos (409 missing-repos) and a running change of the instance (409 busy). Answers {message, source_id}. `chappa-stack bind --slot N --item KEY` calls this.",
         handler: stack_bind_route,
         access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "POST",
+        path: crate::stack_actions::PATH,
+        fields: &["action", "component?", "values?", "confirmed?", "project?", "path?", "stack?", "source_id?"],
+        description: "Run a custom action of a project's stack: one its stack definition declares under `actions:` (for the whole stack, or for `component`), as its button on the Environment runs it: a job with a record and a streamed log, one change of the instance at a time. `values` gives each parameter one of its choices by name ({param: choice}); a parameter left out takes its default. The project is `project` (its id), else the stored project whose folder holds `path`, else an agent's own project; `stack` picks one of its stacks and `source_id` one runner when several run (409 several-runners). The person's token runs any action, with `confirmed: true`. An agent token asks only in its own project (403 otherwise) and only for an action whose definition says `agents: true`; each such run waits for the person's approval with their security key: until they give it the call answers 202 {status: waiting-for-approval, pending}, and once they have, the same call runs it. An action the stack does not offer now is 404 not-offered; the runner's refusals (a value off the list, an action agents may not ask for, a definition that is not the trusted one, another change running) answer 409 {error: refused, message} with its reason. Answers the run's outcome (kind, job_id, term_id when the app runs it in a pane) and source_id.",
+        handler: stack_actions_route,
+        access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs",
+        fields: &["project?"],
+        description: "Stack jobs. Answers {project, definitions: [{stack, component, job, engine, os, image, pinned, network, memoryMb, cpus, steps, refused?}], jobs: [record + position]}. `definitions` are the component `jobs:` of the project's trusted stack definition (empty while it is not trusted); `refused` lists why a job may not run. `jobs` are the caller's own: an agent sees only the jobs it (or an agent it started) asked for in its own project; the person sees all. An agent token lists only its own project (403 for another).",
+        handler: crate::stack_jobs::route_list,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/stack/jobs",
+        fields: &["component", "job", "stack?", "project?", "slot?", "path?", "reason?"],
+        description: "Run a stack job. A job is one of a component's `jobs:` (build, run, test …); the app takes a snapshot of the caller's worktree (its commit plus every change, untracked files included, ignored files left out, links never followed out of it, size-capped), loads it read-only into a fresh volume, runs the job's steps under its caps (memory, CPUs, a time limit per step), network (`none`, an internal network, or `registries`: the person's registry list through the app's proxy and private feeds through the credential broker, the token added on the app's side) and read-only extra folders from the person's own list, and brings the test reports and artifacts the definition names back to a folder of the app's. No credentials reach a job. Jobs of one stack instance wait in one queue and run one at a time. An agent token runs only its own project's jobs, only for its own instance (the slot its worktree is bound to; another `slot` is 403) and always from its own worktree (`path` is the person's only, 403); the definition must be the one the person trusted (409 otherwise, and for a job the definition refuses, with the reasons). Answers 202 {id, position, status: queued}; follow it with `GET /stack/jobs/{name}`. `reason` is kept on the record as the caller's own words.",
+        handler: crate::stack_jobs::route_run,
+        access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs/{name}",
+        fields: &[],
+        description: "A job's record. Answers {id, projectId, stack, slot, instance, component, job, requester, reason?, status (queued | running | done | failed | timed-out | cancelled | error | interrupted), queuedUtc, startedUtc?, endedUtc?, definitionHash, snapshot {head, patchHash, added, changed, deleted, files, bytes, notes}, image {name, pinned, id, digests}, engine, os, network, caps {memoryMb, cpus, pidsLimit, stepTimeoutsSecs, …}, steps [{argv, exit, timedOut, cancelled, millis}], reports [{path, bytes}], artifacts [{path, bytes}], notes, error?, position? (0 = running, 1 = next …)}. An agent reads only its own jobs (404 for any other, as if it did not exist).",
+        handler: crate::stack_jobs::route_get,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs/{name}/log",
+        fields: &["offset?"],
+        description: "Its log. From byte `offset` (default 0), at most 64 KB: {text, offset (where the next read starts), done (the job ended and nothing more will come)}. The job's own lines start with `==`; the rest is what its containers printed. Same reach as `GET /stack/jobs/{name}`.",
+        handler: crate::stack_jobs::route_log,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/stack/jobs/{name}/file",
+        fields: &["path"],
+        description: "Its file. A report or artifact, by its `path` as the record lists it: {path, bytes, text} (or `base64` for content that is not UTF-8), at most 4 MB (413 above). Same reach as `GET /stack/jobs/{name}`: an agent never reads another job's files.",
+        handler: crate::stack_jobs::route_file,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/stack/jobs/{name}/cancel",
+        fields: &[],
+        description: "Cancel it. A waiting one leaves its queue, a running one is stopped at once with its container. Answers the record. Same reach as `GET /stack/jobs/{name}`; 409 for a job that already ended.",
+        handler: crate::stack_jobs::route_cancel,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/broker/call",
+        fields: &["service", "argv?", "method?", "path?", "body?", "reason?", "project?"],
+        description: "One call to an outside service through the credential broker: `argv` (the arguments of the service's CLI; the program is the service's, never run through a shell) or `method` + `path` (an HTTP request under the service's declared base; `body` is sent as JSON, a string as it is). The service's token is added by the app and never returned; a CLI runs in the broker's own login profile for it, with a cleared environment, a timeout and an output cap. Decided by the locked rules (calls that print or export a credential are always refused), the person's overrides, then the project's `broker:` rules in its trusted `chappa.yml`; a call no rule names is refused. Answers 200 {outcome: ran, transport, layer, rule, say, exit?, stdout?, stderr?, status?, contentType?, location?, body?, bytes, truncated, timedOut} (a redirect is returned, never followed), 403 {outcome: denied, rule, layer, say, message}, or 202 {outcome: waiting, id, say, expiresSecs} when a rule says the person decides: the call waits in the app's list (with a notification) and `GET /broker/calls/{id}` answers once decided. `reason` is shown to the person, marked as the agent's own unverified words. `project` picks the project whose rules apply (the person's token; without it only the person's own services); an agent token calls for its own project only (403 for another). For an agent on the host this is an allowlist and an audit trail, not a boundary: it could run the CLI itself.",
+        handler: crate::broker_app::route_call,
+        access: Access::OwnProjectBody,
+    },
+    Route {
+        method: "GET",
+        path: "/broker/calls/{name}",
+        fields: &["wait_ms?"],
+        description: "The answer to a waiting broker call, for the caller that made it only (another caller gets 400 as if it did not exist): 202 {outcome: waiting, ...} while the person has not decided; once approved the call runs now and answers like `POST /broker/call`'s 200 (once: it is gone after); 403 {outcome: denied} when refused; 410 {outcome: expired} when nobody decided in time (10 minutes by default). `wait_ms` (at most 5000) waits that long for a decision before answering.",
+        handler: crate::broker_app::route_poll,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/broker/services",
+        fields: &["project?"],
+        description: "The broker services the caller may call: [{name, layer, http (base URL), cli (program), rules: [\"allow: ...\", ...]}] from the project's trusted `broker:` section and the person's own services. Never a token or a profile. An agent token lists its own project's (403 for another `project`).",
+        handler: crate::broker_app::route_services,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/push-reviews",
+        fields: &["message", "reason?", "process_id?", "branch?", "remote?"],
+        description: "Ask the person to commit and push the calling contained agent's worktree. `message` is the commit message the agent proposes; `reason` is shown to the person as the agent's own unverified words. The commit and the push happen on the host, from the app, with the person's git identity and credentials, after the person has read the whole change (tracked and untracked files, binary files named) and approved exactly that change and message with the security key; nothing of it reaches the container, and no hook or command from the worktree's or the clone's config runs. The branch and the remote are the ones the app recorded from the clone when the agent started: `branch` and `remote`, when given, must name those (403 otherwise); the push is never forced and never goes to the remote's default branch. An agent token asks for its own worktree only (a `process_id` naming another row is 403) and only as a contained agent (403 for an agent on the host, which commits and pushes itself); the person's token names the agent's `process_id`. Answers 202 {id, outcome: waiting, branch, remote}; 404 when the app keeps no record of the agent's worktree (it was not started as a contained agent in this run of the app); 409 with the reason when the worktree cannot be pushed from the app (not a linked worktree of the project's clone, not on a branch, no remote URL). A newer ask replaces a waiting older one of the same agent. Follow it with `GET /push-reviews/{name}`.",
+        handler: crate::push_review::route_ask,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/push-reviews/{name}",
+        fields: &["wait_ms?"],
+        description: "The outcome of a push review ask, for the agent that made it only. Another caller gets 404, as for an unknown id. Answers 202 {outcome: waiting} until the person decides, then 200 {outcome: pushed, commit, branch, remote}, {outcome: refused, reason} or {outcome: changes-requested, note} (the person's own words). `wait_ms` (at most 5000) waits that long for a decision before answering.",
+        handler: crate::push_review::route_poll,
+        access: Access::Any,
     },
     Route {
         method: "POST",
@@ -1162,6 +1263,32 @@ pub fn bind_and_publish(
     Some((server, identity))
 }
 
+/// The state the serving control surface answers with, for the per-agent
+/// sockets of contained agents (see [`crate::contained`]): they answer the
+/// same routes, from the same state, as the loopback server.
+static SOCKET_STATE: std::sync::Mutex<Option<ControlState>> = std::sync::Mutex::new(None);
+
+/// Record the state per-agent sockets serve (set when serving starts).
+pub fn set_socket_state(state: ControlState) {
+    *SOCKET_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+}
+
+/// The state per-agent sockets serve, `None` while nothing is served.
+pub fn socket_state() -> Option<ControlState> {
+    SOCKET_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// The control surface's fixed port.
+pub fn bind_port() -> u16 {
+    BIND.rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8324)
+}
+
 /// Serve forever on an already-bound server (tests bind an ephemeral port),
 /// from a fixed pool of [`WORKERS`] threads — this thread is one of them, so
 /// `serve` still blocks for the life of the server.
@@ -1178,6 +1305,7 @@ pub fn serve(server: tiny_http::Server, mut state: ControlState, token: String) 
             .registry
             .set_control_url(format!("http://{}", identity.addr));
     }
+    set_socket_state(state.clone());
     let worker_state = state.clone();
     state
         .hook_reports
@@ -1531,10 +1659,10 @@ fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
     json(200, out)
 }
 
-/// How large the default `GET /` reply may grow (8 KiB). It is the first
+/// How large the default `GET /` reply may grow (9 KiB). It is the first
 /// thing a client reads, so it stays small; the full descriptions are one
 /// query away. A test fails, naming the longest lines, when it outgrows this.
-pub const ROUTE_INDEX_BUDGET: usize = 8 * 1024;
+pub const ROUTE_INDEX_BUDGET: usize = 9 * 1024;
 
 /// The longest summary the default index shows, in characters.
 const SUMMARY_CHARS: usize = 90;
@@ -2783,6 +2911,146 @@ struct StackBindBody {
     stack: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StackActionBody {
+    action: String,
+    component: Option<String>,
+    values: Option<Value>,
+    #[serde(default)]
+    confirmed: bool,
+    project: Option<u32>,
+    path: Option<String>,
+    stack: Option<String>,
+    source_id: Option<String>,
+}
+
+/// `POST /stack/actions`: see [`crate::stack_actions`].
+fn stack_actions_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
+    use crate::stack_actions;
+    let req: StackActionBody = match serde_json::from_str(body) {
+        Ok(b) => b,
+        Err(err) => return json(400, json!({"error": format!("bad body: {err}")})),
+    };
+    let values = match stack_actions::input_values(req.values.as_ref()) {
+        Ok(v) => v,
+        Err(why) => return json(400, json!({"error": why})),
+    };
+    let projects: Vec<(u32, PathBuf)> = match state.projects.control_list() {
+        Ok(list) => list
+            .into_iter()
+            .map(|p| (p.id, PathBuf::from(p.path)))
+            .collect(),
+        Err(err) => return json(500, json!({"error": err.to_string()})),
+    };
+    let project_id = match crate::stack_bind::resolve_project(
+        &projects,
+        req.project,
+        req.path.as_deref().map(Path::new),
+        &params.caller,
+    ) {
+        Ok(id) => id,
+        Err((status, message)) => return json(status, json!({"error": message})),
+    };
+    let row_name = params
+        .caller
+        .grant()
+        .and_then(|g| state.registry.name_of(g.process_id));
+    let actor = match stack_actions::authorize(&params.caller, project_id, row_name) {
+        Ok(a) => a,
+        Err((status, message)) => return json(status, json!({"error": message})),
+    };
+    // The person confirms with the call; an agent's run is approved by the
+    // person at the gate instead (the runner asks for it).
+    let confirmed = match &actor {
+        crate::sources::CallActor::Human(_) => req.confirmed,
+        crate::sources::CallActor::Agent(_) => true,
+    };
+    if !confirmed {
+        return json(
+            409,
+            json!({"error": "confirmation-required", "message": "a stack action changes something: send `confirmed: true`"}),
+        );
+    }
+    let Some((_, root)) = projects.iter().find(|(id, _)| *id == project_id) else {
+        return json(404, json!({"error": format!("no project {project_id}")}));
+    };
+    let mut runners =
+        crate::stack_bind::runners_of(&state.sources.trusted_infos(), root, req.stack.as_deref());
+    if let Some(wanted) = &req.source_id {
+        runners.retain(|r| r == wanted);
+    }
+    let runner = match runners.as_slice() {
+        [] => {
+            return json(
+                404,
+                json!({"error": "no stack runner of this project is running and trusted; start the project's stack source first"}),
+            )
+        }
+        [one] => one.clone(),
+        many => {
+            return json(
+                409,
+                json!({"error": "several-runners", "message": format!("the project runs several stack runners; name one as `source_id`: {}", many.join(", "))}),
+            )
+        }
+    };
+    let payload = match state.sources.view(&runner, "environment") {
+        Ok(v) => v.payload.unwrap_or(Value::Null),
+        Err(err) => return json(404, json!({"error": err})),
+    };
+    let Some((key, action_id)) =
+        stack_actions::locate(&payload, req.component.as_deref(), req.action.trim())
+    else {
+        return json(
+            404,
+            json!({"error": "not-offered", "message": format!("the stack offers no action `{}`{} now", req.action.trim(), req.component.as_deref().map(|c| format!(" on `{c}`")).unwrap_or_default())}),
+        );
+    };
+    let deps = crate::source_actions::ActionDeps {
+        registry: state.registry.clone(),
+        tools: state.agent_tools.clone(),
+        settings: state.settings.clone(),
+        projects: state.projects.clone(),
+        records: state.records.clone(),
+        sources: state.sources.clone(),
+        app: state.app.clone(),
+    };
+    let outcome = crate::source_actions::run_action_for(
+        &deps,
+        &actor,
+        &runner,
+        "environment",
+        key.as_deref(),
+        &action_id,
+        crate::source_actions::Answers {
+            confirmed: true,
+            values: values.as_ref(),
+            ..Default::default()
+        },
+    );
+    log::info!(
+        "[stack] action `{action_id}` in project {project_id} by {}: {}",
+        actor.header_value(),
+        if outcome.is_ok() {
+            "accepted"
+        } else {
+            "refused"
+        }
+    );
+    match outcome {
+        Ok(o) => {
+            let mut v = serde_json::to_value(&o).unwrap_or(Value::Null);
+            v["source_id"] = Value::String(runner);
+            json(200, v)
+        }
+        Err(e) => match e.strip_prefix(crate::touch_gate::TOUCH_REQUIRED) {
+            Some(pending) => json(202, stack_actions::waiting_answer(pending)),
+            None => json(409, json!({"error": "refused", "message": e})),
+        },
+    }
+}
+
 /// `POST /stack/bind`: see [`crate::stack_bind`].
 fn stack_bind_route(state: &ControlState, params: &Params, _: &str, body: &str) -> Resp {
     use crate::stack_bind;
@@ -3128,7 +3396,10 @@ agent's boundary** (`boundary` in `/whoami`): an agent that runs as a separate a
 and starts its agents as that account (a tool set to another account, or a container tool, is refused; an \
 account that fails the separate-user check for the program answers 409 and nothing starts); an agent in a \
 docker-exec container may start only the tools that run in that container as its user, and no terminal on \
-the host (403); neither may start a terminal or command record, which would run as the person. Text an \
+the host (403); a contained agent (on its own sockets or anywhere else) may start only another agent of its \
+own tool with the same runtime, inside its own worktree (the default folder for it), and no terminal on the \
+host or other tool (403); none of them may start a terminal or command record, which would run as the person. \
+Text an \
 agent sends (`/input`, `/bytes`, timer bodies, a typed \
 first prompt) is held while the target's screen shows a confirmation-shaped state (a known startup question, \
 a numbered choice, a `(y/n)` question, an Allow / Deny choice) — the answer is `{written: false, held: true, \

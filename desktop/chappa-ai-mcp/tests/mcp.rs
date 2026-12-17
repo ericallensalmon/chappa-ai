@@ -212,6 +212,17 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
         ),
         ("POST", "/processes/1/bytes") => (200, json!({"written": true})),
         ("POST", "/processes/1/close") => (200, json!({"ok": true, "id": 1, "verification": null})),
+        ("GET", "/broker/services") => (200, json!({"services": []})),
+        ("POST", "/broker/call") => (200, json!({"outcome": "ran", "exit": 0})),
+        ("GET", "/broker/calls/abc") => (202, json!({"outcome": "waiting", "id": "abc"})),
+        ("GET", "/stack/jobs") => (200, json!({"definitions": [], "jobs": []})),
+        ("POST", "/stack/jobs") => (202, json!({"id": "j1", "position": 1, "status": "queued"})),
+        ("GET", "/stack/jobs/j1") => (200, json!({"id": "j1", "status": "done"})),
+        ("GET", "/stack/jobs/j1/log") => (200, json!({"text": "x", "offset": 11, "done": true})),
+        ("GET", "/stack/jobs/j1/file") => {
+            (200, json!({"path": "test/r.trx", "bytes": 1, "text": "x"}))
+        }
+        ("POST", "/stack/jobs/j1/cancel") => (200, json!({"id": "j1", "status": "cancelled"})),
         ("GET", "/whoami") => (
             200,
             json!({"kind": "agent", "process_id": 4, "project_id": 1, "parent": null, "routes": []}),
@@ -721,6 +732,78 @@ fn every_tool_round_trips_with_the_token_attached() {
             json!({"text": "## done\n- ok"}),
             json!({"id": 7, "record_id": null, "run_uuid": null, "summary": "done", "summary_source": "mcp", "truncated": false, "durable": false}),
         ),
+        (
+            "list_broker_services",
+            json!({}),
+            "GET",
+            "/broker/services",
+            Value::Null,
+            json!({"services": []}),
+        ),
+        (
+            "broker_call",
+            json!({"service": "boards", "argv": ["repos", "pr", "list"], "reason": "why"}),
+            "POST",
+            "/broker/call",
+            json!({"service": "boards", "argv": ["repos", "pr", "list"], "reason": "why"}),
+            json!({"outcome": "ran", "exit": 0}),
+        ),
+        (
+            "broker_call_result",
+            json!({"id": "abc", "wait_ms": 1000}),
+            "GET",
+            "/broker/calls/abc?wait_ms=1000",
+            Value::Null,
+            json!({"outcome": "waiting", "id": "abc"}),
+        ),
+        (
+            "list_stack_jobs",
+            json!({}),
+            "GET",
+            "/stack/jobs",
+            Value::Null,
+            json!({"definitions": [], "jobs": []}),
+        ),
+        (
+            "run_stack_job",
+            json!({"component": "api", "job": "build", "reason": "why"}),
+            "POST",
+            "/stack/jobs",
+            json!({"component": "api", "job": "build", "reason": "why"}),
+            json!({"id": "j1", "position": 1, "status": "queued"}),
+        ),
+        (
+            "get_stack_job",
+            json!({"id": "j1"}),
+            "GET",
+            "/stack/jobs/j1",
+            Value::Null,
+            json!({"id": "j1", "status": "done"}),
+        ),
+        (
+            "get_stack_job_log",
+            json!({"id": "j1", "offset": 10}),
+            "GET",
+            "/stack/jobs/j1/log?offset=10",
+            Value::Null,
+            json!({"text": "x", "offset": 11, "done": true}),
+        ),
+        (
+            "get_stack_job_file",
+            json!({"id": "j1", "path": "test/r.trx"}),
+            "GET",
+            "/stack/jobs/j1/file?path=test%2Fr.trx",
+            Value::Null,
+            json!({"path": "test/r.trx", "bytes": 1, "text": "x"}),
+        ),
+        (
+            "cancel_stack_job",
+            json!({"id": "j1"}),
+            "POST",
+            "/stack/jobs/j1/cancel",
+            json!({}),
+            json!({"id": "j1", "status": "cancelled"}),
+        ),
     ];
     let tool_names: Vec<String> = tools()
         .iter()
@@ -776,6 +859,15 @@ fn every_tool_round_trips_with_the_token_attached() {
         "resume_agent",
         "set_session",
         "set_summary",
+        "list_broker_services",
+        "broker_call",
+        "broker_call_result",
+        "list_stack_jobs",
+        "run_stack_job",
+        "get_stack_job",
+        "get_stack_job_log",
+        "get_stack_job_file",
+        "cancel_stack_job",
     ]
     .into_iter()
     .collect();

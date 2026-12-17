@@ -441,6 +441,63 @@ impl From<String> for ControlError {
     }
 }
 
+/// A project's `broker:` section as the credential broker may use it.
+#[derive(Debug, Clone)]
+pub struct BrokerSection {
+    pub id: u32,
+    pub name: String,
+    /// The section, when the file has one AND its content is the content
+    /// the person trusted; `None` otherwise (an untrusted section allows
+    /// nothing).
+    pub section: Option<serde_yaml::Value>,
+    /// The file has a section that is not trusted (yet).
+    pub untrusted: bool,
+}
+
+impl Projects {
+    /// Every project's `broker:` section (`only`: just that project), read
+    /// from its `chappa.yml` and used only when that exact content is the
+    /// trusted content: the stored trust record and, while the security key
+    /// gate is on, the person's signed grant for it. A file edited since it
+    /// was trusted gives no baseline until it is trusted again.
+    pub fn trusted_broker_sections(&self, only: Option<u32>) -> Vec<BrokerSection> {
+        let list: Vec<(u32, String, PathBuf)> = self
+            .store_access(|s| {
+                s.list()
+                    .iter()
+                    .filter(|p| only.is_none_or(|o| p.id == o))
+                    .map(|p| (p.id, p.name.clone(), p.path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (id, name, root) in list {
+            let Ok((yml, file_hash)) = ProjectYml::load_result_with_hash(&root) else {
+                continue;
+            };
+            let Some(section) = yml.broker.clone() else {
+                continue;
+            };
+            let hash = crate::stack_trust::project_trust_hash(
+                &file_hash,
+                &crate::stack_trust::stack_sources(&root, &yml.processes),
+                ScanConfigSource::of(&root, &yml).as_ref(),
+                &crate::stack_trust::command_scripts(&root, &yml.processes),
+            );
+            let trusted = self
+                .store_access(|s| trusted_content(s, id, &hash))
+                .unwrap_or(false);
+            out.push(BrokerSection {
+                id,
+                name,
+                section: trusted.then_some(section),
+                untrusted: !trusted,
+            });
+        }
+        out
+    }
+}
+
 impl Projects {
     /// Called once from setup: point the store at the app-config dir, keep the
     /// handle for events, and start the 500ms-alive ticker.
@@ -720,6 +777,59 @@ impl Projects {
                 .and_then(|i| i.store.as_ref().map(|s| trusted_content(s, id, hash)))
                 .unwrap_or(false)
         })
+    }
+
+    /// The stack definitions a job of project `id` may run from, with
+    /// the hash each was trusted at: the folders its stack runner commands
+    /// serve (so the definition is part of the project's trust hash), and
+    /// only while the project's content on disk is what the person
+    /// trusted. Refused (with the reason) otherwise: a changed job asks for
+    /// trust again before it runs.
+    pub fn job_definitions(&self, id: u32) -> Result<Vec<(PathBuf, String)>, String> {
+        let root = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "projects state poisoned".to_owned())?;
+            inner
+                .store
+                .as_ref()
+                .and_then(|s| s.get(id))
+                .map(|p| p.path.clone())
+                .ok_or_else(|| format!("no project {id}"))?
+        };
+        let (yml, file_hash) = ProjectYml::load_with_trust_hash(&root)
+            .map_err(|e| format!("the project file does not load: {e}"))?;
+        let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
+        let served: Vec<(PathBuf, String)> = stacks
+            .iter()
+            .filter_map(|s| s.runnable_hash().map(|h| (s.folder.clone(), h)))
+            .collect();
+        if served.is_empty() {
+            return Err(
+                "no stack runner command of this project serves a stack definition, so its jobs are not under the project's trust"
+                    .to_owned(),
+            );
+        }
+        let hash = crate::stack_trust::project_trust_hash(
+            &file_hash,
+            &stacks,
+            ScanConfigSource::of(&root, &yml).as_ref(),
+            &crate::stack_trust::command_scripts(&root, &yml.processes),
+        );
+        let trusted = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|i| i.store.as_ref().map(|s| trusted_content(s, id, &hash)))
+            .unwrap_or(false);
+        if !trusted {
+            return Err(
+                "the project's stack definition is not the one you trusted; trust the project again before its jobs run"
+                    .to_owned(),
+            );
+        }
+        Ok(served)
     }
 
     fn store<'a>(&'a self) -> Result<std::sync::MutexGuard<'a, Inner>, ControlError> {
@@ -1208,8 +1318,8 @@ fn spawn_process(
     };
     proc.term_id = Some(term_id);
     if is_source {
-        // From here the source has READY_TIMEOUT to bind its port and answer
-        // the identity check; the registry row is just "starting" meanwhile.
+        // From here the source is retried while its process runs (up to
+        // READY_TIMEOUT); the registry row is just "starting" meanwhile.
         sources.launched(&root, name, term_id);
     }
     // A command: a stop gives it the grace period to clean up.
@@ -2043,7 +2153,20 @@ pub fn remove_project(
     projects: State<'_, Projects>,
     id: u32,
 ) -> Result<(), String> {
-    let mut inner = projects.store()?;
+    projects.remove_project(&registry, id)
+}
+
+impl Projects {
+    /// [`remove_project`]: the project's row, its running commands, and
+    /// what the app kept for it (its sources' records, the copies of its
+    /// trusted files, its run history).
+    pub fn remove_project(&self, registry: &Registry, id: u32) -> Result<(), String> {
+        let mut inner = self.store()?;
+        remove_locked(&mut inner, registry, id)
+    }
+}
+
+fn remove_locked(inner: &mut Inner, registry: &Registry, id: u32) -> Result<(), String> {
     // Removing a project is the user's own explicit act: what the app kept
     // for its sources goes with it at once (open or not, a saved verdict
     // would block its folder forever otherwise), including the records of
@@ -2086,6 +2209,9 @@ pub fn remove_project(
             inner.sources.forget_launched(&root, &name);
         }
         inner.sources.forget_project(&root);
+        // The trust decision goes with the row, so the copies of the files
+        // it trusted go too.
+        crate::stack_trust::forget_kept_text(&root, declared.iter().map(|(n, d)| (n.as_str(), d)));
     }
     // The project's records go with its row; their run history goes with
     // them (the one removal path every record takes).
@@ -2193,6 +2319,8 @@ pub fn open_project(
             &stacks,
             &scripts,
             scan.as_ref(),
+            yml.broker.as_ref(),
+            Some(&bytes),
             false,
         );
         if let Some(s) = &scan {
@@ -2412,7 +2540,7 @@ pub fn confirm_project_trust(
         // definitions, the gitleaks config and the bytes of the files the
         // commands and the stacks run. What is trusted (and kept
         // to explain a later change) is exactly this read.
-        let (yml, read) = ProjectYml::load_with_trust_hash(&root).map_err(|e| {
+        let (yml, _, bytes) = ProjectYml::load_with_bytes(&root).map_err(|e| {
             format!(
                 "cannot hash {} in {}: {e}",
                 project_model::yml::CHAPPA_YML_NAME,
@@ -2422,7 +2550,8 @@ pub fn confirm_project_trust(
         let stacks = crate::stack_trust::stack_sources(&root, &yml.processes);
         let scan = ScanConfigSource::of(&root, &yml);
         let scripts = crate::stack_trust::command_scripts(&root, &yml.processes);
-        let hash = crate::stack_trust::project_trust_hash(&read, &stacks, scan.as_ref(), &scripts);
+        let tail = crate::stack_trust::HashTail::project(&stacks, scan.as_ref(), &scripts);
+        let hash = tail.hash(&project_model::yml::trust_file_hash(&bytes));
         let loaded = inner.runtimes.get(&id).map(|r| r.yml_hash.as_str());
         trust_answer_matches(shown.as_deref(), loaded, &hash)?;
         if let Some(why) = crate::stack_trust::content_refusal(&stacks, &scripts) {
@@ -2455,7 +2584,13 @@ pub fn confirm_project_trust(
         crate::trust_prompt::keep(
             &root,
             crate::trust_prompt::PROJECT_RECORD,
-            &crate::trust_prompt::content_of(&yml.processes, &stacks),
+            &crate::trust_prompt::content_of(&yml.processes, &stacks, &scripts),
+        );
+        crate::trust_prompt::keep_text(
+            &root,
+            crate::trust_prompt::PROJECT_TEXT_RECORD,
+            &bytes,
+            &tail,
         );
         // The sources this content stopped declaring may let go of their
         // kept records now; read the declared ones from exactly what was
@@ -2545,9 +2680,11 @@ pub fn project_trust_prompt(
         .collect();
     let stacks = crate::stack_trust::stack_sources(&runtime.root, &defs);
     let scripts = crate::stack_trust::command_scripts(&runtime.root, &defs);
-    let scan = ProjectYml::load_result(&runtime.root)
-        .ok()
-        .and_then(|yml| ScanConfigSource::of(&runtime.root, &yml));
+    let yml = ProjectYml::load_result(&runtime.root).ok();
+    let scan = yml
+        .as_ref()
+        .and_then(|yml| ScanConfigSource::of(&runtime.root, yml));
+    let broker = yml.and_then(|yml| yml.broker);
     let prompt = project_prompt(
         inner.store.as_ref(),
         id,
@@ -2557,6 +2694,8 @@ pub fn project_trust_prompt(
         &stacks,
         &scripts,
         scan.as_ref(),
+        broker.as_ref(),
+        runtime.loaded_bytes.as_deref(),
         true,
     )
     .expect("built when asked to always");
@@ -2571,7 +2710,9 @@ pub fn project_trust_prompt(
 /// `None` when nothing in it would run without a click (see
 /// [`crate::trust_prompt::asks`]); with `always` it is built regardless (a
 /// start refused for want of trust asks about the whole file). What was
-/// trusted last comes from the record kept beside the project's trust.
+/// trusted last comes from the record kept beside the project's trust;
+/// `bytes` are the file exactly as the loaded hash was computed from them,
+/// diffed against the text kept when it was trusted.
 #[allow(clippy::too_many_arguments)]
 fn project_prompt(
     store: Option<&ProjectStore>,
@@ -2582,6 +2723,8 @@ fn project_prompt(
     stacks: &[crate::stack_trust::StackSource],
     scripts: &stack_core::content_trust::ContentSet,
     scan: Option<&ScanConfigSource>,
+    broker: Option<&serde_yaml::Value>,
+    bytes: Option<&[u8]>,
     always: bool,
 ) -> Option<crate::trust_prompt::TrustPrompt> {
     use crate::trust_prompt as tp;
@@ -2589,20 +2732,46 @@ fn project_prompt(
         .iter()
         .map(|(n, p)| (n.clone(), p.def.clone()))
         .collect();
-    if !always && !tp::asks(&defs, held_back, stacks, scripts, scan.is_some()) {
+    // The credential broker's baseline is part of the file: whoever trusts
+    // it lets agents reach those services, so it is shown, and asks.
+    if !always && broker.is_none() && !tp::asks(&defs, held_back, stacks, scripts, scan.is_some()) {
         return None;
     }
     let stored = store.and_then(|s| s.get(id));
-    let notes = scan
-        .map(|s| tp::PromptNote {
-            warn: false,
-            text: s.prompt_entry(stored.and_then(|p| p.trusted_scan_config.as_deref())),
-        })
+    let mut notes: Vec<tp::PromptNote> = scan
+        .map(|s| s.prompt_entry(stored.and_then(|p| p.trusted_scan_config.as_deref())))
         .into_iter()
         .collect();
+    notes.extend(
+        broker
+            .map(broker::policy::trust_lines)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|text| tp::PromptNote {
+                warn: false,
+                text,
+                file: None,
+            }),
+    );
     let previous = tp::Previous::of(
         stored.is_some_and(|p| p.trusted_hash.is_some()),
         tp::kept(root, tp::PROJECT_RECORD),
+    );
+    // The kept text is the baseline only for the hash the trust record
+    // holds and the person's grant covers.
+    let trusted = stored.and_then(|p| p.trusted_hash.as_deref()).filter(|h| {
+        crate::touch_gate::granted(
+            person_gate::grant::ActionKind::TrustProject,
+            &crate::touch_gate::project_target(root),
+            h,
+        )
+    });
+    let kept_text = tp::kept_text(root, tp::PROJECT_TEXT_RECORD);
+    let file_text = tp::text_change(
+        project_model::yml::CHAPPA_YML_NAME,
+        bytes,
+        kept_text.as_ref(),
+        trusted,
     );
     Some(tp::file_prompt(tp::FileInputs {
         kind: tp::PromptKind::Project,
@@ -2613,6 +2782,7 @@ fn project_prompt(
         scripts_record: crate::stack_trust::SCRIPTS_RECORD,
         notes,
         previous,
+        file_text,
     }))
 }
 
@@ -3274,20 +3444,31 @@ fn trust_own_write(store: &mut ProjectStore, id: u32, was_trusted: Option<&Trust
     if !same_stacks || crate::stack_trust::command_scripts(&root, &defs) != snapshot.scripts {
         return;
     }
-    let hash = crate::stack_trust::project_trust_hash(
-        &written,
+    let tail = crate::stack_trust::HashTail::project(
         &snapshot.stacks,
         snapshot.scan.as_ref(),
         &snapshot.scripts,
     );
+    let hash = tail.hash(&written);
     if store.mark_trusted(id, hash).is_ok() {
         // What was kept follows the app's own edit, so the next prompt
         // names only changes made elsewhere.
         crate::trust_prompt::keep(
             &root,
             crate::trust_prompt::PROJECT_RECORD,
-            &crate::trust_prompt::content_of(&defs, &snapshot.stacks),
+            &crate::trust_prompt::content_of(&defs, &snapshot.stacks, &snapshot.scripts),
         );
+        // The text as it is on disk now: a later prompt uses it only if it
+        // gives the hash just recorded (another write landing meanwhile
+        // leaves no usable copy, never a wrong one).
+        if let Ok(bytes) = std::fs::read(root.join(project_model::yml::CHAPPA_YML_NAME)) {
+            crate::trust_prompt::keep_text(
+                &root,
+                crate::trust_prompt::PROJECT_TEXT_RECORD,
+                &bytes,
+                &tail,
+            );
+        }
         let text = snapshot
             .scan
             .as_ref()
@@ -3993,6 +4174,8 @@ fn reload_locked(
             &stacks,
             &scripts,
             scan.as_ref(),
+            yml.broker.as_ref(),
+            Some(&bytes),
             false,
         )
     };
@@ -5049,6 +5232,8 @@ mod tests {
                 stacks,
                 &none,
                 None,
+                None,
+                None,
                 false,
             )
         };
@@ -5618,7 +5803,9 @@ mod tests {
             .review
             .unwrap()
             .contains("changed since it was trusted"));
-        let prompt = scan.prompt_entry(store.get(pid).unwrap().trusted_scan_config.as_deref());
+        let prompt = scan
+            .prompt_entry(store.get(pid).unwrap().trusted_scan_config.as_deref())
+            .plain();
         assert!(
             prompt.contains("changed since it was last trusted"),
             "{prompt}"

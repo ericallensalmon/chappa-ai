@@ -469,6 +469,7 @@ impl Authenticator for HelloAuthenticator {
                 client_data_json: req.client_data_json.clone(),
                 allow: others.clone(),
                 timeout_ms: req.timeout_ms,
+                user_verification: req.user_verification,
             })
         };
         for id in &mine {

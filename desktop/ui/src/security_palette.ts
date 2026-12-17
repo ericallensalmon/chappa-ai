@@ -36,6 +36,10 @@ export const SECURITY = Object.freeze({
   unprotectedFg: "#f0b35e",
   heldFg: "#f5b3ae",
   heldBorder: "#5c1f1c",
+  /** Behind the "added" and "removed" tags of a trust prompt's changes
+   *  (the "changed" tag sits on `unprotectedBg`). */
+  addedBg: "#0f2417",
+  removedBg: "#2e1a0c",
   /** What the status lines sit on in Settings (the card behind them). */
   card: "#101216",
 });
@@ -86,11 +90,21 @@ export const SECURE_DIALOG = Object.freeze({
     `font:12px ${MONO};`,
 });
 
+/** Long text wraps at spaces, and inside a word only when the word alone
+ *  is wider than the line (an image name, a long path). */
+const WRAP = "white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere;";
+/** The small tag that names what happened to a changed item. */
+const TAG =
+  "display:inline-block;margin:0 2px 0 0;padding:0 5px;border-radius:3px;" +
+  `font:600 11px ${SANS};line-height:16px;vertical-align:baseline;white-space:nowrap;`;
+
 /** The parts of a trust prompt's list: section headings, the summary line,
  *  command cards (a warning edge on one worth a second look), the command
  *  read for a person (script prominent, interpreter boilerplate muted,
- *  placeholders as chips), flags, folds and the "what changed" lines. Long
- *  values wrap rather than widen the dialog. */
+ *  placeholders as chips), flags, folds and the "what changed" items (a
+ *  coloured tag for the action, the item's path and values as code, its
+ *  rows as a name/value list). Long values wrap rather than widen the
+ *  dialog. */
 export const SECURE_TRUST = Object.freeze({
   heading: `margin:10px 8px 4px;font:600 12px ${SANS};color:${S.title};`,
   headingWarn: `margin:10px 8px 4px;font:600 12px ${SANS};color:${S.warn};`,
@@ -102,6 +116,10 @@ export const SECURE_TRUST = Object.freeze({
     `padding:6px 8px;border-bottom:1px solid ${S.divider};border-left:3px solid ${S.warn};` +
     `white-space:normal;overflow-wrap:anywhere;font:12px ${SANS};line-height:1.5;color:${S.text};`,
   summary: `font:600 12px ${SANS};color:${S.title};line-height:1.5;`,
+  summaryTier: `margin:4px 0 0;font:600 11px ${SANS};color:${S.muted};`,
+  summaryRow:
+    `display:block;border:none;background:none;padding:1px 0 1px 8px;margin:0;color:${S.title};cursor:pointer;` +
+    `font:12px ${SANS};text-align:left;`,
   title: `font:12px ${SANS};color:${S.text};margin:0 0 2px;`,
   name: `font:600 12px ${MONO};color:${S.title};`,
   muted: `font:11px ${SANS};color:${S.muted};`,
@@ -109,16 +127,37 @@ export const SECURE_TRUST = Object.freeze({
   command: `font:12px ${MONO};color:${S.text};overflow-wrap:anywhere;line-height:1.6;`,
   kind: `font:11px ${SANS};color:${S.muted};`,
   main: `font:600 12px ${MONO};color:${S.accent};`,
-  boilerplate: `font:11px ${MONO};color:${S.muted};white-space:pre-wrap;word-break:break-all;`,
-  code: `font:11px ${MONO};color:${S.text};white-space:pre-wrap;word-break:break-all;`,
+  boilerplate: `font:11px ${MONO};color:${S.muted};${WRAP}`,
+  code: `font:11px ${MONO};color:${S.text};${WRAP}`,
   detail: `font:11px ${SANS};color:${S.text};white-space:pre-wrap;overflow-wrap:anywhere;`,
   chip:
     `display:inline-block;padding:0 4px;margin:0 1px;border:1px solid ${S.accentBorder};border-radius:3px;` +
     `background:${S.accentBg};color:${S.accent};font:11px ${MONO};line-height:16px;`,
   flag: `font:11px ${SANS};color:${S.warn};white-space:pre-wrap;overflow-wrap:anywhere;`,
-  added: `font:11px ${MONO};color:${S.ok};white-space:pre-wrap;word-break:break-all;`,
-  removed: `font:11px ${MONO};color:${S.notice};white-space:pre-wrap;word-break:break-all;`,
-  changed: `font:11px ${MONO};color:${S.warn};white-space:pre-wrap;word-break:break-all;`,
+  added: `font:11px ${MONO};color:${S.ok};${WRAP}`,
+  removed: `font:11px ${MONO};color:${S.notice};${WRAP}`,
+  changed: `font:11px ${MONO};color:${S.warn};${WRAP}`,
+  /** A covered file's text, set apart from the prose around it: a code box
+   *  of its own that scrolls past a height rather than growing the list. */
+  textBlock:
+    `margin:2px 0 4px;padding:4px 6px;border:1px solid ${S.border};border-radius:4px;background:${S.control};` +
+    `max-height:240px;overflow-y:auto;font:11px ${MONO};`,
+  /** One item of what changed, its heading, its qualifier and its rows. */
+  change: "margin:0 0 6px;",
+  changeHead: `font:12px ${SANS};color:${S.text};line-height:1.6;${WRAP}`,
+  changeQualifier: `margin:0 0 0 2px;font:11px ${SANS};color:${S.muted};${WRAP}`,
+  changeRows:
+    "display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;margin:2px 0 0 2px;" +
+    "align-items:baseline;",
+  changeName: `font:11px ${SANS};color:${S.muted};white-space:nowrap;`,
+  changeValue: `min-width:0;font:11px ${SANS};color:${S.text};line-height:1.6;${WRAP}`,
+  changeProse: `font:11px ${SANS};color:${S.text};${WRAP}`,
+  changeCode:
+    `padding:0 3px;border-radius:3px;background:${S.control};font:11px ${MONO};color:${S.title};` +
+    `box-decoration-break:clone;-webkit-box-decoration-break:clone;${WRAP}`,
+  tagAdded: `${TAG}border:1px solid ${S.ok};background:${S.addedBg};color:${S.ok};`,
+  tagRemoved: `${TAG}border:1px solid ${S.notice};background:${S.removedBg};color:${S.notice};`,
+  tagChanged: `${TAG}border:1px solid ${S.warn};background:${S.unprotectedBg};color:${S.warn};`,
   foldToggle:
     `display:block;border:none;background:none;padding:2px 0;margin:2px 0 0;color:${S.accent};cursor:pointer;` +
     `font:11px ${SANS};text-align:left;`,
@@ -190,3 +229,53 @@ export function secureAccountSummaryCss(passed: boolean): string {
 export const SECURE_HELD_CHIP_CSS =
   `flex:none;color:${S.heldFg};font:10px ${MONO};border:1px solid ${S.heldBorder};` +
   "border-radius:3px;padding:0 3px;line-height:14px;white-space:nowrap;";
+
+/** The credential broker's approval window: the readable ask, its kind tag
+ *  (the warning tone for delete, force, merge and admin calls), the
+ *  unverified reason an agent gave, the folded exact call, the scope step of
+ *  "always" and its loosening warning. */
+export const SECURE_BROKER = Object.freeze({
+  box:
+    `min-width:320px;max-width:600px;width:100%;max-height:85vh;overflow-y:auto;box-sizing:border-box;` +
+    `background:${S.surface};border:1px solid ${S.border};border-radius:8px;box-shadow:0 8px 32px ${S.shadow};` +
+    `padding:18px 20px 14px;color:${S.text};font:13px ${SANS};line-height:1.5;outline:none;`,
+  /** The plain sentence, ordinary or highlighted. */
+  say: `margin:0 0 8px;font:600 15px ${SANS};color:${S.title};word-break:break-word;`,
+  sayWarn: `margin:0 0 8px;font:600 15px ${SANS};color:${S.warn};word-break:break-word;`,
+  tag:
+    `display:inline-block;margin:0 8px 0 0;padding:0 6px;border:1px solid ${S.accentBorder};border-radius:3px;` +
+    `background:${S.accentBg};color:${S.accent};font:11px ${MONO};line-height:16px;vertical-align:middle;`,
+  tagWarn:
+    `display:inline-block;margin:0 8px 0 0;padding:0 6px;border:1px solid ${S.warn};border-radius:3px;` +
+    `background:${S.unprotectedBg};color:${S.warn};font:11px ${MONO};line-height:16px;vertical-align:middle;`,
+  meta: `margin:0 0 6px;font:12px ${SANS};color:${S.muted};word-break:break-word;`,
+  line: `margin:0 0 8px;font:13px ${SANS};color:${S.text};word-break:break-word;`,
+  /** "The agent says (unverified)": its own colour and a border, so it never
+   *  reads like the app's own description. */
+  agentLabel: `margin:0 0 2px;font:italic 12px ${SANS};color:${S.notice};`,
+  agentText:
+    `margin:0 0 10px;padding:4px 8px;border-left:2px solid ${S.notice};white-space:pre-wrap;` +
+    `word-break:break-word;font:italic 12px ${SANS};color:${S.text};`,
+  guess: `margin:0 0 8px;font:12px ${SANS};color:${S.notice};`,
+  details: `margin:0 0 12px;font:12px ${SANS};color:${S.muted};`,
+  summary: `cursor:pointer;font:12px ${SANS};color:${S.muted};`,
+  exact:
+    `margin:6px 0 0;padding:6px 8px;white-space:pre-wrap;word-break:break-all;background:${S.sunken};` +
+    `border:1px solid ${S.border};border-radius:6px;font:12px ${MONO};color:${S.text};user-select:all;`,
+  warning:
+    `margin:0 0 10px;padding:6px 8px;border:1px solid ${S.warn};border-radius:6px;background:${S.unprotectedBg};` +
+    `font:12px ${SANS};color:${S.unprotectedFg};line-height:1.45;`,
+  hint: `margin:0 0 10px;font:12px ${SANS};color:${S.muted};`,
+  error: `margin:0 0 10px;font:12px ${SANS};color:${S.notice};word-break:break-word;`,
+  row: "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:6px;",
+  choice: `display:flex;align-items:center;gap:8px;margin:0 0 6px;font:13px ${SANS};color:${S.text};cursor:pointer;`,
+  back:
+    `flex:none;width:28px;height:28px;margin:0 6px 0 -6px;padding:0;border:0;border-radius:6px;background:none;` +
+    `color:${S.muted};font:600 17px ${SANS};line-height:1;cursor:pointer;`,
+  header: "display:flex;align-items:center;margin:0 0 8px;",
+  title: `font:600 14px ${SANS};color:${S.title};`,
+  preview:
+    `margin:0 0 10px;padding:6px 8px;border:1px solid ${S.border};border-radius:6px;background:${S.sunken};` +
+    `font:13px ${SANS};color:${S.text};word-break:break-word;`,
+  previewRule: `margin:4px 0 0;font:12px ${MONO};color:${S.muted};white-space:pre-wrap;word-break:break-all;`,
+});
