@@ -59,8 +59,16 @@ fn a_package_manager_is_found_at_a_command_position_only() {
     ] {
         assert_eq!(found(line), BTreeSet::from([Ecosystem::Node]), "{line}");
     }
-    assert_eq!(found("cargo run -p app"), BTreeSet::from([Ecosystem::Cargo]));
-    for line in ["pip3.12 install -r requirements.txt", "python -m pip install x", "uv sync", "poetry install"] {
+    assert_eq!(
+        found("cargo run -p app"),
+        BTreeSet::from([Ecosystem::Cargo])
+    );
+    for line in [
+        "pip3.12 install -r requirements.txt",
+        "python -m pip install x",
+        "uv sync",
+        "poetry install",
+    ] {
         assert_eq!(found(line), BTreeSet::from([Ecosystem::Python]), "{line}");
     }
     for line in ["echo npm", "node scripts/serve.mjs", "git pull", "make dev"] {
@@ -112,7 +120,11 @@ fn a_cargo_command_covers_the_manifest_lockfile_and_cargo_settings() {
     let root = tmp.path();
     write(root, "Cargo.toml", "[package]\nname = \"x\"\n");
     write(root, "Cargo.lock", "version = 3\n");
-    write(root, ".cargo/config.toml", "[registry]\ntoken = \"cio_secret\"\n");
+    write(
+        root,
+        ".cargo/config.toml",
+        "[registry]\ntoken = \"cio_secret\"\n",
+    );
     let got = keys(&set_for(root, root, "cargo run"));
     assert_eq!(
         got,
@@ -134,7 +146,8 @@ fn a_new_install_script_package_is_flagged() {
     let now = with(esbuild);
     let w = warns(&now, Some(&before));
     assert!(
-        w.iter().any(|l| l == "runs an install script: esbuild@0.21.5"),
+        w.iter()
+            .any(|l| l == "runs an install script: esbuild@0.21.5"),
         "{w:?}"
     );
     // Trusted with it already: nothing new to say.
@@ -143,20 +156,40 @@ fn a_new_install_script_package_is_flagged() {
     let quiet = with(&esbuild.replace(", \"hasInstallScript\": true", ""));
     let gained = warns(&now, Some(&quiet));
     assert!(
-        gained.iter().any(|l| l == "now runs an install script: esbuild@0.21.5"),
+        gained
+            .iter()
+            .any(|l| l == "now runs an install script: esbuild@0.21.5"),
         "{gained:?}"
     );
     // A Cargo manifest that starts building with a build script.
-    let cargo = |extra: &str| parse(Format::CargoToml, &format!("[package]\nname = \"x\"\n{extra}"), None);
+    let cargo = |extra: &str| {
+        parse(
+            Format::CargoToml,
+            &format!("[package]\nname = \"x\"\n{extra}"),
+            None,
+        )
+    };
     let f = findings(
         &cargo("build = \"gen.rs\"\n[build-dependencies]\ncc = \"1\"\n"),
         Some(&cargo("")),
     );
     assert!(f.warn.iter().any(|l| l.contains("build script")), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.contains("build dependency `cc`")), "{f:?}");
+    assert!(
+        f.warn.iter().any(|l| l.contains("build dependency `cc`")),
+        "{f:?}"
+    );
     // A lifecycle script in a manifest.
-    let pj = |scripts: &str| parse(Format::PackageJson, &format!("{{\"scripts\": {{{scripts}}}}}"), None);
-    let f = findings(&pj("\"postinstall\": \"node x.js\", \"dev\": \"vite\""), Some(&pj("\"dev\": \"vite\"")));
+    let pj = |scripts: &str| {
+        parse(
+            Format::PackageJson,
+            &format!("{{\"scripts\": {{{scripts}}}}}"),
+            None,
+        )
+    };
+    let f = findings(
+        &pj("\"postinstall\": \"node x.js\", \"dev\": \"vite\""),
+        Some(&pj("\"dev\": \"vite\"")),
+    );
     assert_eq!(
         f.warn,
         ["new install-time script `postinstall`: node x.js"],
@@ -176,7 +209,10 @@ fn a_git_or_tarball_source_is_flagged() {
     let w = warns(&lock, None);
     let has = |needle: &str| w.iter().any(|l| l.contains(needle));
     assert!(has("fromgit@1.0.0 comes from git: git+ssh://"), "{w:?}");
-    assert!(has("tarball@2.0.0 comes from files.example.net, not the default registry"), "{w:?}");
+    assert!(
+        has("tarball@2.0.0 comes from files.example.net, not the default registry"),
+        "{w:?}"
+    );
     assert!(has("plain@3.0.0 comes from plain http:"), "{w:?}");
     assert!(has("plain@3.0.0 has no integrity hash"), "{w:?}");
     assert!(has("local@4.0.0 comes from a local path: file:"), "{w:?}");
@@ -189,18 +225,44 @@ fn a_git_or_tarball_source_is_flagged() {
         None,
     );
     let f = findings(&cargo, None);
-    assert!(f.warn.iter().any(|l| l.starts_with("evil@0.1.0 comes from git: git+https://example.net/evil.git")), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("nosum@0.2.0 has no integrity hash")), "{f:?}");
-    assert!(!f.warn.iter().any(|l| l.contains("app@") || l.contains("serde@")), "{f:?}");
-    assert!(f.info.iter().any(|l| l == "+ added serde@1.0.0 (direct)"), "{f:?}");
-    assert!(f.info.iter().any(|l| l.starts_with("+ added app@0.1.0 (a local path")), "{f:?}");
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l.starts_with("evil@0.1.0 comes from git: git+https://example.net/evil.git")),
+        "{f:?}"
+    );
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l.starts_with("nosum@0.2.0 has no integrity hash")),
+        "{f:?}"
+    );
+    assert!(
+        !f.warn
+            .iter()
+            .any(|l| l.contains("app@") || l.contains("serde@")),
+        "{f:?}"
+    );
+    assert!(
+        f.info.iter().any(|l| l == "+ added serde@1.0.0 (direct)"),
+        "{f:?}"
+    );
+    assert!(
+        f.info
+            .iter()
+            .any(|l| l.starts_with("+ added app@0.1.0 (a local path")),
+        "{f:?}"
+    );
     // Many packages from one other registry make one warning.
     let many: String = (0..12)
         .map(|i| format!(",\n    \"node_modules/p{i}\": {{ \"version\": \"1.0.{i}\", \"resolved\": \"https://npm.corp.example/p{i}.tgz\", \"integrity\": \"sha512-x\" }}"))
         .collect();
     let w = warns(&npm_lock(&many), None);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].starts_with("12 packages come from npm.corp.example, not the default registry:"), "{w:?}");
+    assert!(
+        w[0].starts_with("12 packages come from npm.corp.example, not the default registry:"),
+        "{w:?}"
+    );
     assert!(w[0].ends_with("… and 2 more"), "{w:?}");
 }
 
@@ -208,7 +270,10 @@ fn a_git_or_tarball_source_is_flagged() {
 fn an_unparseable_lockfile_is_not_understood_never_clean() {
     for (format, text) in [
         (Format::NpmLock, "{ this is not json"),
-        (Format::NpmLock, "{\"lockfileVersion\": 1, \"dependencies\": {}}"),
+        (
+            Format::NpmLock,
+            "{\"lockfileVersion\": 1, \"dependencies\": {}}",
+        ),
         (Format::CargoLock, "[[package]\nname = "),
         (Format::PnpmLock, "lockfileVersion: x\n  - : :\n\t["),
         (Format::YarnLock, "  version \"1.0.0\"\n"),
@@ -256,9 +321,15 @@ fn token_values_in_package_manager_settings_are_masked() {
     }
     // What is not a credential stays readable.
     let masked = mask_dependency_text(&npmrc, true);
-    assert!(masked.contains("registry=https://npm.corp.example/"), "{masked}");
+    assert!(
+        masked.contains("registry=https://npm.corp.example/"),
+        "{masked}"
+    );
     assert!(masked.contains("always-auth=true"), "{masked}");
-    assert!(masked.contains("//npm.corp.example/:_authToken=••••"), "{masked}");
+    assert!(
+        masked.contains("//npm.corp.example/:_authToken=••••"),
+        "{masked}"
+    );
     let idx = parse(Format::Settings, &npmrc, None);
     assert_eq!(
         idx.facts.get("registry").map(|f| f.value.as_str()),
@@ -284,8 +355,13 @@ fn a_dependency_file_over_the_cap_refuses_the_set() {
     assert_eq!(within.refusal(), None);
     let mut over = ContentSet::new();
     over.add_dependency_file("package-lock.json", &path, 10);
-    let why = over.refusal().expect("over the cap is refused, never left out");
-    assert!(why.starts_with("package-lock.json is 1 KB, over the 1 KB cap"), "{why}");
+    let why = over
+        .refusal()
+        .expect("over the cap is refused, never left out");
+    assert!(
+        why.starts_with("package-lock.json is 1 KB, over the 1 KB cap"),
+        "{why}"
+    );
     assert_ne!(over.digest(), within.digest());
 }
 
@@ -298,9 +374,22 @@ fn the_other_lockfile_formats_are_read() {
     );
     assert_eq!(pnpm.not_understood, None);
     let f = findings(&pnpm, None);
-    assert!(f.warn.iter().any(|l| l == "runs an install script: @scope/built@2.0.0"), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("fromgit@1.0.0 comes from git:")), "{f:?}");
-    assert!(f.info.iter().any(|l| l == "+ added left@1.0.0 (direct)"), "{f:?}");
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l == "runs an install script: @scope/built@2.0.0"),
+        "{f:?}"
+    );
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l.starts_with("fromgit@1.0.0 comes from git:")),
+        "{f:?}"
+    );
+    assert!(
+        f.info.iter().any(|l| l == "+ added left@1.0.0 (direct)"),
+        "{f:?}"
+    );
 
     let classic = parse(
         Format::YarnLock,
@@ -309,8 +398,18 @@ fn the_other_lockfile_formats_are_read() {
     );
     let f = findings(&classic, None);
     assert!(f.info.iter().any(|l| l == "+ added left@1.0.1"), "{f:?}");
-    assert!(f.warn.iter().any(|l| l == "@scope/x@2.0.0 comes from evil.example, not the default registry"), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("@scope/x@2.0.0 has no integrity hash")), "{f:?}");
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l == "@scope/x@2.0.0 comes from evil.example, not the default registry"),
+        "{f:?}"
+    );
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l.starts_with("@scope/x@2.0.0 has no integrity hash")),
+        "{f:?}"
+    );
 
     let berry = parse(
         Format::YarnLock,
@@ -318,8 +417,16 @@ fn the_other_lockfile_formats_are_read() {
         None,
     );
     let f = findings(&berry, None);
-    assert!(f.info.iter().any(|l| l == "+ added left@1.0.0 (direct)"), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("x@1.0.0 comes from example.net")), "{f:?}");
+    assert!(
+        f.info.iter().any(|l| l == "+ added left@1.0.0 (direct)"),
+        "{f:?}"
+    );
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l.starts_with("x@1.0.0 comes from example.net")),
+        "{f:?}"
+    );
 
     let bun = parse(
         Format::BunLock,
@@ -328,8 +435,16 @@ fn the_other_lockfile_formats_are_read() {
     );
     assert_eq!(bun.not_understood, None);
     let f = findings(&bun, None);
-    assert!(f.info.iter().any(|l| l == "+ added left@1.0.0 (direct)"), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("gh@github:someone/gh#abc comes from git:")), "{f:?}");
+    assert!(
+        f.info.iter().any(|l| l == "+ added left@1.0.0 (direct)"),
+        "{f:?}"
+    );
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l.starts_with("gh@github:someone/gh#abc comes from git:")),
+        "{f:?}"
+    );
 
     let reqs = parse(
         Format::Requirements,
@@ -337,9 +452,23 @@ fn the_other_lockfile_formats_are_read() {
         None,
     );
     let f = findings(&reqs, None);
-    assert!(f.info.iter().any(|l| l == "+ added requests@==2.31.0 (direct)"), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("new pip option `--extra-index-url`: https://••••@pypi.corp.example")), "{f:?}");
-    assert!(f.warn.iter().any(|l| l.starts_with("x comes from git:")), "{f:?}");
+    assert!(
+        f.info
+            .iter()
+            .any(|l| l == "+ added requests@==2.31.0 (direct)"),
+        "{f:?}"
+    );
+    assert!(
+        f.warn
+            .iter()
+            .any(|l| l
+                .starts_with("new pip option `--extra-index-url`: https://••••@pypi.corp.example")),
+        "{f:?}"
+    );
+    assert!(
+        f.warn.iter().any(|l| l.starts_with("x comes from git:")),
+        "{f:?}"
+    );
 }
 
 #[test]
@@ -368,7 +497,11 @@ fn a_report_uses_the_baseline_only_for_the_trusted_bytes() {
     crate::gate_store::install_for_tests();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(root, "package.json", "{\"dependencies\": {\"left\": \"^1.0.0\"}}\n");
+    write(
+        root,
+        "package.json",
+        "{\"dependencies\": {\"left\": \"^1.0.0\"}}\n",
+    );
     write(root, "package-lock.json", &npm_lock(LEFT));
     let trusted = set_for(root, root, "npm run dev");
     let manifest = trusted.manifest();
@@ -379,19 +512,34 @@ fn a_report_uses_the_baseline_only_for_the_trusted_bytes() {
     let first = reports(&trusted, None, None);
     let lock = first.iter().find(|r| r.key == "package-lock.json").unwrap();
     assert!(lock.lockfile);
-    assert!(lock.lines[0].contains("not trusted before"), "{:?}", lock.lines);
+    assert!(
+        lock.lines[0].contains("not trusted before"),
+        "{:?}",
+        lock.lines
+    );
     assert!(lock.before.is_none());
 
     let same = reports(&trusted, Some(&manifest), Some(&baseline));
     let lock = same.iter().find(|r| r.key == "package-lock.json").unwrap();
-    assert!(lock.lines[0].contains("unchanged since it was last trusted"), "{:?}", lock.lines);
+    assert!(
+        lock.lines[0].contains("unchanged since it was last trusted"),
+        "{:?}",
+        lock.lines
+    );
     assert_eq!(lock.lines.len(), 1, "{:?}", lock.lines);
 
     let esbuild = ",\n    \"node_modules/esbuild\": { \"version\": \"0.21.5\", \"resolved\": \"https://registry.npmjs.org/esbuild/-/esbuild-0.21.5.tgz\", \"integrity\": \"sha512-b\", \"hasInstallScript\": true }";
-    write(root, "package-lock.json", &npm_lock(&format!("{LEFT}{esbuild}")));
+    write(
+        root,
+        "package-lock.json",
+        &npm_lock(&format!("{LEFT}{esbuild}")),
+    );
     let now = set_for(root, root, "npm run dev");
     let changed = reports(&now, Some(&manifest), Some(&baseline));
-    let lock = changed.iter().find(|r| r.key == "package-lock.json").unwrap();
+    let lock = changed
+        .iter()
+        .find(|r| r.key == "package-lock.json")
+        .unwrap();
     assert!(lock.warn);
     assert_eq!(
         lock.lines,
@@ -403,7 +551,10 @@ fn a_report_uses_the_baseline_only_for_the_trusted_bytes() {
         ]
     );
     let before = lock.before.as_ref().unwrap();
-    assert!(before.text.as_deref().is_some_and(|t| t.contains("left-1.0.0.tgz")));
+    assert!(before
+        .text
+        .as_deref()
+        .is_some_and(|t| t.contains("left-1.0.0.tgz")));
     // A baseline of other bytes than the trusted ones is no baseline.
     let mut stale = baseline.clone();
     stale.files.get_mut("package-lock.json").unwrap().sha256 = "0".repeat(64);

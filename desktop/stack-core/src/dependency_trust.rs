@@ -174,7 +174,11 @@ const SEPARATORS: &[&str] = &[
 /// Windows program extension or the quotes around it.
 fn program_name(word: &str) -> String {
     let w = word.trim_matches(['"', '\'', '`', '(', ')']);
-    let file = w.rsplit(['/', '\\']).next().unwrap_or(w).to_ascii_lowercase();
+    let file = w
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(w)
+        .to_ascii_lowercase();
     for ext in [".exe", ".cmd", ".bat", ".ps1", ".cjs", ".js"] {
         if let Some(stem) = file.strip_suffix(ext) {
             return stem.to_owned();
@@ -493,10 +497,16 @@ impl Format {
             "Pipfile" => Format::Pipfile,
             "Pipfile.lock" => Format::PipfileLock,
             "setup.py" | "setup.cfg" | ".pnpmfile.cjs" => Format::InstallCode,
-            ".npmrc" | ".yarnrc" | ".yarnrc.yml" | "pnpm-workspace.yaml" | "bunfig.toml"
-            | "config.toml" | "config" | "pip.conf" | "uv.toml" | "poetry.toml" => {
-                Format::Settings
-            }
+            ".npmrc"
+            | ".yarnrc"
+            | ".yarnrc.yml"
+            | "pnpm-workspace.yaml"
+            | "bunfig.toml"
+            | "config.toml"
+            | "config"
+            | "pip.conf"
+            | "uv.toml"
+            | "poetry.toml" => Format::Settings,
             n if is_requirements(n) => Format::Requirements,
             _ => return None,
         })
@@ -647,7 +657,10 @@ impl DepIndex {
     }
 }
 
-const NPM_REGISTRIES: &[&str] = &["https://registry.npmjs.org/", "https://registry.yarnpkg.com/"];
+const NPM_REGISTRIES: &[&str] = &[
+    "https://registry.npmjs.org/",
+    "https://registry.yarnpkg.com/",
+];
 const CARGO_REGISTRIES: &[&str] = &[
     "registry+https://github.com/rust-lang/crates.io-index",
     "sparse+https://index.crates.io/",
@@ -682,7 +695,7 @@ fn mask_userinfo(line: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let end = tail
-            .find(|c: char| matches!(c, '/' | ' ' | '"' | '\'' | '#' | '?' | '\t'))
+            .find(['/', ' ', '"', '\'', '#', '?', '\t'])
             .unwrap_or(tail.len());
         match tail[..end].rfind('@') {
             Some(at) => {
@@ -706,11 +719,7 @@ fn shown(text: &str) -> String {
 fn host_of(url: &str) -> String {
     let after = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = after.split(['/', '?', '#']).next().unwrap_or(after);
-    authority
-        .rsplit('@')
-        .next()
-        .unwrap_or(authority)
-        .to_owned()
+    authority.rsplit('@').next().unwrap_or(authority).to_owned()
 }
 
 /// Where a resolved URL or spec points, when not at one of `defaults`.
@@ -858,8 +867,10 @@ fn parse_package_json(text: &str) -> DepIndex {
         ("resolutions", "dependency resolutions", false),
     ] {
         if let Some(x) = v.get(key) {
-            idx.facts
-                .insert(key.to_owned(), Fact::new(what, shown(&compact_json(x)), warn));
+            idx.facts.insert(
+                key.to_owned(),
+                Fact::new(what, shown(&compact_json(x)), warn),
+            );
         }
     }
     if let Some(p) = v.get("pnpm") {
@@ -940,7 +951,8 @@ fn parse_npm_lock(text: &str) -> DepIndex {
             .unwrap_or("")
             .to_owned();
         let resolved = e.get("resolved").and_then(serde_json::Value::as_str);
-        let tarball = resolved.is_some_and(|r| r.starts_with("http://") || r.starts_with("https://"));
+        let tarball =
+            resolved.is_some_and(|r| r.starts_with("http://") || r.starts_with("https://"));
         let has_integrity = matches!(
             e.get("integrity").and_then(serde_json::Value::as_str),
             Some(s) if !s.is_empty()
@@ -993,7 +1005,10 @@ fn parse_pnpm_lock(text: &str) -> DepIndex {
     if !v.is_mapping() {
         return DepIndex::not_understood("it is not a pnpm lockfile");
     }
-    let version = v.get("lockfileVersion").and_then(yaml_str).unwrap_or_default();
+    let version = v
+        .get("lockfileVersion")
+        .and_then(yaml_str)
+        .unwrap_or_default();
     let major: u32 = version
         .split('.')
         .next()
@@ -1030,7 +1045,10 @@ fn parse_pnpm_lock(text: &str) -> DepIndex {
     for (k, e) in pkgs {
         let Some(key) = yaml_str(k) else { continue };
         let Some((name, version)) = pnpm_key(&key, major < 6) else {
-            idx.not_understood = Some(format!("the package key `{}` is not one this reads", shown(&key)));
+            idx.not_understood = Some(format!(
+                "the package key `{}` is not one this reads",
+                shown(&key)
+            ));
             continue;
         };
         let res = e.get("resolution");
@@ -1173,7 +1191,13 @@ fn parse_yarn_berry(text: &str) -> DepIndex {
         }
         let version = e.get("version").and_then(yaml_str).unwrap_or_default();
         let checksum = e.get("checksum").is_some();
-        found.push((name.to_owned(), version, protocol, rest.to_owned(), checksum));
+        found.push((
+            name.to_owned(),
+            version,
+            protocol,
+            rest.to_owned(),
+            checksum,
+        ));
     }
     for (name, version, protocol, rest, checksum) in found {
         let source = match protocol.as_str() {
@@ -1259,7 +1283,8 @@ fn parse_bun_lock(text: &str) -> DepIndex {
             .and_then(serde_json::Value::as_str)
             .and_then(split_at_version)
         else {
-            idx.not_understood = Some("an entry of its `packages` list is not one this reads".into());
+            idx.not_understood =
+                Some("an entry of its `packages` list is not one this reads".into());
             continue;
         };
         if spec.starts_with("workspace:") {
@@ -1267,7 +1292,10 @@ fn parse_bun_lock(text: &str) -> DepIndex {
         }
         let registry = a.get(1).and_then(serde_json::Value::as_str);
         let (source, registry_package) = if spec.contains(':') {
-            (npm_spec_source(spec).or_else(|| url_source(spec, &[])), false)
+            (
+                npm_spec_source(spec).or_else(|| url_source(spec, &[])),
+                false,
+            )
         } else {
             match registry {
                 Some(r) if !r.is_empty() => (url_source(r, NPM_REGISTRIES), true),
@@ -1292,8 +1320,9 @@ fn parse_bun_lock(text: &str) -> DepIndex {
 }
 
 fn toml_table(text: &str) -> Result<toml::Table, DepIndex> {
-    text.parse()
-        .map_err(|e: toml::de::Error| DepIndex::not_understood(format!("it is not valid TOML: {}", e.message())))
+    text.parse().map_err(|e: toml::de::Error| {
+        DepIndex::not_understood(format!("it is not valid TOML: {}", e.message()))
+    })
 }
 
 fn toml_text(v: &toml::Value) -> String {
@@ -1349,7 +1378,11 @@ fn parse_cargo_toml(text: &str, path: Option<&Path>) -> DepIndex {
             Some(toml::Value::String(s)) => {
                 idx.facts.insert(
                     "build".into(),
-                    Fact::new("build script (runs when the crate is built)", s.clone(), true),
+                    Fact::new(
+                        "build script (runs when the crate is built)",
+                        s.clone(),
+                        true,
+                    ),
                 );
             }
             Some(toml::Value::Boolean(false)) => {}
@@ -1360,7 +1393,11 @@ fn parse_cargo_toml(text: &str, path: Option<&Path>) -> DepIndex {
                 {
                     idx.facts.insert(
                         "build".into(),
-                        Fact::new("build script (runs when the crate is built)", "build.rs", true),
+                        Fact::new(
+                            "build script (runs when the crate is built)",
+                            "build.rs",
+                            true,
+                        ),
                     );
                 }
             }
@@ -1462,10 +1499,14 @@ fn parse_cargo_lock(text: &str) -> DepIndex {
             }
             Some(src) => Some(Source::grouped(format!(
                 "registry {}",
-                shown(src.trim_start_matches("registry+").trim_start_matches("sparse+"))
+                shown(
+                    src.trim_start_matches("registry+")
+                        .trim_start_matches("sparse+")
+                )
             ))),
         };
-        let registry = s("source").is_some_and(|x| x.starts_with("registry+") || x.starts_with("sparse+"));
+        let registry =
+            s("source").is_some_and(|x| x.starts_with("registry+") || x.starts_with("sparse+"));
         idx.packages.push(Pkg {
             name: name.to_owned(),
             version: s("version").unwrap_or("").to_owned(),
@@ -1559,11 +1600,7 @@ fn parse_requirements(text: &str) -> DepIndex {
                     );
                 }
                 "-e" | "--editable" => {
-                    let name = val
-                        .split("#egg=")
-                        .nth(1)
-                        .unwrap_or(val)
-                        .to_owned();
+                    let name = val.split("#egg=").nth(1).unwrap_or(val).to_owned();
                     let source = if val.contains("://") || val.starts_with("git+") {
                         url_source(val, PYPI)
                     } else {
@@ -1656,7 +1693,11 @@ fn parse_pyproject(text: &str) -> DepIndex {
         if let Some(b) = bs.get("build-backend") {
             idx.facts.insert(
                 "build-backend".into(),
-                Fact::new("build backend (runs when the project is installed)", toml_text(b), true),
+                Fact::new(
+                    "build backend (runs when the project is installed)",
+                    toml_text(b),
+                    true,
+                ),
             );
         }
         if let Some(r) = bs.get("requires") {
@@ -1668,7 +1709,10 @@ fn parse_pyproject(text: &str) -> DepIndex {
     }
     if let Some(p) = t.get("project").and_then(toml::Value::as_table) {
         let mut lists: Vec<&toml::Value> = p.get("dependencies").into_iter().collect();
-        if let Some(opt) = p.get("optional-dependencies").and_then(toml::Value::as_table) {
+        if let Some(opt) = p
+            .get("optional-dependencies")
+            .and_then(toml::Value::as_table)
+        {
             lists.extend(opt.values());
         }
         for list in lists {
@@ -1695,7 +1739,12 @@ fn parse_pyproject(text: &str) -> DepIndex {
     }
     if let Some(uv) = tool.and_then(|x| x.get("uv")) {
         index_facts(uv.get("index"), "package index", &mut idx);
-        for (name, src) in uv.get("sources").and_then(toml::Value::as_table).into_iter().flatten() {
+        for (name, src) in uv
+            .get("sources")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+        {
             idx.facts.insert(
                 format!("uv.source:{name}"),
                 Fact::new(format!("where `{name}` comes from"), toml_text(src), true),
@@ -1729,8 +1778,14 @@ fn parse_pipfile_lock(text: &str) -> DepIndex {
         .into_iter()
         .flatten()
     {
-        let name = s.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
-        let url = s.get("url").and_then(serde_json::Value::as_str).unwrap_or("");
+        let name = s
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let url = s
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
         idx.facts.insert(
             format!("index:package index:{name}"),
             Fact::new(format!("package index `{name}`"), shown(url), true),
@@ -1808,14 +1863,17 @@ fn parse_uv_lock(text: &str) -> DepIndex {
             (Some(Source::risky(format!("git: {}", shown(g)))), false)
         } else if let Some(u) = s("url") {
             (url_source(u, PYPI), false)
-        } else if let Some(l) = s("path").or(s("directory")).or(s("editable")).or(s("virtual")) {
+        } else if let Some(l) = s("path")
+            .or(s("directory"))
+            .or(s("editable"))
+            .or(s("virtual"))
+        {
             (Some(Source::local(format!("a local path: {l}"))), false)
         } else {
             (None, true)
         };
         let hashed = p.get("sdist").and_then(|x| x.get("hash")).is_some()
-            || p
-                .get("wheels")
+            || p.get("wheels")
                 .and_then(toml::Value::as_array)
                 .is_some_and(|w| w.iter().any(|x| x.get("hash").is_some()));
         idx.packages.push(Pkg {
@@ -1858,7 +1916,10 @@ fn parse_poetry_lock(text: &str) -> DepIndex {
         let s = |k: &str| src.and_then(|x| x.get(k)).and_then(toml::Value::as_str);
         let source = match s("type") {
             None => None,
-            Some("git") => Some(Source::risky(format!("git: {}", shown(s("url").unwrap_or(""))))),
+            Some("git") => Some(Source::risky(format!(
+                "git: {}",
+                shown(s("url").unwrap_or(""))
+            ))),
             Some("directory") | Some("file") => Some(Source::risky(format!(
                 "a local path: {}",
                 shown(s("url").unwrap_or(""))
@@ -1950,7 +2011,15 @@ const SECRET_KEYS: &[&str] = &[
 ];
 /// Parts of a key name that make it a credential in a settings file.
 const SECRET_KEY_PARTS: &[&str] = &[
-    "auth", "token", "password", "passwd", "secret", "credential", "apikey", "api_key", "api-key",
+    "auth",
+    "token",
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "apikey",
+    "api_key",
+    "api-key",
 ];
 
 /// Whether `key` names a credential. In a settings file any key with a
@@ -1958,10 +2027,15 @@ const SECRET_KEY_PARTS: &[&str] = &[
 /// `npmAuthIdent`); elsewhere only the exact names, so a package called
 /// `js-tokens` stays readable.
 fn is_secret_key(key: &str, settings: bool) -> bool {
-    let k = key.trim().trim_matches(['"', '\'', '-', ' ']).to_ascii_lowercase();
+    let k = key
+        .trim()
+        .trim_matches(['"', '\'', '-', ' '])
+        .to_ascii_lowercase();
     let last = k.rsplit([':', '.', '/']).next().unwrap_or(&k);
     SECRET_KEYS.contains(&last)
-        || (settings && SECRET_KEY_PARTS.iter().any(|p| k.contains(p)) && !k.contains("always-auth"))
+        || (settings
+            && SECRET_KEY_PARTS.iter().any(|p| k.contains(p))
+            && !k.contains("always-auth"))
 }
 
 /// `text` as a prompt may show it and the app may keep it: the value of
@@ -2160,7 +2234,9 @@ fn by_id(packages: &[Pkg]) -> BTreeMap<Id, Pkg> {
 fn versions(ids: &BTreeMap<Id, Pkg>) -> BTreeMap<&str, BTreeSet<&str>> {
     let mut out: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (name, version) in ids.keys() {
-        out.entry(name.as_str()).or_default().insert(version.as_str());
+        out.entry(name.as_str())
+            .or_default()
+            .insert(version.as_str());
     }
     out
 }
@@ -2174,7 +2250,10 @@ fn id_text(name: &str, version: &str) -> String {
 }
 
 fn joined_versions(v: &BTreeSet<&str>) -> String {
-    let shown: Vec<&str> = v.iter().map(|s| if s.is_empty() { "(any)" } else { s }).collect();
+    let shown: Vec<&str> = v
+        .iter()
+        .map(|s| if s.is_empty() { "(any)" } else { s })
+        .collect();
     shown.join(", ")
 }
 
@@ -2205,7 +2284,8 @@ pub fn findings(now: &DepIndex, before: Option<&DepIndex>) -> Findings {
     }
     for (key, fact) in &old.facts {
         if !now.facts.contains_key(key) {
-            f.info.push(format!("removed {}: {}", fact.what, fact.value));
+            f.info
+                .push(format!("removed {}: {}", fact.what, fact.value));
         }
     }
     let now_ids = by_id(&now.packages);
@@ -2326,7 +2406,9 @@ fn read_file(key: &str, path: &Path, sha256: &str) -> Option<ReadFile> {
     if sha256_hex(&bytes) != sha256 {
         return None;
     }
-    let text = std::str::from_utf8(&bytes).ok().filter(|_| !bytes.contains(&0));
+    let text = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|_| !bytes.contains(&0));
     let index = match text {
         Some(t) => parse(format, t, Some(path)),
         None if format == Format::BunLockb => parse(format, "", Some(path)),

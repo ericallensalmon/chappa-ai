@@ -915,7 +915,11 @@ mod dependency_tests {
             "chappa.yml",
             &format!("processes:\n  web:\n    command: {command}\n    auto_start: false\n"),
         );
-        write(root, "package.json", "{\"dependencies\": {\"left\": \"^1.0.0\"}}\n");
+        write(
+            root,
+            "package.json",
+            "{\"dependencies\": {\"left\": \"^1.0.0\"}}\n",
+        );
         write(root, "package-lock.json", LOCK);
         tmp
     }
@@ -932,7 +936,11 @@ mod dependency_tests {
         let tmp = npm_project("npm run dev");
         let root = tmp.path();
         let trusted = trust_hash_on_disk(root).unwrap();
-        assert_ne!(trusted, file_hash(root), "the lockfile is part of the trust");
+        assert_ne!(
+            trusted,
+            file_hash(root),
+            "the lockfile is part of the trust"
+        );
         write(root, "package-lock.json", &with_esbuild());
         assert_ne!(trust_hash_on_disk(root).unwrap(), trusted);
         write(root, "package-lock.json", LOCK);
@@ -951,7 +959,11 @@ mod dependency_tests {
             "chappa.yml",
             "processes:\n  app:\n    command: [cargo, run, --release]\n",
         );
-        write(root, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+        write(
+            root,
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
         let lock = "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
         write(root, "Cargo.lock", lock);
         let trusted = trust_hash_on_disk(root).unwrap();
@@ -1015,20 +1027,27 @@ mod dependency_tests {
         let tmp = npm_project("npm run dev");
         let root = tmp.path();
         let yml = ProjectYml::load_result(root).unwrap();
-        keep_trusted_content(root, SCRIPTS_RECORD, &command_scripts(root, &yml.processes), &[]);
+        keep_trusted_content(
+            root,
+            SCRIPTS_RECORD,
+            &command_scripts(root, &yml.processes),
+            &[],
+        );
         write(root, "package-lock.json", &with_esbuild());
         let prompt = prompt_for(root);
         let first = &prompt.notes[0];
         assert!(first.warn, "{first:?}");
         assert!(
-            first
-                .text
-                .starts_with("package-lock.json — npm lockfile (changed since it was last trusted)"),
+            first.text.starts_with(
+                "package-lock.json — npm lockfile (changed since it was last trusted)"
+            ),
             "{}",
             first.text
         );
         assert!(
-            first.text.contains("⚠ runs an install script: esbuild@0.21.5"),
+            first
+                .text
+                .contains("⚠ runs an install script: esbuild@0.21.5"),
             "{}",
             first.text
         );
@@ -1067,9 +1086,10 @@ mod dependency_tests {
                 assert!(!json.contains(secret.as_str()), "{json}");
             }
             assert!(text.contains(".npmrc — package manager settings"), "{text}");
-            assert!(text.contains("_authToken=••••"), "{text}");
         };
-        assert_clean(&prompt_for(root));
+        let first = prompt_for(root);
+        assert_clean(&first);
+        assert!(first.text().contains("_authToken=••••"), "{}", first.text());
         let yml = ProjectYml::load_result(root).unwrap();
         let scripts = command_scripts(root, &yml.processes);
         keep_trusted_content(root, SCRIPTS_RECORD, &scripts, &[]);
@@ -1077,8 +1097,7 @@ mod dependency_tests {
             &stack_core::dependency_trust::kept_baseline(root, SCRIPTS_RECORD).unwrap(),
         )
         .unwrap();
-        let copies =
-            serde_json::to_string(&trusted_copies(root, SCRIPTS_RECORD).unwrap()).unwrap();
+        let copies = serde_json::to_string(&trusted_copies(root, SCRIPTS_RECORD).unwrap()).unwrap();
         for secret in [&token, &pass] {
             assert!(!kept.contains(secret.as_str()), "{kept}");
             assert!(!copies.contains(secret.as_str()), "{copies}");
