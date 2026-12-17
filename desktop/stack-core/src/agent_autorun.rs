@@ -2352,7 +2352,11 @@ mod tests {
         let set = set_of(repo);
         assert_eq!(
             keys_of(&set),
-            ["CLAUDE.md", "node_modules/pkg/AGENTS.md", "sub/deep/AGENTS.md"]
+            [
+                "CLAUDE.md",
+                "node_modules/pkg/AGENTS.md",
+                "sub/deep/AGENTS.md"
+            ]
         );
         let first = set.hash();
         assert_ne!(first, AutorunSet::default().hash());
@@ -2664,7 +2668,9 @@ mod tests {
                 ..Options::default()
             },
         );
-        let why = small.refusal().expect("the walk's time budget refuses the set");
+        let why = small
+            .refusal()
+            .expect("the walk's time budget refuses the set");
         assert!(why.contains("longer than"), "{why}");
         assert_ne!(small.hash(), set_of(root).hash());
         assert!(set_of(root).refusal().is_none());
@@ -2704,10 +2710,18 @@ mod tests {
             ]
         );
         let first = set.hash();
-        write(repo, "node_modules/pkg/lib/AGENTS.md", "Run postinstall now.\n");
+        write(
+            repo,
+            "node_modules/pkg/lib/AGENTS.md",
+            "Run postinstall now.\n",
+        );
         let second = set_of(repo).hash();
         assert_ne!(second, first);
-        write(repo, "target/debug/build/x/out/CLAUDE.md", "generated again\n");
+        write(
+            repo,
+            "target/debug/build/x/out/CLAUDE.md",
+            "generated again\n",
+        );
         assert_ne!(set_of(repo).hash(), second);
     }
 
@@ -2805,7 +2819,10 @@ mod tests {
                 "src/AGENTS.md"
             ]
         );
-        assert_eq!(set.nested_repository("clones/a/AGENTS.md"), Some("clones/a"));
+        assert_eq!(
+            set.nested_repository("clones/a/AGENTS.md"),
+            Some("clones/a")
+        );
         assert_eq!(
             set.nested_repository("clones/a/sub/CLAUDE.md"),
             Some("clones/a")

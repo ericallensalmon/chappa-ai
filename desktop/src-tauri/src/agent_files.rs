@@ -407,7 +407,10 @@ impl Drop for WalkEnd<'_> {
     fn drop(&mut self) {
         {
             let mut running = lock(&self.walks.running);
-            if running.get(&self.key).is_some_and(|j| Arc::ptr_eq(j, &self.job)) {
+            if running
+                .get(&self.key)
+                .is_some_and(|j| Arc::ptr_eq(j, &self.job))
+            {
                 running.remove(&self.key);
             }
         }

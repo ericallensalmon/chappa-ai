@@ -12,7 +12,7 @@ const BOX_CSS =
   "position:fixed;right:16px;bottom:16px;z-index:60;display:flex;flex-direction:column;gap:6px;max-width:420px;";
 const ROW_CSS =
   "display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:6px;" +
-  "background:var(--ui-bg-elevated, #222);color:var(--ui-text, #ddd);box-shadow:0 2px 8px rgba(0,0,0,.35);" +
+  "background:var(--ui-bg-menu);color:var(--ui-text);border:1px solid var(--ui-border);box-shadow:0 4px 16px var(--ui-shadow);" +
   "font:var(--ui-size-small) var(--ui-font-sans);";
 
 /** The count as the row shows it. */
