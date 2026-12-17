@@ -1212,6 +1212,25 @@ no_reply_to_the_window_carries_the_token
 an_api_base_on_another_host_is_refused
 a_kept_token_is_read_for_its_own_host_only
 
+# Dependency files: a command that runs a package manager is trusted with
+# the manifests, lockfiles and settings it uses, so a change of one asks
+# again; a command that runs none is unaffected. The prompt's findings
+# flag install scripts, sources off the default registry and a lockfile it
+# cannot read (never reported clean); credential values in settings never
+# reach the prompt or what is kept; a file over the cap fails closed.
+a_lockfile_change_under_a_trusted_npm_command_asks_again
+a_cargo_lock_change_under_a_trusted_cargo_command_asks_again
+a_project_without_a_package_manager_command_is_unaffected
+the_files_of_a_package_manager_command_join_its_trust
+the_prompt_leads_with_a_changed_lockfiles_findings
+a_new_install_script_package_is_flagged
+a_git_or_tarball_source_is_flagged
+an_unparseable_lockfile_is_not_understood_never_clean
+token_values_in_package_manager_settings_are_masked
+token_values_in_npmrc_never_appear_in_the_trust_prompt
+a_dependency_file_over_the_cap_refuses_the_set
+a_dependency_file_over_the_cap_cannot_be_trusted
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.

@@ -163,7 +163,22 @@ pub(crate) fn covered_paths(
     scripts: &stack_core::content_trust::ContentSet,
     stacks: &[crate::stack_trust::StackSource],
 ) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = scripts.entries().map(|(k, _)| root.join(k)).collect();
+    // A key may lead up out of the folder (a workspace's lockfile above
+    // the project): folded here, so the watcher sees the real folder.
+    let mut out: Vec<PathBuf> = scripts
+        .entries()
+        .map(|(k, _)| {
+            let mut p = root.to_path_buf();
+            for part in k.split('/') {
+                if part == ".." {
+                    p.pop();
+                } else {
+                    p.push(part);
+                }
+            }
+            p
+        })
+        .collect();
     for s in stacks {
         if let Ok(Some(t)) = &s.definition {
             out.extend(t.unattended.entries().map(|(k, _)| s.folder.join(k)));

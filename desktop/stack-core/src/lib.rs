@@ -33,6 +33,7 @@
 //! | [`trust`] | the hash over everything a stack definition can run, which the app trusts and the runner checks, and the prompt's list of it |
 //! | [`content_trust`] | the bytes of the files a trusted command runs without a click: which files an argv names, folder walks with a cap, the digest a trust hash takes in, and the kept manifest that names what changed |
 //! | [`content_diff`] | copies of trusted text files in the app-private store (caps, owner-only, kept and removed with the decision) and the line diffs a trust prompt shows from them |
+//! | [`dependency_trust`] | the manifests, lockfiles and package-manager settings a command that runs a package manager uses, as part of its trust: which files, the findings a prompt shows from their change (new packages, install scripts, sources off the default registry), and their text with credentials masked |
 //! | [`credentials`] | credential-shaped argv words and env values written inline in a committed file, and how rows and logs mask them |
 //! | [`git`] | the one way git is run: config overrides that keep a repository from running commands, the worktree link check, commit-id shapes |
 //! | [`child_env`] | the variables no child process may inherit (a source's token and address, gitleaks' config overrides), and starting a background program without a console window |
@@ -85,6 +86,7 @@ pub mod content_trust;
 pub mod credentials;
 pub mod custom_actions;
 pub mod definition;
+pub mod dependency_trust;
 pub mod driver;
 pub mod gate_store;
 pub mod git;

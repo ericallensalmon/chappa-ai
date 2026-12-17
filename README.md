@@ -919,6 +919,52 @@ a command:
   use the project's own config instead. `.gitleaksignore` files and any
   other gitleaks config in the tree are never read.
 
+### Dependency files
+
+A trusted `npm run dev` runs whatever its lockfile installs, so the trust
+covers that too. When a project's command runs a package manager (npm,
+npx, pnpm, yarn, bun, cargo, pip, uv, poetry, pipenv, as the program or
+from a script the command runs), the files it resolves dependencies from
+join the project's trust by their bytes: in the command's working folder
+and in each folder above it up to the top of the repository (where a
+workspace keeps its lockfile), the manifest (`package.json`, `Cargo.toml`,
+`pyproject.toml`, `requirements*.txt`, …), the lockfile
+(`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
+`Cargo.lock`, `uv.lock`, `poetry.lock`, …) and the settings that can point
+the package manager at another registry or turn install scripts on
+(`.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml`, `.cargo/config.toml`, …).
+A lockfile that is not there yet is recorded as missing. A `git pull` that
+changes one of them asks again before the command next starts, and while
+the project is open the prompt comes up as soon as the file changes.
+Installs typed into a terminal are yours; the app does not intercept them.
+
+The prompt leads with findings for each changed file, compared with the
+file as you last trusted it (the first time, everything is new): packages
+added, changed and removed; packages that newly run an install script
+(npm's `hasInstallScript`, pnpm's `requiresBuild`); packages from git, a
+local path, a plain `http` URL or another registry; downloads without an
+integrity hash or checksum; new or changed install-time scripts in
+`package.json` (`preinstall`, `postinstall`, `prepare`, …), a new build
+script or build dependency in `Cargo.toml`, a changed build backend in
+`pyproject.toml`, and registry settings. A lockfile it cannot read is
+reported as not understood, never as clean. The file's lines follow,
+folded. Values of credential settings (`_authToken`, `_auth`, `token`,
+`password`, …) are masked in the prompt and in what the app keeps; the
+trust still covers the file exactly as it is. A file over 16 MiB cannot be
+trusted, and the prompt says so. Nothing is looked up on the network.
+
+The app does not change how your package manager runs. Two project rules
+it recommends, set in the project's own files:
+
+- Turn install scripts off and allow them per package: `ignore-scripts=true`
+  in `.npmrc` (then run the scripts of the packages that need them
+  yourself), pnpm's `onlyBuiltDependencies` list (pnpm 10 runs none
+  without it), bun's `trustedDependencies`, yarn's `enableScripts: false`
+  with `dependenciesMeta`.
+- Wait before installing a new release: pnpm's `minimumReleaseAge`, uv's
+  `exclude-newer`, or the equivalent of your package manager, so a
+  poisoned version published minutes ago is not picked up.
+
 ### Data safety
 
 A stack component that keeps data can name hooks that

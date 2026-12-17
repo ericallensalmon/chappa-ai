@@ -1214,4 +1214,44 @@ describe("a covered file's text in Also covered", () => {
     expect(root.querySelector("b")).toBeNull();
     expect(entry.textContent).toContain("<b>x</b>");
   });
+
+  it("folds a collapsed file's lines behind an expand, under its findings", () => {
+    const lockHead = "package-lock.json — npm lockfile (changed since it was last trusted)\n    ⚠ runs an install script: esbuild@0.21.5";
+    const { root } = render({
+      kind: "file",
+      data: fileData({
+        notes: [
+          {
+            warn: true,
+            text: lockHead,
+            file: {
+              kind: "changed",
+              collapsed: true,
+              diff: {
+                hunks: [
+                  {
+                    lines: [
+                      { kind: "context", old: 1, new: 1, text: "{" },
+                      { kind: "added", new: 2, text: '"node_modules/esbuild": {' },
+                    ],
+                  },
+                ],
+                hidden: 3,
+              },
+            },
+          },
+        ],
+      }),
+    });
+    const block = root.querySelector<HTMLElement>(".chappa-trust-text-block")!;
+    const entry = block.closest<HTMLElement>(".chappa-trust-entry")!;
+    expect(entry.textContent).toContain("⚠ runs an install script: esbuild@0.21.5");
+    const body = block.closest<HTMLElement>(".chappa-trust-fold-body")!;
+    expect(body.hidden).toBe(true);
+    expect(body.querySelector(".chappa-trust-more-lines")!.textContent).toBe("… 3 more lines not shown");
+    const toggle = entry.querySelector<HTMLButtonElement>(".chappa-trust-fold-toggle")!;
+    expect(toggle.textContent).toBe("▸ Show what changed (2 lines)");
+    toggle.click();
+    expect(body.hidden).toBe(false);
+  });
 });

@@ -248,6 +248,11 @@ impl HashTail {
 /// [`stack_core::content_trust`]). Every command, not only those that start
 /// without a click: a Start clicked after a script changed would otherwise
 /// run bytes nobody trusted, since the row shows only the command line.
+///
+/// A command that runs a package manager also brings in the manifests,
+/// lockfiles and package-manager settings it uses (see
+/// [`stack_core::dependency_trust`]): a changed lockfile under a trusted
+/// `npm run dev` changes what it runs as much as a changed script does.
 pub fn command_scripts<'a>(
     root: &Path,
     processes: impl IntoIterator<Item = (&'a String, &'a ProcessDef)>,
@@ -259,7 +264,9 @@ pub fn command_scripts<'a>(
             .ok()
             .flatten()
             .unwrap_or_else(|| root.to_path_buf());
-        set.add_argv(root, &cwd, &words(def));
+        let argv = words(def);
+        set.add_argv(root, &cwd, &argv);
+        stack_core::dependency_trust::add_dependency_files(&mut set, root, &cwd, &argv);
     }
     set
 }
@@ -305,6 +312,18 @@ pub fn keep_trusted_content(
     if let Err(e) = stack_core::content_diff::keep_copies(folder, record, &scripts.copies()) {
         log::warn!(
             "{}: the copies of the trusted files were not kept: {e}",
+            folder.display()
+        );
+    }
+    // The dependency files as trusted (what they say, their masked text),
+    // so the next prompt's findings compare with them.
+    if let Err(e) = stack_core::dependency_trust::keep_baseline(
+        folder,
+        record,
+        &stack_core::dependency_trust::baseline_of(scripts),
+    ) {
+        log::warn!(
+            "{}: the trusted dependency files' record was not kept: {e}",
             folder.display()
         );
     }
@@ -855,5 +874,251 @@ mod launch_tests {
         .unwrap();
         let why = refusal(root, &def, Some(&hash)).unwrap();
         assert!(why.contains("trust it again"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    const LOCK: &str = r#"{
+  "name": "app",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "app", "dependencies": { "left": "^1.0.0" } },
+    "node_modules/left": { "version": "1.0.0", "resolved": "https://registry.npmjs.org/left/-/left-1.0.0.tgz", "integrity": "sha512-a" }
+  }
+}
+"#;
+
+    const ESBUILD: &str = r#"    "node_modules/esbuild": { "version": "0.21.5", "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.21.5.tgz", "integrity": "sha512-b", "hasInstallScript": true },
+"#;
+
+    fn with_esbuild() -> String {
+        LOCK.replace(
+            "    \"node_modules/left\"",
+            &format!("{ESBUILD}    \"node_modules/left\""),
+        )
+    }
+
+    fn npm_project(command: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "chappa.yml",
+            &format!("processes:\n  web:\n    command: {command}\n    auto_start: false\n"),
+        );
+        write(root, "package.json", "{\"dependencies\": {\"left\": \"^1.0.0\"}}\n");
+        write(root, "package-lock.json", LOCK);
+        tmp
+    }
+
+    fn file_hash(root: &Path) -> String {
+        project_model::hash::file_content_hash(&root.join("chappa.yml")).unwrap()
+    }
+
+    /// A trusted `npm run dev` is trusted with the lockfile under it: a
+    /// changed lockfile is a new trust hash (so the project asks again and
+    /// nothing starts), and the same bytes give the trusted hash back.
+    #[test]
+    fn a_lockfile_change_under_a_trusted_npm_command_asks_again() {
+        let tmp = npm_project("npm run dev");
+        let root = tmp.path();
+        let trusted = trust_hash_on_disk(root).unwrap();
+        assert_ne!(trusted, file_hash(root), "the lockfile is part of the trust");
+        write(root, "package-lock.json", &with_esbuild());
+        assert_ne!(trust_hash_on_disk(root).unwrap(), trusted);
+        write(root, "package-lock.json", LOCK);
+        assert_eq!(trust_hash_on_disk(root).unwrap(), trusted);
+        // A lockfile that was not there appearing asks too.
+        write(root, "yarn.lock", "# yarn lockfile v1\n");
+        assert_ne!(trust_hash_on_disk(root).unwrap(), trusted);
+    }
+
+    #[test]
+    fn a_cargo_lock_change_under_a_trusted_cargo_command_asks_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "chappa.yml",
+            "processes:\n  app:\n    command: [cargo, run, --release]\n",
+        );
+        write(root, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+        let lock = "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
+        write(root, "Cargo.lock", lock);
+        let trusted = trust_hash_on_disk(root).unwrap();
+        write(
+            root,
+            "Cargo.lock",
+            &format!("{lock}\n[[package]]\nname = \"evil\"\nversion = \"0.1.0\"\nsource = \"git+https://example.net/evil.git#abc\"\n"),
+        );
+        assert_ne!(trust_hash_on_disk(root).unwrap(), trusted);
+        write(root, "Cargo.lock", lock);
+        assert_eq!(trust_hash_on_disk(root).unwrap(), trusted);
+    }
+
+    /// Dependency files join a project's trust only through a command that
+    /// runs a package manager: without one the trust hash is the file's
+    /// own, lockfile or not.
+    #[test]
+    fn a_project_without_a_package_manager_command_is_unaffected() {
+        let tmp = npm_project("node server.mjs");
+        let root = tmp.path();
+        write(root, "server.mjs", "console.log('up')\n");
+        let yml = ProjectYml::load_result(root).unwrap();
+        let scripts = command_scripts(root, &yml.processes);
+        assert!(
+            !scripts.entries().any(|(k, _)| k.contains("package")),
+            "{:?}",
+            scripts.entries().collect::<Vec<_>>()
+        );
+        let before = trust_hash_on_disk(root).unwrap();
+        write(root, "package-lock.json", &with_esbuild());
+        assert_eq!(trust_hash_on_disk(root).unwrap(), before);
+        // A plain command line keeps the file's own hash.
+        let plain = npm_project("echo npm");
+        assert_eq!(
+            trust_hash_on_disk(plain.path()).unwrap(),
+            file_hash(plain.path())
+        );
+    }
+
+    fn prompt_for(root: &Path) -> crate::trust_prompt::TrustPrompt {
+        let yml = ProjectYml::load_result(root).unwrap();
+        let scripts = command_scripts(root, &yml.processes);
+        crate::trust_prompt::file_prompt(crate::trust_prompt::FileInputs {
+            kind: crate::trust_prompt::PromptKind::Project,
+            root,
+            commands: crate::trust_prompt::listed(&yml.processes, &[]),
+            stacks: &[],
+            scripts: &scripts,
+            scripts_record: SCRIPTS_RECORD,
+            notes: Vec::new(),
+            previous: crate::trust_prompt::Previous::First,
+            file_text: None,
+        })
+    }
+
+    /// The prompt leads with a changed lockfile's findings against the
+    /// copy kept when it was trusted, as a warning.
+    #[test]
+    fn the_prompt_leads_with_a_changed_lockfiles_findings() {
+        stack_core::gate_store::install_for_tests();
+        let tmp = npm_project("npm run dev");
+        let root = tmp.path();
+        let yml = ProjectYml::load_result(root).unwrap();
+        keep_trusted_content(root, SCRIPTS_RECORD, &command_scripts(root, &yml.processes), &[]);
+        write(root, "package-lock.json", &with_esbuild());
+        let prompt = prompt_for(root);
+        let first = &prompt.notes[0];
+        assert!(first.warn, "{first:?}");
+        assert!(
+            first
+                .text
+                .starts_with("package-lock.json — npm lockfile (changed since it was last trusted)"),
+            "{}",
+            first.text
+        );
+        assert!(
+            first.text.contains("⚠ runs an install script: esbuild@0.21.5"),
+            "{}",
+            first.text
+        );
+        let file = first.file.as_ref().unwrap();
+        assert!(file.collapsed, "a lockfile's lines are folded");
+        assert_eq!(file.kind, crate::trust_prompt::NoteFileKind::Changed);
+        // The generic list names the lockfile as changed but shows no lines
+        // of it: its own entry does.
+        let changes = &prompt.files[0].changes;
+        let lock = changes
+            .iter()
+            .find(|c| c.text.starts_with("package-lock.json"))
+            .unwrap();
+        assert!(lock.diff.is_none());
+    }
+
+    /// The trust covers a settings file's raw bytes, but no credential value
+    /// in it reaches the prompt: not in its text, not in the data the
+    /// webview gets, not in what is kept for the next prompt.
+    #[test]
+    fn token_values_in_npmrc_never_appear_in_the_trust_prompt() {
+        stack_core::gate_store::install_for_tests();
+        let token = ["npm_", "Lk3Qz8Rw1", "Ty5Vb7Nx2"].concat();
+        let pass = ["s3cr3t", "Pa55word"].concat();
+        let tmp = npm_project("npm install && npm run dev");
+        let root = tmp.path();
+        let npmrc = format!(
+            "registry=https://npm.corp.example/\n//npm.corp.example/:_authToken={token}\n//npm.corp.example/:_password={pass}\n"
+        );
+        write(root, ".npmrc", &npmrc);
+        let assert_clean = |prompt: &crate::trust_prompt::TrustPrompt| {
+            let text = prompt.text();
+            let json = serde_json::to_string(prompt).unwrap();
+            for secret in [&token, &pass] {
+                assert!(!text.contains(secret.as_str()), "{text}");
+                assert!(!json.contains(secret.as_str()), "{json}");
+            }
+            assert!(text.contains(".npmrc — package manager settings"), "{text}");
+            assert!(text.contains("_authToken=••••"), "{text}");
+        };
+        assert_clean(&prompt_for(root));
+        let yml = ProjectYml::load_result(root).unwrap();
+        let scripts = command_scripts(root, &yml.processes);
+        keep_trusted_content(root, SCRIPTS_RECORD, &scripts, &[]);
+        let kept = serde_json::to_string(
+            &stack_core::dependency_trust::kept_baseline(root, SCRIPTS_RECORD).unwrap(),
+        )
+        .unwrap();
+        let copies =
+            serde_json::to_string(&trusted_copies(root, SCRIPTS_RECORD).unwrap()).unwrap();
+        for secret in [&token, &pass] {
+            assert!(!kept.contains(secret.as_str()), "{kept}");
+            assert!(!copies.contains(secret.as_str()), "{copies}");
+        }
+        // Changed: the diff against the kept copy is masked on both sides.
+        let other = ["npm_", "Zz9Yy8Xx7", "Ww6Vv5Uu4"].concat();
+        write(root, ".npmrc", &npmrc.replace(&token, &other));
+        let prompt = prompt_for(root);
+        assert_clean(&prompt);
+        assert!(!prompt.text().contains(&other));
+        // The trust still covers the raw bytes: the token change asks again.
+        assert_ne!(
+            command_scripts(root, &yml.processes).digest(),
+            scripts.digest()
+        );
+    }
+
+    /// A dependency file over the cap cannot be trusted at all: the prompt
+    /// says why, and nothing is trusted without it.
+    #[test]
+    fn a_dependency_file_over_the_cap_cannot_be_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("package-lock.json");
+        std::fs::write(&path, "{}\n").unwrap();
+        let mut set = ContentSet::new();
+        set.add_dependency_file("package-lock.json", &path, 2);
+        let why = content_refusal(&[], &set).expect("refused");
+        assert!(why.starts_with("This content cannot be trusted"), "{why}");
+        assert!(why.contains("package-lock.json is"), "{why}");
+        let prompt = crate::trust_prompt::file_prompt(crate::trust_prompt::FileInputs {
+            kind: crate::trust_prompt::PromptKind::Project,
+            root: tmp.path(),
+            commands: Vec::new(),
+            stacks: &[],
+            scripts: &set,
+            scripts_record: SCRIPTS_RECORD,
+            notes: Vec::new(),
+            previous: crate::trust_prompt::Previous::First,
+            file_text: None,
+        });
+        assert!(prompt.notes[0].warn && prompt.notes[0].text == why);
     }
 }

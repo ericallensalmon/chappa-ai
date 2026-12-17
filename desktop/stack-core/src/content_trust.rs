@@ -203,6 +203,11 @@ pub struct ContentSet {
     /// Files and bytes per top-level folder of a walk, so a refusal over
     /// the caps can name the folders that made it large.
     tally: BTreeMap<String, (usize, u64)>,
+    /// The keys of dependency files ([`crate::dependency_trust`]): covered
+    /// by their bytes like the rest, but their text is never copied or
+    /// diffed here, since a settings file among them can hold a registry
+    /// credential. Their own prompt entry shows them, masked.
+    apart: BTreeSet<String>,
 }
 
 impl PartialEq for ContentSet {
@@ -212,6 +217,7 @@ impl PartialEq for ContentSet {
             && self.bytes == other.bytes
             && self.refusal == other.refusal
             && self.packages == other.packages
+            && self.apart == other.apart
     }
 }
 
@@ -547,6 +553,50 @@ impl ContentSet {
                 }
             }
         }
+    }
+
+    /// A dependency file (see [`crate::dependency_trust`]) by `key`: covered
+    /// by its bytes, or recorded as missing. One larger than `cap` refuses
+    /// the set with the reason: it is never left out.
+    pub fn add_dependency_file(&mut self, key: &str, path: &Path, cap: u64) {
+        self.apart.insert(key.to_owned());
+        match std::fs::metadata(path) {
+            Ok(m) if m.len() > cap => self.refuse(format!(
+                "{key} is {}, over the {} cap for a dependency file trusted by content",
+                size_text(m.len()),
+                size_text(cap)
+            )),
+            Ok(_) => self.insert_file(key.to_owned(), path),
+            Err(_) => {
+                if self.refusal.is_none() {
+                    self.entries
+                        .entry(key.to_owned())
+                        .or_insert(FileState::Missing);
+                }
+            }
+        }
+    }
+
+    /// A dependency file that is not there, so one appearing asks again.
+    pub fn add_dependency_missing(&mut self, key: &str) {
+        self.apart.insert(key.to_owned());
+        if self.refusal.is_none() {
+            self.entries
+                .entry(key.to_owned())
+                .or_insert(FileState::Missing);
+        }
+    }
+
+    /// Whether `key` is a dependency file, whose text this set never shows.
+    pub fn is_dependency_file(&self, key: &str) -> bool {
+        self.apart.contains(key)
+    }
+
+    /// The dependency files covered by their bytes: key, path as read and
+    /// SHA-256.
+    pub fn dependency_files(&self) -> impl Iterator<Item = (&str, &Path, &str)> {
+        self.covered_keys()
+            .filter(|(k, _, _)| self.apart.contains(*k))
     }
 
     /// One path by an explicit key, with its state read by the caller (a
@@ -1160,6 +1210,7 @@ impl ContentSet {
             }
         }
         self.bytes += other.bytes;
+        self.apart.extend(other.apart.iter().cloned());
         for (k, v) in &other.packages {
             self.packages.entry(k.clone()).or_insert_with(|| v.clone());
         }
@@ -1219,6 +1270,9 @@ impl ContentSet {
             else {
                 continue;
             };
+            if self.apart.contains(key) {
+                continue;
+            }
             let in_package =
                 package_prefix(self.packages.keys().map(String::as_str), key).is_some();
             let kept = if in_package {
@@ -1473,18 +1527,25 @@ impl ContentSet {
                     (Some(state), Some(path)) => Some((state, path.as_path())),
                     _ => None,
                 };
-                out.changes.push(ChangedFiles {
-                    text: c.describe(),
-                    change: Some(c.clone()),
-                    files: Vec::new(),
-                    diff: crate::content_diff::file_diff(
+                // A dependency file's lines are shown, masked, by its own
+                // prompt entry, never here.
+                let diff = if self.apart.contains(&c.path) {
+                    None
+                } else {
+                    crate::content_diff::file_diff(
                         &c.path,
                         t.files.get(&c.path),
                         now,
                         &t.salt,
                         copies,
                         &mut budget,
-                    ),
+                    )
+                };
+                out.changes.push(ChangedFiles {
+                    text: c.describe(),
+                    change: Some(c.clone()),
+                    files: Vec::new(),
+                    diff,
                 });
             }
         }
