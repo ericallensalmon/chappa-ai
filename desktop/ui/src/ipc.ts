@@ -91,9 +91,24 @@ export interface PointDto {
   col: number;
 }
 
+/** Which half of the cell under the pointer a selection point is on: a drag
+ *  ending on the left half of a cell leaves it out going rightward and takes
+ *  it in going leftward. */
+export type SelectionSideDto = "left" | "right";
+
 export type SelectionOpDto =
-  | { op: "start"; point: PointDto; kind: SelectionKindDto }
-  | { op: "update"; point: PointDto; kind: SelectionKindDto }
+  | { op: "start"; point: PointDto; side: SelectionSideDto; kind: SelectionKindDto }
+  | { op: "update"; point: PointDto; side: SelectionSideDto; kind: SelectionKindDto }
+  /** Scroll by `delta` lines (positive = up into history, as `scroll`), then
+   *  extend the selection to `point` in the scrolled view. One message, so
+   *  the point is never read against a different scroll position. */
+  | {
+      op: "scroll_update";
+      delta: number;
+      point: PointDto;
+      side: SelectionSideDto;
+      kind: SelectionKindDto;
+    }
   /** The whole buffer, scrollback included. */
   | { op: "all" }
   | { op: "clear" };

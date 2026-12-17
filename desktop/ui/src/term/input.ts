@@ -36,6 +36,7 @@ import {
   type MouseEventDto,
   type SelectionKindDto,
   type SelectionOpDto,
+  type SelectionSideDto,
 } from "../ipc";
 import { hasAppMod, isMac } from "../platform";
 
@@ -557,6 +558,48 @@ export function wheelQuanta(state: WheelState, raw: number): number {
 }
 
 /**
+ * The column under `x` (px from the left of the rows) and which half of
+ * that cell the pointer is on. Left of the rows is the left half of column
+ * 0 and right of them the right half of the last column, so a drag that
+ * runs off either side takes the whole line.
+ */
+export function columnAndSide(
+  x: number,
+  cellW: number,
+  cols: number,
+): { col: number; side: SelectionSideDto } {
+  if (!(cellW > 0) || cols <= 0 || x < 0) return { col: 0, side: "left" };
+  const at = x / cellW;
+  const col = Math.floor(at);
+  if (col > cols - 1) return { col: cols - 1, side: "right" };
+  return { col, side: at - col < 0.5 ? "left" : "right" };
+}
+
+/** How often a drag held past the pane's edge scrolls, in ms. */
+export const AUTOSCROLL_TICK_MS = 50;
+/** The most lines one auto-scroll tick moves, however far the pointer goes. */
+export const AUTOSCROLL_MAX_LINES = 20;
+
+/**
+ * Lines one auto-scroll tick moves for a drag-selection whose pointer is at
+ * `y` (client px), given the top and bottom of the terminal rows. Positive
+ * scrolls up into history (the pointer is above the rows), negative down,
+ * 0 while the pointer is inside. A thin band just inside each edge counts
+ * as past it, so a pane flush against the screen edge (where the pointer
+ * cannot go any further) still scrolls. The step grows by one line for
+ * every row's height past the edge, up to {@link AUTOSCROLL_MAX_LINES}.
+ */
+export function autoScrollLines(y: number, top: number, bottom: number, cellH: number): number {
+  if (!(cellH > 0) || bottom <= top) return 0;
+  const band = cellH / 4;
+  const step = (past: number): number =>
+    Math.min(AUTOSCROLL_MAX_LINES, 1 + Math.floor(past / cellH));
+  if (y < top + band) return step(top + band - y);
+  if (y > bottom - band) return -step(y - (bottom - band));
+  return 0;
+}
+
+/**
  * Quote one OS file path for pasting into a shell: double-quoted with inner
  * backslashes and double quotes escaped. Multiple paths are space-separated.
  */
@@ -606,8 +649,18 @@ export class InputController {
   private readonly context: (e: MouseEvent) => void;
   private readonly dragover: (e: DragEvent) => void;
   private readonly drop: (e: DragEvent) => void;
+  private readonly pointerDown: (e: PointerEvent) => void;
+  private readonly pointerMove: (e: PointerEvent) => void;
+  private readonly pointerEnd: () => void;
+  private readonly windowBlur: () => void;
 
   private selecting = false;
+  /** The pointer behind the press being handled, for pointer capture. */
+  private pointerId: number | null = null;
+  /** The drag's last pointer position (client px) and Shift state, read by
+   *  the auto-scroll tick. */
+  private dragPointer: { x: number; y: number; shift: boolean } | null = null;
+  private autoScrollTimer: ReturnType<typeof setInterval> | null = null;
   private selKind: SelectionKindDto = "simple";
   /** The text the last composition committed and when (ms), until the next
    *  keydown reads it: see {@link isCommitEcho}. */
@@ -629,6 +682,14 @@ export class InputController {
     this.context = (e) => e.preventDefault();
     this.dragover = (e) => e.preventDefault();
     this.drop = (e) => this.onDrop(e);
+    this.pointerDown = (e) => {
+      this.pointerId = typeof e.pointerId === "number" ? e.pointerId : null;
+    };
+    this.pointerMove = (e) => {
+      if (this.selecting && (e.buttons & 1) !== 0) this.trackDrag(e);
+    };
+    this.pointerEnd = () => this.stopAutoScroll();
+    this.windowBlur = () => this.stopAutoScroll();
 
     opts.textarea.addEventListener("keydown", this.keydown);
     opts.textarea.addEventListener("paste", this.paste);
@@ -645,6 +706,14 @@ export class InputController {
     // so the guard is explicit.
     opts.element.addEventListener("dragover", this.dragover);
     opts.element.addEventListener("drop", this.drop);
+    // Pointer events carry the drag while the pointer is outside the pane
+    // (pointer capture routes them here); they only steer auto-scroll.
+    opts.element.addEventListener("pointerdown", this.pointerDown);
+    opts.element.addEventListener("pointermove", this.pointerMove);
+    opts.element.addEventListener("pointerup", this.pointerEnd);
+    opts.element.addEventListener("pointercancel", this.pointerEnd);
+    opts.element.addEventListener("lostpointercapture", this.pointerEnd);
+    window.addEventListener("blur", this.windowBlur);
 
     opts.compose.style.position = "absolute";
     opts.compose.style.visibility = "hidden";
@@ -665,6 +734,26 @@ export class InputController {
     element.removeEventListener("contextmenu", this.context);
     element.removeEventListener("dragover", this.dragover);
     element.removeEventListener("drop", this.drop);
+    element.removeEventListener("pointerdown", this.pointerDown);
+    element.removeEventListener("pointermove", this.pointerMove);
+    element.removeEventListener("pointerup", this.pointerEnd);
+    element.removeEventListener("pointercancel", this.pointerEnd);
+    element.removeEventListener("lostpointercapture", this.pointerEnd);
+    window.removeEventListener("blur", this.windowBlur);
+    this.stopAutoScroll();
+  }
+
+  /** End a drag-selection in progress without finishing it (the pane is
+   *  being hidden or switched away from): auto-scroll stops and later moves
+   *  extend nothing. The selection made so far stays. */
+  cancelDrag(): void {
+    this.selecting = false;
+    this.stopAutoScroll();
+  }
+
+  /** Whether a drag held past the pane's edge is scrolling it right now. */
+  get autoScrolling(): boolean {
+    return this.autoScrollTimer !== null;
   }
 
   /** Focus the hidden textarea (e.g. when the panel regains focus). */
@@ -769,14 +858,11 @@ export class InputController {
     if (text) this.opts.onPaste(text); // commit as paste: simpler + mode-correct
   }
 
-  private cellFromEvent(e: MouseEvent): { row: number; col: number } {
+  private cellFromEvent(e: MouseEvent): { row: number; col: number; side: SelectionSideDto } {
     const rect = this.opts.element.getBoundingClientRect();
-    const col = Math.floor((e.clientX - rect.left) / this.opts.cellW());
+    const { col, side } = columnAndSide(e.clientX - rect.left, this.opts.cellW(), this.opts.cols());
     const row = Math.floor((e.clientY - rect.top) / this.opts.cellH());
-    return {
-      col: clamp(col, 0, Math.max(0, this.opts.cols() - 1)),
-      row: clamp(row, 0, Math.max(0, this.opts.rows() - 1)),
-    };
+    return { col, side, row: clamp(row, 0, Math.max(0, this.opts.rows() - 1)) };
   }
 
   private onMouseDown(e: MouseEvent): void {
@@ -785,7 +871,7 @@ export class InputController {
     // terminal that lost focus (devtools, another widget) is permanently
     // deaf to the keyboard — clicks LOOK like they focus it but don't.
     this.opts.textarea.focus();
-    const { col, row } = this.cellFromEvent(e);
+    const { col, row, side } = this.cellFromEvent(e);
     // A mouse-capturing TUI (vim) owns the press; Shift is the standard
     // override that restores local selection.
     const captured = this.opts.hasMouseCapture() && !e.shiftKey;
@@ -797,16 +883,20 @@ export class InputController {
       if (!linkClick) {
         this.selecting = true;
         this.selKind = e.detail >= 3 ? "lines" : e.detail === 2 ? "semantic" : "simple";
-        this.opts.onSelection({ op: "start", point: { row, col }, kind: this.selKind });
+        this.opts.onSelection({ op: "start", point: { row, col }, side, kind: this.selKind });
+        this.capturePointer();
       }
     }
     e.preventDefault();
   }
 
   private onMouseMove(e: MouseEvent): void {
-    const { col, row } = this.cellFromEvent(e);
+    const { col, row, side } = this.cellFromEvent(e);
     if (this.opts.hasMouseCapture() && !e.shiftKey) {
-      // TUI owns the drag: forward motion only, never a local selection op.
+      // TUI owns the drag: forward motion only, never a local selection op
+      // (and never a local scroll, even if a drag began before it took the
+      // mouse).
+      this.stopAutoScroll();
       this.opts.onMouse({
         kind: (e.buttons & 1) !== 0 ? "drag" : "move",
         button: 0,
@@ -818,8 +908,11 @@ export class InputController {
     }
     if ((e.buttons & 1) !== 0 && this.selecting) {
       this.opts.onMouse({ kind: "drag", button: 0, col, row, mods: modsFromEvent(e) });
-      this.opts.onSelection({ op: "update", point: { row, col }, kind: this.selKind });
+      this.opts.onSelection({ op: "update", point: { row, col }, side, kind: this.selKind });
+      this.trackDrag(e);
     } else {
+      // The button came up somewhere we never heard about.
+      this.stopAutoScroll();
       this.opts.onMouse({ kind: "move", button: 0, col, row, mods: modsFromEvent(e) });
     }
   }
@@ -830,10 +923,75 @@ export class InputController {
     if (e.button === 0) {
       const wasSelecting = this.selecting;
       this.selecting = false;
+      this.stopAutoScroll();
       // Selection finished: the copy-on-select hook. Only when a local
       // selection was actually in progress — a mouse-capturing TUI owns the
       // drag and never started one.
       if (wasSelecting) this.opts.onSelectionEnd?.();
+    }
+  }
+
+  /** Hold the pointer for the rest of a local drag-selection, so the drag
+   *  keeps arriving here when it leaves the pane or the window. Released
+   *  by the browser when the button comes up. */
+  private capturePointer(): void {
+    if (this.pointerId === null) return;
+    try {
+      this.opts.element.setPointerCapture?.(this.pointerId);
+    } catch {
+      // The pointer is already gone (released before the press reached us).
+    }
+  }
+
+  /** The drag moved: remember where, and start or stop auto-scroll by
+   *  whether the pointer is past the top or bottom of the rows. */
+  private trackDrag(e: MouseEvent): void {
+    this.dragPointer = { x: e.clientX, y: e.clientY, shift: e.shiftKey };
+    if (this.autoScrollStep() === 0) {
+      this.stopAutoScroll();
+    } else if (this.autoScrollTimer === null) {
+      this.autoScrollTimer = setInterval(() => this.autoScrollTick(), AUTOSCROLL_TICK_MS);
+    }
+  }
+
+  /** Lines the next tick scrolls: 0 when there is no local drag to scroll
+   *  for, including when the program has mouse reporting on (the drag is
+   *  the program's then, and only Shift takes it back). */
+  private autoScrollStep(): number {
+    const p = this.dragPointer;
+    if (!p || !this.selecting) return 0;
+    if (this.opts.hasMouseCapture() && !p.shift) return 0;
+    const rows = this.opts.rows();
+    if (rows <= 0) return 0;
+    const top = this.opts.element.getBoundingClientRect().top;
+    return autoScrollLines(p.y, top, top + rows * this.opts.cellH(), this.opts.cellH());
+  }
+
+  /** One tick: scroll toward the pointer and extend the selection to the
+   *  edge row it scrolled into, at the pointer's column. */
+  private autoScrollTick(): void {
+    const lines = this.autoScrollStep();
+    const p = this.dragPointer;
+    if (lines === 0 || !p) {
+      this.stopAutoScroll();
+      return;
+    }
+    const rect = this.opts.element.getBoundingClientRect();
+    const { col, side } = columnAndSide(p.x - rect.left, this.opts.cellW(), this.opts.cols());
+    const row = lines > 0 ? 0 : Math.max(0, this.opts.rows() - 1);
+    this.opts.onSelection({
+      op: "scroll_update",
+      delta: lines,
+      point: { row, col },
+      side,
+      kind: this.selKind,
+    });
+  }
+
+  private stopAutoScroll(): void {
+    if (this.autoScrollTimer !== null) {
+      clearInterval(this.autoScrollTimer);
+      this.autoScrollTimer = null;
     }
   }
 

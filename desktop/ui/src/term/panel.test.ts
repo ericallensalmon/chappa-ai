@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MOD_CTRL } from "../ipc";
 import { TERM_INSET, TerminalPanel, gridForSize, probeCellMetrics, rendererFromQuery, type TerminalApi } from "./panel";
 import { stubSettings } from "./test-utils";
+import { AUTOSCROLL_TICK_MS } from "./input";
 
 function stubApi(): { api: TerminalApi; onFrame: (() => ((buf: ArrayBuffer) => void) | null) } {
   let onFrame: ((buf: ArrayBuffer) => void) | null = null;
@@ -715,6 +716,41 @@ describe("TerminalPanel", () => {
     await FLUSH();
     expect(api.selection).toHaveBeenCalledWith(42, expect.objectContaining({ op: "start" }));
     expect(api.selection).toHaveBeenCalledWith(42, expect.objectContaining({ op: "update" }));
+    panel.dispose();
+  });
+
+  it("a drag held past the top scrolls the pane until the pane is switched away", async () => {
+    const { api, onFrame } = stubApi();
+    const container = document.createElement("div");
+    const panel = new TerminalPanel({ container, api, platform: "Linux" });
+    mockHostRect(container, 800, 400);
+    await panel.start();
+    onFrame()!(minimalFrame(3, 2, 1));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+
+    const viewport = container.querySelector(".chappa-term-viewport") as HTMLElement;
+    viewport.dispatchEvent(
+      new MouseEvent("mousedown", { clientX: 4, clientY: 4, button: 0, detail: 1, bubbles: true }),
+    );
+    viewport.dispatchEvent(
+      new MouseEvent("mousemove", { clientX: 4, clientY: -200, buttons: 1, bubbles: true }),
+    );
+    const scrollUpdates = (): number =>
+      vi.mocked(api.selection).mock.calls.filter(([, op]) => op.op === "scroll_update").length;
+    await new Promise((resolve) => setTimeout(resolve, AUTOSCROLL_TICK_MS * 3));
+    expect(scrollUpdates()).toBeGreaterThan(0);
+    expect(api.selection).toHaveBeenCalledWith(
+      42,
+      expect.objectContaining({ op: "scroll_update", point: { row: 0, col: 0 } }),
+    );
+    expect(panel.userTouched).toBe(true);
+
+    // Switching away ends the drag: coming back does not resume it.
+    panel.setActive(false);
+    panel.setActive(true);
+    const before = scrollUpdates();
+    await new Promise((resolve) => setTimeout(resolve, AUTOSCROLL_TICK_MS * 3));
+    expect(scrollUpdates()).toBe(before);
     panel.dispose();
   });
 

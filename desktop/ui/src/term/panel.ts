@@ -634,6 +634,9 @@ export class TerminalPanel {
         if (this.termId >= 0 && this.active) void this.api.scroll(this.termId, delta);
       },
       onSelection: (op) => {
+        // A drag held past the edge scrolls the pane: that is the person
+        // scrolling, the same as the wheel.
+        if (op.op === "scroll_update") this.userTouched = true;
         if (this.termId >= 0 && this.active) void this.api.selection(this.termId, op);
       },
       onCopy: () => {
@@ -819,6 +822,8 @@ export class TerminalPanel {
   setActive(active: boolean): void {
     if (this.active === active) return;
     this.active = active;
+    // A drag in progress belongs to the pane being left: stop its scrolling.
+    if (!active) this.input.cancelDrag();
     if (!active && this.searchBar.isOpen()) this.closeSearch();
     this.restoreGlContext();
     this.refreshHidden();
