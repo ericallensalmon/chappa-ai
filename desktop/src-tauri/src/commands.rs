@@ -16,7 +16,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_notification::NotificationExt;
-use term_core::actor::{Point, SearchNavDir, SelectionKind, SelectionOp};
+use term_core::actor::{Point, SearchNavDir, SelectionKind, SelectionOp, Side};
 use term_core::keys::{Key, KeyEvent, Mods, MouseEvent, MouseKind};
 use term_core::pty::PtySpec;
 
@@ -132,16 +132,26 @@ pub enum SelectionKindDto {
     Semantic,
 }
 
+/// Wire form of `actor::Side`: the half of the cell under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SideDto {
+    Left,
+    Right,
+}
+
 /// Wire form of `actor::SelectionOp`, internally tagged on `op`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SelectionOpDto {
     Start {
         point: PointDto,
+        side: SideDto,
         kind: SelectionKindDto,
     },
     Update {
         point: PointDto,
+        side: SideDto,
         kind: SelectionKindDto,
     },
     /// Scroll by `delta` lines (positive = up into history), then extend
@@ -149,6 +159,7 @@ pub enum SelectionOpDto {
     ScrollUpdate {
         delta: i32,
         point: PointDto,
+        side: SideDto,
         kind: SelectionKindDto,
     },
     All,
@@ -289,19 +300,34 @@ fn to_selection_kind(kind: SelectionKindDto) -> SelectionKind {
     }
 }
 
+fn to_side(side: SideDto) -> Side {
+    match side {
+        SideDto::Left => Side::Left,
+        SideDto::Right => Side::Right,
+    }
+}
+
 fn to_selection_op(op: SelectionOpDto) -> SelectionOp {
     match op {
-        SelectionOpDto::Start { point, kind } => SelectionOp::Start {
+        SelectionOpDto::Start { point, side, kind } => SelectionOp::Start {
             point: to_point(point),
+            side: to_side(side),
             kind: to_selection_kind(kind),
         },
-        SelectionOpDto::Update { point, kind } => SelectionOp::Update {
+        SelectionOpDto::Update { point, side, kind } => SelectionOp::Update {
             point: to_point(point),
+            side: to_side(side),
             kind: to_selection_kind(kind),
         },
-        SelectionOpDto::ScrollUpdate { delta, point, kind } => SelectionOp::ScrollUpdate {
+        SelectionOpDto::ScrollUpdate {
+            delta,
+            point,
+            side,
+            kind,
+        } => SelectionOp::ScrollUpdate {
             delta,
             point: to_point(point),
+            side: to_side(side),
             kind: to_selection_kind(kind),
         },
         SelectionOpDto::All => SelectionOp::All,
@@ -905,15 +931,43 @@ mod tests {
 
     #[test]
     fn scroll_update_reaches_the_actor_as_one_selection_op() {
-        let json = r#"{"op":"scroll_update","delta":-3,"point":{"row":23,"col":7},"kind":"lines"}"#;
+        let json = r#"{"op":"scroll_update","delta":-3,"point":{"row":23,"col":7},"side":"left","kind":"lines"}"#;
         let dto: SelectionOpDto = serde_json::from_str(json).expect("the wire form parses");
         assert_eq!(
             to_selection_op(dto),
             SelectionOp::ScrollUpdate {
                 delta: -3,
                 point: Point::new(23.into(), 7.into()),
+                side: Side::Left,
                 kind: SelectionKind::Lines,
             }
         );
+    }
+
+    #[test]
+    fn selection_points_carry_the_half_of_the_cell() {
+        let json = r#"{"op":"start","point":{"row":1,"col":4},"side":"right","kind":"simple"}"#;
+        let dto: SelectionOpDto = serde_json::from_str(json).expect("the wire form parses");
+        assert_eq!(
+            to_selection_op(dto),
+            SelectionOp::Start {
+                point: Point::new(1.into(), 4.into()),
+                side: Side::Right,
+                kind: SelectionKind::Simple,
+            }
+        );
+        let json = r#"{"op":"update","point":{"row":1,"col":0},"side":"left","kind":"simple"}"#;
+        let dto: SelectionOpDto = serde_json::from_str(json).expect("the wire form parses");
+        assert_eq!(
+            to_selection_op(dto),
+            SelectionOp::Update {
+                point: Point::new(1.into(), 0.into()),
+                side: Side::Left,
+                kind: SelectionKind::Simple,
+            }
+        );
+        // The side is part of the point: an op without one is refused.
+        let json = r#"{"op":"update","point":{"row":1,"col":0},"kind":"simple"}"#;
+        assert!(serde_json::from_str::<SelectionOpDto>(json).is_err());
     }
 }

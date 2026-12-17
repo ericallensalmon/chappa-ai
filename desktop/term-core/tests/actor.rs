@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use term_core::actor::{
     spawn_actor, spawn_actor_nopty, ActorConfig, Cell, CellFlags, CursorShape, FrameData,
-    FrameKind, Point, SearchNavDir, SelectionKind, SelectionOp, SessionSource, TermEvent,
+    FrameKind, Point, SearchNavDir, SelectionKind, SelectionOp, SessionSource, Side, TermEvent,
 };
 use term_core::session::SessionMatcher;
 use term_core::status::ProgramStatus;
@@ -614,10 +614,12 @@ fn selection_and_copy_selection() {
     // Select columns 0..=4 of row 0 ("hello").
     handle.selection(SelectionOp::Start {
         point: Point::new(0.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     handle.selection(SelectionOp::Update {
         point: Point::new(0.into(), 4.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
 
@@ -713,6 +715,7 @@ fn drag_scrolling_down_selects_every_line_it_crosses() {
     handle.set_display_offset(27);
     handle.selection(SelectionOp::Start {
         point: Point::new(0.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     // More ticks than the history needs: the extra ones hit the live
@@ -721,12 +724,14 @@ fn drag_scrolling_down_selects_every_line_it_crosses() {
         handle.selection(SelectionOp::ScrollUpdate {
             delta: -4,
             point: Point::new(4.into(), 9.into()),
+            side: Side::Right,
             kind: SelectionKind::Simple,
         });
     }
     // The pointer comes back inside, onto the last text row.
     handle.selection(SelectionOp::Update {
         point: Point::new(3.into(), 9.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
 
@@ -743,12 +748,14 @@ fn drag_scrolling_up_selects_every_line_it_crosses() {
 
     handle.selection(SelectionOp::Start {
         point: Point::new(3.into(), 2.into()),
+        side: Side::Left,
         kind: SelectionKind::Lines,
     });
     for _ in 0..9 {
         handle.selection(SelectionOp::ScrollUpdate {
             delta: 4,
             point: Point::new(0.into(), 3.into()),
+            side: Side::Right,
             kind: SelectionKind::Lines,
         });
     }
@@ -761,6 +768,82 @@ fn drag_scrolling_up_selects_every_line_it_crosses() {
         handle.dump_text(0).first().map(String::as_str),
         Some("line00")
     );
+}
+
+/// A character drag upward past the top with the pointer left of the text:
+/// each tick ends on the left half of column 0, so every line comes whole,
+/// its first character included.
+#[test]
+fn drag_scrolling_up_left_of_the_text_selects_whole_lines() {
+    let (handle, rx, _sink) = test_actor(10, 5);
+    seed_several_screens(&handle, &rx);
+
+    // Pressed on the right half of the last cell of line29's row.
+    handle.selection(SelectionOp::Start {
+        point: Point::new(3.into(), 9.into()),
+        side: Side::Right,
+        kind: SelectionKind::Simple,
+    });
+    for _ in 0..9 {
+        handle.selection(SelectionOp::ScrollUpdate {
+            delta: 4,
+            point: Point::new(0.into(), 0.into()),
+            side: Side::Left,
+            kind: SelectionKind::Simple,
+        });
+    }
+
+    let copied = handle.copy_selection().expect("a selection to copy");
+    assert_eq!(copied, several_screens().join("\n"));
+}
+
+/// Dragging backward onto the left half of column 0 takes the first
+/// character in.
+#[test]
+fn backward_drag_ending_on_the_left_of_column_0_takes_the_first_character() {
+    let (handle, _rx, _sink) = test_actor(20, 5);
+    handle.feed(b"hello world");
+    wait_for_row(&handle, 0, "hello world");
+
+    // Pressed on the right half of the 'o', dragged left past column 0.
+    handle.selection(SelectionOp::Start {
+        point: Point::new(0.into(), 4.into()),
+        side: Side::Right,
+        kind: SelectionKind::Simple,
+    });
+    handle.selection(SelectionOp::Update {
+        point: Point::new(0.into(), 0.into()),
+        side: Side::Left,
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("hello"));
+}
+
+/// Dragging forward and stopping on the left half of a cell leaves that
+/// cell out.
+#[test]
+fn forward_drag_ending_on_the_left_half_of_a_cell_leaves_it_out() {
+    let (handle, _rx, _sink) = test_actor(20, 5);
+    handle.feed(b"hello world");
+    wait_for_row(&handle, 0, "hello world");
+
+    handle.selection(SelectionOp::Start {
+        point: Point::new(0.into(), 0.into()),
+        side: Side::Left,
+        kind: SelectionKind::Simple,
+    });
+    handle.selection(SelectionOp::Update {
+        point: Point::new(0.into(), 4.into()),
+        side: Side::Left,
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("hell"));
+    handle.selection(SelectionOp::Update {
+        point: Point::new(0.into(), 4.into()),
+        side: Side::Right,
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("hello"));
 }
 
 /// Scroll and extend are one message: the point is read against the
@@ -776,11 +859,13 @@ fn scroll_update_reads_its_point_after_the_scroll() {
     handle.scroll(10);
     handle.selection(SelectionOp::Start {
         point: Point::new(0.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     handle.selection(SelectionOp::ScrollUpdate {
         delta: -10,
         point: Point::new(2.into(), 5.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
     let expected: Vec<String> = (15..=27).map(|i| format!("line{i:02}")).collect();
@@ -797,10 +882,12 @@ fn output_under_a_live_selection_keeps_it_on_its_text() {
     wait_for_row(&handle, 2, "charlie");
     handle.selection(SelectionOp::Start {
         point: Point::new(1.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     handle.selection(SelectionOp::Update {
         point: Point::new(1.into(), 4.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
     assert_eq!(handle.copy_selection().as_deref(), Some("bravo"));
@@ -820,10 +907,12 @@ fn output_under_a_scrolled_back_selection_keeps_view_and_text() {
     handle.scroll(10);
     handle.selection(SelectionOp::Start {
         point: Point::new(1.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     handle.selection(SelectionOp::Update {
         point: Point::new(1.into(), 5.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
     assert_eq!(handle.copy_selection().as_deref(), Some("line16"));
@@ -840,6 +929,7 @@ fn output_under_a_scrolled_back_selection_keeps_view_and_text() {
     // A drag that goes on extends from the same text.
     handle.selection(SelectionOp::Update {
         point: Point::new(2.into(), 5.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
     assert_eq!(handle.copy_selection().as_deref(), Some("line16\nline17"));
@@ -854,10 +944,12 @@ fn clearing_the_screen_under_a_selection_drops_it() {
     wait_for_row(&handle, 2, "charlie");
     handle.selection(SelectionOp::Start {
         point: Point::new(1.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     handle.selection(SelectionOp::Update {
         point: Point::new(1.into(), 4.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
     assert_eq!(handle.copy_selection().as_deref(), Some("bravo"));
@@ -1653,10 +1745,12 @@ fn exited_actor_keeps_serving_scroll_selection_copy_and_dumps() {
     // round-trips the text.
     handle.selection(SelectionOp::Start {
         point: Point::new(1.into(), 0.into()),
+        side: Side::Left,
         kind: SelectionKind::Simple,
     });
     handle.selection(SelectionOp::Update {
         point: Point::new(1.into(), 5.into()),
+        side: Side::Right,
         kind: SelectionKind::Simple,
     });
     assert_eq!(handle.copy_selection().as_deref(), Some("line01"));

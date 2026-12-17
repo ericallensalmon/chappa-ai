@@ -54,6 +54,10 @@ use crate::stop::{self, Found, Plan, StopControl, StopEnd};
 
 /// Re-exported so embedders never need to reach into alacritty_terminal.
 pub use alacritty_terminal::index::Point;
+/// Which half of a cell a selection point is on: a point on the left half
+/// takes the cell in when the selection grows rightward from it, and leaves
+/// it out when the selection ends there coming from the right.
+pub use alacritty_terminal::index::Side;
 /// Cursor shape carried in frame headers.
 pub use alacritty_terminal::vte::ansi::CursorShape;
 
@@ -367,15 +371,19 @@ pub enum SelectionKind {
     Semantic,
 }
 
-/// Selection commands. Points are viewport coordinates (row 0 = top).
+/// Selection commands. Points are viewport coordinates (row 0 = top);
+/// `side` is the half of the cell under the pointer, so a drag that ends
+/// on the left half of column 0 takes that first character in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionOp {
     Start {
         point: Point,
+        side: Side,
         kind: SelectionKind,
     },
     Update {
         point: Point,
+        side: Side,
         kind: SelectionKind,
     },
     /// Scroll the view by `delta` lines (positive = up into history, as
@@ -387,6 +395,7 @@ pub enum SelectionOp {
     ScrollUpdate {
         delta: i32,
         point: Point,
+        side: Side,
         kind: SelectionKind,
     },
     /// The whole buffer: every scrollback line and the screen.
@@ -1891,14 +1900,14 @@ impl Actor {
 
     /// Extend the selection to a viewport point, or start one there when
     /// none is active.
-    fn extend_selection(&mut self, point: Point, kind: SelectionKind) {
+    fn extend_selection(&mut self, point: Point, side: Side, kind: SelectionKind) {
         let kind = selection_type(kind);
         let point = self.to_grid_point(point);
         if let Some(selection) = &mut self.term.selection {
             selection.ty = kind;
-            selection.update(point, Side::Right);
+            selection.update(point, side);
         } else {
-            self.term.selection = Some(Selection::new(kind, point, Side::Left));
+            self.term.selection = Some(Selection::new(kind, point, side));
         }
     }
 
@@ -1914,14 +1923,21 @@ impl Actor {
                 selection.update(bottom, Side::Right);
                 self.term.selection = Some(selection);
             }
-            SelectionOp::Start { point, kind } => {
+            SelectionOp::Start { point, side, kind } => {
                 let (kind, point) = (selection_type(kind), self.to_grid_point(point));
-                self.term.selection = Some(Selection::new(kind, point, Side::Left));
+                self.term.selection = Some(Selection::new(kind, point, side));
             }
-            SelectionOp::Update { point, kind } => self.extend_selection(point, kind),
-            SelectionOp::ScrollUpdate { delta, point, kind } => {
+            SelectionOp::Update { point, side, kind } => {
+                self.extend_selection(point, side, kind);
+            }
+            SelectionOp::ScrollUpdate {
+                delta,
+                point,
+                side,
+                kind,
+            } => {
                 self.scroll_view(delta);
-                self.extend_selection(point, kind);
+                self.extend_selection(point, side, kind);
             }
         }
         // Selection state rides in the frame header; repaint everything so

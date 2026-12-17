@@ -36,6 +36,7 @@ import {
   type MouseEventDto,
   type SelectionKindDto,
   type SelectionOpDto,
+  type SelectionSideDto,
 } from "../ipc";
 import { hasAppMod, isMac } from "../platform";
 
@@ -556,6 +557,24 @@ export function wheelQuanta(state: WheelState, raw: number): number {
   return q === 0 ? 0 : q;
 }
 
+/**
+ * The column under `x` (px from the left of the rows) and which half of
+ * that cell the pointer is on. Left of the rows is the left half of column
+ * 0 and right of them the right half of the last column, so a drag that
+ * runs off either side takes the whole line.
+ */
+export function columnAndSide(
+  x: number,
+  cellW: number,
+  cols: number,
+): { col: number; side: SelectionSideDto } {
+  if (!(cellW > 0) || cols <= 0 || x < 0) return { col: 0, side: "left" };
+  const at = x / cellW;
+  const col = Math.floor(at);
+  if (col > cols - 1) return { col: cols - 1, side: "right" };
+  return { col, side: at - col < 0.5 ? "left" : "right" };
+}
+
 /** How often a drag held past the pane's edge scrolls, in ms. */
 export const AUTOSCROLL_TICK_MS = 50;
 /** The most lines one auto-scroll tick moves, however far the pointer goes. */
@@ -839,14 +858,11 @@ export class InputController {
     if (text) this.opts.onPaste(text); // commit as paste: simpler + mode-correct
   }
 
-  private cellFromEvent(e: MouseEvent): { row: number; col: number } {
+  private cellFromEvent(e: MouseEvent): { row: number; col: number; side: SelectionSideDto } {
     const rect = this.opts.element.getBoundingClientRect();
-    const col = Math.floor((e.clientX - rect.left) / this.opts.cellW());
+    const { col, side } = columnAndSide(e.clientX - rect.left, this.opts.cellW(), this.opts.cols());
     const row = Math.floor((e.clientY - rect.top) / this.opts.cellH());
-    return {
-      col: clamp(col, 0, Math.max(0, this.opts.cols() - 1)),
-      row: clamp(row, 0, Math.max(0, this.opts.rows() - 1)),
-    };
+    return { col, side, row: clamp(row, 0, Math.max(0, this.opts.rows() - 1)) };
   }
 
   private onMouseDown(e: MouseEvent): void {
@@ -855,7 +871,7 @@ export class InputController {
     // terminal that lost focus (devtools, another widget) is permanently
     // deaf to the keyboard — clicks LOOK like they focus it but don't.
     this.opts.textarea.focus();
-    const { col, row } = this.cellFromEvent(e);
+    const { col, row, side } = this.cellFromEvent(e);
     // A mouse-capturing TUI (vim) owns the press; Shift is the standard
     // override that restores local selection.
     const captured = this.opts.hasMouseCapture() && !e.shiftKey;
@@ -867,7 +883,7 @@ export class InputController {
       if (!linkClick) {
         this.selecting = true;
         this.selKind = e.detail >= 3 ? "lines" : e.detail === 2 ? "semantic" : "simple";
-        this.opts.onSelection({ op: "start", point: { row, col }, kind: this.selKind });
+        this.opts.onSelection({ op: "start", point: { row, col }, side, kind: this.selKind });
         this.capturePointer();
       }
     }
@@ -875,7 +891,7 @@ export class InputController {
   }
 
   private onMouseMove(e: MouseEvent): void {
-    const { col, row } = this.cellFromEvent(e);
+    const { col, row, side } = this.cellFromEvent(e);
     if (this.opts.hasMouseCapture() && !e.shiftKey) {
       // TUI owns the drag: forward motion only, never a local selection op
       // (and never a local scroll, even if a drag began before it took the
@@ -892,7 +908,7 @@ export class InputController {
     }
     if ((e.buttons & 1) !== 0 && this.selecting) {
       this.opts.onMouse({ kind: "drag", button: 0, col, row, mods: modsFromEvent(e) });
-      this.opts.onSelection({ op: "update", point: { row, col }, kind: this.selKind });
+      this.opts.onSelection({ op: "update", point: { row, col }, side, kind: this.selKind });
       this.trackDrag(e);
     } else {
       // The button came up somewhere we never heard about.
@@ -961,13 +977,15 @@ export class InputController {
       return;
     }
     const rect = this.opts.element.getBoundingClientRect();
-    const col = clamp(
-      Math.floor((p.x - rect.left) / this.opts.cellW()),
-      0,
-      Math.max(0, this.opts.cols() - 1),
-    );
+    const { col, side } = columnAndSide(p.x - rect.left, this.opts.cellW(), this.opts.cols());
     const row = lines > 0 ? 0 : Math.max(0, this.opts.rows() - 1);
-    this.opts.onSelection({ op: "scroll_update", delta: lines, point: { row, col }, kind: this.selKind });
+    this.opts.onSelection({
+      op: "scroll_update",
+      delta: lines,
+      point: { row, col },
+      side,
+      kind: this.selKind,
+    });
   }
 
   private stopAutoScroll(): void {

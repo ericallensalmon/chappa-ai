@@ -16,6 +16,7 @@ import {
   InputController,
   DEFAULT_CLIPBOARD_SHORTCUTS,
   autoScrollLines,
+  columnAndSide,
   dtoFromKeyboardEvent,
   isAppChord,
   isCommitEcho,
@@ -756,7 +757,7 @@ describe("InputController mouse", () => {
     const ev = new MouseEvent("mousedown", { clientX: 25, clientY: 45, button: 0, bubbles: true });
     h.element.dispatchEvent(ev);
     expect(h.onMouse).toEqual([{ kind: "press", button: 0, col: 2, row: 2, mods: 0 }]);
-    expect(h.onSelection[0]).toEqual({ op: "start", point: { row: 2, col: 2 }, kind: "simple" });
+    expect(h.onSelection[0]).toEqual({ op: "start", point: { row: 2, col: 2 }, side: "right", kind: "simple" });
   });
 
   it("suppresses local drag-selection while the TUI captures the mouse", () => {
@@ -774,7 +775,7 @@ describe("InputController mouse", () => {
     const h = makeHarness({ hasMouseCapture: () => true });
     const ev = new MouseEvent("mousedown", { clientX: 5, clientY: 5, button: 0, shiftKey: true, bubbles: true });
     h.element.dispatchEvent(ev);
-    expect(h.onSelection[0]).toEqual({ op: "start", point: { row: 0, col: 0 }, kind: "simple" });
+    expect(h.onSelection[0]).toEqual({ op: "start", point: { row: 0, col: 0 }, side: "right", kind: "simple" });
   });
 
   it("computes cell coords at fractional DPR metrics and rect offsets", () => {
@@ -800,9 +801,9 @@ describe("InputController mouse", () => {
   it("starts word selection on double-click and line selection on triple-click", () => {
     const h = makeHarness();
     h.element.dispatchEvent(new MouseEvent("mousedown", { clientX: 5, clientY: 5, button: 0, detail: 2, bubbles: true }));
-    expect(h.onSelection[0]).toEqual({ op: "start", point: { row: 0, col: 0 }, kind: "semantic" });
+    expect(h.onSelection[0]).toEqual({ op: "start", point: { row: 0, col: 0 }, side: "right", kind: "semantic" });
     h.element.dispatchEvent(new MouseEvent("mousedown", { clientX: 5, clientY: 5, button: 0, detail: 3, bubbles: true }));
-    expect(h.onSelection[1]).toEqual({ op: "start", point: { row: 0, col: 0 }, kind: "lines" });
+    expect(h.onSelection[1]).toEqual({ op: "start", point: { row: 0, col: 0 }, side: "right", kind: "lines" });
   });
 
   it("a ctrl/cmd+click is the link opener — never starts a selection", () => {
@@ -830,7 +831,7 @@ describe("InputController mouse", () => {
     h.element.dispatchEvent(new MouseEvent("mousedown", { clientX: 5, clientY: 5, button: 0, bubbles: true }));
     h.element.dispatchEvent(new MouseEvent("mousemove", { clientX: 55, clientY: 45, buttons: 1, button: 0, bubbles: true }));
     expect(h.onMouse[1]).toEqual({ kind: "drag", button: 0, col: 5, row: 2, mods: 0 });
-    expect(h.onSelection[1]).toEqual({ op: "update", point: { row: 2, col: 5 }, kind: "simple" });
+    expect(h.onSelection[1]).toEqual({ op: "update", point: { row: 2, col: 5 }, side: "right", kind: "simple" });
     h.element.dispatchEvent(new MouseEvent("mouseup", { clientX: 55, clientY: 45, button: 0, bubbles: true }));
     expect(h.onMouse[2].kind).toBe("release");
     // After mouseup, moves are plain motion again, no selection updates.
@@ -1372,6 +1373,42 @@ describe("autoScrollLines", () => {
   });
 });
 
+describe("columnAndSide", () => {
+  // 10px cells, 40 columns.
+  it("names the half of the cell under the pointer", () => {
+    expect(columnAndSide(52, 10, 40)).toEqual({ col: 5, side: "left" });
+    expect(columnAndSide(57, 10, 40)).toEqual({ col: 5, side: "right" });
+    expect(columnAndSide(0, 10, 40)).toEqual({ col: 0, side: "left" });
+  });
+
+  it("clamps off the sides to the outer edges of the line", () => {
+    expect(columnAndSide(-30, 10, 40)).toEqual({ col: 0, side: "left" });
+    expect(columnAndSide(401, 10, 40)).toEqual({ col: 39, side: "right" });
+    expect(columnAndSide(9999, 10, 40)).toEqual({ col: 39, side: "right" });
+  });
+
+  it("falls back to the start without a grid", () => {
+    expect(columnAndSide(50, 10, 0)).toEqual({ col: 0, side: "left" });
+    expect(columnAndSide(50, 0, 40)).toEqual({ col: 0, side: "left" });
+  });
+});
+
+describe("InputController selection sides", () => {
+  it("sends the half of the cell with start and update", () => {
+    const h = makeHarness();
+    h.element.dispatchEvent(new MouseEvent("mousedown", { clientX: 57, clientY: 5, button: 0, bubbles: true }));
+    h.element.dispatchEvent(new MouseEvent("mousemove", { clientX: 52, clientY: 25, buttons: 1, bubbles: true }));
+    // Dragged back off the left of the pane: the left half of column 0.
+    h.element.dispatchEvent(new MouseEvent("mousemove", { clientX: -30, clientY: 25, buttons: 1, bubbles: true }));
+    expect(h.onSelection).toEqual([
+      { op: "start", point: { row: 0, col: 5 }, side: "right", kind: "simple" },
+      { op: "update", point: { row: 1, col: 5 }, side: "left", kind: "simple" },
+      { op: "update", point: { row: 1, col: 0 }, side: "left", kind: "simple" },
+    ]);
+    h.controller.destroy();
+  });
+});
+
 describe("InputController drag-selection auto-scroll", () => {
   // The harness grid: 40x15 cells of 10x20px at the element's origin, so
   // the rows span y=0..300.
@@ -1423,7 +1460,7 @@ describe("InputController drag-selection auto-scroll", () => {
     expect(scrollUpdates(h)).toEqual([]); // the first step waits a tick
     vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
     expect(scrollUpdates(h)).toEqual([
-      { op: "scroll_update", delta: 2, point: { row: 0, col: 5 }, kind: "simple" },
+      { op: "scroll_update", delta: 2, point: { row: 0, col: 5 }, side: "right", kind: "simple" },
     ]);
     vi.advanceTimersByTime(AUTOSCROLL_TICK_MS * 2);
     expect(scrollUpdates(h).length).toBe(3);
@@ -1435,7 +1472,17 @@ describe("InputController drag-selection auto-scroll", () => {
     drag(h, 999, 330);
     vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
     expect(scrollUpdates(h)).toEqual([
-      { op: "scroll_update", delta: -2, point: { row: 14, col: 39 }, kind: "lines" },
+      { op: "scroll_update", delta: -2, point: { row: 14, col: 39 }, side: "right", kind: "lines" },
+    ]);
+  });
+
+  it("scrolling up with the pointer left of the text extends to the start of the line", () => {
+    const h = harness();
+    press(h);
+    drag(h, -40, -30);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h)).toEqual([
+      { op: "scroll_update", delta: 2, point: { row: 0, col: 0 }, side: "left", kind: "simple" },
     ]);
   });
 
