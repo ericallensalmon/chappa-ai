@@ -11,8 +11,11 @@ import {
 } from "../ipc";
 import {
   COMMIT_ECHO_MS,
+  AUTOSCROLL_MAX_LINES,
+  AUTOSCROLL_TICK_MS,
   InputController,
   DEFAULT_CLIPBOARD_SHORTCUTS,
+  autoScrollLines,
   dtoFromKeyboardEvent,
   isAppChord,
   isCommitEcho,
@@ -1337,5 +1340,201 @@ describe("InputController history-scroll keys", () => {
     h.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", shiftKey: true, bubbles: true }));
     expect(h.onKey).toEqual([{ key: { kind: "page_up" }, mods: MOD_SHIFT }]);
     h.controller.destroy();
+  });
+});
+
+describe("autoScrollLines", () => {
+  // Rows from y=0 to y=300, 20px each: the edge band is a quarter row (5px).
+  it("is 0 inside the rows and outside the thin edge bands", () => {
+    expect(autoScrollLines(150, 0, 300, 20)).toBe(0);
+    expect(autoScrollLines(5, 0, 300, 20)).toBe(0);
+    expect(autoScrollLines(295, 0, 300, 20)).toBe(0);
+  });
+
+  it("scrolls up above the top and down below the bottom, one line at the edge", () => {
+    expect(autoScrollLines(4, 0, 300, 20)).toBe(1);
+    expect(autoScrollLines(-1, 0, 300, 20)).toBe(1);
+    expect(autoScrollLines(296, 0, 300, 20)).toBe(-1);
+    expect(autoScrollLines(301, 0, 300, 20)).toBe(-1);
+  });
+
+  it("grows a line per row of distance, up to the cap", () => {
+    expect(autoScrollLines(-20, 0, 300, 20)).toBe(2);
+    expect(autoScrollLines(-60, 0, 300, 20)).toBe(4);
+    expect(autoScrollLines(360, 0, 300, 20)).toBe(-4);
+    expect(autoScrollLines(-100_000, 0, 300, 20)).toBe(AUTOSCROLL_MAX_LINES);
+    expect(autoScrollLines(100_000, 0, 300, 20)).toBe(-AUTOSCROLL_MAX_LINES);
+  });
+
+  it("never scrolls without a grid", () => {
+    expect(autoScrollLines(-50, 0, 0, 20)).toBe(0);
+    expect(autoScrollLines(-50, 0, 300, 0)).toBe(0);
+  });
+});
+
+describe("InputController drag-selection auto-scroll", () => {
+  // The harness grid: 40x15 cells of 10x20px at the element's origin, so
+  // the rows span y=0..300.
+  let harnesses: Harness[] = [];
+  const harness = (opts: Partial<InputControllerOptions> = {}): Harness => {
+    const h = makeHarness(opts);
+    harnesses.push(h);
+    return h;
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    for (const h of harnesses) h.controller.destroy();
+    harnesses = [];
+    vi.useRealTimers();
+  });
+
+  const press = (h: Harness, init: MouseEventInit = {}) =>
+    h.element.dispatchEvent(
+      new MouseEvent("mousedown", { clientX: 55, clientY: 105, button: 0, detail: 1, bubbles: true, ...init }),
+    );
+  const drag = (h: Harness, clientX: number, clientY: number, init: MouseEventInit = {}) =>
+    h.element.dispatchEvent(
+      new MouseEvent("mousemove", { clientX, clientY, buttons: 1, button: 0, bubbles: true, ...init }),
+    );
+  /** A pointer event as the browser sends it; built on MouseEvent so it
+   *  does not depend on the DOM shim's PointerEvent. */
+  const pointer = (h: Harness, type: string, init: MouseEventInit & { pointerId?: number } = {}) => {
+    const ev = new MouseEvent(type, { bubbles: true, ...init });
+    Object.defineProperty(ev, "pointerId", { value: init.pointerId ?? 1 });
+    h.element.dispatchEvent(ev);
+  };
+  const scrollUpdates = (h: Harness) => h.onSelection.filter((op) => op.op === "scroll_update");
+
+  it("does nothing while the drag stays inside the rows", () => {
+    const h = harness();
+    press(h);
+    drag(h, 155, 205);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS * 5);
+    expect(scrollUpdates(h)).toEqual([]);
+    expect(h.controller.autoScrolling).toBe(false);
+  });
+
+  it("scrolls up past the top and extends the selection to the top row each tick", () => {
+    const h = harness();
+    press(h);
+    drag(h, 55, -30); // 35px past the band: two lines a tick
+    expect(scrollUpdates(h)).toEqual([]); // the first step waits a tick
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h)).toEqual([
+      { op: "scroll_update", delta: 2, point: { row: 0, col: 5 }, kind: "simple" },
+    ]);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS * 2);
+    expect(scrollUpdates(h).length).toBe(3);
+  });
+
+  it("scrolls down past the bottom to the last row, column clamped, keeping the click kind", () => {
+    const h = harness();
+    press(h, { detail: 3 });
+    drag(h, 999, 330);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h)).toEqual([
+      { op: "scroll_update", delta: -2, point: { row: 14, col: 39 }, kind: "lines" },
+    ]);
+  });
+
+  it("speeds up as the pointer moves further past the edge", () => {
+    const h = harness();
+    press(h);
+    drag(h, 55, -10);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    drag(h, 55, -100);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    drag(h, 55, -400);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h).map((op) => (op.op === "scroll_update" ? op.delta : 0))).toEqual([1, 6, 20]);
+  });
+
+  it("keeps scrolling on pointer moves alone (the pointer outside the window)", () => {
+    const h = harness();
+    press(h);
+    pointer(h, "pointermove", { clientX: 55, clientY: 340, buttons: 1 });
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h).length).toBe(1);
+  });
+
+  const stops: [string, (h: Harness) => void][] = [
+    ["the pointer comes back inside", (h) => drag(h, 55, 105)],
+    [
+      "mouseup",
+      (h) => h.element.dispatchEvent(new MouseEvent("mouseup", { clientX: 55, clientY: -30, button: 0, bubbles: true })),
+    ],
+    ["pointerup", (h) => pointer(h, "pointerup")],
+    ["pointer cancel", (h) => pointer(h, "pointercancel")],
+    ["losing pointer capture", (h) => pointer(h, "lostpointercapture")],
+    ["the window losing focus", () => window.dispatchEvent(new Event("blur"))],
+    ["the pane being switched away (cancelDrag)", (h) => h.controller.cancelDrag()],
+    ["a move with the button already up", (h) => drag(h, 55, -30, { buttons: 0 })],
+    ["the controller being destroyed", (h) => h.controller.destroy()],
+  ];
+  it.each(stops)("stops on %s", (_name, stop) => {
+    const h = harness();
+    press(h);
+    drag(h, 55, -30);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(h.controller.autoScrolling).toBe(true);
+    stop(h);
+    expect(h.controller.autoScrolling).toBe(false);
+    const before = scrollUpdates(h).length;
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS * 5);
+    expect(scrollUpdates(h).length).toBe(before);
+  });
+
+  it("stops when the program turns mouse reporting on mid-drag", () => {
+    let captured = false;
+    const h = harness({ hasMouseCapture: () => captured });
+    press(h);
+    drag(h, 55, -30);
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h).length).toBe(1);
+    captured = true;
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS * 5);
+    expect(scrollUpdates(h).length).toBe(1);
+    expect(h.controller.autoScrolling).toBe(false);
+  });
+
+  it("never selects or scrolls locally while the program has mouse reporting on", () => {
+    const h = harness({ hasMouseCapture: () => true });
+    const capture = vi.fn();
+    h.element.setPointerCapture = capture;
+    pointer(h, "pointerdown", { pointerId: 3, button: 0 });
+    press(h);
+    drag(h, 55, -30);
+    pointer(h, "pointermove", { clientX: 55, clientY: -30, buttons: 1 });
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS * 5);
+    expect(h.onSelection).toEqual([]);
+    expect(h.controller.autoScrolling).toBe(false);
+    expect(capture).not.toHaveBeenCalled();
+    // The drag went to the program as mouse events.
+    expect(h.onMouse.some((ev) => ev.kind === "drag")).toBe(true);
+  });
+
+  it("Shift takes the drag back from mouse reporting, auto-scroll included", () => {
+    const h = harness({ hasMouseCapture: () => true });
+    press(h, { shiftKey: true });
+    drag(h, 55, -30, { shiftKey: true });
+    vi.advanceTimersByTime(AUTOSCROLL_TICK_MS);
+    expect(scrollUpdates(h).length).toBe(1);
+  });
+
+  it("captures the pointer for a local drag-selection only", () => {
+    const h = harness();
+    const capture = vi.fn();
+    h.element.setPointerCapture = capture;
+    pointer(h, "pointerdown", { pointerId: 7, button: 0 });
+    press(h);
+    expect(capture).toHaveBeenCalledWith(7);
+
+    // A link click starts no selection, so it takes no capture.
+    capture.mockClear();
+    pointer(h, "pointerdown", { pointerId: 8, button: 0 });
+    press(h, { ctrlKey: true });
+    expect(capture).not.toHaveBeenCalled();
   });
 });

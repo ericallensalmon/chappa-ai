@@ -378,6 +378,17 @@ pub enum SelectionOp {
         point: Point,
         kind: SelectionKind,
     },
+    /// Scroll the view by `delta` lines (positive = up into history, as
+    /// `TermHandle::scroll`), then extend the selection to `point` in the
+    /// scrolled viewport. One message, so the point is always read against
+    /// the offset it was meant for: a drag that scrolls past the pane's
+    /// edge sends this each tick, and a separate scroll + update pair could
+    /// be applied with output (or another scroll) between them.
+    ScrollUpdate {
+        delta: i32,
+        point: Point,
+        kind: SelectionKind,
+    },
     /// The whole buffer: every scrollback line and the screen.
     All,
     Clear,
@@ -1626,17 +1637,7 @@ impl Actor {
                     let _ = session.resize(cols, rows);
                 }
             }
-            Control::Scroll(delta) => {
-                if delta != 0 {
-                    self.term.scroll_display(Scroll::Delta(delta));
-                    // A display_offset change always repaints the whole
-                    // viewport (FULL-trigger matrix: case 3). The user moved
-                    // the view — the next search_nav re-anchors on it.
-                    self.search_hit = None;
-                    self.force_full = true;
-                    self.dirty = true;
-                }
-            }
+            Control::Scroll(delta) => self.scroll_view(delta),
             Control::SetDisplayOffset(offset) => {
                 let current = self.term.grid().display_offset() as i32;
                 let target = offset as i32;
@@ -1874,6 +1875,33 @@ impl Actor {
         }
     }
 
+    /// Move the scrollback view by `delta` lines (positive = up into
+    /// history). Shared by the wheel/keys scroll and the drag-past-the-edge
+    /// selection scroll so both behave the same.
+    fn scroll_view(&mut self, delta: i32) {
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+            // A display_offset change always repaints the whole viewport.
+            // The user moved the view: the next search_nav re-anchors on it.
+            self.search_hit = None;
+            self.force_full = true;
+            self.dirty = true;
+        }
+    }
+
+    /// Extend the selection to a viewport point, or start one there when
+    /// none is active.
+    fn extend_selection(&mut self, point: Point, kind: SelectionKind) {
+        let kind = selection_type(kind);
+        let point = self.to_grid_point(point);
+        if let Some(selection) = &mut self.term.selection {
+            selection.ty = kind;
+            selection.update(point, Side::Right);
+        } else {
+            self.term.selection = Some(Selection::new(kind, point, Side::Left));
+        }
+    }
+
     fn apply_selection(&mut self, op: SelectionOp) {
         match op {
             SelectionOp::Clear => {
@@ -1887,29 +1915,13 @@ impl Actor {
                 self.term.selection = Some(selection);
             }
             SelectionOp::Start { point, kind } => {
-                let kind = match kind {
-                    SelectionKind::Simple => SelectionType::Simple,
-                    SelectionKind::Block => SelectionType::Block,
-                    SelectionKind::Lines => SelectionType::Lines,
-                    SelectionKind::Semantic => SelectionType::Semantic,
-                };
-                let point = self.to_grid_point(point);
+                let (kind, point) = (selection_type(kind), self.to_grid_point(point));
                 self.term.selection = Some(Selection::new(kind, point, Side::Left));
             }
-            SelectionOp::Update { point, kind } => {
-                let kind = match kind {
-                    SelectionKind::Simple => SelectionType::Simple,
-                    SelectionKind::Block => SelectionType::Block,
-                    SelectionKind::Lines => SelectionType::Lines,
-                    SelectionKind::Semantic => SelectionType::Semantic,
-                };
-                let point = self.to_grid_point(point);
-                if let Some(selection) = &mut self.term.selection {
-                    selection.ty = kind;
-                    selection.update(point, Side::Right);
-                } else {
-                    self.term.selection = Some(Selection::new(kind, point, Side::Left));
-                }
+            SelectionOp::Update { point, kind } => self.extend_selection(point, kind),
+            SelectionOp::ScrollUpdate { delta, point, kind } => {
+                self.scroll_view(delta);
+                self.extend_selection(point, kind);
             }
         }
         // Selection state rides in the frame header; repaint everything so
@@ -2142,6 +2154,15 @@ fn build_cursor(term: &Term<ActorListener>, display_offset: usize) -> CursorStat
         col: point.column.0 as u16,
         shape: term.cursor_style().shape,
         visible,
+    }
+}
+
+fn selection_type(kind: SelectionKind) -> SelectionType {
+    match kind {
+        SelectionKind::Simple => SelectionType::Simple,
+        SelectionKind::Block => SelectionType::Block,
+        SelectionKind::Lines => SelectionType::Lines,
+        SelectionKind::Semantic => SelectionType::Semantic,
     }
 }
 

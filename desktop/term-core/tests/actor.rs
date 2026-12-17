@@ -643,6 +643,228 @@ fn select_all_takes_the_scrollback_and_the_screen() {
     assert_eq!(copied.trim_end(), "one\ntwo\nthree\nfour\nfive");
 }
 
+/// Wait until the actor has parsed enough output to hold `want` scrollback
+/// rows. Bytes and control messages ride separate channels, so a test that
+/// feeds output must wait for the parse before it selects or copies. Each
+/// round asks for a full frame, so a scroll that damages nothing visible
+/// still reports its history length.
+fn wait_for_history(
+    handle: &term_core::actor::TermHandle,
+    rx: &Receiver<TermEvent>,
+    want: usize,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        handle.request_full();
+        let frame = next_frame(rx);
+        handle.ack(frame.seq);
+        if frame.history_len == want {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "history stuck at {} (want {want})",
+            frame.history_len
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait until viewport row `row` reads `text` (trailing blanks trimmed).
+fn wait_for_row(handle: &term_core::actor::TermHandle, row: usize, text: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while handle.dump_text(0).get(row).map(String::as_str) != Some(text) {
+        assert!(std::time::Instant::now() < deadline, "row {row} never read {text:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Thirty lines for a 10-column, 5-row screen: one wraps onto a second row
+/// and one is empty, so a copy has a soft wrap to join and a hard break to
+/// keep. Returns the lines as the person typed them.
+fn several_screens() -> Vec<String> {
+    (0..30)
+        .map(|i| match i {
+            12 => "abcdefghijKLMNOPQRST".to_owned(),
+            20 => String::new(),
+            _ => format!("line{i:02}"),
+        })
+        .collect()
+}
+
+/// Feed `several_screens` with a final newline: 31 text rows plus the
+/// cursor's empty row on a 5-row screen leave 27 rows of scrollback, and
+/// the last text row ("line29") sits on viewport row 3.
+fn seed_several_screens(handle: &term_core::actor::TermHandle, rx: &Receiver<TermEvent>) {
+    let mut out = several_screens().join("\r\n");
+    out.push_str("\r\n");
+    handle.feed(out.as_bytes());
+    wait_for_history(handle, rx, 27);
+}
+
+/// A drag held below the pane scrolls one step per tick and extends the
+/// selection to the bottom row each time. The selection lives in the grid,
+/// so the copy holds every row it crossed (most of them long scrolled off
+/// the screen): in order, the wrapped line joined, the empty line kept.
+#[test]
+fn drag_scrolling_down_selects_every_line_it_crosses() {
+    let (handle, rx, _sink) = test_actor(10, 5);
+    seed_several_screens(&handle, &rx);
+
+    handle.set_display_offset(27);
+    handle.selection(SelectionOp::Start {
+        point: Point::new(0.into(), 0.into()),
+        kind: SelectionKind::Simple,
+    });
+    // More ticks than the history needs: the extra ones hit the live
+    // screen and must not move anything.
+    for _ in 0..9 {
+        handle.selection(SelectionOp::ScrollUpdate {
+            delta: -4,
+            point: Point::new(4.into(), 9.into()),
+            kind: SelectionKind::Simple,
+        });
+    }
+    // The pointer comes back inside, onto the last text row.
+    handle.selection(SelectionOp::Update {
+        point: Point::new(3.into(), 9.into()),
+        kind: SelectionKind::Simple,
+    });
+
+    let copied = handle.copy_selection().expect("a selection to copy");
+    assert_eq!(copied, several_screens().join("\n"));
+}
+
+/// The same drag upward, past the top of the pane, as a line selection: the
+/// scroll stops at the oldest row and the copy still holds every line.
+#[test]
+fn drag_scrolling_up_selects_every_line_it_crosses() {
+    let (handle, rx, _sink) = test_actor(10, 5);
+    seed_several_screens(&handle, &rx);
+
+    handle.selection(SelectionOp::Start {
+        point: Point::new(3.into(), 2.into()),
+        kind: SelectionKind::Lines,
+    });
+    for _ in 0..9 {
+        handle.selection(SelectionOp::ScrollUpdate {
+            delta: 4,
+            point: Point::new(0.into(), 3.into()),
+            kind: SelectionKind::Lines,
+        });
+    }
+
+    let copied = handle.copy_selection().expect("a selection to copy");
+    let copied = copied.strip_suffix('\n').unwrap_or(&copied);
+    assert_eq!(copied, several_screens().join("\n"));
+    // The view really moved: it stopped at the oldest row.
+    assert_eq!(handle.dump_text(0).first().map(String::as_str), Some("line00"));
+}
+
+/// Scroll and extend are one message: the point is read against the
+/// offset the scroll produced, never the one before it.
+#[test]
+fn scroll_update_reads_its_point_after_the_scroll() {
+    let (handle, rx, _sink) = test_actor(20, 5);
+    seed_numbered_lines(&handle, &rx, 30);
+
+    // Ten lines back, row 0 is line15. Start there, then scroll down to the
+    // live screen and extend to row 2: line27 there, where it would have
+    // been line17 before the scroll.
+    handle.scroll(10);
+    handle.selection(SelectionOp::Start {
+        point: Point::new(0.into(), 0.into()),
+        kind: SelectionKind::Simple,
+    });
+    handle.selection(SelectionOp::ScrollUpdate {
+        delta: -10,
+        point: Point::new(2.into(), 5.into()),
+        kind: SelectionKind::Simple,
+    });
+    let expected: Vec<String> = (15..=27).map(|i| format!("line{i:02}")).collect();
+    assert_eq!(handle.copy_selection(), Some(expected.join("\n")));
+}
+
+/// Output arriving under a selection on the live screen pushes the
+/// selected rows up into history; the selection moves with them and still
+/// copies the same text, not whatever now sits at its old screen position.
+#[test]
+fn output_under_a_live_selection_keeps_it_on_its_text() {
+    let (handle, rx, _sink) = test_actor(20, 5);
+    handle.feed(b"alpha\r\nbravo\r\ncharlie");
+    wait_for_row(&handle, 2, "charlie");
+    handle.selection(SelectionOp::Start {
+        point: Point::new(1.into(), 0.into()),
+        kind: SelectionKind::Simple,
+    });
+    handle.selection(SelectionOp::Update {
+        point: Point::new(1.into(), 4.into()),
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("bravo"));
+
+    handle.feed(b"\r\nx1\r\nx2\r\nx3\r\nx4");
+    wait_for_history(&handle, &rx, 2);
+    assert_eq!(handle.copy_selection().as_deref(), Some("bravo"));
+}
+
+/// Output arriving while the view is scrolled back: the view holds still
+/// on the same rows (so a drag in progress keeps pointing at what the
+/// person sees) and the selection keeps its text.
+#[test]
+fn output_under_a_scrolled_back_selection_keeps_view_and_text() {
+    let (handle, rx, _sink) = test_actor(20, 5);
+    seed_numbered_lines(&handle, &rx, 30);
+    handle.scroll(10);
+    handle.selection(SelectionOp::Start {
+        point: Point::new(1.into(), 0.into()),
+        kind: SelectionKind::Simple,
+    });
+    handle.selection(SelectionOp::Update {
+        point: Point::new(1.into(), 5.into()),
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("line16"));
+
+    let mut more = String::new();
+    for i in 30..40 {
+        more.push_str(&format!("\r\nline{i:02}"));
+    }
+    handle.feed(more.as_bytes());
+    wait_for_history(&handle, &rx, 35);
+
+    assert_eq!(handle.dump_text(0)[1], "line16", "the view held still");
+    assert_eq!(handle.copy_selection().as_deref(), Some("line16"));
+    // A drag that goes on extends from the same text.
+    handle.selection(SelectionOp::Update {
+        point: Point::new(2.into(), 5.into()),
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("line16\nline17"));
+}
+
+/// Output that erases the selected text drops the selection instead of
+/// leaving it on whatever replaces it.
+#[test]
+fn clearing_the_screen_under_a_selection_drops_it() {
+    let (handle, _rx, _sink) = test_actor(20, 5);
+    handle.feed(b"alpha\r\nbravo\r\ncharlie");
+    wait_for_row(&handle, 2, "charlie");
+    handle.selection(SelectionOp::Start {
+        point: Point::new(1.into(), 0.into()),
+        kind: SelectionKind::Simple,
+    });
+    handle.selection(SelectionOp::Update {
+        point: Point::new(1.into(), 4.into()),
+        kind: SelectionKind::Simple,
+    });
+    assert_eq!(handle.copy_selection().as_deref(), Some("bravo"));
+
+    handle.feed(b"\x1b[2J\x1b[Hdelta");
+    wait_for_row(&handle, 0, "delta");
+    assert_eq!(handle.copy_selection(), None);
+}
+
 // ---- text dump -------------------------------------------------------------
 
 #[test]

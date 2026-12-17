@@ -94,6 +94,10 @@ export interface PointDto {
 export type SelectionOpDto =
   | { op: "start"; point: PointDto; kind: SelectionKindDto }
   | { op: "update"; point: PointDto; kind: SelectionKindDto }
+  /** Scroll by `delta` lines (positive = up into history, as `scroll`), then
+   *  extend the selection to `point` in the scrolled view. One message, so
+   *  the point is never read against a different scroll position. */
+  | { op: "scroll_update"; delta: number; point: PointDto; kind: SelectionKindDto }
   /** The whole buffer, scrollback included. */
   | { op: "all" }
   | { op: "clear" };

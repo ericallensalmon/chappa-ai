@@ -144,6 +144,13 @@ pub enum SelectionOpDto {
         point: PointDto,
         kind: SelectionKindDto,
     },
+    /// Scroll by `delta` lines (positive = up into history), then extend
+    /// the selection to `point` in the scrolled view, as one actor message.
+    ScrollUpdate {
+        delta: i32,
+        point: PointDto,
+        kind: SelectionKindDto,
+    },
     All,
     Clear,
 }
@@ -289,6 +296,11 @@ fn to_selection_op(op: SelectionOpDto) -> SelectionOp {
             kind: to_selection_kind(kind),
         },
         SelectionOpDto::Update { point, kind } => SelectionOp::Update {
+            point: to_point(point),
+            kind: to_selection_kind(kind),
+        },
+        SelectionOpDto::ScrollUpdate { delta, point, kind } => SelectionOp::ScrollUpdate {
+            delta,
             point: to_point(point),
             kind: to_selection_kind(kind),
         },
@@ -889,5 +901,19 @@ mod tests {
         assert_eq!(spec.command, default_shell());
         assert_eq!(spec.cols, 80);
         assert_eq!(spec.rows, 24);
+    }
+
+    #[test]
+    fn scroll_update_reaches_the_actor_as_one_selection_op() {
+        let json = r#"{"op":"scroll_update","delta":-3,"point":{"row":23,"col":7},"kind":"lines"}"#;
+        let dto: SelectionOpDto = serde_json::from_str(json).expect("the wire form parses");
+        assert_eq!(
+            to_selection_op(dto),
+            SelectionOp::ScrollUpdate {
+                delta: -3,
+                point: Point::new(23.into(), 7.into()),
+                kind: SelectionKind::Lines,
+            }
+        );
     }
 }
