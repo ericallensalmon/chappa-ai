@@ -40,14 +40,15 @@
 //! stored value without the person's signed grant for exactly it counts as
 //! off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use person_gate::grant::{ActionKind, SignedGrant};
 use serde::{Deserialize, Serialize};
-use stack_core::agent_autorun::{AutorunSet, ConfigState, Options};
+use stack_core::agent_autorun::{AutorunSet, ConfigState, LargeFolder, Options};
 use stack_core::gate_store::{for_dir, GateProject, Scope};
 use stack_core::trust::{PromptCommand, PromptEnv, RunWhen};
 
@@ -205,6 +206,320 @@ pub fn exemptions() -> Exemptions {
         .unwrap_or_default()
 }
 
+// ---- the walk's time limit ----------------------------------------------------
+
+/// The record the walk's time limit is kept in (app-private gate storage).
+pub const WALK_RECORD: &str = "agent-files-walk";
+/// What the walk settings' grant is for.
+pub const WALK_TARGET: &str = "agent-files-walk";
+/// The shortest and longest time limit the walk may be given, in seconds.
+pub const WALK_BUDGET_MIN_SECS: u64 = 5;
+pub const WALK_BUDGET_MAX_SECS: u64 = 600;
+
+/// How long the walk for nested instruction files may take. A longer limit
+/// lets a folder that would be refused start agents, so a stored value
+/// counts only with the person's signed grant for exactly it; the built-in
+/// limit needs none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WalkSettings {
+    /// Seconds; `None`: the built-in limit.
+    pub budget_secs: Option<u64>,
+}
+
+impl WalkSettings {
+    /// What a grant for this value covers.
+    pub fn hash(&self) -> String {
+        crate::touch_gate::content_hash(&("agent-files-walk", self))
+    }
+
+    /// The limit that applies.
+    pub fn budget(&self) -> Duration {
+        self.budget_secs
+            .map(Duration::from_secs)
+            .unwrap_or(stack_core::agent_autorun::WALK_TIME_BUDGET)
+    }
+
+    /// A limit out of range is refused.
+    pub fn check(&self) -> Result<(), String> {
+        match self.budget_secs {
+            Some(s) if !(WALK_BUDGET_MIN_SECS..=WALK_BUDGET_MAX_SECS).contains(&s) => Err(format!(
+                "the time limit must be between {WALK_BUDGET_MIN_SECS} and {WALK_BUDGET_MAX_SECS} seconds"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The built-in limit written out is the default.
+    fn tidy(mut self) -> WalkSettings {
+        if self.budget_secs == Some(stack_core::agent_autorun::WALK_TIME_BUDGET.as_secs()) {
+            self.budget_secs = None;
+        }
+        self
+    }
+
+    fn words(&self) -> String {
+        format!(
+            "look for instruction files for at most {} s before refusing a folder",
+            self.budget().as_secs()
+        )
+    }
+}
+
+/// The walk settings as stored (an unreadable record reads as the default).
+pub fn stored_walk(store: &GateProject) -> WalkSettings {
+    store
+        .read::<WalkSettings>(Scope::Project, WALK_RECORD)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The walk settings that count: the default, unless the stored value is
+/// in range and carries the person's signed grant for exactly it.
+pub fn effective_walk(
+    stored: WalkSettings,
+    granted: &dyn Fn(ActionKind, &str, &str) -> bool,
+) -> WalkSettings {
+    if stored == WalkSettings::default()
+        || stored.check().is_err()
+        || !granted(ActionKind::AgentFilesSettings, WALK_TARGET, &stored.hash())
+    {
+        return WalkSettings::default();
+    }
+    stored
+}
+
+/// Change the walk settings to `new`. Any value but the default asks the
+/// person's key (`require`) for exactly it (a grant covers one value, so a
+/// shorter limit asks too); back to the default asks nothing. The grant of
+/// the value left is dropped.
+pub fn set_walk(
+    store: &GateProject,
+    require: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<(), String>,
+    granted: &dyn Fn(ActionKind, &str, &str) -> bool,
+    new: WalkSettings,
+) -> Result<(), String> {
+    let new = new.tidy();
+    new.check()?;
+    let stored = stored_walk(store);
+    let now = effective_walk(stored, granted);
+    if new == stored && new == now {
+        return Ok(());
+    }
+    if new != WalkSettings::default() {
+        require(&crate::touch_gate::Action {
+            kind: ActionKind::AgentFilesSettings,
+            target: WALK_TARGET,
+            content_hash: &new.hash(),
+            description: &format!("Agent files: {}", new.words()),
+        })?;
+    }
+    store
+        .write(Scope::Project, WALK_RECORD, &new)
+        .map_err(|e| e.to_string())?;
+    if stored != new && stored != WalkSettings::default() {
+        crate::touch_gate::forget(ActionKind::AgentFilesSettings, WALK_TARGET, &stored.hash());
+    }
+    Ok(())
+}
+
+/// The walk settings that count now.
+pub fn walk_settings() -> WalkSettings {
+    app_store()
+        .map(|s| effective_walk(stored_walk(&s), &crate::touch_gate::granted))
+        .unwrap_or_default()
+}
+
+// ---- one walk per folder, shared, with progress and cancel ---------------------
+
+/// The event the window shows a running check's progress on.
+pub const WALK_EVENT: &str = "agent-files-walk";
+/// What a spawn refused because the person cancelled the check fails with.
+pub const CANCELLED: &str = "the agent files check was cancelled";
+/// A check shorter than this shows no progress.
+const SHOW_AFTER: Duration = Duration::from_millis(300);
+/// How often a running check reports its count.
+const REPORT_EVERY: Duration = Duration::from_millis(200);
+
+/// Where a folder's check is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WalkPhase {
+    /// It began (not sent to the window: most checks are quick).
+    Started,
+    /// It has run a while and has seen `entries` files and folders.
+    Running,
+    /// It ended, finished or not.
+    Finished,
+}
+
+/// A folder's check, as the window is told about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkEvent {
+    pub folder: String,
+    pub entries: u64,
+    pub phase: WalkPhase,
+}
+
+#[derive(Default)]
+struct WalkJob {
+    cancelled: AtomicBool,
+    /// Callers waiting on this walk besides the one running it.
+    joined: AtomicUsize,
+    result: Mutex<Option<AutorunSet>>,
+    ready: Condvar,
+}
+
+type WalkListener = Arc<dyn Fn(&WalkEvent) + Send + Sync>;
+
+/// The checks running now, one per folder: a second start of a folder
+/// whose check is running waits for that check rather than starting its
+/// own (a large folder is walked once, not once per start).
+#[derive(Default)]
+pub struct Walks {
+    running: Mutex<HashMap<PathBuf, Arc<WalkJob>>>,
+    listener: Mutex<Option<WalkListener>>,
+}
+
+static WALKS: OnceLock<Walks> = OnceLock::new();
+
+/// This process's running checks.
+pub fn walks() -> &'static Walks {
+    WALKS.get_or_init(Walks::default)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ends a walk however it ends: what it read, or (when it did not end,
+/// a panic) a refused set, so a caller waiting on it is never let through.
+struct WalkEnd<'w> {
+    walks: &'w Walks,
+    key: PathBuf,
+    job: Arc<WalkJob>,
+    set: Option<AutorunSet>,
+}
+
+impl Drop for WalkEnd<'_> {
+    fn drop(&mut self) {
+        {
+            let mut running = lock(&self.walks.running);
+            if running.get(&self.key).is_some_and(|j| Arc::ptr_eq(j, &self.job)) {
+                running.remove(&self.key);
+            }
+        }
+        let set = self.set.take().unwrap_or_else(|| {
+            AutorunSet::refused("the check stopped before it finished".to_owned())
+        });
+        *lock(&self.job.result) = Some(set);
+        self.job.ready.notify_all();
+    }
+}
+
+impl Walks {
+    /// Who is told about checks (the window; tests).
+    pub fn set_listener(&self, listener: WalkListener) {
+        *lock(&self.listener) = Some(listener);
+    }
+
+    fn emit(&self, folder: &str, entries: u64, phase: WalkPhase) {
+        let listener = lock(&self.listener).clone();
+        if let Some(l) = listener {
+            l(&WalkEvent {
+                folder: folder.to_owned(),
+                entries,
+                phase,
+            });
+        }
+    }
+
+    /// Cancel the running check of `folder`: every start waiting on it is
+    /// refused. False when none runs.
+    pub fn cancel(&self, folder: &Path) -> bool {
+        let key = crate::roots::resolve_best_effort(folder);
+        match lock(&self.running).get(&key) {
+            Some(job) => {
+                job.cancelled.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a check of `folder` runs now.
+    pub fn is_running(&self, folder: &Path) -> bool {
+        let key = crate::roots::resolve_best_effort(folder);
+        lock(&self.running).contains_key(&key)
+    }
+
+    /// How many starts wait on the running check of `folder` besides the
+    /// one running it.
+    pub fn joined(&self, folder: &Path) -> usize {
+        let key = crate::roots::resolve_best_effort(folder);
+        lock(&self.running)
+            .get(&key)
+            .map_or(0, |j| j.joined.load(Ordering::Relaxed))
+    }
+
+    /// The set of `dir` from `walk` (given the progress hook to pass on):
+    /// run here when no check of the folder runs, else the running one's.
+    pub fn run(
+        &self,
+        dir: &Path,
+        walk: impl FnOnce(&dyn Fn(u64) -> bool) -> AutorunSet,
+    ) -> AutorunSet {
+        let key = crate::roots::resolve_best_effort(dir);
+        let (job, owner) = {
+            let mut running = lock(&self.running);
+            match running.get(&key) {
+                Some(job) => {
+                    job.joined.fetch_add(1, Ordering::Relaxed);
+                    (job.clone(), false)
+                }
+                None => {
+                    let job = Arc::new(WalkJob::default());
+                    running.insert(key.clone(), job.clone());
+                    (job, true)
+                }
+            }
+        };
+        if !owner {
+            let mut result = lock(&job.result);
+            while result.is_none() {
+                result = job.ready.wait(result).unwrap_or_else(|e| e.into_inner());
+            }
+            return result.clone().unwrap_or_default();
+        }
+        let mut end = WalkEnd {
+            walks: self,
+            key: key.clone(),
+            job: job.clone(),
+            set: None,
+        };
+        let folder = crate::roots::display(&key);
+        self.emit(&folder, 0, WalkPhase::Started);
+        let began = Instant::now();
+        let last: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+        let progress = |entries: u64| -> bool {
+            if began.elapsed() >= SHOW_AFTER
+                && last.get().is_none_or(|t| t.elapsed() >= REPORT_EVERY)
+            {
+                last.set(Some(Instant::now()));
+                self.emit(&folder, entries, WalkPhase::Running);
+            }
+            !job.cancelled.load(Ordering::Relaxed)
+        };
+        let set = walk(&progress);
+        self.emit(&folder, 0, WalkPhase::Finished);
+        end.set = Some(set.clone());
+        drop(end);
+        set
+    }
+}
+
 /// What the person's approval of a push covers when its tree holds agent
 /// files: the push review's hash, the folder those files are trusted for,
 /// and their hash.
@@ -245,16 +560,26 @@ pub fn folders_for(dir: &Path) -> Vec<PathBuf> {
 /// read under the exceptions that count now. In a contained agent's
 /// worktree whether a file is tracked is read only from the git folder the
 /// app recorded for it, never from what the worktree's `.git` says now.
+///
+/// The walk for nested instruction files runs within the time limit that
+/// counts ([`walk_settings`]), once per folder however many starts ask at
+/// the same time ([`Walks::run`]), and can be cancelled from the window.
 pub fn set_for(dir: &Path) -> AutorunSet {
     let recorded = crate::push_review::reviews().recorded_worktrees();
-    AutorunSet::collect_with(
-        &folders_for(dir),
-        &Options {
-            exempt_untracked_local_lists: exemptions().untracked_local_lists,
-            recorded: &recorded,
-            ..Options::default()
-        },
-    )
+    let budget = walk_settings().budget();
+    let exempt = exemptions().untracked_local_lists;
+    walks().run(dir, |progress| {
+        AutorunSet::collect_with(
+            &folders_for(dir),
+            &Options {
+                exempt_untracked_local_lists: exempt,
+                recorded: &recorded,
+                walk_budget: Some(budget),
+                progress: Some(progress),
+                ..Options::default()
+            },
+        )
+    })
 }
 
 /// The grant target of `dir`'s trust: its canonical path.
@@ -326,6 +651,14 @@ pub fn parse_refusal(err: &str) -> Option<Refusal> {
 /// exact hash is trusted. An agent's refused spawn waits in Needs you.
 pub fn check_spawn(dir: &Path, caller: &Caller) -> Result<(), String> {
     let set = set_for(dir);
+    // Cancelled: nothing starts, and nothing waits for a review (the
+    // person stopped it on purpose).
+    if set.cancelled() {
+        return Err(format!(
+            "{CANCELLED}; no agent started in {}",
+            crate::roots::display(dir)
+        ));
+    }
     if set.is_empty() {
         return Ok(());
     }
@@ -412,7 +745,29 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         notes.push(PromptNote {
             warn: true,
             text: format!(
-                "This folder's agent files cannot be trusted: {r}. Nothing is left out of a trust, so agents cannot start here until the folder holds less (or start them in a smaller folder)."
+                "This folder's agent files cannot be trusted: {r}. Nothing is left out of a trust, so agents cannot start here until the check finishes (a longer time limit in Settings, with your security key, or a smaller folder)."
+            ),
+            file: None,
+        });
+    }
+    if !set.largest().is_empty() {
+        let list: Vec<String> = set
+            .largest()
+            .iter()
+            .map(|f| {
+                let repo = if f.repository {
+                    ", a nested repository"
+                } else {
+                    ""
+                };
+                format!("{} ({} entries seen{repo})", f.path, f.entries)
+            })
+            .collect();
+        notes.push(PromptNote {
+            warn: true,
+            text: format!(
+                "The largest folders the check looked through before it ran out of time: {}.",
+                list.join("; ")
             ),
             file: None,
         });
@@ -472,8 +827,11 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         file_texts.push(FileTextChange {
             file: key.to_owned(),
             diff,
+            group: set.nested_repository(key).map(str::to_owned),
         });
     }
+    // A nested repository's files after the folder's own, under its path.
+    file_texts.sort_by(|a, b| a.group.cmp(&b.group));
     let files = set
         .scripts()
         .summary(
@@ -621,6 +979,7 @@ pub fn hash_of_tree(
         &Options {
             exempt_untracked_local_lists: exemptions().untracked_local_lists,
             tracked: Some(&tracked),
+            walk_budget: Some(walk_settings().budget()),
             ..Options::default()
         },
     );
@@ -706,11 +1065,19 @@ pub fn asks() -> &'static Asks {
     ASKS.get_or_init(Asks::default)
 }
 
-/// Tell the window when the waiting folders change.
+/// Tell the window when the waiting folders change, and how a check that
+/// takes a while is going.
 pub fn install(app: tauri::AppHandle) {
+    let to_window = app.clone();
     asks().set_listener(Box::new(move || {
         use tauri::Emitter;
         let _ = app.emit(CHANGED_EVENT, ());
+    }));
+    walks().set_listener(Arc::new(move |ev: &WalkEvent| {
+        use tauri::Emitter;
+        if ev.phase != WalkPhase::Started {
+            let _ = to_window.emit(WALK_EVENT, ev);
+        }
     }));
 }
 
@@ -805,6 +1172,8 @@ pub struct AgentFilesPromptDto {
     pub folder: String,
     pub hash: String,
     pub prompt: TrustPrompt,
+    /// When the check ran out of time: the largest folders it saw.
+    pub largest: Vec<LargeFolder>,
 }
 
 #[tauri::command]
@@ -816,9 +1185,13 @@ pub async fn agent_files_prompt(
     tauri::async_runtime::spawn_blocking(move || {
         let dir = PathBuf::from(&folder);
         let set = set_for(&dir);
+        if set.cancelled() {
+            return Err(format!("{CANCELLED}."));
+        }
         Ok(AgentFilesPromptDto {
             hash: set.hash(),
             prompt: prompt_for(&dir, &set),
+            largest: set.largest().to_vec(),
             folder,
         })
     })
@@ -879,6 +1252,55 @@ pub fn set_agent_files_exemptions(
         exemptions,
     )?;
     agent_files_exemptions(window)
+}
+
+/// Settings ▸ Security ▸ Agent files: the walk's time limit as stored, the
+/// one that counts, and the built-in one.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkSettingsDto {
+    pub stored: WalkSettings,
+    pub effective: WalkSettings,
+    pub default_secs: u64,
+}
+
+#[tauri::command]
+pub fn agent_files_walk_settings(window: tauri::Window) -> Result<WalkSettingsDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let store = app_store()?;
+    let stored = stored_walk(&store);
+    Ok(WalkSettingsDto {
+        stored,
+        effective: effective_walk(stored, &crate::touch_gate::granted),
+        default_secs: stack_core::agent_autorun::WALK_TIME_BUDGET.as_secs(),
+    })
+}
+
+/// Gated unless it goes back to the default: the first answer is the
+/// gate's "touch required", the window has the person approve, then asks
+/// again.
+#[tauri::command]
+pub fn set_agent_files_walk_settings(
+    window: tauri::Window,
+    settings: WalkSettings,
+) -> Result<WalkSettingsDto, String> {
+    crate::sources::main_window_only(&window)?;
+    let store = app_store()?;
+    set_walk(
+        &store,
+        &crate::touch_gate::require,
+        &crate::touch_gate::granted,
+        settings,
+    )?;
+    agent_files_walk_settings(window)
+}
+
+/// Cancel the running check of `folder`: the start waiting on it is
+/// refused, and nothing is trusted.
+#[tauri::command]
+pub fn agent_files_cancel_walk(window: tauri::Window, folder: String) -> Result<bool, String> {
+    crate::sources::main_window_only(&window)?;
+    Ok(walks().cancel(Path::new(&folder)))
 }
 
 #[tauri::command]

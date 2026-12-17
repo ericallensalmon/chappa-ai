@@ -835,6 +835,33 @@ not part of the hash.
   project's tree can say about scanning is its own config file, below,
   and that is trusted like a command.
 
+**Agent files.** Before an agent starts in a folder, the app reads what an
+agent there runs or follows on its own: the hooks, servers and helpers of
+its agent and editor settings, a task that runs when the folder opens,
+rules, commands, sub-agents and skills, and the instruction files
+(`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and the like) in the start folder,
+the folders above it up to the repository's top, and anywhere below the
+top. The agent starts only when that set is empty or you have trusted
+exactly it (through the security key); any change asks again.
+
+- **The whole repository is looked through.** Only git's own store is left
+  out: installed dependencies and build output (`node_modules/`, `target/`)
+  are walked, since an install or a build can drop an instruction file
+  there. A nested clone or worktree is walked too, and the prompt shows its
+  instruction files after the folder's own, under its path. The walk lists
+  folders on several threads and reads only files with an instruction
+  file's name; it never follows a link to a folder.
+- **It has a time limit, and fails closed.** A check that takes longer than
+  the limit (30 seconds by default; Settings ▸ Security ▸ Agent files, any
+  other value needs your security key) refuses the folder, never trusts
+  part of it, and names the largest folders it saw (nested repositories
+  marked). A check that runs a moment shows "Checking agent files… N
+  entries" with Cancel; Cancel refuses that start and trusts nothing. Two
+  starts of one folder at the same time share one check.
+- **Its scope is files with instruction names.** Instructions hidden in an
+  ordinary file (a README, a source comment, an issue) are not something it
+  can tell apart; containing agents and the change reviewer address that.
+
 **Secret scanning.** Before an agent starts in a folder, the folder is
 scanned with [gitleaks](https://github.com/gitleaks/gitleaks): in a git
 repository the tracked files, the untracked ones git does not ignore, and

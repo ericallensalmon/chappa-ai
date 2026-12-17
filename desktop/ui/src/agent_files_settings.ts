@@ -4,9 +4,13 @@
 // security key (over exactly the new value), turning one off asks nothing.
 // What the row shows is what counts: a stored "on" without the person's
 // signed approval counts as off, and is shown off.
+//
+// The same section holds the check's time limit: how long the app looks
+// through a start folder's repository for instruction files before it
+// refuses the folder. Any limit but the built-in one needs the security key.
 
 import * as ipc from "./ipc";
-import { settingsRow, settingsSection } from "./settings_widgets";
+import { INPUT_CSS, settingsRow, settingsSection } from "./settings_widgets";
 
 /** One exception: its field, its label and what it lets through. */
 export interface AgentFilesException {
@@ -33,15 +37,30 @@ export interface AgentFilesSettingsApi {
 
 const tauriApi: AgentFilesSettingsApi = { get: ipc.agentFilesExemptions, set: ipc.setAgentFilesExemptions };
 
+export interface AgentFilesWalkApi {
+  get(): Promise<ipc.AgentFilesWalkStateDto>;
+  set(settings: ipc.AgentFilesWalkSettingsDto): Promise<ipc.AgentFilesWalkStateDto>;
+}
+
+const tauriWalkApi: AgentFilesWalkApi = { get: ipc.agentFilesWalkSettings, set: ipc.setAgentFilesWalkSettings };
+
+/** The built-in time limit, when the backend cannot be asked. */
+export const DEFAULT_WALK_SECS = 30;
+
 export class AgentFilesSettings {
   readonly element: HTMLDivElement;
   private readonly api: AgentFilesSettingsApi;
   private readonly boxes = new Map<keyof ipc.AgentFilesExemptionsDto, HTMLInputElement>();
   private effective: ipc.AgentFilesExemptionsDto = { untrackedLocalLists: false };
   private readonly note: HTMLDivElement;
+  private readonly walkApi: AgentFilesWalkApi;
+  private readonly limit: HTMLInputElement;
+  private readonly limitNote: HTMLDivElement;
+  private walkState: ipc.AgentFilesWalkStateDto | null = null;
 
-  constructor(api: AgentFilesSettingsApi = tauriApi) {
+  constructor(api: AgentFilesSettingsApi = tauriApi, walkApi: AgentFilesWalkApi = tauriWalkApi) {
     this.api = api;
+    this.walkApi = walkApi;
     const section = settingsSection(
       "AGENT FILES",
       "An agent follows the instruction, settings, command and skill files of the folder it starts in, so every " +
@@ -63,6 +82,28 @@ export class AgentFilesSettings {
     this.note.dataset.role = "agentFilesNote";
     this.note.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-notice);line-height:1.45;";
     section.card.appendChild(this.note);
+    this.limit = document.createElement("input");
+    this.limit.type = "number";
+    this.limit.min = "5";
+    this.limit.max = "600";
+    this.limit.step = "1";
+    this.limit.dataset.field = "walkBudgetSecs";
+    this.limit.style.cssText = `${INPUT_CSS}width:90px;`;
+    this.limit.value = String(DEFAULT_WALK_SECS);
+    this.limit.addEventListener("change", () => void this.changeLimit());
+    section.card.appendChild(
+      settingsRow(
+        "Time limit for the instruction file check (seconds)",
+        this.limit,
+        "Before an agent starts, the app looks through the whole repository (dependencies and build output " +
+          "included) for instruction files. A folder whose check takes longer is refused, never trusted in part. " +
+          "Any limit but the built-in one needs your security key.",
+      ),
+    );
+    this.limitNote = document.createElement("div");
+    this.limitNote.dataset.role = "agentFilesWalkNote";
+    this.limitNote.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-notice);line-height:1.45;";
+    section.card.appendChild(this.limitNote);
   }
 
   /** What counts now. */
@@ -76,6 +117,34 @@ export class AgentFilesSettings {
     } catch {
       // Outside Tauri there is nothing to read; every exception shows off.
       this.show(null);
+    }
+    try {
+      this.showLimit(await this.walkApi.get());
+    } catch {
+      this.showLimit(null);
+    }
+  }
+
+  /** The limit that counts: a stored one without the key's approval shows
+   *  the built-in one, and says so. */
+  private showLimit(state: ipc.AgentFilesWalkStateDto | null | undefined): void {
+    this.walkState = state ?? null;
+    const fallback = state?.defaultSecs ?? DEFAULT_WALK_SECS;
+    this.limit.value = String(state?.effective.budgetSecs ?? fallback);
+    const unapproved = !!state && state.stored.budgetSecs !== null && state.stored.budgetSecs !== state.effective.budgetSecs;
+    this.limitNote.textContent = unapproved
+      ? "A time limit stored without your security key's approval counts as the built-in one."
+      : "";
+  }
+
+  private async changeLimit(): Promise<void> {
+    const secs = Math.round(Number(this.limit.value));
+    const fallback = this.walkState?.defaultSecs ?? DEFAULT_WALK_SECS;
+    const next = { budgetSecs: !Number.isFinite(secs) || secs === fallback ? null : secs };
+    try {
+      this.showLimit(await this.walkApi.set(next));
+    } catch {
+      await this.refresh();
     }
   }
 

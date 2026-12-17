@@ -74,6 +74,10 @@ pub struct FileTextChange {
     /// The file's name, as the prompt names it.
     pub file: String,
     pub diff: FileDiff,
+    /// The nested repository (its path, as the prompt names it) the file
+    /// lies in, when it lies in one: shown grouped under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// One stack runner of a file and what its folder's definition is.
@@ -407,6 +411,7 @@ pub fn text_change(
         Some(FileTextChange {
             file: file.to_owned(),
             diff,
+            group: None,
         })
     };
     let note = |text: &str| FileDiff {
