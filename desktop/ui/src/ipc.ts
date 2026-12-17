@@ -2341,6 +2341,9 @@ export interface SourceTrustDto {
   /** It is sent the rows of other sources' items it adds to, when they
    *  change. Absent from listings of older builds. */
   ownerUpdates?: boolean;
+  /** It may raise notices (a toast and an entry in the notices tray).
+   *  Absent from listings of older builds. */
+  notices?: boolean;
   /** The issue keys it links in other rows' text: the pattern that finds
    *  them and the host they open on. Absent when it declares none. */
   issueKeys?: { pattern: string; url: string; host: string };
@@ -2396,6 +2399,7 @@ export interface SourceContentDto {
   actions?: SourceActionSummaryDto[];
   itemActions?: SourceItemActionDto[];
   ownerUpdates?: boolean;
+  notices?: boolean;
   issueKeys?: { pattern: string; url: string; host: string } | null;
   hold?: string | null;
 }
@@ -2692,7 +2696,38 @@ export interface SourceViewDto {
 export type SourcesEvent =
   | { event: "sources" }
   | { event: "view"; source_id: string; view: string }
-  | { event: "job"; source_id: string; job_id: string };
+  | { event: "job"; source_id: string; job_id: string }
+  | { event: "notices" };
+
+/** One active notice (`list_notices`): raised by a trusted source, or the
+ *  app's own. Rust has cleaned it (plain text, capped) and decided whether
+ *  this revision may raise a toast (a source over its rate may not). */
+export interface NoticeDto {
+  /** Unique across holders: `source:<source id>:<id>` or `app:<id>`. */
+  uid: string;
+  origin: "source" | "app";
+  /** The source, for its action; null for the app's own. */
+  sourceId: string | null;
+  /** Who raised it, as the app names the source everywhere else; empty for
+   *  the app's own. */
+  sourceLabel: string;
+  id: string;
+  level: "info" | "warn" | "error";
+  title: string;
+  detail: string | null;
+  /** Its one action, asked for and run as a source action on the
+   *  `notices` view with the notice id as the key. */
+  action: { id: string; label: string; kind: "endpoint" | "link" } | null;
+  /** Changes whenever what it says or offers changes. */
+  revision: string;
+  /** This revision may raise a toast. */
+  toast: boolean;
+  sinceMs: number;
+}
+
+export function listNotices(): Promise<NoticeDto[]> {
+  return call("list_notices");
+}
 
 export function listSources(): Promise<SourcesListingDto> {
   return call("list_sources");

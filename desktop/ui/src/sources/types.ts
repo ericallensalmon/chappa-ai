@@ -615,6 +615,10 @@ export interface Manifest {
    *  source that this one adds to changes (after that source's Work poll).
    *  Part of what the user trusts. */
   ownerUpdates?: string;
+  /** Where the app reads the notices the source raises now
+   *  (`NoticesAnswer`), every 30 s and after its actions. Part of what the
+   *  user trusts. */
+  notices?: string;
   /** Actions offered on OTHER sources' rows (endpoint only; a mutating one
    *  needs `confirm`, where `{key}`, `{title}` and `{source}` are filled by
    *  the app). Part of what the user trusts. */
@@ -637,4 +641,25 @@ export interface EndpointInput {
   required?: boolean;
   default?: unknown;
   max?: number;
+}
+
+/** One notice a source raises: a problem that is not about one row (a
+ *  refused key, an expired sign-in). `id` (letters, digits, `._:/-`, at
+ *  most 100) de-duplicates it: the app shows it once, and again only when
+ *  its content changes. Text is plain: a title of one line (cut at 120
+ *  characters), a detail of up to 6 lines (600 characters). Its one action
+ *  is an `endpoint` or a `link`, called with `target: {view: "notices",
+ *  key: id}`. */
+export interface SourceNotice {
+  id: string;
+  level?: "info" | "warn" | "error";
+  title: string;
+  detail?: string;
+  action?: Extract<Action, { kind: "endpoint" | "link" }>;
+}
+
+/** `GET {notices}`: every notice active now. One no longer listed is
+ *  withdrawn. At most 8 are kept. */
+export interface NoticesAnswer {
+  notices: SourceNotice[];
 }

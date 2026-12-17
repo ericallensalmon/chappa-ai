@@ -881,6 +881,19 @@ export function diffSource(
       ],
     });
   }
+  if (Boolean(before.notices) !== Boolean(trust.notices)) {
+    items.push({
+      action: trust.notices ? "added" : "removed",
+      path: ["notices"],
+      rows: [
+        {
+          name: "",
+          value: trust.notices ? "it may now raise notices: toasts under its name" : "it no longer raises notices",
+          prose: true,
+        },
+      ],
+    });
+  }
   const ka = before.issueKeys ?? null;
   const kb = trust.issueKeys ?? null;
   const keyRows = (k: { pattern: string; host: string }): ChangeRow[] => [
@@ -1657,6 +1670,9 @@ function sourceModel(source: ipc.SourceDto, trust: ipc.SourceTrustDto, ctx: Rend
   if (actionLines.length) out.push(...listEntry("Actions", actionLines, ctx));
   if (trust.ownerUpdates) {
     out.push(...listEntry("Rows it is sent", ["It is sent the rows of other sources' items it adds to, each time one changes."], ctx));
+  }
+  if (trust.notices) {
+    out.push(...listEntry("Notices", ["It may raise notices: a toast under its name, kept in the notifications drawer while active."], ctx));
   }
   const files = trust.files ?? [];
   if (files.length) {

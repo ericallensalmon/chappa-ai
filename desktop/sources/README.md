@@ -382,6 +382,50 @@ moves (a review gate, an acknowledgement) refuses a call whose header is
 missing or does not start with `human:`. The header is the app's word,
 not proof: it says who the app was acting for.
 
+## Notices
+
+Some problems are not about one view: a refused API key, an expired
+sign-in, a server the source depends on being down. Repeating them on
+every view, or leaving them on one the person is not looking at, misses
+them. Declare a path in the manifest, `"notices": "/api/notices"`, and
+answer it with every notice that holds now:
+
+```json
+{ "notices": [
+  { "id": "api-key", "level": "error", "title": "The API key was refused",
+    "detail": "Rotate it in the vault, then reload.",
+    "action": { "kind": "endpoint", "id": "reload-keys", "label": "Reload keys", "mutates": false } }
+] }
+```
+
+- The app reads it every 30 seconds, and with the views after an action
+  or a refresh. Each notice is shown once as a toast and stays under
+  "Active notices" in the notifications drawer while it holds. The same
+  notice again is not shown again; a change to its level, title, detail
+  or action is, once.
+- Leave a notice out of the answer to withdraw it: its toast and its
+  entry go. Listing it again later shows it again.
+- `id`: letters, digits and `._:/-`, at most 100 characters. `level`:
+  `info` (the default), `warn` or `error`; a notice with another level,
+  or without an id or a title, is left out (and logged).
+- Text is plain text, never markup: control characters become spaces and
+  characters that draw as nothing are dropped; `title` is one line of at
+  most 120 characters, `detail` at most 6 lines and 600 characters, each
+  cut with `…`.
+- At most 8 notices per source; the rest of an answer is left out. At
+  most 3 toasts per source a minute: a new or changed notice past that
+  goes to the drawer without a toast.
+- `action` (optional, one): an `endpoint` or a `link`, judged, confirmed
+  and run like any other action of the source. It is called with
+  `target: {view: "notices", key: <the notice id>}`. An `agent`,
+  `terminal` or `panel` action is left out of a notice (the notice is
+  kept).
+- Every toast and entry starts with "From the source <name>" and is drawn
+  like the app's other messages, never like its trust or security
+  questions. An untrusted source's notices are not read at all.
+- The path is part of what the person trusts: adding it, or moving it,
+  asks again.
+
 ## Shaping the Work and PRs pages
 
 A view in the manifest may also say how its page looks. Every field is
