@@ -17,6 +17,7 @@
 // isAppShortcut owns them); this App performs the action from a window
 // listener, exactly like the HUD does for Ctrl+Shift+D.
 
+import { AgentFilesProgress } from "./agent_files_progress";
 import { TerminalPanel, tauriApi, type OpenPathTarget, type PanelHost, type TerminalApi } from "./term/panel";
 import { TranscriptPanel } from "./transcript";
 import { isPanelShortcut, isProjectShortcut, quotePaths } from "./term/input";
@@ -4301,6 +4302,11 @@ export class App {
     void this.refreshPushAsks();
     // A folder's agent settings refused an agent's spawn, or were trusted.
     on<unknown>("agent-files-changed", () => void this.refreshAgentFilesAsks());
+    // A check of a start folder's agent files that takes a while shows its
+    // count, with Cancel (the start is refused, nothing is trusted).
+    const walkProgress = new AgentFilesProgress();
+    document.body.appendChild(walkProgress.element);
+    on<ipc.AgentFilesWalkEventDto>(ipc.AGENT_FILES_WALK_EVENT, (p) => walkProgress.update(p));
     // Every other launch the person starts (a resumed or restarted record, a
     // drafted reply, a source's agent action) asks about the folder's agent
     // files the same way the New agent launch does.

@@ -1147,7 +1147,7 @@ export const FILE_TEXT_LEAD = 12;
  *  its first lines and folds the rest behind an expand, so a prompt with
  *  many long instruction files stays readable. */
 export function fileTextsSection(
-  texts: { file: string; diff: ipc.FileDiffDto }[],
+  texts: { file: string; diff: ipc.FileDiffDto; group?: string }[],
   previous: ipc.PreviousDto<unknown> | undefined,
   ctx: RenderContext,
 ): HTMLElement[] {
@@ -1161,7 +1161,20 @@ export function fileTextsSection(
       true,
     ),
   ];
+  let group: string | undefined;
   for (const t of texts) {
+    // A nested repository's files come after the folder's own, under its
+    // path, so it is clear where each instruction comes from.
+    if (t.group && t.group !== group) {
+      const h = heading(
+        `From the nested repository ${t.group}`,
+        "A repository inside this folder: its instruction files load when an agent works in it.",
+      );
+      h.classList.add("chappa-trust-file-group");
+      h.dataset.group = t.group;
+      out.push(h);
+    }
+    group = t.group;
     const box = entry();
     box.classList.add("chappa-trust-file-text");
     box.appendChild(pathSpan(t.file, "chappa-trust-title", SECURE_TRUST.title));

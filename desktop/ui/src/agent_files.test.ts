@@ -11,6 +11,7 @@ import {
   withAgentFilesTrust,
   type AgentFilesFlow,
 } from "./agent_files";
+import { AgentFilesProgress } from "./agent_files_progress";
 import { AgentFilesSettings } from "./agent_files_settings";
 import * as ipc from "./ipc";
 import { buildNeedsYou } from "./sources/needs_you";
@@ -200,5 +201,76 @@ describe("the agent settings trust in the window", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(sets).toEqual([{ untrackedLocalLists: true }]);
     expect(box.checked).toBe(false);
+  });
+
+  it("Cancel on a running agent files check cancels exactly that folder's check, and a finished check's row goes", async () => {
+    const cancelled: string[] = [];
+    const view = new AgentFilesProgress(async (folder) => {
+      cancelled.push(folder);
+      return true;
+    });
+    // A check that just began shows nothing (most are quick).
+    view.update({ folder: "/w/big", entries: 0, phase: "started" });
+    expect(view.element.querySelectorAll('[data-role="agentFilesProgress"]')).toHaveLength(0);
+    view.update({ folder: "/w/big", entries: 1200, phase: "running" });
+    view.update({ folder: "/w/other", entries: 5, phase: "running" });
+    view.update({ folder: "/w/big", entries: 250000, phase: "running" });
+    const rows = view.element.querySelectorAll<HTMLElement>('[data-role="agentFilesProgress"]');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Checking agent files in /w/big… 250,000 entries");
+    rows[0].querySelector<HTMLButtonElement>('[data-action="cancelAgentFilesCheck"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cancelled).toEqual(["/w/big"]);
+    view.update({ folder: "/w/big", entries: 0, phase: "finished" });
+    const left = view.element.querySelectorAll<HTMLElement>('[data-role="agentFilesProgress"]');
+    expect(left).toHaveLength(1);
+    expect(left[0].textContent).toContain("/w/other");
+  });
+
+  it("a nested repository's instruction files are shown under its path, after the folder's own", () => {
+    const data = promptData();
+    data.fileTexts = [
+      { file: "CLAUDE.md", diff: { hunks: [{ lines: [{ kind: "added", new: 1, text: "own" }] }] } },
+      {
+        file: "clones/a/AGENTS.md",
+        group: "clones/a",
+        diff: { hunks: [{ lines: [{ kind: "added", new: 1, text: "nested" }] }] },
+      },
+    ];
+    const root = document.createElement("div");
+    root.append(...renderTrustPrompt({ kind: "file", data }, { cap: 300, onExpand: () => {} }));
+    const groups = root.querySelectorAll<HTMLElement>(".chappa-trust-file-group");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].textContent).toContain("From the nested repository clones/a");
+    const order = [...root.querySelectorAll<HTMLElement>(".chappa-trust-file-text, .chappa-trust-file-group")].map((e) =>
+      e.classList.contains("chappa-trust-file-group") ? "group" : e.textContent!.includes("clones/a/AGENTS.md") ? "nested" : "own",
+    );
+    expect(order).toEqual(["own", "group", "nested"]);
+  });
+
+  it("the check's time limit shows the built-in one unless the key approved the stored one", async () => {
+    const sets: ipc.AgentFilesWalkSettingsDto[] = [];
+    const exemptions = {
+      get: async () => ({ stored: { untrackedLocalLists: false }, effective: { untrackedLocalLists: false } }),
+      set: async (v: ipc.AgentFilesExemptionsDto) => ({ stored: v, effective: v }),
+    };
+    const view = new AgentFilesSettings(exemptions, {
+      get: async () => ({ stored: { budgetSecs: 300 }, effective: { budgetSecs: null }, defaultSecs: 30 }),
+      set: async (v) => {
+        sets.push(v);
+        return { stored: v, effective: { budgetSecs: null }, defaultSecs: 30 };
+      },
+    });
+    await view.refresh();
+    const input = view.element.querySelector<HTMLInputElement>('input[data-field="walkBudgetSecs"]')!;
+    expect(input.value).toBe("30");
+    expect(view.element.querySelector('[data-role="agentFilesWalkNote"]')!.textContent).toContain("counts as the built-in one");
+    // A new limit asks the backend (which asks the key); unapproved, the
+    // built-in one still shows.
+    input.value = "120";
+    input.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sets).toEqual([{ budgetSecs: 120 }]);
+    expect(input.value).toBe("30");
   });
 });

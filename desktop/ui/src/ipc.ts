@@ -1850,7 +1850,7 @@ export interface TrustPromptData {
   fileText?: { file: string; diff: FileDiffDto };
   /** Several files' texts: each in full at a first trust (or when it cannot
    *  be read for what it runs), else its changed lines. */
-  fileTexts?: { file: string; diff: FileDiffDto }[];
+  fileTexts?: { file: string; diff: FileDiffDto; group?: string }[];
 }
 
 /** What was kept when a file's content was last trusted. `stacks` and
@@ -3660,6 +3660,15 @@ export interface AgentFilesPromptDto {
   folder: string;
   hash: string;
   prompt: TrustPromptData;
+  /** When the check ran out of time: the largest folders it saw. */
+  largest?: AgentFilesLargeFolderDto[];
+}
+
+/** A folder the agent files check looked through before it ran out of time. */
+export interface AgentFilesLargeFolderDto {
+  path: string;
+  entries: number;
+  repository: boolean;
 }
 
 /** A folder an agent's spawn was refused in, waiting for the person. */
@@ -3710,6 +3719,43 @@ export function agentFilesExemptions(): Promise<AgentFilesExemptionsStateDto> {
  *  turning one off does not. */
 export function setAgentFilesExemptions(exemptions: AgentFilesExemptionsDto): Promise<AgentFilesExemptionsStateDto> {
   return gatedCall("set_agent_files_exemptions", { exemptions });
+}
+
+/** How long the agent files check may look for instruction files.
+ *  `budgetSecs` null: the built-in limit. */
+export interface AgentFilesWalkSettingsDto {
+  budgetSecs: number | null;
+}
+
+export interface AgentFilesWalkStateDto {
+  stored: AgentFilesWalkSettingsDto;
+  /** What counts: a stored limit only with the person's signed grant. */
+  effective: AgentFilesWalkSettingsDto;
+  defaultSecs: number;
+}
+
+export function agentFilesWalkSettings(): Promise<AgentFilesWalkStateDto> {
+  return call("agent_files_walk_settings");
+}
+
+/** Any limit but the built-in one asks for the security key (gate
+ *  permitting). */
+export function setAgentFilesWalkSettings(settings: AgentFilesWalkSettingsDto): Promise<AgentFilesWalkStateDto> {
+  return gatedCall("set_agent_files_walk_settings", { settings });
+}
+
+/** A running agent files check, as the backend reports it. */
+export interface AgentFilesWalkEventDto {
+  folder: string;
+  entries: number;
+  phase: "started" | "running" | "finished";
+}
+
+export const AGENT_FILES_WALK_EVENT = "agent-files-walk";
+
+/** Cancel the running check of `folder`: the start waiting on it is refused. */
+export function agentFilesCancelWalk(folder: string): Promise<boolean> {
+  return call("agent_files_cancel_walk", { folder });
 }
 
 /** `agent-files-changed`: a folder started or stopped waiting. */

@@ -1163,6 +1163,25 @@ passing_the_walk_cap_fails_closed
 the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it_on
 a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception
 a_push_approval_trusts_exactly_the_pushed_agent_files
+# The walk for nested instruction files skips no folder: what a package
+# install or a build drops is covered, so is a file planted in git's own
+# folder (an agent can read it), nested repositories too (their
+# files grouped under them in the prompt). It runs within a time limit only
+# the key can lengthen, fails closed when out of time or cancelled (naming
+# the largest folders), trusts nothing on a cancel, finds the same files on
+# any number of threads, and two starts of one folder share one walk.
+instruction_files_under_dependency_and_build_folders_are_in_the_agent_set
+an_instruction_file_planted_inside_the_git_folder_is_in_the_agent_set
+a_claude_md_planted_inside_the_git_folder_asks_again
+a_walk_out_of_time_fails_closed_and_names_the_largest_folders
+a_cancelled_walk_refuses_the_agent_set
+nested_repository_instruction_files_are_covered_and_grouped
+the_walk_finds_the_same_files_on_one_thread_and_on_many
+an_agents_md_under_node_modules_or_a_claude_md_under_target_asks_again
+a_nested_repositorys_instruction_files_are_in_the_prompt_under_its_path
+a_cancelled_check_refuses_the_start_and_trusts_nothing
+concurrent_starts_of_one_folder_share_one_check
+the_check_time_limit_changes_only_with_the_key
 # A contained agent's change that touches auto-run files or CI workflows is
 # named at the top of its push review.
 auto_run_paths_are_recognised_in_a_change
@@ -1528,6 +1547,9 @@ the prompt shows each settings hook and each rules file's text in full
 a resume, a drafted reply or a source launch refused for agent files asks, and runs once more only on Trust
 a long instruction file shown whole is folded after its first lines; changed lines never are
 the agent files exceptions are off by default, and one stored without the key's approval shows off
+Cancel on a running agent files check cancels exactly that folder's check, and a finished check's row goes
+a nested repository's instruction files are shown under its path, after the folder's own
+the check's time limit shows the built-in one unless the key approved the stored one
 lead the review page above the message and the patch, named one by one
 # The change reviewer's settings: a missing review never reads as clean,
 # the API key is sent once and never shown again, and an unapproved policy

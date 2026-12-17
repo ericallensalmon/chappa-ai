@@ -1205,6 +1205,8 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-security-configs[configsInEffect] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px;",
     "div.chappa-settings-section[agentFilesSettings] => padding: 18px 0px 4px;",
     "div[agentFilesNote] => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62);",
+    "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "div[agentFilesWalkNote] => font: 12px system-ui, sans-serif; color: rgb(240, 136, 62);",
     "div.chappa-settings-section.chappa-reviewer-section => padding: 18px 0px 4px;",
     "select => background: rgb(22, 24, 29); color: rgb(214, 216, 220); border-radius: 6px; padding: 5px 8px; font: 13px system-ui, sans-serif; outline: none; border: 1px solid rgb(42, 44, 49);",
     "input => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 4px 7px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 260px; border: 1px solid rgb(42, 44, 49);",
