@@ -1802,7 +1802,9 @@ export interface DiffLineDto {
 export interface PromptNoteDto {
   warn: boolean;
   text: string;
-  file?: { kind: "new" | "changed" | "same"; diff: FileDiffDto };
+  /** `collapsed`: drawn folded behind an expand (a lockfile, a long
+   *  text), the note's own text saying what matters in it. */
+  file?: { kind: "new" | "changed" | "same"; diff: FileDiffDto; collapsed?: boolean };
 }
 
 /** A stack runner of a file and the definition it serves. */

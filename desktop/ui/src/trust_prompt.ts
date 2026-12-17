@@ -1222,11 +1222,21 @@ function noteEntry(n: ipc.PromptNoteDto, ctx: RenderContext): HTMLElement {
     for (const l of h.lines) block.appendChild(diffLine(l, width, ctx));
   });
   if (!hunks.length && !(f.diff.notes ?? []).length) block.appendChild(approvalLine("(empty file)", ctx, SECURE_TRUST.note));
-  if (block.childElementCount) box.appendChild(block);
+  const rest: HTMLElement[] = [];
+  if (block.childElementCount) rest.push(block);
   if (f.diff.hidden) {
     const more = approvalLine(`… ${count(f.diff.hidden, "more line")} not shown`, ctx, SECURE_TRUST.note);
     more.classList.add("chappa-trust-more-lines");
-    box.appendChild(more);
+    rest.push(more);
+  }
+  // A lockfile's lines (or a long text) behind an expand: the note above
+  // already says what matters in them.
+  if (f.collapsed && rest.length) {
+    const lines = hunks.reduce((n, h) => n + h.lines.length, 0);
+    const what = f.kind === "changed" ? "Show what changed" : "Show the file";
+    box.appendChild(fold(lines ? `${what} (${count(lines, "line")})` : what, rest, ctx));
+  } else {
+    box.append(...rest);
   }
   return box;
 }

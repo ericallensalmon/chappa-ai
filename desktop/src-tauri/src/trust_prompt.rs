@@ -145,6 +145,10 @@ pub struct NoteFile {
     /// unchanged one, the changed lines with their context otherwise; cut
     /// to the caps of one file, the rest counted in `hidden`.
     pub diff: FileDiff,
+    /// Drawn folded behind an expand: a lockfile or a long text, whose
+    /// note already says what matters in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
 
 /// How a covered file's text compares with the text trusted last.
@@ -185,10 +189,12 @@ impl NoteFile {
             None => NoteFile {
                 kind: NoteFileKind::New,
                 diff: whole(),
+                collapsed: false,
             },
             Some(old) if old != text => NoteFile {
                 kind: NoteFileKind::Changed,
                 diff: text_diff(old, text),
+                collapsed: false,
             },
             Some(_) => {
                 let mut diff = whole();
@@ -198,6 +204,7 @@ impl NoteFile {
                 NoteFile {
                     kind: NoteFileKind::Same,
                     diff,
+                    collapsed: false,
                 }
             }
         }
@@ -585,6 +592,58 @@ pub fn content_of<'a>(
 /// The heading of the files the commands run.
 const SCRIPTS_WHAT: &str = "Files the commands run";
 
+/// Diff lines past which a dependency file's text is folded.
+const DEPENDENCY_FOLD_LINES: usize = 40;
+
+/// The prompt's entries for the dependency files the commands' trust covers
+/// (see [`stack_core::dependency_trust`]): per file what it is and its
+/// findings against the copy kept when it was last trusted, then its text
+/// (credential values masked) or its changed lines, folded for a lockfile.
+/// `record` is the record the commands' files were kept under in `root`'s
+/// store. A note warns when a finding does.
+pub fn dependency_notes(root: &Path, scripts: &ContentSet, record: &str) -> Vec<PromptNote> {
+    use stack_core::dependency_trust as deps;
+    let trusted = crate::stack_trust::trusted_scripts(root, record);
+    let baseline = deps::kept_baseline(root, record);
+    deps::reports(scripts, trusted.as_ref(), baseline.as_ref())
+        .into_iter()
+        .map(dependency_note)
+        .collect()
+}
+
+fn dependency_note(r: stack_core::dependency_trust::DependencyReport) -> PromptNote {
+    let same = r.before.as_ref().is_some_and(|b| b.sha256 == r.sha256);
+    let kind = match &r.before {
+        None => NoteFileKind::New,
+        Some(_) if same => NoteFileKind::Same,
+        Some(_) => NoteFileKind::Changed,
+    };
+    let note = |text: &str| FileDiff {
+        notes: vec![text.to_owned()],
+        ..FileDiff::default()
+    };
+    let diff = match (&r.text, &r.before) {
+        (Some(now), None) => NoteFile::of(now, None).diff,
+        (Some(now), Some(_)) if same => NoteFile::of(now, Some(now.as_str())).diff,
+        (Some(now), Some(b)) => match &b.text {
+            Some(old) if old == now => note("Only values masked here changed (a credential setting); the trust covers the new value."),
+            Some(old) => text_diff(old, now),
+            None => note("The text trusted last was not kept, so its line changes can't be shown; the findings above compare what it lists."),
+        },
+        (None, _) => note(r.why_no_text.as_deref().unwrap_or(TEXT_NOT_KEPT)),
+    };
+    let shown: usize = diff.hunks.iter().map(|h| h.lines.len()).sum();
+    PromptNote {
+        warn: r.warn,
+        text: r.lines.join("\n"),
+        file: Some(NoteFile {
+            kind,
+            diff,
+            collapsed: r.lockfile || shown > DEPENDENCY_FOLD_LINES,
+        }),
+    }
+}
+
 /// Everything a file prompt is built from.
 pub struct FileInputs<'a> {
     pub kind: PromptKind,
@@ -621,7 +680,10 @@ pub fn file_prompt(i: FileInputs<'_>) -> TrustPrompt {
         .into_iter()
         .collect();
     files.extend(stack_files);
-    let mut notes = i.notes;
+    // The dependency files first: a changed lockfile is often why the
+    // prompt is up.
+    let mut notes = dependency_notes(i.root, i.scripts, i.scripts_record);
+    notes.extend(i.notes);
     if let Some(r) = crate::stack_trust::content_refusal(i.stacks, i.scripts) {
         notes.insert(
             0,
