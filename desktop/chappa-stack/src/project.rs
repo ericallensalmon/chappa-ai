@@ -74,7 +74,8 @@ pub struct Loaded {
 
 /// [`GitFacts`] that ask git only about folders whose git folder is the
 /// project's, a clone's, or a worktree's of a clone
-/// ([`KnownRepos::check`]). A runner asks about the bound item's
+/// ([`KnownRepos::pin`]), with git pinned to the git folder the check
+/// found. A runner asks about the bound item's
 /// worktrees, whose `.git` files anything working in them can rewrite.
 pub struct CheckedGit {
     inner: Shared<dyn GitFacts + Send + Sync>,
@@ -82,31 +83,36 @@ pub struct CheckedGit {
 }
 
 impl CheckedGit {
-    fn check(&self, repo: &Path) -> Result<(), GitError> {
-        self.known.check(repo).map_err(GitError::Refused)
+    /// The facts for `repo`, pinned to the git folder the check found
+    /// there, so git does not look for another one after the check.
+    fn at<T>(
+        &self,
+        repo: &Path,
+        ask: impl FnOnce(&dyn GitFacts) -> Result<T, GitError>,
+    ) -> Result<T, GitError> {
+        let pin = self.known.pin(repo).map_err(GitError::Refused)?;
+        match self.inner.pinned(&pin) {
+            Some(pinned) => ask(&*pinned),
+            None => ask(&*self.inner),
+        }
     }
 }
 
 impl GitFacts for CheckedGit {
     fn head_commit(&self, repo: &Path) -> Result<String, GitError> {
-        self.check(repo)?;
-        self.inner.head_commit(repo)
+        self.at(repo, |g| g.head_commit(repo))
     }
     fn current_branch(&self, repo: &Path) -> Result<Option<String>, GitError> {
-        self.check(repo)?;
-        self.inner.current_branch(repo)
+        self.at(repo, |g| g.current_branch(repo))
     }
     fn count_between(&self, repo: &Path, from: &str, to: &str) -> Result<u32, GitError> {
-        self.check(repo)?;
-        self.inner.count_between(repo, from, to)
+        self.at(repo, |g| g.count_between(repo, from, to))
     }
     fn dirty_hash(&self, repo: &Path) -> Result<Option<String>, GitError> {
-        self.check(repo)?;
-        self.inner.dirty_hash(repo)
+        self.at(repo, |g| g.dirty_hash(repo))
     }
     fn commit_exists(&self, repo: &Path, sha: &str) -> Result<bool, GitError> {
-        self.check(repo)?;
-        self.inner.commit_exists(repo, sha)
+        self.at(repo, |g| g.commit_exists(repo, sha))
     }
 }
 
