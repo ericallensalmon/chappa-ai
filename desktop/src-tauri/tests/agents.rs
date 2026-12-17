@@ -163,6 +163,8 @@ fn close_kills_the_container_side_first_and_the_client_last() {
         "",
     );
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let id = agent_entry(&registry, docker_meta(NsPid::PidFile));
     let handle = registry.handle(id).unwrap();
     wait_until(|| handle.io().has_output().then_some(()));
@@ -216,6 +218,8 @@ fn close_short_circuits_on_a_down_container() {
     let docker = FakeDocker::new();
     docker.ok(&["inspect"], "exited 2026-01-01T00:00:00Z");
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let id = agent_entry(&registry, docker_meta(NsPid::PidFile));
     let handle = registry.handle(id).unwrap();
     let outcome = registry.close(id).unwrap();
@@ -249,6 +253,8 @@ fn shutdown_all_is_bounded_when_docker_hangs() {
     let docker = FakeDocker::new();
     docker.set_hang(true);
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let a = agent_entry(&registry, docker_meta(NsPid::PidFile));
     let mut other = docker_meta(NsPid::PidFile);
     if let Runtime::DockerExec { container, .. } = &mut other.runtime {
@@ -322,6 +328,8 @@ fn spawn_agent_passes_extra_args_verbatim_and_delivers_the_prompt_when_ready() {
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     let tool = host_tool(&tools, "echo tool", None);
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -392,6 +400,8 @@ fn control_routes_list_tools_and_guard_spawns() {
         .insert("SERVICE_API_KEY".into(), "not-for-token-holders".into());
     let tool = tools.upsert(tool).unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let state = ControlState {
         registry: registry.clone(),
         agent_tools: tools.clone(),
@@ -611,6 +621,10 @@ fn json_transport_spawns_over_pipes_and_flips_awaiting_input() {
     assert!(err.contains("no machine mode"), "{err}");
 
     let registry = Registry::with_docker(FakeDocker::new());
+
+    // Where an agent with no project and no folder starts.
+
+    registry.set_agent_scratch(test_scratch());
     let state = ControlState {
         registry: registry.clone(),
         agent_tools: tools.clone(),
@@ -781,6 +795,8 @@ fn json_transport_spawn_failure_and_per_turn_idle() {
     let dir = tempfile::tempdir().unwrap();
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -971,6 +987,8 @@ fn json_persistent_no_prompt_spawn_is_awaiting_after_the_ready_signal() {
         })
         .unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -1081,6 +1099,8 @@ fn json_persistent_child_exit_clears_awaiting_on_the_record() {
         })
         .unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -1157,6 +1177,8 @@ fn json_docker_agent_close_kills_the_container_side_before_the_piped_client() {
         "",
     );
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let dir = tempfile::tempdir().unwrap();
     let (command, args) = fake_json_cli(dir.path());
     let mut meta = docker_meta(NsPid::PidFile);
@@ -1346,6 +1368,8 @@ fn sweep_reaps_orphans_one_scan_per_container_and_skips_a_down_one() {
         "exited 2026-01-01T00:00:00Z",
     );
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
 
     // The scan sees orphan orph1 as two pids (532 root + 6927 child) and
     // orph2 as one; all spawned long ago (outside the busy window).
@@ -1496,6 +1520,8 @@ fn reap_route_is_not_gated_by_the_setting() {
         "",
     );
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
 
     // The control route calls reap_orphans unconditionally (no perishable
     // setting gate), exactly as `POST /agents/reap` does.
@@ -1549,6 +1575,8 @@ fn control_reap_route_returns_per_orphan_verdicts() {
         "",
     );
     let registry = Registry::with_docker(docker.clone());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let state = ControlState {
         registry: registry.clone(),
         agent_tools: tools.clone(),
@@ -1583,6 +1611,8 @@ fn a_prompt_is_held_while_a_startup_question_is_on_screen_and_never_typed() {
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     let tool = host_tool(&tools, "asks first", None);
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -1642,6 +1672,8 @@ fn a_prompt_argv_tool_gets_its_prompt_on_the_command_line_and_types_nothing() {
     tool.prompt_argv = vec!["{prompt}".into()];
     let tool = tools.upsert(tool).unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -1802,6 +1834,8 @@ fn an_agent_settings_file_written_during_a_run_is_found_when_the_agent_exits() {
         })
         .unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let records = app_lib::records::Records::default();
     let resp = app_lib::agents::spawn_agent_headless(
@@ -1842,4 +1876,10 @@ fn an_agent_settings_file_written_during_a_run_is_found_when_the_agent_exits() {
         Some("/.claude/settings.local.json")
     );
     registry.close(resp.process_id);
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+fn test_scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

@@ -54,6 +54,8 @@ fn spawn_as(account: &str) -> (Result<u32, String>, Registry) {
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     let stored = tools.upsert(tool(Some(account))).expect("the tool saves");
     let registry = Registry::with_docker(FakeDocker::new());
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -116,4 +118,10 @@ fn a_run_as_name_that_could_become_an_option_or_a_container_tool_is_not_saved() 
     // A blank name means the person.
     let saved = tools.upsert(tool(Some("  "))).unwrap();
     assert_eq!(saved.run_as, None);
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+fn test_scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

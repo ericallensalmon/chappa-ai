@@ -141,6 +141,8 @@ fn world() -> World {
         Coordination::in_memory().unwrap(),
     );
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     registry.set_run_recorder(Arc::new(records.clone()));
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     World {
@@ -618,4 +620,10 @@ fn the_summary_route_stores_on_a_live_run_and_refuses_an_ended_one() {
     );
     assert_eq!(w.records.runs(&ended_record, 20).unwrap()[0].summary, None);
     w.registry.close(ended_term as u32);
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+fn test_scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

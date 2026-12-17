@@ -8,7 +8,10 @@
 //!   app's window may use any existing folder outside the app's own, see
 //!   [`crate::start_folder`]), then the
 //!   data-safety and secret-scan checks (the person may launch past an
-//!   unfinished scan from the app's own dialog).
+//!   unfinished scan from the app's own dialog). One with neither a
+//!   project nor a folder (no scratch folder could be set up for it, or a
+//!   container agent with none named) is refused: there is no folder to
+//!   check, and it would start wherever the app runs.
 //! - **Every agent** (the person's or an agent's, on the host or in a
 //!   container) starts only where what the folder's agent settings run on
 //!   their own is trusted as it hashes now ([`crate::agent_files`]); the
@@ -113,6 +116,10 @@ pub struct AppSpawnGate {
     pub settings: SettingsState,
 }
 
+/// Why an agent with no project and no folder is not started.
+pub const NO_FOLDER_REFUSAL: &str =
+    "refused: an agent needs a project or a working folder to start in; choose one for it";
+
 /// Why an agent may not spawn in a project other than its own.
 pub fn other_project_refusal(asked: u32, own: Option<u32>) -> String {
     match own {
@@ -187,10 +194,13 @@ impl SpawnGate for AppSpawnGate {
                         .into(),
                 )
             }
-            (None, None, _) => None,
+            // No folder to check: the agent would start wherever the app
+            // itself runs, with none of the checks below. The person's own
+            // terminals never get here (they are not gated above).
+            (None, None, _) => return Err(NO_FOLDER_REFUSAL.into()),
         };
         let Some(dir) = cwd.as_deref() else {
-            return Ok(GateOutcome::default());
+            return Err(NO_FOLDER_REFUSAL.into());
         };
         // Every agent, whoever starts it and wherever it runs, starts only
         // where what its settings run on their own is trusted as it is now.

@@ -174,6 +174,8 @@ fn world() -> World {
         Coordination::in_memory().unwrap(),
     );
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     registry.set_run_recorder(Arc::new(records.clone()));
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     World {
@@ -873,6 +875,8 @@ fn a_run_left_open_by_a_crash_is_reconciled_at_launch() {
     }
     // The listing shows them as exited rows with no terminal.
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let listed = records.list(&registry);
     assert_eq!(listed.len(), 2);
     assert!(listed
@@ -1433,4 +1437,10 @@ fn a_bounded_agent_cannot_start_a_terminal_record_as_the_person() {
         )
         .unwrap();
     w.registry.close(started.term_id.unwrap());
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+fn test_scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }
