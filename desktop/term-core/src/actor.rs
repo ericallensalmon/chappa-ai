@@ -33,7 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Row, Scroll};
-use alacritty_terminal::index::{Boundary, Column, Direction, Line, Side};
+use alacritty_terminal::index::{Boundary, Column, Direction, Line};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags as TermFlags;
 use alacritty_terminal::term::search::{Match, RegexSearch};
