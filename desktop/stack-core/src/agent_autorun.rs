@@ -3826,7 +3826,12 @@ mod tests {
                 let tmp = tempfile::tempdir().unwrap();
                 let rel = format!("{dir}/sub/file.md");
                 write(tmp.path(), &rel, "x\n");
-                assert_eq!(keys_of(&set_of(tmp.path())), [rel.clone()], "{}", tool.tool);
+                assert_eq!(
+                    keys_of(&set_of(tmp.path())),
+                    [rel.as_str()],
+                    "{}",
+                    tool.tool
+                );
                 assert!(is_autorun_path(&rel), "{rel}");
             }
         }
