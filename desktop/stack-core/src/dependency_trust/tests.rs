@@ -563,3 +563,86 @@ fn a_report_uses_the_baseline_only_for_the_trusted_bytes() {
     assert!(lock.before.is_none());
     assert!(lock.lines[0].contains("not on record"), "{:?}", lock.lines);
 }
+
+/// A package manager behind a wrapper with options of its own (`nice -n
+/// 10`, `env -u X`, `timeout 30s`, `time -p`, `command`), or on a line of
+/// its own after another command, is still at a command position.
+#[test]
+fn a_package_manager_behind_a_wrapper_or_on_its_own_line_is_found() {
+    let found =
+        |w: &[&str]| ecosystems_in_command(&w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    for line in [
+        "nice -n 10 npm install",
+        "nice -10 npm install",
+        "nice --adjustment=5 npm install",
+        "env -i npm install",
+        "env -u HOME npm install",
+        "env -C ui npm install",
+        "time -p npm install",
+        "nohup npm install",
+        "command npm install",
+        "timeout 30s npm install",
+        "timeout -k 5 30 npm install",
+        "sudo -u builder npm install",
+        "bash -lc npm install",
+        "nice -n 5 env -u X time -p npm ci",
+    ] {
+        assert_eq!(
+            found(&line.split(' ').collect::<Vec<_>>()),
+            BTreeSet::from([Ecosystem::Node]),
+            "{line}"
+        );
+    }
+    for line in [
+        "echo hi\nnpm install",
+        "echo hi\r\nnpm install",
+        "echo hi; npm install",
+        "echo hi && npm install",
+        "true\n\nnpm install",
+    ] {
+        assert_eq!(
+            found(&["sh", "-c", line]),
+            BTreeSet::from([Ecosystem::Node]),
+            "{line:?}"
+        );
+    }
+    // Still only at a command position.
+    for line in [
+        "nice -n 10 echo npm",
+        "env -u npm echo hi",
+        "timeout 30 make npm",
+    ] {
+        assert!(
+            found(&line.split(' ').collect::<Vec<_>>()).is_empty(),
+            "{line}"
+        );
+    }
+}
+
+/// The index the app keeps as the next prompt's baseline holds no
+/// credential a spec, a version or a source carried: they are masked as
+/// the prompt shows them.
+#[test]
+fn credentials_in_dependency_specs_are_masked_in_the_kept_index() {
+    let token = "s3cr3tTokenValue42";
+    let manifest = format!(
+        r#"{{"dependencies":{{"left":"git+https://user:{token}@git.example/o/left.git#v1","right":"https://{token}@git.example/o/right.tgz"}}}}"#
+    );
+    let lock = npm_lock(&format!(
+        r#",
+    "node_modules/left": {{ "version": "git+https://user:{token}@git.example/o/left.git#abc", "resolved": "git+https://user:{token}@git.example/o/left.git#abc" }}"#
+    ));
+    let requirements =
+        format!("left @ git+https://user:{token}@git.example/o/left.git\nright==1.0\n");
+    for (format, text) in [
+        (Format::PackageJson, manifest.as_str()),
+        (Format::NpmLock, lock.as_str()),
+        (Format::Requirements, requirements.as_str()),
+    ] {
+        let idx = parse(format, text, None);
+        let kept = serde_json::to_string(&idx).unwrap();
+        assert!(!idx.packages.is_empty(), "{format:?}: {kept}");
+        assert!(!kept.contains(token), "{format:?}: {kept}");
+        assert!(kept.contains("git.example"), "{format:?}: {kept}");
+    }
+}

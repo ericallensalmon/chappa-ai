@@ -29,7 +29,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::git::KnownRepos;
+use crate::git::{KnownRepos, Pin};
 
 /// One entry of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,8 +76,8 @@ pub type SnapshotError = String;
 /// Where each entry goes, with its bytes (empty for a link).
 pub type Sink<'a> = dyn FnMut(&Entry, &[u8]) -> Result<(), String> + 'a;
 
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, SnapshotError> {
-    let out = crate::git::command(crate::git::PROGRAM, dir)
+fn git(dir: &Path, pin: &Pin, args: &[&str]) -> Result<Vec<u8>, SnapshotError> {
+    let out = crate::git::command_pinned(crate::git::PROGRAM, dir, pin)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -220,8 +220,8 @@ fn blob_id(bytes: &[u8]) -> String {
 }
 
 /// The commit's tree: path → (mode, blob id).
-fn head_tree(dir: &Path) -> Result<BTreeMap<String, (String, String)>, SnapshotError> {
-    let raw = git(dir, &["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?;
+fn head_tree(dir: &Path, pin: &Pin) -> Result<BTreeMap<String, (String, String)>, SnapshotError> {
+    let raw = git(dir, pin, &["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?;
     let mut out = BTreeMap::new();
     for rec in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         let text = String::from_utf8_lossy(rec);
@@ -250,20 +250,22 @@ pub fn take(
 ) -> Result<Snapshot, SnapshotError> {
     let root = fs::canonicalize(worktree)
         .map_err(|e| format!("{} cannot be read: {e}", worktree.display()))?;
-    known.check(&root)?;
+    let pin = known.pin(&root)?;
     let head = git(
         &root,
+        &pin,
         &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
     )
     .ok()
     .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
     .filter(|h| crate::git::is_commit_shaped(h));
     let tree = match &head {
-        Some(_) => head_tree(&root)?,
+        Some(_) => head_tree(&root, &pin)?,
         None => BTreeMap::new(),
     };
     let listed = git(
         &root,
+        &pin,
         &[
             "ls-files",
             "-z",

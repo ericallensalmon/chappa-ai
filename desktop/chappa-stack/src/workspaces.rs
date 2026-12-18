@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use stack_core::cli::{EngineCli, Invocation};
 use stack_core::definition::{Mode, ANY_SOURCE};
-use stack_core::git::KnownRepos;
+use stack_core::git::{KnownRepos, Pin};
 use stack_core::images::ProvenanceCache;
 use stack_core::intent::ActiveRecord;
 use stack_core::planner::{BindTarget, Change, Plan, Step};
@@ -131,18 +131,20 @@ impl<'a> Git<'a> {
     /// Refuse a folder that is neither the project, a clone, nor a worktree
     /// of a clone. A worktree's `.git` file (and the item record that names
     /// the worktree) can be rewritten by whatever works there, and git
-    /// would read the config of whatever git folder it names.
-    fn guard(&self, dir: &Path) -> Result<(), String> {
-        self.known.check(dir)
+    /// would read the config of whatever git folder it names. The git
+    /// folder the check found is the one the call names, so git does not
+    /// look again.
+    fn guard(&self, dir: &Path) -> Result<Pin, String> {
+        self.known.pin(dir)
     }
 
-    fn inv(&self, dir: &Path, args: &[&str], limit: Duration) -> Invocation {
-        stack_core::git::invocation(dir, args).timeout(limit)
+    fn inv(&self, dir: &Path, pin: &Pin, args: &[&str], limit: Duration) -> Invocation {
+        stack_core::git::invocation_pinned(dir, pin, args).timeout(limit)
     }
 
     fn run(&self, dir: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
-        self.guard(dir)?;
-        match self.cli.run(&self.inv(dir, args, limit)) {
+        let pin = self.guard(dir)?;
+        match self.cli.run(&self.inv(dir, &pin, args, limit)) {
             Ok(o) if o.ok() => Ok(o.stdout),
             Ok(o) => Err(format!("`git {}` failed ({})", args.join(" "), o.summary())),
             Err(e) => Err(e.to_string()),
@@ -400,13 +402,15 @@ impl<'a> Git<'a> {
 
     /// `core.longpaths` of the clone (git's own setting; unset is off).
     pub fn long_paths(&self, clone: &Path) -> LongPaths {
-        if self.guard(clone).is_err() {
+        let Ok(pin) = self.guard(clone) else {
             return LongPaths::Unknown;
-        }
-        match self
-            .cli
-            .run(&self.inv(clone, &["config", "--get", "core.longpaths"], LOCAL_GIT))
-        {
+        };
+        match self.cli.run(&self.inv(
+            clone,
+            &pin,
+            &["config", "--get", "core.longpaths"],
+            LOCAL_GIT,
+        )) {
             Ok(o) if o.ok() => match o.stdout.trim().to_ascii_lowercase().as_str() {
                 "true" | "yes" | "on" | "1" => LongPaths::On,
                 _ => LongPaths::Off,

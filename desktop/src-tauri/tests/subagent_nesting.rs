@@ -169,6 +169,8 @@ fn parent_entry(registry: &Registry) -> u32 {
 #[test]
 fn parent_surfaces_on_rail_row_and_control_row() {
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let parent = parent_entry(&registry);
     let child = registry.reserve_id();
     registry
@@ -235,6 +237,8 @@ fn parent_surfaces_on_rail_row_and_control_row() {
 #[test]
 fn close_on_exit_closes_after_exit_with_reason_close_on_exit() {
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let closed = Arc::new(FakeClosed::default());
     registry.set_closed_broadcast(closed.clone());
     let id = registry.reserve_id();
@@ -273,6 +277,8 @@ fn close_on_exit_closes_after_exit_with_reason_close_on_exit() {
 #[test]
 fn ordinary_close_broadcasts_closed_exactly_once() {
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let closed = Arc::new(FakeClosed::default());
     registry.set_closed_broadcast(closed.clone());
     let id = parent_entry(&registry);
@@ -296,6 +302,8 @@ fn spawn_records_parent_from_explicit_then_actor_else_none() {
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     let tool = host_tool(&tools, "spawn probe");
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let projects = Projects::default();
     let records = app_lib::records::Records::default();
@@ -386,4 +394,13 @@ fn echo_tool() -> (String, Vec<String>) {
 #[cfg(windows)]
 fn echo_tool() -> (String, Vec<String>) {
     ("cmd".into(), vec!["/K".into(), "echo".into()])
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+/// The launch checks run there as in the app, which keeps its secret-scan
+/// baseline in the app-private storage installed at startup.
+fn test_scratch() -> std::path::PathBuf {
+    stack_core::gate_store::install_for_tests();
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

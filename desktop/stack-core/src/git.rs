@@ -147,15 +147,31 @@ pub fn overrides() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// Set on the command line of every git this module starts: git never
+/// takes a folder that merely looks like a bare repository (`HEAD`,
+/// `objects/`, `refs/`) as the repository while it looks for one. Whatever
+/// works in a worktree can make its folder look like that, and git would
+/// then read that folder's config. Only a git folder named on the command
+/// line (`--git-dir`, as [`Pin`] and the push path do) is taken as bare.
+///
+/// Not passed to programs that run git themselves ([`harden_child_env`]):
+/// those are handed a git folder this module already resolved, and git
+/// before 2.45 refuses even a non-bare repository's own `.git` under it.
+pub const BARE_REPOSITORY: (&str, &str) = ("safe.bareRepository", "explicit");
+
 /// The arguments that go between `git` and its subcommand: one `-c` per
-/// override, then `--no-optional-locks` (a read-only question never takes
-/// the index lock a running `git` in the same worktree may want).
+/// override and for [`BARE_REPOSITORY`], then `--no-optional-locks` (a
+/// read-only question never takes the index lock a running `git` in the
+/// same worktree may want).
 pub fn global_args() -> Vec<String> {
     let mut out = Vec::new();
     for (k, v) in overrides() {
         out.push("-c".to_string());
         out.push(format!("{k}={v}"));
     }
+    let (k, v) = BARE_REPOSITORY;
+    out.push("-c".to_string());
+    out.push(format!("{k}={v}"));
     out.push("--no-optional-locks".to_string());
     out
 }
@@ -185,6 +201,27 @@ pub fn invocation(dir: &Path, args: &[&str]) -> Invocation {
     argv.extend(global_args());
     argv.push("-C".to_string());
     argv.push(dir.display().to_string());
+    argv.extend(args.iter().map(|a| a.to_string()));
+    ENV.iter()
+        .fold(Invocation::from_argv(&argv), |inv, (k, v)| inv.env(k, v))
+}
+
+/// [`command`] pinned to the git folder and work tree of `pin`, so git does
+/// not look for a repository itself (and cannot find another one than the
+/// caller checked, whatever changed in the folder since).
+pub fn command_pinned(program: impl AsRef<OsStr>, dir: &Path, pin: &Pin) -> Command {
+    let mut cmd = command(program, dir);
+    cmd.args(pin.args());
+    cmd
+}
+
+/// [`invocation`] pinned as [`command_pinned`] is.
+pub fn invocation_pinned(dir: &Path, pin: &Pin, args: &[&str]) -> Invocation {
+    let mut argv = vec![PROGRAM.to_string()];
+    argv.extend(global_args());
+    argv.push("-C".to_string());
+    argv.push(dir.display().to_string());
+    argv.extend(pin.args().iter().map(|a| a.to_string_lossy().into_owned()));
     argv.extend(args.iter().map(|a| a.to_string()));
     ENV.iter()
         .fold(Invocation::from_argv(&argv), |inv, (k, v)| inv.env(k, v))
@@ -328,25 +365,145 @@ impl KnownRepos {
     }
 
     /// Whether git may run in `dir`: the git folder it would find there is
-    /// the project's, a clone's, or a worktree's of a clone. Walking up
-    /// from `dir` as git does, the first folder that is the project or a
-    /// clone answers yes, and the first one holding a `.git` must be a
-    /// worktree of a clone ([`check_worktree_link`]); a folder with no
-    /// `.git` anywhere above it has no repository for git to read.
+    /// the project's, a clone's, or a worktree's of a clone ([`Self::pin`]).
     pub fn check(&self, dir: &Path) -> Result<(), String> {
+        self.pin(dir).map(|_| ())
+    }
+
+    /// The git folder git may use in `dir`, checked, for every later call
+    /// to name ([`command_pinned`], [`invocation_pinned`]) rather than let
+    /// git find one again: whatever works in a worktree can rewrite its
+    /// `.git` between a check and git's own look.
+    ///
+    /// Walking up from `dir` as git does, the first folder that is the
+    /// project or a clone answers with the git folder found from there
+    /// (as the person's own repository is, unchecked), and the first one
+    /// holding a `.git` must be a worktree of a clone
+    /// ([`check_worktree_link`]) and answers with the git folder that link
+    /// names. A folder on the way that looks like a bare repository is
+    /// refused. With no `.git` anywhere above it, git is pinned to a git
+    /// folder that cannot exist, so it finds no repository at all.
+    pub fn pin(&self, dir: &Path) -> Result<Pin, String> {
         let start = resolved(dir);
         let mut at: Option<&Path> = Some(&start);
         while let Some(level) = at {
             if self.trusted.iter().any(|t| t == level) {
-                return Ok(());
+                return Ok(Pin::found_from(level));
             }
             if fs::symlink_metadata(level.join(".git")).is_ok() {
-                return check_worktree_link(level, &self.commons);
+                check_worktree_link(level, &self.commons)?;
+                let git_dir = linked_git_dir(level)
+                    .and_then(|g| fs::canonicalize(g).ok())
+                    .ok_or_else(|| {
+                        format!("{}: its git folder cannot be resolved", level.display())
+                    })?;
+                return Ok(Pin::at(git_dir, level.to_path_buf()));
+            }
+            if looks_bare(level) {
+                return Err(format!(
+                    "{} looks like a bare repository, which git would read in place of the worktree's own; git is not run there",
+                    level.display()
+                ));
             }
             at = level.parent();
         }
-        Ok(())
+        Ok(Pin::nothing())
     }
+}
+
+/// Whether `dir` has the shape git takes for a bare repository while it
+/// looks for one: a `HEAD` file and `objects` and `refs` folders.
+fn looks_bare(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+}
+
+/// The git folder and work tree a git call is pinned to (`--git-dir` and
+/// `--work-tree`), resolved once by the check that cleared the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    git_dir: PathBuf,
+    work_tree: Option<PathBuf>,
+}
+
+impl Pin {
+    fn at(git_dir: PathBuf, work_tree: PathBuf) -> Pin {
+        Pin {
+            git_dir: plain(git_dir),
+            work_tree: Some(plain(work_tree)),
+        }
+    }
+
+    /// No repository: a git folder that can never exist (see
+    /// `no_hooks_dir`), so git answers that there is none.
+    fn nothing() -> Pin {
+        Pin {
+            git_dir: no_hooks_dir().to_path_buf(),
+            work_tree: None,
+        }
+    }
+
+    /// The repository git would find from `level` (a folder the caller
+    /// trusts as it is), looking up as git does: a `.git` folder, or the
+    /// git folder a `.git` file names.
+    fn found_from(level: &Path) -> Pin {
+        let mut at: Option<&Path> = Some(level);
+        while let Some(dir) = at {
+            let dot = dir.join(".git");
+            if let Ok(meta) = fs::metadata(&dot) {
+                let git_dir = if meta.is_dir() {
+                    Some(dot)
+                } else {
+                    gitdir_of(&dot, dir)
+                };
+                if let Some(g) = git_dir.and_then(|g| fs::canonicalize(g).ok()) {
+                    return Pin::at(g, dir.to_path_buf());
+                }
+            }
+            at = dir.parent();
+        }
+        Pin::nothing()
+    }
+
+    /// The git folder.
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+
+    /// The work tree, `None` when there is no repository.
+    pub fn work_tree(&self) -> Option<&Path> {
+        self.work_tree.as_deref()
+    }
+
+    /// `--git-dir=<folder>` and `--work-tree=<folder>`, for between `git`
+    /// and its subcommand.
+    pub fn args(&self) -> Vec<std::ffi::OsString> {
+        let mut out = Vec::new();
+        let mut flag = std::ffi::OsString::from("--git-dir=");
+        flag.push(&self.git_dir);
+        out.push(flag);
+        if let Some(w) = &self.work_tree {
+            let mut flag = std::ffi::OsString::from("--work-tree=");
+            flag.push(w);
+            out.push(flag);
+        }
+        out
+    }
+}
+
+/// `p` without the Windows verbatim prefix `\\?\` that resolving a path
+/// adds there, which not every git build takes.
+fn plain(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
 }
 
 /// `p` with links and `..` resolved when it exists, else as given.
@@ -660,5 +817,110 @@ pub(crate) mod tests {
         .unwrap();
         assert!(known.check(&wt).is_err());
         assert!(known.check(&wt.join("src")).is_err());
+    }
+
+    /// The git folder a check found is the one every later call names: a
+    /// worktree whose `.git` is pointed at a git folder of its own making
+    /// after the check still has git read the checked one.
+    #[test]
+    fn a_pinned_call_reads_the_checked_git_folder_after_the_link_changes() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        repo(&project);
+        let clone = tmp.path().join("clones").join("api");
+        repo(&clone);
+        let wt = project.join(".work").join("ITEM").join("src").join("api");
+        let text = wt.display().to_string();
+        setup_git(&clone, &["worktree", "add", "-q", "-b", "item", &text]);
+        let known = KnownRepos::new(&project, std::slice::from_ref(&clone));
+        let head = |cmd: &mut Command| {
+            let out = cmd.args(["rev-parse", "HEAD"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let pin = known.pin(&wt).unwrap();
+        let checked = head(&mut command_pinned(PROGRAM, &wt, &pin));
+        assert!(is_commit_shaped(&checked), "{checked}");
+
+        // After the check: the link names a git folder of the worktree's own
+        // making, with a commit of its own.
+        let fake = tmp.path().join("fake");
+        repo(&fake);
+        fs::write(fake.join("a.txt"), "other\n").unwrap();
+        setup_git(&fake, &["commit", "-q", "-am", "other"]);
+        fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", fake.join(".git").display()),
+        )
+        .unwrap();
+        // The control: git that looks for itself reads the planted folder.
+        let planted = head(&mut command(PROGRAM, &wt));
+        assert_ne!(planted, checked, "plain git follows the new link");
+        // Pinned, it reads the folder the check found.
+        assert_eq!(head(&mut command_pinned(PROGRAM, &wt, &pin)), checked);
+        let inv = invocation_pinned(&wt, &pin, &["status"]);
+        let argv = inv.argv();
+        let git_dir = argv
+            .iter()
+            .find_map(|a| a.strip_prefix("--git-dir="))
+            .expect("the git folder is named");
+        assert!(!git_dir.contains("fake"), "{git_dir}");
+        assert!(argv.iter().any(|a| a.starts_with("--work-tree=")));
+        // And a new check refuses the planted link.
+        assert!(known.pin(&wt).is_err());
+    }
+
+    /// A worktree turned into something shaped like a bare repository
+    /// (its `.git` gone, `HEAD`, `objects` and `refs` in its place) is not
+    /// read as one: plain git adopts it, the check refuses it, and git
+    /// started here never takes it while it looks for a repository.
+    #[test]
+    fn a_worktree_made_to_look_bare_is_never_adopted() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        repo(&project);
+        let clone = tmp.path().join("clones").join("api");
+        repo(&clone);
+        let wt = project.join(".work").join("ITEM").join("src").join("api");
+        let text = wt.display().to_string();
+        setup_git(&clone, &["worktree", "add", "-q", "-b", "item", &text]);
+        let known = KnownRepos::new(&project, std::slice::from_ref(&clone));
+        known.pin(&wt).unwrap();
+
+        fs::remove_file(wt.join(".git")).unwrap();
+        setup_git(&wt, &["init", "-q", "--bare", "."]);
+        // The control: git with no setting of its own adopts it.
+        let plain = Command::new(PROGRAM)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", tmp.path().join("no-global-config"))
+            .arg("-C")
+            .arg(&wt)
+            .args(["rev-parse", "--is-bare-repository"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&plain.stdout).trim(), "true");
+
+        let err = known.pin(&wt).unwrap_err();
+        assert!(err.contains("bare repository"), "{err}");
+        let out = command(PROGRAM, &wt)
+            .args(["rev-parse", "--is-bare-repository"])
+            .output()
+            .unwrap();
+        assert_ne!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "true",
+            "git started here took the folder as a bare repository"
+        );
+        let argv = invocation(&wt, &["status"]).argv();
+        assert!(
+            argv.windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "safe.bareRepository=explicit"),
+            "{argv:?}"
+        );
     }
 }
