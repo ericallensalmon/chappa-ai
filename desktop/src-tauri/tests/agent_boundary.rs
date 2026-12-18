@@ -159,6 +159,8 @@ impl World {
             .unwrap()
             .id;
         let registry = Registry::default();
+        // Where an agent with no project and no folder starts.
+        registry.set_agent_scratch(test_scratch());
         let settings = SettingsState::default();
         std::fs::write(config.join("settings.json"), settings_json(false)).unwrap();
         settings.init(config.clone());
@@ -1192,4 +1194,13 @@ fn a_run_marker_in_a_spawn_request_is_replaced_by_the_rows_own() {
         w.registry.close(term as u32);
     }
     w.registry.close(id as u32);
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+/// The launch checks run there as in the app, which keeps its secret-scan
+/// baseline in the app-private storage installed at startup.
+fn test_scratch() -> std::path::PathBuf {
+    stack_core::gate_store::install_for_tests();
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

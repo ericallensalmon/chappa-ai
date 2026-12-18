@@ -624,6 +624,9 @@ fn the_summary_route_stores_on_a_live_run_and_refuses_an_ended_one() {
 
 /// The agents' scratch folder for this test binary: the app always sets
 /// one, and an agent with no project and no folder is not started without.
+/// The launch checks run there as in the app, which keeps its secret-scan
+/// baseline in the app-private storage installed at startup.
 fn test_scratch() -> std::path::PathBuf {
+    stack_core::gate_store::install_for_tests();
     std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

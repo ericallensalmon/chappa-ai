@@ -1441,6 +1441,9 @@ fn a_bounded_agent_cannot_start_a_terminal_record_as_the_person() {
 
 /// The agents' scratch folder for this test binary: the app always sets
 /// one, and an agent with no project and no folder is not started without.
+/// The launch checks run there as in the app, which keeps its secret-scan
+/// baseline in the app-private storage installed at startup.
 fn test_scratch() -> std::path::PathBuf {
+    stack_core::gate_store::install_for_tests();
     std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

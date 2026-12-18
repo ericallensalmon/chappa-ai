@@ -122,6 +122,9 @@ fn a_run_as_name_that_could_become_an_option_or_a_container_tool_is_not_saved() 
 
 /// The agents' scratch folder for this test binary: the app always sets
 /// one, and an agent with no project and no folder is not started without.
+/// The launch checks run there as in the app, which keeps its secret-scan
+/// baseline in the app-private storage installed at startup.
 fn test_scratch() -> std::path::PathBuf {
+    stack_core::gate_store::install_for_tests();
     std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

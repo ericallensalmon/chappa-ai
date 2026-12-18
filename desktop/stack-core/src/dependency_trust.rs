@@ -323,11 +323,7 @@ pub fn ecosystems_in_command(words: &[String]) -> BTreeSet<Ecosystem> {
             value_next = false;
             continue;
         }
-        let program = program_name(t);
-        if WRAPPERS.contains(&lower.as_str()) || WRAPPERS.contains(&program.as_str()) {
-            wrapper = Some(program);
-            continue;
-        }
+        // A wrapper's options first: `env -C dir` is not `cmd /c`.
         if let Some(w) = &wrapper {
             let option = t.trim_matches(['"', '\'']);
             if option.len() > 1 && option.starts_with('-') && !is_count(option) {
@@ -337,6 +333,11 @@ pub fn ecosystems_in_command(words: &[String]) -> BTreeSet<Ecosystem> {
             if is_count(&lower) {
                 continue;
             }
+        }
+        let program = program_name(t);
+        if WRAPPERS.contains(&lower.as_str()) || WRAPPERS.contains(&program.as_str()) {
+            wrapper = Some(program);
+            continue;
         }
         if is_assignment(&lower) {
             continue;
