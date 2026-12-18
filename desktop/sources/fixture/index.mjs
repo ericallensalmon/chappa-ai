@@ -27,6 +27,10 @@
 // change; `CHAPPA_FIXTURE_OWNER_LOG=<file>` appends each body there as one
 // JSON line (for tests).
 //
+// `--data desktop/sources/fixture/data-notices` runs "Keyring", a source
+// with no views that raises notices (`<dir>/notices.json`, re-read on every
+// poll: edit it to change or withdraw one) with a "Reload keys" action.
+//
 // `--data desktop/sources/fixture/data-health` runs "Endpoint health", an
 // Environment answer that adds to the first one's stack (`adds: {source:
 // "fixture"}`): a health section with a panel, a banner and a header
@@ -226,6 +230,7 @@ async function route(req, res, url) {
   if (get && p === "/api/attention") return send(res, 200, data("attention"));
   if (get && p === "/api/env") return send(res, 200, environment());
   if (get && p === "/api/workflows") return send(res, 200, data("workflows"));
+  if (get && p === data("manifest").notices) return send(res, 200, data("notices"));
   if (get && p === "/api/panel/validate") return send(res, 200, data("panel"));
   if (get && /^\/api\/panel\/[a-z0-9-]+$/.test(p)) {
     const name = p.slice("/api/panel/".length);

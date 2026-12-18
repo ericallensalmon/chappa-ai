@@ -29,6 +29,10 @@
 //! - **owner updates** ([`owner_updates`]): after an owning source's Work
 //!   poll, the rows a trusted overlay source adds to are posted to it when
 //!   they changed, if its manifest asks for them;
+//! - **notices** ([`notices`]): what a trusted source raises outside its
+//!   views (a refused key, an expired sign-in), cleaned, capped and
+//!   rate-limited, listed with the app's own notices for the toasts and the
+//!   notices tray;
 //! - **data-safety verdicts across restarts** ([`verdicts`]): every
 //!   Environment answer's `dataSafety` block is kept on disk, so a block
 //!   is in force from the moment the app starts, before the source is back,
@@ -53,6 +57,7 @@ pub mod issue_keys;
 pub mod labels;
 pub mod links;
 pub mod manifest;
+pub mod notices;
 pub mod owner_updates;
 pub mod start_exit;
 pub mod store;
@@ -81,6 +86,7 @@ use manifest::{
     backoff_delay, parse_manifest, trust_summary, Endpoint, Manifest, TrustSummary, ViewLayout,
     VIEW_NAMES, WORKFLOWS_POLL, WORKFLOWS_VIEW,
 };
+use notices::{NoticeDto, NoticeSet, NOTICES_POLL, NOTICES_VIEW};
 use owner_updates::{pushes_after_poll, sent_key, OverlaySide, OwnerPush, PushQueue};
 use stack_core::content_trust::{ContentSet, FileState};
 use store::{AttachedSource, SourceStore};
@@ -339,6 +345,9 @@ struct SourceState {
     retry_pending: bool,
     /// This launch is that one more start: another failed start is final.
     retried: bool,
+    /// The notices it raises now (see [`notices`]). Kept across a relaunch,
+    /// so a source that comes back saying the same thing is not shown again.
+    notices: NoticeSet,
     /// The generation whose worker is in its poll loop. Any other value
     /// (none yet, or an older generation) means nothing polls the source
     /// now: it is starting, waiting to reconnect, or its process is gone, so
@@ -1172,6 +1181,8 @@ struct Inner {
     /// the source key of the runner and who it is, for messages (see
     /// [`Sources::claim_stack_folder`]).
     served: BTreeMap<PathBuf, (String, String)>,
+    /// The app's own notices (no source, no view of their own).
+    app_notices: NoticeSet,
 }
 
 /// The managed state. Cheap to clone (an `Arc`); worker threads hold one.
@@ -1194,6 +1205,7 @@ impl Default for Sources {
                     ready_timeout: READY_TIMEOUT,
                     previews: BTreeMap::new(),
                     served: BTreeMap::new(),
+                    app_notices: NoticeSet::default(),
                 }),
                 Condvar::new(),
             )),
@@ -1347,6 +1359,58 @@ impl Sources {
 
     fn emit_sources(&self) {
         self.emit(json!({"event": "sources"}));
+    }
+
+    fn emit_notices(&self) {
+        self.emit(json!({"event": "notices"}));
+    }
+
+    // ---- notices -------------------------------------------------------------------
+
+    /// Every active notice: each trusted source's, then the app's own. A
+    /// source that is not trusted (never was, was refused, or the content it
+    /// runs changed since) lists none, whatever it answered before; its
+    /// notices are back, without a second toast, once it is trusted again.
+    /// Each names its source the way the rest of the app does.
+    pub fn notices(&self) -> Vec<NoticeDto> {
+        let inner = self.lock();
+        let labels = shown_labels(&inner);
+        let mut out = Vec::new();
+        for state in inner.sources.values() {
+            if !state.trusted || state.folder_changed || state.manifest.is_none() {
+                continue;
+            }
+            let label = labels
+                .get(&state.id)
+                .cloned()
+                .unwrap_or_else(|| raw_label(state).to_owned());
+            out.extend(
+                state
+                    .notices
+                    .dtos(Some((state.id.as_str(), label.as_str()))),
+            );
+        }
+        out.extend(inner.app_notices.dtos(None));
+        out
+    }
+
+    /// Post or update one of the app's own notices: `{id, level, title,
+    /// detail?}`, read by the same rules as a source's (plain text, capped;
+    /// no action). Shown once, again when its content changes.
+    pub fn post_app_notice(&self, notice: &Value) -> Result<(), String> {
+        let changed = self.lock().app_notices.post(notice, epoch_ms())?;
+        if changed {
+            self.emit_notices();
+        }
+        Ok(())
+    }
+
+    /// Withdraw one of the app's own notices (its toast and tray entry
+    /// clear). Nothing happens when it is not posted.
+    pub fn withdraw_app_notice(&self, id: &str) {
+        if self.lock().app_notices.withdraw(id) {
+            self.emit_notices();
+        }
     }
 
     /// App exit: every worker ends at its next step; nothing is polled again.
@@ -2437,6 +2501,14 @@ impl Sources {
             if let Some(workflows) = &manifest.workflows {
                 declared.push((WORKFLOWS_VIEW.to_owned(), workflows.clone(), WORKFLOWS_POLL));
             }
+            match &manifest.notices {
+                Some(path) => declared.push((NOTICES_VIEW.to_owned(), path.clone(), NOTICES_POLL)),
+                // A source that no longer raises notices withdraws them all
+                // (the webview hears it with the listing below).
+                None => {
+                    state.notices.clear();
+                }
+            }
             for (name, endpoint, poll) in declared {
                 let previous = state.views.remove(&name);
                 views.insert(
@@ -2554,6 +2626,7 @@ impl Sources {
         poll: Duration,
         result: Result<Value, SourceError>,
     ) -> bool {
+        let mut notices_changed = false;
         let source_id = {
             let mut inner = self.lock();
             let Some(state) = inner.sources.get_mut(key) else {
@@ -2563,6 +2636,23 @@ impl Sources {
                 return true;
             }
             let now = epoch_ms();
+            // A notices answer is read through the notice rules, and what is
+            // cached is the cleaned set, so the action path finds only the
+            // actions of notices that are shown. A source that is not
+            // trusted raises nothing, whatever it answers.
+            let result = match result {
+                Ok(payload) if payload.is_object() && view == NOTICES_VIEW => {
+                    if state.trusted {
+                        let applied = state.notices.apply(&payload, now);
+                        for why in &applied.refused {
+                            log::warn!("[sources] {}: notice left out: {why}", state.id);
+                        }
+                        notices_changed = applied.changed;
+                    }
+                    Ok(state.notices.payload())
+                }
+                other => other,
+            };
             let fresh = matches!(&result, Ok(payload) if payload.is_object());
             // An Environment answer is this source's data-safety verdict now,
             // clean or not; kept on disk for the next start.
@@ -2628,6 +2718,9 @@ impl Sources {
             self.spawn_owner_sender();
         }
         self.emit(json!({"event": "view", "source_id": source_id, "view": view}));
+        if notices_changed {
+            self.emit_notices();
+        }
         false
     }
 
@@ -4116,6 +4209,7 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         started_at: None,
         retry_pending: false,
         retried: false,
+        notices: NoticeSet::default(),
         polling: None,
     }
 }
@@ -4666,6 +4760,16 @@ pub fn list_sources(
 ) -> Result<SourcesListing, String> {
     main_window_only(&window)?;
     Ok(sources.listing())
+}
+
+/// Every active notice, for the toasts and the notices tray.
+#[tauri::command]
+pub fn list_notices(
+    window: tauri::Window,
+    sources: State<'_, Sources>,
+) -> Result<Vec<NoticeDto>, String> {
+    main_window_only(&window)?;
+    Ok(sources.notices())
 }
 
 #[tauri::command]
@@ -6465,6 +6569,142 @@ mod tests {
         sources
             .claim_stack_folder(&ws_file, "stack", "the workspace runner", &folder)
             .unwrap();
+    }
+
+    // ---- notices ---------------------------------------------------------------------
+
+    /// A source `key` that declares notices, with its notices pseudo-view
+    /// in place (as its worker sets it up), trusted or not.
+    fn put_noticing(sources: &Sources, key: &str, label: &str, trusted: bool) -> String {
+        let manifest = json!({"contract": 1, "source": {"id": key, "label": label, "version": "1"},
+                              "views": {}, "notices": "/api/notices", "actions": "/api/actions"});
+        let id = put_work(sources, key, manifest, None, trusted);
+        let mut inner = sources.lock();
+        let state = inner.sources.get_mut(key).unwrap();
+        state.views.remove("work");
+        state.views.insert(
+            NOTICES_VIEW.into(),
+            ViewState {
+                endpoint: Endpoint::named_in_payload("/api/notices").unwrap(),
+                poll: NOTICES_POLL,
+                payload: None,
+                as_of_ms: None,
+                next_due_ms: 0,
+                refreshing: true,
+                started_ms: None,
+                failures: 0,
+                last_error: None,
+            },
+        );
+        id
+    }
+
+    fn noticed(sources: &Sources, key: &str, payload: Value) {
+        assert!(!sources.apply_poll(key, 0, NOTICES_VIEW, NOTICES_POLL, Ok(payload)));
+    }
+
+    fn keys_refused() -> Value {
+        json!({"notices": [
+            {"id": "keys", "level": "error", "title": "The API key was refused", "detail": "Reload it after rotating.",
+             "action": {"kind": "endpoint", "id": "reload-keys", "label": "Reload keys", "mutates": false}},
+            {"id": "run", "level": "warn", "title": "Run this",
+             "action": {"kind": "agent", "id": "go", "label": "Go", "cwd": "/x", "prompt": "do it"}},
+        ]})
+    }
+
+    #[test]
+    fn an_untrusted_sources_notices_are_never_read() {
+        let sources = Sources::default();
+        put_noticing(&sources, "u", "Untrusted", false);
+        noticed(&sources, "u", keys_refused());
+        // Nothing was taken in, so nothing can come back later either.
+        assert!(sources.lock().sources["u"].notices.is_empty());
+        assert!(sources.notices().is_empty());
+    }
+
+    #[test]
+    fn a_source_that_loses_trust_lists_no_notices_until_trusted_again() {
+        let sources = Sources::default();
+        put_noticing(&sources, "s", "Keyring", true);
+        noticed(&sources, "s", keys_refused());
+        let listed = sources.notices();
+        assert_eq!(
+            listed.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["keys", "run"]
+        );
+        assert!(listed
+            .iter()
+            .all(|n| n.source_label == "Keyring" && n.origin == "source"));
+        let revision = listed[0].revision.clone();
+        // Refused, or the content it runs changed: not listed.
+        sources.lock().sources.get_mut("s").unwrap().trusted = false;
+        assert!(sources.notices().is_empty());
+        sources.lock().sources.get_mut("s").unwrap().trusted = true;
+        sources.lock().sources.get_mut("s").unwrap().folder_changed = true;
+        assert!(sources.notices().is_empty());
+        // Trusted again: the same notices, the same revisions (no second toast).
+        sources.lock().sources.get_mut("s").unwrap().folder_changed = false;
+        assert_eq!(sources.notices()[0].revision, revision);
+    }
+
+    #[test]
+    fn a_notices_action_runs_through_the_source_action_path_and_only_if_shown() {
+        let sources = Sources::default();
+        let id = put_noticing(&sources, "s", "Keyring", true);
+        noticed(&sources, "s", keys_refused());
+        let ids = |key: Option<&str>| -> Vec<String> {
+            sources
+                .actions(&id, NOTICES_VIEW, key, &[], &[])
+                .unwrap()
+                .iter()
+                .map(|a| a.action.id().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(Some("keys")), ["reload-keys"]);
+        // An agent action was dropped from the notice: not offered, not runnable.
+        assert!(ids(Some("run")).is_empty());
+        assert!(sources
+            .action_for_call(&id, NOTICES_VIEW, Some("run"), "go")
+            .is_err());
+        let (action, _, target) = sources
+            .action_for_call(&id, NOTICES_VIEW, Some("keys"), "reload-keys")
+            .unwrap();
+        assert_eq!(action.label(), "Reload keys");
+        assert_eq!(
+            target.body(NOTICES_VIEW, Some("keys")),
+            json!({"view": "notices", "key": "keys"})
+        );
+        // Withdrawn: its action goes with it.
+        noticed(&sources, "s", json!({"notices": []}));
+        assert!(sources
+            .action_for_call(&id, NOTICES_VIEW, Some("keys"), "reload-keys")
+            .is_err());
+        assert!(sources.notices().is_empty());
+    }
+
+    #[test]
+    fn the_apps_own_notices_are_listed_beside_the_sources() {
+        let sources = Sources::default();
+        put_noticing(&sources, "s", "Keyring", true);
+        noticed(&sources, "s", keys_refused());
+        sources
+            .post_app_notice(&json!({"id": "lockfile", "level": "info", "title": "The lockfile changed after a pull"}))
+            .unwrap();
+        let listed = sources.notices();
+        let app = listed.last().unwrap();
+        assert_eq!(
+            (
+                app.uid.as_str(),
+                app.origin.as_str(),
+                app.source_id.as_ref()
+            ),
+            ("app:lockfile", "app", None)
+        );
+        sources.withdraw_app_notice("lockfile");
+        assert!(sources.notices().iter().all(|n| n.origin == "source"));
+        assert!(sources
+            .post_app_notice(&json!({"id": "", "title": "x"}))
+            .is_err());
     }
 }
 

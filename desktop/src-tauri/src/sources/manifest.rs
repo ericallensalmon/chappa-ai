@@ -310,6 +310,10 @@ pub struct Manifest {
     /// one changes (`{source, key, item}`), so it sees a tracker's status
     /// move without waiting for the next action.
     pub owner_updates: Option<Endpoint>,
+    /// Where the source lists the notices it raises now (see
+    /// [`super::notices`]). Part of what the user trusts: a source that
+    /// starts raising notices asks again.
+    pub notices: Option<Endpoint>,
     /// Where this source's keys link from other rows' text: a pattern that
     /// finds them and the URL each opens, on one of `link_hosts`.
     pub issue_keys: Option<IssueKeys>,
@@ -514,6 +518,7 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
         roots,
         item_actions: parse_item_actions(obj.get("itemActions"))?,
         owner_updates: optional("ownerUpdates")?,
+        notices: optional("notices")?,
         gateway_ports: optional("gatewayPorts")?,
         issue_keys: parse_issue_keys(obj.get("issueKeys"), &link_hosts)?,
         link_hosts,
@@ -753,6 +758,8 @@ pub struct TrustSummary {
     /// It is sent the rows of other sources' items it adds to, whenever one
     /// changes.
     pub owner_updates: bool,
+    /// It may raise notices: a toast and an entry in the notices tray.
+    pub notices: bool,
     /// What in other rows' text it turns into links, and where they open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_keys: Option<IssueKeysSummary>,
@@ -817,6 +824,8 @@ pub struct SourceContent {
     #[serde(default)]
     pub owner_updates: bool,
     #[serde(default)]
+    pub notices: bool,
+    #[serde(default)]
     pub issue_keys: Option<IssueKeysSummary>,
     /// How it was held ([`super::guard::Hold::tag`]), with its trust folder.
     #[serde(default)]
@@ -833,6 +842,7 @@ impl SourceContent {
             actions: t.actions.clone(),
             item_actions: t.item_actions.clone(),
             owner_updates: t.owner_updates,
+            notices: t.notices,
             issue_keys: t.issue_keys.clone(),
             hold: t.hold.as_ref().map(|h| h.tag.clone()),
         }
@@ -1025,15 +1035,24 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         ),
         None => String::new(),
     };
+    // Raising notices puts the source's words in front of the person
+    // outside its views: starting to, or moving where they are read from,
+    // asks again. Left out when it raises none, so every hash trusted
+    // before keeps its form.
+    let notices = match &manifest.notices {
+        Some(path) => format!(",\"notices\":{}", Value::String(path.path().to_owned())),
+        None => String::new(),
+    };
     format!(
-        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}}}",
+        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}{}}}",
         Value::String(manifest.id.clone()),
         list(&hosts),
         list(&roots),
         list(&view_names),
         item_actions,
         owner_updates,
-        issue_keys
+        issue_keys,
+        notices
     )
 }
 
@@ -1089,6 +1108,7 @@ pub fn trust_summary(manifest: &Manifest) -> TrustSummary {
             })
             .collect(),
         owner_updates: manifest.owner_updates.is_some(),
+        notices: manifest.notices.is_some(),
         issue_keys: manifest.issue_keys.as_ref().map(|k| IssueKeysSummary {
             pattern: k.pattern.clone(),
             url: k.url.clone(),
@@ -1965,6 +1985,51 @@ mod tests {
         ] {
             let mut v = base.clone();
             v["ownerUpdates"] = bad.clone();
+            assert!(
+                matches!(parse_manifest(&v), Err(ManifestError::Invalid(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn raising_notices_is_a_declared_path_and_part_of_what_trust_covers() {
+        let base = json!({"contract": 1, "source": {"id": "kr", "label": "Keys", "version": "1"}, "views": {"work": {"list": "/api/work"}}});
+        let plain = parse_manifest(&base).unwrap();
+        assert!(plain.notices.is_none());
+        assert!(!trust_summary(&plain).notices);
+        assert!(
+            !canonical_trust_json(&plain).contains("notices"),
+            "a source without notices keeps its old canonical form"
+        );
+        let mut v = base.clone();
+        v["notices"] = json!("/api/notices");
+        let raising = parse_manifest(&v).unwrap();
+        assert_eq!(raising.notices.as_ref().unwrap().path(), "/api/notices");
+        assert!(trust_summary(&raising).notices);
+        assert!(SourceContent::of(&trust_summary(&raising)).notices);
+        assert!(
+            canonical_trust_json(&raising)
+                .ends_with(r#","views":["work"],"notices":"/api/notices"}"#),
+            "{}",
+            canonical_trust_json(&raising)
+        );
+        // Starting to raise notices, or moving them, asks again.
+        assert_ne!(trust_hash(&raising), trust_hash(&plain));
+        let mut moved = v.clone();
+        moved["notices"] = json!("/api/alerts");
+        assert_ne!(
+            trust_hash(&parse_manifest(&moved).unwrap()),
+            trust_hash(&raising)
+        );
+        for bad in [
+            json!("http://10.0.0.5/n"),
+            json!("n"),
+            json!("/a/../b"),
+            json!(true),
+        ] {
+            let mut v = base.clone();
+            v["notices"] = bad.clone();
             assert!(
                 matches!(parse_manifest(&v), Err(ManifestError::Invalid(_))),
                 "{bad}"

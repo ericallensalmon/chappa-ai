@@ -626,6 +626,21 @@ exports[`built-in Dark draws what the literal colours drew > every injected styl
 .chappa-frozen-strip.expanded .chappa-frozen-summary{display:block;}
 .chappa-frozen-strip-start{border:1px solid #262a31;border-radius:4px;background:#16181d;color:#d6d8dc;font:12px system-ui,sans-serif;cursor:pointer;padding:2px 8px;}
 .chappa-frozen-strip-start:hover{background:#1d232b;}",
+  ".chappa-notice-stack{display:flex;flex-direction:column;gap:6px;}
+.chappa-notice-stack:empty{display:none;}
+.chappa-notice{box-sizing:border-box;background:#1b1d21;border:1px solid #1c1f24;border-left:3px solid #5ea6ff;border-radius:6px;padding:7px 10px;color:#d6d8dc;font:12px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.5);}
+.chappa-notice[data-level="warn"]{border-left-color:#f0b429;}
+.chappa-notice[data-level="error"]{border-left-color:#f85149;}
+.chappa-notice-from{font:11px ui-monospace,monospace;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chappa-notice-title{font-weight:600;margin-top:2px;overflow-wrap:anywhere;}
+.chappa-notice-detail{color:#8b949e;margin-top:2px;white-space:pre-line;overflow-wrap:anywhere;}
+.chappa-notice-buttons{display:flex;gap:6px;justify-content:flex-end;margin-top:6px;}
+.chappa-notice-buttons button{border:1px solid #262a31;border-radius:4px;background:#16181d;color:#d6d8dc;font:11px system-ui,sans-serif;cursor:pointer;padding:2px 8px;}
+.chappa-notice-buttons button:hover{background:#1d2127;}
+.chappa-notice-buttons button:disabled{cursor:default;color:#6b7280;}
+.chappa-notice-tray{flex:none;border-bottom:1px solid #1c1f24;padding:6px;display:flex;flex-direction:column;gap:6px;max-height:45%;overflow-y:auto;}
+.chappa-notice-tray-title{font:11px ui-monospace,monospace;color:#6b7280;letter-spacing:.06em;padding:2px 2px 0;}
+.chappa-notice-tray .chappa-notice{box-shadow:none;}",
   ".chappa-panel-host.chappa-source-view{display:none;}
 .chappa-panel-host.chappa-source-view.active{display:flex;flex-direction:column;outline:none;background:#0d0e10;}
 .chappa-sv-header{flex:none;display:flex;align-items:center;gap:10px;padding:8px 20px 8px 14px;border-bottom:1px solid #1c1f24;min-width:0;}

@@ -1,0 +1,8 @@
+{
+  "contract": 1,
+  "source": { "id": "keyring", "label": "Keyring", "version": "0.1.0" },
+  "views": {},
+  "notices": "/api/notices",
+  "actions": "/api/actions",
+  "linkHosts": ["registry.example"]
+}

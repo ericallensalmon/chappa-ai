@@ -69,6 +69,8 @@ import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock }
 import { chooseStartFolder, exposedRefusal, offerExposedStart, rememberFolder, rememberedFolder } from "./start_folder";
 import { NotifyBanners } from "./notify_banners";
 import { NotifyDrawer } from "./notify_drawer";
+import { NoticesController, type Notice } from "./notices";
+import { actionButtonState, outcomeText, runAction } from "./source_actions";
 import { StatsStore, statsChip, statsTooltip } from "./stats";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
 import { ScratchpadsSection, type ScratchpadsApi } from "./scratchpads_section";
@@ -1977,6 +1979,9 @@ export class App {
   private readonly center: NotifyCenter;
   /** Bottom-right in-app banner stack (the focused-window osNotify surface). */
   private readonly banners: NotifyBanners;
+  /** Source and app notices: their toasts and the tray in the drawer. */
+  private readonly notices: NoticesController;
+  private unsubscribeNotices: (() => void) | null = null;
   /** The rail-footer bell (next to the gear) + its unread count chip. */
   private readonly bellBtn: HTMLButtonElement;
   private readonly bellCount: HTMLElement;
@@ -2760,6 +2765,15 @@ export class App {
       projectLabel: (id) => this.projectLabel(id),
     });
     this.unsubscribeCenter = this.center.subscribe(() => this.updateBellBadge());
+    // Notices are read again whenever the sources listing moves (every
+    // `term://sources` event reloads it, a `notices` one included): a
+    // source raising, changing or withdrawing one, or losing its trust.
+    this.notices = new NoticesController({
+      list: async () => (ipc.inTauri() ? ipc.listNotices() : []),
+      runAction: (n) => this.runNoticeAction(n),
+      container: this.toasts,
+    });
+    this.unsubscribeNotices = this.sources.subscribe?.(() => void this.notices.refresh()) ?? null;
     this.brokerAsks = opts.brokerAsks ?? appBrokerAsks;
     const offNew = this.brokerAsks.onNew((ask) => this.noteBrokerAsk(ask));
     // The waiting calls are Needs you rows: the list changing repaints it.
@@ -2958,6 +2972,7 @@ export class App {
     this.viewsData.start();
     void this.sources.load();
     void this.sources.listen();
+    void this.notices.refresh();
     void this.startDataSafety();
     this.restoreNav();
     void this.offerResumeAll();
@@ -4099,6 +4114,9 @@ export class App {
     this.banners.dispose();
     this.drawer?.dispose();
     this.drawer = null;
+    this.unsubscribeNotices?.();
+    this.unsubscribeNotices = null;
+    this.notices.dispose();
     this.unsubscribeCenter?.();
     this.unsubscribeCenter = null;
     this.unsubscribeBroker?.();
@@ -4866,6 +4884,9 @@ export class App {
         // press would dismiss on mousedown and re-open on the same click
         // (the ▾-menu trap).
         anchors: [this.bellBtn],
+        // Active notices sit above the history, so a dismissed toast can
+        // still be found while its notice holds.
+        tray: this.notices.tray,
       });
     }
     return this.drawer;
@@ -6168,6 +6189,33 @@ export class App {
       title,
       body,
     });
+  }
+
+  /** A notice's one action, run exactly as the same action on a view: the
+   *  source's current verdict, its confirm (naming the source), then the
+   *  outcome said. */
+  private async runNoticeAction(n: Notice): Promise<void> {
+    const action = n.action;
+    if (n.origin !== "source" || !n.sourceId || !action) return;
+    try {
+      const entries = await ipc.sourceActions(n.sourceId, "notices", n.id);
+      const entry = entries.find((e) => e.action.id === action.id);
+      if (!entry) {
+        this.showToast(`${action.label}: the source no longer offers it.`, "error");
+        return;
+      }
+      const state = actionButtonState(entry);
+      if (state.hidden || state.disabled) {
+        this.showToast(`${action.label}: ${state.title}`, "error");
+        return;
+      }
+      const outcome = await runAction(n.sourceId, n.sourceLabel, "notices", n.id, entry);
+      if (!outcome) return;
+      const text = outcomeText(outcome);
+      if (text) this.showToast(text, outcome.kind === "uncertain" ? "error" : "info");
+    } catch (e) {
+      this.showToast(`${action.label}: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
   }
 
   /** A transient bottom-left toast (the close verification when it
