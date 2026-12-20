@@ -1182,6 +1182,28 @@ a_nested_repositorys_instruction_files_are_in_the_prompt_under_its_path
 a_cancelled_check_refuses_the_start_and_trusts_nothing
 concurrent_starts_of_one_folder_share_one_check
 the_check_time_limit_changes_only_with_the_key
+# Every agent tool the app launches has its auto-run files in the same
+# trust: opencode's settings and plugins, codex's settings, the editors'
+# server lists, each tool's folders; servers, plugins, hooks and notify
+# commands are shown as cards, and a change to any of it asks again. A
+# link inside an agent folder is covered by the bytes it points at in the
+# repository; one leading out of it, or to a folder nothing else covers,
+# refuses the folder.
+an_opencode_plugin_and_server_are_in_the_agent_set
+a_codex_server_and_notify_command_are_in_the_agent_set
+editor_server_lists_and_hooks_are_in_the_agent_set
+every_listed_file_of_every_agent_tool_is_in_the_agent_set
+instruction_files_named_by_tool_settings_are_covered
+a_planted_opencode_plugin_blocks_an_agent_and_asks_again_on_change
+an_opencode_json_server_blocks_an_agent_and_asks_again_on_change
+a_codex_server_config_blocks_an_agent_and_asks_again_on_change
+a_vscode_mcp_server_blocks_an_agent_and_asks_again_on_change
+every_agent_tool_type_has_its_auto_run_files_listed
+a_linked_skill_script_is_covered_by_the_bytes_it_points_at @unix
+a_link_out_of_the_repository_refuses_the_agent_set @unix
+a_link_to_a_folder_is_not_followed @unix
+a_linked_skill_script_asks_again_when_the_linked_file_changes @unix
+a_link_out_of_the_repository_refuses_the_agent_files_trust @unix
 # A contained agent's change that touches auto-run files or CI workflows is
 # named at the top of its push review.
 auto_run_paths_are_recognised_in_a_change
