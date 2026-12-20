@@ -533,7 +533,9 @@ impl HashParts {
 /// (with or without the permission lists) is the state's for a parsed one.
 pub fn text_matches(kind: FileKind, state: &ConfigState, text: &str) -> bool {
     match state {
-        ConfigState::Whole { sha256, bytes } | ConfigState::Raw { sha256, bytes, .. } => {
+        ConfigState::Whole { sha256, bytes }
+        | ConfigState::Raw { sha256, bytes, .. }
+        | ConfigState::Link { sha256, bytes, .. } => {
             *bytes == text.len() as u64 && sha256_hex(text.as_bytes()) == *sha256
         }
         ConfigState::Read { canonical: want } => {
