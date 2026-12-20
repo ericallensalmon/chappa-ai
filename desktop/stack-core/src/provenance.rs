@@ -143,6 +143,12 @@ pub trait GitFacts {
     fn dirty_hash(&self, repo: &Path) -> Result<Option<String>, GitError>;
     /// Whether `sha` names a commit in this repo.
     fn commit_exists(&self, repo: &Path, sha: &str) -> Result<bool, GitError>;
+    /// The same facts with every git call pinned to `pin`'s git folder and
+    /// work tree ([`crate::git::Pin`]), for a caller that checked that
+    /// folder; `None` when these facts do not run git.
+    fn pinned<'a>(&'a self, _pin: &crate::git::Pin) -> Option<Box<dyn GitFacts + 'a>> {
+        None
+    }
 }
 
 /// `git` on PATH (or a given program), run argv-only with `-C <repo>`.
@@ -165,15 +171,24 @@ struct Output {
     stderr: String,
 }
 
-impl GitCli {
+/// git on `program`, argv-only with `-C <repo>`, pinned to `pin`'s git
+/// folder when there is one.
+#[derive(Clone, Copy)]
+struct Runner<'a> {
+    program: &'a Path,
+    pin: Option<&'a crate::git::Pin>,
+}
+
+impl Runner<'_> {
     fn run(&self, repo: &Path, args: &[&str]) -> Result<Output, GitError> {
-        let out = crate::git::command(&self.program, repo)
-            .args(args)
-            .output()
-            .map_err(|source| GitError::Spawn {
-                program: self.program.clone(),
-                source,
-            })?;
+        let mut cmd = match self.pin {
+            Some(pin) => crate::git::command_pinned(self.program, repo, pin),
+            None => crate::git::command(self.program, repo),
+        };
+        let out = cmd.args(args).output().map_err(|source| GitError::Spawn {
+            program: self.program.to_path_buf(),
+            source,
+        })?;
         let args_owned = || args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let stdout =
             String::from_utf8(out.stdout).map_err(|_| GitError::NotUtf8 { args: args_owned() })?;
@@ -199,11 +214,35 @@ impl GitCli {
     }
 }
 
+impl GitCli {
+    fn runner(&self) -> Runner<'_> {
+        Runner {
+            program: &self.program,
+            pin: None,
+        }
+    }
+}
+
+/// [`GitCli`] with every call pinned to one git folder.
+struct PinnedGitCli<'a> {
+    program: &'a Path,
+    pin: crate::git::Pin,
+}
+
+impl PinnedGitCli<'_> {
+    fn runner(&self) -> Runner<'_> {
+        Runner {
+            program: self.program,
+            pin: Some(&self.pin),
+        }
+    }
+}
+
 fn is_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-impl GitFacts for GitCli {
+impl Runner<'_> {
     fn head_commit(&self, repo: &Path) -> Result<String, GitError> {
         let args = ["rev-parse", "HEAD"];
         let out = self.run_ok(repo, &args)?.trim().to_string();
@@ -282,6 +321,48 @@ impl GitFacts for GitCli {
                 stderr: out.stderr.trim().to_string(),
             }),
         }
+    }
+}
+
+impl GitFacts for GitCli {
+    fn head_commit(&self, repo: &Path) -> Result<String, GitError> {
+        self.runner().head_commit(repo)
+    }
+    fn current_branch(&self, repo: &Path) -> Result<Option<String>, GitError> {
+        self.runner().current_branch(repo)
+    }
+    fn count_between(&self, repo: &Path, from: &str, to: &str) -> Result<u32, GitError> {
+        self.runner().count_between(repo, from, to)
+    }
+    fn dirty_hash(&self, repo: &Path) -> Result<Option<String>, GitError> {
+        self.runner().dirty_hash(repo)
+    }
+    fn commit_exists(&self, repo: &Path, sha: &str) -> Result<bool, GitError> {
+        self.runner().commit_exists(repo, sha)
+    }
+    fn pinned<'a>(&'a self, pin: &crate::git::Pin) -> Option<Box<dyn GitFacts + 'a>> {
+        Some(Box::new(PinnedGitCli {
+            program: &self.program,
+            pin: pin.clone(),
+        }))
+    }
+}
+
+impl GitFacts for PinnedGitCli<'_> {
+    fn head_commit(&self, repo: &Path) -> Result<String, GitError> {
+        self.runner().head_commit(repo)
+    }
+    fn current_branch(&self, repo: &Path) -> Result<Option<String>, GitError> {
+        self.runner().current_branch(repo)
+    }
+    fn count_between(&self, repo: &Path, from: &str, to: &str) -> Result<u32, GitError> {
+        self.runner().count_between(repo, from, to)
+    }
+    fn dirty_hash(&self, repo: &Path) -> Result<Option<String>, GitError> {
+        self.runner().dirty_hash(repo)
+    }
+    fn commit_exists(&self, repo: &Path, sha: &str) -> Result<bool, GitError> {
+        self.runner().commit_exists(repo, sha)
     }
 }
 

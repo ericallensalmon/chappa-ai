@@ -2307,6 +2307,7 @@ pub fn spawn_agent_with(
         host,
         req.start_in_home,
         crate::start_folder::home_dir().as_deref(),
+        &private,
     ) {
         return Err(why);
     }

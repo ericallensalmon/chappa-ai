@@ -215,6 +215,8 @@ fn world() -> World {
         Coordination::in_memory().unwrap(),
     );
     let registry = Registry::default();
+    // Where an agent with no project and no folder starts.
+    registry.set_agent_scratch(test_scratch());
     registry.set_run_recorder(Arc::new(records.clone()));
     let tools = AgentToolsState::with_path(dir.path().join("agent_tools.json"));
     World {
@@ -1148,4 +1150,13 @@ fn the_session_hooks_reports_reach_the_record_and_a_lost_one_is_made_good() {
     );
     assert_eq!(status, 400, "{body}");
     w.registry.close(term as u32);
+}
+
+/// The agents' scratch folder for this test binary: the app always sets
+/// one, and an agent with no project and no folder is not started without.
+/// The launch checks run there as in the app, which keeps its secret-scan
+/// baseline in the app-private storage installed at startup.
+fn test_scratch() -> std::path::PathBuf {
+    stack_core::gate_store::install_for_tests();
+    std::env::temp_dir().join(format!("chappa-test-agents-{}", std::process::id()))
 }

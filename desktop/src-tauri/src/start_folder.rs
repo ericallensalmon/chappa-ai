@@ -13,9 +13,10 @@
 //!   caller of the control surface, person token included, keeps the rule
 //!   that a named folder lies inside an open project (the token is readable
 //!   by anything running as the person).
-//! - **Any agent** whose folder would be the home folder or a root is
-//!   refused ([`exposed_refusal`]) unless the person confirmed exactly that
-//!   in the app's own dialog. The control surface and agents cannot
+//! - **Any agent** whose folder would be the home folder, a root, or a
+//!   folder holding the home folder or one of the app's own folders (the
+//!   users folder, say) is refused ([`exposed_refusal`]) unless the person
+//!   confirmed exactly that in the app's own dialog. The control surface and agents cannot
 //!   confirm: a spawn there that would start in home or a root is refused
 //!   with the reason, and is free to name a narrower folder.
 //!
@@ -37,6 +38,11 @@ pub enum Exposed {
     Home,
     /// The root of a drive, a share or the filesystem.
     Root,
+    /// A folder that holds the home folder (the users folder, say).
+    AboveHome,
+    /// A folder that is or holds one of the app's own folders (its
+    /// settings, token and stores).
+    HoldsPrivate,
 }
 
 /// The person's home folder, from the environment the app was started with.
@@ -47,18 +53,29 @@ pub fn home_dir() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// Whether `dir` is the home folder or a root. Compared as both resolve
-/// (a symlinked or differently spelled home is still home); a folder
-/// inside home is not exposed.
-pub fn exposed(dir: &Path, home: Option<&Path>) -> Option<Exposed> {
+/// Whether `dir` is the home folder, a root, a folder holding the home
+/// folder, or one that is or holds one of the app's `private` folders: an
+/// agent started there reaches all of it. Compared as both resolve (a
+/// symlinked or differently spelled home is still home); a folder inside
+/// home is not exposed.
+pub fn exposed(dir: &Path, home: Option<&Path>, private: &[PathBuf]) -> Option<Exposed> {
     let resolved = resolve_best_effort(dir);
     if resolved.parent().is_none() && resolved.has_root() {
         return Some(Exposed::Root);
     }
-    let home = resolve_best_effort(home?);
-    let same = same_or_inside(&home, &resolved, CASE_INSENSITIVE)
-        && same_or_inside(&resolved, &home, CASE_INSENSITIVE);
-    same.then_some(Exposed::Home)
+    if let Some(home) = home.map(resolve_best_effort) {
+        if same_or_inside(&resolved, &home, CASE_INSENSITIVE) {
+            return Some(if same_or_inside(&home, &resolved, CASE_INSENSITIVE) {
+                Exposed::Home
+            } else {
+                Exposed::AboveHome
+            });
+        }
+    }
+    private
+        .iter()
+        .any(|p| same_or_inside(&resolved, &resolve_best_effort(p), CASE_INSENSITIVE))
+        .then_some(Exposed::HoldsPrivate)
 }
 
 /// Whether `a` and `b` name the same folder, as both resolve.
@@ -68,12 +85,15 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The refusal for an agent about to start in `dir`, `None` when `dir` is
-/// narrower than home and not a root.
-pub fn exposed_refusal(dir: &Path, home: Option<&Path>) -> Option<String> {
+/// narrower than home, not a root and holds none of the app's `private`
+/// folders.
+pub fn exposed_refusal(dir: &Path, home: Option<&Path>, private: &[PathBuf]) -> Option<String> {
     let shown = display(dir);
-    let what = match exposed(dir, home)? {
+    let what = match exposed(dir, home, private)? {
         Exposed::Home => format!("your home folder ({shown})"),
         Exposed::Root => format!("the root of {shown}"),
+        Exposed::AboveHome => format!("{shown}, which holds your home folder"),
+        Exposed::HoldsPrivate => format!("{shown}, which holds the app's own data"),
     };
     Some(format!(
         "{EXPOSED_LEAD}{what} and could reach everything in it; choose a narrower folder for it, \
@@ -82,8 +102,9 @@ pub fn exposed_refusal(dir: &Path, home: Option<&Path>) -> Option<String> {
 }
 
 /// Whether an agent about to start in `folder` is refused: a host agent in
-/// the home folder or at a root, unless the person `confirmed` exactly that
-/// in the app. A container agent reads the container's folder, not this
+/// the home folder, at a root, or in a folder holding home or one of the
+/// app's `private` folders, unless the person `confirmed` exactly that in
+/// the app. A container agent reads the container's folder, not this
 /// one; no folder at all is the pty's own default, which the spawn path
 /// replaces with the scratch folder wherever the app set one.
 pub fn start_refusal(
@@ -91,11 +112,12 @@ pub fn start_refusal(
     host: bool,
     confirmed: bool,
     home: Option<&Path>,
+    private: &[PathBuf],
 ) -> Option<String> {
     if !host || confirmed {
         return None;
     }
-    exposed_refusal(folder?, home)
+    exposed_refusal(folder?, home, private)
 }
 
 /// A folder the person named for a workspace agent: absolute, without
@@ -179,25 +201,66 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let inside = home.path().join("code");
         std::fs::create_dir(&inside).unwrap();
-        let why = exposed_refusal(home.path(), Some(home.path())).expect("home is refused");
+        let why = exposed_refusal(home.path(), Some(home.path()), &[]).expect("home is refused");
         assert!(why.starts_with(EXPOSED_LEAD), "{why}");
         assert!(why.contains("your home folder"), "{why}");
-        assert_eq!(exposed(home.path(), Some(home.path())), Some(Exposed::Home));
+        assert_eq!(
+            exposed(home.path(), Some(home.path()), &[]),
+            Some(Exposed::Home)
+        );
         // Spelled with a trailing separator or a `.`: still home.
         let dotted = home.path().join(".");
-        assert_eq!(exposed(&dotted, Some(home.path())), Some(Exposed::Home));
-        assert_eq!(exposed(&inside, Some(home.path())), None);
-        assert_eq!(exposed_refusal(&inside, Some(home.path())), None);
+        assert_eq!(
+            exposed(&dotted, Some(home.path()), &[]),
+            Some(Exposed::Home)
+        );
+        assert_eq!(exposed(&inside, Some(home.path()), &[]), None);
+        assert_eq!(exposed_refusal(&inside, Some(home.path()), &[]), None);
 
         let root = if cfg!(windows) {
             PathBuf::from(r"C:\")
         } else {
             PathBuf::from("/")
         };
-        assert_eq!(exposed(&root, None), Some(Exposed::Root));
-        let why = exposed_refusal(&root, Some(home.path())).expect("a root is refused");
+        assert_eq!(exposed(&root, None, &[]), Some(Exposed::Root));
+        let why = exposed_refusal(&root, Some(home.path()), &[]).expect("a root is refused");
         assert!(why.starts_with(EXPOSED_LEAD), "{why}");
         assert!(why.contains("the root of"), "{why}");
+    }
+
+    /// A folder that holds the home folder (the users folder, say) or one of
+    /// the app's own folders reaches all of it: refused with the lead the
+    /// app's dialog keys on, as home is. A folder beside them is not.
+    #[test]
+    fn an_agent_in_a_folder_holding_home_or_the_apps_folders_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let users = base.path().join("users");
+        let home = users.join("person");
+        let data = base.path().join("app").join("data");
+        let beside = base.path().join("work");
+        for d in [&home, &data, &beside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let private = vec![data.clone()];
+        let h = Some(home.as_path());
+        assert_eq!(exposed(&users, h, &private), Some(Exposed::AboveHome));
+        assert_eq!(exposed(base.path(), h, &private), Some(Exposed::AboveHome));
+        assert_eq!(
+            exposed(&base.path().join("app"), h, &private),
+            Some(Exposed::HoldsPrivate)
+        );
+        assert_eq!(exposed(&data, h, &private), Some(Exposed::HoldsPrivate));
+        assert_eq!(exposed(&beside, h, &private), None);
+        assert_eq!(exposed(&home.join("code"), h, &private), None);
+        for dir in [&users, &base.path().join("app")] {
+            let why =
+                start_refusal(Some(dir.as_path()), true, false, h, &private).expect("refused");
+            assert!(why.starts_with(EXPOSED_LEAD), "{why}");
+            assert_eq!(
+                start_refusal(Some(dir.as_path()), true, true, h, &private),
+                None
+            );
+        }
     }
 
     /// Only the person's confirmation in the app lets a host agent start in
@@ -206,11 +269,11 @@ mod tests {
     fn only_the_persons_confirmation_starts_an_agent_in_home() {
         let home = tempfile::tempdir().unwrap();
         let h = Some(home.path());
-        let refused = start_refusal(Some(home.path()), true, false, h).expect("refused");
+        let refused = start_refusal(Some(home.path()), true, false, h, &[]).expect("refused");
         assert!(refused.starts_with(EXPOSED_LEAD), "{refused}");
-        assert_eq!(start_refusal(Some(home.path()), true, true, h), None);
-        assert_eq!(start_refusal(Some(home.path()), false, false, h), None);
-        assert_eq!(start_refusal(None, true, false, h), None);
+        assert_eq!(start_refusal(Some(home.path()), true, true, h, &[]), None);
+        assert_eq!(start_refusal(Some(home.path()), false, false, h, &[]), None);
+        assert_eq!(start_refusal(None, true, false, h, &[]), None);
     }
 
     /// A workspace agent's folder may be anything that exists, except a
