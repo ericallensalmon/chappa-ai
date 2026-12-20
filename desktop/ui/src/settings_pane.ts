@@ -38,6 +38,7 @@ import { CredentialsSection } from "./credentials_section";
 import { ForgesSection, type ForgesApi } from "./forges_section";
 import type { BrokerApi } from "./broker_api";
 import { TimersSection } from "./timers_section";
+import { ChannelSection, type ChannelApi } from "./channel_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
@@ -230,6 +231,10 @@ export interface SettingsPaneOptions {
   /** The app's version and build commit (About tab). Defaults to the app's
    *  command; tests inject one. */
   buildInfo?: () => Promise<BuildInfo>;
+  /** The installed app or a test build, and the test build's copy of the
+   *  installed app's state (About tab). Defaults to the app's commands;
+   *  tests inject one. */
+  channel?: ChannelApi;
   /** The theme files and branding behind the Appearance and About tabs.
    *  Defaults to the app-wide catalogue; tests inject one. */
   themeCatalog?: ThemeCatalogStore;
@@ -993,7 +998,9 @@ export class SettingsPane {
         versionText.textContent = "unknown";
       });
     this.brandingCard = new BrandingCard(opts.themeCatalog);
-    this.panels.get("about")!.append(this.brandingCard.element, version.element, diagnostics.element);
+    const about = this.panels.get("about")!;
+    about.append(this.brandingCard.element, version.element, diagnostics.element);
+    new ChannelSection((el) => about.insertBefore(el, diagnostics.element), opts.channel);
 
     const column = document.createElement("div");
     column.className = "chappa-settings-column";

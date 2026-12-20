@@ -1172,7 +1172,18 @@ pub fn platform_shell_profiles() -> Vec<ShellProfile> {
 pub struct SettingsStore {
     path: PathBuf,
     settings: Settings,
+    /// Why the file must not be rewritten: it was written in a newer format
+    /// than this build's. Every change is then refused.
+    load_error: Option<String>,
 }
+
+/// The settings file's format, written into it as `formatVersion`. A file
+/// with a higher one came from a newer build: this one reads what it can
+/// but never rewrites it (see [`SettingsStore::new`]).
+pub const SETTINGS_FORMAT: u64 = 1;
+
+/// The key the format is kept under.
+pub const FORMAT_KEY: &str = "formatVersion";
 
 impl SettingsStore {
     /// `path` is the settings.json location (injected for tests). A missing,
@@ -1189,6 +1200,10 @@ impl SettingsStore {
             .as_ref()
             .map(|v| v.get("shellProfiles").is_none())
             .unwrap_or(true);
+        let format = parsed
+            .as_ref()
+            .and_then(|v| v.get(FORMAT_KEY))
+            .map(|v| v.as_u64().unwrap_or(u64::MAX));
         let mut settings = parsed
             .and_then(|v| serde_json::from_value::<Settings>(v).ok())
             .unwrap_or_default();
@@ -1196,7 +1211,22 @@ impl SettingsStore {
         if first_load && settings.shell_profiles.is_empty() {
             settings.shell_profiles = platform_shell_profiles();
         }
-        Self { path, settings }
+        let load_error = format.filter(|v| *v > SETTINGS_FORMAT).map(|v| {
+            format!(
+                "{} was written by a newer version of the app (settings format {v}; this version reads up to {SETTINGS_FORMAT}). It is left as it is, and settings cannot be changed in this version.",
+                path.display()
+            )
+        });
+        Self {
+            path,
+            settings,
+            load_error,
+        }
+    }
+
+    /// Why settings cannot be changed, while they cannot.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     /// Reload from disk (discards in-memory changes).
@@ -1217,6 +1247,9 @@ impl SettingsStore {
     /// the caller echoes exactly what was persisted, so an out-of-range value
     /// snaps back visibly in the UI.
     pub fn set(&mut self, mut settings: Settings) -> Result<Settings, String> {
+        if let Some(why) = &self.load_error {
+            return Err(format!("nothing was saved: {why}"));
+        }
         settings.normalize();
         // Identical after clamping → no disk touch. The pane fires a
         // full-struct set per control interaction; a value that didn't
@@ -1229,7 +1262,11 @@ impl SettingsStore {
     }
 
     fn save(&self) -> Result<(), String> {
-        crate::atomic::write_json_atomic(&self.path, &self.settings)
+        let mut value = serde_json::to_value(&self.settings).map_err(|e| e.to_string())?;
+        if let Some(map) = value.as_object_mut() {
+            map.insert(FORMAT_KEY.to_owned(), SETTINGS_FORMAT.into());
+        }
+        crate::atomic::write_json_atomic(&self.path, &value)
     }
 }
 
@@ -1251,6 +1288,39 @@ mod tests {
         let path = dir.path().join("settings.json");
         fs::write(&path, r#"{"fontSize": 16}"#).unwrap();
         assert!(!SettingsStore::new(path).get().synthetic_prompt_marks);
+    }
+
+    #[test]
+    fn a_saved_settings_file_carries_its_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut store = SettingsStore::new(path.clone());
+        let mut next = store.get().clone();
+        next.copy_on_select = !next.copy_on_select;
+        store.set(next).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved[FORMAT_KEY], SETTINGS_FORMAT);
+        // And reads back as an ordinary settings file.
+        let again = SettingsStore::new(path);
+        assert_eq!(again.load_error(), None);
+        assert_eq!(again.get(), store.get());
+    }
+
+    #[test]
+    fn an_older_build_refuses_to_rewrite_a_newer_settings_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"formatVersion": 99, "fontSize": 20, "somethingNew": true}"#;
+        std::fs::write(&path, text).unwrap();
+        let mut store = SettingsStore::new(path.clone());
+        let why = store.load_error().expect("refused").to_owned();
+        assert!(why.contains("newer version"), "{why}");
+        let mut next = store.get().clone();
+        next.font_size = 12;
+        let err = store.set(next).unwrap_err();
+        assert!(err.contains("nothing was saved"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]

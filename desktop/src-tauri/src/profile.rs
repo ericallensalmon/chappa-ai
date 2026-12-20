@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-pub use chappa_ai_mcp::profile::{Profile, PROFILE_DIR_ENV};
+pub use chappa_ai_mcp::profile::{Channel, Profile, PROFILE_DIR_ENV};
 
 /// Where the app's state lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,11 +105,26 @@ impl AppDirs {
 /// The profile this run uses, made absolute and written back into the
 /// environment, so every process the app starts (`chappa-ai-mcp` above all,
 /// which finds the app through the profile's endpoint file) resolves the same
-/// folder whatever its working folder. Call before any thread is started.
-pub fn adopt_from_env() -> Option<Profile> {
-    let profile = Profile::from_env()?;
-    std::env::set_var(PROFILE_DIR_ENV, profile.root());
-    Some(profile)
+/// folder whatever its working folder. A test build, and a development run
+/// unless it asks for the installed state, use the test channel's own folder
+/// when no profile is named (see [`chappa_ai_mcp::profile::Channel`]).
+/// Call before any thread is started.
+///
+/// `Err`: a test build whose state folder would overlap the installed
+/// app's; the run must not start.
+pub fn adopt() -> Result<Option<Profile>, String> {
+    let profile = chappa_ai_mcp::profile::current_profile();
+    if let Some(why) = chappa_ai_mcp::profile::channel_refusal(
+        Channel::current(),
+        profile.as_ref(),
+        &chappa_ai_mcp::profile::installed_dirs(),
+    ) {
+        return Err(why);
+    }
+    if let Some(profile) = &profile {
+        std::env::set_var(PROFILE_DIR_ENV, profile.root());
+    }
+    Ok(profile)
 }
 
 #[cfg(test)]
@@ -231,6 +246,43 @@ mod tests {
         let app = AppDirs::resolve(Some(&profile), &Untouchable).config;
         let mcp = chappa_ai_mcp::profile::config_dir_for(Some(&profile), || unreachable!());
         assert_eq!(app, mcp);
+    }
+
+    /// A test build's folders, every one of them, lie outside the installed
+    /// app's folders on every platform.
+    #[test]
+    fn a_test_channel_build_resolves_every_folder_outside_the_installed_apps() {
+        use chappa_ai_mcp::profile::{
+            channel_profile, installed_dirs_for, overlaps, test_channel_root_for, Os,
+        };
+        let base = std::env::temp_dir().join("channel-env");
+        let env = move |name: &str| -> Option<PathBuf> {
+            match name {
+                "APPDATA" => Some(base.join("Roaming")),
+                "LOCALAPPDATA" => Some(base.join("Local")),
+                "HOME" => Some(base.join("home")),
+                _ => None,
+            }
+        };
+        for os in [Os::Windows, Os::Macos, Os::Other] {
+            let installed = installed_dirs_for(os, &env);
+            let profile =
+                channel_profile(None, Channel::Test, || test_channel_root_for(os, &env)).unwrap();
+            let dirs = AppDirs::resolve(Some(&profile), &Untouchable);
+            let mut ours = vec![dirs.config.clone(), dirs.logs.clone(), dirs.data.clone()];
+            ours.extend(dirs.webview.clone());
+            ours.extend(dirs.private.clone());
+            for dir in &ours {
+                for theirs in installed.all() {
+                    assert!(
+                        !overlaps(dir, &theirs),
+                        "{os:?}: {} overlaps {}",
+                        dir.display(),
+                        theirs.display()
+                    );
+                }
+            }
+        }
     }
 
     /// Every app-owned folder must come from [`AppDirs`]: a direct call to

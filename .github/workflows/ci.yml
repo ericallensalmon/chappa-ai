@@ -396,7 +396,7 @@ jobs:
       - run: |
           set -o pipefail
           npm run test:sources 2>&1 | tee "$RUNNER_TEMP/node-test.log"
-          node --test --test-reporter=tap scripts/check-security-tests.test.mjs scripts/audit.test.mjs 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
+          node --test --test-reporter=tap scripts/check-security-tests.test.mjs scripts/audit.test.mjs scripts/channels.test.mjs 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
         working-directory: desktop
       # As in the rust job: the listed security tests must have run.
       - name: Check the required security tests ran

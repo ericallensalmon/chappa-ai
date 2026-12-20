@@ -7,11 +7,12 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chappa_ai_mcp::profile::PROFILE_DIR_ENV;
+use chappa_ai_mcp::profile::{self, Channel, DEV_STATE_ENV, PROFILE_DIR_ENV};
 use chappa_ai_mcp::{identity_proof, Endpoint, ENDPOINT_FILE, TOKEN_FILE};
 
 /// Every variable that could point the server somewhere else.
-const TARGET_ENVS: [&str; 5] = [
+const TARGET_ENVS: [&str; 6] = [
+    DEV_STATE_ENV,
     "CHAPPA_AI_CONTROL_URL",
     "CHAPPA_AI_CONTROL_ENDPOINT_FILE",
     "CHAPPA_AI_CONTROL_TOKEN",
@@ -63,20 +64,51 @@ fn help_names_the_profiles_token_and_endpoint_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The installed app's state: what a release build that names no channel
+/// uses, and a development build only when the run asks for it.
+fn installed_server() -> Command {
+    let mut cmd = server(None);
+    cmd.env(DEV_STATE_ENV, "installed");
+    cmd
+}
+
 #[test]
 fn without_a_profile_help_names_the_platform_folder() {
     let dir = scratch("unset");
-    let out = server(None).arg("--help").output().unwrap();
+    let out = installed_server().arg("--help").output().unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains(chappa_ai_mcp::APP_IDENTIFIER), "{text}");
+    let expected = match Channel::current() {
+        // A build made for the test channel never names the installed
+        // app's folder, whatever the run asks.
+        Channel::Test if option_env!("CHAPPA_CHANNEL").is_some() => {
+            profile::test_channel_root().join("config").join(TOKEN_FILE)
+        }
+        _ => profile::platform_config_dir().join(TOKEN_FILE),
+    };
     assert!(!text.contains(&dir.display().to_string()), "{text}");
-    let expected = chappa_ai_mcp::profile::platform_config_dir().join(TOKEN_FILE);
-    // This test process may itself run under a profile; the child does not.
-    if std::env::var_os(PROFILE_DIR_ENV).is_none() {
-        assert_eq!(chappa_ai_mcp::default_token_path(), expected);
-    }
     assert!(text.contains(&expected.display().to_string()), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_development_or_test_build_without_a_profile_uses_the_test_channels_folder() {
+    if option_env!("CHAPPA_CHANNEL").is_some_and(|c| c == "installed") || !cfg!(debug_assertions)
+    {
+        return;
+    }
+    let out = server(None).arg("--help").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    let expected = profile::test_channel_root().join("config").join(TOKEN_FILE);
+    assert!(text.contains(&expected.display().to_string()), "{text}");
+    assert!(
+        !text.contains(
+            &profile::platform_config_dir()
+                .join(TOKEN_FILE)
+                .display()
+                .to_string()
+        ),
+        "{text}"
+    );
 }
 
 #[test]

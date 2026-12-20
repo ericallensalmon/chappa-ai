@@ -1249,6 +1249,24 @@ token_values_in_package_manager_settings_are_masked
 token_values_in_npmrc_never_appear_in_the_trust_prompt
 a_dependency_file_over_the_cap_refuses_the_set
 a_dependency_file_over_the_cap_cannot_be_trusted
+# A test build never uses the installed app's state: its folders lie outside
+# the installed app's, a state folder that overlaps them stops it, and an
+# unknown build channel is the test channel.
+a_test_channel_build_resolves_every_folder_outside_the_installed_apps
+a_test_build_refuses_a_state_folder_inside_the_installed_apps
+a_build_names_its_channel_and_an_unknown_name_is_the_test_channel
+# Copying the installed app's state into a test build needs the person's
+# key, runs only in a test build, lands only in its own folder, never writes
+# where it reads, never copies the live endpoint or follows a link, keeps
+# the token and trust records exactly and the copy owner-only.
+copying_the_installed_state_into_the_test_channel_needs_the_key
+only_a_test_build_can_take_a_copy_of_the_installed_state
+a_copy_of_the_installed_state_goes_only_into_the_test_channels_own_folder
+a_split_never_copies_the_installed_apps_control_endpoint
+a_split_never_writes_into_or_around_the_state_it_copies
+a_split_copies_the_token_and_the_trust_records_byte_for_byte
+a_split_never_follows_a_link_out_of_the_installed_state @unix
+the_copied_state_is_owner_only @unix
 
 [ui]
 # Review and push shows the whole change, and the agent's words and the
@@ -1578,3 +1596,7 @@ a branch reaches gh encoded, so it can never change the endpoint
 links are built from the checked repository and ids, never taken from the answer
 re-running failed jobs needs the person, a confirmation and a failed run this source listed
 the checker passes only when every listed test ran and passed
+# The script's copy of the installed state follows the same rules.
+a script split never copies the installed app's control endpoint
+a script split never writes into or around the installed state
+a script split never follows a link out of the installed state

@@ -80,10 +80,13 @@ pub enum ActionKind {
     /// Ask the change reviewer to look for something other than the shipped
     /// policy, over exactly the person's text: a weaker policy flags less.
     ReviewerPolicy,
+    /// Replace a test build's state with a copy of the installed app's: its
+    /// trust decisions, the gate's records and the control token among it.
+    SplitTestState,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 22] = [
+    pub const ALL: [ActionKind; 23] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -106,6 +109,7 @@ impl ActionKind {
         ActionKind::AgentFilesSettings,
         ActionKind::ReviewerEndpoint,
         ActionKind::ReviewerPolicy,
+        ActionKind::SplitTestState,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -132,6 +136,7 @@ impl ActionKind {
             ActionKind::AgentFilesSettings => "agent-files-settings",
             ActionKind::ReviewerEndpoint => "reviewer-endpoint",
             ActionKind::ReviewerPolicy => "reviewer-policy",
+            ActionKind::SplitTestState => "split-test-state",
         }
     }
 
@@ -140,7 +145,8 @@ impl ActionKind {
     /// arguments, host jobs, host folders, registries, model servers), sends
     /// the person's changes somewhere new (a reviewer endpoint), replaces
     /// what the change reviewer looks for (its policy) or changes
-    /// the gate itself (keys, settings, off). These need the key's
+    /// the gate itself (keys, settings, off) or replaces a test build's
+    /// whole state with the installed app's. These need the key's
     /// PIN or fingerprint as well as a touch. Everything else is an
     /// everyday approval of one thing the person is looking at (trusting
     /// content they reviewed, acknowledging a finding, one call, one job,
@@ -171,7 +177,8 @@ impl ActionKind {
             | ActionKind::BrokerCredential
             | ActionKind::AgentFilesSettings
             | ActionKind::ReviewerEndpoint
-            | ActionKind::ReviewerPolicy => true,
+            | ActionKind::ReviewerPolicy
+            | ActionKind::SplitTestState => true,
         }
     }
 
@@ -204,6 +211,9 @@ impl ActionKind {
             }
             ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
             ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
+            ActionKind::SplitTestState => {
+                "Replace this test build's state with a copy of the installed app's"
+            }
         }
     }
 }

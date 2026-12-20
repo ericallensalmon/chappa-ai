@@ -23,6 +23,7 @@ pub mod broker_app;
 #[path = "../build/commit.rs"]
 mod build_commit;
 pub mod build_info;
+pub mod channel;
 pub mod caller;
 pub mod change_reviewer;
 mod commands;
@@ -107,9 +108,16 @@ pub fn run() {
     // Also before any thread: a Finder or Dock launch on macOS inherits a
     // PATH without Homebrew or the login shell's additions.
     login_path::adopt_login_shell_path();
-    // Also before any thread: a separate profile is made absolute and put
-    // back into the environment, so every child resolves the same folder.
-    let profile = profile::adopt_from_env();
+    // Also before any thread: a separate profile (or the test channel's own
+    // folder) is made absolute and put back into the environment, so every
+    // child resolves the same folder.
+    let profile = match profile::adopt() {
+        Ok(profile) => profile,
+        Err(why) => channel::refuse_to_start("This test build cannot start", &why),
+    };
+    // A copy of the installed app's state staged by the last run takes the
+    // test state's place now, before anything in the folder is open.
+    channel::apply_pending_split(profile.as_ref());
     let mut context = tauri::generate_context!();
     // Under a profile the windows are built in `setup` instead, where their
     // webview storage can be pointed into the profile; the config can only
@@ -182,6 +190,9 @@ pub fn run() {
             if let Err(err) = project_model::atomic::ensure_private_dir(&config_dir) {
                 log::error!("[config] cannot secure {}: {err}", config_dir.display());
             }
+            // Before any store reads the folder: a newer build's state is
+            // refused (the app stops and says why), an older one upgraded.
+            channel::check_state_format(&config_dir);
             // The records that open gates (acknowledged findings, verdicts,
             // job plans, workflow state, the active item) live in the app's
             // own owner-only storage, never in a project's work folder; the
@@ -260,6 +271,15 @@ pub fn run() {
             if let Some(name) = appearance::branding::NAME {
                 for window in app.webview_windows().values() {
                     let _ = window.set_title(name);
+                }
+            }
+            // A test build (and a development run on the test channel's
+            // state) says so in the title bar.
+            if profile::Channel::current() == profile::Channel::Test {
+                for window in app.webview_windows().values() {
+                    if let Ok(title) = window.title() {
+                        let _ = window.set_title(&channel::titled(&title));
+                    }
                 }
             }
             // Point the `term://closed` broadcast at the real app
@@ -473,6 +493,8 @@ pub fn run() {
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
+        channel::channel_info,
+        channel::split_test_state,
         commands::search,
         commands::search_nav,
         commands::close_terminal,
@@ -671,6 +693,8 @@ pub fn run() {
         app_log::open_log_folder,
         app_log::error_detail,
         build_info::build_info,
+        channel::channel_info,
+        channel::split_test_state,
         commands::search,
         commands::search_nav,
         commands::close_terminal,

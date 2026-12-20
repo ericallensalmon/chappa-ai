@@ -40,6 +40,9 @@ impl SettingsState {
     /// and load it (missing/corrupt → defaults, never an error).
     pub fn init(&self, config_dir: PathBuf) {
         let store = SettingsStore::new(config_dir.join("settings.json"));
+        if let Some(why) = store.load_error() {
+            log::error!("[settings] {why}");
+        }
         if let Ok(mut guard) = self.inner.lock() {
             *guard = Some(store);
         }

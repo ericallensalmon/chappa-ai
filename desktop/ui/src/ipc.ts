@@ -258,6 +258,37 @@ export function buildInfo(): Promise<BuildInfo> {
   return call<BuildInfo>("build_info");
 }
 
+/** Which app this is: the installed one, or a test build beside it with
+ *  state of its own. */
+export interface ChannelInfo {
+  channel: "installed" | "test";
+  /** This run's own state folder, when it has one. */
+  stateFolder: string | null;
+  /** The installed app's settings folder. */
+  installedFolder: string;
+  /** A test build in its own folder: it can take a copy of the installed
+   *  app's state. */
+  canSplit: boolean;
+  /** A copy is staged and takes effect at the next start. */
+  splitPending: boolean;
+}
+
+export function channelInfo(): Promise<ChannelInfo> {
+  return call<ChannelInfo>("channel_info");
+}
+
+export interface SplitDone {
+  files: number;
+  skipped: string[];
+  info: ChannelInfo;
+}
+
+/** "Start test from my settings": stage a copy of the installed app's
+ *  state for this test build, with the person's key. */
+export function splitTestState(): Promise<SplitDone> {
+  return gatedCall<SplitDone>("split_test_state");
+}
+
 /** The detail behind an internal error's reference, or null when the app
  *  no longer remembers it (it is still in the log file). */
 export function errorDetail(reference: string): Promise<string | null> {
