@@ -92,8 +92,7 @@ fn without_a_profile_help_names_the_platform_folder() {
 
 #[test]
 fn a_development_or_test_build_without_a_profile_uses_the_test_channels_folder() {
-    if option_env!("CHAPPA_CHANNEL").is_some_and(|c| c == "installed") || !cfg!(debug_assertions)
-    {
+    if option_env!("CHAPPA_CHANNEL").is_some_and(|c| c == "installed") || !cfg!(debug_assertions) {
         return;
     }
     let out = server(None).arg("--help").output().unwrap();

@@ -104,7 +104,6 @@ pub fn split(
     state_split::stage(&parts, root, &forbidden)
 }
 
-
 /// Before anything opens a file in the test channel's folder: a copy staged
 /// by the last run takes its place. A failure leaves the copy waiting and
 /// the current state in use.
@@ -172,8 +171,10 @@ fn show_message(title: &str, message: &str) {
 
 #[cfg(target_os = "macos")]
 fn show_message(title: &str, message: &str) {
+    use stack_core::child_env::no_window;
     // The words are arguments, never part of the script.
-    let _ = std::process::Command::new("osascript")
+    let mut cmd = std::process::Command::new("osascript");
+    let _ = no_window(&mut cmd)
         .args([
             "-e",
             "on run argv",
@@ -189,12 +190,22 @@ fn show_message(title: &str, message: &str) {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn show_message(title: &str, message: &str) {
-    let shown = std::process::Command::new("zenity")
-        .args(["--error", "--no-markup", "--title", title, "--text", message])
+    use stack_core::child_env::no_window;
+    let mut zenity = std::process::Command::new("zenity");
+    let shown = no_window(&mut zenity)
+        .args([
+            "--error",
+            "--no-markup",
+            "--title",
+            title,
+            "--text",
+            message,
+        ])
         .status()
         .is_ok_and(|s| s.success());
     if !shown {
-        let _ = std::process::Command::new("kdialog")
+        let mut kdialog = std::process::Command::new("kdialog");
+        let _ = no_window(&mut kdialog)
             .args(["--title", title, "--error", message])
             .status();
     }
@@ -239,7 +250,9 @@ fn info() -> ChannelInfo {
     ChannelInfo {
         channel: channel.as_str(),
         can_split: channel == Channel::Test
-            && root.as_deref().is_some_and(|r| profile::same_folder(r, &test_root)),
+            && root
+                .as_deref()
+                .is_some_and(|r| profile::same_folder(r, &test_root)),
         split_pending: root.as_deref().is_some_and(|r| {
             state_split::incoming_for(r)
                 .join(state_split::COMPLETE_FILE)
@@ -397,21 +410,14 @@ mod tests {
         let elsewhere = f.test_root.with_file_name("demo-profile");
         let inside = f.installed.config.join("nested");
         for root in [elsewhere.as_path(), inside.as_path()] {
-            let err = split(Channel::Test, Some(root), &f.test_root, &f.installed, &ask)
-                .unwrap_err();
+            let err =
+                split(Channel::Test, Some(root), &f.test_root, &f.installed, &ask).unwrap_err();
             assert!(!err.is_empty());
             assert!(!state_split::incoming_for(root).exists());
         }
         // The test channel's folder itself, named inside the installed app's
         // folder, is refused too.
-        let err = split(
-            Channel::Test,
-            Some(&inside),
-            &inside,
-            &f.installed,
-            &ask,
-        )
-        .unwrap_err();
+        let err = split(Channel::Test, Some(&inside), &inside, &f.installed, &ask).unwrap_err();
         assert!(err.contains("overlaps"), "{err}");
         assert!(split(Channel::Test, None, &f.test_root, &f.installed, &ask).is_err());
         assert!(!asked.get());

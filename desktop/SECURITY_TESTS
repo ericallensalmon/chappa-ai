@@ -1263,6 +1263,7 @@ copying_the_installed_state_into_the_test_channel_needs_the_key
 only_a_test_build_can_take_a_copy_of_the_installed_state
 a_copy_of_the_installed_state_goes_only_into_the_test_channels_own_folder
 a_split_never_copies_the_installed_apps_control_endpoint
+a_split_leaves_out_the_sign_in_browsers_profiles
 a_split_never_writes_into_or_around_the_state_it_copies
 a_split_copies_the_token_and_the_trust_records_byte_for_byte
 a_split_never_follows_a_link_out_of_the_installed_state @unix
@@ -1598,5 +1599,6 @@ re-running failed jobs needs the person, a confirmation and a failed run this so
 the checker passes only when every listed test ran and passed
 # The script's copy of the installed state follows the same rules.
 a script split never copies the installed app's control endpoint
+the sign-in browsers' profiles are left out of backups and state copies, and a restore keeps the current ones
 a script split never writes into or around the installed state
 a script split never follows a link out of the installed state

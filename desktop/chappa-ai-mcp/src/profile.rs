@@ -490,11 +490,18 @@ mod tests {
             let profile = Profile::from_value(Some(root.as_os_str()), &cwd()).unwrap();
             for dir in installed.all() {
                 assert!(!overlaps(&root, &dir), "{os:?}: {}", dir.display());
-                for sub in [profile.config_dir(), profile.logs_dir(), profile.webview_dir()] {
+                for sub in [
+                    profile.config_dir(),
+                    profile.logs_dir(),
+                    profile.webview_dir(),
+                ] {
                     assert!(!sub.starts_with(&dir), "{os:?}: {}", sub.display());
                 }
             }
-            assert_eq!(channel_refusal(Channel::Test, Some(&profile), &installed), None);
+            assert_eq!(
+                channel_refusal(Channel::Test, Some(&profile), &installed),
+                None
+            );
         }
     }
 
@@ -512,7 +519,10 @@ mod tests {
                 root.display()
             );
             // The installed app may use its own folders.
-            assert_eq!(channel_refusal(Channel::Installed, Some(&profile), &installed), None);
+            assert_eq!(
+                channel_refusal(Channel::Installed, Some(&profile), &installed),
+                None
+            );
         }
         if cfg!(windows) {
             let upper = PathBuf::from(installed.config.to_string_lossy().to_uppercase());
@@ -530,13 +540,27 @@ mod tests {
         assert_eq!(w.local_data, base.join("Local").join(crate::APP_IDENTIFIER));
         assert_eq!(w.logs, w.local_data.join("logs"));
         let l = installed_dirs_for(Os::Other, &fake_env);
-        assert_eq!(l.config, base.join("home").join(".config").join(crate::APP_IDENTIFIER));
+        assert_eq!(
+            l.config,
+            base.join("home")
+                .join(".config")
+                .join(crate::APP_IDENTIFIER)
+        );
         assert_eq!(
             l.data,
-            base.join("home").join(".local").join("share").join(crate::APP_IDENTIFIER)
+            base.join("home")
+                .join(".local")
+                .join("share")
+                .join(crate::APP_IDENTIFIER)
         );
         let m = installed_dirs_for(Os::Macos, &fake_env);
-        assert_eq!(m.logs, base.join("home").join("Library").join("Logs").join(crate::APP_IDENTIFIER));
+        assert_eq!(
+            m.logs,
+            base.join("home")
+                .join("Library")
+                .join("Logs")
+                .join(crate::APP_IDENTIFIER)
+        );
         assert_eq!(m.all().len(), 2);
     }
 }

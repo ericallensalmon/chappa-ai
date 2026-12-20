@@ -29,15 +29,18 @@ pub const COMPLETE_FILE: &str = ".split-complete";
 /// copy came from and when.
 pub const RECORD_FILE: &str = "split.json";
 
-/// Never copied, at the top of the config folder: the running installed
-/// app's endpoint. A test build reading it before it writes its own would
-/// talk to the installed app.
-pub const NEVER_COPIED_CONFIG: &[&str] = &["control_endpoint"];
+/// Never copied from the config folder (paths relative to it, `/`
+/// separated): the running installed app's endpoint (a test build reading
+/// it before it writes its own would talk to the installed app), and the
+/// sign-in browsers' own profiles the credential broker keeps (their cookies
+/// are sign-ins; the test build signs in again rather than holding a second
+/// copy of them, and their caches are often locked while a browser runs).
+pub const NEVER_COPIED_CONFIG: &[&str] = &["control_endpoint", "broker/profiles"];
 /// Never copied, at the top of a data folder: the installed app's logs.
 pub const NEVER_COPIED_DATA: &[&str] = &["logs"];
 
 /// One folder to copy: from `source` into `<staged copy>/<into>`, leaving
-/// out the top-level names in `skip`.
+/// out the paths in `skip` (relative to `source`, `/` separated).
 #[derive(Debug, Clone)]
 pub struct Part<'a> {
     pub source: PathBuf,
@@ -136,10 +139,11 @@ fn copy_tree(
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
         let name = entry.file_name();
-        if rel.as_os_str().is_empty() && skip.iter().any(|s| name == *s) {
+        let rel_path = rel.join(&name);
+        let rel_text = rel_path.to_string_lossy().replace('\\', "/");
+        if skip.contains(&rel_text.as_str()) {
             continue;
         }
-        let rel_path = rel.join(&name);
         // The entry itself, never what a link points at.
         let kind = entry
             .file_type()
@@ -178,6 +182,10 @@ fn remove_all(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// How a rename that may meet a file still held open is tried: given the
+/// operation, it runs it once or more and answers the last result.
+pub type Retry<'a> = &'a dyn Fn(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>;
+
 /// What [`apply_pending`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
@@ -191,10 +199,7 @@ pub enum Applied {
 /// replaces as `<root>.previous` (one only). Call before anything opens a
 /// file under `root`. `retry` is how a rename that fails (a process from
 /// the last run still holding a file) is tried again.
-pub fn apply_pending(
-    root: &Path,
-    retry: &dyn Fn(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
-) -> Result<Applied, String> {
+pub fn apply_pending(root: &Path, retry: Retry<'_>) -> Result<Applied, String> {
     let staged = incoming_for(root);
     if !staged.join(COMPLETE_FILE).is_file() {
         if staged.exists() {
@@ -280,7 +285,11 @@ mod tests {
         let config = base.join("installed").join("config");
         fs::create_dir_all(config.join("gate")).unwrap();
         fs::write(config.join("control_token"), "secret-token").unwrap();
-        fs::write(config.join("control_endpoint"), r#"{"addr":"127.0.0.1:8324"}"#).unwrap();
+        fs::write(
+            config.join("control_endpoint"),
+            r#"{"addr":"127.0.0.1:8324"}"#,
+        )
+        .unwrap();
         fs::write(config.join("projects.json"), r#"[{"id":1}]"#).unwrap();
         fs::write(config.join("gate").join("state.json"), "signed-state").unwrap();
         fs::write(config.join("settings.json"), "{}").unwrap();
@@ -312,8 +321,14 @@ mod tests {
 
         assert_eq!(apply_pending(&root, &once()), Ok(Applied::Replaced));
         let got = root.join("config");
-        assert!(!got.join("old.json").exists(), "the split replaces wholesale");
-        assert!(previous_for(&root).join("config").join("old.json").is_file());
+        assert!(
+            !got.join("old.json").exists(),
+            "the split replaces wholesale"
+        );
+        assert!(previous_for(&root)
+            .join("config")
+            .join("old.json")
+            .is_file());
         assert!(!root.join(COMPLETE_FILE).exists());
         assert!(root.join(RECORD_FILE).is_file());
         assert_eq!(
@@ -324,6 +339,21 @@ mod tests {
         // Nothing more waits: a second start changes nothing.
         assert_eq!(apply_pending(&root, &once()), Ok(Applied::Nothing));
         assert_eq!(tree(&config), before);
+    }
+
+    #[test]
+    fn a_split_leaves_out_the_sign_in_browsers_profiles() {
+        let d = tempfile::tempdir().unwrap();
+        let config = installed(d.path());
+        let profiles = config.join("broker").join("profiles").join("github");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::write(profiles.join("Cookies"), "sign-in").unwrap();
+        fs::write(config.join("broker").join("audit.json"), "[]").unwrap();
+        let root = d.path().join("test-root");
+        stage(&[config_part(config)], &root, &[]).unwrap();
+        apply_pending(&root, &once()).unwrap();
+        assert!(root.join("config/broker/audit.json").is_file());
+        assert!(!root.join("config/broker/profiles").exists());
     }
 
     #[test]
@@ -351,7 +381,7 @@ mod tests {
         apply_pending(&root, &once()).unwrap();
         assert!(config.join("control_endpoint").is_file());
         assert!(!root.join("config").join("control_endpoint").exists());
-        // Only at the top: a file of that name deeper down is ordinary data.
+        // Only that path: a file of that name deeper down is ordinary data.
         fs::write(config.join("gate").join("control_endpoint"), "x").unwrap();
         stage(&[config_part(config.clone())], &root, &[]).unwrap();
         apply_pending(&root, &once()).unwrap();
@@ -416,8 +446,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let config = installed(d.path());
-        fs::set_permissions(config.join("control_token"), fs::Permissions::from_mode(0o644))
-            .unwrap();
+        fs::set_permissions(
+            config.join("control_token"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         let root = d.path().join("test-root");
         stage(&[config_part(config)], &root, &[]).unwrap();
         apply_pending(&root, &once()).unwrap();

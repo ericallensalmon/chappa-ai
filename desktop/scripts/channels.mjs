@@ -59,9 +59,15 @@ export const TEST_ID = "com.chappa-ai.desktop.test";
 export const CHANNELS_ID = "com.chappa-ai.desktop.channels";
 export const DEFAULT_KEEP = 5;
 
-/** Left out of a copy, at the top of the config folder: the running
- *  installed app's endpoint (the test build writes its own). */
-export const NEVER_COPIED_CONFIG = ["control_endpoint"];
+/** Left out of a copy of the config folder (paths relative to it): the
+ *  running installed app's endpoint (the test build writes its own) and the
+ *  sign-in browsers' profiles the credential broker keeps (the test build
+ *  signs in again). */
+export const NEVER_COPIED_CONFIG = ["control_endpoint", "broker/profiles"];
+/** Left out of a backup (paths relative to each folder backed up): the
+ *  sign-in browsers' profiles, whose caches are locked while a browser
+ *  runs; signing in again restores them. */
+export const NEVER_BACKED_UP_PATHS = ["broker/profiles"];
 /** Left out at the top of a data folder: the installed app's logs. */
 export const NEVER_COPIED_DATA = ["logs"];
 /** Left out of a backup anywhere: the webview's caches, rebuilt on use. */
@@ -159,19 +165,20 @@ function ensurePrivateDir(dir) {
 }
 
 /** Copy `from` into `to`: plain files and folders only (a link is never
- *  followed), files owner-only on Unix. `skipTop` names left out at the top,
- *  `skipAny` anywhere. Answers {files, bytes, skipped}. */
-export function copyTree(from, to, { skipTop = [], skipAny = [] } = {}, rel = "", report = { files: 0, bytes: 0, skipped: [] }) {
+ *  followed), files owner-only on Unix. `skip` lists paths relative to
+ *  `from` (`/` separated) left out, `skipAny` names left out anywhere. Any
+ *  error stops the copy. Answers {files, bytes, skipped}. */
+export function copyTree(from, to, { skip = [], skipAny = [] } = {}, rel = "", report = { files: 0, bytes: 0, skipped: [] }) {
   ensurePrivateDir(to);
   for (const name of readdirSync(from)) {
-    if (rel === "" && skipTop.includes(name)) continue;
+    const relPath = rel ? `${rel}/${name}` : name;
+    if (skip.includes(relPath)) continue;
     if (skipAny.includes(name)) continue;
     const src = join(from, name);
     const dst = join(to, name);
-    const relPath = rel ? `${rel}/${name}` : name;
     const st = lstatSync(src);
     if (st.isDirectory()) {
-      copyTree(src, dst, { skipTop, skipAny }, relPath, report);
+      copyTree(src, dst, { skip, skipAny }, relPath, report);
     } else if (st.isFile()) {
       copyFileSync(src, dst);
       if (process.platform !== "win32") chmodSync(dst, 0o600);
@@ -211,7 +218,7 @@ export function stageSplit({ parts, root, forbidden = [], platform = process.pla
   rmSync(staged, { recursive: true, force: true });
   ensurePrivateDir(staged);
   const report = { files: 0, bytes: 0, skipped: [] };
-  for (const p of parts) copyTree(p.source, join(staged, p.into), { skipTop: p.skip }, "", report);
+  for (const p of parts) copyTree(p.source, join(staged, p.into), { skip: p.skip }, "", report);
   writeFileSync(
     join(staged, RECORD_FILE),
     JSON.stringify({ from: parts.map((p) => p.source), atSecs: Math.floor(now / 1000), files: report.files, skipped: report.skipped }, null, 2),
@@ -253,11 +260,18 @@ export function backup({ folders, root, keep = DEFAULT_KEEP, label = "backup", n
   const outer = distinct.filter(
     (f) => !distinct.some((g) => g !== f && (f.startsWith(g + "/") || f.startsWith(g + "\\"))),
   );
-  outer.forEach((source, i) => {
-    const folder = `${i}-${basename(source)}`;
-    copyTree(source, join(dir, folder), { skipAny: NEVER_BACKED_UP });
-    entries.push({ source, folder });
-  });
+  try {
+    outer.forEach((source, i) => {
+      const folder = `${i}-${basename(source)}`;
+      copyTree(source, join(dir, folder), { skip: NEVER_BACKED_UP_PATHS, skipAny: NEVER_BACKED_UP });
+      entries.push({ source, folder });
+    });
+  } catch (err) {
+    // Fail closed: no half backup is left to be taken for a whole one, and
+    // the caller installs nothing.
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`the backup failed, nothing was installed: ${err.message}`);
+  }
   writeFileSync(join(dir, "backup.json"), JSON.stringify({ label, at: new Date(now).toISOString(), entries }, null, 2), { mode: 0o600 });
   prune(root, keep);
   return dir;
@@ -272,6 +286,15 @@ export function restore(backupDir) {
     if (existsSync(source)) renameSync(source, aside);
     try {
       copyTree(join(backupDir, folder), source);
+      // What a backup leaves out stays as it is now.
+      for (const p of NEVER_BACKED_UP_PATHS) {
+        const kept = join(aside, ...p.split("/"));
+        const back = join(source, ...p.split("/"));
+        if (existsSync(kept) && !existsSync(back)) {
+          mkdirSync(dirname(back), { recursive: true });
+          renameSync(kept, back);
+        }
+      }
     } catch (err) {
       rmSync(source, { recursive: true, force: true });
       if (existsSync(aside)) renameSync(aside, source);

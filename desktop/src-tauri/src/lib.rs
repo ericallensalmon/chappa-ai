@@ -23,9 +23,9 @@ pub mod broker_app;
 #[path = "../build/commit.rs"]
 mod build_commit;
 pub mod build_info;
-pub mod channel;
 pub mod caller;
 pub mod change_reviewer;
+pub mod channel;
 mod commands;
 pub mod contained;
 pub mod control_http;

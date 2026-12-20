@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -187,6 +188,48 @@ test("the pre-promotion backup is taken and bounded, and restoring it brings bac
     assert.equal(readFileSync(join(dirs.config, "settings.json"), "utf8"), '{"n":2}');
     assert.equal(existsSync(join(dirs.config, "added-later.json")), false);
     assert.equal(readFileSync(join(dirs.config, "control_token"), "utf8"), "secret-token");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the sign-in browsers' profiles are left out of backups and state copies, and a restore keeps the current ones", () => {
+  const base = scratch();
+  try {
+    const { dirs } = fakeInstalled(base);
+    write(join(dirs.config, "broker", "profiles", "github", "Cookies"), "sign-in");
+    write(join(dirs.config, "broker", "audit.json"), "[]");
+    const dir = backup({ folders: allDirs(dirs), root: join(base, "backups"), now: Date.UTC(2026, 0, 1) });
+    const files = Object.keys(tree(dir));
+    assert.ok(files.some((f) => f.endsWith("broker/audit.json")), files.join());
+    assert.ok(!files.some((f) => f.includes("profiles")), files.join());
+    write(join(dirs.config, "broker", "profiles", "github", "Cookies"), "newer sign-in");
+    restore(dir);
+    assert.equal(readFileSync(join(dirs.config, "broker", "profiles", "github", "Cookies"), "utf8"), "newer sign-in");
+    const root = join(base, "test-root");
+    copyStateToTest({ dirs, root });
+    assert.equal(existsSync(join(root + INCOMING_SUFFIX, "config", "broker", "profiles")), false);
+    assert.ok(existsSync(join(root + INCOMING_SUFFIX, "config", "broker", "audit.json")));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a backup that cannot copy a file fails closed and installs nothing", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  const base = scratch();
+  try {
+    const { dirs } = fakeInstalled(base);
+    write(join(dirs.config, "control_endpoint"), "{}");
+    write(join(dirs.config, "locked.db"), "x");
+    chmodSync(join(dirs.config, "locked.db"), 0);
+    const home = join(base, "channels");
+    fakeBuild(home, "20260101-a");
+    assert.throws(
+      () => promote({ home, dirs, build: "20260101-a", install: () => assert.fail("installed"), names: () => [] }),
+      /backup failed, nothing was installed/,
+    );
+    assert.deepEqual(readdirSync(join(home, "backups")), []);
+    assert.equal(existsSync(join(home, "installers")), false);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
