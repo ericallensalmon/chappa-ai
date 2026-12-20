@@ -817,11 +817,16 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         });
     }
     for (at, why) in set.not_covered() {
+        // An `@path` import is keyed `<file> @<path>`; a link or a named
+        // instruction entry by itself.
+        let text = if at.contains(" @") {
+            format!("{at} imports a file {why}: not covered by this trust, so a change to it does not ask again.")
+        } else {
+            format!("{at}: {why}. Not covered by this trust, so a change to it does not ask again.")
+        };
         notes.push(PromptNote {
             warn: true,
-            text: format!(
-                "{at} imports a file {why}: not covered by this trust, so a change to it does not ask again."
-            ),
+            text,
             file: None,
         });
     }
@@ -833,14 +838,22 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         });
     }
     for (key, c) in set.configs() {
-        if let ConfigState::Raw { reason, .. } = &c.state {
-            notes.push(PromptNote {
+        match &c.state {
+            ConfigState::Raw { reason, .. } => notes.push(PromptNote {
                 warn: true,
                 text: format!(
                     "{key} cannot be read for what it runs ({reason}), so trusting covers its every byte; its text is shown below in full."
                 ),
                 file: None,
-            });
+            }),
+            ConfigState::Link { target, .. } => notes.push(PromptNote {
+                warn: false,
+                text: format!(
+                    "{key} is a link to {target}: trusting covers that file's bytes, and a change to it asks again."
+                ),
+                file: None,
+            }),
+            _ => {}
         }
     }
     for (key, flags) in set.flagged_scripts() {
