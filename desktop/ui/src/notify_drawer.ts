@@ -65,6 +65,9 @@ export interface NotifyDrawerOptions {
    *  the "+N more" overflow row). Without the exclusion a toggle press would
    *  dismiss on mousedown and re-open on the same click — the ▾-menu trap. */
   anchors?: readonly Node[];
+  /** The active notices, drawn above the history and never cleared by it
+   *  (a notice goes when its source withdraws it). Owned by its caller. */
+  tray?: HTMLElement;
 }
 
 export class NotifyDrawer {
@@ -106,7 +109,7 @@ export class NotifyDrawer {
 
     this.list = document.createElement("div");
     this.list.className = "chappa-drawer-list";
-    this.element.append(header, this.list);
+    this.element.append(header, ...(opts.tray ? [opts.tray] : []), this.list);
     opts.container.appendChild(this.element);
 
     // Store changes while open (a new entry, a Clear all) re-render the list;

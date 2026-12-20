@@ -1,0 +1,17 @@
+{
+  "notices": [
+    {
+      "id": "api-key",
+      "level": "error",
+      "title": "The registry refused the API key",
+      "detail": "It was rotated on the registry side.\nReload it once the new one is in the vault.",
+      "action": { "kind": "endpoint", "id": "reload-keys", "label": "Reload keys", "mutates": false }
+    },
+    {
+      "id": "sign-in",
+      "level": "warn",
+      "title": "The registry sign-in expires in two days",
+      "action": { "kind": "link", "id": "sign-in", "label": "Sign in", "url": "https://registry.example/login" }
+    }
+  ]
+}

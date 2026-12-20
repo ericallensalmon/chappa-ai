@@ -1250,6 +1250,18 @@ token_values_in_npmrc_never_appear_in_the_trust_prompt
 a_dependency_file_over_the_cap_refuses_the_set
 a_dependency_file_over_the_cap_cannot_be_trusted
 
+# Notices: only a trusted source raises them, its text is plain and capped,
+# its toasts are rate-limited, its one action is an endpoint or a link run
+# through the source-action path, and raising them is part of the trust.
+an_untrusted_sources_notices_are_never_read
+a_source_that_loses_trust_lists_no_notices_until_trusted_again
+notice_text_is_plain_capped_and_free_of_hidden_characters
+a_source_keeps_at_most_the_capped_number_of_notices
+toasts_are_rate_limited_per_source_and_the_rest_go_to_the_tray_quietly
+a_notice_action_is_an_endpoint_or_a_link_and_the_action_path_finds_only_kept_ones
+a_notices_action_runs_through_the_source_action_path_and_only_if_shown
+raising_notices_is_a_declared_path_and_part_of_what_trust_covers
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1565,6 +1577,12 @@ shows the facts, the files and the overview, the forge's text as text
 shows a file's diff with every line anchored and its threads at their lines
 a token field is write-only: handed over, emptied, and never shown back
 tell which addresses are on a forge host the app reads
+
+# A notice is a source's words drawn as text, always under its name, in the
+# app's ordinary themed look: never a dialog or a security prompt's look.
+a notice draws source text as text, never markup
+a notice from a source always names it and cannot read as the app's own
+a notice is themed status UI, never a dialog or a security surface
 
 [node]
 gh missing gives an empty list and one clear error

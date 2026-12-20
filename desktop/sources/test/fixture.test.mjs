@@ -282,6 +282,22 @@ test("refuses a non-loopback address and a bad token", async () => {
   }
 });
 
+const noticesDir = fileURLToPath(new URL("../fixture/data-notices/", import.meta.url));
+
+test("the notices data runs a source that raises notices with an action", async () => {
+  const kr = await start(["--data", noticesDir]);
+  try {
+    const manifest = (await kr.call("/chappa/v1/manifest")).body;
+    assert.equal(manifest.notices, "/api/notices");
+    assert.deepEqual(Object.keys(manifest.views), []);
+    const answer = (await kr.call(manifest.notices)).body;
+    assert.deepEqual(answer.notices.map((n) => [n.id, n.level, n.action.kind]), [["api-key", "error", "endpoint"], ["sign-in", "warn", "link"]]);
+    const reload = await kr.call("/api/actions", { method: "POST", body: { id: "reload-keys", target: { view: "notices", key: "api-key" } } });
+    assert.equal(reload.status, 200);
+    assert.equal(reload.body.message, "Keys reloaded");
+  } finally { kr.stop(); }
+});
+
 const overlayDir = fileURLToPath(new URL("../fixture/data-overlay/", import.meta.url));
 
 test("the overlay data runs a second source that adds to the first one's work items", async () => {
