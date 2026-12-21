@@ -7769,10 +7769,8 @@ describe("App record rows and the record pane", () => {
   const clickResume = (root: HTMLElement) =>
     root.querySelector<HTMLButtonElement>(".chappa-record-action[data-action=resume]")!.click();
 
-  it("after a refused resume the card keeps Resume beside Start and its session line, headed by the agent's name", async () => {
-    const launcher = "C:\\WINDOWS\\system32\\cmd.exe";
-    const { api, root, app } = await mounted([hiddenSession({ title: launcher })], { tools: [resumableTool()] });
-    expect(recordRows(root)[0].querySelector(".chappa-rail-name")?.textContent).toBe("claude");
+  it("after a refused resume the card keeps Resume beside Start, and its session line", async () => {
+    const { api, root, app } = await mounted([hiddenSession()], { tools: [resumableTool()] });
     recordRows(root)[0].click();
     await FLUSH();
     const line = "Session saved · claude · …wxyz · from the run that ended 2 min ago";
@@ -7801,7 +7799,6 @@ describe("App record rows and the record pane", () => {
     ]);
     clickResume(root);
     for (let i = 0; i < 4; i++) await FLUSH();
-    expect(root.querySelector(".chappa-record-title")?.textContent).toBe("claude is stopped");
     expect(root.querySelector(".chappa-record-failure")?.textContent).toBe("Resume failed: refused");
     expect(root.querySelector(".chappa-record-session")?.textContent).toBe(line);
     expect(cardActions(root)).toEqual(["resume", "start"]);
@@ -7809,6 +7806,21 @@ describe("App record rows and the record pane", () => {
     expect(api.resumeRecord).toHaveBeenCalledTimes(1);
     panelDispose(app);
     root.remove();
+  });
+
+  it("the card is headed by the agent's name whatever title was left; the row skips only a program's path", async () => {
+    for (const [title, label] of [
+      ["C:\\WINDOWS\\system32\\cmd.exe", "claude"],
+      ["Fixing the parser", "Fixing the parser"],
+    ]) {
+      const { root, app } = await mounted([hiddenSession({ title })], { tools: [resumableTool()] });
+      recordRows(root)[0].click();
+      await FLUSH();
+      expect(root.querySelector(".chappa-record-title")?.textContent).toBe("claude is stopped");
+      expect(recordRows(root)[0].querySelector(".chappa-rail-name")?.textContent).toBe(label);
+      panelDispose(app);
+      root.remove();
+    }
   });
 
   it("the card's session line and actions follow the run it reads back", async () => {
