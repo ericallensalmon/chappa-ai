@@ -381,13 +381,6 @@ export interface AgentsSectionOptions {
   models?: ModelServersApi;
 }
 
-const MCP_SWITCH_HELP: HelpText = {
-  line: "Agents started from the app reach it through its MCP server, with nothing to register.",
-  details:
-    "Added to the command line at every launch, so no file of your project and no config of the CLI is changed. " +
-    "The server acts as the agent, with the agent's own token, never as you.\n\n" +
-    "Each tool has its own switch in its form, which also says whether its CLI can be given a server this way.",
-};
 const MCP_DETAILS =
   "Lets the agent use the app's processes, agents, timers and notes as tools. The server acts as the agent, with " +
   "the agent's own token, never as you.\n\n" +
@@ -429,8 +422,6 @@ export class AgentsSection {
   private readonly maxWaitInput: HTMLInputElement;
   private readonly staleInput: HTMLInputElement;
   private readonly reapInput: HTMLInputElement;
-  private readonly mcpNote: HTMLDivElement;
-  private readonly mcpInput: HTMLInputElement;
   private listSig = "\u0000never";
   private unsubscribe: (() => void) | null = null;
   private unsubscribeSettings: (() => void) | null = null;
@@ -541,12 +532,6 @@ export class AgentsSection {
       }),
     );
     registryBody.appendChild(pasteRow);
-    // Where the MCP server is: the full path to register an agent CLI with,
-    // or the news that there is none to point at.
-    this.mcpNote = hint("");
-    this.mcpNote.className = "chappa-agent-mcp";
-    this.mcpNote.style.display = "none";
-    registryBody.appendChild(this.mcpNote);
 
     // The agent knobs: the ready gate, bridge staleness, the orphan reaper.
     const knobs = settingsSection("Agent behavior");
@@ -586,7 +571,6 @@ export class AgentsSection {
         details: "The test is a change of its terminal size: a program that is still connected redraws.",
       },
     );
-    this.mcpInput = this.boolSetting(knobs.card, "Give agents the app's MCP server", "agentMcp", MCP_SWITCH_HELP);
     // The orphan reaper (startup + probe sweeps). A boolean, not a
     // number — commit on toggle, adopt what Rust returns.
     this.reapInput = this.boolSetting(
@@ -794,12 +778,6 @@ export class AgentsSection {
     this.element.remove();
   }
 
-  private syncMcpNote(): void {
-    const text = mcpServerNote(this.store.mcpServer());
-    this.mcpNote.textContent = text ?? "";
-    this.mcpNote.style.display = text === null ? "none" : "";
-  }
-
   /** The open edit modal, for tests. */
   get modalElement(): HTMLDivElement | null {
     return this.modal;
@@ -808,7 +786,6 @@ export class AgentsSection {
   // --- list ------------------------------------------------------------------
 
   sync(tools: AgentTool[]): void {
-    this.syncMcpNote();
     // EVERY field signs, not just the rendered ones: the row is only rebuilt
     // on a signature change, and an edit of program/args/env/max_busy that
     // left the old (rendered-fields-only) signature alone kept a row whose
@@ -1062,7 +1039,6 @@ export class AgentsSection {
     if (document.activeElement !== this.maxWaitInput) this.maxWaitInput.value = String(s.agentReadyMaxWaitMs);
     if (document.activeElement !== this.staleInput) this.staleInput.value = String(s.agentStaleAfterS);
     this.reapInput.checked = s.agentReapOrphans;
-    this.mcpInput.checked = s.agentMcp;
   }
 
   // --- the edit modal --------------------------------------------------------
@@ -1850,29 +1826,3 @@ export class AgentsSection {
     nameInput.focus();
   }
 }
-
-/** The MCP server note's text: the registration line with the full path
- *  (quoted, so a folder with spaces stays one argument), or why there is
- *  none. `undefined` (not known yet) shows nothing. */
-export function mcpServerNote(path: string | null | undefined): string | null {
-  if (path === undefined) return null;
-  if (path === null) {
-    return (
-      "MCP server: chappa-ai-mcp was not found beside the app or on PATH, so agents cannot reach the app " +
-      "through it, and Claude tools get no session hook. " +
-      "Install it beside the app or on PATH and restart."
-    );
-  }
-  return (
-    `MCP server: ${path}. Agents started here get it by themselves. For a CLI you start elsewhere, register ` +
-    `it by this full path, e.g. claude mcp add chappa-ai -- "${path}"`
-  );
-}
-
-function hint(text: string): HTMLDivElement {
-  const el = document.createElement("div");
-  el.style.cssText = HINT_CSS;
-  el.textContent = text;
-  return el;
-}
-

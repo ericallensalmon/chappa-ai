@@ -472,7 +472,7 @@ describe("SettingsPane — full-window layout", () => {
     expect(pane.element.style.overflow).toBe("hidden");
     // One panel per tab, each with at least one section.
     const panels = [...column.querySelectorAll<HTMLElement>(".chappa-settings-panel")];
-    expect(panels.map((p) => p.dataset.tab)).toEqual(["terminal", "appearance", "agents", "sources", "security", "credentials", "timers", "about"]);
+    expect(panels.map((p) => p.dataset.tab)).toEqual(["terminal", "appearance", "agents", "mcp", "sources", "security", "credentials", "timers", "about"]);
     for (const p of panels) expect(p.querySelectorAll(".chappa-settings-section").length).toBeGreaterThan(0);
     pane.dispose();
   });
@@ -564,14 +564,14 @@ describe("SettingsPane — tabs", () => {
   it("shows Terminal first and exactly one tab's panel at a time", async () => {
     localStorage.removeItem(TAB_KEY);
     const { pane } = await makePane();
-    expect(tabs(pane).map((t) => t.textContent)).toEqual(["Terminal", "Appearance", "Agents", "Sources", "Security", "Credentials", "Timers", "About"]);
+    expect(tabs(pane).map((t) => t.textContent)).toEqual(["Terminal", "Appearance", "Agents", "MCP", "Sources", "Security", "Credentials", "Timers", "About"]);
     expect(pane.activeTab).toBe("terminal");
     expect(visiblePanels(pane)).toEqual(["terminal"]);
-    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false", "false", "false"]);
+    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false", "false", "false", "false"]);
     tabs(pane)[2].click();
     expect(pane.activeTab).toBe("agents");
     expect(visiblePanels(pane)).toEqual(["agents"]);
-    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "false", "true", "false", "false", "false", "false", "false"]);
+    expect(tabs(pane).map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "false", "true", "false", "false", "false", "false", "false", "false"]);
     // The timer knobs live on their own tab, not under Agents.
     expect(pane.element.querySelector('[data-tab="timers"] [data-setting="timerConfirmMs"]')).not.toBeNull();
     expect(pane.element.querySelector('[data-tab="agents"] [data-setting="timerConfirmMs"]')).toBeNull();
@@ -601,6 +601,8 @@ describe("SettingsPane — tabs", () => {
     key("ArrowRight");
     expect(pane.activeTab).toBe("agents");
     key("ArrowRight");
+    expect(pane.activeTab).toBe("mcp");
+    key("ArrowRight");
     expect(pane.activeTab).toBe("sources");
     key("ArrowRight");
     expect(pane.activeTab).toBe("security");
@@ -622,7 +624,7 @@ describe("SettingsPane — tabs", () => {
   it("remembers the last tab across panes, and a bogus stored value falls back to Terminal", async () => {
     localStorage.removeItem(TAB_KEY);
     const first = await makePane();
-    tabs(first.pane)[6].click();
+    tabs(first.pane)[7].click();
     expect(localStorage.getItem(TAB_KEY)).toBe("timers");
     first.pane.dispose();
     const second = await makePane();
@@ -677,7 +679,7 @@ describe("SettingsPane — Projects tab", () => {
     localStorage.removeItem(TAB_KEY);
     const bare = await makePane();
     expect([...bare.pane.element.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-      "Terminal", "Appearance", "Agents", "Sources", "Security", "Credentials", "Timers", "About",
+      "Terminal", "Appearance", "Agents", "MCP", "Sources", "Security", "Credentials", "Timers", "About",
     ]);
     bare.pane.dispose();
 

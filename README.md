@@ -277,12 +277,23 @@ Agents started from the app get the server by themselves, a resumed one
 too: the app adds it through the CLI's own launch option (Claude Code,
 Codex, Copilot and opencode), so no file of your project and no config of
 the CLI is changed. It speaks with the agent's own token, never yours; if
-that token does not reach it, every call is an error. Settings ▸ Agents has
-one switch for all of them, and each tool's form its own, which also says
-when a CLI cannot be given it (Gemini, Kimi, Amp, a custom program, a
-Docker container of your own, another account). A CLI you start outside the
-app is registered by hand and acts as you: `claude mcp add chappa-ai --
-"/full/path/to/chappa-ai-mcp"`. The
+that token does not reach it, every call is an error.
+
+Settings ▸ MCP is the page for it. It says where the server is and whether
+the app can be reached (Test starts the server and asks for its tools), has
+one switch for all agents, and lists how each agent tool gets the server or
+why it does not (Gemini, Kimi, Amp, a custom program, a Docker container of
+your own, another account). Each tool's form has a switch of its own.
+Scratchpads, todos, timers, the credential broker and stack jobs can be
+switched off as groups: agents are no longer offered those tools, and the
+app itself refuses their calls.
+
+A CLI you start outside the app acts as you in it. The same page lists the
+CLIs it finds and whether each has the server registered. For Claude Code,
+Codex, Gemini and Copilot it can register, update or remove it with the
+CLI's own command, which it shows first; registering and updating need your
+security key. For the rest it gives the lines to paste. By hand it is
+`claude mcp add chappa-ai -- "/full/path/to/chappa-ai-mcp"`. The
 HTTP API under it is listed in [`desktop/CONTROL_API.md`](desktop/CONTROL_API.md).
 
 **Automation never sends what you are typing.** While you have typed or
@@ -1194,7 +1205,7 @@ on a machine with 16 GB or less, `CARGO_BUILD_JOBS=2` and
 Every bundle ships the `chappa-ai-mcp` server beside the app's executable:
 in the install folder on Windows, in `/usr/bin` from the Linux packages, and
 in `Contents/MacOS` inside the macOS app. The app finds it there (else on
-`PATH`) and writes that full path into its own hooks; Settings ▸ Agents shows
+`PATH`) and writes that full path into its own hooks; Settings ▸ MCP shows
 it, ready to register with an agent CLI you start outside the app
 (`chappa-ai-mcp --help` prints the same line).
 

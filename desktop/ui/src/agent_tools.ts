@@ -290,10 +290,6 @@ export class AgentToolsStore {
   /** The tool types with a machine mode, as Rust reports them
    *  (`list_agent_tools.machine_mode_types`) — no frontend copy. */
   private machineModeTypes: AgentToolType[] = [];
-  /** `list_agent_tools.mcp_server`: the MCP server's absolute path, `null`
-   *  when the app found none, `undefined` while unknown (not loaded yet, or
-   *  outside Tauri). */
-  private mcpServerPath: string | null | undefined = undefined;
   /** `list_agent_tools.protection`: per tool id, whether its CLI is told to
    *  refuse the app's folders and other projects at launch. */
   private protectionById: Record<string, ipc.ToolProtectionDto> = {};
@@ -324,12 +320,6 @@ export class AgentToolsStore {
     return this.machineModeTypes.includes(toolType);
   }
 
-  /** The MCP server binary's absolute path as the app resolved it; `null`
-   *  when nothing resolved, `undefined` while unknown. */
-  mcpServer(): string | null | undefined {
-    return this.mcpServerPath;
-  }
-
   /** What Rust says about tool `id`'s launch protection; `undefined` while
    *  unknown (not loaded yet, outside Tauri). */
   protection(id: number): ipc.ToolProtectionDto | undefined {
@@ -341,7 +331,6 @@ export class AgentToolsStore {
       const listing = await this.api.listAgentTools();
       this.tools = listing.tools;
       this.machineModeTypes = [...listing.machine_mode_types];
-      this.mcpServerPath = listing.mcp_server;
       this.protectionById = { ...(listing.protection ?? {}) };
       this.loaded = true;
     } catch {

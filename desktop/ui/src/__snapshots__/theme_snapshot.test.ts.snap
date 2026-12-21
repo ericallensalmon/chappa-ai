@@ -985,6 +985,8 @@ button.chappa-env-check{cursor:pointer;}
 .chappa-table[data-table="sources"]{grid-template-columns:fit-content(45%) auto minmax(0,1fr);}
 .chappa-table[data-table="hosts"]{grid-template-columns:fit-content(40%) minmax(0,1fr) auto;}
 .chappa-table[data-table="services"]{grid-template-columns:fit-content(40%) fit-content(30%) minmax(0,1fr);}
+.chappa-table[data-table="mcp-agents"]{grid-template-columns:fit-content(40%) fit-content(20%) minmax(0,1fr);}
+.chappa-table[data-table="mcp-outside"]{grid-template-columns:fit-content(40%) minmax(0,1fr) fit-content(50%);}
 /* Agents: one line where there is room; else what the agent runs in and its
    protection share a second line, halves of the same width in every row; at
    the narrowest each of them and the buttons get a line of their own. */
@@ -1239,7 +1241,6 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "input[agentReadyQuietMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentReadyMaxWaitMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentStaleAfterS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
-    "input[agentMcp] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
     "input[agentReapOrphans] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
     "div.chappa-settings-note.chappa-agent-jobs-note => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere; flex: 1 1 100%; min-width: 0px;",
     "div => display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 340px; max-width: 100%;",

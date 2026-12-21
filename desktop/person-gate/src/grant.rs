@@ -87,10 +87,14 @@ pub enum ActionKind {
     /// person's own network: whoever is on that network can read or change
     /// what is shown.
     LanLinks,
+    /// Register the app's MCP server with an agent CLI the person starts
+    /// outside the app, over exactly the commands that do it: its sessions
+    /// then act as the person.
+    McpRegistration,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 24] = [
+    pub const ALL: [ActionKind; 25] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -115,6 +119,7 @@ impl ActionKind {
         ActionKind::ReviewerPolicy,
         ActionKind::AgentToolProposal,
         ActionKind::LanLinks,
+        ActionKind::McpRegistration,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -143,6 +148,7 @@ impl ActionKind {
             ActionKind::ReviewerPolicy => "reviewer-policy",
             ActionKind::AgentToolProposal => "agent-tool-proposal",
             ActionKind::LanLinks => "lan-links",
+            ActionKind::McpRegistration => "mcp-registration",
         }
     }
 
@@ -184,7 +190,8 @@ impl ActionKind {
             | ActionKind::ReviewerEndpoint
             | ActionKind::ReviewerPolicy
             | ActionKind::AgentToolProposal
-            | ActionKind::LanLinks => true,
+            | ActionKind::LanLinks
+            | ActionKind::McpRegistration => true,
         }
     }
 
@@ -219,6 +226,7 @@ impl ActionKind {
             ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
             ActionKind::AgentToolProposal => "Save these proposed agent tools",
             ActionKind::LanLinks => "Open unencrypted links to a server on your network",
+            ActionKind::McpRegistration => "Let sessions outside the app act as you in it",
         }
     }
 }

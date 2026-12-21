@@ -194,6 +194,7 @@ export function defaultSettings(): Settings {
     // hiccup are exactly the leak this reaps (matches `project_model`).
     agentReapOrphans: true,
     agentMcp: true,
+    mcpGroupsOff: [],
     // Ask by default: terminal output must not replace the clipboard
     // unseen, but tools that use OSC 52 on purpose keep working after one
     // confirmation (matches `project_model`).
@@ -412,6 +413,7 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     // default, mirroring the ctrl-v/ctrl-c deliberate-upgrade shape.
     agentReapOrphans: s.agentReapOrphans !== false,
     agentMcp: s.agentMcp !== false,
+    mcpGroupsOff: Array.isArray(s.mcpGroupsOff) ? s.mcpGroupsOff.filter((g) => typeof g === "string") : [],
     clipboardWrites: clampClipboardWrites(s.clipboardWrites),
     atLaunch: clampAtLaunch(s.atLaunch),
     editorCommand: clampEditorCommand(s.editorCommand),
