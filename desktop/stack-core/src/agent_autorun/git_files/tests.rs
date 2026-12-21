@@ -491,8 +491,9 @@ fn real_git_worktrees_and_submodules_are_read_without_findings() {
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let git = |dir: &Path, args: &[&str]| {
-        std::process::Command::new("git")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        let mut cmd = std::process::Command::new("git");
+        crate::child_env::no_window(&mut cmd);
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .arg("-C")
             .arg(plain(dir.to_path_buf()))
             .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])

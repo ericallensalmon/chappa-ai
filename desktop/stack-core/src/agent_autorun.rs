@@ -3386,13 +3386,17 @@ mod tests {
         let folders = [repo.to_path_buf()];
         assert_eq!(tracked_in_index(repo, LOCAL_SETTINGS, &[]), Some(true));
         assert!(
-            !AutorunSet::collect_with(&folders, &exempt).is_empty(),
+            AutorunSet::collect_with(&folders, &exempt)
+                .configs()
+                .any(|(k, _)| k == LOCAL_SETTINGS),
             "a tracked file's lists are covered"
         );
         // The control: untracked, the exception leaves the lists out.
         assert!(git(&["rm", "-q", "--cached", other_case]));
         assert_eq!(tracked_in_index(repo, LOCAL_SETTINGS, &[]), Some(false));
-        assert!(AutorunSet::collect_with(&folders, &exempt).is_empty());
+        assert!(AutorunSet::collect_with(&folders, &exempt)
+            .configs()
+            .all(|(k, _)| k != LOCAL_SETTINGS));
     }
 
     /// Agents load instruction files from every folder above where they
