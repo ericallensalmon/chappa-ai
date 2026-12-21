@@ -857,6 +857,20 @@ export class AgentsSection {
       this.openModal({ tool: current, warnings: [], originalId: tool.id });
     });
 
+    // The new-tool dialog, filled in from this tool: nothing is stored until
+    // it is saved. Model servers stay behind: each saved tool's list is
+    // approved with the person's key on its own.
+    const duplicate = document.createElement("button");
+    duplicate.type = "button";
+    duplicate.textContent = "Duplicate";
+    duplicate.style.cssText = SMALL_BTN_CSS;
+    duplicate.dataset.action = "duplicateAgent";
+    duplicate.addEventListener("click", () => {
+      const current = this.store.byId(tool.id);
+      if (!current) return;
+      this.openModal({ tool: { ...current, id: 0, name: `${current.name} copy` }, warnings: [], originalId: 0 });
+    });
+
     const del = document.createElement("button");
     del.type = "button";
     del.textContent = "Delete";
@@ -917,7 +931,7 @@ export class AgentsSection {
       tableCell("runtime", runtime),
       tableCell("tags", transport, checked),
       tableCell("protection", guard),
-      tableCell("actions", edit, del),
+      tableCell("actions", edit, duplicate, del),
     );
     el.classList.add("chappa-agent-row");
     el.dataset.agentTool = String(tool.id);
