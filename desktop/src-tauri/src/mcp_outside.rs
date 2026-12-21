@@ -410,15 +410,16 @@ fn row(cli: Cli, at: &Place) -> Option<Row> {
             }
         }
     };
+    let mut managed = cli.own_command(None).is_some();
     let acts: &[Act] = match state {
+        _ if !managed => &[],
         State::None => &[Act::Register],
         State::Current => &[Act::Remove],
         State::Outdated => &[Act::Update, Act::Remove],
         State::Unknown => &[],
     };
     let mut offers = Vec::new();
-    let mut managed = cli.own_command(None).is_some();
-    for act in acts.iter().filter(|_| managed) {
+    for act in acts {
         match commands(cli, *act, &program, at) {
             Ok(lines) => offers.push(Offer {
                 act: *act,

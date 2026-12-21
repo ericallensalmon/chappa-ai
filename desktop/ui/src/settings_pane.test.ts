@@ -688,7 +688,7 @@ describe("SettingsPane — Projects tab", () => {
     const pane = new SettingsPane({ store: harness.store, projects: adapter() });
     pane.open("projects");
     expect([...pane.element.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-      "Terminal", "Appearance", "Projects", "Agents", "Sources", "Security", "Credentials", "Timers", "About",
+      "Terminal", "Appearance", "Projects", "Agents", "MCP", "Sources", "Security", "Credentials", "Timers", "About",
     ]);
     expect(pane.activeTab).toBe("projects");
     const rows = [...pane.element.querySelectorAll<HTMLElement>('[data-tab="projects"] .chappa-projects-row')];
