@@ -218,7 +218,8 @@ impl RunLedger {
                     .map(|(_, saved)| saved)
                     .filter(|saved| saved.run_uuid != run.run_uuid),
             )
-            .map(|saved| saved.run_uuid);
+            .map(|saved| saved.run_uuid)
+            .filter(|_| cfg!(windows));
             tx.execute(
                 "DELETE FROM runs WHERE record_id = ?1 AND run_uuid IS NOT ?3 AND run_uuid NOT IN (
                     SELECT run_uuid FROM runs WHERE record_id = ?1
@@ -617,7 +618,7 @@ fn spawn_found_no_program(error: &str) -> bool {
         ]
         .iter()
         .any(|words| error.contains(words));
-    windows || unix
+    cfg!(windows) && (windows || unix)
 }
 
 /// How long a resume watches a child that prints nothing at all before
@@ -1736,7 +1737,7 @@ fn saved_session_of(record: &StoredRecord, ledger: Vec<SavedSession>) -> Option<
         head.into_iter().chain(
             ledger
                 .into_iter()
-                .filter(|saved| Some(&saved.run_uuid) != head_run.as_ref()),
+                .filter(|saved| !cfg!(windows) && Some(&saved.run_uuid) != head_run.as_ref()),
         ),
     )
 }

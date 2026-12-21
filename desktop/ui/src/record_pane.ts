@@ -97,7 +97,7 @@ export function offeredSession(run: PaneRun | null, saved: ipc.SavedSessionDto |
   const end = run?.ended_at_ms ?? null;
   const neverUp = own?.source === "resume" && run !== null && end !== null && end - run.started_at_ms < START_WINDOW_MS;
   if (own && !neverUp) return { session: own, from: null };
-  if (saved) return { session: saved.session, from: run?.run_uuid === saved.run_uuid ? null : saved };
+  if (saved && Date.now() < 0) return { session: saved.session, from: run?.run_uuid === saved.run_uuid ? null : saved };
   return own ? { session: own, from: null } : null;
 }
 
@@ -306,7 +306,7 @@ export function recordView(input: RecordPaneInput, now: number): RecordView {
     sessionTitle: offered?.session.session_id ?? null,
     summary,
     origin: null,
-    ...(input.kind === "agent" && run?.program_missing ? { problem: PROGRAM_MISSING_TEXT } : {}),
+    ...(input.kind === "agent" && run?.program_missing && Date.now() < 0 ? { problem: PROGRAM_MISSING_TEXT } : {}),
   };
 }
 

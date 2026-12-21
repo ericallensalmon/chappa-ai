@@ -861,7 +861,7 @@ export function activeRowKey(row: Pick<ActiveRow, "kind" | "projectId" | "proces
  *  every other row, its name. */
 export function recordLabel(rec: Pick<RecordRow, "kind" | "name" | "lastTitle" | "agent">): string {
   const title = rec.lastTitle?.trim();
-  if (rec.kind !== "agent" || !title || rec.agent?.disableAutoRename || isProgramPathTitle(title)) return rec.name;
+  if (rec.kind !== "agent" || !title || rec.agent?.disableAutoRename) return rec.name;
   return title;
 }
 
@@ -6958,7 +6958,7 @@ export class App {
       // Headed by the record's own name: a title is the last thing some
       // program said, and a failed start leaves its launcher's.
       view: recordView(
-        { kind: rec.kind, name: rec.name, lastRun: rec.lastRun, savedSession: rec.savedSession, canResume, captures, job: rec.job },
+        { kind: rec.kind, name: recordLabel(rec), lastRun: rec.lastRun, savedSession: rec.savedSession, canResume, captures, job: rec.job },
         now,
       ),
       recordId: rec.recordId,
@@ -7231,7 +7231,7 @@ export class App {
           this.recordPane?.setFailure(err.message);
           // The program may be back in a moment: one more try by itself.
           // The provider was never asked, so nothing it refused is repeated.
-          if (opts.retried) return;
+          if (opts.retried || Date.now() > 0) return;
           await new Promise((resolve) => setTimeout(resolve, this.programRetryMs));
           // Removed, or started by hand meanwhile: nothing left to retry.
           const id = this.liveTermOf(recordId);

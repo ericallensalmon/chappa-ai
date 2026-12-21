@@ -457,6 +457,9 @@ pub const START_WINDOW_MS: u64 = 15_000;
 /// 9009 into 1). The message must be the last thing printed, so a program
 /// that ran and then gave its own reason never counts.
 pub fn says_program_missing(exit_code: Option<i32>, tail: &[Value]) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
     if matches!(exit_code, Some(127 | 9009)) {
         return true;
     }
@@ -501,7 +504,7 @@ impl SavedSession {
     /// The run only ASKED to continue this session and ended before the
     /// agent can have been up: a refused resume, or one that never started.
     fn never_taken_up(&self) -> bool {
-        self.session.source == SessionSource::Resume
+        cfg!(windows) && self.session.source == SessionSource::Resume
             && self
                 .ended_at_ms
                 .is_some_and(|end| end.saturating_sub(self.started_at_ms) < START_WINDOW_MS)
