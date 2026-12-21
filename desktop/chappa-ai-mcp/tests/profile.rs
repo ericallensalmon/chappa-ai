@@ -291,7 +291,8 @@ fn an_agents_server_never_uses_the_persons_token_file() {
     assert!(person.to_string().contains("persons-row"), "{person}");
 
     let token = "CHAPPA_AI_CONTROL_TOKEN";
-    let refused: [(&str, &[&str], Vec<(&str, &str)>); 8] = [
+    type Case<'a> = (&'a str, &'a [&'a str], Vec<(&'a str, &'a str)>);
+    let refused: [Case; 8] = [
         ("no token", &["--agent"], vec![url]),
         ("an empty token", &["--agent"], vec![url, (token, "")]),
         ("a blank token", &["--agent"], vec![url, (token, "  ")]),
