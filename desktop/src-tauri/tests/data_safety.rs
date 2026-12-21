@@ -184,6 +184,7 @@ fn a_block_refuses_launches_in_its_folder_holds_deliveries_and_lifts_on_a_person
             prompt_argv: vec!["{prompt}".into()],
             session_capture: Default::default(),
             hooks_opt_out: false,
+            mcp_off: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
             instructions: String::new(),

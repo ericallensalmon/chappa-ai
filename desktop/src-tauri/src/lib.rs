@@ -4,6 +4,7 @@ pub mod agent_delivery;
 pub mod agent_files;
 pub mod agent_jobs;
 pub mod agent_json;
+pub mod agent_mcp;
 pub mod agent_sessions;
 pub mod agent_settings;
 pub mod agent_tools;

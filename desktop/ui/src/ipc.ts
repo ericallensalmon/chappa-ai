@@ -397,6 +397,9 @@ export interface AgentToolDto {
   /** The tool's standing instructions (its role prompt), passed to the CLI
    *  at every launch the way it supports; absent / empty = none. */
   instructions?: string;
+  /** The person switched the app's own MCP server off for this tool; absent
+   *  = its agents get it, when the app's switch is on. */
+  mcp_off?: boolean;
 }
 
 export type AgentTransport = "tty" | "json";
@@ -1358,6 +1361,9 @@ export interface SettingsDto {
    *  live row owns, at app start and on each bridge probe tick. Default
    *  TRUE. The explicit `reap_orphans` control route is NOT gated by this. */
   agentReapOrphans: boolean;
+  /** Agents started from the app get its MCP server (each tool may opt
+   *  out). Default TRUE. */
+  agentMcp: boolean;
   /** What an OSC 52 clipboard store from terminal output does: dropped
    *  ("off"), confirmed once per terminal ("ask", the default), or applied
    *  ("allow"). Frontend-only consumer (clipboard_gate.ts); any other value

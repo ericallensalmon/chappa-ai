@@ -207,6 +207,7 @@ impl World {
                 prompt_argv: Vec::new(),
                 session_capture: Default::default(),
                 hooks_opt_out: false,
+                mcp_off: false,
                 agent_args_allowed: Vec::new(),
                 agent_args_any: false,
                 instructions: String::new(),

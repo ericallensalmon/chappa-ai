@@ -121,6 +121,7 @@ export function templateFor(toolType: AgentToolType, os: HostOs = detectHostOs()
     agent_args_any: false,
     run_as: null,
     instructions: "",
+    mcp_off: false,
   };
 }
 
@@ -169,6 +170,51 @@ export function instructionsRoute(
   }
 }
 
+/** How a tool's agents get the app's MCP server. */
+export type McpRouteKind = "launch" | "off" | "strict" | "own" | "account" | "container" | "unsupported";
+
+/** What of a tool decides it. */
+export type McpRouteInput = Pick<AgentTool, "tool_type" | "args" | "run_as" | "mcp_off"> & {
+  runtime: { kind: AgentRuntime["kind"] };
+};
+
+/** How a tool's agents get the app's MCP server, for the form and the MCP
+ *  page. The launch itself is decided in Rust. `appOn`: the app-wide
+ *  switch. */
+export function mcpRoute(tool: McpRouteInput, appOn: boolean): { kind: McpRouteKind; say: string } {
+  const type = tool.tool_type;
+  if ((tool.run_as ?? "").trim() !== "") {
+    return { kind: "account", say: "Not passed: the account the tool runs as cannot read the app's files." };
+  }
+  if (tool.runtime.kind === "docker_exec") {
+    return { kind: "container", say: "Not passed: the app cannot put its server into this container." };
+  }
+  if (type === "gemini" || type === "kimi" || type === "amp" || type === "custom") {
+    return {
+      kind: "unsupported",
+      say: `Not passed: the app knows no launch option of ${type === "custom" ? "a custom program" : type} for it.`,
+    };
+  }
+  if (!appOn) return { kind: "off", say: "Not passed: switched off for every agent." };
+  if (tool.mcp_off) return { kind: "off", say: "Not passed: switched off for this tool." };
+  // After `--` every word is the prompt.
+  const end = tool.args.indexOf("--");
+  const options = end < 0 ? tool.args : tool.args.slice(0, end);
+  if (type === "claude" && options.includes("--strict-mcp-config")) {
+    return { kind: "strict", say: "Not passed: --strict-mcp-config asks for only the tool's own servers." };
+  }
+  if (type === "codex" && options.some((a) => a.includes("mcp_servers.chappa-ai"))) {
+    return { kind: "own", say: "Not passed: the arguments already define chappa-ai." };
+  }
+  return {
+    kind: "launch",
+    say:
+      tool.runtime.kind === "contained"
+        ? "Passed at every start, resumes too, when the app has its server for the container."
+        : "Passed at every start, resumes too.",
+  };
+}
+
 /** Deep copy so a form can edit without touching the store's object. */
 export function cloneTool(t: AgentTool): AgentTool {
   return {
@@ -183,6 +229,7 @@ export function cloneTool(t: AgentTool): AgentTool {
     agent_args_any: t.agent_args_any ?? false,
     run_as: t.run_as ?? null,
     instructions: t.instructions ?? "",
+    mcp_off: t.mcp_off ?? false,
   };
 }
 

@@ -24,6 +24,7 @@ import {
   SESSION_ID_SLOT,
   detectHostOs,
   instructionsRoute,
+  mcpRoute,
   runtimeSummary,
   templateFor,
   type AgentTool,
@@ -380,6 +381,20 @@ export interface AgentsSectionOptions {
   models?: ModelServersApi;
 }
 
+const MCP_SWITCH_HELP: HelpText = {
+  line: "Agents started from the app reach it through its MCP server, with nothing to register.",
+  details:
+    "Added to the command line at every launch, so no file of your project and no config of the CLI is changed. " +
+    "The server acts as the agent, with the agent's own token, never as you.\n\n" +
+    "Each tool has its own switch in its form, which also says whether its CLI can be given a server this way.",
+};
+const MCP_DETAILS =
+  "Lets the agent use the app's processes, agents, timers and notes as tools. The server acts as the agent, with " +
+  "the agent's own token, never as you.\n\n" +
+  "Claude Code, Codex, Copilot and opencode take it as a launch option; your own servers stay, and one you " +
+  "registered as chappa-ai is not loaded twice. Off: Codex and Copilot are told to leave a registered one off " +
+  "too, because they would not tell it which agent is asking.\n\n" +
+  "Gemini, Kimi and Amp have no such option the app knows. A custom program is started exactly as written.";
 const INSTRUCTIONS_DETAILS =
   "The agent's role in your own words, up to 24 KB. The app keeps them with the tool and passes them at every " +
   "launch; nothing is written into your project.\n\n" +
@@ -415,6 +430,7 @@ export class AgentsSection {
   private readonly staleInput: HTMLInputElement;
   private readonly reapInput: HTMLInputElement;
   private readonly mcpNote: HTMLDivElement;
+  private readonly mcpInput: HTMLInputElement;
   private listSig = "\u0000never";
   private unsubscribe: (() => void) | null = null;
   private unsubscribeSettings: (() => void) | null = null;
@@ -570,6 +586,7 @@ export class AgentsSection {
         details: "The test is a change of its terminal size: a program that is still connected redraws.",
       },
     );
+    this.mcpInput = this.boolSetting(knobs.card, "Give agents the app's MCP server", "agentMcp", MCP_SWITCH_HELP);
     // The orphan reaper (startup + probe sweeps). A boolean, not a
     // number — commit on toggle, adopt what Rust returns.
     this.reapInput = this.boolSetting(
@@ -1045,6 +1062,7 @@ export class AgentsSection {
     if (document.activeElement !== this.maxWaitInput) this.maxWaitInput.value = String(s.agentReadyMaxWaitMs);
     if (document.activeElement !== this.staleInput) this.staleInput.value = String(s.agentStaleAfterS);
     this.reapInput.checked = s.agentReapOrphans;
+    this.mcpInput.checked = s.agentMcp;
   }
 
   // --- the edit modal --------------------------------------------------------
@@ -1156,6 +1174,16 @@ export class AgentsSection {
     instructionsInput.dataset.field = "instructions";
     const instructionsHelp = new FieldHelp("Instructions", "", "chappa-agent-instructions-hint");
     field("Instructions", instructionsInput, instructionsHelp);
+
+    // The app's MCP server: on unless switched off here, with what this
+    // CLI really gets in the help line.
+    const mcpToggle = document.createElement("input");
+    mcpToggle.type = "checkbox";
+    mcpToggle.checked = !(tool.mcp_off ?? false);
+    mcpToggle.dataset.field = "mcp";
+    mcpToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
+    const mcpHelp = new FieldHelp("App's MCP server", "", "chappa-agent-mcp-hint");
+    field("App's MCP server", mcpToggle, mcpHelp);
 
     box.appendChild(formSection("Where it runs"));
     // Runtime picker + the docker-only fields it reveals.
@@ -1320,6 +1348,7 @@ export class AgentsSection {
       onChange: (kind) => {
         runtimeKind = kind;
         showRuntimeRows(kind);
+        syncMcp();
       },
     });
     this.modalPicker.element.dataset.field = "runtime";
@@ -1667,12 +1696,28 @@ export class AgentsSection {
       instructionsInput.dataset.passed = String(passed);
       instructionsHelp.set({ line: say, details: INSTRUCTIONS_DETAILS });
     };
+    const syncMcp = (): void => {
+      const { kind, say } = mcpRoute(
+        {
+          tool_type: typeSelect.value as AgentToolType,
+          args: argsInput.value(),
+          run_as: runAsInput.value,
+          mcp_off: !mcpToggle.checked,
+          runtime: { kind: runtimeKind },
+        },
+        this.settings.get().agentMcp,
+      );
+      mcpToggle.dataset.route = kind;
+      mcpHelp.set({ line: say, details: MCP_DETAILS });
+    };
     // The type, the arguments and the account all decide it.
-    box.addEventListener("input", syncInstructions);
-    box.addEventListener("change", syncInstructions);
-    // Removing an argument is a click.
-    box.addEventListener("click", syncInstructions);
+    // Removing an argument or choosing a runtime is a click.
+    for (const event of ["input", "change", "click"]) {
+      box.addEventListener(event, syncInstructions);
+      box.addEventListener(event, syncMcp);
+    }
     syncInstructions();
+    syncMcp();
 
     field("Enabled", enabledToggle, { line: "Off: the tool leaves the New agent menu and cannot be started." });
 
@@ -1780,6 +1825,7 @@ export class AgentsSection {
         agent_args_any: anyArgsToggle.checked,
         run_as: runAsInput.value.trim() || null,
         instructions: instructionsInput.value,
+        mcp_off: !mcpToggle.checked,
       };
       const saved = draft.save
         ? draft.save(next)
@@ -1817,7 +1863,10 @@ export function mcpServerNote(path: string | null | undefined): string | null {
       "Install it beside the app or on PATH and restart."
     );
   }
-  return `MCP server: ${path}. Register it with an agent CLI by this full path, e.g. claude mcp add chappa-ai -- "${path}"`;
+  return (
+    `MCP server: ${path}. Agents started here get it by themselves. For a CLI you start elsewhere, register ` +
+    `it by this full path, e.g. claude mcp add chappa-ai -- "${path}"`
+  );
 }
 
 function hint(text: string): HTMLDivElement {

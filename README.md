@@ -271,7 +271,18 @@ drive processes, terminals and agents and read their output without
 scraping the screen. Agents working on the same project share
 **scratchpads** (project-scoped notes with revisions, tags and sections),
 **todos** (with blockers, locks and comments) and **timers** (wake a
-process at a time, or when one or all of a set of processes go idle). The
+process at a time, or when one or all of a set of processes go idle).
+
+Agents started from the app get the server by themselves, a resumed one
+too: the app adds it through the CLI's own launch option (Claude Code,
+Codex, Copilot and opencode), so no file of your project and no config of
+the CLI is changed. It speaks with the agent's own token, never yours; if
+that token does not reach it, every call is an error. Settings ▸ Agents has
+one switch for all of them, and each tool's form its own, which also says
+when a CLI cannot be given it (Gemini, Kimi, Amp, a custom program, a
+Docker container of your own, another account). A CLI you start outside the
+app is registered by hand and acts as you: `claude mcp add chappa-ai --
+"/full/path/to/chappa-ai-mcp"`. The
 HTTP API under it is listed in [`desktop/CONTROL_API.md`](desktop/CONTROL_API.md).
 
 **Automation never sends what you are typing.** While you have typed or
@@ -1184,8 +1195,8 @@ Every bundle ships the `chappa-ai-mcp` server beside the app's executable:
 in the install folder on Windows, in `/usr/bin` from the Linux packages, and
 in `Contents/MacOS` inside the macOS app. The app finds it there (else on
 `PATH`) and writes that full path into its own hooks; Settings ▸ Agents shows
-it, ready to register with an agent CLI (`chappa-ai-mcp --help` prints the
-same line).
+it, ready to register with an agent CLI you start outside the app
+(`chappa-ai-mcp --help` prints the same line).
 
 ### macOS
 
@@ -1216,8 +1227,9 @@ Supported, with these notes:
   once more as an interactive login shell (`$SHELL -i -l`), which also
   reads `~/.zshrc`. Each read gives up after 3 seconds.
 - **Agents' MCP server.** `chappa-ai-mcp` ships inside the app, at
-  `chappa-ai.app/Contents/MacOS/chappa-ai-mcp`. Register it with an agent
-  CLI by that full path, for example `claude mcp add chappa-ai --
+  `chappa-ai.app/Contents/MacOS/chappa-ai-mcp`. Agents started from the app
+  get it by themselves; register it with a CLI you start elsewhere by that
+  full path, for example `claude mcp add chappa-ai --
   /Applications/chappa-ai.app/Contents/MacOS/chappa-ai-mcp`.
 - **Stacks** need Docker Desktop (or another engine with the `docker` CLI
   and Compose) running.

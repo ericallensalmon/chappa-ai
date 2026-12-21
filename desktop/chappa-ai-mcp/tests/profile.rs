@@ -240,3 +240,85 @@ fn help_registers_the_server_by_its_own_full_path() {
         "{line}"
     );
 }
+
+/// One `list_processes` call through the server, started with `args` and
+/// `env` beside a profile whose app is up and whose token file is readable:
+/// the answer to the call.
+fn list_as(profile: &Path, args: &[&str], env: &[(&str, &str)]) -> serde_json::Value {
+    let mut cmd = server(Some(profile));
+    for name in chappa_ai_mcp::AGENT_MARKERS {
+        cmd.env_remove(name);
+    }
+    let mut child = cmd
+        .args(args)
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"list_processes","arguments":{{}}}}}}"#
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// An agent's server speaks with the agent's own token or not at all: with
+/// it missing, empty or revoked every call is an error, although the
+/// person's token file is right there and would work.
+#[test]
+fn an_agents_server_never_uses_the_persons_token_file() {
+    let dir = scratch("agent");
+    let config = dir.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let addr = start_profile_app("persons-token", "agent-run", "persons-row");
+    std::fs::write(config.join(TOKEN_FILE), "persons-token").unwrap();
+    let ep = Endpoint {
+        addr: addr.clone(),
+        nonce: "agent-run".into(),
+        pid: Some(1),
+    };
+    std::fs::write(config.join(ENDPOINT_FILE), ep.to_json()).unwrap();
+    let url = format!("http://{addr}");
+    let url = ("CHAPPA_AI_CONTROL_URL", url.as_str());
+    let token_file = config.join(TOKEN_FILE).display().to_string();
+
+    // The person's own session reads the file, so the file works.
+    let person = list_as(&dir, &[], &[]);
+    assert!(person.to_string().contains("persons-row"), "{person}");
+
+    let token = "CHAPPA_AI_CONTROL_TOKEN";
+    let refused: [(&str, &[&str], Vec<(&str, &str)>); 8] = [
+        ("no token", &["--agent"], vec![url]),
+        ("an empty token", &["--agent"], vec![url, (token, "")]),
+        ("a blank token", &["--agent"], vec![url, (token, "  ")]),
+        ("a revoked token", &["--agent"], vec![url, (token, "gone")]),
+        ("nothing at all from the CLI", &["--agent"], vec![]),
+        (
+            "the person's file named outright",
+            &["--agent"],
+            vec![("CHAPPA_AI_CONTROL_TOKEN_FILE", token_file.as_str())],
+        ),
+        // A server the person registered, started by an app-started agent.
+        ("a row's id", &[], vec![url, ("CHAPPA_AI_PROCESS_ID", "7")]),
+        (
+            "a spawn's mark",
+            &[],
+            vec![("CHAPPA_AI_SPAWN_UUID", "u"), (token, "")],
+        ),
+    ];
+    for (what, args, env) in refused {
+        let answer = list_as(&dir, args, &env);
+        assert_eq!(answer["result"]["isError"], true, "{what}: {answer}");
+        let text = answer.to_string();
+        assert!(!text.contains("persons-row"), "{what}: {answer}");
+        assert!(!text.contains("persons-token"), "{what}: {answer}");
+    }
+    // With its own token it works.
+    let own = list_as(&dir, &["--agent"], &[url, (token, "persons-token")]);
+    assert!(own.to_string().contains("persons-row"), "{own}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

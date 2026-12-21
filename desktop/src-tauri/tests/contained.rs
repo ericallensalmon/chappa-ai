@@ -923,6 +923,7 @@ fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
         prompt_argv: Vec::new(),
         session_capture: Default::default(),
         hooks_opt_out: false,
+        mcp_off: false,
         agent_args_allowed: Vec::new(),
         agent_args_any: false,
         instructions: String::new(),

@@ -6,6 +6,7 @@ import {
   AgentToolsStore,
   CLAUDE_ALT_SCREEN_ENV,
   instructionsRoute,
+  mcpRoute,
   runtimeSummary,
   templateFor,
   type AgentTool,
@@ -337,6 +338,47 @@ describe("Agents settings section", () => {
     s.dispose();
   });
 
+  it("the MCP server is on unless switched off, and the form says what this program really gets", async () => {
+    const source = docker(3, { tool_type: "claude", args: [], runtime: { kind: "host" } });
+    const { host, api, section: s } = await section([source]);
+    host.querySelector<HTMLButtonElement>('[data-action="editAgent"]')!.click();
+    let modal = s.modalElement!;
+    const say = (): string => modal.querySelector(".chappa-agent-mcp-hint")!.textContent ?? "";
+    expect(field<HTMLInputElement>(modal, "mcp").checked).toBe(true);
+    expect(say()).toContain("Passed at every start");
+    const type = field<HTMLSelectElement>(modal, "tool_type");
+    type.value = "gemini";
+    type.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(say()).toContain("knows no launch option of gemini");
+    type.value = "claude";
+    type.dispatchEvent(new Event("change", { bubbles: true }));
+    const box = field<HTMLInputElement>(modal, "mcp");
+    box.click();
+    expect(say()).toContain("switched off for this tool");
+    modal.querySelector<HTMLButtonElement>('[data-action="saveAgent"]')!.click();
+    await FLUSH();
+    expect(api.tools()[0].mcp_off).toBe(true);
+    host.querySelector<HTMLButtonElement>('[data-action="editAgent"]')!.click();
+    modal = s.modalElement!;
+    expect(field<HTMLInputElement>(modal, "mcp").checked).toBe(false);
+    s.dispose();
+  });
+
+  it("the MCP server's route follows the program, its arguments, where it runs and both switches", () => {
+    const of = (over: Partial<AgentTool>, on = true): string =>
+      mcpRoute({ ...docker(1, { runtime: { kind: "host" }, args: [], tool_type: "claude" }), ...over }, on).kind;
+    for (const tool_type of ["claude", "codex", "copilot", "opencode"] as const) expect(of({ tool_type })).toBe("launch");
+    for (const tool_type of ["gemini", "kimi", "amp", "custom"] as const) expect(of({ tool_type })).toBe("unsupported");
+    expect(of({}, false)).toBe("off");
+    expect(of({ mcp_off: true })).toBe("off");
+    expect(of({ args: ["--strict-mcp-config"] })).toBe("strict");
+    expect(of({ args: ["--", "--strict-mcp-config"] })).toBe("launch");
+    expect(of({ tool_type: "codex", args: ["-c", "mcp_servers.chappa-ai.command='x'"] })).toBe("own");
+    expect(of({ run_as: "agent" })).toBe("account");
+    expect(of({ runtime: { kind: "docker_exec", container: "c", user: null, workdir: null, tty: true, max_busy_in_container: null } })).toBe("container");
+    expect(of({ runtime: { kind: "contained", image: "i" } as AgentTool["runtime"] })).toBe("launch");
+  });
+
   it("instructions reach a program through its own option or where its arguments name them", () => {
     expect(instructionsRoute("claude", [], true).passed).toBe(true);
     expect(instructionsRoute("opencode", [], false).passed).toBe(true);
@@ -384,6 +426,11 @@ describe("Agents settings section", () => {
     reap.dispatchEvent(new Event("change"));
     await FLUSH();
     expect(settings.saved()!.agentReapOrphans).toBe(false);
+    const mcp = host.querySelector<HTMLInputElement>('[data-setting="agentMcp"]')!;
+    expect(mcp.checked).toBe(true);
+    mcp.click();
+    await FLUSH();
+    expect(settings.saved()!.agentMcp).toBe(false);
     // The store re-subscribes and re-renders the CHECKED state.
     expect(reap.checked).toBe(false);
     reap.checked = true;

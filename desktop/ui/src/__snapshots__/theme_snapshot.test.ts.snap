@@ -1239,6 +1239,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "input[agentReadyQuietMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentReadyMaxWaitMs] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
     "input[agentStaleAfterS] => background: rgb(13, 14, 16); color: rgb(214, 216, 220); border-radius: 4px; padding: 3px 6px; font: 12px ui-monospace, monospace; outline: none; min-width: 0px; width: 90px; border: 1px solid rgb(42, 44, 49);",
+    "input[agentMcp] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
     "input[agentReapOrphans] => flex: 0 0 auto; accent-color: rgb(94, 166, 255);",
     "div.chappa-settings-note.chappa-agent-jobs-note => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere; flex: 1 1 100%; min-width: 0px;",
     "div => display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 340px; max-width: 100%;",

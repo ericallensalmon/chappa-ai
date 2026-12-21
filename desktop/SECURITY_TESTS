@@ -1375,6 +1375,14 @@ a_network_host_is_one_exact_host_and_port_on_a_private_address
 a_settings_file_need_names_exactly_one_file
 a_node_source_reads_a_declared_settings_file_only_while_it_is_the_persons_alone
 
+# The app's MCP server in an app-started agent speaks with that agent's own
+# token or not at all, and no token is written or passed on a command line.
+an_agents_server_never_uses_the_persons_token_file
+the_mcp_file_names_the_agents_variables_and_never_holds_a_value
+off_also_stops_a_registration_that_would_hide_the_agent_from_the_server
+a_start_and_a_resume_both_hand_the_agent_the_server_with_its_own_token @unix
+both_switches_and_a_strict_tool_leave_the_command_line_alone @unix
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.

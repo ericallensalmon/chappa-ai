@@ -793,6 +793,12 @@ pub struct Settings {
     /// docker hiccup are exactly the leak this reaps. The explicit
     /// `POST /agents/reap` control route is NOT gated by this.
     pub agent_reap_orphans: bool,
+    /// Agents started from the app get its MCP server (each tool may opt
+    /// out). Default TRUE: the server acts with the agent's own token, so
+    /// it opens nothing the agent could not already ask the app for. A
+    /// non-boolean hand edit reads as the default.
+    #[serde(deserialize_with = "deserialize_default_true")]
+    pub agent_mcp: bool,
     /// OSC 52 clipboard writes from terminal output: off / ask / allow.
     /// FRONTEND-ONLY consumer — the prompt and the per-terminal memory live
     /// in the UI, which is the only layer that can ask the user.
@@ -923,6 +929,7 @@ impl Default for Settings {
             option_as_meta: false,
             close_successful_job_panes: true,
             agent_reap_orphans: default_agent_reap_orphans(),
+            agent_mcp: true,
             clipboard_writes: ClipboardWrites::default(),
             at_launch: AtLaunch::default(),
             editor_command: String::new(),
@@ -2109,6 +2116,7 @@ mod tests {
             "ctrlCCopyOnly",
             "optionAsMeta",
             "agentReapOrphans",
+            "agentMcp",
             "clipboardWrites",
             "atLaunch",
             "editorCommand",
