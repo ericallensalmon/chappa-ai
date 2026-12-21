@@ -156,7 +156,7 @@ pub struct Server {
 /// What a launch adds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Addition {
-    /// Words put before the tool's own arguments.
+    /// Words put after the tool's own options ([`with_words`]).
     pub args: Vec<String>,
     /// Variables set over the tool's own.
     pub env: Vec<(String, String)>,
@@ -248,6 +248,16 @@ pub fn addition_when_off(tool: &AgentTool, args: &[String], server: Option<&Serv
         args,
         ..Addition::default()
     }
+}
+
+/// `args` with `words` after their last option: before a `--`, else at the
+/// end. Not at the front, where a tool that starts its CLI through another
+/// program (`npx`, `wsl`) would hand them to that program.
+pub fn with_words(args: &[String], words: Vec<String>) -> Vec<String> {
+    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut out = args.to_vec();
+    out.splice(at..at, words);
+    out
 }
 
 /// The server inside a contained agent's container.
@@ -446,6 +456,20 @@ mod tests {
         assert_eq!(v["model"], "m");
         assert_eq!(v["mcp"]["other"]["url"], "u");
         assert!(addition(Route::OpencodeConfig, &server(), &mine("nope")).is_err());
+    }
+
+    #[test]
+    fn the_words_go_after_the_tools_options_and_never_into_the_prompt() {
+        let add = || words(&["-c", "x=1"]);
+        assert_eq!(with_words(&[], add()), ["-c", "x=1"]);
+        assert_eq!(
+            with_words(&words(&["@openai/codex", "-m", "m"]), add()),
+            ["@openai/codex", "-m", "m", "-c", "x=1"]
+        );
+        assert_eq!(
+            with_words(&words(&["-v", "--", "do it"]), add()),
+            ["-v", "-c", "x=1", "--", "do it"]
+        );
     }
 
     #[test]

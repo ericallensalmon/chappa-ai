@@ -2593,7 +2593,7 @@ pub fn spawn_agent_with(
         for (k, v) in added.env {
             env.insert(k, v);
         }
-        instructed.args = [added.args, instructed.args].concat();
+        instructed.args = crate::agent_mcp::with_words(&instructed.args, added.args);
     }
     // A json-transport tool is planned as its machine-mode
     // variant (flags prepended, docker `-i` only — a pipe, not a tty).

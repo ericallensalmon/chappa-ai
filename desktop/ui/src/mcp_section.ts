@@ -356,7 +356,7 @@ export class McpSection {
         say.textContent =
           `This runs${o.key ? ", once you approve it with your key" : ""}:` +
           (o.act === "remove" ? "" : ` (every ${r.label} session you start outside the app then acts as you)`);
-        const code = el("pre", CODE_CSS, o.commands.map(visibleText).join("\n"));
+        const code = el("pre", CODE_CSS, o.commands.map((c) => visibleText(c)).join("\n"));
         code.dataset.role = "mcpCommands";
         const run = smallButton(o.key ? "Run with your key" : "Run", "mcpRun", () => {
           run.disabled = true;

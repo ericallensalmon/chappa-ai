@@ -204,7 +204,7 @@ fn a_start_and_a_resume_both_hand_the_agent_the_server_with_its_own_token() {
     let (process, record, first) = rig.start(tool, 1);
     check(&rig, &first);
     assert_eq!(
-        first.args[1..],
+        first.args[..2],
         ["--mcp-config", "mine.json"],
         "the tool's own servers stay"
     );
