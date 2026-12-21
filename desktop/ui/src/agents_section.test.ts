@@ -268,6 +268,23 @@ describe("Agents settings section", () => {
     s.dispose();
   });
 
+  it("the form's back arrow stays at the top and closes it without saving", async () => {
+    const { api, host, section: s } = await section([docker(3)]);
+    action(host, "editAgent").click();
+    const modal = s.modalElement!;
+    const header = modal.querySelector<HTMLElement>(".chappa-agent-modal-header")!;
+    expect(header.style.position).toBe("sticky");
+    expect(header.textContent).toContain("Edit agent tool");
+    field<HTMLInputElement>(modal, "name").value = "changed";
+    const arrow = header.querySelector<HTMLButtonElement>("[data-back]")!;
+    expect(arrow.getAttribute("aria-label")).toBe("Back to the agent list");
+    arrow.click();
+    await FLUSH();
+    expect(s.modalElement).toBeNull();
+    expect(api.upsertAgentTool).not.toHaveBeenCalled();
+    s.dispose();
+  });
+
   it("Duplicate opens the new-tool dialog with the source's settings and saves a second tool", async () => {
     const source = docker(3, {
       env: { FOO: "bar" },

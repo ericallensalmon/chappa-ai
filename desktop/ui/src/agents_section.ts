@@ -15,6 +15,7 @@
 // round-trips through the store, which adopts what Rust returns.
 
 import { SECURE_PROTECTION_CSS, secureAccountCheckCss, secureAccountSummaryCss } from "./security_palette";
+import { mountPageHeader } from "./page_header";
 import { Segmented } from "./segmented";
 import {
   AGENT_TOOL_TYPES,
@@ -95,6 +96,11 @@ const BOX_CSS =
   "width:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow-y:auto;" +
   "background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-lg);padding:16px 18px;" +
   "color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);box-shadow:0 8px 32px var(--ui-shadow-strong);";
+/** The form's header stays at the top while the fields scroll under it. The
+ *  negative margins undo BOX_CSS's padding, so nothing shows around it. */
+const FORM_HEADER_CSS =
+  "position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;margin:-16px -18px 0;padding:12px 18px 8px;" +
+  "background:var(--ui-bg-menu);";
 /** A settings row's list with its button under it. */
 const LIST_CONTROL_CSS = "display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:340px;max-width:100%;";
 /** A form control made of several parts (a list with its buttons and notes). */
@@ -1076,10 +1082,15 @@ export class AgentsSection {
     const box = document.createElement("div");
     box.style.cssText = BOX_CSS;
     wrap.appendChild(box);
-    const title = document.createElement("div");
-    title.style.cssText = "font:600 15px var(--ui-font-sans);padding-bottom:8px;";
-    title.textContent = heading;
-    box.appendChild(title);
+    const header = document.createElement("div");
+    header.className = "chappa-agent-modal-header";
+    header.style.cssText = FORM_HEADER_CSS;
+    mountPageHeader(header, {
+      title: heading,
+      backTo: draft.save ? "the proposal" : "the agent list",
+      onBack: () => this.closeModal(),
+    });
+    box.appendChild(header);
 
     if (draft.warnings.length > 0) {
       const warn = document.createElement("div");
