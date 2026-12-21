@@ -267,7 +267,7 @@ export class ThemeSection {
   private renderPreview(base: "dark" | "light", overrides: Record<string, string>, terminal: typeof TERMINAL_DARK): void {
     const merged = { ...builtinTheme(base), ...COMFORTABLE, ...overrides };
     const ui = document.createElement("div");
-    ui.style.cssText = "display:flex;gap:4px;align-items:center;";
+    ui.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;align-items:center;";
     for (const name of PREVIEW_TOKENS) {
       const sw = document.createElement("span");
       sw.style.cssText = SWATCH_CSS;

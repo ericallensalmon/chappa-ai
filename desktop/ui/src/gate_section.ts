@@ -353,7 +353,7 @@ export class GateSection {
     this.keys.replaceChildren();
     for (const k of s.keys) {
       const row = document.createElement("div");
-      row.style.cssText = "display:flex;align-items:center;gap:8px;padding:2px 0;";
+      row.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:2px 0;";
       row.dataset.role = "gateKey";
       const text = document.createElement("span");
       text.style.cssText = "flex:1;";

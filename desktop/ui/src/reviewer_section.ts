@@ -228,7 +228,7 @@ export class ReviewerSection {
     const keyClear = button("Forget key", "clearReviewerKey");
     keyClear.addEventListener("click", () => void this.clearKey());
     const keyBox = document.createElement("div");
-    keyBox.style.cssText = "display:flex;gap:6px;align-items:center;";
+    keyBox.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;";
     keyBox.append(this.keyInput, keySave, keyClear);
     const keyRow = settingsRow(
       "API key",
@@ -269,7 +269,7 @@ export class ReviewerSection {
     const policyReset = button("Reset to default", "resetReviewerPolicy");
     policyReset.addEventListener("click", () => void this.savePolicy(null));
     const policyButtons = document.createElement("div");
-    policyButtons.style.cssText = "display:flex;gap:6px;align-items:center;padding-top:6px;";
+    policyButtons.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-top:6px;";
     this.policyNote = document.createElement("div");
     this.policyNote.dataset.role = "reviewerPolicyNote";
     this.policyNote.style.cssText = NOTE_CSS;

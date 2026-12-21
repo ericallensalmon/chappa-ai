@@ -156,7 +156,7 @@ const STEP_BTN_CSS =
   "color:var(--ui-text);font:var(--ui-size-small) var(--ui-font-mono);cursor:pointer;padding:0;";
 const STEP_VALUE_CSS =
   "min-width:46px;text-align:center;font:var(--ui-size-small) var(--ui-font-mono);color:var(--ui-text);";
-const PROFILE_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;";
+const PROFILE_ROW_CSS = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 0;";
 /** Editor picker option values: the empty template, `preset:<index>` into
  *  EDITOR_PRESETS, and Custom. */
 const EDITOR_DEFAULT = "default";
@@ -995,7 +995,7 @@ export class SettingsPane {
       void this.store.update({ workItemFolder: this.workItemFolder.value.trim() });
     });
     const folderControl = document.createElement("div");
-    folderControl.style.cssText = "display:flex;align-items:center;gap:6px;";
+    folderControl.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
     folderControl.appendChild(this.workItemFolder);
     const pick = opts.pickDirectory === undefined ? (inTauri() ? pickDirectory : null) : opts.pickDirectory;
     if (pick) {

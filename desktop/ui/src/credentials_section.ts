@@ -251,8 +251,8 @@ export class CredentialsSection {
         helpNote("Add a personal service", {
           line: "Lets agents reach one more place, on this computer only.",
           details:
-            "Give a base URL, a command-line program, a git host, or more than one. Calls follow the rules you add " +
-            "for it; calls without a rule are refused.",
+            "Give a base URL, a command-line program, a git host, or more than one. Calls to it follow the policy " +
+            "and your rules below.",
         }),
         addLine,
         this.addNote,
