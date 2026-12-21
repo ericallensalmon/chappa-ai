@@ -35,7 +35,7 @@ export const AGENT_FILES_EXCEPTIONS: readonly AgentFilesException[] = [
     key: "plainGitConfig",
     label: "Don't ask again for ordinary git config changes",
     help: {
-      line: "Agents then start without asking after a new remote or a tracked branch. Needs your security key.",
+      line: "Agents then start without asking, even after a remote changes. Needs your security key.",
       details:
         "Leaves a repository's git config out while every setting in it only describes the repository: its remotes " +
         "on https, http or ssh servers, its branches, your name and email. A program that can write there could then " +
