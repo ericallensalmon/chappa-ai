@@ -33,7 +33,7 @@ const SHEET = `
 .chappa-table[data-table="agents"] [data-cell="protection"]{grid-area:2 / 2 / 3 / -1;width:50%;justify-self:end;contain:inline-size;}
 }
 @container (max-width:479px){
-.chappa-table[data-table="agents"]{grid-template-columns:auto fit-content(220px) fit-content(100px) fit-content(170px) minmax(0,1fr);}
+.chappa-table[data-table="agents"]{grid-template-columns:auto fit-content(220px) fit-content(100px) fit-content(170px) fit-content(160px) minmax(0,1fr);}
 .chappa-table[data-table="agents"] [data-cell="runtime"]{width:100%;}
 .chappa-table[data-table="agents"] [data-cell="protection"]{grid-area:3 / 2 / 4 / -1;width:100%;}
 .chappa-table[data-table="agents"] [data-cell="actions"]{grid-area:4 / 1 / 5 / -1;flex-wrap:wrap;contain:inline-size;}

@@ -41,9 +41,9 @@ import {
 import { asTable, tableCell, tableRow } from "./settings_table";
 
 const NAME_CSS = "min-width:0;overflow-wrap:anywhere;font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
-const ORIGIN_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
-const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);";
-const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;";
+const ORIGIN_CSS = "overflow-wrap:anywhere;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
+const META_CSS = "overflow-wrap:anywhere;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);";
+const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;overflow-wrap:anywhere;";
 const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 const ATTACH_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap;";
 /** Status chip tones: a problem reads amber or red, up reads green, the
