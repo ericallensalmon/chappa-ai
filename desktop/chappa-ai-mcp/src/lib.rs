@@ -1510,7 +1510,7 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
             Some(&pick(args, &["tools", "reason"])),
         ),
         "get_agent_tool_proposal" => {
-            let id = encode_segment(arg_str(args, "id")?);
+            let id = encode_segment(&arg_str(args, "id")?);
             let wait = opt_u64(args, "wait_ms")?.unwrap_or(0);
             client.request(
                 "GET",
