@@ -122,6 +122,8 @@ describe("the details of a field's help", () => {
     await FLUSH();
     expect(popup.hidden).toBe(false);
     expect(answer).not.toHaveBeenCalled();
+    document.dispatchEvent(key("Escape"));
+    document.dispatchEvent(key("Escape"));
   });
 
   it("an Escape after the form was taken away is left to others", () => {
@@ -196,6 +198,7 @@ describe("the rows of a form", () => {
   it("the command form is divided field by field", () => {
     void commandDialog(null);
     expect(document.querySelectorAll(".chappa-dialog > .chappa-form-field")).toHaveLength(8);
+    document.dispatchEvent(key("Escape"));
   });
 });
 
