@@ -255,6 +255,33 @@ describe("Agents settings section", () => {
     s.dispose();
   });
 
+  it("Duplicate opens the new-tool dialog with the source's settings and saves a second tool", async () => {
+    const source = docker(3, {
+      env: { FOO: "bar" },
+      prompt_argv: ["--", "{prompt}"],
+      agent_args_allowed: ["--verbose"],
+      max_busy: 2,
+    });
+    const { api, host, section: s } = await section([source]);
+    action(host, "duplicateAgent").click();
+    const modal = s.modalElement!;
+    expect(modal.getAttribute("aria-label")).toBe("New agent tool");
+    expect(field<HTMLInputElement>(modal, "name").value).toBe("worker copy");
+    // Cancelling stores nothing.
+    action(modal, "cancelAgent").click();
+    await FLUSH();
+    expect(api.upsertAgentTool).not.toHaveBeenCalled();
+    action(host, "duplicateAgent").click();
+    action(s.modalElement!, "saveAgent").click();
+    await FLUSH();
+    expect(api.tools().length).toBe(2);
+    const [original, copy] = api.tools();
+    expect(original).toEqual(source);
+    expect(copy.id).not.toBe(source.id);
+    expect(copy).toMatchObject({ ...source, id: copy.id, name: "worker copy" });
+    s.dispose();
+  });
+
   it("the agent settings commit through the settings store and snap back to the clamped value", async () => {
     const { host, settings, section: s } = await section([]);
     const quiet = host.querySelector<HTMLInputElement>('[data-setting="agentReadyQuietMs"]')!;

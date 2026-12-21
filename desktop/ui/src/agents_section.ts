@@ -755,6 +755,20 @@ export class AgentsSection {
       this.openModal({ tool: current, warnings: [], originalId: tool.id });
     });
 
+    // The new-tool dialog, filled in from this tool: nothing is stored until
+    // it is saved. Model servers stay behind: each saved tool's list is
+    // approved with the person's key on its own.
+    const duplicate = document.createElement("button");
+    duplicate.type = "button";
+    duplicate.textContent = "Duplicate";
+    duplicate.style.cssText = SMALL_BTN_CSS;
+    duplicate.dataset.action = "duplicateAgent";
+    duplicate.addEventListener("click", () => {
+      const current = this.store.byId(tool.id);
+      if (!current) return;
+      this.openModal({ tool: { ...current, id: 0, name: `${current.name} copy` }, warnings: [], originalId: 0 });
+    });
+
     const del = document.createElement("button");
     del.type = "button";
     del.textContent = "Delete";
@@ -807,7 +821,7 @@ export class AgentsSection {
       }
     }
 
-    el.append(toggle, name, type, model, runtime, transport, guard, checked, edit, del);
+    el.append(toggle, name, type, model, runtime, transport, guard, checked, edit, duplicate, del);
     return el;
   }
 
