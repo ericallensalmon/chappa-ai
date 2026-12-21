@@ -168,6 +168,9 @@ fn generic_snippet(server: &str) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
 
+/// Something looked up by name on this computer.
+pub type Lookup<T> = Box<dyn Fn(&str) -> Option<T> + Send + Sync>;
+
 /// Where things are; a test's own instead of this computer's.
 pub struct Place {
     pub home: PathBuf,
@@ -176,8 +179,8 @@ pub struct Place {
     /// The app runs under a profile of its own.
     pub profile: bool,
     /// A program's full path by its name.
-    pub find: Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
-    pub var: Box<dyn Fn(&str) -> Option<OsString> + Send + Sync>,
+    pub find: Lookup<PathBuf>,
+    pub var: Lookup<OsString>,
 }
 
 /// What a CLI's config says about the app's server.
