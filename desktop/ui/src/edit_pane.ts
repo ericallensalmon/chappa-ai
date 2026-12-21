@@ -201,8 +201,9 @@ export class EditPane {
     this.nameInput.spellcheck = false;
     this.nameInput.style.cssText = `${INPUT_CSS}width:220px;`;
     this.nameInput.dataset.field = "name";
+    this.nameInput.setAttribute("aria-label", "Display name");
     this.nameInput.addEventListener("change", () => this.commitName());
-    settings.append(this.settingRow("Name", "The project's display name (chappa.yml is not rewritten).", this.nameInput));
+    settings.append(this.settingRow("Display name", "What the app calls this project (chappa.yml is not rewritten).", this.nameInput));
 
     // 2. Badge — the initials and colour every rail surface marks the
     //    project with. Both derive from the name until overridden; a blank
@@ -215,6 +216,9 @@ export class EditPane {
     this.initialsInput.spellcheck = false;
     this.initialsInput.style.cssText = `${INPUT_CSS}width:68px;text-align:center;text-transform:uppercase;`;
     this.initialsInput.dataset.field = "initials";
+    const initialsLabel = document.createElement("label");
+    initialsLabel.style.cssText = "display:flex;align-items:center;gap:6px;";
+    initialsLabel.append("Initials", this.initialsInput);
     this.initialsInput.addEventListener("change", () => void this.commitIdentity());
     const swatchRow = document.createElement("div");
     swatchRow.style.cssText = "display:flex;align-items:center;gap:4px;";
@@ -244,11 +248,11 @@ export class EditPane {
     }
     const badgeControls = document.createElement("div");
     badgeControls.style.cssText = "display:flex;align-items:center;gap:10px;flex-wrap:wrap;";
-    badgeControls.append(this.badgePreview, this.initialsInput, swatchRow);
+    badgeControls.append(this.badgePreview, initialsLabel, swatchRow);
     settings.append(
       this.settingRow(
         "Badge",
-        "Up to three letters and a colour, shown wherever this project's rows appear outside its own section. Blank derives them from the name.",
+        `Up to ${MAX_INITIALS} characters and a colour, shown wherever this project appears outside its own section. Blank derives them from the name.`,
         badgeControls,
       ),
     );
