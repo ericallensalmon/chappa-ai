@@ -83,7 +83,7 @@ const action = (root: ParentNode, name: string): HTMLButtonElement =>
 
 describe("Agents settings section", () => {
   it("renders every tool with name, type, model, runtime summary and enabled toggle; the toggle persists", async () => {
-    const { api, host, section: s } = await section([docker(3), docker(4, { name: "claude", tool_type: "claude", program: "claude", model: null, runtime: { kind: "host" }, enabled: false })]);
+    const { api, host, section: s } = await section([docker(3), docker(4, { name: "Writer", tool_type: "claude", program: "claude", model: null, runtime: { kind: "host" }, enabled: false })]);
     const rows = host.querySelectorAll<HTMLElement>(".chappa-agent-row");
     expect(rows.length).toBe(2);
     expect(rows[0].querySelector(".chappa-agent-name")?.textContent).toBe("worker");
@@ -255,6 +255,45 @@ describe("Agents settings section", () => {
     s.dispose();
   });
 
+  it("lists agents by name, ignoring case and with numbers in order, whatever order they were added in", async () => {
+    const names = ["worker 10", "Reviewer", "worker 2", "planner"];
+    const { api, host, store, section: s } = await section(names.map((name, i) => docker(i + 1, { name, enabled: name !== "planner" })));
+    const shown = (): (string | null)[] => [...host.querySelectorAll(".chappa-agent-name")].map((n) => n.textContent);
+    expect(shown()).toEqual(["planner", "Reviewer", "worker 2", "worker 10"]);
+    expect(store.enabled().map((t) => t.name)).toEqual(["Reviewer", "worker 2", "worker 10"]);
+    // A renamed agent moves to its new place.
+    await store.upsert({ ...api.tools()[0], name: "a worker" });
+    expect(shown()).toEqual(["a worker", "planner", "Reviewer", "worker 2"]);
+    s.dispose();
+  });
+
+  it("Duplicate opens the new-tool dialog with the source's settings and saves a second tool", async () => {
+    const source = docker(3, {
+      env: { FOO: "bar" },
+      prompt_argv: ["--", "{prompt}"],
+      agent_args_allowed: ["--verbose"],
+      max_busy: 2,
+    });
+    const { api, host, section: s } = await section([source]);
+    action(host, "duplicateAgent").click();
+    const modal = s.modalElement!;
+    expect(modal.getAttribute("aria-label")).toBe("New agent tool");
+    expect(field<HTMLInputElement>(modal, "name").value).toBe("worker copy");
+    // Cancelling stores nothing.
+    action(modal, "cancelAgent").click();
+    await FLUSH();
+    expect(api.upsertAgentTool).not.toHaveBeenCalled();
+    action(host, "duplicateAgent").click();
+    action(s.modalElement!, "saveAgent").click();
+    await FLUSH();
+    expect(api.tools().length).toBe(2);
+    const [original, copy] = api.tools();
+    expect(original).toEqual(source);
+    expect(copy.id).not.toBe(source.id);
+    expect(copy).toMatchObject({ ...source, id: copy.id, name: "worker copy" });
+    s.dispose();
+  });
+
   it("the agent settings commit through the settings store and snap back to the clamped value", async () => {
     const { host, settings, section: s } = await section([]);
     const quiet = host.querySelector<HTMLInputElement>('[data-setting="agentReadyQuietMs"]')!;
@@ -302,7 +341,7 @@ describe("Agents settings section", () => {
   });
 
   it("the Transport picker offers JSON for claude/opencode only, snaps back to tty for other types, and the row shows a json tag", async () => {
-    const { api, host, section: s } = await section([docker(3, { transport: "json" }), docker(4, { name: "codex", tool_type: "codex", program: "codex" })]);
+    const { api, host, section: s } = await section([docker(3, { transport: "json" }), docker(4, { name: "Writer (codex)", tool_type: "codex", program: "codex" })]);
     const rows = host.querySelectorAll<HTMLElement>(".chappa-agent-row");
     expect(rows[0].querySelector<HTMLElement>(".chappa-agent-transport")!.textContent).toBe("json");
     expect(rows[1].querySelector<HTMLElement>(".chappa-agent-transport")!.style.display).toBe("none");
@@ -311,7 +350,7 @@ describe("Agents settings section", () => {
     action(host, "addAgent").click();
     const modal = s.modalElement!;
     const picker = field<HTMLElement>(modal, "transport");
-    expect(picker.style.display).toBe("");
+    expect(picker.hidden).toBe(false);
     const options = picker.querySelectorAll<HTMLButtonElement>(".chappa-segmented-option");
     expect([...options].map((o) => o.textContent)).toEqual(["TTY", "JSON"]);
     options[1].click();
@@ -319,18 +358,21 @@ describe("Agents settings section", () => {
     const type = field<HTMLSelectElement>(modal, "tool_type");
     type.value = "codex";
     type.dispatchEvent(new Event("change"));
-    expect(picker.style.display).toBe("none");
+    expect(picker.hidden).toBe(true);
     expect(modal.querySelector(".chappa-agent-transport-hint")?.textContent).toMatch(/tty only/);
     type.value = "claude";
     type.dispatchEvent(new Event("change"));
-    expect(picker.style.display).toBe("");
+    expect(picker.hidden).toBe(false);
     options[1].click();
     action(modal, "saveAgent").click();
     await FLUSH();
     const saved = api.tools().find((t) => t.tool_type === "claude")!;
     expect(saved.transport).toBe("json");
     // …and an opencode tool edited to codex loses json on save.
-    action(host, "editAgent").click();
+    const worker = [...host.querySelectorAll<HTMLElement>(".chappa-agent-row")].find(
+      (r) => r.querySelector(".chappa-agent-name")?.textContent === "worker",
+    )!;
+    action(worker, "editAgent").click();
     const edit = s.modalElement!;
     const editType = field<HTMLSelectElement>(edit, "tool_type");
     editType.value = "codex";
@@ -367,6 +409,22 @@ describe("Agents settings section", () => {
     action(edit, "saveAgent").click();
     await FLUSH();
     expect(api.tools()[0].agent_args_any).toBe(true);
+  });
+
+  it("opening and saving a tool keeps every argument list as it was, line breaks and all", async () => {
+    const lists = {
+      args: ["--settings", "/a path/x.json", "first\nsecond", ""],
+      resume_argv: ["--note", "one\r\ntwo", "{session_id}"],
+      prompt_argv: ["--", "Hello\n\n{prompt}"],
+      agent_args_allowed: ["--verbose", "a\nb"],
+    };
+    const { api, host, section: s } = await section([docker(3, lists)]);
+    action(host, "editAgent").click();
+    action(s.modalElement!, "saveAgent").click();
+    await FLUSH();
+    expect(api.upsertAgentTool).toHaveBeenCalled();
+    expect(api.tools()[0]).toMatchObject(lists);
+    s.dispose();
   });
 
   it("the Resume group: templates prefilled, per-kind hints, the pattern row for regex, and the saved shape", async () => {
@@ -895,8 +953,8 @@ describe("stack jobs setting and contained tools", () => {
       .find((b) => b.textContent === "Contained")!
       .click();
     await FLUSH();
-    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("Podman Desktop");
-    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("podman machine");
+    expect(modal.querySelector(".chappa-agent-runtime-hint")!.textContent).toContain("Podman Desktop");
+    expect(modal.querySelector(".chappa-agent-runtime-hint")!.textContent).toContain("podman machine");
     const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
     expect(line.dataset.state).toBe("stopped");
     expect(line.textContent).toContain("is stopped");
@@ -937,7 +995,7 @@ describe("stack jobs setting and contained tools", () => {
       .find((b) => b.textContent === "Contained")!
       .click();
     await FLUSH();
-    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("(Linux hosts)");
+    expect(modal.querySelector(".chappa-agent-runtime-hint")!.textContent).toContain("(Linux hosts)");
     const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
     expect(line.dataset.state).toBe("missing");
     expect(line.textContent).toContain("Podman was not found");

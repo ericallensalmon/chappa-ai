@@ -5611,8 +5611,8 @@ describe("App agents", () => {
     expect(btn.textContent).toBe("＋");
     btn.click();
     const options = [...root.querySelectorAll<HTMLButtonElement>(".chappa-new-agent-option")];
-    expect(options.map((o) => o.textContent)).toEqual(["worker · model-fast", "claude host"]);
-    expect(options.map((o) => o.dataset.toolId)).toEqual(["3", "5"]);
+    expect(options.map((o) => o.textContent)).toEqual(["claude host", "worker · model-fast"]);
+    expect(options.map((o) => o.dataset.toolId)).toEqual(["5", "3"]);
     panelDispose(app);
   });
 

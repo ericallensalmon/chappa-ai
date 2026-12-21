@@ -9,27 +9,36 @@
 // field back, no Save button.
 
 import { STOP_GRACE_MAX, STOP_GRACE_MIN, type Settings, type SettingsStore } from "./settings";
+import type { Help } from "./field_help";
 import { INPUT_CSS, settingsRow, settingsSection } from "./settings_widgets";
 
 export type StopGraceSetting = "commandStopGraceS" | "jobStopGraceS" | "restartStopGraceS";
 
-/** Label, settings key and the hint under it. */
-const STOP_GRACE_SETTINGS: readonly [string, StopGraceSetting, string][] = [
+/** Label, settings key and the help under it. */
+const STOP_GRACE_SETTINGS: readonly [string, StopGraceSetting, Help][] = [
   [
     "Commands (s)",
     "commandStopGraceS",
-    "After Stop. A command's own stop_grace in chappa.yml takes its place for that command.",
+    {
+      line: "The time a command gets after Stop.",
+      details: "A command's own stop_grace in chappa.yml takes its place for that command.",
+    },
   ],
   [
     "Stack job panes (s)",
     "jobStopGraceS",
-    "When a job's pane is closed or its job cancelled. A job runner takes Ctrl+C as its cancel and " +
-      "undoes what it half-made, which can take a while.",
+    {
+      line: "The time a job gets when its pane is closed or it is cancelled.",
+      details: "A job runner takes Ctrl+C as its cancel and undoes what it half-made, which can take a while.",
+    },
   ],
   [
     "Restart on change (s)",
     "restartStopGraceS",
-    "The run a file change or an automatic restart replaces. Short: you are waiting for the new run.",
+    {
+      line: "The time the old run gets when a file change or automatic restart replaces it.",
+      details: "Keep it short: you are waiting for the new run.",
+    },
   ],
 ];
 
@@ -40,9 +49,12 @@ export class StopGraceSection {
   constructor(private readonly store: SettingsStore) {
     const section = settingsSection(
       "Stopping programs",
-      "Time a program gets to stop on its own: it gets Ctrl+C, and whatever it started is killed at the " +
-        `end of this time. 0 stops at once, without Ctrl+C; at most ${STOP_GRACE_MAX} seconds. ` +
-        "Force stop always skips the rest.",
+      {
+        line: "The time a program gets to stop on its own before it is killed.",
+        details:
+          "It gets Ctrl+C, and whatever it started is killed at the end of this time. 0 stops at once, without " +
+          `Ctrl+C; at most ${STOP_GRACE_MAX} seconds. Force stop always skips the rest.`,
+      },
     );
     for (const [label, key, why] of STOP_GRACE_SETTINGS) {
       const input = document.createElement("input");

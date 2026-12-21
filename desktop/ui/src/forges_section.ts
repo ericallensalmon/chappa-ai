@@ -16,6 +16,7 @@ import * as fipc from "./forge_ipc";
 import { inTauri } from "./ipc";
 import type { ForgeHostDto, ForgeHostRowDto, ForgeKind, SignIn, SignInTestDto } from "./forge_ipc";
 import { INPUT_CSS, SELECT_CSS, SMALL_BTN_CSS, settingsBlock, settingsSection } from "./settings_widgets";
+import { asTable, tableCell, tableRow } from "./settings_table";
 import { visibleText } from "./visible";
 
 export interface ForgesApi {
@@ -106,14 +107,19 @@ export class ForgesSection {
     this.api = opts.api ?? realForgesApi;
     const section = settingsSection(
       "FORGES",
-      "Pull request pages read from these hosts. The app signs in with the forge's command-line login or a personal " +
-        "access token kept in the system keychain; tokens go only to their own host and never to agents.",
+      {
+        line: "The hosts pull request pages read from.",
+        details:
+          "The app signs in with the forge's command-line login or a personal access token kept in the system " +
+          "keychain; tokens go only to their own host and never to agents.",
+      },
     );
     this.element = section.element;
     this.element.dataset.role = "forges";
     this.status = el("div", NOTE_CSS);
     this.status.dataset.role = "forgeStatus";
     this.list = el("div", "");
+    asTable(this.list, "hosts");
     this.list.dataset.role = "forgeHosts";
     this.addKind = select<ForgeKind>({ github: "GitHub", ado: "Azure DevOps" }, "github", "forgeAddKind");
     this.addHost = el("input", INPUT_CSS);
@@ -165,20 +171,13 @@ export class ForgesSection {
   }
 
   private row(h: ForgeHostRowDto): HTMLDivElement {
-    const box = el("div", "padding:6px 0;border-top:1px solid var(--ui-border-subtle);");
-    box.dataset.host = h.host;
-    box.dataset.kind = h.kind;
-    const head = el("div", LINE_CSS);
-    head.append(
-      el("span", NAME_CSS, `${h.kind === "github" ? "GitHub" : "Azure DevOps"} · ${visibleText(h.host)}`),
-      el("span", TEXT_CSS, visibleText(h.apiBase)),
-    );
     const how = select<SignIn>(SIGN_IN_TEXT, h.signIn, "forgeSignIn");
     how.addEventListener("change", () => void this.run(() => this.api.save({ ...this.plain(h), signIn: how.value as SignIn })));
     const state = el("span", TEXT_CSS, signInText(h));
     state.dataset.role = "signInState";
-    const controls = el("div", LINE_CSS);
-    controls.append(how, state);
+    // What only some hosts have (a token, an organization) and the test's
+    // answer go on a line of their own, so they move nothing above.
+    const more = el("div", `${LINE_CSS}padding:0;`);
     if (h.signIn === "token") {
       const token = el("input", INPUT_CSS);
       token.type = "password";
@@ -190,8 +189,8 @@ export class ForgesSection {
         token.value = "";
         void this.run(() => this.api.setToken(h.kind, h.host, value), "Token kept in the system keychain.");
       });
-      controls.append(token, keep);
-      if (h.tokenKept) controls.appendChild(smallButton("Clear token", "forgeClearToken", () => void this.run(() => this.api.clearToken(h.kind, h.host))));
+      more.append(token, keep);
+      if (h.tokenKept) more.appendChild(smallButton("Clear token", "forgeClearToken", () => void this.run(() => this.api.clearToken(h.kind, h.host))));
     }
     if (h.kind === "ado") {
       const org = el("input", INPUT_CSS);
@@ -199,22 +198,32 @@ export class ForgesSection {
       org.value = h.organization ?? "";
       org.dataset.action = "forgeOrg";
       org.addEventListener("change", () => void this.run(() => this.api.save({ ...this.plain(h), organization: org.value.trim() || null })));
-      controls.appendChild(org);
+      more.appendChild(org);
     }
     const result = el("span", NOTE_CSS);
     result.dataset.role = "testResult";
-    controls.append(
-      smallButton("Test", "forgeTest", () => {
-        result.textContent = "Signing in…";
-        this.api.test(h.kind, h.host).then(
-          (r) => (result.textContent = `Signed in to ${visibleText(r.host)} as ${visibleText(r.who)}.`),
-          (err) => (result.textContent = String(err)),
-        );
-      }),
-      smallButton("Remove", "forgeRemove", () => void this.run(() => this.api.remove(h.kind, h.host))),
-      result,
+    more.appendChild(result);
+    const box = tableRow(
+      tableCell("name", el("span", NAME_CSS, `${h.kind === "github" ? "GitHub" : "Azure DevOps"} · ${visibleText(h.host)}`)),
+      tableCell("address", el("span", TEXT_CSS, visibleText(h.apiBase))),
+      tableCell(
+        "actions",
+        smallButton("Test", "forgeTest", () => {
+          result.textContent = "Signing in…";
+          this.api.test(h.kind, h.host).then(
+            (r) => (result.textContent = `Signed in to ${visibleText(r.host)} as ${visibleText(r.who)}.`),
+            (err) => (result.textContent = String(err)),
+          );
+        }),
+        smallButton("Remove", "forgeRemove", () => void this.run(() => this.api.remove(h.kind, h.host))),
+      ),
+      tableCell("signIn", how),
+      tableCell("state", state),
+      tableCell("none"),
+      more,
     );
-    box.append(head, controls);
+    box.dataset.host = h.host;
+    box.dataset.kind = h.kind;
     return box;
   }
 

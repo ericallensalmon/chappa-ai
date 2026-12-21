@@ -33,18 +33,17 @@ import {
   CHECKBOX_CSS,
   INPUT_CSS,
   SMALL_BTN_CSS,
-  hint,
+  helpNote,
   settingsBlock,
   settingsRow,
   settingsSection,
 } from "./settings_widgets";
+import { asTable, tableCell, tableRow } from "./settings_table";
 
-const ROW_CSS = "display:flex;flex-direction:column;gap:4px;padding:8px 0;";
-const HEAD_CSS = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
-const NAME_CSS = "font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
-const ORIGIN_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
-const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);";
-const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;";
+const NAME_CSS = "min-width:0;overflow-wrap:anywhere;font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
+const ORIGIN_CSS = "overflow-wrap:anywhere;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
+const META_CSS = "overflow-wrap:anywhere;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);";
+const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;overflow-wrap:anywhere;";
 const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 const ATTACH_ROW_CSS = "display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap;";
 /** Status chip tones: a problem reads amber or red, up reads green, the
@@ -115,15 +114,20 @@ export class SourcesSection {
 
     const sources = settingsSection(
       "Sources",
-      "Local processes that feed the Work, PRs, Needs you and Environment views. A source is a chappa.yml " +
-        "command with a source: key, or a server started elsewhere attached below. The app polls a source " +
-        "only after you have reviewed what it asks for; an untrusted source gets nothing. A source the app " +
-        "launches can only read and load what you trusted, the installed packages it reaches included, so an " +
-        "install that changes one asks again; a source the app cannot hold to that is trusted by " +
-        "its whole folder, or by the smaller folder its source: root names, so any change there asks again.",
+      {
+        line: "Local programs that feed the views. One you have not trusted is given nothing.",
+        details:
+          "They feed the Work, PRs, Needs you and Environment views. A source is a chappa.yml command with a " +
+          "source: key, or a server started elsewhere attached below. The app polls a source only after you have " +
+          "reviewed what it asks for.\n\n" +
+          "A source the app launches can only read and load what you trusted, the installed packages it reaches " +
+          "included, so an install that changes one asks again; a source the app cannot hold to that is trusted by " +
+          "its whole folder, or by the smaller folder its source: root names, so any change there asks again.",
+      },
     );
     this.list = document.createElement("div");
     this.list.className = "chappa-sources-list";
+    asTable(this.list, "sources");
     this.error = document.createElement("div");
     this.error.style.cssText = ERROR_CSS;
     this.error.style.display = "none";
@@ -165,10 +169,10 @@ export class SourcesSection {
     this.attachError.dataset.role = "attachError";
     sources.card.appendChild(
       settingsBlock(
-        hint(
-          "Attach a source that runs outside this app: a loopback address and the file holding its token. " +
-            "The file must be readable by you alone.",
-        ),
+        helpNote("Attach a source", {
+          line: "For a source that runs outside this app: its address and the file with its token.",
+          details: "The address must be on this computer (loopback). The file must be readable by you alone.",
+        }),
         attachRow,
         this.attachError,
       ),
@@ -177,10 +181,13 @@ export class SourcesSection {
 
     const views = settingsSection(
       "Views",
-      "Each view has a tab in the activity bar, drawn dimmed until a trusted source serves it; Needs you " +
-        "always has something to show, since terminals and agents can need you without any source. Hiding a " +
-        "view keeps its sources, their data and their trust; its tab goes and it stops feeding Needs you and " +
-        "its notifications.",
+      {
+        line: "Hiding a view removes its tab and stops its notifications; its sources stay.",
+        details:
+          "Each view has a tab in the activity bar, drawn dimmed until a trusted source serves it; Needs you always " +
+          "has something to show, since terminals and agents can need you without any source.\n\n" +
+          "Hiding a view keeps its sources, their data and their trust; it stops feeding Needs you.",
+      },
     );
     for (const view of RAIL_VIEWS) {
       const toggle = document.createElement("input");
@@ -369,14 +376,7 @@ export class SourcesSection {
   }
 
   private row(source: Source): HTMLDivElement {
-    const row = document.createElement("div");
-    row.className = "chappa-source-row";
-    row.style.cssText = ROW_CSS;
-    row.dataset.sourceId = source.id;
-    row.dataset.status = source.status;
-
-    const head = document.createElement("div");
-    head.style.cssText = HEAD_CSS;
+    const actions: HTMLElement[] = [];
     const name = document.createElement("span");
     name.style.cssText = NAME_CSS;
     name.textContent = source.version ? `${source.label} ${source.version}` : source.label;
@@ -389,7 +389,6 @@ export class SourcesSection {
       chip.dataset.waitingSince = String(source.waitingSinceMs);
       chip.textContent = startingLabel(source.waitingSinceMs, Date.now());
     }
-    head.append(name, chip);
     if (canRestart(source) && this.restartSource) {
       const restartBtn = document.createElement("button");
       restartBtn.type = "button";
@@ -404,7 +403,7 @@ export class SourcesSection {
           restartBtn.disabled = false;
         });
       });
-      head.appendChild(restartBtn);
+      actions.push(restartBtn);
     }
     if (source.status === "needs_review" && source.trust) {
       const trustBtn = document.createElement("button");
@@ -413,7 +412,7 @@ export class SourcesSection {
       trustBtn.style.cssText = SMALL_BTN_CSS;
       trustBtn.dataset.action = "trustSource";
       trustBtn.addEventListener("click", () => void this.review(source));
-      head.appendChild(trustBtn);
+      actions.push(trustBtn);
     }
     if (source.trusted) {
       // How this source's agent prompts are shown before they run: once
@@ -432,7 +431,7 @@ export class SourcesSection {
       policy.addEventListener("change", () => {
         void this.store.setPromptPolicy(source.id, policy.value as Source["promptPolicy"]).catch((e) => this.showError(String(e)));
       });
-      head.appendChild(policy);
+      actions.push(policy);
     }
     if (source.trusted && source.status !== "needs_update" && source.views.length > 0) {
       // Poll it now; a view polling already is joined, not asked twice.
@@ -444,7 +443,7 @@ export class SourcesSection {
       const busy = source.views.some((v) => v.refreshing);
       refreshBtn.textContent = busy ? "Refreshing…" : "Refresh";
       refreshBtn.addEventListener("click", () => void this.runRefresh(refreshBtn, () => this.store.refresh(source.id)));
-      head.appendChild(refreshBtn);
+      actions.push(refreshBtn);
     }
     if (source.origin.kind === "attached") {
       const detachBtn = document.createElement("button");
@@ -455,9 +454,12 @@ export class SourcesSection {
       detachBtn.addEventListener("click", () => {
         void this.store.detach(source.id).catch((e) => this.showError(String(e)));
       });
-      head.appendChild(detachBtn);
+      actions.push(detachBtn);
     }
-    row.appendChild(head);
+    const row = tableRow(tableCell("name", name), tableCell("status", chip), tableCell("actions", ...actions));
+    row.classList.add("chappa-source-row");
+    row.dataset.sourceId = source.id;
+    row.dataset.status = source.status;
 
     const origin = document.createElement("div");
     origin.style.cssText = ORIGIN_CSS;

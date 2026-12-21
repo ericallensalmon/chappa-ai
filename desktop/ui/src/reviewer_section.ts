@@ -12,8 +12,9 @@
 // a tiny canned change and shows what came back, and a failure is always
 // shown as "not reviewed", never as clean.
 
+import type { HelpText } from "./field_help";
 import * as ipc from "./ipc";
-import { INPUT_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
+import { INPUT_CSS, SELECT_CSS, SMALL_BTN_CSS, helpNote, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** What the section calls. Defaults to the app's commands; tests inject a
  *  fake. */
@@ -35,10 +36,13 @@ const tauriReviewer: ReviewerApi = {
   test: ipc.testChangeReviewer,
 };
 
-export const REVIEWER_DESCRIPTION =
-  "An optional model reads the changes you are asked to approve (an agent's push, a trust prompt, a " +
-  "dependency change) and adds a summary and concerns beside the app's own checks. It has no tools, it can " +
-  "only add concerns, and it never clears a finding or approves anything. Off by default.";
+export const REVIEWER_HELP: HelpText = {
+  line: "A model you choose reads changes you are asked to approve and adds its concerns.",
+  details:
+    "The changes are an agent's push, a trust prompt or a dependency change. It adds a summary and concerns " +
+    "beside the app's own checks. It has no tools, it can only add concerns, and it never clears a finding or " +
+    "approves anything. Off by default.",
+};
 
 const REASON_WORDS: Record<ipc.NotReviewedReason, string> = {
   off: "the reviewer is off",
@@ -143,7 +147,7 @@ export class ReviewerSection {
 
   constructor(api: ReviewerApi = tauriReviewer) {
     this.api = api;
-    const section = settingsSection("CHANGE REVIEWER", REVIEWER_DESCRIPTION);
+    const section = settingsSection("CHANGE REVIEWER", REVIEWER_HELP);
     this.element = section.element;
     this.element.classList.add("chappa-reviewer-section");
 
@@ -164,7 +168,10 @@ export class ReviewerSection {
       settingsRow(
         "Review changes with a model",
         this.switchSelect,
-        "Turning it on asks for your security key for the endpoint below, unless you already approved exactly it.",
+        {
+          line: "On: the changes are sent to the endpoint below, which your security key must approve.",
+          details: "Turning it on asks for the key, unless you already approved exactly this endpoint.",
+        },
       ),
     );
 
@@ -178,7 +185,10 @@ export class ReviewerSection {
       settingsRow(
         "Endpoint address",
         this.urlInput,
-        "Any OpenAI-compatible chat endpoint. Plain http only for this computer or your local network; https otherwise.",
+        {
+          line: "Any OpenAI-compatible chat endpoint.",
+          details: "Plain http only for this computer or your local network; https otherwise.",
+        },
       ),
     );
 
@@ -195,7 +205,10 @@ export class ReviewerSection {
     const saveRow = settingsRow(
       "Approve the endpoint",
       this.saveButton,
-      "Changes you are asked to approve are sent there. Saving a new address or model asks for your security key.",
+      {
+        line: "Changes you are asked to approve are sent there. Asks for your security key.",
+        details: "Only a new address or model asks; saving what you already approved does not.",
+      },
     );
     this.endpointNote = document.createElement("div");
     this.endpointNote.dataset.role = "reviewerEndpointNote";
@@ -215,12 +228,15 @@ export class ReviewerSection {
     const keyClear = button("Forget key", "clearReviewerKey");
     keyClear.addEventListener("click", () => void this.clearKey());
     const keyBox = document.createElement("div");
-    keyBox.style.cssText = "display:flex;gap:6px;align-items:center;";
+    keyBox.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;";
     keyBox.append(this.keyInput, keySave, keyClear);
     const keyRow = settingsRow(
       "API key",
       keyBox,
-      "Kept in the system keychain for this address only; it is never shown again and never sent to another address.",
+      {
+        line: "Kept in the system keychain and sent to this address only.",
+        details: "It is never shown again.",
+      },
     );
     this.keyNote = document.createElement("div");
     this.keyNote.dataset.role = "reviewerKeyNote";
@@ -233,7 +249,10 @@ export class ReviewerSection {
     const testRow = settingsRow(
       "Test endpoint",
       this.testButton,
-      "Sends a tiny made-up change with an obvious problem to the approved endpoint and shows the answer.",
+      {
+        line: "Sends a tiny made-up change to the approved endpoint and shows the answer.",
+        details: "The change has an obvious problem, so a working reviewer finds something.",
+      },
     );
     this.testResult = document.createElement("div");
     this.testResult.dataset.role = "reviewerTestResult";
@@ -250,18 +269,19 @@ export class ReviewerSection {
     const policyReset = button("Reset to default", "resetReviewerPolicy");
     policyReset.addEventListener("click", () => void this.savePolicy(null));
     const policyButtons = document.createElement("div");
-    policyButtons.style.cssText = "display:flex;gap:6px;align-items:center;padding-top:6px;";
+    policyButtons.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-top:6px;";
     this.policyNote = document.createElement("div");
     this.policyNote.dataset.role = "reviewerPolicyNote";
     this.policyNote.style.cssText = NOTE_CSS;
     policyButtons.append(policySave, policyReset);
     section.card.appendChild(
       settingsBlock(
-        hint(
-          "Policy: what the reviewer is asked to look for. Using your own text asks for your security key (a " +
-            "policy that asks for less makes the reviewer flag less); Reset to default asks nothing. A repository " +
-            "cannot replace it. Rules that keep the change's text as data are always added after it.",
-        ),
+        helpNote("Policy", {
+          line: "What the reviewer looks for. A policy that asks for less makes it flag less.",
+          details:
+            "Using your own text asks for your security key; Reset to default asks nothing. A repository cannot " +
+            "replace it. Rules that keep the change's text as data are always added after it.",
+        }),
         this.policyInput,
         policyButtons,
         this.policyNote,

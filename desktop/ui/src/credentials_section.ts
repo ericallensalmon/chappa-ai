@@ -29,11 +29,14 @@ import {
   INPUT_CSS,
   SELECT_CSS,
   SMALL_BTN_CSS,
+  helpNote,
   hint,
+  rowNote,
   settingsBlock,
   settingsRow,
   settingsSection,
 } from "./settings_widgets";
+import { asTable, tableCell, tableRow } from "./settings_table";
 import { visibleText } from "./visible";
 
 /** The permanent mark of an override that allows more than the shared
@@ -222,10 +225,15 @@ export class CredentialsSection {
     // --- services ---------------------------------------------------------
     const services = settingsSection(
       "SERVICES",
-      "Agents and scripts reach these only through the broker, which holds the credentials. Tokens go to the " +
-        "system keychain and are never shown again; a command-line login lives in the broker's own profile.",
+      {
+        line: "Agents and scripts reach these only through the broker, which holds the credentials.",
+        details:
+          "Tokens go to the system keychain and are never shown again; a command-line login lives in the broker's " +
+          "own profile.",
+      },
     );
     this.services = el("div", "");
+    asTable(this.services, "services");
     this.services.dataset.role = "brokerServices";
     services.card.appendChild(settingsBlock(this.status, this.services));
 
@@ -241,14 +249,25 @@ export class CredentialsSection {
     const addLine = el("div", LINE_CSS);
     addLine.append(this.addName, this.addBase, this.addProgram, this.addLogin, this.addGit, add);
     services.card.appendChild(
-      settingsBlock(hint("Add a personal service (only on this computer):"), addLine, this.addNote),
+      settingsBlock(
+        helpNote("Add a personal service", {
+          line: "Lets agents reach one more place, on this computer only.",
+          details:
+            "Give a base URL, a command-line program, a git host, or more than one. Calls to it follow the policy " +
+            "and your rules below.",
+        }),
+        addLine,
+        this.addNote,
+      ),
     );
 
     // --- overrides --------------------------------------------------------
     const overrides = settingsSection(
       "YOUR OVERRIDES",
-      "Your own rules on top of the project's shared policy, from \"Always allow\" and \"Always deny\". " +
-        "Revoking one takes effect at once.",
+      {
+        line: "Your own rules on top of the project's shared policy.",
+        details: "They come from \"Always allow\" and \"Always deny\". Revoking one takes effect at once.",
+      },
     );
     this.overrides = el("div", "");
     this.overrides.dataset.role = "brokerOverrides";
@@ -264,17 +283,15 @@ export class CredentialsSection {
       const value = this.unknownToggle.checked;
       void this.run(() => this.api.setOption("oneTimeUnknown", value));
     });
-    unknown.card.appendChild(
-      settingsRow(
-        "Ask me about calls the policy does not know",
-        this.unknownToggle,
-        "Off: such calls are refused. On: each one waits for your approval, with a description marked as a guess " +
-          "and the exact call shown.",
-      ),
-    );
-    this.unknownKeyNote = el("div", NOTE_CSS);
+    const unknownRow = settingsRow("Ask me about calls the policy does not know", this.unknownToggle, {
+      line: "On: such a call waits for your approval. Off: it is refused.",
+      details: "The approval shows the exact call, with a description marked as a guess.",
+    });
+    this.unknownKeyNote = rowNote();
+    this.unknownKeyNote.style.color = "var(--ui-warn)";
     this.unknownKeyNote.dataset.role = "brokerUnknownKeyNote";
-    unknown.card.appendChild(settingsBlock(this.unknownKeyNote));
+    unknownRow.appendChild(this.unknownKeyNote);
+    unknown.card.appendChild(unknownRow);
     this.waitInput = el("input", `${INPUT_CSS}width:64px;`);
     this.waitInput.type = "number";
     this.waitInput.min = String(WAIT_MINUTES.min);
@@ -294,7 +311,7 @@ export class CredentialsSection {
       settingsRow(
         "Minutes a call waits for you",
         this.waitInput,
-        "A call that needs your approval is refused when nobody decides within this time.",
+        "A call that needs your approval is refused when nobody decides in this time.",
       ),
     );
 
@@ -375,7 +392,7 @@ export class CredentialsSection {
   }
 
   private serviceRow(s: ipc.BrokerServiceDto): HTMLDivElement {
-    const row = el("div", "padding:6px 0;");
+    const row = tableRow();
     row.dataset.role = "brokerService";
     row.dataset.service = s.name;
     if (s.name === "") {
@@ -388,8 +405,7 @@ export class CredentialsSection {
       );
       return row;
     }
-    const head = el("div", LINE_CSS);
-    head.append(el("span", NAME_CSS, s.name), el("span", TEXT_CSS, originText(s)));
+    const actions: HTMLElement[] = [];
     if (s.layer === "personal") {
       const remove = smallButton("Remove", "brokerRemoveService");
       remove.addEventListener("click", () => {
@@ -397,17 +413,19 @@ export class CredentialsSection {
           (ok) => (ok ? this.run(() => this.api.removeService(s.name)) : undefined),
         );
       });
-      head.appendChild(remove);
+      actions.push(remove);
     }
-    row.appendChild(head);
+    row.append(
+      tableCell("name", el("span", NAME_CSS, s.name)),
+      tableCell("state", el("span", TEXT_CSS, originText(s))),
+      tableCell("actions", ...actions),
+    );
     if (s.problem) {
       const p = el("div", secureStatusCss("warn"), s.problem);
       p.dataset.role = "brokerServiceProblem";
       row.appendChild(p);
     }
     if (s.http) {
-      const line = el("div", LINE_CSS);
-      line.dataset.role = "brokerHttp";
       const state = el("span", TEXT_CSS, tokenText(s.http.tokenSet));
       state.dataset.role = "brokerTokenState";
       // Write-only: a password field that is never filled from anything the
@@ -425,25 +443,28 @@ export class CredentialsSection {
         if (token.trim() === "") return;
         void this.run(() => this.api.setToken(s.name, token));
       });
-      line.append(el("span", TEXT_CSS, visibleText(s.http.base)), state, field, set);
+      const controls: HTMLElement[] = [field, set];
       if (s.http.tokenSet) {
         const clear = smallButton("Clear", "brokerClearToken");
         clear.addEventListener("click", () => void this.run(() => this.api.clearToken(s.name)));
-        line.appendChild(clear);
+        controls.push(clear);
       }
+      const line = tableRow(
+        tableCell("name", el("span", TEXT_CSS, visibleText(s.http.base))),
+        tableCell("state", state),
+        tableCell("actions", ...controls),
+      );
+      line.dataset.role = "brokerHttp";
       row.appendChild(line);
     }
     if (s.cli) {
-      const line = el("div", LINE_CSS);
-      line.dataset.role = "brokerCli";
+      const controls: HTMLElement[] = [];
+      let state: HTMLSpanElement;
       if (s.githubApp) {
         // Each call gets the app's token; the program needs no login.
-        const state = el("span", TEXT_CSS, "Login: not needed (acts as the GitHub App)");
-        state.dataset.role = "brokerLoginState";
-        line.append(el("span", TEXT_CSS, visibleText(s.cli.program)), state);
+        state = el("span", TEXT_CSS, "Login: not needed (acts as the GitHub App)");
       } else {
-        const state = el("span", TEXT_CSS, loginText(s.cli.loggedIn));
-        state.dataset.role = "brokerLoginState";
+        state = el("span", TEXT_CSS, loginText(s.cli.loggedIn));
         const login = smallButton("Log in", "brokerLogin");
         login.title = "Opens the program's login in a terminal pane, with the broker's own profile.";
         login.addEventListener(
@@ -453,15 +474,25 @@ export class CredentialsSection {
               this.showTerminal(await this.api.login(s.name));
             }),
         );
-        line.append(el("span", TEXT_CSS, visibleText(s.cli.program)), state, login);
+        controls.push(login);
       }
+      state.dataset.role = "brokerLoginState";
+      const line = tableRow(
+        tableCell("name", el("span", TEXT_CSS, visibleText(s.cli.program))),
+        tableCell("state", state),
+        tableCell("actions", ...controls),
+      );
+      line.dataset.role = "brokerCli";
       row.appendChild(line);
     }
     if (s.githubApp) row.appendChild(this.githubAppBlock(s.name, s.githubApp));
     if (s.git) {
-      const line = el("div", LINE_CSS);
+      const line = tableRow(
+        tableCell("name", el("span", TEXT_CSS, `git: ${visibleText(s.git.host)}`)),
+        tableCell("state"),
+        tableCell("actions"),
+      );
       line.dataset.role = "brokerGit";
-      line.append(el("span", TEXT_CSS, `git: ${visibleText(s.git.host)}`));
       row.appendChild(line);
     }
     return row;
@@ -582,6 +613,7 @@ export class CredentialsSection {
     const effect = o.effect === "allow" ? "Always allow" : o.effect === "deny" ? "Always deny" : "Always ask";
     head.append(el("span", NAME_CSS, `${effect} · ${o.service}`));
     const revoke = smallButton("Revoke", "brokerRevoke");
+    revoke.style.marginLeft = "auto";
     revoke.addEventListener("click", () => void this.run(() => this.api.removeOverride(o.id)));
     head.appendChild(revoke);
     row.appendChild(head);

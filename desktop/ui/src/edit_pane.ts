@@ -22,6 +22,7 @@
 // full-window view has no outside to click.
 
 import { isBackKey, mountPageHeader } from "./page_header";
+import { FieldHelp, HELP_LINE_CSS, labelWithHelp, type Help } from "./field_help";
 import { Segmented } from "./segmented";
 import { LEVELS, LEVEL_LABELS, resolveLevel, type Level } from "./notifications";
 import { MAX_INITIALS, PROJECT_COLORS, deriveInitials, projectBadge, type ProjectColor } from "./project_badge";
@@ -46,16 +47,15 @@ const OVERVIEW_LABEL_CSS =
   "flex:0 0 90px;color:var(--ui-text-muted);font:var(--ui-size-caption) var(--ui-font-mono);letter-spacing:.04em;";
 const OVERVIEW_VALUE_CSS =
   "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--ui-size-small) var(--ui-font-mono);color:var(--ui-text);";
-/** Settings row: bold title + dimmed description in a stable left stack, the
- *  control right-aligned (the flex-wrap lets a wide control drop to its own
- *  line rather than covering the words, the label-overlap fix). */
+/** Settings row: bold title (+ details button) on the left, the control
+ *  right-aligned (the flex-wrap lets a wide control drop to its own line
+ *  rather than covering the words), the help line under both. */
 const SETROW_CSS =
   "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;" +
-  "padding:9px 0;min-height:30px;border-top:1px solid var(--ui-border-subtle);";
-const SETTEXT_CSS = "flex:0 0 260px;min-width:0;";
+  "padding:9px 0;min-height:30px;border-top:1px solid var(--ui-border);";
+const SETTEXT_CSS = "flex:1 1 240px;min-width:0;";
 const SETTITLE_CSS = "font:600 var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
-const SETDESC_CSS = "font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);line-height:1.4;";
-const CONTROL_CSS = "flex:none;display:flex;align-items:center;gap:8px;";
+const CONTROL_CSS = "flex:0 1 auto;min-width:0;max-width:100%;display:flex;align-items:center;gap:8px;";
 const INPUT_CSS =
   "background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:3px 6px;" +
   "font:var(--ui-size-small) var(--ui-font-mono);outline:none;min-width:0;";
@@ -201,8 +201,9 @@ export class EditPane {
     this.nameInput.spellcheck = false;
     this.nameInput.style.cssText = `${INPUT_CSS}width:220px;`;
     this.nameInput.dataset.field = "name";
+    this.nameInput.setAttribute("aria-label", "Display name");
     this.nameInput.addEventListener("change", () => this.commitName());
-    settings.append(this.settingRow("Name", "The project's display name (chappa.yml is not rewritten).", this.nameInput));
+    settings.append(this.settingRow("Display name", "What the app calls this project (chappa.yml is not rewritten).", this.nameInput));
 
     // 2. Badge — the initials and colour every rail surface marks the
     //    project with. Both derive from the name until overridden; a blank
@@ -215,9 +216,12 @@ export class EditPane {
     this.initialsInput.spellcheck = false;
     this.initialsInput.style.cssText = `${INPUT_CSS}width:68px;text-align:center;text-transform:uppercase;`;
     this.initialsInput.dataset.field = "initials";
+    const initialsLabel = document.createElement("label");
+    initialsLabel.style.cssText = "display:flex;align-items:center;gap:6px;";
+    initialsLabel.append("Initials", this.initialsInput);
     this.initialsInput.addEventListener("change", () => void this.commitIdentity());
     const swatchRow = document.createElement("div");
-    swatchRow.style.cssText = "display:flex;align-items:center;gap:4px;";
+    swatchRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:4px;";
     swatchRow.setAttribute("role", "radiogroup");
     swatchRow.setAttribute("aria-label", "Badge colour");
     const auto = document.createElement("button");
@@ -244,11 +248,14 @@ export class EditPane {
     }
     const badgeControls = document.createElement("div");
     badgeControls.style.cssText = "display:flex;align-items:center;gap:10px;flex-wrap:wrap;";
-    badgeControls.append(this.badgePreview, this.initialsInput, swatchRow);
+    badgeControls.append(this.badgePreview, initialsLabel, swatchRow);
     settings.append(
       this.settingRow(
         "Badge",
-        "Up to three letters and a colour, shown wherever this project's rows appear outside its own section. Blank derives them from the name.",
+        {
+          line: `Up to ${MAX_INITIALS} characters and a colour. Blank derives them from the name.`,
+          details: "Shown wherever this project appears outside its own section.",
+        },
         badgeControls,
       ),
     );
@@ -266,7 +273,12 @@ export class EditPane {
     settings.append(
       this.settingRow(
         "Notification level",
-        "All notifications including terminal alerts.",
+        {
+          line: "Which events of this project's hidden terminals send a system notification.",
+          details:
+            "All: notifications and bells.\n\nImportant: only notifications a program sends; a bell just marks its row.\n\n" +
+            "None: rows are marked, nothing else.\n\nA command's own level, set from its row's menu, wins.",
+        },
         this.levelPicker.element,
       ),
     );
@@ -409,9 +421,9 @@ export class EditPane {
     return el;
   }
 
-  /** One settings row: bold title + dimmed description stack, control
-   *  right-aligned. */
-  private settingRow(title: string, desc: string, control: HTMLElement): HTMLDivElement {
+  /** One settings row: bold title with its details button, control
+   *  right-aligned, help line under both. */
+  private settingRow(title: string, help: Help, control: HTMLElement): HTMLDivElement {
     const el = document.createElement("div");
     el.className = "chappa-edit-setting-row";
     el.style.cssText = SETROW_CSS;
@@ -421,14 +433,14 @@ export class EditPane {
     const titleEl = document.createElement("div");
     titleEl.style.cssText = SETTITLE_CSS;
     titleEl.textContent = title;
-    const descEl = document.createElement("div");
-    descEl.style.cssText = SETDESC_CSS;
-    descEl.textContent = desc;
-    text.append(titleEl, descEl);
+    const about = new FieldHelp(title, help);
+    about.element.style.cssText = `${HELP_LINE_CSS}flex:1 1 100%;min-width:0;`;
+    about.describe(control);
+    text.append(labelWithHelp(titleEl, about));
     const controlWrap = document.createElement("div");
     controlWrap.style.cssText = CONTROL_CSS;
     controlWrap.append(control);
-    el.append(text, controlWrap);
+    el.append(text, controlWrap, about.element);
     return el;
   }
 }

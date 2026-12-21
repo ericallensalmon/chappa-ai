@@ -10,23 +10,26 @@
 // refuses the folder. Any limit but the built-in one needs the security key.
 
 import * as ipc from "./ipc";
-import { INPUT_CSS, settingsRow, settingsSection } from "./settings_widgets";
+import type { HelpText } from "./field_help";
+import { INPUT_CSS, rowNote, settingsRow, settingsSection } from "./settings_widgets";
 
 /** One exception: its field, its label and what it lets through. */
 export interface AgentFilesException {
   key: keyof ipc.AgentFilesExemptionsDto;
   label: string;
-  description: string;
+  help: HelpText;
 }
 
 export const AGENT_FILES_EXCEPTIONS: readonly AgentFilesException[] = [
   {
     key: "untrackedLocalLists",
     label: "Don't ask about allow/deny edits in untracked local agent settings",
-    description:
-      "Lets agents start without asking after the allow, deny or ask lists change in a " +
-      ".claude/settings.local.json the repository does not track (where an agent records your " +
-      "\"always allow\" answers). Everything else in that file still asks. Turning it on needs your security key.",
+    help: {
+      line: "Agents then start without asking after those lists change. Needs your security key.",
+      details:
+        "Covers the allow, deny and ask lists in a .claude/settings.local.json the repository does not track " +
+        "(where an agent records your \"always allow\" answers). Everything else in that file still asks.",
+    },
   },
 ];
 
@@ -63,9 +66,12 @@ export class AgentFilesSettings {
     this.walkApi = walkApi;
     const section = settingsSection(
       "AGENT FILES",
-      "An agent follows the instruction, settings, command and skill files of the folder it starts in, so every " +
-        "change to them asks before the next agent starts there. Each exception below lets one kind of change through " +
-        "without asking; all are off unless you turn them on.",
+      {
+        line: "A change to a folder's agent files asks you before the next agent starts there.",
+        details:
+          "An agent follows the instruction, settings, command and skill files of the folder it starts in. Each " +
+          "exception below lets one kind of change through without asking; all are off unless you turn them on.",
+      },
     );
     this.element = section.element;
     this.element.dataset.role = "agentFilesSettings";
@@ -76,12 +82,12 @@ export class AgentFilesSettings {
       box.checked = false;
       box.addEventListener("change", () => void this.change(ex.key, box.checked));
       this.boxes.set(ex.key, box);
-      section.card.appendChild(settingsRow(ex.label, box, ex.description));
+      section.card.appendChild(settingsRow(ex.label, box, ex.help));
     }
-    this.note = document.createElement("div");
+    this.note = rowNote();
     this.note.dataset.role = "agentFilesNote";
-    this.note.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-notice);line-height:1.45;";
-    section.card.appendChild(this.note);
+    this.note.style.color = "var(--ui-notice)";
+    section.card.lastElementChild?.appendChild(this.note);
     this.limit = document.createElement("input");
     this.limit.type = "number";
     this.limit.min = "5";
@@ -91,19 +97,18 @@ export class AgentFilesSettings {
     this.limit.style.cssText = `${INPUT_CSS}width:90px;`;
     this.limit.value = String(DEFAULT_WALK_SECS);
     this.limit.addEventListener("change", () => void this.changeLimit());
-    section.card.appendChild(
-      settingsRow(
-        "Time limit for the instruction file check (seconds)",
-        this.limit,
+    const limitRow = settingsRow("Time limit for the instruction file check (seconds)", this.limit, {
+      line: "A folder whose check takes longer is refused. Changing it needs your security key.",
+      details:
         "Before an agent starts, the app looks through the whole repository (dependencies and build output " +
-          "included) for instruction files. A folder whose check takes longer is refused, never trusted in part. " +
-          "Any limit but the built-in one needs your security key.",
-      ),
-    );
-    this.limitNote = document.createElement("div");
+        "included) for instruction files. A folder whose check takes longer is never trusted in part. Going back " +
+        "to the built-in limit needs no key.",
+    });
+    this.limitNote = rowNote();
     this.limitNote.dataset.role = "agentFilesWalkNote";
-    this.limitNote.style.cssText = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-notice);line-height:1.45;";
-    section.card.appendChild(this.limitNote);
+    this.limitNote.style.color = "var(--ui-notice)";
+    limitRow.appendChild(this.limitNote);
+    section.card.appendChild(limitRow);
   }
 
   /** What counts now. */

@@ -27,7 +27,7 @@ import type {
   WorkspaceFileStatusDto,
   WorkspaceTrustDto,
 } from "./ipc";
-import { SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
+import { SMALL_BTN_CSS, helpNote, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 
 /** What the app lends the section. Every call is the app's own flow. */
 export interface WorkspaceSettingsApi {
@@ -129,15 +129,21 @@ export class WorkspaceSection {
     this.element.className = "chappa-workspace-section";
     const file = settingsSection(
       "Workspace file",
-      `A file named ${WORKSPACE_FILE_NAME}, shaped like chappa.yml (name, processes, secretScan), whose commands ` +
-        "belong to no project: they start at launch, their sources feed the views, and its stacks (in the " +
-        "chappa.stack.yml beside it) serve every project without stacks of its own. Paths in it are relative to " +
-        `its folder and must stay inside it. Name a new one ${WORKSPACE_FILE_NAME}: the folder's chappa.yml stays ` +
-        "free for a project.",
+      {
+        line: "A file of commands that belong to no project; its auto-start ones run at launch.",
+        details:
+          "It is shaped like chappa.yml (name, processes, secretScan). Its commands' sources feed the views, and " +
+          "its stacks (in the chappa.stack.yml beside it) serve every project without stacks of its own. Paths in " +
+          "it are relative to its folder and must stay inside it.\n\n" +
+          `Name a new one ${WORKSPACE_FILE_NAME}: the folder's chappa.yml stays free for a project.`,
+      },
     );
     const fileCmds = settingsSection(
       "From the workspace file",
-      "Edited in the file, or from the command's row in the sidebar (saved back into the file as it is on disk).",
+      {
+        line: "Edit these in the file, or from the command's row in the sidebar.",
+        details: "An edit in the sidebar is saved back into the file as it is on disk.",
+      },
     );
     const appCmds = settingsSection("App-only commands", "Kept by this app alone; add and edit them in the sidebar.");
     this.fileCard = file.card;
@@ -189,6 +195,7 @@ export class WorkspaceSection {
     where.dataset.role = "workspacePath";
     where.textContent = s.path ?? s.setting ?? "None";
     where.title = s.path ?? s.setting ?? "";
+    where.style.cssText = "min-width:0;overflow-wrap:anywhere;";
     const buttons = document.createElement("div");
     buttons.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
     buttons.appendChild(
@@ -238,11 +245,13 @@ export class WorkspaceSection {
     }
     this.fileCard.appendChild(
       settingsBlock(
-        hint(
-          "Trust covers the file, the stack definitions it serves, the gitleaks config it names and the bytes of " +
+        helpNote("What trust covers", {
+          line: "The file and what it runs: after any change nothing starts until you review it again.",
+          details:
+            "Trust covers the file, the stack definitions it serves, the gitleaks config it names and the bytes of " +
             "the scripts its auto-start commands run inside its folder: any of them changed after you trusted the " +
             "file starts nothing until you review it again.",
-        ),
+        }),
       ),
     );
   }
@@ -263,6 +272,8 @@ export class WorkspaceSection {
       const line = document.createElement("span");
       line.textContent = `${r.command}  ·  ${flags.join(" · ")}`;
       line.title = r.workingDir ? `in ${r.workingDir}` : "";
+      // One width for every row, so the commands start at the same place.
+      line.style.cssText = "width:340px;max-width:100%;overflow-wrap:anywhere;";
       const row = settingsRow(r.name, line);
       row.dataset.command = r.name;
       card.appendChild(row);

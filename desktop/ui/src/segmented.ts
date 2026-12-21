@@ -16,7 +16,7 @@ export const SEGMENTED_MUTED = "var(--ui-text-muted)";
 // chrome around it. An earlier
 // bg+border wrapper made the picker read as a stuck-open dropdown in the
 // narrow project rail (seen on the host).
-const WRAP_CSS = "display:inline-flex;align-items:stretch;gap:2px;";
+const WRAP_CSS = "display:inline-flex;flex-wrap:wrap;align-items:stretch;gap:2px;max-width:100%;";
 const OPTION_CSS =
   "background:none;border:0;border-bottom:2px solid transparent;border-radius:4px 4px 0 0;" +
   "padding:3px 9px 2px;font:var(--ui-size-small) var(--ui-font-mono);cursor:pointer;color:" +
