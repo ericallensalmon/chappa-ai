@@ -287,6 +287,16 @@ const TOOL_ROUTES: &[ToolRoute] = &[
     ("list_agent_tools", &[("GET", "/agent_tools")], &[]),
     ("spawn_agent", &[("POST", "/agents")], &[]),
     (
+        "propose_agent_tools",
+        &[("POST", "/agent_tool_proposals")],
+        &[],
+    ),
+    (
+        "get_agent_tool_proposal",
+        &[("GET", "/agent_tool_proposals/{name}")],
+        &["id"],
+    ),
+    (
         "get_agent_events",
         &[("GET", "/processes/{id}/agent_events")],
         &["id"],

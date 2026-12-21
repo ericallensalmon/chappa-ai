@@ -637,6 +637,23 @@ fn every_tool_round_trips_with_the_token_attached() {
             json!({"agent_tool_id": 3, "parent_process_id": 7, "close_on_exit": true}),
             json!({"process_id": 12, "term_id": 12, "name": "worker", "agent_instructions": "You are running as chappa-ai process 12.", "prompt_receipt": {"delivered": true}}),
         ),
+        // A proposal of agent tools and what became of it.
+        (
+            "propose_agent_tools",
+            json!({"tools": [{"name": "reviewer", "program": "claude", "instructions": "You review.\nOnly."}], "reason": "reviews"}),
+            "POST",
+            "/agent_tool_proposals",
+            json!({"tools": [{"name": "reviewer", "program": "claude", "instructions": "You review.\nOnly."}], "reason": "reviews"}),
+            json!({"id": "ab12", "state": "waiting"}),
+        ),
+        (
+            "get_agent_tool_proposal",
+            json!({"id": "ab12", "wait_ms": 1000}),
+            "GET",
+            "/agent_tool_proposals/ab12?wait_ms=1000",
+            Value::Null,
+            json!({"state": "saved", "tools": [{"id": 7, "name": "reviewer"}]}),
+        ),
         // The event ring since a cursor.
         (
             "get_agent_events",
@@ -851,6 +868,8 @@ fn every_tool_round_trips_with_the_token_attached() {
         "close_terminal",
         "list_agent_tools",
         "spawn_agent",
+        "propose_agent_tools",
+        "get_agent_tool_proposal",
         "get_agent_events",
         "reap_orphans",
         "get_record_runs",

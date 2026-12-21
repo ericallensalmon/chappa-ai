@@ -174,7 +174,10 @@ fn a_start_and_a_resume_both_pass_the_instructions_and_closing_removes_the_file(
     });
     let (args, copy) = seen(&out, 2);
     assert_eq!(copy, TEXT);
-    assert_eq!(&args[..2], ["--resume", "ses-1"]);
+    assert!(
+        args.windows(2).any(|w| w == ["--resume", "ses-1"]),
+        "{args:?}"
+    );
     assert_ne!(file(&args), first, "each launch has a file of its own");
     registry.close(resumed.term_id);
     wait_for("the second file to go", || {

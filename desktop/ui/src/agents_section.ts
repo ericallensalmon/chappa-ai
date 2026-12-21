@@ -390,6 +390,9 @@ interface Draft {
   warnings: string[];
   /** The stored id being edited (0 = insert). */
   originalId: number;
+  /** The form edits a tool that is not the registry's: Save hands it here
+   *  and shows the refusal it answers, null once it is taken over. */
+  save?: (next: AgentTool) => Promise<string | null>;
 }
 
 export class AgentsSection {
@@ -1055,6 +1058,12 @@ export class AgentsSection {
     this.closeModal();
   };
 
+  /** The form on a tool an agent proposed. Save hands the edited tool to
+   *  `save`; nothing reaches the registry from here. */
+  editProposed(tool: AgentTool, save: (next: AgentTool) => Promise<string | null>): void {
+    this.openModal({ tool, warnings: [], originalId: tool.id, save });
+  }
+
   private openModal(draft: Draft): void {
     this.closeModal();
     const tool = draft.tool;
@@ -1062,13 +1071,14 @@ export class AgentsSection {
     wrap.className = "chappa-agent-modal";
     wrap.style.cssText = BACKDROP_CSS;
     wrap.setAttribute("role", "dialog");
-    wrap.setAttribute("aria-label", draft.originalId ? "Edit agent tool" : "New agent tool");
+    const heading = draft.save ? "Edit proposed agent tool" : draft.originalId ? "Edit agent tool" : "New agent tool";
+    wrap.setAttribute("aria-label", heading);
     const box = document.createElement("div");
     box.style.cssText = BOX_CSS;
     wrap.appendChild(box);
     const title = document.createElement("div");
     title.style.cssText = "font:600 15px var(--ui-font-sans);padding-bottom:8px;";
-    title.textContent = draft.originalId ? "Edit agent tool" : "New agent tool";
+    title.textContent = heading;
     box.appendChild(title);
 
     if (draft.warnings.length > 0) {
@@ -1255,7 +1265,7 @@ export class AgentsSection {
     const askModels = (): void => {
       if (modelsAsked) return;
       modelsAsked = true;
-      if (!draft.originalId) {
+      if (draft.save || !draft.originalId) {
         modelsNote.textContent = "Save the tool first; model servers are approved for a saved tool.";
         return;
       }
@@ -1760,10 +1770,13 @@ export class AgentsSection {
         run_as: runAsInput.value.trim() || null,
         instructions: instructionsInput.value,
       };
-      void this.commit(next).then((ok) => {
-        if (ok) this.closeModal();
+      const saved = draft.save
+        ? draft.save(next)
+        : this.commit(next).then((ok) => (ok ? null : (this.error.textContent ?? "")));
+      void saved.then((refusal) => {
+        if (refusal === null) this.closeModal();
         else {
-          error.textContent = this.error.textContent;
+          error.textContent = refusal;
           error.style.display = "";
         }
       });

@@ -1441,6 +1441,11 @@ impl AgentToolsState {
             .upsert(tool)
     }
 
+    /// The settings file the store adds to a claude tool itself.
+    pub fn session_hook_file(&self) -> Option<String> {
+        self.inner.lock().ok()?.as_ref()?.claude_hooks.clone()
+    }
+
     /// [`AgentToolStore::prepare`].
     pub fn prepare(&self, tool: AgentTool) -> Result<AgentTool, String> {
         self.inner
@@ -1528,7 +1533,9 @@ pub fn list_agent_tools(tools: State<'_, AgentToolsState>) -> Result<AgentToolsL
     })
 }
 
-/// The person's own save, from the settings form in the main window.
+/// The person's own save, from the settings form in the main window. An
+/// agent's tools never come this way: they wait as a proposal
+/// ([`crate::tool_proposals`]) and are stored by its review only.
 #[tauri::command]
 pub fn upsert_agent_tool(
     window: tauri::Window,

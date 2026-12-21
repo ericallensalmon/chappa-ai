@@ -538,6 +538,31 @@ fn schema(props: Value, required: &[&str]) -> Value {
     })
 }
 
+/// One definition of `propose_agent_tools`.
+fn proposed_tool() -> Value {
+    schema(
+        json!({
+            "id": {"description": "The saved tool to change; leave it out for a new one.", "minimum": 1, "type": "integer"},
+            "name": {"description": "Display name, at most 100 characters.", "type": "string"},
+            "tool_type": {"enum": ["claude", "opencode", "codex", "gemini", "copilot", "kimi", "amp", "custom"], "type": "string"},
+            "program": {"description": "The CLI to start: a name on PATH, or a full path.", "type": "string"},
+            "args": {"description": "argv, one element per argument.", "items": {"type": "string"}, "type": "array"},
+            "model": {"description": "Attribution only; choose the model in args.", "type": "string"},
+            "runtime": {"description": "{kind: host}, {kind: docker_exec, container, user?, workdir?, tty?, max_busy_in_container?} or {kind: contained, image, egress?: [host], stack_host?, tls_root?, tty?, worktree?: writable | read-only}.", "type": "object"},
+            "env": {"additionalProperties": {"type": "string"}, "description": "Every variable of the tool: a change replaces them all.", "type": "object"},
+            "enabled": {"type": "boolean"},
+            "max_busy": {"minimum": 1, "type": ["integer", "null"]},
+            "transport": {"enum": ["tty", "json"], "type": "string"},
+            "resume_argv": {"description": "argv that continues a session, with {session_id}.", "items": {"type": "string"}, "type": "array"},
+            "prompt_argv": {"description": "argv that carries the first prompt, with {prompt}.", "items": {"type": "string"}, "type": "array"},
+            "session_capture": {"description": "{kind: json | announced | none} or {kind: regex, pattern}.", "type": "object"},
+            "run_as": {"description": "The local account it runs as (default: the person).", "type": "string"},
+            "instructions": {"description": "Its standing instructions (role prompt), in full, at most 24 KB. A gemini, kimi, amp or custom tool takes them only where its args name {instructions} or {instructions_file}.", "type": "string"},
+        }),
+        &[],
+    )
+}
+
 fn annotations(read_only: bool, destructive: bool, idempotent: bool) -> Value {
     json!({
         "readOnlyHint": read_only,
@@ -630,6 +655,24 @@ pub fn tools() -> Vec<Value> {
                 "rows": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Rows (default 24)."},
             }), &["agent_tool_id"]),
             "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "propose_agent_tools",
+            "description": "Propose agent tools (new ones, or changes to saved ones by id) for the person to review. Nothing is stored and nothing can be started until the person saves it with their security key; they may edit a tool or leave one out. Give complete definitions, the instructions in full. What agents may pass on a tool's command line and the model servers a contained tool may reach are never set this way; the person sets those. Answers {id, state: waiting}; follow it with get_agent_tool_proposal. A newer proposal replaces your waiting one. Not for contained agents.",
+            "inputSchema": schema(json!({
+                "tools": {"type": "array", "minItems": 1, "maxItems": 8, "items": proposed_tool(), "description": "1 to 8 definitions, with the fields list_agent_tools shows: a new tool needs name and program, and takes its tool_type's defaults for the rest; a change names the saved tool's id and only the fields to change. An unknown field is refused."},
+                "reason": {"type": "string", "description": "Why, in your words; the person sees them as yours, unverified."},
+            }), &["tools"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "get_agent_tool_proposal",
+            "description": "What became of your proposal of agent tools: {state: waiting | saved | saved-with-edits | declined | replaced}; saved ones carry tools: [{id, name}] to pass to spawn_agent, a declined one the person's note (or null). Only your own proposals are found.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "The id propose_agent_tools answered."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "description": "How long to wait for a decision before answering (default 0)."},
+            }), &["id"]),
+            "annotations": annotations(true, false, true),
         }),
         json!({
             "name": "get_agent_events",
@@ -1460,6 +1503,20 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
             );
             body["agent_tool_id"] = json!(tool);
             client.request("POST", "/agents", Some(&body))
+        }
+        "propose_agent_tools" => client.request(
+            "POST",
+            "/agent_tool_proposals",
+            Some(&pick(args, &["tools", "reason"])),
+        ),
+        "get_agent_tool_proposal" => {
+            let id = encode_segment(arg_str(args, "id")?);
+            let wait = opt_u64(args, "wait_ms")?.unwrap_or(0);
+            client.request(
+                "GET",
+                &format!("/agent_tool_proposals/{id}?wait_ms={wait}"),
+                None,
+            )
         }
         "spawn_terminal" => {
             if let Some(a) = args.get("args") {

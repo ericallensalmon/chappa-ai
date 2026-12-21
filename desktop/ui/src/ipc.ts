@@ -3682,6 +3682,98 @@ export function pushReviewDecide(termId: number, decision: "refuse" | "changes",
   return call("push_review_decide", { termId, decision, note });
 }
 
+// --- agent tools proposed by an agent ----------------------------------------
+
+/** One proposal waiting for the person, as Needs you lists it. */
+export interface ToolProposalAskDto {
+  id: string;
+  agent: string;
+  processId: number | null;
+  /** The proposed tools' names. */
+  tools: string[];
+  /** The agent's own words, unverified. */
+  reason: string;
+  ageSecs: number;
+}
+
+/** One field of a proposed tool, each value on a line of its own. */
+export interface ToolProposalFieldDto {
+  key: string;
+  label: string;
+  value: string[];
+  /** For a change of a saved tool: what is stored now. */
+  before: string[] | null;
+}
+
+export type ToolCalloutKind =
+  | "new-program"
+  | "bypass"
+  | "agent-args"
+  | "outside"
+  | "network"
+  | "secret"
+  | "environment"
+  | "hidden";
+
+export interface ToolProposalItemDto {
+  index: number;
+  /** The saved tool it would replace; null for a new one. */
+  base: AgentToolDto | null;
+  /** The tool as it would be stored. */
+  tool: AgentToolDto;
+  included: boolean;
+  /** The person changed it here. */
+  edited: boolean;
+  /** Why it cannot be saved as it is. */
+  problem: string | null;
+  callouts: { kind: ToolCalloutKind; text: string }[];
+  fields: ToolProposalFieldDto[];
+  /** What a proposal never sets, for the person to do after saving. */
+  leftToDo: string[];
+}
+
+/** A proposal as its review page shows it. */
+export interface ToolProposalDto {
+  id: string;
+  agent: string;
+  processId: number | null;
+  reason: string;
+  items: ToolProposalItemDto[];
+  /** Over everything above, computed by the app. */
+  hash: string;
+}
+
+export interface SavedToolDto {
+  id: number;
+  name: string;
+}
+
+export function toolProposalsWaiting(): Promise<ToolProposalAskDto[]> {
+  return call("tool_proposals_waiting");
+}
+
+export function toolProposalOpen(id: string): Promise<ToolProposalDto> {
+  return call("tool_proposal_open", { id });
+}
+
+export function toolProposalEdit(id: string, index: number, tool: AgentToolDto): Promise<ToolProposalDto> {
+  return call("tool_proposal_edit", { id, index, tool });
+}
+
+export function toolProposalInclude(id: string, index: number, included: boolean): Promise<ToolProposalDto> {
+  return call("tool_proposal_include", { id, index, included });
+}
+
+/** Asks for the security key for exactly the page `hash` names (gate
+ *  permitting). */
+export function toolProposalSave(id: string, hash: string): Promise<SavedToolDto[]> {
+  return gatedCall("tool_proposal_save", { id, hash });
+}
+
+export function toolProposalDecline(id: string, note: string): Promise<void> {
+  return call("tool_proposal_decline", { id, note });
+}
+
 /** What a spawn refused for untrusted agent settings begins with; the JSON
  *  after it is an `AgentFilesRefusalDto`. */
 export const AGENT_FILES_REFUSAL = "agent-files-untrusted:";

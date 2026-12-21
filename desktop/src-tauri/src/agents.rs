@@ -101,6 +101,8 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "list_agent_tools",
     "spawn_terminal",
     "spawn_agent",
+    "propose_agent_tools",
+    "get_agent_tool_proposal",
     "get_agent_events",
     "send_input",
     "send_bytes",
@@ -2494,13 +2496,17 @@ pub fn spawn_agent_with(
             &tool,
             &uuid,
             launch_config.as_ref().map(|c| c.launch_dir.as_path()),
-        )?;
+        );
         let on_host = matches!(tool.runtime, Runtime::Host);
         let delivery = crate::tool_instructions::deliver(
             &tool,
             &req.extra_args,
             account.is_some(),
-            &place,
+            // Where no place is known, a CLI that needs a file is refused
+            // below; one that takes the text needs none.
+            place
+                .as_ref()
+                .unwrap_or(&crate::tool_instructions::Place::container("")),
             // A tool on this computer inherits what it does not set itself.
             &|name| {
                 env.get(name).cloned().or_else(|| {
@@ -2525,6 +2531,7 @@ pub fn spawn_agent_with(
                 }
             }
             if delivery.needs_file {
+                let place = place?;
                 match &tool.runtime {
                     Runtime::Host => {
                         let folder = PathBuf::from(&place.folder);

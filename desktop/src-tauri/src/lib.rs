@@ -71,6 +71,7 @@ pub mod submission;
 pub mod timers;
 pub mod timers_http;
 pub mod tool_instructions;
+pub mod tool_proposals;
 pub mod touch_gate;
 pub mod trust_prompt;
 pub mod typed_text;
@@ -333,6 +334,7 @@ pub fn run() {
             // Review and push: scratch repositories under the config
             // folder; the window refreshes Needs you when an ask arrives.
             push_review::install(&config_dir, app.handle().clone());
+            tool_proposals::install(app.handle().clone());
             // Folders whose agent settings refused an agent's spawn: the
             // window refreshes Needs you when one arrives or is trusted.
             agent_files::install(app.handle().clone());
@@ -643,6 +645,12 @@ pub fn run() {
         push_review::push_review_close,
         push_review::push_review_push,
         push_review::push_review_decide,
+        tool_proposals::tool_proposals_waiting,
+        tool_proposals::tool_proposal_open,
+        tool_proposals::tool_proposal_edit,
+        tool_proposals::tool_proposal_include,
+        tool_proposals::tool_proposal_save,
+        tool_proposals::tool_proposal_decline,
         agent_files::agent_files_prompt,
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,
@@ -829,6 +837,12 @@ pub fn run() {
         push_review::push_review_close,
         push_review::push_review_push,
         push_review::push_review_decide,
+        tool_proposals::tool_proposals_waiting,
+        tool_proposals::tool_proposal_open,
+        tool_proposals::tool_proposal_edit,
+        tool_proposals::tool_proposal_include,
+        tool_proposals::tool_proposal_save,
+        tool_proposals::tool_proposal_decline,
         agent_files::agent_files_prompt,
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,

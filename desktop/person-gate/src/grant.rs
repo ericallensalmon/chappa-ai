@@ -80,10 +80,13 @@ pub enum ActionKind {
     /// Ask the change reviewer to look for something other than the shipped
     /// policy, over exactly the person's text: a weaker policy flags less.
     ReviewerPolicy,
+    /// Save the agent tools an agent proposed, over exactly the page the
+    /// person read.
+    AgentToolProposal,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 22] = [
+    pub const ALL: [ActionKind; 23] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -106,6 +109,7 @@ impl ActionKind {
         ActionKind::AgentFilesSettings,
         ActionKind::ReviewerEndpoint,
         ActionKind::ReviewerPolicy,
+        ActionKind::AgentToolProposal,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -132,6 +136,7 @@ impl ActionKind {
             ActionKind::AgentFilesSettings => "agent-files-settings",
             ActionKind::ReviewerEndpoint => "reviewer-endpoint",
             ActionKind::ReviewerPolicy => "reviewer-policy",
+            ActionKind::AgentToolProposal => "agent-tool-proposal",
         }
     }
 
@@ -171,7 +176,8 @@ impl ActionKind {
             | ActionKind::BrokerCredential
             | ActionKind::AgentFilesSettings
             | ActionKind::ReviewerEndpoint
-            | ActionKind::ReviewerPolicy => true,
+            | ActionKind::ReviewerPolicy
+            | ActionKind::AgentToolProposal => true,
         }
     }
 
@@ -204,6 +210,7 @@ impl ActionKind {
             }
             ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
             ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
+            ActionKind::AgentToolProposal => "Save these proposed agent tools",
         }
     }
 }
