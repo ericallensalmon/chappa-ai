@@ -41,6 +41,7 @@ import {
   type SettingsStore,
 } from "./settings";
 import { ArgList } from "./arg_list";
+import { asTable, tableCell, tableRow } from "./settings_table";
 import { FieldHelp, type HelpText } from "./field_help";
 import { formRow, formSection, helpNote, rowNote, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 import {
@@ -71,8 +72,8 @@ const ROW_CSS = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:
 const TAG_CSS =
   "flex:none;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);padding:1px 6px;border:1px solid var(--ui-border-control);border-radius:10px;" +
   "box-sizing:border-box;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-const MUTED_CSS = "flex:1 1 120px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-mono);";
-const NAME_CSS = "flex:0 1 200px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+const MUTED_CSS = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-mono);";
+const NAME_CSS = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 const SMALL_BTN_CSS =
   "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
   "font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:3px 8px;";
@@ -436,7 +437,12 @@ export class AgentsSection {
 
     this.list = document.createElement("div");
     this.list.className = "chappa-agent-list";
-    registryBody.appendChild(this.list);
+    asTable(this.list, "agents");
+    // The list's width, not the window's, decides how its rows are laid out.
+    const listHost = document.createElement("div");
+    listHost.className = "chappa-table-host";
+    listHost.appendChild(this.list);
+    registryBody.appendChild(listHost);
 
     this.error = document.createElement("div");
     this.error.className = "chappa-agent-error";
@@ -791,11 +797,6 @@ export class AgentsSection {
   }
 
   private buildRow(tool: AgentTool): HTMLDivElement {
-    const el = document.createElement("div");
-    el.className = "chappa-agent-row";
-    el.style.cssText = ROW_CSS;
-    el.dataset.agentTool = String(tool.id);
-
     const toggle = document.createElement("input");
     toggle.type = "checkbox";
     toggle.checked = tool.enabled;
@@ -821,11 +822,13 @@ export class AgentsSection {
     type.className = "chappa-agent-type";
     type.style.cssText = TAG_CSS;
     type.textContent = tool.tool_type;
+    type.title = tool.tool_type;
 
     const model = document.createElement("span");
     model.className = "chappa-agent-model";
     model.style.cssText = TAG_CSS;
     model.textContent = tool.model ?? "";
+    model.title = model.textContent;
     model.style.display = tool.model ? "" : "none";
 
     const runtime = document.createElement("span");
@@ -906,7 +909,18 @@ export class AgentsSection {
       }
     }
 
-    el.append(toggle, name, type, model, runtime, transport, guard, checked, edit, del);
+    const el = tableRow(
+      tableCell("toggle", toggle),
+      tableCell("name", name),
+      tableCell("type", type),
+      tableCell("model", model),
+      tableCell("runtime", runtime),
+      tableCell("tags", transport, checked),
+      tableCell("protection", guard),
+      tableCell("actions", edit, del),
+    );
+    el.classList.add("chappa-agent-row");
+    el.dataset.agentTool = String(tool.id);
     return el;
   }
 

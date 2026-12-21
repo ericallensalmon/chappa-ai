@@ -272,7 +272,8 @@ export class WorkspaceSection {
       const line = document.createElement("span");
       line.textContent = `${r.command}  ·  ${flags.join(" · ")}`;
       line.title = r.workingDir ? `in ${r.workingDir}` : "";
-      line.style.cssText = "min-width:0;overflow-wrap:anywhere;";
+      // One width for every row, so the commands start at the same place.
+      line.style.cssText = "width:340px;max-width:100%;overflow-wrap:anywhere;";
       const row = settingsRow(r.name, line);
       row.dataset.command = r.name;
       card.appendChild(row);

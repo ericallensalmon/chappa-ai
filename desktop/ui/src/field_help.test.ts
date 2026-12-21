@@ -18,6 +18,7 @@ import { EditPane } from "./edit_pane";
 import { FieldHelp, placeDetails } from "./field_help";
 import { RESIDUAL_TEXT } from "./gate_section";
 import { SettingsPane } from "./settings_pane";
+import { asTable, tableCell, tableRow } from "./settings_table";
 import { formRow, formSection, settingsRow } from "./settings_widgets";
 import { stubSettings } from "./term/test-utils";
 
@@ -199,6 +200,68 @@ describe("the rows of a form", () => {
     void commandDialog(null);
     expect(document.querySelectorAll(".chappa-dialog > .chappa-form-field")).toHaveLength(8);
     document.dispatchEvent(key("Escape"));
+  });
+});
+
+describe("lists line up in columns", () => {
+  it("every agent row has the same cells in the same order, whatever is empty", async () => {
+    const base = { tool_type: "claude", program: "claude", args: [], enabled: true, model: null, runtime: { kind: "host" } };
+    const tools = [
+      { ...base, id: 1, name: "a" },
+      { ...base, id: 2, name: "b", model: "model-large", transport: "json", run_as: "worker" },
+      { ...base, id: 3, name: "c".repeat(80), runtime: { kind: "docker_exec", container: "box", user: "dev", workdir: "/w", tty: true } },
+    ] as unknown as AgentTool[];
+    const api = {
+      listAgentTools: async () => ({
+        tools,
+        machine_mode_types: ["claude"],
+        protection: { 3: { kind: "protected", label: "protected", detail: "how far it goes" } },
+      }),
+    } as unknown as AgentToolsApi;
+    const settings = stubSettings();
+    await settings.store.load();
+    const section = new AgentsSection({
+      store: new AgentToolsStore(api),
+      settings: settings.store,
+      accounts: { check: async () => ({ passed: true, summary: "separate user" }) } as never,
+    });
+    document.body.appendChild(section.element);
+    section.activate();
+    await FLUSH();
+    const rows = [...section.element.querySelectorAll<HTMLElement>(".chappa-agent-row")];
+    expect(rows).toHaveLength(3);
+    const list = rows[0].parentElement!;
+    expect(list.dataset.table).toBe("agents");
+    expect(getComputedStyle(list).display).toBe("grid");
+    for (const row of rows) {
+      const cells = [...row.children] as HTMLElement[];
+      expect(cells.map((c) => c.dataset.cell)).toEqual([
+        "toggle", "name", "type", "model", "runtime", "tags", "protection", "actions",
+      ]);
+      // An empty cell keeps its place: nothing takes it out of the grid.
+      expect(cells.every((c) => !c.hidden && c.style.display === "")).toBe(true);
+    }
+    const empty = (row: HTMLElement): (string | undefined)[] =>
+      ([...row.children] as HTMLElement[]).filter((c) => c.dataset.empty !== undefined).map((c) => c.dataset.cell);
+    expect(rows.map(empty)).toEqual([["model", "tags", "protection"], ["protection"], ["model", "tags"]]);
+    // What is cut short is whole in the tooltip.
+    const name = rows[2].querySelector<HTMLElement>(".chappa-agent-name")!;
+    expect(name.title).toBe("c".repeat(80));
+    expect(name.style.textOverflow).toBe("ellipsis");
+    expect(rows[2].querySelector<HTMLElement>(".chappa-agent-runtime")!.title).toContain("box");
+    section.dispose();
+  });
+
+  it("rows take their columns from the list, and an empty cell adds no width", () => {
+    const list = document.createElement("div");
+    asTable(list, "sources");
+    list.append(tableRow(tableCell("name", document.createElement("span")), tableCell("status"), tableCell("actions")));
+    document.body.appendChild(list);
+    const css = [...document.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+    expect(css).toMatch(/\.chappa-table-row\{[^}]*grid-template-columns:subgrid/);
+    expect(css).toContain(".chappa-table-cell[data-empty]{padding-right:0;}");
+    expect(css).not.toMatch(/\.chappa-table\{[^}]*gap/);
+    expect([...list.querySelectorAll<HTMLElement>("[data-empty]")].map((c) => c.dataset.cell)).toEqual(["status", "actions"]);
   });
 });
 

@@ -38,10 +38,9 @@ import {
   settingsRow,
   settingsSection,
 } from "./settings_widgets";
+import { asTable, tableCell, tableRow } from "./settings_table";
 
-const ROW_CSS = "display:flex;flex-direction:column;gap:4px;padding:8px 0;";
-const HEAD_CSS = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
-const NAME_CSS = "font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
+const NAME_CSS = "min-width:0;overflow-wrap:anywhere;font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
 const ORIGIN_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
 const META_CSS = "font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);";
 const ERROR_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-warn);white-space:pre-wrap;";
@@ -128,6 +127,7 @@ export class SourcesSection {
     );
     this.list = document.createElement("div");
     this.list.className = "chappa-sources-list";
+    asTable(this.list, "sources");
     this.error = document.createElement("div");
     this.error.style.cssText = ERROR_CSS;
     this.error.style.display = "none";
@@ -376,14 +376,7 @@ export class SourcesSection {
   }
 
   private row(source: Source): HTMLDivElement {
-    const row = document.createElement("div");
-    row.className = "chappa-source-row";
-    row.style.cssText = ROW_CSS;
-    row.dataset.sourceId = source.id;
-    row.dataset.status = source.status;
-
-    const head = document.createElement("div");
-    head.style.cssText = HEAD_CSS;
+    const actions: HTMLElement[] = [];
     const name = document.createElement("span");
     name.style.cssText = NAME_CSS;
     name.textContent = source.version ? `${source.label} ${source.version}` : source.label;
@@ -396,7 +389,6 @@ export class SourcesSection {
       chip.dataset.waitingSince = String(source.waitingSinceMs);
       chip.textContent = startingLabel(source.waitingSinceMs, Date.now());
     }
-    head.append(name, chip);
     if (canRestart(source) && this.restartSource) {
       const restartBtn = document.createElement("button");
       restartBtn.type = "button";
@@ -411,7 +403,7 @@ export class SourcesSection {
           restartBtn.disabled = false;
         });
       });
-      head.appendChild(restartBtn);
+      actions.push(restartBtn);
     }
     if (source.status === "needs_review" && source.trust) {
       const trustBtn = document.createElement("button");
@@ -420,7 +412,7 @@ export class SourcesSection {
       trustBtn.style.cssText = SMALL_BTN_CSS;
       trustBtn.dataset.action = "trustSource";
       trustBtn.addEventListener("click", () => void this.review(source));
-      head.appendChild(trustBtn);
+      actions.push(trustBtn);
     }
     if (source.trusted) {
       // How this source's agent prompts are shown before they run: once
@@ -439,7 +431,7 @@ export class SourcesSection {
       policy.addEventListener("change", () => {
         void this.store.setPromptPolicy(source.id, policy.value as Source["promptPolicy"]).catch((e) => this.showError(String(e)));
       });
-      head.appendChild(policy);
+      actions.push(policy);
     }
     if (source.trusted && source.status !== "needs_update" && source.views.length > 0) {
       // Poll it now; a view polling already is joined, not asked twice.
@@ -451,7 +443,7 @@ export class SourcesSection {
       const busy = source.views.some((v) => v.refreshing);
       refreshBtn.textContent = busy ? "Refreshing…" : "Refresh";
       refreshBtn.addEventListener("click", () => void this.runRefresh(refreshBtn, () => this.store.refresh(source.id)));
-      head.appendChild(refreshBtn);
+      actions.push(refreshBtn);
     }
     if (source.origin.kind === "attached") {
       const detachBtn = document.createElement("button");
@@ -462,9 +454,12 @@ export class SourcesSection {
       detachBtn.addEventListener("click", () => {
         void this.store.detach(source.id).catch((e) => this.showError(String(e)));
       });
-      head.appendChild(detachBtn);
+      actions.push(detachBtn);
     }
-    row.appendChild(head);
+    const row = tableRow(tableCell("name", name), tableCell("status", chip), tableCell("actions", ...actions));
+    row.classList.add("chappa-source-row");
+    row.dataset.sourceId = source.id;
+    row.dataset.status = source.status;
 
     const origin = document.createElement("div");
     origin.style.cssText = ORIGIN_CSS;

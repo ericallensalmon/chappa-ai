@@ -127,6 +127,10 @@ export class ProjectsSection {
 
     const badge = projectBadge(row);
     badge.dataset.role = "badge";
+    // A place of one width, so a longer badge does not shift its row.
+    const badgeCell = document.createElement("div");
+    badgeCell.style.cssText = "flex:0 0 44px;display:flex;";
+    badgeCell.appendChild(badge);
 
     const name = document.createElement("input");
     name.type = "text";
@@ -236,7 +240,7 @@ export class ProjectsSection {
       .catch(() => {});
 
     line.append(
-      badge,
+      badgeCell,
       this.field("Name", name),
       this.field("Initials", initials),
       this.field("Color", swatches),
