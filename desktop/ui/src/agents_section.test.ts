@@ -369,6 +369,22 @@ describe("Agents settings section", () => {
     expect(api.tools()[0].agent_args_any).toBe(true);
   });
 
+  it("opening and saving a tool keeps every argument list as it was, line breaks and all", async () => {
+    const lists = {
+      args: ["--settings", "/a path/x.json", "first\nsecond", ""],
+      resume_argv: ["--note", "one\r\ntwo", "{session_id}"],
+      prompt_argv: ["--", "Hello\n\n{prompt}"],
+      agent_args_allowed: ["--verbose", "a\nb"],
+    };
+    const { api, host, section: s } = await section([docker(3, lists)]);
+    action(host, "editAgent").click();
+    action(s.modalElement!, "saveAgent").click();
+    await FLUSH();
+    expect(api.upsertAgentTool).toHaveBeenCalled();
+    expect(api.tools()[0]).toMatchObject(lists);
+    s.dispose();
+  });
+
   it("the Resume group: templates prefilled, per-kind hints, the pattern row for regex, and the saved shape", async () => {
     const { api, host, section: s } = await section([]);
     // The claude template: json capture, `--resume={session_id}`, both hints.

@@ -40,6 +40,7 @@ import {
   type Settings,
   type SettingsStore,
 } from "./settings";
+import { ArgList } from "./arg_list";
 import { FieldHelp, type HelpText } from "./field_help";
 import { formRow, formSection, helpNote, rowNote, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 import {
@@ -105,7 +106,7 @@ const OK_BTN_CSS =
 export const AGENT_ARGS_HELP: HelpText = {
   line: "Words agents may add to the command line; ticking the box lets them add anything.",
   details:
-    "When an agent (not you) starts this tool, it may add only these words to the command line, one per line; " +
+    "When an agent (not you) starts this tool, it may add only these words to the command line, one per row; " +
     "anything else is refused. Empty = nothing. Never list a permission-bypass flag.\n\n" +
     "\"Agents may pass any arguments\" lifts the limit for this tool.\n\n" +
     "This holds only for agents that cannot read your files (tools in a container): an agent running on this " +
@@ -139,6 +140,16 @@ const CAPTURE_HELP: Record<SessionCaptureKind, HelpText> = {
     details: "To announce one, the process prints OSC 777;session;<id> or calls the set_session MCP tool.",
   },
 };
+
+/** How an argument list is edited and what its rows mean. */
+const ARG_LIST_DETAILS =
+  "Each row reaches the program as exactly one argument, spaces included. An option and its value are two rows; " +
+  "the value is only drawn indented.\n\n" +
+  "Enter adds the next row, Shift+Enter a line break inside one, Alt+Up and Alt+Down move one. Several pasted " +
+  "lines become a row each. Edit as text shows the list as one argument per line.";
+
+/** Resume, prompt and allowed words: a line of nothing but spaces is none. */
+const dropBlank = (line: string): string => (line.trim() === "" ? "" : line);
 
 const HOST_HELP: HelpText = { line: "Runs on this computer as you: it can read your files and act as you." };
 
@@ -1066,16 +1077,10 @@ export class AgentsSection {
 
     // argv: one entry per LINE — each line reaches the child as exactly one
     // argument, spaces included (the never-re-split rule made visible).
-    const argsInput = document.createElement("textarea");
-    argsInput.value = tool.args.join("\n");
-    argsInput.rows = Math.max(2, Math.min(6, tool.args.length + 1));
-    argsInput.spellcheck = false;
-    argsInput.placeholder = "one argument per line";
-    argsInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
-    argsInput.dataset.field = "args";
-    field("Args", argsInput, {
-      line: "Arguments the program always gets, one per line.",
-      details: "Each line reaches the program as exactly one argument, spaces included.",
+    const argsInput = new ArgList({ field: "args", label: "Args", value: tool.args, example: "--verbose" });
+    field("Args", argsInput.element, {
+      line: "Arguments the program always gets, in this order.",
+      details: ARG_LIST_DETAILS,
     });
 
     const modelInput = textInput("model", tool.model ?? "");
@@ -1358,23 +1363,22 @@ export class AgentsSection {
     typeSelect.addEventListener("change", syncCapture);
     syncCapture();
 
-    // The resume argv: one word per LINE (the args rule), `{session_id}`
+    // The resume argv: one word per row (the args rule), `{session_id}`
     // substituted at resume time.
-    const resumeArgs = tool.resume_argv ?? [];
-    const resumeInput = document.createElement("textarea");
-    resumeInput.value = resumeArgs.join("\n");
-    resumeInput.rows = Math.max(2, Math.min(4, resumeArgs.length + 1));
-    resumeInput.spellcheck = false;
-    resumeInput.placeholder = `one argument per line, e.g. --resume and ${SESSION_ID_SLOT}`;
-    resumeInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
-    resumeInput.dataset.field = "resume_argv";
+    const resumeInput = new ArgList({
+      field: "resume_argv",
+      label: "Resume argv",
+      value: tool.resume_argv ?? [],
+      example: `--resume=${SESSION_ID_SLOT}`,
+      clean: dropBlank,
+    });
     field(
       "Resume argv",
-      resumeInput,
+      resumeInput.element,
       new FieldHelp(
         "Resume argv",
         {
-          line: "Arguments that continue a session, one per line. Empty = no resume offered.",
+          line: "Arguments that continue a session. Empty = no resume offered.",
           details:
             `${SESSION_ID_SLOT} is substituted with the saved id. These words go before the tool's own args (after ` +
             "the machine-mode flags for a JSON tool). A CLI whose JSON mode starts once per turn continues through " +
@@ -1385,25 +1389,24 @@ export class AgentsSection {
     );
 
     box.appendChild(formSection("How it starts"));
-    // The first-prompt argv: one word per line, `{prompt}` substituted at
+    // The first-prompt argv: one word per row, `{prompt}` substituted at
     // spawn time. Empty = the prompt is typed once the TUI is ready.
-    const promptArgs = tool.prompt_argv ?? [];
-    const promptInput = document.createElement("textarea");
-    promptInput.value = promptArgs.join("\n");
-    promptInput.rows = Math.max(2, Math.min(4, promptArgs.length + 1));
-    promptInput.spellcheck = false;
-    promptInput.placeholder = `one argument per line, e.g. ${PROMPT_SLOT}`;
-    promptInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
-    promptInput.dataset.field = "prompt_argv";
+    const promptInput = new ArgList({
+      field: "prompt_argv",
+      label: "First prompt argv",
+      value: tool.prompt_argv ?? [],
+      example: PROMPT_SLOT,
+      clean: dropBlank,
+    });
     field(
       "First prompt argv",
-      promptInput,
+      promptInput.element,
       new FieldHelp(
         "First prompt argv",
         {
           line: "Puts the first prompt on the command line. Empty = it is typed in when ready.",
           details:
-            `${PROMPT_SLOT} is substituted with the first prompt and these words, one per line, go last on the ` +
+            `${PROMPT_SLOT} is substituted with the first prompt and these words go last on the ` +
             "command line, so nothing is typed into the terminal: a prompt on the command line cannot answer a " +
             "startup question (folder trust, a new MCP server) by accident.\n\n" +
             "Empty: the prompt is typed once the program is ready, and held back while such a question is on screen.",
@@ -1414,15 +1417,14 @@ export class AgentsSection {
 
     // What an agent may add to this tool's command line when IT spawns the
     // tool (the person's own launches are not limited): one allowed word
-    // per line, or every word when the box is ticked.
-    const allowedArgs = tool.agent_args_allowed ?? [];
-    const allowedInput = document.createElement("textarea");
-    allowedInput.value = allowedArgs.join("\n");
-    allowedInput.rows = Math.max(2, Math.min(4, allowedArgs.length + 1));
-    allowedInput.spellcheck = false;
-    allowedInput.placeholder = "one allowed argument per line, e.g. --verbose";
-    allowedInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
-    allowedInput.dataset.field = "agent_args_allowed";
+    // per row, or every word when the box is ticked.
+    const allowedInput = new ArgList({
+      field: "agent_args_allowed",
+      label: "Arguments from agents",
+      value: tool.agent_args_allowed ?? [],
+      example: "--verbose",
+      clean: dropBlank,
+    });
     const anyArgsToggle = document.createElement("input");
     anyArgsToggle.type = "checkbox";
     anyArgsToggle.checked = tool.agent_args_any ?? false;
@@ -1432,13 +1434,13 @@ export class AgentsSection {
     anyArgsLabel.style.cssText = "display:flex;gap:6px;align-items:center;";
     anyArgsLabel.append(anyArgsToggle, document.createTextNode("Agents may pass any arguments"));
     const syncAllowed = (): void => {
-      allowedInput.disabled = anyArgsToggle.checked;
+      allowedInput.setDisabled(anyArgsToggle.checked);
     };
     anyArgsToggle.addEventListener("change", syncAllowed);
     syncAllowed();
     const argsWrap = document.createElement("div");
     argsWrap.style.cssText = STACK_CSS;
-    argsWrap.append(allowedInput, anyArgsLabel);
+    argsWrap.append(allowedInput.element, anyArgsLabel);
     field(
       "Arguments from agents",
       argsWrap,
@@ -1677,26 +1679,17 @@ export class AgentsSection {
         name: nameInput.value.trim() || program,
         tool_type: typeSelect.value as AgentToolType,
         program,
-        args: argsInput.value.split("\n").map((a) => a.replace(/\r$/, "")).filter((a) => a !== ""),
+        args: argsInput.value(),
         model: modelInput.value.trim() || null,
         runtime,
         env,
         enabled: enabledToggle.checked,
         max_busy: limit(busyInput),
         transport: this.store.hasMachineMode(typeSelect.value as AgentToolType) ? transport : "tty",
-        resume_argv: resumeInput.value
-          .split("\n")
-          .map((a) => a.replace(/\r$/, ""))
-          .filter((a) => a.trim() !== ""),
-        prompt_argv: promptInput.value
-          .split("\n")
-          .map((a) => a.replace(/\r$/, ""))
-          .filter((a) => a.trim() !== ""),
+        resume_argv: resumeInput.value(),
+        prompt_argv: promptInput.value(),
         session_capture: sessionCapture,
-        agent_args_allowed: allowedInput.value
-          .split("\n")
-          .map((a) => a.replace(/\r$/, ""))
-          .filter((a) => a.trim() !== ""),
+        agent_args_allowed: allowedInput.value(),
         agent_args_any: anyArgsToggle.checked,
         run_as: runAsInput.value.trim() || null,
       };
