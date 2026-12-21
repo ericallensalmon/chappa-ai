@@ -719,6 +719,16 @@ export interface SessionDto {
   resumed_from?: string;
 }
 
+/** The session a resume of a record would continue, and the run it is
+ *  from: the newest one an agent of the record really had, which is not
+ *  the last run's when that run failed before its agent was up. */
+export interface SavedSessionDto {
+  run_uuid: string;
+  started_at_ms: number;
+  ended_at_ms: number | null;
+  session: SessionDto;
+}
+
 /** The last four characters of a session id — the row label. */
 export function shortSessionId(id: string): string {
   return id.length <= 4 ? id : id.slice(-4);
@@ -748,6 +758,9 @@ export interface RunHeadDto {
   /** The run ended because the app quit or crashed, not because the
    *  program exited or someone stopped it. */
   interrupted?: boolean;
+  /** The run failed at once because its program (or the file its launcher
+   *  script names) did not exist. */
+  program_missing?: boolean;
 }
 
 /** How a run summary arrived: the process printed `OSC 777;summary`, or
@@ -768,6 +781,7 @@ export interface RunDto {
   summary?: string | null;
   summary_source?: SummarySource | null;
   session?: SessionDto | null;
+  program_missing?: boolean;
 }
 
 /** One stored record with its live binding (`listRecords`). `status` is
@@ -782,6 +796,8 @@ export interface RecordDto {
   status: string;
   term_id: number | null;
   last_run: RunHeadDto | null;
+  /** Agents only: what a resume would continue. */
+  resume_session?: SavedSessionDto | null;
   agent?: {
     tool_id: number;
     /** The RECORD id of the agent that spawned this one; the stopped-row
@@ -889,7 +905,9 @@ export interface ResumeRecordDto {
  *  `startRecord`; `resume_rejected` = the PROVIDER refused (the child exited
  *  before it was ready) and `provider_text` is what it printed — show
  *  "Resume failed: <provider_text>" and offer "Start new session", never a
- *  silent fresh start; `resume_unavailable` = running already, not an
+ *  silent fresh start; `program_missing` = the agent's program did not
+ *  exist, so nothing was asked of the provider (it may be updating: worth
+ *  one more try in a moment); `resume_unavailable` = running already, not an
  *  agent, tool gone, or the tool has no resume command. */
 export type ResumeFailureDto =
   | { kind: "no_session"; record_id: string; message: string }
@@ -902,6 +920,7 @@ export type ResumeFailureDto =
       provider_text: string;
       message: string;
     }
+  | { kind: "program_missing"; record_id: string; run_uuid?: string; term_id?: number; message: string }
   | { kind: "resume_unavailable"; record_id: string; message: string }
   | { kind: "not_found"; record_id: string; message: string }
   | { kind: "internal"; message: string };
@@ -913,7 +932,7 @@ export function isResumeFailure(err: unknown): err is ResumeFailureDto {
 }
 
 /** Resume an agent record into this webview: the PROVIDER continues the
- *  saved session (default the last run's `last_run.session`; `sessionId`
+ *  saved session (default the record's `resume_session`; `sessionId`
  *  picks an earlier run's id from `getRecordRuns`), so the agent comes back
  *  with its complete prior conversation — nothing is replayed. The
  *  `term://created` broadcast that follows carries the record id, and the

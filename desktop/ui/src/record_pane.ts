@@ -71,6 +71,34 @@ export interface PaneRun {
   summary_source?: ipc.SummarySource | null;
   /** The app quit or crashed while the run was going. */
   interrupted?: boolean;
+  /** The run failed at once because its program did not exist. */
+  program_missing?: boolean;
+}
+
+/** What a card says when the agent's program did not exist at the start. */
+export const PROGRAM_MISSING_TEXT = "The agent's program was not found; it may be updating. Try again in a moment.";
+
+/** An unconfirmed resume that ended sooner than this never got its agent up
+ *  (the backend's rule, mirrored). */
+const START_WINDOW_MS = 15_000;
+
+/** The session a resume would continue. `from` is the run it is from when
+ *  that is not the last one. */
+export interface OfferedSession {
+  session: ipc.SessionDto;
+  from: { started_at_ms: number; ended_at_ms: number | null } | null;
+}
+
+/** The session on offer: the last run's own, unless that run only asked to
+ *  continue one and ended before its agent was up; then, as when it has
+ *  none, the newest session the record had before (`saved`). */
+export function offeredSession(run: PaneRun | null, saved: ipc.SavedSessionDto | null | undefined): OfferedSession | null {
+  const own = run?.session ?? null;
+  const end = run?.ended_at_ms ?? null;
+  const neverUp = own?.source === "resume" && run !== null && end !== null && end - run.started_at_ms < START_WINDOW_MS;
+  if (own && !neverUp) return { session: own, from: null };
+  if (saved) return { session: saved.session, from: run?.run_uuid === saved.run_uuid ? null : saved };
+  return own ? { session: own, from: null } : null;
 }
 
 /** A run summary as posted: the markdown and how it arrived. */
@@ -109,6 +137,8 @@ export interface RecordPaneInput {
   kind: RecordPaneKind;
   name: string;
   lastRun: PaneRun | null;
+  /** The newest session the record had, as the backend knows it. */
+  savedSession?: ipc.SavedSessionDto | null;
   /** A job record's origin (null while it is not known yet). */
   job?: JobOrigin | null;
   /** The agent's tool has a way to continue a saved session. */
@@ -147,16 +177,25 @@ export interface RecordView {
   summary: SummaryView | null;
   /** Jobs only: `Stack local · Start db · job j1`. */
   origin: string | null;
+  /** Why the last start failed, when the card can say it plainly. */
+  problem?: string;
 }
 
 /** The session line of an agent card. A saved id names the provider and
- *  its last four characters; without one the card says resume is off, and
+ *  its last four characters, and the run it is from when that is not the
+ *  last one; without one the card says resume is off, and
  *  why when the tool was set up to capture. */
-export function sessionLine(run: PaneRun | null, captures: boolean): string {
-  const s = run?.session;
+export function sessionLine(offered: OfferedSession | null, captures: boolean, now: number): string {
+  const s = offered?.session;
   if (s) {
     const from = s.resumed_from && s.resumed_from !== s.session_id ? ` (resumed from …${shortId(s.resumed_from)})` : "";
-    return `Session saved · ${s.provider} · …${shortId(s.session_id)}${from}`;
+    const run = offered?.from;
+    const which = !run
+      ? ""
+      : run.ended_at_ms !== null
+        ? ` · from the run that ended ${formatAgo(run.ended_at_ms, now)}`
+        : ` · from the run started ${formatAgo(run.started_at_ms, now)}`;
+    return `Session saved · ${s.provider} · …${shortId(s.session_id)}${from}${which}`;
   }
   return captures ? "Resume unavailable (no session id seen)" : "Resume unavailable";
 }
@@ -253,7 +292,8 @@ export function recordView(input: RecordPaneInput, now: number): RecordView {
   const actions: RecordAction[] = [];
   // Resuming comes first: the primary key continues the conversation when
   // one was saved and the tool can pick it up; a fresh start sends nothing.
-  if (input.kind === "agent" && run?.session && input.canResume) {
+  const offered = input.kind === "agent" ? offeredSession(run, input.savedSession) : null;
+  if (offered && input.canResume) {
     actions.push({ id: "resume", label: "↻ Resume last session" });
   }
   actions.push({ id: "start", label: startLabel(input.kind) });
@@ -262,10 +302,11 @@ export function recordView(input: RecordPaneInput, now: number): RecordView {
     hint: HINT[input.kind],
     actions,
     lastRun,
-    session: input.kind === "agent" ? sessionLine(run, input.captures ?? false) : null,
-    sessionTitle: input.kind === "agent" && run?.session ? run.session.session_id : null,
+    session: input.kind === "agent" ? sessionLine(offered, input.captures ?? false, now) : null,
+    sessionTitle: offered?.session.session_id ?? null,
     summary,
     origin: null,
+    ...(input.kind === "agent" && run?.program_missing ? { problem: PROGRAM_MISSING_TEXT } : {}),
   };
 }
 
@@ -281,12 +322,13 @@ export function lastRunText(run: LastRunView): string {
 /** The frozen strip's words: `exited · code 1 · 2 min ago`. The code is
  *  left out when none was observed, the age when the end time is unknown. */
 export function frozenStripText(
-  state: { status: string; exitCode: number | null; endedAtMs: number | null },
+  state: { status: string; exitCode: number | null; endedAtMs: number | null; problem?: string | null },
   now: number,
 ): string {
   const parts = [state.status];
   if (state.exitCode !== null) parts.push(`code ${state.exitCode}`);
   if (state.endedAtMs !== null) parts.push(formatAgo(state.endedAtMs, now));
+  if (state.problem) parts.push(state.problem);
   return parts.join(" · ");
 }
 
@@ -422,15 +464,32 @@ export class RecordPane {
 
   /** Render a view; the tail empties until `setTail` delivers one. */
   show(view: RecordView): void {
-    this.view = view;
     this.title.textContent = view.title;
     this.hint.textContent = view.hint;
+    this.origin.textContent = view.origin ?? "";
+    this.failure.textContent = "";
+    this.renderActions(view);
+    this.refresh(view);
+    this.setSummary(view.summary);
+    this.tail.textContent = "";
+  }
+
+  /** The same row's newer facts (its last run was read): the session line,
+   *  the actions and the run line. A failure already on the card stays. */
+  refresh(view: RecordView): void {
+    const ids = (v: RecordView | null): string => (v?.actions ?? []).map((a) => a.id).join();
+    if (ids(view) !== ids(this.view)) this.renderActions(view);
+    this.view = view;
     this.session.textContent = view.session ?? "";
     this.session.title = view.sessionTitle ?? "";
-    this.origin.textContent = view.origin ?? "";
+    if (view.problem && !this.failure.textContent) this.failure.textContent = view.problem;
+    this.setRun(view.lastRun);
+  }
+
+  private renderActions(view: RecordView): void {
+    this.view = view;
     // No action, no start keys (a source job's card).
     for (const el of this.startKeys) el.style.display = view.actions.length > 0 ? "" : "none";
-    this.failure.textContent = "";
     this.actions.textContent = "";
     for (const action of view.actions) {
       const btn = document.createElement("button");
@@ -442,9 +501,6 @@ export class RecordPane {
       btn.addEventListener("click", () => this.opts.onAction(action.id));
       this.actions.appendChild(btn);
     }
-    this.setRun(view.lastRun);
-    this.setSummary(view.summary);
-    this.tail.textContent = "";
   }
 
   /** Replace the summary block: a `Summary` header with the source chip and
@@ -469,8 +525,8 @@ export class RecordPane {
     this.summary.append(head, renderMarkdown(summary.text));
   }
 
-  /** A resume the provider refused: say so on the card, above the actions,
-   *  which still offer a fresh start. Cleared by the next `show`. */
+  /** A resume that failed: say so on the card, above the actions, which
+   *  still offer to try again and a fresh start. Cleared by the next `show`. */
   setFailure(text: string | null): void {
     this.failure.textContent = text ?? "";
   }

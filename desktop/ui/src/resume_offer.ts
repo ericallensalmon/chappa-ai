@@ -8,7 +8,7 @@
 // provider's id, and the tool has a way to continue it. An agent once
 // offered is never offered again, whatever the answer was.
 
-import type { RecordRow } from "./app";
+import { recordLabel, type RecordRow } from "./app";
 import type { AgentSessionsDto, KnownSession } from "./ipc";
 
 /** The shape a session id must have to be passed to an agent: one plain
@@ -47,10 +47,9 @@ export function resumeCandidates(
     // to continue, which may not be the conversation it ended in.
     if (!session || session.source === "resume" || !isPlainSessionId(session.session_id)) continue;
     if (!canResume(rec.recordId)) continue;
-    const title = rec.lastTitle?.trim();
     out.push({
       recordId: rec.recordId,
-      name: title && !rec.agent?.disableAutoRename ? title : rec.name,
+      name: recordLabel(rec),
       runUuid: run.run_uuid,
       sessionId: session.session_id,
     });

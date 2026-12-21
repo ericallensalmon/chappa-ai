@@ -266,6 +266,10 @@ pub struct Run {
     /// it: what an offer to resume after a restart is built from.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// [`Run::program_was_missing`], filled in when a run is read back from
+    /// the ledger (the stored record itself never carries it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_missing: bool,
 }
 
 /// A stored summary: a string, or the `text` of an object an earlier build
@@ -303,6 +307,7 @@ impl Run {
             stopped_by: None,
             title: None,
             interrupted: false,
+            program_missing: false,
         }
     }
 
@@ -419,8 +424,105 @@ impl Run {
             stopped_by: self.stopped_by,
             title: self.title.clone(),
             interrupted: self.interrupted,
+            program_missing: self.program_was_missing(),
         }
     }
+
+    /// Whether the run failed at once because its program, or the file its
+    /// launcher script names, did not exist. A run whose agent named its
+    /// session had one.
+    pub fn program_was_missing(&self) -> bool {
+        let named = |s: &Session| s.source != SessionSource::Resume;
+        if self.session.as_ref().is_some_and(named) {
+            return false;
+        }
+        let ran_ms = match self.ended_at_ms {
+            Some(ended) => ended.saturating_sub(self.started_at_ms),
+            None => return false,
+        };
+        self.status == ProcessStatus::Failed
+            && ran_ms < START_WINDOW_MS
+            && says_program_missing(self.exit_code, &self.tail)
+    }
+}
+
+/// A run that ended on its own sooner than this may never have got past its
+/// start: long enough for a slow launcher to fail, short enough that a
+/// conversation is unlikely to have been held.
+pub const START_WINDOW_MS: u64 = 15_000;
+
+/// Whether a failed start's exit code or last words are a shell's report
+/// that the command does not exist: 127 from a POSIX shell, 9009 from the
+/// Windows one, or the Windows one's message (a batch launcher often turns
+/// 9009 into 1). The message must be the last thing printed, so a program
+/// that ran and then gave its own reason never counts.
+pub fn says_program_missing(exit_code: Option<i32>, tail: &[Value]) -> bool {
+    if matches!(exit_code, Some(127 | 9009)) {
+        return true;
+    }
+    // Without whitespace: a long path wraps the message over screen lines
+    // at any column.
+    let said: String = tail
+        .iter()
+        .filter_map(Value::as_str)
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    [
+        "isnotrecognizedasaninternalorexternalcommand,operableprogramorbatchfile.",
+        // The file's folder is gone too (a package being replaced).
+        "thesystemcannotfindthepathspecified.",
+    ]
+    .iter()
+    .any(|words| said.ends_with(words))
+}
+
+/// A provider session a record's run saved, with the run it is from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedSession {
+    pub run_uuid: String,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub session: Session,
+}
+
+impl SavedSession {
+    /// The session `run` holds, if it learned (or was given) one.
+    pub fn of(run: &Run) -> Option<Self> {
+        run.session.clone().map(|session| Self {
+            run_uuid: run.run_uuid.clone(),
+            started_at_ms: run.started_at_ms,
+            ended_at_ms: run.ended_at_ms,
+            session,
+        })
+    }
+
+    /// The run only ASKED to continue this session and ended before the
+    /// agent can have been up: a refused resume, or one that never started.
+    fn never_taken_up(&self) -> bool {
+        self.session.source == SessionSource::Resume
+            && self
+                .ended_at_ms
+                .is_some_and(|end| end.saturating_sub(self.started_at_ms) < START_WINDOW_MS)
+    }
+}
+
+/// The session a resume of a record continues, from the sessions its runs
+/// saved, newest run first: the newest one an agent really had. Runs that
+/// saved none are not in the list, so a failed start hides nothing; an id a
+/// run only asked for and never got counts when there is no other.
+pub fn session_to_resume(
+    newest_first: impl IntoIterator<Item = SavedSession>,
+) -> Option<SavedSession> {
+    let mut asked_for = None;
+    for saved in newest_first {
+        if !saved.never_taken_up() {
+            return Some(saved);
+        }
+        asked_for.get_or_insert(saved);
+    }
+    asked_for
 }
 
 /// `last_run` minus the tail — what every row surface broadcasts (the tail is
@@ -466,6 +568,10 @@ pub struct RunHead {
     /// it: what an offer to resume after a restart is built from.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// The run ended at once because its program did not exist (see
+    /// [`Run::program_was_missing`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_missing: bool,
 }
 
 /// The outcome of applying a late fact to a record's current run.
@@ -710,6 +816,70 @@ pub fn reconcile_runs<'a>(runs: impl Iterator<Item = &'a mut Run>) -> Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(run: &str, id: &str, source: SessionSource, ran_ms: Option<u64>) -> SavedSession {
+        SavedSession {
+            run_uuid: run.into(),
+            started_at_ms: 1_000,
+            ended_at_ms: ran_ms.map(|ms| 1_000 + ms),
+            session: Session::new("claude", id, source, 1_000),
+        }
+    }
+
+    #[test]
+    fn a_resume_continues_the_newest_session_an_agent_really_had() {
+        let pick = |list: Vec<SavedSession>| session_to_resume(list).map(|s| s.run_uuid);
+        let own = || saved("r1", "own", SessionSource::Announced, Some(1_000));
+        assert_eq!(pick(vec![]), None);
+        // A refused resume held only an id it asked for.
+        let refused = || saved("r2", "older", SessionSource::Resume, Some(1_000));
+        assert_eq!(pick(vec![refused(), own()]).as_deref(), Some("r1"));
+        // One that ran on, or still runs, had it.
+        for ran in [Some(START_WINDOW_MS), None] {
+            let taken = saved("r2", "older", SessionSource::Resume, ran);
+            assert_eq!(pick(vec![taken, own()]).as_deref(), Some("r2"));
+        }
+        // A session the run named itself counts however short the run was.
+        let newer = saved("r3", "newer", SessionSource::Json, Some(10));
+        assert_eq!(pick(vec![newer, own()]).as_deref(), Some("r3"));
+        // With nothing else, the id asked for can still be tried again.
+        assert_eq!(pick(vec![refused()]).as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn only_a_quick_failure_that_ends_on_the_shells_words_is_a_missing_program() {
+        let run = |ran_ms: u64, code: i32, lines: &[&str]| {
+            let mut run = Run::begin("r", 1_000, TailKind::Text);
+            run.finish(
+                1_000 + ran_ms,
+                Some(code),
+                code == 0,
+                lines.iter().map(|l| Value::from(*l)).collect(),
+            );
+            run
+        };
+        // Wrapped at the screen's width, in the middle of a word.
+        let gone = [
+            "'\"C:\\tools\\agent\\bin\\agent.exe\"' is not recogni",
+            "zed as an internal or external command,",
+            "operable program or batch file.",
+        ];
+        assert!(run(900, 1, &gone).program_was_missing());
+        assert!(run(900, 1, &gone).head().program_missing);
+        assert!(run(900, 1, &["The system cannot find the path specified."]).program_was_missing());
+        assert!(run(900, 127, &["sh: 1: agent: not found"]).program_was_missing());
+        assert!(run(900, 9009, &[]).program_was_missing());
+        // The agent ran, and gave its own reason after a hook's failure.
+        let mut refused = gone.to_vec();
+        refused.push("No conversation found with session ID: s-1");
+        assert!(!run(900, 1, &refused).program_was_missing());
+        assert!(!run(START_WINDOW_MS, 127, &[]).program_was_missing());
+        assert!(!run(900, 0, &gone).program_was_missing());
+        let mut up = run(900, 127, &[]);
+        up.set_session(Session::new("claude", "s-1", SessionSource::Announced, 1));
+        assert!(!up.program_was_missing());
+        assert!(!Run::begin("r", 1, TailKind::Text).program_was_missing());
+    }
     use serde_json::json;
 
     fn agent(name: &str) -> AgentRecord {

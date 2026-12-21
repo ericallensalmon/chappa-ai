@@ -89,8 +89,10 @@ import { SORTABLE_CSS, SectionSorter, type SortableSection } from "./sortable";
 import { idleLineLabel, planProjectRows, type ProjectRowCandidate, type ProjectRowsPlan } from "./idle_projects";
 import {
   FrozenStrip,
+  PROGRAM_MISSING_TEXT,
   RecordPane,
   frozenStripText,
+  offeredSession,
   paneState,
   recordView,
   runSummary,
@@ -339,7 +341,7 @@ export interface AgentMenuRecord {
   termId: number | null;
   name: string;
   agent: { favorite: boolean; disableAutoRename: boolean } | null;
-  /** The last run's saved provider session id, when one was captured. */
+  /** The provider session id a resume would continue, when one is known. */
   sessionId?: string | null;
   /** The tool has a way to continue a saved session. */
   canResume?: boolean;
@@ -360,8 +362,7 @@ export interface AgentMenuTerminal {
 
 /**
  * The session-resume entry, right after the lifecycle items and before the
- * first separator. A stopped record whose last run saved a provider session
- * offers to continue it — the provider restores the whole conversation,
+ * first separator. A stopped record with a saved provider session offers to continue it — the provider restores the whole conversation,
  * nothing is replayed — labelled by the id's last four characters; it is
  * disabled when the tool has no resume command. A live agent has nothing to
  * resume. A record without a saved session offers to pick one of the
@@ -502,6 +503,9 @@ export interface RailEntry {
   /** The summary the current run posted (`term://summary`), for the
    *  frozen strip; cleared when the entry comes back to life (a new run). */
   summary?: RunSummary | null;
+  /** The run failed at once because its program did not exist, for the
+   *  frozen strip. */
+  programMissing?: boolean;
   /** What the running program last reported (`term://program_status`).
    *  `blocked` is attention at the agent-waiting tier (see
    *  {@link isWaiting}); dropped with a dead status. */
@@ -724,6 +728,9 @@ export interface RecordRow {
    *  off), kept once the run ends so a stopped agent row reads the way the
    *  live one did. */
   lastTitle?: string | null;
+  /** The newest session the record had, which a last run that failed before
+   *  its agent was up does not hide. */
+  savedSession?: ipc.SavedSessionDto | null;
   /** An agent record's facts and its own row state (stored on the record,
    *  so a stopped row keeps them): favorites sort first and wear the star,
    *  a renaming-disabled row ignores OSC titles, and the RAW level override
@@ -823,6 +830,8 @@ export type RailAction =
   | { type: "attention"; attention: Attention }
   /** The current run posted (or replaced) its summary. */
   | { type: "summary"; summary: RunSummary | null }
+  /** The run ended because its program did not exist. */
+  | { type: "programMissing" }
   /** The program reported what it is doing. Ignored on a dead entry. A
    *  `working` / `idle` report takes down a badge a `done` / `failed`
    *  report raised. */
@@ -847,11 +856,12 @@ export function activeRowKey(row: Pick<ActiveRow, "kind" | "projectId" | "proces
 
 /** A stopped row's label. An agent row reads the title its program last
  *  gave it (status symbols already off), the way its live row read, unless
- *  automatic renaming is off for it; otherwise, and for every other row,
- *  its name. */
+ *  automatic renaming is off for it or the title is only a program's path
+ *  (a launcher's, left when the agent never set one); otherwise, and for
+ *  every other row, its name. */
 export function recordLabel(rec: Pick<RecordRow, "kind" | "name" | "lastTitle" | "agent">): string {
   const title = rec.lastTitle?.trim();
-  if (rec.kind !== "agent" || !title || rec.agent?.disableAutoRename) return rec.name;
+  if (rec.kind !== "agent" || !title || rec.agent?.disableAutoRename || isProgramPathTitle(title)) return rec.name;
   return title;
 }
 
@@ -897,7 +907,10 @@ export function railReducer(entry: RailEntry, action: RailAction): RailEntry {
         // Dead → live is a NEW run (a restart into the same terminal): the
         // previous run's summary is not this one's.
         ...(entry.summary && !isLive(entry.status) && isLive(action.status) ? { summary: null } : {}),
+        ...(entry.programMissing && isLive(action.status) ? { programMissing: false } : {}),
       };
+    case "programMissing":
+      return { ...entry, programMissing: true };
     case "summary":
       return { ...entry, summary: action.summary };
     case "programStatus": {
@@ -1063,6 +1076,9 @@ export interface AppOptions {
   /** Which of a tool's sessions to continue (newest first); null cancels.
    *  Defaults to an in-app modal listing them. */
   chooseSession?: (message: string, sessions: ipc.KnownSession[]) => Promise<string | null>;
+  /** How long a resume that found no agent program waits before its one
+   *  automatic retry (ms). */
+  programRetryMs?: number;
   /** A failed yml mutation's reason (name clash, containment, write error)
    *  shown to the user. Defaults to an in-app OK modal. */
   showError?: (message: string) => Promise<void>;
@@ -1601,6 +1617,7 @@ export class App {
   private readonly api: TerminalApi;
   private readonly confirmResumeAll: (message: string) => Promise<boolean>;
   private readonly chooseSession: (message: string, sessions: ipc.KnownSession[]) => Promise<string | null>;
+  private readonly programRetryMs: number;
   /** The resume offer was considered for this start (it is made once). */
   private resumeOfferDone = false;
   private readonly railList: HTMLElement;
@@ -2871,6 +2888,7 @@ export class App {
       opts.confirmResumeAll ??
       ((message) =>
         choiceDialog<boolean>(message, { label: "Not now", value: false }, [{ label: "Resume all", value: true }]));
+    this.programRetryMs = opts.programRetryMs ?? 4_000;
     this.chooseSession =
       opts.chooseSession ??
       ((message, sessions) =>
@@ -4341,6 +4359,13 @@ export class App {
       rec.lastRun = rec.lastRun
         ? { ...rec.lastRun, session: p.session }
         : { status: "running", started_at_ms: this.now(), session: p.session };
+      // The newest session the record had, from here on.
+      rec.savedSession = {
+        run_uuid: p.run_uuid ?? rec.lastRun.run_uuid ?? "",
+        started_at_ms: rec.lastRun.started_at_ms,
+        ended_at_ms: rec.lastRun.ended_at_ms ?? null,
+        session: p.session,
+      };
       this.renderDashboard();
     });
     // A run posted (or replaced) its summary: the frozen strip and the
@@ -4363,6 +4388,13 @@ export class App {
       // A program that has ended waits for nothing.
       if (!isLive(this.entries.get(p.term_id)!.status)) this.center.dropWaiting(p.term_id);
       this.renderRail();
+    });
+    // The start found no program to run: the frozen strip says so.
+    on<{ term_id: number; program_missing?: boolean }>("term://exited", (p) => {
+      const entry = this.entries.get(p.term_id);
+      if (!entry?.agent || !p.program_missing) return;
+      this.entries.set(p.term_id, railReducer(entry, { type: "programMissing" }));
+      if (p.term_id === this.activeId) this.renderFrozenStrip();
     });
     on<ipc.TerminalEventDto>("term://title", (p) => this.applyTitle(p));
     on<ipc.TerminalEventDto>("term://activity", (p) => this.applyActivity(p));
@@ -6923,7 +6955,12 @@ export class App {
     if (!rec) return null;
     const { canResume, captures } = this.resumeFacts(rec);
     return {
-      view: recordView({ kind: rec.kind, name: recordLabel(rec), lastRun: rec.lastRun, canResume, captures, job: rec.job }, now),
+      // Headed by the record's own name: a title is the last thing some
+      // program said, and a failed start leaves its launcher's.
+      view: recordView(
+        { kind: rec.kind, name: rec.name, lastRun: rec.lastRun, savedSession: rec.savedSession, canResume, captures, job: rec.job },
+        now,
+      ),
       recordId: rec.recordId,
     };
   }
@@ -6982,6 +7019,7 @@ export class App {
     } catch {
       return; // the stored head already rendered; the tail just stays empty
     }
+    if (target.kind === "record") await this.refreshSavedSession(target.recordId);
     const run = runs[0];
     if (!run || seq !== this.paneSeq || !this.recordPane?.active) return;
     if (target.kind === "record") {
@@ -6995,8 +7033,23 @@ export class App {
       if (row) row.lastRun = run;
     }
     const built = this.paneView(target);
-    if (built) this.recordPane.setRun(built.view.lastRun);
+    if (built) this.recordPane.refresh(built.view);
     this.recordPane.setTail({ kind: run.tail_kind, lines: run.tail ?? [] });
+  }
+
+  /** Read which session a resume of an agent record would continue: a run
+   *  this window did not start may have changed it. */
+  private async refreshSavedSession(recordId: string): Promise<void> {
+    if (this.records.get(recordId)?.kind !== "agent") return;
+    let list: ipc.RecordDto[];
+    try {
+      list = (await this.api.listRecords()) ?? [];
+    } catch {
+      return; // what the row knew stays
+    }
+    const saved = list.find((r) => r.record_id === recordId)?.resume_session;
+    const rec = this.records.get(recordId);
+    if (rec && saved !== undefined) rec.savedSession = saved;
   }
 
   private hideRecordPane(): void {
@@ -7027,7 +7080,10 @@ export class App {
    * is still attached is replaced (the backend closes it on start, so the
    * local panel goes without a close call of its own).
    */
-  async startRecordRow(recordId: string, opts: { resume?: boolean; sessionId?: string } = {}): Promise<void> {
+  async startRecordRow(
+    recordId: string,
+    opts: { resume?: boolean; sessionId?: string; retried?: boolean } = {},
+  ): Promise<void> {
     const rec = this.records.get(recordId);
     if (!rec || rec.starting) return;
     // A source job is history: running it again is the source's action.
@@ -7038,7 +7094,8 @@ export class App {
       this.activate(attachedId);
       return;
     }
-    if (opts.resume && opts.sessionId === undefined && rec.kind === "agent") {
+    // A retry goes on with what was already answered.
+    if (opts.resume && opts.sessionId === undefined && !opts.retried && rec.kind === "agent") {
       rec.starting = true;
       const picked = await this.pickSession(rec).finally(() => {
         rec.starting = false;
@@ -7168,8 +7225,21 @@ export class App {
       this.renderRail();
       if (ipc.isResumeFailure(err)) {
         // Back to the card, which says what the provider said and still
-        // offers a fresh start beside it.
+        // offers to try again, and a fresh start beside it.
         this.showRecordPane({ kind: "record", recordId });
+        if (err.kind === "program_missing") {
+          this.recordPane?.setFailure(err.message);
+          // The program may be back in a moment: one more try by itself.
+          // The provider was never asked, so nothing it refused is repeated.
+          if (opts.retried) return;
+          await new Promise((resolve) => setTimeout(resolve, this.programRetryMs));
+          // Removed, or started by hand meanwhile: nothing left to retry.
+          const id = this.liveTermOf(recordId);
+          const entry = id !== null ? this.entries.get(id) : undefined;
+          if (this.records.get(recordId) !== rec || rec.starting || (entry && isLive(entry.status))) return;
+          await this.startRecordRow(recordId, { ...opts, retried: true });
+          return;
+        }
         const text = err.kind === "resume_rejected" ? err.provider_text || err.message : err.message;
         this.recordPane?.setFailure(`Resume failed: ${text}`);
         return;
@@ -7242,7 +7312,12 @@ export class App {
       return;
     }
     const text = frozenStripText(
-      { status: state.status, exitCode: state.exitCode, endedAtMs: entry.endedAtMs ?? null },
+      {
+        status: state.status,
+        exitCode: state.exitCode,
+        endedAtMs: entry.endedAtMs ?? null,
+        problem: entry.programMissing ? PROGRAM_MISSING_TEXT : null,
+      },
       this.now(),
     );
     this.frozenStrip.show(text, this.frozenStart(entry, rec), entry.summary ?? null);
@@ -7425,6 +7500,7 @@ export class App {
         name: entry ? this.entryLabel(entry) : recordLabel(rec),
         recordId: rec.recordId,
         lastRun: rec.lastRun,
+        savedSession: rec.savedSession,
         canResume,
         captures,
         job: rec.job,
@@ -10767,7 +10843,7 @@ export class App {
           termId: rec.termId,
           name: rec.name,
           agent: rec.agent,
-          sessionId: rec.lastRun?.session?.session_id ?? null,
+          sessionId: offeredSession(rec.lastRun, rec.savedSession)?.session.session_id ?? null,
           canResume: this.resumeFacts(rec).canResume,
           canPickSession: this.canPickSession(rec),
         }
@@ -11140,6 +11216,7 @@ function recordRowFromDto(r: ipc.RecordDto): RecordRow {
     termId: null,
     lastRun: r.last_run,
     lastTitle: r.last_run?.title ?? null,
+    savedSession: r.resume_session ?? null,
     agent: r.agent
       ? {
           toolId: r.agent.tool_id,

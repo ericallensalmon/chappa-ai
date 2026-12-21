@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use project_model::records::{
-    RecordKind, RunHead, Session, SessionSource, SummarySource, TailKind, TAIL_LINES,
+    RecordKind, Run, RunHead, Session, SessionSource, SummarySource, TailKind, TAIL_LINES,
 };
 use project_model::settings::Settings;
 use serde::Serialize;
@@ -3112,7 +3112,7 @@ fn spawn_pump(
                     // same lock — the close itself happens OFF the lock and
                     // OFF this thread, below.
                     let ended_at_ms = epoch_ms();
-                    let (on_exit, close_on_exit, handle) = match registry.lock() {
+                    let (on_exit, close_on_exit, handle, started_at_ms) = match registry.lock() {
                         Ok(mut inner) => {
                             if let Some(entry) = inner.entries.get_mut(&term_id) {
                                 entry.exit_code = status.code;
@@ -3125,14 +3125,16 @@ fn spawn_pump(
                                     entry.on_exit.clone(),
                                     entry.close_on_exit,
                                     Some(entry.handle.clone()),
+                                    entry.started_at_ms,
                                 )
                             } else {
-                                (None, false, None)
+                                (None, false, None, ended_at_ms)
                             }
                         }
-                        Err(_) => (None, false, None), // poisoned: nothing to report
+                        Err(_) => (None, false, None, ended_at_ms), // poisoned: nothing to report
                     };
                     let mut late_exit = None;
+                    let mut program_missing = false;
                     // The record's run ends HERE, before `on_exit`: a project
                     // command's exit handler may respawn into this same
                     // terminal id, replacing the actor whose screen holds
@@ -3176,6 +3178,14 @@ fn spawn_pump(
                                 None => (TailKind::Text, text_tail(handle.dump_text(TAIL_LINES))),
                             };
                             if !stopping_now {
+                                let mut ended = Run::begin("", started_at_ms, tail_kind);
+                                ended.finish(
+                                    ended_at_ms,
+                                    status.code,
+                                    status.success,
+                                    tail.clone(),
+                                );
+                                program_missing = ended.program_was_missing();
                                 late_exit = Some((
                                     recorder,
                                     binding.clone(),
@@ -3223,6 +3233,7 @@ fn spawn_pump(
                         json_map(&[
                             ("code", json!(status.code)),
                             ("success", json!(status.success)),
+                            ("program_missing", json!(program_missing)),
                         ]),
                     );
                     // `close_on_exit`: the exit branch's LAST act.
@@ -3489,6 +3500,8 @@ fn run_head(entry: &Entry) -> RunHead {
         stopped_by: None,
         title: entry.title.clone(),
         interrupted: false,
+        // Read off the tail, which a live row does not carry.
+        program_missing: false,
     }
 }
 
