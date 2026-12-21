@@ -63,5 +63,5 @@ fn main() {
     } else {
         chappa_ai_mcp::Client::from_env()
     };
-    chappa_ai_mcp::serve_stdio(&client);
+    chappa_ai_mcp::serve_stdio(&client.as_mcp_server());
 }

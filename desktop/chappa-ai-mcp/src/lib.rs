@@ -25,6 +25,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 pub mod broker_cli;
+pub mod groups;
 pub mod http;
 pub mod identity;
 pub mod job_cli;
@@ -116,6 +117,9 @@ impl std::fmt::Display for ToolError {
 /// the app actually rejects it.
 #[derive(Debug, Clone)]
 pub struct Client {
+    /// Whether requests say they come from the MCP server
+    /// ([`groups::CLIENT_HEADER`]).
+    mcp: bool,
     pub target: Target,
     pub token: TokenSource,
     /// The last token read from `token`. Shared across clones so the reload
@@ -215,6 +219,7 @@ impl Client {
         Self {
             target,
             token,
+            mcp: false,
             cached: Arc::new(Mutex::new(None)),
             actor: None,
             project_id: None,
@@ -228,6 +233,12 @@ impl Client {
     pub fn with_timeouts(mut self, connect: Duration, read: Duration) -> Self {
         self.connect_timeout = connect;
         self.read_timeout = read;
+        self
+    }
+
+    /// Mark every request as the MCP server's own.
+    pub fn as_mcp_server(mut self) -> Self {
+        self.mcp = true;
         self
     }
 
@@ -466,8 +477,13 @@ impl Client {
             .as_deref()
             .map(|a| format!("{ACTOR_HEADER}: {a}\r\n"))
             .unwrap_or_default();
+        let client = if self.mcp {
+            format!("{}: {}\r\n", groups::CLIENT_HEADER, groups::CLIENT_MCP)
+        } else {
+            String::new()
+        };
         let req = format!(
-            "{method} {target} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n{actor}\
+            "{method} {target} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n{actor}{client}\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
             payload.len()
         );
@@ -644,7 +660,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "whoami",
-            "description": "Who this MCP server speaks as: {kind: person | agent, process_id?, project_id?, parent?, tool?, name?, routes: [{method, path, access}]}. An agent the app spawned (or a terminal an agent opened) holds its own token, scoped to its own row and the rows it spawned (its subtree), its own project, and project-level reads; `routes` lists what it may call and how far each reaches. The person's token reaches everything.",
+            "description": "Who this MCP server speaks as: {kind: person | agent, process_id?, project_id?, parent?, tool?, name?, tool_groups_off: [names], routes: [{method, path, access}]}. An agent the app spawned (or a terminal an agent opened) holds its own token, scoped to its own row and the rows it spawned (its subtree), its own project, and project-level reads; `tool_groups_off` names the tool groups the person switched off (their calls are refused); `routes` lists what it may call and how far each reaches. The person's token reaches everything.",
             "inputSchema": schema(json!({}), &[]),
             "annotations": annotations(true, false, true),
         }),
@@ -2332,6 +2348,22 @@ fn tool_result(outcome: Result<Value, ToolError>) -> Value {
     }
 }
 
+/// [`tools`] without the groups the person switched off, as the app reports
+/// them. All of them when the app cannot be asked: it refuses the calls
+/// itself, whatever is listed here.
+pub fn offered_tools(client: &Client) -> Vec<Value> {
+    let off: Vec<String> = client
+        .request("GET", "/whoami", None)
+        .ok()
+        .and_then(|me| serde_json::from_value(me.get("tool_groups_off")?.clone()).ok())
+        .unwrap_or_default();
+    let off = groups::switched_off(&off);
+    tools()
+        .into_iter()
+        .filter(|t| !off.contains(&groups::of_tool(t["name"].as_str().unwrap_or_default())))
+        .collect()
+}
+
 /// Handle one incoming JSON-RPC message. `None` = nothing to write back
 /// (notifications, and requests without an id).
 pub fn handle_message(client: &Client, msg: &Value) -> Option<Value> {
@@ -2356,7 +2388,7 @@ pub fn handle_message(client: &Client, msg: &Value) -> Option<Value> {
             )
         }
         "ping" => rpc_result(&id, json!({})),
-        "tools/list" => rpc_result(&id, json!({"tools": tools()})),
+        "tools/list" => rpc_result(&id, json!({"tools": offered_tools(client)})),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);

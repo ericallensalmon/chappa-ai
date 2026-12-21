@@ -179,6 +179,25 @@ impl<'de> Deserialize<'de> for TextContrast {
     }
 }
 
+/// A list of names on the wire: what is not a string is left out, one name
+/// alone is a list of it, anything else loads as none.
+fn deserialize_names<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let mut names: Vec<String> = Vec::new();
+    for name in match &value {
+        serde_json::Value::Array(list) => list.iter().filter_map(|v| v.as_str()).collect(),
+        serde_json::Value::String(one) => vec![one.as_str()],
+        _ => Vec::new(),
+    } {
+        if names.len() < 32 && !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// `minimum_contrast` on the wire: a number; anything else loads as the
 /// default.
 fn deserialize_minimum_contrast<'de, D: serde::Deserializer<'de>>(
@@ -799,6 +818,11 @@ pub struct Settings {
     /// non-boolean hand edit reads as the default.
     #[serde(deserialize_with = "deserialize_default_true")]
     pub agent_mcp: bool,
+    /// The groups of MCP tools agents do not get, by name; the control
+    /// surface refuses their calls. Empty by default. A name nothing has is
+    /// kept and has no effect.
+    #[serde(deserialize_with = "deserialize_names")]
+    pub mcp_groups_off: Vec<String>,
     /// OSC 52 clipboard writes from terminal output: off / ask / allow.
     /// FRONTEND-ONLY consumer — the prompt and the per-terminal memory live
     /// in the UI, which is the only layer that can ask the user.
@@ -930,6 +954,7 @@ impl Default for Settings {
             close_successful_job_panes: true,
             agent_reap_orphans: default_agent_reap_orphans(),
             agent_mcp: true,
+            mcp_groups_off: Vec::new(),
             clipboard_writes: ClipboardWrites::default(),
             at_launch: AtLaunch::default(),
             editor_command: String::new(),
@@ -2099,6 +2124,24 @@ mod tests {
     }
 
     #[test]
+    fn the_mcp_settings_survive_a_bad_hand_edit_without_opening_a_group_that_is_off() {
+        assert!(Settings::default().agent_mcp);
+        assert!(Settings::default().mcp_groups_off.is_empty());
+        for (text, off) in [
+            (
+                r#"{"mcpGroupsOff": ["timers", 7, "timers", "todos"]}"#,
+                vec!["timers", "todos"],
+            ),
+            (r#"{"mcpGroupsOff": "timers"}"#, vec!["timers"]),
+            (r#"{"mcpGroupsOff": 3, "agentMcp": "x"}"#, vec![]),
+        ] {
+            let s: Settings = serde_json::from_str(text).unwrap();
+            assert_eq!(s.mcp_groups_off, off, "{text}");
+            assert!(s.agent_mcp);
+        }
+    }
+
+    #[test]
     fn wire_shape_is_camel_case() {
         let json = serde_json::to_value(Settings::default()).unwrap();
         for key in [
@@ -2117,6 +2160,7 @@ mod tests {
             "optionAsMeta",
             "agentReapOrphans",
             "agentMcp",
+            "mcpGroupsOff",
             "clipboardWrites",
             "atLaunch",
             "editorCommand",
