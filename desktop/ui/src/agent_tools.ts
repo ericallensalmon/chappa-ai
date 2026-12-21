@@ -185,6 +185,10 @@ export const tauriAgentToolsApi: AgentToolsApi = {
         }),
 };
 
+/** Names in reading order: case does not matter, and "agent 2" comes before
+ *  "agent 10". */
+const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
 /** The observable box. `load()` at boot / on pane open; every mutation
  *  round-trips through Rust and adopts what it returns. */
 export class AgentToolsStore {
@@ -204,9 +208,10 @@ export class AgentToolsStore {
 
   constructor(private readonly api: AgentToolsApi = tauriAgentToolsApi) {}
 
-  /** A copy of the current list. */
+  /** A copy of the current list, by name: every list and menu shows agents
+   *  in this order, so a shared name prefix groups them. */
   get(): AgentTool[] {
-    return this.tools.map(cloneTool);
+    return this.tools.map(cloneTool).sort((a, b) => byName.compare(a.name, b.name) || a.id - b.id);
   }
 
   /** The tools the "New agent ▸" menu offers: enabled only. */
