@@ -54,7 +54,7 @@ export interface ProjectsSettingsApi {
 }
 
 const ROW_CSS = "display:flex;align-items:center;gap:12px;flex-wrap:wrap;";
-const FIELD_CSS = "display:flex;flex-direction:column;gap:3px;";
+const FIELD_CSS = "display:flex;flex-direction:column;gap:3px;min-width:0;max-width:100%;";
 const FIELD_LABEL_CSS = "font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);";
 const PATH_CSS =
   "flex:1 1 100%;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
@@ -78,8 +78,12 @@ export class ProjectsSection {
     this.element.className = "chappa-projects-section";
     const section = settingsSection(
       "Projects",
-      "Every project this app knows. The badge (initials on a colour) marks the project's rows wherever they " +
-        "appear outside its own section; blank fields derive it from the name.",
+      {
+        line: "Every project this app knows.",
+        details:
+          "The badge (initials on a colour) marks the project's rows wherever they appear outside its own section; " +
+          "blank fields derive it from the name.",
+      },
     );
     this.card = section.card;
     this.element.appendChild(section.element);
@@ -128,7 +132,7 @@ export class ProjectsSection {
     name.type = "text";
     name.value = row.name;
     name.spellcheck = false;
-    name.style.cssText = `${INPUT_CSS}width:220px;`;
+    name.style.cssText = `${INPUT_CSS}width:220px;max-width:100%;box-sizing:border-box;`;
     name.dataset.field = "name";
     // Commit on change (blur/Enter): blank or unchanged is a no-op, a
     // refused rename snaps the field back.
@@ -179,7 +183,7 @@ export class ProjectsSection {
     });
 
     const swatches = document.createElement("div");
-    swatches.style.cssText = "display:flex;align-items:center;gap:4px;";
+    swatches.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:4px;";
     swatches.setAttribute("role", "radiogroup");
     swatches.setAttribute("aria-label", `Badge colour for ${row.name}`);
     const pick = (color: ProjectColor | "auto"): void => {

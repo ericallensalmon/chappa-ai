@@ -29,7 +29,9 @@ import {
   INPUT_CSS,
   SELECT_CSS,
   SMALL_BTN_CSS,
+  helpNote,
   hint,
+  rowNote,
   settingsBlock,
   settingsRow,
   settingsSection,
@@ -222,8 +224,12 @@ export class CredentialsSection {
     // --- services ---------------------------------------------------------
     const services = settingsSection(
       "SERVICES",
-      "Agents and scripts reach these only through the broker, which holds the credentials. Tokens go to the " +
-        "system keychain and are never shown again; a command-line login lives in the broker's own profile.",
+      {
+        line: "Agents and scripts reach these only through the broker, which holds the credentials.",
+        details:
+          "Tokens go to the system keychain and are never shown again; a command-line login lives in the broker's " +
+          "own profile.",
+      },
     );
     this.services = el("div", "");
     this.services.dataset.role = "brokerServices";
@@ -241,14 +247,25 @@ export class CredentialsSection {
     const addLine = el("div", LINE_CSS);
     addLine.append(this.addName, this.addBase, this.addProgram, this.addLogin, this.addGit, add);
     services.card.appendChild(
-      settingsBlock(hint("Add a personal service (only on this computer):"), addLine, this.addNote),
+      settingsBlock(
+        helpNote("Add a personal service", {
+          line: "Lets agents reach one more place, on this computer only.",
+          details:
+            "Give a base URL, a command-line program, a git host, or more than one. Calls follow the rules you add " +
+            "for it; calls without a rule are refused.",
+        }),
+        addLine,
+        this.addNote,
+      ),
     );
 
     // --- overrides --------------------------------------------------------
     const overrides = settingsSection(
       "YOUR OVERRIDES",
-      "Your own rules on top of the project's shared policy, from \"Always allow\" and \"Always deny\". " +
-        "Revoking one takes effect at once.",
+      {
+        line: "Your own rules on top of the project's shared policy.",
+        details: "They come from \"Always allow\" and \"Always deny\". Revoking one takes effect at once.",
+      },
     );
     this.overrides = el("div", "");
     this.overrides.dataset.role = "brokerOverrides";
@@ -264,17 +281,15 @@ export class CredentialsSection {
       const value = this.unknownToggle.checked;
       void this.run(() => this.api.setOption("oneTimeUnknown", value));
     });
-    unknown.card.appendChild(
-      settingsRow(
-        "Ask me about calls the policy does not know",
-        this.unknownToggle,
-        "Off: such calls are refused. On: each one waits for your approval, with a description marked as a guess " +
-          "and the exact call shown.",
-      ),
-    );
-    this.unknownKeyNote = el("div", NOTE_CSS);
+    const unknownRow = settingsRow("Ask me about calls the policy does not know", this.unknownToggle, {
+      line: "On: such a call waits for your approval. Off: it is refused.",
+      details: "The approval shows the exact call, with a description marked as a guess.",
+    });
+    this.unknownKeyNote = rowNote();
+    this.unknownKeyNote.style.color = "var(--ui-warn)";
     this.unknownKeyNote.dataset.role = "brokerUnknownKeyNote";
-    unknown.card.appendChild(settingsBlock(this.unknownKeyNote));
+    unknownRow.appendChild(this.unknownKeyNote);
+    unknown.card.appendChild(unknownRow);
     this.waitInput = el("input", `${INPUT_CSS}width:64px;`);
     this.waitInput.type = "number";
     this.waitInput.min = String(WAIT_MINUTES.min);
@@ -294,7 +309,7 @@ export class CredentialsSection {
       settingsRow(
         "Minutes a call waits for you",
         this.waitInput,
-        "A call that needs your approval is refused when nobody decides within this time.",
+        "A call that needs your approval is refused when nobody decides in this time.",
       ),
     );
 

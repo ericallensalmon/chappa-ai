@@ -311,7 +311,7 @@ describe("Agents settings section", () => {
     action(host, "addAgent").click();
     const modal = s.modalElement!;
     const picker = field<HTMLElement>(modal, "transport");
-    expect(picker.style.display).toBe("");
+    expect(picker.hidden).toBe(false);
     const options = picker.querySelectorAll<HTMLButtonElement>(".chappa-segmented-option");
     expect([...options].map((o) => o.textContent)).toEqual(["TTY", "JSON"]);
     options[1].click();
@@ -319,11 +319,11 @@ describe("Agents settings section", () => {
     const type = field<HTMLSelectElement>(modal, "tool_type");
     type.value = "codex";
     type.dispatchEvent(new Event("change"));
-    expect(picker.style.display).toBe("none");
+    expect(picker.hidden).toBe(true);
     expect(modal.querySelector(".chappa-agent-transport-hint")?.textContent).toMatch(/tty only/);
     type.value = "claude";
     type.dispatchEvent(new Event("change"));
-    expect(picker.style.display).toBe("");
+    expect(picker.hidden).toBe(false);
     options[1].click();
     action(modal, "saveAgent").click();
     await FLUSH();
@@ -895,8 +895,8 @@ describe("stack jobs setting and contained tools", () => {
       .find((b) => b.textContent === "Contained")!
       .click();
     await FLUSH();
-    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("Podman Desktop");
-    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("podman machine");
+    expect(modal.querySelector(".chappa-agent-runtime-hint")!.textContent).toContain("Podman Desktop");
+    expect(modal.querySelector(".chappa-agent-runtime-hint")!.textContent).toContain("podman machine");
     const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
     expect(line.dataset.state).toBe("stopped");
     expect(line.textContent).toContain("is stopped");
@@ -937,7 +937,7 @@ describe("stack jobs setting and contained tools", () => {
       .find((b) => b.textContent === "Contained")!
       .click();
     await FLUSH();
-    expect(modal.querySelector(".chappa-agent-contained-hint")!.textContent).toContain("(Linux hosts)");
+    expect(modal.querySelector(".chappa-agent-runtime-hint")!.textContent).toContain("(Linux hosts)");
     const line = modal.querySelector<HTMLElement>(".chappa-agent-contained-state")!;
     expect(line.dataset.state).toBe("missing");
     expect(line.textContent).toContain("Podman was not found");

@@ -436,10 +436,14 @@ export class SettingsPane {
       settingsRow(
         "At launch",
         this.atLaunchPicker.element,
-        "What happens to the project you last had selected when the app starts. Nothing: no project is " +
-          "opened or selected. Select: its tile and sections show, nothing starts and no trust question " +
-          "is asked until you open it. Re-open: it opens as a click on its tile would, starting its " +
-          "auto-start commands once its chappa.yml is trusted.",
+        {
+          line: "What happens to the project you last had selected when the app starts.",
+          details:
+            "Nothing: no project is opened or selected.\n\n" +
+            "Select: its tile and sections show; nothing starts and no trust question is asked until you open it.\n\n" +
+            "Re-open: it opens as a click on its tile would, starting its auto-start commands once its chappa.yml " +
+            "is trusted.",
+        },
       ),
     );
 
@@ -459,8 +463,12 @@ export class SettingsPane {
       ctrlKeyRow(settingsRow(
         "Ctrl+V pastes",
         this.ctrlVToggle,
-        "Ctrl+V (no Alt/Shift) pastes the clipboard into the terminal; otherwise it sends the raw 0x16 " +
-          "character (vim's literal-insert). On by default: while on, ^V never reaches a TUI — deliberate.",
+        {
+          line: "Ctrl+V pastes the clipboard instead of reaching the program.",
+          details:
+            "Without Alt or Shift. Off: Ctrl+V sends the raw 0x16 character (vim's literal insert). On by default: " +
+            "while on, ^V never reaches a TUI — deliberate.",
+        },
       )),
     );
     this.ctrlCToggle = this.toggle("ctrlCCopyOnly");
@@ -468,10 +476,12 @@ export class SettingsPane {
       ctrlKeyRow(settingsRow(
         "Ctrl+C is copy-only",
         this.ctrlCToggle,
-        "Ctrl+C never reaches the terminal; stop a process from its rail row. With a selection it copies; " +
-          "without one it does nothing. On by default: " +
-          "a reflexive ^C must not kill a long agent run — Escape and the rail stop are the remaining " +
-          "cancel paths. Deliberate.",
+        {
+          line: "Ctrl+C never reaches the terminal; stop a process from its rail row.",
+          details:
+            "With a selection it copies; without one it does nothing. On by default, deliberately: a reflexive ^C " +
+            "must not kill a long agent run. Escape and the rail stop are the remaining ways to cancel.",
+        },
       )),
     );
     // macOS only, the counterpart of the rows above: there Option types
@@ -480,8 +490,12 @@ export class SettingsPane {
     const optionRow = settingsRow(
       "Option is Meta",
       this.optionMetaToggle,
-      "Option+<key> sends Esc and the key, as Alt does on other systems (Option+B and Option+F move by " +
-        "word in a shell). Off by default: Option types the characters of your keyboard layout.",
+      {
+        line: "Option works as Alt does on other systems instead of typing special characters.",
+        details:
+          "Option+<key> sends Esc and the key (Option+B and Option+F move by word in a shell). Off by default: " +
+          "Option types the characters of your keyboard layout.",
+      },
     );
     optionRow.hidden = !isMac();
     behavior.card.appendChild(optionRow);
@@ -499,10 +513,14 @@ export class SettingsPane {
       settingsRow(
         "Programs can set the clipboard",
         this.clipboardWritesPicker.element,
-        "What happens when terminal output asks to replace the clipboard (OSC 52, used by tmux and vim " +
-          "over ssh). Any output can carry that request, including a file you cat or text an agent echoes, " +
-          "so Ask confirms the first one from each terminal and remembers your answer for it. Every " +
-          "write that lands shows a notice. Programs can never read the clipboard.",
+        {
+          line: "Allow lets any terminal output replace your clipboard, even a file you print.",
+          details:
+            "Terminal output can ask to replace the clipboard (OSC 52, used by tmux and vim over ssh). Any output " +
+            "can carry that request, including a file you cat or text an agent echoes, so Ask confirms the first " +
+            "one from each terminal and remembers your answer for it.\n\n" +
+            "Every write that lands shows a notice. Programs can never read the clipboard.",
+        },
       ),
     );
     this.wheelPicker = new Segmented<number>({
@@ -516,8 +534,12 @@ export class SettingsPane {
       settingsRow(
         "Scroll wheel speed",
         this.wheelPicker.element,
-        "Applies only while a TUI captures the mouse (vim, htop); plain scrollback stays at system speed. " +
-          "Without a wheel, Shift+PgUp/PgDn scroll the history a page, Shift+↑/↓ a line, Shift+Home/End to the top or bottom.",
+        {
+          line: "Only for programs that take the mouse (vim, htop); history scrolls at system speed.",
+          details:
+            "Without a wheel: Shift+PgUp/PgDn scroll the history a page, Shift+↑/↓ a line, Shift+Home/End to the " +
+            "top or bottom.",
+        },
       ),
     );
     this.marksToggle = this.toggle("syntheticPromptMarks");
@@ -525,10 +547,14 @@ export class SettingsPane {
       settingsRow(
         "Synthetic prompt marks",
         this.marksToggle,
-        "Guesses: every plain Enter outside a full-screen app plants a prompt mark, including an Enter " +
-          "that only cancels a dialog or answers a y/n. Off by default; turn it on for agent CLIs that " +
-          "emit no real OSC 133 marks. Full-screen (alt-screen) apps plant nothing — Claude Code needs " +
-          "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 to stay in normal scrollback.",
+        {
+          line: "Guesses where prompts are: each plain Enter plants a mark you can jump to.",
+          details:
+            "Every plain Enter outside a full-screen app plants one, including an Enter that only cancels a dialog " +
+            "or answers a y/n. Off by default; turn it on for agent CLIs that emit no real OSC 133 marks.\n\n" +
+            "Full-screen (alt-screen) apps plant nothing: Claude Code needs " +
+            "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 to stay in normal scrollback.",
+        },
       ),
     );
     this.jobPanesToggle = this.toggle("closeSuccessfulJobPanes");
@@ -536,9 +562,12 @@ export class SettingsPane {
       settingsRow(
         "Close successful job panes",
         this.jobPanesToggle,
-        "A stack job's pane closes about five seconds after the job is done; a toast names it and the " +
-          "Environment view keeps its last-job line and log. A job that fails or is cancelled keeps its pane, " +
-          "and so does a pane you typed or scrolled in or are looking at.",
+        {
+          line: "A stack job's pane closes about five seconds after the job succeeds.",
+          details:
+            "A toast names the job, and the Environment view keeps its last-job line and log. A job that fails or " +
+            "is cancelled keeps its pane, and so does a pane you typed or scrolled in or are looking at.",
+        },
       ),
     );
 
@@ -554,16 +583,22 @@ export class SettingsPane {
       settingsRow(
         "Command activity notice",
         this.commandNoticePicker.element,
-        "What a command's hidden pane must do to be marked in the sidebar. Prompts: a bell, a " +
-          "notification, a blocked report or an exit with an error. Any output: every line it prints. " +
-          "A command's own notify: in chappa.yml (or its editor) wins. Agents and terminals always mark output.",
+        {
+          line: "What a command you are not looking at must do to be marked in the sidebar.",
+          details:
+            "Prompts: a bell, a notification, a blocked report or an exit with an error.\n\n" +
+            "Any output: every line it prints.\n\n" +
+            "A command's own notify: in chappa.yml (or its editor) wins. Agents and terminals always mark output.",
+        },
       ),
     );
 
     const opening = settingsSection(
       "Opening files",
-      `${isMac() ? "Cmd+click" : "Ctrl+click"} a file path in terminal or agent output to open it at the line it names. ` +
-        "A folder opens in the file manager.",
+      {
+        line: `${isMac() ? "Cmd+click" : "Ctrl+click"} a file path in terminal or agent output to open it.`,
+        details: "It opens at the line the output names, when the editor can. A folder opens in the file manager.",
+      },
     );
     this.editorSelect = document.createElement("select");
     this.editorSelect.style.cssText = SELECT_CSS;
@@ -584,9 +619,13 @@ export class SettingsPane {
       settingsRow(
         "Editor",
         this.editorSelect,
-        "System default hands the file to the program your OS opens it with, without the line number, " +
-          "and never hands it files it would run: on Windows those open with their Edit action when they have " +
-          "one, and are otherwise shown in their folder.",
+        {
+          line: "The program that opens a clicked file.",
+          details:
+            "System default hands the file to the program your OS opens it with, without the line number, and never " +
+            "hands it files it would run: on Windows those open with their Edit action when they have one, and are " +
+            "otherwise shown in their folder.",
+        },
       ),
     );
     this.editorTemplate = document.createElement("input");
@@ -604,12 +643,16 @@ export class SettingsPane {
       settingsRow(
         "Editor command",
         this.editorTemplate,
-        "{path}, {line} and {col} are filled in per click; {line} and {col} are 1 when the output named no " +
-          "location. The command runs directly, not through a shell, and the path is always passed as one argument.",
+        {
+          line: "The command that opens the file. {path}, {line} and {col} are filled in per click.",
+          details:
+            "Empty means System default. {line} and {col} are 1 when the output named no location. The command " +
+            "runs directly, not through a shell, and the path is always passed as one argument.",
+        },
       ),
     );
 
-    const appearance = settingsSection("Appearance", "The terminal face. The rest of the app uses the system font.");
+    const appearance = settingsSection("Appearance", "How terminal text looks. The rest of the app follows the Appearance tab.");
     this.familySelect = document.createElement("select");
     this.familySelect.style.cssText = SELECT_CSS;
     this.familySelect.dataset.setting = "fontFamily";
@@ -653,8 +696,12 @@ export class SettingsPane {
       settingsRow(
         "Text contrast",
         this.textContrastPicker.element,
-        "How crisp glyph edges are. Stronger thins light text on dark backgrounds; thin faces at small sizes " +
-          "may read better with less. Has no effect where terminals fall back to drawing without the GPU.",
+        {
+          line: "How crisp the edges of letters are.",
+          details:
+            "Stronger thins light text on dark backgrounds; thin faces at small sizes may read better with less. " +
+            "Has no effect where terminals fall back to drawing without the GPU.",
+        },
       ),
     );
     this.minimumContrastPicker = new Segmented<number>({
@@ -668,7 +715,10 @@ export class SettingsPane {
       settingsRow(
         "Minimum contrast",
         this.minimumContrastPicker.element,
-        "Text whose colour is too close to its background is drawn lighter or darker until it reaches this ratio.",
+        {
+          line: "Makes text stand out when its colour is too close to its background.",
+          details: "Such text is drawn lighter or darker until it reaches this ratio.",
+        },
       ),
     );
     // The live preview's slot: the preview itself exists only while this
@@ -681,7 +731,10 @@ export class SettingsPane {
     // The app's colours and spacing. Security prompts and banners keep their
     // own fixed colours under every choice, so this never changes how a
     // question about trust or deletion looks.
-    const look = settingsSection("Theme", "Colours and spacing of the app. The terminal keeps its own colours.");
+    const look = settingsSection("Theme", {
+      line: "Colours and spacing of the app.",
+      details: "The terminal gets a light palette with the Light theme, and a theme file can bring its own.",
+    });
     this.themePicker = new Segmented<ThemeChoice>({
       label: "Theme",
       options: THEME_CHOICES.map((t) => ({
@@ -694,7 +747,7 @@ export class SettingsPane {
     });
     this.themePicker.element.dataset.setting = "theme";
     look.card.appendChild(
-      settingsRow("Theme", this.themePicker.element, "Follow system switches with the operating system's light or dark setting."),
+      settingsRow("Theme", this.themePicker.element, "Follow system switches with your computer's light or dark setting."),
     );
     this.densityPicker = new Segmented<Density>({
       label: "Density",
@@ -719,8 +772,10 @@ export class SettingsPane {
       settingsRow(
         "Active rows",
         this.activeRowsPicker.element,
-        "The ACTIVE list keeps room for this many rows and scrolls past them, so the sections under it " +
-          "stay where they are while things start and stop.",
+        {
+          line: "How many rows the ACTIVE list has room for before it scrolls.",
+          details: "The room is kept even when fewer run, so the sections under it stay put while things start and stop.",
+        },
       ),
     );
     this.sidebarShowsPicker = new Segmented<SidebarShows>({
@@ -737,8 +792,12 @@ export class SettingsPane {
       settingsRow(
         "Sidebar shows",
         this.sidebarShowsPicker.element,
-        "The projects part, the Workspace part (ACTIVE, commands, terminals, agents), or both, each scrolling " +
-          "on its own. Hiding a part stops and closes nothing; what opens from it still opens in the main area.",
+        {
+          line: "Which parts the sidebar shows. Hiding one stops and closes nothing.",
+          details:
+            "The projects part, the Workspace part (ACTIVE, commands, terminals, agents), or both, each scrolling on " +
+            "its own. What opens from a hidden part still opens in the main area.",
+        },
       ),
     );
     this.sidebarOrderPicker = new Segmented<SidebarOrder>({
@@ -754,8 +813,10 @@ export class SettingsPane {
     this.sidebarOrderRow = settingsRow(
       "Sidebar order",
       this.sidebarOrderPicker.element,
-      "Which part sits on top while both show. Drag the line between them to share the height; " +
-        "double-click it to reset.",
+      {
+        line: "Which part sits on top while both show.",
+        details: "Drag the line between them to share the height; double-click it to reset.",
+      },
     );
     sidebar.card.appendChild(this.sidebarOrderRow);
     this.hideIdleToggle = this.toggle("sidebarHideIdleProjects");
@@ -763,9 +824,12 @@ export class SettingsPane {
       settingsRow(
         "Hide projects with nothing running",
         this.hideIdleToggle,
-        "The projects part lists the open projects with a command, terminal or agent running, or that need " +
-          "you, plus the selected one. The rest stay in the bar above and behind an “idle projects” line " +
-          "at the end of the list; the filter box finds one by name.",
+        {
+          line: "Lists only projects that are running something or need you, plus the selected one.",
+          details:
+            "Running means a command, terminal or agent. The other open projects stay in the bar above and behind " +
+            "an “idle projects” line at the end of the list; the filter box finds one by name.",
+        },
       ),
     );
     this.panels.get("appearance")!.appendChild(sidebar.element);
@@ -782,7 +846,10 @@ export class SettingsPane {
       settingsRow(
         "Icon bar",
         this.navBarPicker.element,
-        "The window edge the view tabs, Settings and the bell sit on. At the top or bottom the tabs run in a row.",
+        {
+          line: "The window edge with the view tabs, Settings and the bell.",
+          details: "At the top or bottom the tabs run in a row.",
+        },
       ),
     );
     this.sidebarSidePicker = new Segmented<SidebarSide>({
@@ -796,9 +863,12 @@ export class SettingsPane {
       settingsRow(
         "Sidebar side",
         this.sidebarSidePicker.element,
-        "Which side of the terminals the sidebar sits on. Drag its inner edge to change its width; " +
-          "double-click the edge to reset it. Drag a section by its header to reorder the sections, " +
-          "or right-click the header for Move up and Move down.",
+        {
+          line: "Which side of the terminals the sidebar sits on.",
+          details:
+            "Drag its inner edge to change its width; double-click the edge to reset it.\n\n" +
+            "Drag a section by its header to reorder the sections, or right-click the header for Move up and Move down.",
+        },
       ),
     );
     const resetLayout = document.createElement("button");
@@ -811,7 +881,10 @@ export class SettingsPane {
       settingsRow(
         "Reset layout",
         resetLayout,
-        "Icon bar and sidebar back on the left, the sidebar at its usual width and its sections in their usual order.",
+        {
+          line: "Puts the icon bar and sidebar back on the left.",
+          details: "The sidebar also gets its usual width back, and its sections their usual order.",
+        },
       ),
     );
     this.panels.get("appearance")!.appendChild(layout.element);
@@ -820,7 +893,10 @@ export class SettingsPane {
 
     const shells = settingsSection(
       "Shell profiles",
-      "The shells the new-terminal menu offers. A disabled profile is hidden from the menu but stays available as the command runner.",
+      {
+        line: "The shells the new-terminal menu offers.",
+        details: "A disabled profile is hidden from the menu but stays available as the command runner.",
+      },
     );
     this.profileList = document.createElement("div");
     this.profileList.className = "chappa-profile-list";
@@ -853,7 +929,10 @@ export class SettingsPane {
       void this.store.update({ defaultExecProfile: this.execSelect.value });
     });
     shells.card.appendChild(
-      settingsRow("Default execution profile", this.execSelect, "The shell that runs chappa.yml command lines."),
+      settingsRow("Default execution profile", this.execSelect, {
+        line: "The shell that runs chappa.yml command lines.",
+        details: "A command written as a list of words runs directly, without a shell.",
+      }),
     );
     this.stopGrace = new StopGraceSection(this.store);
     terminal.append(
@@ -899,8 +978,12 @@ export class SettingsPane {
     this.panels.get("sources")!.appendChild(this.sources.element);
     const workItems = settingsSection(
       "Work items",
-      "A work item's Create project makes a folder named after its key in this folder, adds it as a project and " +
-        "switches to it. Nothing is written into the folder and nothing runs.",
+      {
+        line: "Create project on a work item makes a folder for it and adds it as a project.",
+        details:
+          "The folder is named after the item's key and made in the folder below; the app switches to the new " +
+          "project. Nothing is written into the folder and nothing runs.",
+      },
     );
     this.workItemFolder = document.createElement("input");
     this.workItemFolder.type = "text";
@@ -933,7 +1016,10 @@ export class SettingsPane {
       settingsRow(
         "Folder for work item projects",
         folderControl,
-        "A full path to a folder that exists. Only the item's own folder is created inside it.",
+        {
+          line: "Where those folders go: the full path of a folder that exists.",
+          details: "Only the item's own folder is created inside it. Empty: you are asked on first use.",
+        },
       ),
     );
     this.panels.get("sources")!.appendChild(workItems.element);
@@ -955,7 +1041,10 @@ export class SettingsPane {
     // --- About tab -------------------------------------------------------------
     const diagnostics = settingsSection(
       "Diagnostics",
-      "The app keeps a size-capped log in a private folder. An error that says \"ref\" and a code points at a line there.",
+      {
+        line: "The app keeps a log in a private folder.",
+        details: "Its size is capped. An error that says \"ref\" and a code points at a line there.",
+      },
     );
     const openLogs = document.createElement("button");
     openLogs.type = "button";

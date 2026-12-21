@@ -40,7 +40,8 @@ import {
   type Settings,
   type SettingsStore,
 } from "./settings";
-import { settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
+import { FieldHelp, type HelpText } from "./field_help";
+import { formRow, formSection, helpNote, rowNote, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
 import {
   agentJobsPolicy,
   checkRunAsAccount,
@@ -65,10 +66,11 @@ import {
   type ModelServerAsk,
 } from "./ipc";
 
-const ROW_CSS = "display:flex;align-items:center;gap:8px;padding:5px 0;";
+const ROW_CSS = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:5px 0;";
 const TAG_CSS =
-  "flex:none;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);padding:1px 6px;border:1px solid var(--ui-border-control);border-radius:10px;";
-const MUTED_CSS = "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-mono);";
+  "flex:none;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);padding:1px 6px;border:1px solid var(--ui-border-control);border-radius:10px;" +
+  "box-sizing:border-box;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+const MUTED_CSS = "flex:1 1 120px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-mono);";
 const NAME_CSS = "flex:0 1 200px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 const SMALL_BTN_CSS =
   "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
@@ -90,65 +92,101 @@ const BOX_CSS =
   "width:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow-y:auto;" +
   "background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-lg);padding:16px 18px;" +
   "color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);box-shadow:0 8px 32px var(--ui-shadow-strong);";
-const FIELD_CSS = "display:flex;align-items:center;gap:10px;padding:5px 0;";
-const FIELD_LABEL_CSS = "flex:0 0 120px;color:var(--ui-text-secondary);";
+/** A settings row's list with its button under it. */
+const LIST_CONTROL_CSS = "display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:340px;max-width:100%;";
+/** A form control made of several parts (a list with its buttons and notes). */
+const STACK_CSS = "display:flex;flex-direction:column;gap:4px;flex:1 1 240px;min-width:0;";
 const BUTTON_ROW_CSS = "display:flex;justify-content:flex-end;gap:8px;padding-top:12px;";
 const OK_BTN_CSS =
   "border:1px solid var(--ui-primary-border);border-radius:var(--ui-radius-sm);background:var(--ui-primary-bg);color:var(--ui-text-on-accent);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:4px 12px;";
 
-/** Unique-id source for the modal's `<label for>` associations. */
-let ids = 0;
-
-/** Under "Arguments from agents": what the list and the toggle do, and
- *  how far that protection reaches. */
-export const AGENT_ARGS_HINT =
-  "When an agent (not you) starts this tool, it may add only these words to the command line; anything else " +
-  "is refused. Empty = nothing. Never list a permission-bypass flag. \"Agents may pass any arguments\" lifts the " +
-  "limit for this tool. This holds only for agents that cannot read your files (tools in a container): an " +
-  "agent running on this computer with a shell, as you, can read the app's own token and act as you.";
-
-/** The one-line explanation per capture kind. */
-const CAPTURE_HINTS: Record<SessionCaptureKind, string> = {
-  json:
-    "The machine-mode adapter's typed id (JSON transport). A TTY spawn of this tool has no adapter and " +
-    "captures nothing by itself; the announce paths below still work.",
-  regex:
-    "One capture group, run over every plain-text line the process prints; the latest match wins, so an id " +
-    "printed at exit is the one kept. A pattern that never matches is not an error — the row shows " +
-    "“Resume unavailable (no session id seen)”.",
-  announced:
-    "Only what the process says itself: print OSC 777;session;<id> — in a shell, " +
-    "printf '\\033]777;session;%s\\007' \"$ID\" — or call the set_session MCP tool.",
-  none: "No automatic capture; the row never offers Resume. The announce paths still record an id if the process sends one.",
+/** "Arguments from agents": what the list and the toggle do, and how far
+ *  that protection reaches. */
+export const AGENT_ARGS_HELP: HelpText = {
+  line: "Words agents may add to the command line; ticking the box lets them add anything.",
+  details:
+    "When an agent (not you) starts this tool, it may add only these words to the command line, one per line; " +
+    "anything else is refused. Empty = nothing. Never list a permission-bypass flag.\n\n" +
+    "\"Agents may pass any arguments\" lifts the limit for this tool.\n\n" +
+    "This holds only for agents that cannot read your files (tools in a container): an agent running on this " +
+    "computer with a shell, as you, can read the app's own token and act as you.",
 };
 
-/** Under the runtime picker for a contained tool: what it is, and the
- *  login it keeps. */
-export const CONTAINED_HINT =
-  "Contained: each agent runs in a new rootless podman container (Linux hosts). It sees only its own worktree, " +
-  "not your home, the app's folders or other projects, and no container engine. It reaches the app and the " +
-  "credential broker through sockets made for it, the stack only through a gateway (the instance's running " +
-  "ports), and the outside only at the hosts listed below (the model API, package registries). This is the " +
-  "boundary the docs mean. The CLI's own login is kept in a podman volume for this tool, separate from your " +
-  "own CLI config: it holds a token for your model account, which the container can use only through the " +
-  "model API.";
+/** The help per capture kind. */
+const CAPTURE_HELP: Record<SessionCaptureKind, HelpText> = {
+  json: {
+    line: "Takes the id from the tool's JSON events; needs the JSON transport.",
+    details:
+      "The machine-mode adapter's typed id (JSON transport). A TTY spawn of this tool has no adapter and " +
+      "captures nothing by itself; an id the process announces is still recorded.",
+  },
+  regex: {
+    line: "Finds the id in what the program prints, with the pattern below.",
+    details:
+      "One capture group, run over every plain-text line the process prints; the latest match wins, so an id " +
+      "printed at exit is the one kept.\n\nA pattern that never matches is not an error: the row shows " +
+      "“Resume unavailable (no session id seen)”.",
+  },
+  announced: {
+    line: "Uses only the id the program announces itself.",
+    details:
+      "The process prints OSC 777;session;<id>, in a shell:\n" +
+      "printf '\\033]777;session;%s\\007' \"$ID\"\nor calls the set_session MCP tool.\n\n" +
+      "A Claude tool in a terminal on this computer is started with a session hook that reports the id.",
+  },
+  none: {
+    line: "No automatic capture. The row offers Resume only if the program announces an id.",
+    details: "To announce one, the process prints OSC 777;session;<id> or calls the set_session MCP tool.",
+  },
+};
+
+const HOST_HELP: HelpText = { line: "Runs on this computer as you: it can read your files and act as you." };
+
+const DOCKER_HELP: HelpText = {
+  line: "Runs the program inside a container you already have running (docker exec).",
+  details:
+    "The program runs under a wrapper that records its process id, so closing the agent also stops the process " +
+    "in the container.",
+};
+
+const CONTAINED_LOGIN =
+  "The CLI's own login is kept in a podman volume for this tool, separate from your own CLI config: it holds a " +
+  "token for your model account, which the container can use only through the model API.";
+
+/** The Runtime row's help for a contained tool: what it is, and the login
+ *  it keeps. */
+export const CONTAINED_HELP: HelpText = {
+  line: "Each agent gets its own container and sees only its worktree, not your home.",
+  details:
+    "Each agent runs in a new rootless podman container (Linux hosts). It sees only its own worktree, not your " +
+    "home, the app's folders or other projects, and no container engine.\n\n" +
+    "It reaches the app and the credential broker through sockets made for it, the stack only through a gateway " +
+    "(the instance's running ports), and the outside only at the hosts listed below (the model API, package " +
+    `registries). This is the boundary the docs mean.\n\n${CONTAINED_LOGIN}`,
+};
 
 /** The same on Windows: podman runs its containers in a machine VM. */
-export const CONTAINED_HINT_WINDOWS =
-  "Contained: each agent runs in a new rootless container in your podman machine (install Podman Desktop, or " +
-  "the podman CLI and `podman machine init`; WSL2 with its default networking). It sees only its own worktree, " +
-  "not your home, AppData, the app's folders or other projects, and no container engine. It reaches the app " +
-  "and the credential broker through sockets made for it, the stack only through a gateway (the instance's " +
-  "running ports), and the outside only at the hosts listed below (the model API, package registries). The " +
-  "gateway reaches the app over one connection per agent with a secret only it holds: other programs in the " +
-  "podman machine could try that port, so this is a little weaker than on Linux, where the app's sockets are " +
-  "mounted in. The CLI's own login is kept in a podman volume for this tool, separate from your own CLI " +
-  "config: it holds a token for your model account, which the container can use only through the model API.";
+export const CONTAINED_HELP_WINDOWS: HelpText = {
+  line: CONTAINED_HELP.line,
+  details:
+    "Each agent runs in a new rootless container in your podman machine (install Podman Desktop, or the podman " +
+    "CLI and `podman machine init`; WSL2 with its default networking). It sees only its own worktree, not your " +
+    "home, AppData, the app's folders or other projects, and no container engine.\n\n" +
+    "It reaches the app and the credential broker through sockets made for it, the stack only through a gateway " +
+    "(the instance's running ports), and the outside only at the hosts listed below (the model API, package " +
+    "registries).\n\n" +
+    "The gateway reaches the app over one connection per agent with a secret only it holds: other programs in " +
+    "the podman machine could try that port, so this is a little weaker than on Linux, where the app's sockets " +
+    `are mounted in.\n\n${CONTAINED_LOGIN}`,
+};
 
-/** The tooltip of a contained tool's read-only worktree switch. */
-export const READ_ONLY_WORKTREE_HINT =
-  "The agent's worktree is mounted read-only: it reads the code and changes none of it (a reviewer). Its " +
-  "own home in the login volume stays writable, and it still asks the broker for anything outside.";
+/** A contained tool's read-only worktree switch. */
+export const READ_ONLY_WORKTREE_HELP: HelpText = {
+  line: "The agent reads the code and can change none of it.",
+  details:
+    "The agent's worktree is mounted read-only, for a reviewer. Its own home in the login volume stays " +
+    "writable, and it still asks the broker for anything outside.",
+};
 
 /** Podman's state and starting its machine (Tauri by default). */
 export interface ContainedEngineApi {
@@ -169,15 +207,19 @@ export interface ModelServersApi {
 
 const tauriModels: ModelServersApi = { get: modelEndpoints, set: setModelEndpoints };
 
-/** Beside the model-servers list: what each line opens, stated plainly. */
-export const MODEL_SERVERS_HINT =
-  "Model servers on your network (an OpenAI-compatible model server on another computer), one per line as " +
-  "name = address:port. This is a hole into your network for this tool's agents, limited to that one " +
-  "address and port: inside the container the server is reachable only as name.chappa on that port, and " +
-  "the agent can send it anything. No other address or port of your network becomes reachable, and this " +
-  "computer itself (localhost) never does. A host name must keep resolving to the kind of address it was " +
-  "approved for (your network, or the internet). Changing the list asks for your security key; a new " +
-  "server reaches agents started after, a removed one is cut at once.";
+/** The model-servers list: what each line opens, stated plainly. */
+export const MODEL_SERVERS_HELP: HelpText = {
+  line: "Each line opens a hole into your network: agents can send that server anything.",
+  details:
+    "Model servers on your network (an OpenAI-compatible model server on another computer), one per line as " +
+    "name = address:port.\n\n" +
+    "Each is limited to that one address and port: inside the container the server is reachable only as " +
+    "name.chappa on that port. No other address or port of your network becomes reachable, and this computer " +
+    "itself (localhost) never does. A host name must keep resolving to the kind of address it was approved for " +
+    "(your network, or the internet).\n\n" +
+    "Changing the list asks for your security key; a new server reaches agents started after, a removed one is " +
+    "cut at once.",
+};
 
 /** `name = host:port` lines, or what is wrong with one. */
 export function parseModelServers(text: string): { servers: ModelServerAsk[] } | { error: string } {
@@ -200,25 +242,34 @@ export function parseModelServers(text: string): { servers: ModelServerAsk[] } |
   return { servers };
 }
 
-/** Under "Run as" on Linux and macOS. */
-export const RUN_AS_HINT_UNIX =
-  "Empty = the CLI runs as you. Name a local account to run it as that account instead: a separate, limited " +
-  "user (not you, not an administrator or in a sudo/wheel group, not in docker or another container-engine " +
-  "group, unable to read your home, the app's folders or your token) is a real boundary, like a container. " +
-  "The app starts it through sudo without a password prompt, so add the sudoers line Check shows (it lets you " +
-  "start only this CLI as that account). Give the account its own CLI login and git identity, and reach the " +
-  "project through a group you grant. The app checks the account at every launch and refuses one that fails.";
+const RUN_AS_LINE = "The local account the CLI runs as. Empty = you, with your files and rights.";
 
-/** Under "Run as" on Windows. */
-export const RUN_AS_HINT_WINDOWS =
-  "Empty = the CLI runs as you. Name a local standard account to run it as that account instead: a separate, " +
-  "limited user (not you, not in Administrators, docker-users or Hyper-V Administrators, unable to read your " +
-  "profile, the app's folders or your token) is a real boundary, like a container. Store its password once in " +
-  "the Windows prompt (kept in Credential Manager). The CLI runs at low integrity so it cannot type into or " +
-  "control your windows; low integrity can only write where the account allows it, so label the account's " +
-  "profile and the project folder for it (icacls <folder> /setintegritylevel (OI)(CI)low). The app must be " +
-  "installed for all users so the account can run it. The app checks the account at every launch and refuses " +
-  "one that fails.";
+/** "Run as" on Linux and macOS. */
+export const RUN_AS_HELP_UNIX: HelpText = {
+  line: RUN_AS_LINE,
+  details:
+    "A separate, limited user (not you, not an administrator or in a sudo/wheel group, not in docker or another " +
+    "container-engine group, unable to read your home, the app's folders or your token) is a real boundary, " +
+    "like a container.\n\n" +
+    "The app starts it through sudo without a password prompt, so add the sudoers line Check shows (it lets you " +
+    "start only this CLI as that account). Give the account its own CLI login and git identity, and reach the " +
+    "project through a group you grant.\n\n" +
+    "The app checks the account at every launch and refuses one that fails.",
+};
+
+/** "Run as" on Windows. */
+export const RUN_AS_HELP_WINDOWS: HelpText = {
+  line: RUN_AS_LINE,
+  details:
+    "A separate, limited standard user (not you, not in Administrators, docker-users or Hyper-V Administrators, " +
+    "unable to read your profile, the app's folders or your token) is a real boundary, like a container.\n\n" +
+    "Store its password once in the Windows prompt (kept in Credential Manager). The CLI runs at low integrity " +
+    "so it cannot type into or control your windows; low integrity can only write where the account allows it, " +
+    "so label the account's profile and the project folder for it:\n" +
+    "icacls <folder> /setintegritylevel (OI)(CI)low\n\n" +
+    "The app must be installed for all users so the account can run it. The app checks the account at every " +
+    "launch and refuses one that fails.",
+};
 
 /** The account checks and the stored password (Tauri by default). */
 export interface RunAsApi {
@@ -242,12 +293,15 @@ export interface AgentJobsApi {
 
 const tauriJobs: AgentJobsApi = { get: agentJobsPolicy, set: setAgentJobsPolicy };
 
-/** Under the stack-jobs setting. */
-export const JOBS_HINT =
-  "Building and deploying are stack jobs an agent asks the app to run. Container jobs run from a snapshot of " +
-  "the agent's worktree, read-only, with no secrets; host jobs build agent-written code as you (build scripts, " +
-  "test runners), so each one asks for your security key over the job and its inputs. Changing this setting " +
-  "asks for your key too.";
+/** The stack-jobs setting. */
+export const JOBS_HELP: HelpText = {
+  line: "Host jobs run agent-written code as you, each one only after your security key.",
+  details:
+    "Building and deploying are stack jobs an agent asks the app to run.\n\n" +
+    "Container jobs run from a snapshot of the agent's worktree, read-only, with no secrets. Host jobs build " +
+    "agent-written code as you (build scripts, test runners), so each one asks for your security key over the " +
+    "job and its inputs.\n\nChanging this setting asks for your key too.",
+};
 
 /** The host folders jobs may read (Tauri by default). */
 export interface JobMountsApi {
@@ -258,11 +312,14 @@ export interface JobMountsApi {
 
 const tauriMounts: JobMountsApi = { get: jobMounts, set: setJobMounts };
 
-/** Under the folders list. */
-export const MOUNTS_HINT =
-  "Host folders a stack job may mount, read-only (an SDK, a shared toolchain), one per line. A job's definition " +
-  "may name only folders inside these; your home itself, credential folders, the app's folders, projects and " +
-  "engine sockets are refused whatever is listed. Changing the list asks for your security key.";
+/** The folders list. */
+export const MOUNTS_HELP: HelpText = {
+  line: "Host folders stack jobs may read, one per line. Changing the list asks for your security key.",
+  details:
+    "Folders a stack job may mount, read-only (an SDK, a shared toolchain). A job's definition may name only " +
+    "folders inside these.\n\nYour home itself, credential folders, the app's folders, projects and engine " +
+    "sockets are refused whatever is listed.",
+};
 
 /** The hosts jobs on the registries network may reach (Tauri by default). */
 export interface JobRegistriesApi {
@@ -273,13 +330,15 @@ export interface JobRegistriesApi {
 
 const tauriRegistries: JobRegistriesApi = { get: jobRegistries, set: setJobRegistries };
 
-/** Under the registries list. */
-export const REGISTRIES_HINT =
-  "Package registries a stack job with `network: registries` may reach over HTTPS, one host per line (a name, or " +
-  "*.domain for every name under it). Empty means the public npm, NuGet, PyPI, crates and Maven Central " +
-  "registries. Names that resolve to a private address are refused whatever is listed, and container image " +
-  "registries are never reached from inside a job. A job's private feeds go through the credential broker " +
-  "instead. Changing the list asks for your security key.";
+/** The registries list. */
+export const REGISTRIES_HELP: HelpText = {
+  line: "Hosts stack jobs may get packages from, one per line. Changing it asks for your security key.",
+  details:
+    "Package registries a stack job with `network: registries` may reach over HTTPS: a name, or *.domain for " +
+    "every name under it. Empty means the public npm, Yarn, NuGet, PyPI, crates and Maven Central registries.\n\n" +
+    "Names that resolve to a private address are refused whatever is listed, and container image registries are " +
+    "never reached from inside a job. A job's private feeds go through the credential broker instead.",
+};
 
 export interface AgentsSectionOptions {
   store: AgentToolsStore;
@@ -351,11 +410,14 @@ export class AgentsSection {
     // The registry: one card holding the list, the add line and the paste box.
     const registry = settingsSection(
       "AGENTS",
-      "Registered agent CLIs for the New agent menu and the spawn_agent MCP tool. Name is display " +
-        "only; program + args are the truth (never re-split). Docker runtimes run the program under a " +
-        "pid-recording wrapper so closing kills the container-side process. Each row says whether its CLI is " +
-        "told at launch to refuse the app's folders and other projects: a guard rail for an agent whose " +
-        "permissions are limited, not a boundary — an agent with a shell running as you can still reach them.",
+      {
+        line: "The agent programs you and the spawn_agent MCP tool can start.",
+        details:
+          "Name is display only; program and args are what runs, each argument passed exactly as written.\n\n" +
+          "Each row says whether its CLI is told at launch to refuse the app's folders and other projects: a guard " +
+          "rail for an agent whose permissions are limited, not a boundary. An agent with a shell running as you " +
+          "can still reach them.",
+      },
     );
     const registryBody = settingsBlock();
     registry.card.appendChild(registryBody);
@@ -420,10 +482,13 @@ export class AgentsSection {
       }
     });
     pasteRow.append(this.pasteInput, pasteBtn);
-    registryBody.appendChild(pasteRow);
     registryBody.appendChild(
-      hint("Paste a tool command; the fields are detected (docker exec -u/-w/-it/-e, container, program, -m model)."),
+      helpNote("Add from a command", {
+        line: "Paste the command you start the agent with; the form opens filled in.",
+        details: "Detected: docker exec with -u, -w, -it and -e, the container, the program, and -m for the model.",
+      }),
     );
+    registryBody.appendChild(pasteRow);
     // Where the MCP server is: the full path to register an agent CLI with,
     // or the news that there is none to point at.
     this.mcpNote = hint("");
@@ -440,8 +505,10 @@ export class AgentsSection {
       "agentReadyQuietMs",
       AGENT_READY_QUIET_MIN,
       AGENT_READY_QUIET_MAX,
-      "A queued prompt is written once the agent has produced output and then stayed silent this long — " +
-        "the portable ready signal; no app-specific prompt guessing.",
+      {
+        line: "A waiting prompt is typed once the agent has been silent this long.",
+        details: "Counted after the agent's first output. It works for any program: nothing guesses at its prompt.",
+      },
     );
     this.maxWaitInput = this.numberSetting(
       knobs.card,
@@ -449,8 +516,12 @@ export class AgentsSection {
       "agentReadyMaxWaitMs",
       AGENT_READY_MAX_WAIT_MIN,
       AGENT_READY_MAX_WAIT_MAX,
-      "A TUI that repaints continuously never goes quiet: this long after its first output the prompt is " +
-        "written anyway (receipt reason ready-by-timeout).",
+      {
+        line: "After this long the prompt is typed even if the agent never goes quiet.",
+        details:
+          "Counted from the agent's first output, for programs that repaint all the time. The delivery receipt " +
+          "then gives the reason ready-by-timeout.",
+      },
     );
     this.staleInput = this.numberSetting(
       knobs.card,
@@ -458,7 +529,10 @@ export class AgentsSection {
       "agentStaleAfterS",
       AGENT_STALE_AFTER_MIN,
       AGENT_STALE_AFTER_MAX,
-      "A docker agent silent this long whose winsize poke produces nothing is flagged stale.",
+      {
+        line: "A Docker agent silent this long is tested, and marked stale if it does not react.",
+        details: "The test is a change of its terminal size: a program that is still connected redraws.",
+      },
     );
     // The orphan reaper (startup + probe sweeps). A boolean, not a
     // number — commit on toggle, adopt what Rust returns.
@@ -466,8 +540,13 @@ export class AgentsSection {
       knobs.card,
       "Reap orphaned docker agents",
       "agentReapOrphans",
-      "Sweep containers for CHAPPA_AI_SPAWN_UUID marker processes no live row owns " +
-        "(orphans of a hard restart or a mid-close docker hiccup) and kill them — at app start and on the bridge probe.",
+      {
+        line: "Stops agent processes left behind in containers that no row in the app owns.",
+        details:
+          "They are left by a hard restart of the app, or by docker failing during a close. Checked when the app " +
+          "starts and with the stale test above. Only processes the app started, marked with " +
+          "CHAPPA_AI_SPAWN_UUID, are ever stopped.",
+      },
     );
 
     this.element.appendChild(
@@ -496,8 +575,8 @@ export class AgentsSection {
       select.appendChild(opt);
     }
     select.disabled = true;
-    const note = hint("");
-    note.className = "chappa-agent-jobs-note";
+    const note = rowNote();
+    note.classList.add("chappa-agent-jobs-note");
     let shown: AgentJobsPolicy = "container-only";
     const apply = (dto: AgentJobsPolicyDto | undefined): void => {
       if (!dto) return;
@@ -522,8 +601,9 @@ export class AgentsSection {
     api.get().then(apply, () => {
       note.textContent = "The setting could not be read.";
     });
-    section.card.appendChild(settingsRow("Agents may ask for", select, JOBS_HINT));
-    section.card.appendChild(note);
+    const row = settingsRow("Agents may ask for", select, JOBS_HELP);
+    row.appendChild(note);
+    section.card.appendChild(row);
     section.card.appendChild(this.mountsSetting(mounts));
     section.card.appendChild(this.registriesSetting(registries));
     return section.element;
@@ -533,20 +613,20 @@ export class AgentsSection {
    *  empty means the public registries. What is shown is what the app
    *  reports back. */
   private registriesSetting(api: JobRegistriesApi): HTMLElement {
-    const box = document.createElement("div");
     const area = document.createElement("textarea");
     area.dataset.field = "jobRegistries";
     area.rows = 3;
     area.spellcheck = false;
-    area.style.cssText = "width:100%;box-sizing:border-box;font:var(--ui-size-caption) var(--ui-font-mono);";
+    area.style.cssText = `${INPUT_CSS}width:100%;box-sizing:border-box;resize:vertical;`;
     area.disabled = true;
     const save = document.createElement("button");
     save.type = "button";
     save.textContent = "Use these registries";
+    save.style.cssText = SMALL_BTN_CSS;
     save.dataset.action = "saveJobRegistries";
     save.disabled = true;
-    const note = hint("");
-    note.className = "chappa-job-registries-note";
+    const note = rowNote();
+    note.classList.add("chappa-job-registries-note");
     let shown: string[] = [];
     const apply = (dto: JobRegistriesDto | undefined): void => {
       if (!dto) return;
@@ -579,27 +659,31 @@ export class AgentsSection {
     api.get().then(apply, () => {
       note.textContent = "The list could not be read.";
     });
-    box.append(settingsRow("Registries jobs may reach", area, REGISTRIES_HINT), save, note);
-    return box;
+    const box = document.createElement("div");
+    box.style.cssText = LIST_CONTROL_CSS;
+    box.append(area, save);
+    const row = settingsRow("Registries jobs may reach", box, REGISTRIES_HELP);
+    row.appendChild(note);
+    return row;
   }
 
   /** "Folders jobs may read": the person's list, saved with the key. What
    *  is shown is what the app reports back. */
   private mountsSetting(api: JobMountsApi): HTMLElement {
-    const box = document.createElement("div");
     const area = document.createElement("textarea");
     area.dataset.field = "jobMounts";
     area.rows = 3;
     area.spellcheck = false;
-    area.style.cssText = "width:100%;box-sizing:border-box;font:var(--ui-size-caption) var(--ui-font-mono);";
+    area.style.cssText = `${INPUT_CSS}width:100%;box-sizing:border-box;resize:vertical;`;
     area.disabled = true;
     const save = document.createElement("button");
     save.type = "button";
     save.textContent = "Use these folders";
+    save.style.cssText = SMALL_BTN_CSS;
     save.dataset.action = "saveJobMounts";
     save.disabled = true;
-    const note = hint("");
-    note.className = "chappa-job-mounts-note";
+    const note = rowNote();
+    note.classList.add("chappa-job-mounts-note");
     let shown: string[] = [];
     const apply = (dto: JobMountsDto | undefined): void => {
       if (!dto) return;
@@ -627,8 +711,12 @@ export class AgentsSection {
     api.get().then(apply, () => {
       note.textContent = "The list could not be read.";
     });
-    box.append(settingsRow("Folders jobs may read", area, MOUNTS_HINT), save, note);
-    return box;
+    const box = document.createElement("div");
+    box.style.cssText = LIST_CONTROL_CSS;
+    box.append(area, save);
+    const row = settingsRow("Folders jobs may read", box, MOUNTS_HELP);
+    row.appendChild(note);
+    return row;
   }
 
   /** Called by the pane on open: re-load the registry and subscribe. */
@@ -860,7 +948,7 @@ export class AgentsSection {
     setting: "agentReadyQuietMs" | "agentReadyMaxWaitMs" | "agentStaleAfterS",
     min: number,
     max: number,
-    why: string,
+    help: HelpText,
   ): HTMLInputElement {
     const input = document.createElement("input");
     input.type = "number";
@@ -878,11 +966,11 @@ export class AgentsSection {
       }
       void this.settings.update({ [setting]: n } as Partial<Settings>);
     });
-    card.appendChild(settingsRow(label, input, why));
+    card.appendChild(settingsRow(label, input, help));
     return input;
   }
 
-  private boolSetting(card: HTMLElement, label: string, setting: keyof Settings, why: string): HTMLInputElement {
+  private boolSetting(card: HTMLElement, label: string, setting: keyof Settings, help: HelpText): HTMLInputElement {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.style.cssText = "flex:none;accent-color:var(--ui-accent);";
@@ -890,7 +978,7 @@ export class AgentsSection {
     input.addEventListener("change", () => {
       void this.settings.update({ [setting]: input.checked } as Partial<Settings>);
     });
-    card.appendChild(settingsRow(label, input, why));
+    card.appendChild(settingsRow(label, input, help));
     return input;
   }
 
@@ -942,15 +1030,8 @@ export class AgentsSection {
       box.appendChild(warn);
     }
 
-    const field = (label: string, control: HTMLElement): HTMLDivElement => {
-      const row = document.createElement("div");
-      row.style.cssText = FIELD_CSS;
-      const text = document.createElement("label");
-      text.style.cssText = FIELD_LABEL_CSS;
-      text.textContent = label;
-      if (!control.id) control.id = `chappa-agent-f-${++ids}`;
-      text.htmlFor = control.id;
-      row.append(text, control);
+    const field = (label: string, control: HTMLElement, help?: HelpText | FieldHelp): HTMLDivElement => {
+      const row = formRow(label, control, help);
       box.appendChild(row);
       return row;
     };
@@ -965,8 +1046,8 @@ export class AgentsSection {
       return input;
     };
 
-    const nameInput = textInput("name", tool.name, "display name (never parsed)");
-    field("Name", nameInput);
+    const nameInput = textInput("name", tool.name, "display name");
+    field("Name", nameInput, { line: "How the app shows this tool. It has no effect on what runs." });
 
     const typeSelect = document.createElement("select");
     typeSelect.style.cssText = SELECT_CSS;
@@ -981,7 +1062,7 @@ export class AgentsSection {
     field("Type", typeSelect);
 
     const programInput = textInput("program", tool.program, "the agent CLI, e.g. claude");
-    field("Program", programInput);
+    field("Program", programInput, { line: "The CLI to start: a name on PATH, or a full path." });
 
     // argv: one entry per LINE — each line reaches the child as exactly one
     // argument, spaces included (the never-re-split rule made visible).
@@ -992,11 +1073,15 @@ export class AgentsSection {
     argsInput.placeholder = "one argument per line";
     argsInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
     argsInput.dataset.field = "args";
-    field("Args", argsInput);
+    field("Args", argsInput, {
+      line: "Arguments the program always gets, one per line.",
+      details: "Each line reaches the program as exactly one argument, spaces included.",
+    });
 
-    const modelInput = textInput("model", tool.model ?? "", "attribution only");
-    field("Model", modelInput);
+    const modelInput = textInput("model", tool.model ?? "");
+    field("Model", modelInput, { line: "Attribution only: to choose the model, put it in the arguments." });
 
+    box.appendChild(formSection("Where it runs"));
     // Runtime picker + the docker-only fields it reveals.
     let runtimeKind: "host" | "docker_exec" | "contained" = tool.runtime.kind;
     const docker = tool.runtime.kind === "docker_exec" ? tool.runtime : null;
@@ -1034,11 +1119,12 @@ export class AgentsSection {
     readOnlyToggle.checked = contained?.worktree === "read-only";
     readOnlyToggle.dataset.field = "worktree_read_only";
     readOnlyToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
-    readOnlyToggle.title = READ_ONLY_WORKTREE_HINT;
-    const containedHint = document.createElement("div");
-    containedHint.className = "chappa-agent-contained-hint";
-    containedHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
-    containedHint.textContent = this.windows ? CONTAINED_HINT_WINDOWS : CONTAINED_HINT;
+    const runtimeHelp = new FieldHelp("Runtime", HOST_HELP, "chappa-agent-runtime-hint");
+    const runtimeText = {
+      host: HOST_HELP,
+      docker_exec: DOCKER_HELP,
+      contained: this.windows ? CONTAINED_HELP_WINDOWS : CONTAINED_HELP,
+    };
     // Podman's state, read when the contained rows first show (it runs
     // podman), with a Start button for a stopped machine.
     const engineLine = document.createElement("div");
@@ -1080,7 +1166,7 @@ export class AgentsSection {
     // The model servers on the person's network: approved per saved tool
     // with the key, apart from the tool's own Save.
     const modelsBox = document.createElement("div");
-    modelsBox.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
+    modelsBox.style.cssText = STACK_CSS;
     const modelsInput = document.createElement("textarea");
     modelsInput.rows = 2;
     modelsInput.spellcheck = false;
@@ -1097,11 +1183,7 @@ export class AgentsSection {
     const modelsNote = document.createElement("div");
     modelsNote.className = "chappa-agent-models-note";
     modelsNote.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
-    const modelsHint = document.createElement("div");
-    modelsHint.className = "chappa-agent-models-hint";
-    modelsHint.style.cssText = "color:var(--ui-text-muted);font-size:var(--ui-size-small);white-space:normal;";
-    modelsHint.textContent = MODEL_SERVERS_HINT;
-    modelsBox.append(modelsInput, modelsSave, modelsNote, modelsHint);
+    modelsBox.append(modelsInput, modelsSave, modelsNote);
     let modelsShown: ModelEndpointsDto = { endpoints: [], approved: true };
     const showModels = (dto: ModelEndpointsDto): void => {
       modelsShown = dto;
@@ -1143,6 +1225,7 @@ export class AgentsSection {
     });
     const containedRows: HTMLDivElement[] = [];
     const showRuntimeRows = (kind: typeof runtimeKind): void => {
+      runtimeHelp.set(runtimeText[kind]);
       for (const row of dockerRows) row.style.display = kind === "docker_exec" ? "" : "none";
       for (const row of containedRows) row.style.display = kind === "contained" ? "" : "none";
       if (kind === "contained") {
@@ -1164,22 +1247,23 @@ export class AgentsSection {
       },
     });
     this.modalPicker.element.dataset.field = "runtime";
-    field("Runtime", this.modalPicker.element);
+    field("Runtime", this.modalPicker.element, runtimeHelp);
     dockerRows.push(
       field("Container", containerInput),
       field("User", userInput),
       field("Workdir", workdirInput),
       field("TTY (-it)", ttyToggle),
-      field("Max busy in container", busyContainerInput),
+      field("Max busy in container", busyContainerInput, {
+        line: "A new agent is refused while this many are busy in the container. Empty = no limit.",
+      }),
     );
     containedRows.push(
       field("Image", imageInput),
-      field("Egress hosts", egressInput),
-      field("Model servers", modelsBox),
+      field("Egress hosts", egressInput, { line: "The outside hosts its agents may reach, one per line." }),
+      field("Model servers", modelsBox, new FieldHelp("Model servers", MODEL_SERVERS_HELP, "chappa-agent-models-hint")),
       field("Stack host", stackHostInput),
       field("Stack TLS root", tlsRootInput),
-      field("Read-only worktree (reviewers)", readOnlyToggle),
-      field("", containedHint),
+      field("Read-only worktree (reviewers)", readOnlyToggle, READ_ONLY_WORKTREE_HELP),
       field("Podman", engineLine),
     );
     showRuntimeRows(runtimeKind);
@@ -1200,40 +1284,39 @@ export class AgentsSection {
       },
     });
     transportPicker.element.dataset.field = "transport";
-    const transportHint = document.createElement("span");
-    transportHint.className = "chappa-agent-transport-hint";
-    transportHint.style.cssText = MUTED_CSS;
-    const transportWrap = document.createElement("div");
-    transportWrap.style.cssText = "display:flex;align-items:center;gap:10px;flex:1 1 auto;";
-    transportWrap.append(transportPicker.element, transportHint);
+    const transportHelp = new FieldHelp("Transport", "", "chappa-agent-transport-hint");
     const syncTransport = (): void => {
       const offered = this.store.hasMachineMode(typeSelect.value as AgentToolType);
       if (!offered && transport !== "tty") {
         transport = "tty";
         transportPicker.setValue("tty");
       }
-      transportPicker.element.style.display = offered ? "" : "none";
-      transportHint.textContent = offered
-        ? "JSON = machine mode over pipes: typed events + transcript view instead of a terminal."
-        : `tty only — ${typeSelect.value} has no machine mode.`;
+      // `hidden`, not the inline display: emptying that on the way back
+      // would drop the picker's own row layout and stack its options.
+      transportPicker.element.hidden = !offered;
+      transportHelp.set(
+        offered
+          ? {
+              line: "TTY is a terminal; JSON shows a transcript of the agent's work instead.",
+              details: "JSON runs the program's machine mode over pipes: the app reads typed events and draws the transcript view.",
+            }
+          : `tty only: ${typeSelect.value} has no machine mode.`,
+      );
     };
     typeSelect.addEventListener("change", syncTransport);
     syncTransport();
-    field("Transport", transportWrap);
+    field("Transport", transportPicker.element, transportHelp);
 
     // The Resume group: how the session id is learned, and the argv that
     // continues one. Both are per tool so a CLI the templates do not know
     // (or a wrapper script) can still be resumed.
-    const resumeHead = document.createElement("div");
-    resumeHead.className = "chappa-agent-resume-head";
-    resumeHead.style.cssText = "font:600 var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-secondary);padding:10px 0 2px;";
-    resumeHead.textContent = "Resume";
-    box.appendChild(resumeHead);
     box.appendChild(
-      hint(
-        "Resume means the provider continues its own conversation — the agent restarts with everything it " +
-          "said and did; nothing is replayed. Only the session id is stored, never a transcript.",
-      ),
+      formSection("Resume", {
+        line: "Restarts an agent with everything it said and did.",
+        details:
+          "Resume means the provider continues its own conversation; nothing is replayed. Only the session id is " +
+          "stored, never a transcript.",
+      }),
     );
     const capture: SessionCapture = tool.session_capture ?? { kind: "none" };
     let captureKind: SessionCaptureKind = capture.kind;
@@ -1247,19 +1330,14 @@ export class AgentsSection {
       captureSelect.appendChild(opt);
     }
     captureSelect.value = captureKind;
-    const captureHint = document.createElement("div");
-    captureHint.className = "chappa-agent-capture-hint";
-    captureHint.style.cssText = HINT_CSS;
-    const captureWrap = document.createElement("div");
-    captureWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
-    captureWrap.append(captureSelect, captureHint);
-    field("Session capture", captureWrap);
+    const captureHelp = new FieldHelp("Session capture", CAPTURE_HELP[captureKind], "chappa-agent-capture-hint");
+    field("Session capture", captureSelect, captureHelp);
     const patternInput = textInput(
       "session_pattern",
       capture.kind === "regex" ? capture.pattern : "",
       String.raw`one capture group, e.g. Session ID: (\S+)`,
     );
-    const patternRow = field("Pattern", patternInput);
+    const patternRow = field("Pattern", patternInput, { line: "A regular expression with one group around the session id." });
     const syncCapture = (): void => {
       // `json` needs a machine mode (Rust refuses it otherwise): the option
       // is hidden for other types and a selected json snaps to none.
@@ -1271,7 +1349,7 @@ export class AgentsSection {
         captureSelect.value = "none";
       }
       patternRow.style.display = captureKind === "regex" ? "" : "none";
-      captureHint.textContent = CAPTURE_HINTS[captureKind];
+      captureHelp.set(CAPTURE_HELP[captureKind]);
     };
     captureSelect.addEventListener("change", () => {
       captureKind = captureSelect.value as SessionCaptureKind;
@@ -1290,18 +1368,23 @@ export class AgentsSection {
     resumeInput.placeholder = `one argument per line, e.g. --resume and ${SESSION_ID_SLOT}`;
     resumeInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
     resumeInput.dataset.field = "resume_argv";
-    const resumeWrap = document.createElement("div");
-    resumeWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
-    const resumeHint = document.createElement("div");
-    resumeHint.className = "chappa-agent-resume-hint";
-    resumeHint.style.cssText = HINT_CSS;
-    resumeHint.textContent =
-      `${SESSION_ID_SLOT} is substituted with the saved id. These words go before the tool's own args ` +
-      "(after the machine-mode flags for a JSON tool); a per-turn JSON CLI continues through its adapter " +
-      "instead. Empty = no resume offered.";
-    resumeWrap.append(resumeInput, resumeHint);
-    field("Resume argv", resumeWrap);
+    field(
+      "Resume argv",
+      resumeInput,
+      new FieldHelp(
+        "Resume argv",
+        {
+          line: "Arguments that continue a session, one per line. Empty = no resume offered.",
+          details:
+            `${SESSION_ID_SLOT} is substituted with the saved id. These words go before the tool's own args (after ` +
+            "the machine-mode flags for a JSON tool). A CLI whose JSON mode starts once per turn continues through " +
+            "its adapter instead.",
+        },
+        "chappa-agent-resume-hint",
+      ),
+    );
 
+    box.appendChild(formSection("How it starts"));
     // The first-prompt argv: one word per line, `{prompt}` substituted at
     // spawn time. Empty = the prompt is typed once the TUI is ready.
     const promptArgs = tool.prompt_argv ?? [];
@@ -1312,18 +1395,22 @@ export class AgentsSection {
     promptInput.placeholder = `one argument per line, e.g. ${PROMPT_SLOT}`;
     promptInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
     promptInput.dataset.field = "prompt_argv";
-    const promptWrap = document.createElement("div");
-    promptWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
-    const promptHint = document.createElement("div");
-    promptHint.className = "chappa-agent-prompt-hint";
-    promptHint.style.cssText = HINT_CSS;
-    promptHint.textContent =
-      `${PROMPT_SLOT} is substituted with the first prompt and these words go LAST on the command line, so ` +
-      "nothing is typed into the terminal: a prompt on the command line cannot answer a startup question " +
-      "(folder trust, a new MCP server) by accident. Empty = the prompt is typed once the program is ready, " +
-      "and held back while such a question is on screen.";
-    promptWrap.append(promptInput, promptHint);
-    field("First prompt argv", promptWrap);
+    field(
+      "First prompt argv",
+      promptInput,
+      new FieldHelp(
+        "First prompt argv",
+        {
+          line: "Puts the first prompt on the command line. Empty = it is typed in when ready.",
+          details:
+            `${PROMPT_SLOT} is substituted with the first prompt and these words, one per line, go last on the ` +
+            "command line, so nothing is typed into the terminal: a prompt on the command line cannot answer a " +
+            "startup question (folder trust, a new MCP server) by accident.\n\n" +
+            "Empty: the prompt is typed once the program is ready, and held back while such a question is on screen.",
+        },
+        "chappa-agent-prompt-hint",
+      ),
+    );
 
     // What an agent may add to this tool's command line when IT spawns the
     // tool (the person's own launches are not limited): one allowed word
@@ -1350,13 +1437,13 @@ export class AgentsSection {
     anyArgsToggle.addEventListener("change", syncAllowed);
     syncAllowed();
     const argsWrap = document.createElement("div");
-    argsWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
-    const argsHint = document.createElement("div");
-    argsHint.className = "chappa-agent-args-hint";
-    argsHint.style.cssText = HINT_CSS;
-    argsHint.textContent = AGENT_ARGS_HINT;
-    argsWrap.append(allowedInput, anyArgsLabel, argsHint);
-    field("Arguments from agents", argsWrap);
+    argsWrap.style.cssText = STACK_CSS;
+    argsWrap.append(allowedInput, anyArgsLabel);
+    field(
+      "Arguments from agents",
+      argsWrap,
+      new FieldHelp("Arguments from agents", AGENT_ARGS_HELP, "chappa-agent-args-hint"),
+    );
 
     // Run as: the local account the CLI starts as (empty = you), checked
     // on demand here and by the app at every launch.
@@ -1389,7 +1476,7 @@ export class AgentsSection {
       if (report.sudoers_rule) {
         const rule = document.createElement("code");
         rule.className = "chappa-agent-sudoers";
-        rule.style.cssText = "display:block;user-select:text;white-space:pre-wrap;color:var(--ui-text);padding-top:4px;";
+        rule.style.cssText = "display:block;user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ui-text);padding-top:4px;";
         rule.textContent = report.sudoers_rule;
         runAsReport.append(rule);
       }
@@ -1438,19 +1525,19 @@ export class AgentsSection {
       runAsLine.append(store, forget);
     }
     const runAsWrap = document.createElement("div");
-    runAsWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-width:0;";
-    const runAsHint = document.createElement("div");
-    runAsHint.className = "chappa-agent-runas-hint";
-    runAsHint.style.cssText = HINT_CSS;
-    runAsHint.textContent = this.windows ? RUN_AS_HINT_WINDOWS : RUN_AS_HINT_UNIX;
-    runAsWrap.append(runAsLine, runAsReport, runAsHint);
-    field("Run as", runAsWrap);
+    runAsWrap.style.cssText = STACK_CSS;
+    runAsWrap.append(runAsLine, runAsReport);
+    field(
+      "Run as",
+      runAsWrap,
+      new FieldHelp("Run as", this.windows ? RUN_AS_HELP_WINDOWS : RUN_AS_HELP_UNIX, "chappa-agent-runas-hint"),
+    );
 
     // Env rows: key/value pairs, each deletable — the claude template's
     // CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 is one of these, visibly.
     const envWrap = document.createElement("div");
     envWrap.className = "chappa-agent-env";
-    envWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:1 1 auto;";
+    envWrap.style.cssText = STACK_CSS;
     const envRows: Array<{ el: HTMLDivElement; key: HTMLInputElement; value: HTMLInputElement }> = [];
     const addEnvRow = (k: string, v: string): void => {
       const row = document.createElement("div");
@@ -1482,7 +1569,7 @@ export class AgentsSection {
     addEnv.dataset.action = "addEnv";
     addEnv.addEventListener("click", () => addEnvRow("", ""));
     envWrap.appendChild(addEnv);
-    field("Env", envWrap);
+    field("Env", envWrap, { line: "Environment variables the program starts with." });
 
     const busyInput = document.createElement("input");
     busyInput.type = "number";
@@ -1491,14 +1578,14 @@ export class AgentsSection {
     busyInput.placeholder = "unlimited";
     busyInput.style.cssText = `${INPUT_CSS}width:90px;`;
     busyInput.dataset.field = "max_busy";
-    field("Max busy (this tool)", busyInput);
+    field("Max busy (this tool)", busyInput, { line: "A new agent is refused while this many are busy. Empty = no limit." });
 
     const enabledToggle = document.createElement("input");
     enabledToggle.type = "checkbox";
     enabledToggle.checked = tool.enabled;
     enabledToggle.dataset.field = "enabled";
     enabledToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
-    field("Enabled", enabledToggle);
+    field("Enabled", enabledToggle, { line: "Off: the tool leaves the New agent menu and cannot be started." });
 
     const error = document.createElement("div");
     error.className = "chappa-agent-modal-error";

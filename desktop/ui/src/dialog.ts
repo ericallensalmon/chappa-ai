@@ -18,6 +18,7 @@
 // its input, so the very first keystroke lands where it should.
 
 import { SECURE_DIALOG } from "./security_palette";
+import { formField } from "./settings_widgets";
 import { TRUST_LINE_CAP, renderTrustPrompt, type TrustModel } from "./trust_prompt";
 
 const BACKDROP_CSS =
@@ -664,10 +665,8 @@ export function addProjectDialog(
       pathRow.appendChild(btn);
     }
 
-    shell.box.insertBefore(pathLabel, shell.buttons);
-    shell.box.insertBefore(pathRow, shell.buttons);
-    shell.box.insertBefore(nameLabel, shell.buttons);
-    shell.box.insertBefore(nameInput, shell.buttons);
+    shell.box.insertBefore(formField(pathLabel, pathRow), shell.buttons);
+    shell.box.insertBefore(formField(nameLabel, nameInput), shell.buttons);
 
     mount<AddProjectAnswer | null>(
       shell,
@@ -752,8 +751,7 @@ export function commandDialog(
       input.placeholder = placeholder;
       input.value = value;
       input.style.cssText = INPUT_CSS;
-      shell.box.insertBefore(lab, shell.buttons);
-      shell.box.insertBefore(input, shell.buttons);
+      shell.box.insertBefore(formField(lab, input), shell.buttons);
       return input;
     };
     const check = (label: string, cls: string, value: boolean): HTMLInputElement => {
@@ -764,7 +762,7 @@ export function commandDialog(
       box.className = cls;
       box.checked = value;
       row.append(box, label);
-      shell.box.insertBefore(row, shell.buttons);
+      shell.box.insertBefore(formField(row), shell.buttons);
       return box;
     };
 
@@ -810,8 +808,7 @@ export function commandDialog(
       notify.appendChild(opt);
     }
     notify.value = initial?.notify ?? "";
-    shell.box.insertBefore(notifyLabel, shell.buttons);
-    shell.box.insertBefore(notify, shell.buttons);
+    shell.box.insertBefore(formField(notifyLabel, notify), shell.buttons);
 
     const globLabel = document.createElement("label");
     globLabel.style.cssText = FIELD_LABEL_CSS;
@@ -822,8 +819,7 @@ export function commandDialog(
     globs.placeholder = "src/**/*.py";
     globs.style.cssText = TEXTAREA_CSS;
     globs.value = (initial?.restartWhenChanged ?? []).join("\n");
-    shell.box.insertBefore(globLabel, shell.buttons);
-    shell.box.insertBefore(globs, shell.buttons);
+    shell.box.insertBefore(formField(globLabel, globs), shell.buttons);
 
     const envLabel = document.createElement("label");
     envLabel.style.cssText = FIELD_LABEL_CSS;
@@ -882,9 +878,7 @@ export function commandDialog(
       const keys = envRows.querySelectorAll<HTMLInputElement>(".chappa-cmd-env-key");
       keys[keys.length - 1]?.focus();
     });
-    shell.box.insertBefore(envLabel, shell.buttons);
-    shell.box.insertBefore(envRows, shell.buttons);
-    shell.box.insertBefore(envAdd, shell.buttons);
+    shell.box.insertBefore(formField(envLabel, envRows, envAdd), shell.buttons);
 
     const answer = (): CommandForm => {
       const env: Array<[string, string]> = [];
@@ -987,15 +981,16 @@ export function fieldsDialog(message: string, fields: DialogField[], opts: Field
     const place = (el: HTMLElement): void => {
       shell.box.insertBefore(el, shell.buttons);
     };
-    const label = (text: string): void => {
+    /** One field: its label, then the control. */
+    const placeField = (text: string, control: HTMLElement): void => {
       const lab = document.createElement("label");
       lab.style.cssText = FIELD_LABEL_CSS;
       lab.textContent = text;
-      place(lab);
+      place(formField(lab, control));
     };
     let first: HTMLElement | null = null;
     for (const f of fields) {
-      label(f.required ? `${f.label} *` : f.label);
+      const label = f.required ? `${f.label} *` : f.label;
       if (f.kind === "choice") {
         const select = document.createElement("select");
         select.className = "chappa-dialog-field";
@@ -1012,7 +1007,7 @@ export function fieldsDialog(message: string, fields: DialogField[], opts: Field
           select.appendChild(opt);
         }
         select.value = typeof f.value === "string" ? f.value : "";
-        place(select);
+        placeField(label, select);
         readers.push([f.name, () => (select.value === "" ? null : select.value)]);
         first ??= select;
       } else if (f.kind === "multi") {
@@ -1031,7 +1026,7 @@ export function fieldsDialog(message: string, fields: DialogField[], opts: Field
           box.appendChild(row);
           first ??= check;
         }
-        place(box);
+        placeField(label, box);
         readers.push([f.name, () => [...box.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((c) => c.checked).map((c) => c.value)]);
       } else {
         const input = document.createElement("input");
@@ -1043,7 +1038,7 @@ export function fieldsDialog(message: string, fields: DialogField[], opts: Field
         if (f.kind === "text") input.maxLength = f.max ?? 200;
         if (f.kind === "number" && f.max !== null && f.max !== undefined) input.max = String(f.max);
         input.value = f.value === null || f.value === undefined ? "" : String(f.value);
-        place(input);
+        placeField(label, input);
         readers.push([
           f.name,
           () => {
@@ -1056,14 +1051,13 @@ export function fieldsDialog(message: string, fields: DialogField[], opts: Field
     }
     let note: HTMLInputElement | null = null;
     if (opts.note) {
-      label(opts.note === "required" ? "NOTE (required)" : "NOTE (optional)");
       note = document.createElement("input");
       note.type = "text";
       note.className = "chappa-dialog-input";
       note.spellcheck = false;
       note.placeholder = "note";
       note.style.cssText = INPUT_CSS;
-      place(note);
+      placeField(opts.note === "required" ? "NOTE (required)" : "NOTE (optional)", note);
       first ??= note;
     }
     const error = document.createElement("div");

@@ -33,7 +33,7 @@ import {
   CHECKBOX_CSS,
   INPUT_CSS,
   SMALL_BTN_CSS,
-  hint,
+  helpNote,
   settingsBlock,
   settingsRow,
   settingsSection,
@@ -115,12 +115,16 @@ export class SourcesSection {
 
     const sources = settingsSection(
       "Sources",
-      "Local processes that feed the Work, PRs, Needs you and Environment views. A source is a chappa.yml " +
-        "command with a source: key, or a server started elsewhere attached below. The app polls a source " +
-        "only after you have reviewed what it asks for; an untrusted source gets nothing. A source the app " +
-        "launches can only read and load what you trusted, the installed packages it reaches included, so an " +
-        "install that changes one asks again; a source the app cannot hold to that is trusted by " +
-        "its whole folder, or by the smaller folder its source: root names, so any change there asks again.",
+      {
+        line: "Local programs that feed the views. One you have not trusted is given nothing.",
+        details:
+          "They feed the Work, PRs, Needs you and Environment views. A source is a chappa.yml command with a " +
+          "source: key, or a server started elsewhere attached below. The app polls a source only after you have " +
+          "reviewed what it asks for.\n\n" +
+          "A source the app launches can only read and load what you trusted, the installed packages it reaches " +
+          "included, so an install that changes one asks again; a source the app cannot hold to that is trusted by " +
+          "its whole folder, or by the smaller folder its source: root names, so any change there asks again.",
+      },
     );
     this.list = document.createElement("div");
     this.list.className = "chappa-sources-list";
@@ -165,10 +169,10 @@ export class SourcesSection {
     this.attachError.dataset.role = "attachError";
     sources.card.appendChild(
       settingsBlock(
-        hint(
-          "Attach a source that runs outside this app: a loopback address and the file holding its token. " +
-            "The file must be readable by you alone.",
-        ),
+        helpNote("Attach a source", {
+          line: "For a source that runs outside this app: its address and the file with its token.",
+          details: "The address must be on this computer (loopback). The file must be readable by you alone.",
+        }),
         attachRow,
         this.attachError,
       ),
@@ -177,10 +181,13 @@ export class SourcesSection {
 
     const views = settingsSection(
       "Views",
-      "Each view has a tab in the activity bar, drawn dimmed until a trusted source serves it; Needs you " +
-        "always has something to show, since terminals and agents can need you without any source. Hiding a " +
-        "view keeps its sources, their data and their trust; its tab goes and it stops feeding Needs you and " +
-        "its notifications.",
+      {
+        line: "Hiding a view removes its tab and stops its notifications; its sources stay.",
+        details:
+          "Each view has a tab in the activity bar, drawn dimmed until a trusted source serves it; Needs you always " +
+          "has something to show, since terminals and agents can need you without any source.\n\n" +
+          "Hiding a view keeps its sources, their data and their trust; it stops feeding Needs you.",
+      },
     );
     for (const view of RAIL_VIEWS) {
       const toggle = document.createElement("input");

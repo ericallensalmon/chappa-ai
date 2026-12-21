@@ -21,6 +21,7 @@ import {
   type Settings,
   type SettingsStore,
 } from "./settings";
+import type { Help } from "./field_help";
 import { INPUT_CSS, settingsRow, settingsSection } from "./settings_widgets";
 
 type TimerSetting =
@@ -31,43 +32,61 @@ type TimerSetting =
   | "timerRetentionHours";
 
 /** The five timer knobs, as one table — label, settings key, range,
- *  and the hint under it. Ranges mirror `project_model::settings`; Rust clamps,
+ *  and the help under it. Ranges mirror `project_model::settings`; Rust clamps,
  *  so an out-of-range entry snaps back visibly. */
-const TIMER_SETTINGS: readonly [string, TimerSetting, number, number, string][] = [
+const TIMER_SETTINGS: readonly [string, TimerSetting, number, number, Help][] = [
   [
     "Idle threshold (ms)",
     "idleThresholdMs",
     IDLE_THRESHOLD_MIN,
     IDLE_THRESHOLD_MAX,
-    "How long a process's pty byte stream must be silent before an idle timer calls it idle. Derived from bytes, never from render diffs; a timer can override it with idle_ms.",
+    {
+      line: "How long a process must be silent before an idle timer calls it idle.",
+      details: "Silent means no output bytes at all, whatever is drawn. A timer can override it with idle_ms.",
+    },
   ],
   [
     "Fire-time confirm (ms)",
     "timerConfirmMs",
     TIMER_CONFIRM_MIN,
     TIMER_CONFIRM_MAX,
-    "A met idle condition is re-checked after this long instead of firing at once. A byte in the window re-arms the timer — this is what stops a flicker from waking an agent. 0 fires on the first observation.",
+    {
+      line: "An idle process must stay silent this much longer before the timer fires.",
+      details:
+        "Any output in that time re-arms the timer, so a flicker does not wake an agent. 0 fires on the first " +
+        "observation.",
+    },
   ],
   [
     "Delivery timeout (ms)",
     "timerDeliveryTimeoutMs",
     TIMER_DELIVERY_TIMEOUT_MIN,
     TIMER_DELIVERY_TIMEOUT_MAX,
-    "How long a firing waits for its target's ready gate before recording delivered: false. The body is never silently dropped.",
+    {
+      line: "How long a fired timer waits for its target to be ready for input.",
+      details: "After that it is recorded with delivered: false. The body is never silently dropped.",
+    },
   ],
   [
     "Duplicate window (ms)",
     "timerDedupeMs",
     TIMER_DEDUPE_MIN,
     TIMER_DEDUPE_MAX,
-    "An identical body to the same process inside this window is coalesced instead of typed again (timer_list shows coalesced_with). 0 disables it.",
+    {
+      line: "The same text for the same process within this time is typed only once. 0 = off.",
+      details: "timer_list shows such a timer with coalesced_with.",
+    },
   ],
   [
     "Fired-timer retention (h)",
     "timerRetentionHours",
     TIMER_RETENTION_HOURS_MIN,
     TIMER_RETENTION_HOURS_MAX,
-    "How long fired, cancelled and expired timers stay visible to timer_list(include_fired) with their delivery receipts.",
+    {
+      line: "How long finished timers stay listed.",
+      details:
+        "Fired, cancelled and expired timers stay visible to timer_list(include_fired) with their delivery receipts.",
+    },
   ],
 ];
 
@@ -87,8 +106,10 @@ export class TimersSection {
     this.element.className = "chappa-timers-section";
     const section = settingsSection(
       "TIMERS",
-      "Idle timers wake an agent once its output has been quiet for long enough. " +
-        "These set what counts as quiet and how a fired timer is delivered.",
+      {
+        line: "Idle timers wake an agent once a process has been quiet for long enough.",
+        details: "These set what counts as quiet and how a fired timer is delivered.",
+      },
     );
     for (const [label, key, min, max, why] of TIMER_SETTINGS) {
       const input = document.createElement("input");

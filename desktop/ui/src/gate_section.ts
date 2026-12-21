@@ -8,6 +8,7 @@
 // disabling, removing a key and changing the security-key requirement also
 // wait out a short countdown after the touch, with Cancel.
 
+import { FieldHelp, type HelpText } from "./field_help";
 import * as ipc from "./ipc";
 import { secureStatusCss } from "./security_palette";
 import {
@@ -21,7 +22,7 @@ import {
   withHold,
 } from "./touch_gate";
 import type { SetupChoice } from "./touch_gate";
-import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsRow, settingsSection } from "./settings_widgets";
+import { CHECKBOX_CSS, SELECT_CSS, SMALL_BTN_CSS, hint, settingsBlock, settingsGroup, settingsRow, settingsSection } from "./settings_widgets";
 
 /** The touch window choices (minutes; 0 = off). */
 export const WINDOW_CHOICES = [0, 1, 5, 10, 15] as const;
@@ -46,29 +47,48 @@ export const PIN_CHOICES = [
 /** What the PIN setting does, said for this platform. Pure. */
 export function pinText(platform: ipc.GateStatusDto["platform"] | undefined): string {
   const base =
-    "Everyday approvals (trusting a project, source or stack, acknowledging findings, approving a call, a job " +
-    "or a move) take a touch of the security key. Security changes (letting agents or jobs reach further: " +
-    "outside services, tool arguments, host jobs and folders, registries, model servers; sending changes to a " +
-    "reviewer endpoint; and changing this gate) also ask for the key's PIN, in the system's dialog. \"Always\" asks for the PIN every time; " +
-    "decisions approved with a touch only are then asked again. Going back to \"Only for security changes\" " +
-    "is itself a security change.";
-  if (platform === "windows") return `${base} Windows Hello always verifies you, whichever is chosen.`;
-  if (platform === "macos") return `${base} Touch ID always verifies you, whichever is chosen.`;
+    "Everyday approvals (trusting a project, source, stack or a folder's agent files, acknowledging findings, " +
+    "approving a push, a call, a job, a stack action or a move) take a touch of the security key.\n\n" +
+    "Security changes (letting agents or jobs reach further: outside services and their credentials, tool " +
+    "arguments, host jobs and folders, registries, model servers; the agent files settings; the reviewer's " +
+    "endpoint and policy; and changing this gate) also ask for the key's PIN, in the system's dialog.\n\n" +
+    "\"Always\" asks for the PIN every time; decisions approved with a touch only are then asked again. Going " +
+    "back to \"Only for security changes\" is itself a security change.";
+  if (platform === "windows") return `${base}\n\nWindows Hello always verifies you, whichever is chosen.`;
+  if (platform === "macos") return `${base}\n\nTouch ID always verifies you, whichever is chosen.`;
   if (platform === "linux")
-    return `${base} On Linux the app asks security keys for a touch only, so this setting does not change what you are asked.`;
+    return `${base}\n\nOn Linux the app asks security keys for a touch only, so this setting does not change what you are asked.`;
   return base;
 }
 
+/** The PIN row's help. On Linux the visible line says the setting changes
+ *  nothing there. Pure. */
+export function pinHelp(platform: ipc.GateStatusDto["platform"] | undefined): HelpText {
+  return {
+    line:
+      platform === "linux"
+        ? "Has no effect on Linux: security keys are asked for a touch only."
+        : "Without the PIN, whoever holds the key can approve everyday actions with a touch.",
+    details: pinText(platform),
+  };
+}
+
 /** The window's copy. */
-export const WINDOW_TEXT =
-  "After a touch, further destructive stack actions and person-only workflow moves you start in the app go " +
-  "through without another touch for this long, on stacks the app launched. An agent running as you can use an " +
-  "open window too. Never covers acknowledgements, trusting content or changing this gate.";
+export const WINDOW_HELP: HelpText = {
+  line: "After one touch, more actions go through without one. An agent running as you can use that.",
+  details:
+    "Covers further destructive stack actions and person-only workflow moves you start in the app, on stacks the " +
+    "app launched, for this long. Never covers acknowledgements, trusting content or changing this gate.",
+};
 
 /** The security-key requirement's copy. */
 export const REQUIRE_TEXT =
   "Windows Hello face recognition needs no deliberate act: a glance approves whatever dialog is open. A " +
   "security key needs a touch, so it is the stronger choice. When on, only security keys approve.";
+export const REQUIRE_HELP: HelpText = {
+  line: "Off: a glance at Windows Hello can approve whatever dialog is open. On: only a key's touch.",
+  details: REQUIRE_TEXT,
+};
 
 /** The platform's built-in authenticator, as people know it. Pure. */
 export function builtInName(platform: ipc.GateStatusDto["platform"] | undefined): string {
@@ -139,7 +159,7 @@ export class GateSection {
   private readonly windowSelect: HTMLSelectElement;
   private readonly requireBox: HTMLInputElement;
   private readonly pinSelect: HTMLSelectElement;
-  private readonly pinHint: HTMLElement | null;
+  private readonly pinHelp: FieldHelp;
   private readonly setUp: HTMLButtonElement;
   private readonly setUpAlt: HTMLButtonElement;
   private readonly addKey: HTMLButtonElement;
@@ -155,9 +175,13 @@ export class GateSection {
     this.element.className = "chappa-gate-section";
     const section = settingsSection(
       "SECURITY KEY",
-      "Trusting a project, stack or source, acknowledging findings, removing data or restoring over it, and " +
-        "letting agents pass a tool more arguments each need a confirmation by a registered security key or the " +
-        "system's own (Windows Hello, Touch ID).",
+      {
+        line: "Actions that matter need a touch of your security key, Windows Hello or Touch ID.",
+        details:
+          "Among them: trusting a project, stack, source or a folder's agent files, acknowledging findings, " +
+          "approving a push, removing data or restoring over it, and letting agents or jobs reach further (more " +
+          "arguments, services, folders or hosts).",
+      },
     );
     // The gate's state (on, off, Unprotected) and its errors are security
     // status lines: fixed palette, whatever the theme.
@@ -194,7 +218,6 @@ export class GateSection {
     buttons.append(this.setUp, this.setUpAlt, this.addKey, this.addKeyAlt, this.disable);
     section.card.appendChild(settingsBlock(this.status, this.unattested, this.keys, buttons, this.error, this.adminSlot));
 
-    this.controls = document.createElement("div");
     this.windowSelect = document.createElement("select");
     this.windowSelect.style.cssText = SELECT_CSS;
     this.windowSelect.dataset.role = "gateWindow";
@@ -205,15 +228,14 @@ export class GateSection {
       this.windowSelect.appendChild(o);
     }
     this.windowSelect.addEventListener("change", () => this.saveSettings(false));
-    this.controls.appendChild(settingsRow("Don't ask again for", this.windowSelect, WINDOW_TEXT));
+    const windowRow = settingsRow("Don't ask again for", this.windowSelect, WINDOW_HELP);
     this.requireBox = document.createElement("input");
     this.requireBox.type = "checkbox";
     this.requireBox.style.cssText = CHECKBOX_CSS;
     this.requireBox.dataset.role = "gateRequireKey";
     this.requireBox.addEventListener("change", () => this.saveSettings(true));
-    const requireRow = settingsRow(requireLabel(undefined), this.requireBox, REQUIRE_TEXT);
+    const requireRow = settingsRow(requireLabel(undefined), this.requireBox, REQUIRE_HELP);
     this.requireLabel = requireRow.querySelector("label");
-    this.controls.appendChild(requireRow);
     this.pinSelect = document.createElement("select");
     this.pinSelect.style.cssText = SELECT_CSS;
     this.pinSelect.dataset.role = "gatePin";
@@ -224,11 +246,11 @@ export class GateSection {
       this.pinSelect.appendChild(o);
     }
     this.pinSelect.addEventListener("change", () => this.saveSettings(false));
-    const pinRow = settingsRow("Ask for the PIN", this.pinSelect, pinText(undefined));
-    // The row's description: its text follows the platform once known.
-    this.pinHint = pinRow.querySelector<HTMLElement>(".chappa-settings-row-text > div");
-    if (this.pinHint) this.pinHint.dataset.pinText = "";
-    this.controls.appendChild(pinRow);
+    // Its text follows the platform once known.
+    this.pinHelp = new FieldHelp("Ask for the PIN", pinHelp(undefined));
+    this.pinHelp.element.dataset.pinText = "";
+    const pinRow = settingsRow("Ask for the PIN", this.pinSelect, this.pinHelp);
+    this.controls = settingsGroup(windowRow, requireRow, pinRow);
     section.card.appendChild(this.controls);
     section.card.appendChild(settingsBlock(hint(RESIDUAL_TEXT)));
     this.element.appendChild(section.element);
@@ -327,7 +349,7 @@ export class GateSection {
     this.windowSelect.value = String(s.touchWindowMinutes);
     this.requireBox.checked = s.requireSecurityKey;
     this.pinSelect.value = s.pinAlways ? "always" : "security-changes";
-    if (this.pinHint) this.pinHint.textContent = pinText(s.platform);
+    this.pinHelp.set(pinHelp(s.platform));
     this.keys.replaceChildren();
     for (const k of s.keys) {
       const row = document.createElement("div");

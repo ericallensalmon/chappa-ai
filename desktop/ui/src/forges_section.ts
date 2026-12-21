@@ -106,8 +106,12 @@ export class ForgesSection {
     this.api = opts.api ?? realForgesApi;
     const section = settingsSection(
       "FORGES",
-      "Pull request pages read from these hosts. The app signs in with the forge's command-line login or a personal " +
-        "access token kept in the system keychain; tokens go only to their own host and never to agents.",
+      {
+        line: "The hosts pull request pages read from.",
+        details:
+          "The app signs in with the forge's command-line login or a personal access token kept in the system " +
+          "keychain; tokens go only to their own host and never to agents.",
+      },
     );
     this.element = section.element;
     this.element.dataset.role = "forges";

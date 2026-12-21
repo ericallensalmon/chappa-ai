@@ -128,9 +128,12 @@ export class SecuritySection {
     this.element.appendChild(this.gate.element);
     const section = settingsSection(
       "SECRETS",
-      "Before an agent launches, the folder it will work in is scanned for credentials — tracked and " +
-        "untracked files, ignored ones named like credential files (.env, keys), not build output; " +
-        "values never shown. A finding names the file and the rule.",
+      {
+        line: "The folder an agent will work in is scanned for credentials before it launches.",
+        details:
+          "Scanned: tracked and untracked files, and ignored ones named like credential files (.env, keys); not " +
+          "build output. A finding names the file and the rule; values are never shown.",
+      },
     );
 
     this.switchSelect = document.createElement("select");
@@ -173,8 +176,12 @@ export class SecuritySection {
       settingsRow(
         "When something is found",
         this.policySelect,
-        "Blocking refuses the launch and offers to acknowledge the finding into the project's local baseline " +
-          "(.work/, never committed). Warning launches anyway and raises a notification.",
+        {
+          line: "Block stops the launch. Warn launches anyway: the agent can read what was found.",
+          details:
+            "Blocking offers to acknowledge the finding into the project's local baseline (.work/, never " +
+            "committed). Warning raises a notification.",
+        },
       ),
     );
 
@@ -208,10 +215,15 @@ export class SecuritySection {
     const configRow = settingsRow(
       "gitleaks config",
       this.configInput,
-      "Every scan uses gitleaks' default rules plus rules for passwords, tokens and keys written inline in commands; " +
-        "a config named here is added to them (its rules added, its allowlists applied on top), never in place of them. " +
-        "A .gitleaks.toml or .gitleaksignore inside a scanned folder is never used. " +
-        "A project or the workspace file keeps its own config through secretScan: { config: <path> }, trusted like a command; it is added on top of this one.",
+      {
+        line: "Adds a config's rules to the built-in ones. Its allowlists can hide findings.",
+        details:
+          "Every scan uses gitleaks' default rules plus rules for passwords, tokens and keys written inline in " +
+          "commands; a config named here is added to them (its rules added, its allowlists applied on top), never " +
+          "in place of them. A .gitleaks.toml or .gitleaksignore inside a scanned folder is never used.\n\n" +
+          "A project or the workspace file keeps its own config through secretScan: { config: <path> }, trusted " +
+          "like a command; it is added on top of this one.",
+      },
     );
     this.configHint = document.createElement("div");
     this.configHint.className = "chappa-security-config-hint";
