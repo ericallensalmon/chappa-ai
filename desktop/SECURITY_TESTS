@@ -1230,6 +1230,19 @@ a_password_in_a_git_remote_is_masked_and_code_is_not
 real_git_worktrees_and_submodules_are_read_without_findings
 a_planted_git_hook_or_fsmonitor_asks_again
 a_push_approval_never_trusts_a_git_hook_of_the_clone
+a_push_approval_trusts_only_the_git_config_the_review_shows
+# The exception for plain git config is off by default and needs the key; on,
+# everything but a config that only describes the repository still asks.
+the_plain_git_config_exception_needs_the_key_and_ends_when_turned_off
+a_plain_git_config_is_left_out_only_with_the_exception
+with_the_git_config_exception_a_hook_still_asks
+with_the_git_config_exception_a_command_running_key_still_asks
+with_the_git_config_exception_an_include_still_asks
+with_the_git_config_exception_a_redirect_still_asks
+with_the_git_config_exception_driver_attributes_still_ask
+with_the_git_config_exception_an_unknown_setting_still_asks
+with_the_git_config_exception_an_unreadable_config_still_asks
+with_the_git_config_exception_a_remote_address_that_can_run_code_still_asks
 # A contained agent's change that touches auto-run files or CI workflows is
 # named at the top of its push review.
 auto_run_paths_are_recognised_in_a_change
@@ -1622,6 +1635,7 @@ the prompt shows each settings hook and each rules file's text in full
 a resume, a drafted reply or a source launch refused for agent files asks, and runs once more only on Trust
 a long instruction file shown whole is folded after its first lines; changed lines never are
 the agent files exceptions are off by default, and one stored without the key's approval shows off
+a push that trusts the worktree's git config shows that config on the page
 Cancel on a running agent files check cancels exactly that folder's check, and a finished check's row goes
 a nested repository's instruction files are shown under its path, after the folder's own
 the check's time limit shows the built-in one unless the key approved the stored one

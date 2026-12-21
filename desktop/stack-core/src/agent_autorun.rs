@@ -429,6 +429,10 @@ pub struct Options<'a> {
     /// file ([`LOCAL_SETTINGS`]) the repository does not track are left
     /// out. Off unless the person turned it on.
     pub exempt_untracked_local_lists: bool,
+    /// The person's exception: a repository's git config whose every
+    /// setting only describes the repository is left out. Off unless the
+    /// person turned it on.
+    pub exempt_plain_git_config: bool,
     /// Whether a path (relative to the repository's top, `/` separators) is
     /// tracked. `None`: the repository's index is read ([`tracked_in_index`]).
     pub tracked: Option<&'a dyn Fn(&str) -> bool>,

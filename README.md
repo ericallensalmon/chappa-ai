@@ -861,7 +861,12 @@ exactly it (through the security key); any change asks again.
   Any change to a repository's config asks again, a new remote or a
   tracked branch included. A hooks folder or an include outside the
   repository is named as not covered. Your own global git config is yours
-  and does not ask.
+  and does not ask. If plain config changes ask too often, Settings ▸
+  Security ▸ Agent files has a switch for them (off by default, turning it
+  on needs your security key): it leaves out a config whose every setting
+  only describes the repository, such as remotes on a server and tracked
+  branches. Hooks, commands, includes, redirects and settings the app does
+  not know still ask.
 - **It has a time limit, and fails closed.** A check that takes longer than
   the limit (30 seconds by default; Settings ▸ Security ▸ Agent files, any
   other value needs your security key) refuses the folder, never trusts

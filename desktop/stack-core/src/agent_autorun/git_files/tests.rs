@@ -337,7 +337,12 @@ fn submodule_nested_and_bare_shaped_repositories_are_in_the_agent_set() {
     write(&repo, "alias/HEAD", "ref: refs/heads/main\n");
     write(&repo, "alias/commondir", "../data\n");
     let mut last = set_of(&repo);
-    assert!(last.findings().is_empty(), "{:?}", last.findings());
+    // Only the folder that takes its config from another is a finding.
+    assert_eq!(last.findings().len(), 1, "{:?}", last.findings());
+    assert!(found(
+        &last,
+        &["alias/commondir takes the config and hooks"]
+    ));
     for config in [
         ".git/modules/sub/config",
         "clones/a/.git/config",
@@ -536,4 +541,213 @@ fn real_git_worktrees_and_submodules_are_read_without_findings() {
     assert!(git(&repo, &["config", "extensions.worktreeConfig", "true"]));
     assert!(git(&wt, &["config", "--worktree", "core.fsmonitor", "x"]));
     assert!(found(&set_of(&wt), &["config.worktree", "core.fsmonitor"]));
+}
+
+// ---- the exception for plain git config --------------------------------------
+
+const ORIGIN: &str = "[remote \"origin\"]\n\turl = https://example.test/a.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n";
+
+/// The set with the person's exception on.
+fn excepted(root: &Path) -> AutorunSet {
+    AutorunSet::collect_with(
+        &[root.to_path_buf()],
+        &Options {
+            exempt_plain_git_config: true,
+            ..Options::default()
+        },
+    )
+}
+
+/// With the exception on, a plain repository plus `text` in its config asks.
+fn config_still_asks(text: &str) {
+    let (_tmp, repo) = repository();
+    write(&repo, ".git/config", &format!("{PLAIN}{ORIGIN}"));
+    assert!(excepted(&repo).is_empty(), "the plain config is left out");
+    write(&repo, ".git/config", &format!("{PLAIN}{ORIGIN}{text}"));
+    let set = excepted(&repo);
+    assert!(!set.is_empty(), "left out: {text}");
+    assert!(keys(&set).contains(&".git/config"), "{text}");
+    write(
+        &repo,
+        ".git/config",
+        &format!("{PLAIN}{ORIGIN}{text}\n# x\n"),
+    );
+    assert_ne!(excepted(&repo).hash(), set.hash(), "{text}");
+}
+
+#[test]
+fn a_plain_git_config_is_left_out_only_with_the_exception() {
+    let (_tmp, repo) = repository();
+    assert!(!set_of(&repo).is_empty(), "off, it asks the first time");
+    assert!(excepted(&repo).is_empty());
+    let before = set_of(&repo).hash();
+    write(&repo, ".git/config", &format!("{PLAIN}{ORIGIN}"));
+    assert_ne!(set_of(&repo).hash(), before, "off, it asks on a change");
+    assert!(excepted(&repo).is_empty());
+    for address in [
+        "ssh://git@example.test:22/a.git",
+        "git@example.test:a/b.git",
+    ] {
+        write(
+            &repo,
+            ".git/config",
+            &format!("[remote \"o\"]\nurl = {address}\n"),
+        );
+        assert!(excepted(&repo).is_empty(), "{address}");
+    }
+}
+
+#[test]
+fn with_the_git_config_exception_a_hook_still_asks() {
+    let (_tmp, repo) = repository();
+    write(&repo, ".git/hooks/pre-push", "x\n");
+    let set = excepted(&repo);
+    assert_eq!(keys(&set), [".git/hooks/pre-push"]);
+    write(&repo, ".git/hooks/pre-push", "y\n");
+    assert_ne!(excepted(&repo).hash(), set.hash());
+}
+
+#[test]
+fn with_the_git_config_exception_a_command_running_key_still_asks() {
+    for text in [
+        "[core]\nfsmonitor = x\n",
+        "[core]\nsshCommand = x\n",
+        "[core]\npager = x\n",
+        "[core]\neditor = x\n",
+        "[core]\naskPass = x\n",
+        "[credential]\nhelper = x\n",
+        "[credential \"https://example.test\"]\nusername = x\n",
+        "[filter \"a\"]\nprocess = x\n",
+        "[diff \"a\"]\ntextconv = x\n",
+        "[merge \"a\"]\ndriver = x\n",
+        "[gpg]\nprogram = x\n",
+        "[sequence]\neditor = x\n",
+        "[alias]\nst = !x\n",
+        "[uploadpack]\npackObjectsHook = x\n",
+        "[protocol \"ext\"]\nallow = always\n",
+        "[submodule \"a\"]\nupdate = !x\n",
+        "[remote \"origin\"]\nuploadpack = x\n",
+        "[remote \"origin\"]\nreceivepack = x\n",
+        "[remote \"origin\"]\nvcs = x\n",
+        "[remote \"origin\"]\nproxy = x\n",
+        "[url \"ext::x\"]\ninsteadOf = https://example.test/\n",
+        "[url \"https://b.test/\"]\ninsteadOf = https://example.test/\n",
+        "[branch \"main\"]\nmergeOptions = -s x\n",
+    ] {
+        config_still_asks(text);
+    }
+}
+
+#[test]
+fn with_the_git_config_exception_an_include_still_asks() {
+    for text in [
+        "[include]\npath = more.cfg\n",
+        "[include]\npath = ../../elsewhere.cfg\n",
+        "[includeIf \"onbranch:main\"]\npath = more.cfg\n",
+    ] {
+        config_still_asks(text);
+    }
+    // What a config includes counts even when it is plain itself.
+    let (_tmp, repo) = repository();
+    write(&repo, ".git/config", "[include]\npath = more.cfg\n");
+    write(&repo, ".git/more.cfg", PLAIN);
+    assert_eq!(keys(&excepted(&repo)), [".git/config", ".git/more.cfg"]);
+}
+
+#[test]
+fn with_the_git_config_exception_a_redirect_still_asks() {
+    config_still_asks("[core]\nhooksPath = x\n");
+    config_still_asks("[core]\nworktree = ../..\n");
+    config_still_asks("[core]\nattributesFile = x\n");
+    // A `.git` that names a folder which does not belong to it.
+    let (tmp, repo) = repository();
+    let other = std::fs::canonicalize(tmp.path()).unwrap().join("other");
+    write(&other, ".git", "gitdir: ../repo/.git\n");
+    let set = excepted(&other);
+    assert!(keys(&set).contains(&".git"), "{:?}", keys(&set));
+    assert!(found(&set, &["does not name this folder back"]));
+    // Led to another folder that reads the same: still a change.
+    git_folder(&tmp.path().join("twin"));
+    write(&other, ".git", "gitdir: ../twin\n");
+    assert_ne!(excepted(&other).hash(), set.hash());
+    // A git folder that takes its config from another.
+    write(&repo, ".git/commondir", "../../twin\n");
+    let set = excepted(&repo);
+    assert!(keys(&set).contains(&".git/commondir"), "{:?}", keys(&set));
+    assert!(found(&set, &["takes the config and hooks from", "twin"]));
+}
+
+#[test]
+fn with_the_git_config_exception_driver_attributes_still_ask() {
+    for file in [
+        ".gitattributes",
+        "src/.gitattributes",
+        ".git/info/attributes",
+    ] {
+        let (_tmp, repo) = repository();
+        write(&repo, file, "*.txt filter=x\n");
+        let set = excepted(&repo);
+        assert_eq!(keys(&set), [file]);
+        write(&repo, file, "*.txt filter=y\n");
+        assert_ne!(excepted(&repo).hash(), set.hash(), "{file}");
+    }
+}
+
+#[test]
+fn with_the_git_config_exception_an_unknown_setting_still_asks() {
+    for text in [
+        "[future]\nkey = x\n",
+        "[core]\nfuture = true\n",
+        "[remote \"origin\"]\nfuture = x\n",
+        // A known name in a section it does not belong to, or with a value
+        // that is not one of its own.
+        "[core \"a\"]\nbare = false\n",
+        "[core]\nautocrlf = x\n",
+        "[extensions]\nobjectFormat = x\n",
+        "[core]\nsymlinks = true\n",
+    ] {
+        config_still_asks(text);
+    }
+}
+
+#[test]
+fn with_the_git_config_exception_an_unreadable_config_still_asks() {
+    config_still_asks("[core\nbare = false\n");
+    config_still_asks("[core]\nbare\u{0} = false\n");
+    let (_tmp, repo) = repository();
+    std::fs::write(repo.join(".git/config"), b"[core]\nbare = false # \xff\n").unwrap();
+    assert!(!excepted(&repo).is_empty());
+    // One worktree's own config counts by itself.
+    write(&repo, ".git/config", PLAIN);
+    write(&repo, ".git/config.worktree", "[core]\nfsmonitor = x\n");
+    assert_eq!(keys(&excepted(&repo)), [".git/config.worktree"]);
+}
+
+/// A remote's address decides, not only its key: one that runs a helper, or
+/// names a folder on this machine (whose hooks a push runs), asks.
+#[test]
+fn with_the_git_config_exception_a_remote_address_that_can_run_code_still_asks() {
+    for address in [
+        "ext::sh -c x",
+        "helper::https://example.test/a",
+        "../evil",
+        "/srv/evil",
+        "evil",
+        "C:/evil",
+        "file:///srv/evil",
+        "git://example.test/a",
+        "ssh://-oProxyCommand=x/a",
+        "-oProxyCommand=x:a",
+        "example.test:-x",
+        "//host/share",
+    ] {
+        config_still_asks(&format!("[remote \"b\"]\nurl = {address}\n"));
+        config_still_asks(&format!("[remote \"origin\"]\npushurl = {address}\n"));
+        config_still_asks(&format!("[submodule \"b\"]\nurl = {address}\n"));
+        // A branch's remote may be an address itself.
+        config_still_asks(&format!("[branch \"b\"]\nremote = {address}\n"));
+    }
+    // A remote without an address is read as a folder of that name.
+    config_still_asks("[remote \"b\"]\nfetch = +refs/heads/*:refs/remotes/b/*\n");
+    config_still_asks("[submodule \"../b\"]\nurl = https://example.test/b\n");
 }

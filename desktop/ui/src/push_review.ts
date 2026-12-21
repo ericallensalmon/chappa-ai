@@ -98,6 +98,10 @@ export const TRUSTS_AGENT_FILES =
   "Commit and push also trusts the agent files this change holds (instructions, settings, commands, skills) for agents " +
   "started in this worktree, exactly as pushed: a later change to them asks again.";
 
+/** What the page says above the git config that trust covers too. */
+export const TRUSTS_GIT_FILES =
+  "It also trusts this worktree's git config as it is now, which is not part of the change (credentials are masked):";
+
 /** A patch line's kind, for its colour. */
 export function lineKind(line: string): "add" | "del" | "hunk" | "meta" | "ctx" {
   if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) {
@@ -289,6 +293,15 @@ export class PushReviewPage {
     if (r.trustsAgentFiles) {
       const trusts = el("div", "chappa-pr-autorun", TRUSTS_AGENT_FILES);
       trusts.dataset.role = "trustsAgentFiles";
+      if (r.trustsGitFiles?.length) {
+        const git = el("div", "", TRUSTS_GIT_FILES);
+        git.dataset.role = "trustsGitFiles";
+        for (const f of r.trustsGitFiles) {
+          git.appendChild(el("div", "chappa-pr-autorun-path", visibleText(f.file)));
+          git.appendChild(el("pre", "chappa-pr-patch", f.text.split("\n").map((l) => visibleText(l)).join("\n")));
+        }
+        trusts.appendChild(git);
+      }
       this.body.appendChild(trusts);
     }
 

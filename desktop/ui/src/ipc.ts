@@ -3635,6 +3635,9 @@ export interface PushReviewDto {
   /** Approving the push also trusts the agent files the change holds, for
    *  agents started in the worktree. */
   trustsAgentFiles?: boolean;
+  /** The worktree's git config files that trust covers too, though the
+   *  change does not hold them (credentials masked). */
+  trustsGitFiles?: { file: string; text: string }[];
   patchLines: number;
   pageLines: number;
 }
@@ -3737,6 +3740,8 @@ export interface AgentFilesExemptionsDto {
   /** The permission lists of an untracked local agent settings file are
    *  left out. */
   untrackedLocalLists: boolean;
+  /** A git config that only describes the repository is left out. */
+  plainGitConfig: boolean;
 }
 
 export interface AgentFilesExemptionsStateDto {

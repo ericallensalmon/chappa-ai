@@ -392,6 +392,7 @@ describe("a setting that loosens security says so on the visible line", () => {
     expect(lineOf("[data-setting=secretScanPolicy]")).toMatch(/can read what was found/);
     expect(lineOf("[data-setting=secretScanConfig]")).toMatch(/can hide findings/);
     expect(lineOf("[data-exception=untrackedLocalLists]")).toMatch(/without asking/);
+    expect(lineOf("[data-exception=plainGitConfig]")).toMatch(/without asking/);
     expect(lineOf("[data-role=gateWindow]")).toMatch(/agent running as you can use that/);
     expect(lineOf("[data-role=gateRequireKey]")).toMatch(/can approve whatever dialog is open/);
     expect(lineOf("[data-field=reviewerEnabled]")).toMatch(/changes are sent to the endpoint/);

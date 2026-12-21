@@ -28,6 +28,11 @@
 //! it. The person's own global and system config is theirs and is not read
 //! here.
 //!
+//! With the person's exception on ([`Options::exempt_plain_git_config`]) a
+//! repository's config file is left out while every setting in it only
+//! describes the repository ([`git_config::is_plain_config`]) and it is the
+//! file git finds there without being led elsewhere. Nothing else is.
+//!
 //! Only files are read. git itself is never asked: it would act on the very
 //! config being checked.
 
@@ -36,7 +41,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::git_config::{self, Entry};
 use super::{
-    key_from, read_file, rel_parts, AutorunCommand, AutorunSet, FileKind, Options, Read, DIR_DEPTH,
+    key_from, read_file, rel_parts, sha256_hex, AutorunCommand, AutorunSet, ConfigFile,
+    ConfigState, FileKind, Options, Read, DIR_DEPTH,
 };
 use crate::git::{check_worktree_link, linked_git_dir, plain};
 
@@ -75,6 +81,20 @@ fn settle(path: &Path) -> PathBuf {
         }
     }
     folded
+}
+
+/// Whether the config file at `path` is there, is no link, and holds only
+/// settings that describe the repository. One that cannot be read is not.
+fn is_plain_file(path: &Path) -> bool {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    match read_file(path) {
+        Ok(Read::Bytes(b)) => {
+            !b.contains(&0) && std::str::from_utf8(&b).is_ok_and(git_config::is_plain_text)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `dir` has the shape of a git folder: a `HEAD`, and the `objects`
@@ -146,6 +166,9 @@ struct Repo<'a> {
     common: PathBuf,
     /// The key of its git folder.
     base: String,
+    /// Git is led to it, or to its config, in a way git itself does not set
+    /// up: its config is never left out.
+    redirected: bool,
 }
 
 impl Repo<'_> {
@@ -204,6 +227,8 @@ struct Seen {
     files: BTreeMap<PathBuf, Covered>,
     /// The git folders covered, with the folder each was found from.
     repos: BTreeSet<(PathBuf, PathBuf)>,
+    /// [`Options::exempt_plain_git_config`].
+    exempt_plain: bool,
 }
 
 impl AutorunSet {
@@ -241,7 +266,10 @@ impl AutorunSet {
         // as that submodule's rather than as one on its own.
         repos.sort();
         repos.sort_by_key(|r| std::fs::symlink_metadata(r.join(".git")).is_err());
-        let mut seen = Seen::default();
+        let mut seen = Seen {
+            exempt_plain: opts.exempt_plain_git_config,
+            ..Seen::default()
+        };
         for folder in folders {
             let level = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
             let root = if level.starts_with(top) {
@@ -285,7 +313,16 @@ impl AutorunSet {
             self.add_linked(seen, start, root, level, base, &meta, opts);
         }
         if git_shaped(level) && !seen.repos.iter().any(|(g, _)| g == level) {
-            self.add_repo(seen, start, root, level, level.to_path_buf(), here, false);
+            self.add_repo(
+                seen,
+                start,
+                root,
+                level,
+                level.to_path_buf(),
+                here,
+                false,
+                false,
+            );
         }
     }
 
@@ -333,19 +370,21 @@ impl AutorunSet {
         let Ok(git_dir) = std::fs::canonicalize(&named) else {
             return;
         };
-        let shown = plain(git_dir.clone());
-        if meta.file_type().is_symlink() {
-            self.finding(&base, format!("is a link to {}", shown.display()));
+        let shown = plain(git_dir.clone()).display().to_string();
+        let what = if meta.file_type().is_symlink() {
+            Some(format!("is a link to {shown}"))
         } else if meta.is_file() && !names_back(&git_dir, level) {
-            self.finding(
-                &base,
-                format!(
-                    "names the git folder {}, which does not name this folder back",
-                    shown.display()
-                ),
-            );
+            Some(format!(
+                "names the git folder {shown}, which does not name this folder back"
+            ))
+        } else {
+            None
+        };
+        let redirected = what.is_some();
+        if let Some(what) = what {
+            self.add_redirect(&base, &level.join(".git"), &shown, what);
         }
-        self.add_repo(seen, start, root, level, git_dir, base, true);
+        self.add_repo(seen, start, root, level, git_dir, base, true, redirected);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -358,6 +397,7 @@ impl AutorunSet {
         git_dir: PathBuf,
         base: String,
         has_work_tree: bool,
+        mut redirected: bool,
     ) {
         if self.refusal.is_some() || !seen.repos.insert((git_dir.clone(), level.to_path_buf())) {
             return;
@@ -372,6 +412,19 @@ impl AutorunSet {
             Ok(text) => settle(&git_dir.join(text.trim())),
             Err(_) => git_dir.clone(),
         };
+        // Git writes a `commondir` only for a linked worktree, whose git
+        // folder lies in the common one.
+        if common != git_dir && git_dir.parent() != Some(common.join("worktrees").as_path()) {
+            let key = if base.is_empty() {
+                "commondir".to_owned()
+            } else {
+                format!("{base}/commondir")
+            };
+            let shown = plain(common.clone()).display().to_string();
+            let what = format!("takes the config and hooks from {shown}");
+            self.add_redirect(&key, &git_dir.join("commondir"), &shown, what);
+            redirected = true;
+        }
         let repo = Repo {
             start,
             root,
@@ -380,6 +433,7 @@ impl AutorunSet {
             git_dir,
             common,
             base,
+            redirected,
         };
         let before = self.git_keys.clone();
 
@@ -429,6 +483,27 @@ impl AutorunSet {
                 }
             }
         }
+    }
+
+    /// Something that leads git to another folder (`target`): covered by
+    /// where it leads, and a finding.
+    fn add_redirect(&mut self, key: &str, path: &Path, target: &str, what: String) {
+        self.finding(key, what);
+        let text = format!("{target}\n");
+        self.configs.insert(
+            key.to_owned(),
+            ConfigFile {
+                kind: FileKind::GitConfig,
+                state: ConfigState::Link {
+                    target: target.to_owned(),
+                    sha256: sha256_hex(text.as_bytes()),
+                    bytes: text.len() as u64,
+                },
+                path: path.to_path_buf(),
+                text: Some(text),
+            },
+        );
+        self.git_keys.insert(key.to_owned());
     }
 
     /// Something the prompt warns about.
@@ -498,6 +573,9 @@ impl AutorunSet {
             if !read.insert(settle(&path)) {
                 continue;
             }
+            if seen.exempt_plain && depth == 0 && !repo.redirected && is_plain_file(&path) {
+                continue;
+            }
             let Some((key, text)) = self.add_git_file(seen, repo, &path, FileKind::GitConfig)
             else {
                 continue;
@@ -507,6 +585,9 @@ impl AutorunSet {
                 continue;
             };
             let (found, stopped) = git_config::parse(&text);
+            if !git_config::is_plain_config(&found) {
+                self.git_extra = true;
+            }
             if let Some(why) = stopped {
                 self.finding(
                     &key,
@@ -534,8 +615,6 @@ impl AutorunSet {
                             self.commands.push(command);
                         }
                     }
-                } else if !git_config::is_plain(&e) {
-                    self.git_extra = true;
                 }
                 entries.push((key.clone(), e));
             }

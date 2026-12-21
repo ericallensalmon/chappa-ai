@@ -281,35 +281,106 @@ pub fn finding(e: &Entry) -> Option<Finding> {
     }
 }
 
-/// Entries that only describe the repository, as git and hosting tools
-/// write them: they run nothing and name no file. Used only to tell whether
-/// a repository's git files hold nothing a person has to look at; they are
-/// covered like any other. Whatever is not listed is not plain.
-pub fn is_plain(e: &Entry) -> bool {
-    if e.value().contains("::") {
-        return false;
-    }
-    match e.section.as_str() {
-        "core" => matches!(
-            e.name.as_str(),
-            "repositoryformatversion"
-                | "filemode"
-                | "bare"
-                | "logallrefupdates"
-                | "symlinks"
-                | "ignorecase"
-                | "precomposeunicode"
-                | "autocrlf"
-                | "eol"
-                | "longpaths"
-        ),
-        "branch" => matches!(e.name.as_str(), "remote" | "merge" | "rebase"),
-        "remote" => matches!(e.name.as_str(), "url" | "pushurl" | "fetch"),
-        "submodule" => matches!(e.name.as_str(), "url" | "active"),
-        "user" => matches!(e.name.as_str(), "name" | "email"),
-        "extensions" => matches!(e.name.as_str(), "worktreeconfig" | "objectformat"),
+/// Whether every entry of a config file only describes the repository, as
+/// git and hosting tools write it: it runs nothing, names no file and leads
+/// git to no program. The one list of such settings, for a push's approval
+/// and for the person's exception; whatever is not on it, or has a value
+/// not expected there, is not plain.
+///
+/// A remote counts by its value too: only `https`, `http` and `ssh`
+/// addresses. A helper address (`ext::`) runs a program, and a folder on
+/// this machine runs that repository's hooks on a push. A remote with no
+/// address, and a branch's remote that is not one of the file's, are read by
+/// git as such a folder.
+pub fn is_plain_config(entries: &[Entry]) -> bool {
+    let addressed = |remote: &str| {
+        entries
+            .iter()
+            .any(|e| e.section == "remote" && e.name == "url" && e.sub.as_deref() == Some(remote))
+    };
+    entries.iter().all(|e| {
+        is_plain(e)
+            && match e.section.as_str() {
+                "remote" => e.sub.as_deref().is_some_and(addressed),
+                "branch" if e.name == "remote" => e.value() == "." || addressed(e.value()),
+                _ => true,
+            }
+    })
+}
+
+/// [`is_plain_config`] of a config text; one that does not read is not.
+pub fn is_plain_text(text: &str) -> bool {
+    let (entries, stopped) = parse(text);
+    stopped.is_none() && is_plain_config(&entries)
+}
+
+fn is_plain(e: &Entry) -> bool {
+    let value = e.value();
+    let one_of = |words: &[&str]| words.iter().any(|w| value.eq_ignore_ascii_case(w));
+    let off = one_of(&["false", "no", "off", "0"]);
+    let switch = e.value.is_none() || off || one_of(&["true", "yes", "on", "1"]);
+    match (e.section.as_str(), e.sub.as_deref(), e.name.as_str()) {
+        ("core", None, "repositoryformatversion") => one_of(&["0", "1"]),
+        ("core", None, "filemode" | "bare" | "ignorecase" | "precomposeunicode" | "longpaths") => {
+            switch
+        }
+        // Git writes it only to turn links off.
+        ("core", None, "symlinks") => off,
+        ("core", None, "logallrefupdates") => switch || one_of(&["always"]),
+        ("core", None, "autocrlf") => switch || one_of(&["input"]),
+        ("core", None, "eol") => one_of(&["lf", "crlf", "native"]),
+        ("branch", Some(_), "remote") => true,
+        ("branch", Some(_), "merge") => value.starts_with("refs/"),
+        ("branch", Some(_), "rebase") => switch || one_of(&["merges"]),
+        // Notes hosting tools keep there; git does not read them.
+        ("branch", Some(_), "vscode-merge-base" | "gh-merge-base" | "github-pr-owner-number")
+        | ("remote", Some(_), "gh-resolved") => true,
+        ("remote", Some(_), "url" | "pushurl") => is_plain_address(value),
+        ("remote", Some(_), "fetch") => value.trim_start_matches(['+', '^']).starts_with("refs/"),
+        ("submodule", Some(name), "url") => !name.contains("..") && is_plain_address(value),
+        ("submodule", Some(name), "active") => !name.contains("..") && switch,
+        ("user", None, "name" | "email") => true,
+        ("extensions", None, "worktreeconfig") => switch,
+        ("extensions", None, "objectformat") => one_of(&["sha1", "sha256"]),
         _ => false,
     }
+}
+
+/// Whether a remote's address is on a server git reaches itself: `https`,
+/// `http`, `ssh` or `user@host:path`. Everything else (a helper address, a
+/// folder on this machine, an address shaped like an option) is not.
+fn is_plain_address(address: &str) -> bool {
+    if address.contains("::") || address.contains('\\') {
+        return false;
+    }
+    if address.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let word = |s: &str, more: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+    };
+    let (authority, port) = match address.split_once("://") {
+        Some((scheme, rest)) => {
+            if !["https", "http", "ssh"].contains(&scheme) {
+                return false;
+            }
+            (rest.split('/').next().unwrap_or(""), true)
+        }
+        None => match address.split_once(':') {
+            // One letter before the `:` is a drive.
+            Some((host, path)) if host.len() > 1 && !path.is_empty() && !path.starts_with('-') => {
+                (host, false)
+            }
+            _ => return false,
+        },
+    };
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, authority),
+    };
+    user.is_none_or(|u| word(u, "._~%+:=-")) && word(host, if port { ".-:" } else { ".-" })
 }
 
 /// Whether an attributes text binds files to a filter, diff or merge

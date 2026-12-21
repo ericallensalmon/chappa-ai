@@ -31,7 +31,21 @@ export const AGENT_FILES_EXCEPTIONS: readonly AgentFilesException[] = [
         "(where an agent records your \"always allow\" answers). Everything else in that file still asks.",
     },
   },
+  {
+    key: "plainGitConfig",
+    label: "Don't ask again for ordinary git config changes",
+    help: {
+      line: "Agents then start without asking after a new remote or a tracked branch. Needs your security key.",
+      details:
+        "Leaves a repository's git config out while every setting in it only describes the repository: its remotes " +
+        "on https, http or ssh servers, its branches, your name and email. A program that can write there could then " +
+        "point a remote at another server without you being asked. Git hooks, settings that run a command, includes, " +
+        "redirects, and any setting the app does not know still ask.",
+    },
+  },
 ];
+
+const ALL_OFF: ipc.AgentFilesExemptionsDto = { untrackedLocalLists: false, plainGitConfig: false };
 
 export interface AgentFilesSettingsApi {
   get(): Promise<ipc.AgentFilesExemptionsStateDto>;
@@ -54,7 +68,7 @@ export class AgentFilesSettings {
   readonly element: HTMLDivElement;
   private readonly api: AgentFilesSettingsApi;
   private readonly boxes = new Map<keyof ipc.AgentFilesExemptionsDto, HTMLInputElement>();
-  private effective: ipc.AgentFilesExemptionsDto = { untrackedLocalLists: false };
+  private effective: ipc.AgentFilesExemptionsDto = { ...ALL_OFF };
   private readonly note: HTMLDivElement;
   private readonly walkApi: AgentFilesWalkApi;
   private readonly limit: HTMLInputElement;
@@ -154,7 +168,7 @@ export class AgentFilesSettings {
   }
 
   private show(state: ipc.AgentFilesExemptionsStateDto | null): void {
-    this.effective = state ? { ...state.effective } : { untrackedLocalLists: false };
+    this.effective = state ? { ...state.effective } : { ...ALL_OFF };
     for (const [key, box] of this.boxes) box.checked = this.effective[key];
     const unapproved = state ? AGENT_FILES_EXCEPTIONS.filter((ex) => state.stored[ex.key] && !state.effective[ex.key]) : [];
     this.note.textContent = unapproved.length

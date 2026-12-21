@@ -120,24 +120,55 @@ pub struct Exemptions {
     /// not track (where an agent records the person's "always allow"
     /// answers) are left out of the hash.
     pub untracked_local_lists: bool,
+    /// A repository's git config is left out while every setting in it only
+    /// describes the repository. A hook, a setting that runs a command, an
+    /// include, a redirect and any setting not known to be plain still ask.
+    pub plain_git_config: bool,
+}
+
+/// One of [`Exemptions`]. Each has a grant of its own, so turning one off
+/// leaves the other as the person approved it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exemption {
+    UntrackedLocalLists,
+    PlainGitConfig,
+}
+
+impl Exemption {
+    pub const ALL: [Exemption; 2] = [Exemption::UntrackedLocalLists, Exemption::PlainGitConfig];
+
+    /// What a grant for turning it on covers.
+    pub fn hash(self) -> String {
+        let name = match self {
+            Exemption::UntrackedLocalLists => "untrackedLocalLists",
+            Exemption::PlainGitConfig => "plainGitConfig",
+        };
+        let value = BTreeMap::from([(name, true)]);
+        crate::touch_gate::content_hash(&("agent-files-exemptions", value))
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Exemption::UntrackedLocalLists => {
+                "Don't ask about allow/deny edits in untracked local agent settings"
+            }
+            Exemption::PlainGitConfig => "Don't ask again for ordinary git config changes",
+        }
+    }
 }
 
 impl Exemptions {
-    /// What a grant for this value covers.
-    pub fn hash(&self) -> String {
-        crate::touch_gate::content_hash(&("agent-files-exemptions", self))
+    pub fn has(&self, one: Exemption) -> bool {
+        match one {
+            Exemption::UntrackedLocalLists => self.untracked_local_lists,
+            Exemption::PlainGitConfig => self.plain_git_config,
+        }
     }
 
-    /// Whether `self` lets through something `other` does not.
-    pub fn loosens(&self, other: &Exemptions) -> bool {
-        self.untracked_local_lists && !other.untracked_local_lists
-    }
-
-    fn words(&self) -> String {
-        if self.untracked_local_lists {
-            "Don't ask about allow/deny edits in untracked local agent settings".to_owned()
-        } else {
-            "Ask about every agent file change".to_owned()
+    fn of(on: impl Fn(Exemption) -> bool) -> Exemptions {
+        Exemptions {
+            untracked_local_lists: on(Exemption::UntrackedLocalLists),
+            plain_git_config: on(Exemption::PlainGitConfig),
         }
     }
 }
@@ -151,28 +182,25 @@ pub fn stored_exemptions(store: &GateProject) -> Exemptions {
         .unwrap_or_default()
 }
 
-/// The exceptions that count: all off, unless the stored value carries
-/// the person's signed grant for exactly it (`granted`).
+/// The exceptions that count: each stored one that carries the person's
+/// signed grant for exactly it (`granted`).
 pub fn effective_exemptions(
     stored: Exemptions,
     granted: &dyn Fn(ActionKind, &str, &str) -> bool,
 ) -> Exemptions {
-    if stored == Exemptions::default()
-        || !granted(
-            ActionKind::AgentFilesSettings,
-            EXEMPTIONS_TARGET,
-            &stored.hash(),
-        )
-    {
-        return Exemptions::default();
-    }
-    stored
+    Exemptions::of(|one| {
+        stored.has(one)
+            && granted(
+                ActionKind::AgentFilesSettings,
+                EXEMPTIONS_TARGET,
+                &one.hash(),
+            )
+    })
 }
 
 /// Change the exceptions to `new`. Turning one on asks the person's key
-/// (`require`) for exactly the new value; turning them off asks nothing,
-/// and the grant of the value left is dropped, so turning it on again needs
-/// the key again.
+/// (`require`) for exactly it; turning one off asks nothing and drops its
+/// grant, so turning it on again needs the key again.
 pub fn set_exemptions(
     store: &GateProject,
     require: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<(), String>,
@@ -181,23 +209,27 @@ pub fn set_exemptions(
 ) -> Result<(), String> {
     let stored = stored_exemptions(store);
     let now = effective_exemptions(stored, granted);
-    if new.loosens(&now) {
-        require(&crate::touch_gate::Action {
-            kind: ActionKind::AgentFilesSettings,
-            target: EXEMPTIONS_TARGET,
-            content_hash: &new.hash(),
-            description: &format!("Agent files: {}", new.words()),
-        })?;
+    for one in Exemption::ALL {
+        if new.has(one) && !now.has(one) {
+            require(&crate::touch_gate::Action {
+                kind: ActionKind::AgentFilesSettings,
+                target: EXEMPTIONS_TARGET,
+                content_hash: &one.hash(),
+                description: &format!("Agent files: {}", one.words()),
+            })?;
+        }
     }
     store
         .write(Scope::Project, EXEMPTIONS_RECORD, &new)
         .map_err(|e| e.to_string())?;
-    if stored != new && stored != Exemptions::default() {
-        crate::touch_gate::forget(
-            ActionKind::AgentFilesSettings,
-            EXEMPTIONS_TARGET,
-            &stored.hash(),
-        );
+    for one in Exemption::ALL {
+        if stored.has(one) && !new.has(one) {
+            crate::touch_gate::forget(
+                ActionKind::AgentFilesSettings,
+                EXEMPTIONS_TARGET,
+                &one.hash(),
+            );
+        }
     }
     Ok(())
 }
@@ -618,12 +650,13 @@ pub fn folders_for(dir: &Path) -> Vec<PathBuf> {
 pub fn set_for(dir: &Path) -> AutorunSet {
     let recorded = crate::push_review::reviews().recorded_worktrees();
     let budget = walk_settings().budget();
-    let exempt = exemptions().untracked_local_lists;
+    let exempt = exemptions();
     walks().run(dir, |progress| {
         AutorunSet::collect_with(
             &folders_for(dir),
             &Options {
-                exempt_untracked_local_lists: exempt,
+                exempt_untracked_local_lists: exempt.untracked_local_lists,
+                exempt_plain_git_config: exempt.plain_git_config,
                 recorded: &recorded,
                 walk_budget: Some(budget),
                 progress: Some(progress),
@@ -860,7 +893,8 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
                 ),
                 file: None,
             }),
-            ConfigState::Link { target, .. } => notes.push(PromptNote {
+            // A git redirect is named among the findings.
+            ConfigState::Link { target, .. } if !c.kind.is_git() => notes.push(PromptNote {
                 warn: false,
                 text: format!(
                     "{key} is a link to {target}: trusting covers that file's bytes, and a change to it asks again."
@@ -1017,6 +1051,22 @@ pub fn confirm(
 
 // ---- trust from an approved push ------------------------------------------------
 
+/// What approving a push trusts of the agent files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeAgentFiles {
+    pub hash: String,
+    /// The git config files the hash covers beside the tree's files.
+    pub git_files: Vec<GitFileText>,
+}
+
+/// A git config file as a push review shows it (credentials masked).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileText {
+    pub file: String,
+    pub text: String,
+}
+
 /// A scratch folder, removed when dropped.
 struct ScratchDir(PathBuf);
 
@@ -1034,11 +1084,15 @@ impl Drop for ScratchDir {
 /// local settings file counts as tracked when the tree holds it. `None`
 /// when the tree holds no agent files or the set read there cannot be
 /// trusted.
+///
+/// The worktree's git config is not in the tree and joins the hash only
+/// while it is plain; [`TreeAgentFiles::git_files`] is what the review
+/// shows of it.
 pub fn hash_of_tree(
     t: &stack_core::push::Target,
     tree: &str,
     scratch_root: &Path,
-) -> Result<Option<String>, String> {
+) -> Result<Option<TreeAgentFiles>, String> {
     let disk = set_for(&t.worktree);
     let keys: Vec<String> = disk
         .read_keys()
@@ -1067,7 +1121,17 @@ pub fn hash_of_tree(
     if set.is_empty() || set.refusal().is_some() || set.scripts().refusal().is_some() {
         return Ok(None);
     }
-    Ok(set.with_plain_git_of(&disk).map(|s| s.hash()))
+    Ok(set.with_plain_git_of(&disk).map(|s| TreeAgentFiles {
+        hash: s.hash(),
+        git_files: s
+            .configs()
+            .filter(|(k, _)| s.is_git_file(k))
+            .map(|(k, c)| GitFileText {
+                file: k.to_owned(),
+                text: c.text.clone().unwrap_or_default(),
+            })
+            .collect(),
+    }))
 }
 
 /// After the person's approved push of `dir` (a contained agent's
