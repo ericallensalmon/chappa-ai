@@ -1299,6 +1299,14 @@ a_notice_action_is_an_endpoint_or_a_link_and_the_action_path_finds_only_kept_one
 a_notices_action_runs_through_the_source_action_path_and_only_if_shown
 raising_notices_is_a_declared_path_and_part_of_what_trust_covers
 
+# A tool's instructions reach its CLI whole or the launch is refused, and
+# the file that carries them is readable by its owner only.
+a_claude_tool_gets_its_instructions_by_file_never_on_the_command_line
+instructions_that_would_be_lost_are_refused
+text_for_a_command_line_is_refused_when_windows_would_not_pass_it_whole
+a_start_and_a_resume_both_pass_the_instructions_and_closing_removes_the_file @unix
+the_container_wrapper_writes_the_instructions_owner_only_and_drops_the_variable @unix
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.

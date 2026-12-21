@@ -147,6 +147,7 @@ fn agent_meta(project_id: Option<u32>, parent_process_id: Option<u32>) -> AgentM
         bridge: Bridge::Ok,
         transport: app_lib::agent_tools::Transport::Tty,
         awaiting_input: false,
+        placed_instructions: false,
         run_as: None,
     }
 }
@@ -378,6 +379,7 @@ fn host_tool(tools: &AgentToolsState, name: &str) -> app_lib::agent_tools::Agent
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap()

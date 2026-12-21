@@ -267,6 +267,7 @@ pub fn draft_tool(tool: &AgentTool, mcp_config: &Path) -> Result<AgentTool, Stri
     out.resume_argv = Vec::new();
     out.agent_args_allowed = Vec::new();
     out.agent_args_any = false;
+    out.instructions = String::new();
     Ok(out)
 }
 

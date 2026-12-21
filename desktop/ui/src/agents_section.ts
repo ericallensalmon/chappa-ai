@@ -22,6 +22,7 @@ import {
   PROMPT_SLOT,
   SESSION_ID_SLOT,
   detectHostOs,
+  instructionsRoute,
   runtimeSummary,
   templateFor,
   type AgentTool,
@@ -372,6 +373,15 @@ export interface AgentsSectionOptions {
   /** A contained tool's model servers; tests pass a fake. */
   models?: ModelServersApi;
 }
+
+const INSTRUCTIONS_DETAILS =
+  "The agent's role in your own words, up to 24 KB. The app keeps them with the tool and passes them at every " +
+  "launch; nothing is written into your project.\n\n" +
+  "Claude Code and any arguments with {instructions_file} read them from a file made for the launch, which only " +
+  "you can read. Codex takes them on its command line; on Windows that needs the tool's program to be codex.exe " +
+  "itself, not the codex.cmd script. opencode and Copilot are pointed at the file through a variable.\n\n" +
+  "Gemini, Kimi, Amp and custom programs get them only where the arguments name {instructions_file} (a path) or " +
+  "{instructions} (the text). A tool whose instructions cannot be passed is not saved.";
 
 /** What the modal edits: a tool draft plus what the paste box could not
  *  classify. */
@@ -1114,6 +1124,18 @@ export class AgentsSection {
     const modelInput = textInput("model", tool.model ?? "");
     field("Model", modelInput, { line: "Attribution only: to choose the model, put it in the arguments." });
 
+    // The tool's own standing instructions: plain text of any length, kept
+    // with the tool. The help line says whether this CLI gets them at all.
+    const instructionsInput = document.createElement("textarea");
+    instructionsInput.value = tool.instructions ?? "";
+    instructionsInput.rows = 6;
+    instructionsInput.spellcheck = false;
+    instructionsInput.placeholder = "e.g. You review changes. Report problems; do not edit files.";
+    instructionsInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
+    instructionsInput.dataset.field = "instructions";
+    const instructionsHelp = new FieldHelp("Instructions", "", "chappa-agent-instructions-hint");
+    field("Instructions", instructionsInput, instructionsHelp);
+
     box.appendChild(formSection("Where it runs"));
     // Runtime picker + the docker-only fields it reveals.
     let runtimeKind: "host" | "docker_exec" | "contained" = tool.runtime.kind;
@@ -1615,6 +1637,22 @@ export class AgentsSection {
     enabledToggle.checked = tool.enabled;
     enabledToggle.dataset.field = "enabled";
     enabledToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
+    const syncInstructions = (): void => {
+      const { passed, say } = instructionsRoute(
+        typeSelect.value as AgentToolType,
+        argsInput.value(),
+        runAsInput.value.trim() !== "",
+      );
+      instructionsInput.dataset.passed = String(passed);
+      instructionsHelp.set({ line: say, details: INSTRUCTIONS_DETAILS });
+    };
+    // The type, the arguments and the account all decide it.
+    box.addEventListener("input", syncInstructions);
+    box.addEventListener("change", syncInstructions);
+    // Removing an argument is a click.
+    box.addEventListener("click", syncInstructions);
+    syncInstructions();
+
     field("Enabled", enabledToggle, { line: "Off: the tool leaves the New agent menu and cannot be started." });
 
     const error = document.createElement("div");
@@ -1720,6 +1758,7 @@ export class AgentsSection {
         agent_args_allowed: allowedInput.value(),
         agent_args_any: anyArgsToggle.checked,
         run_as: runAsInput.value.trim() || null,
+        instructions: instructionsInput.value,
       };
       void this.commit(next).then((ok) => {
         if (ok) this.closeModal();

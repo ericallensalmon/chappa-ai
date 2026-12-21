@@ -686,7 +686,7 @@ pub struct LaunchFiles {
 #[derive(Debug, Default)]
 struct FilesInner {
     config: Option<LaunchConfig>,
-    files: HashMap<TermId, PathBuf>,
+    files: HashMap<TermId, Vec<PathBuf>>,
 }
 
 /// The folders every launch is denied and where launch files go.
@@ -714,6 +714,12 @@ impl LaunchFiles {
                 let path = entry.path();
                 if path.extension().is_some_and(|e| e == "json") {
                     let _ = std::fs::remove_file(path);
+                } else if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(crate::tool_instructions::FOLDER_SUFFIX)
+                {
+                    let _ = std::fs::remove_dir_all(path);
                 }
             }
         }
@@ -734,19 +740,23 @@ impl LaunchFiles {
         config.launch_dir.join(format!("{uuid}.json"))
     }
 
+    /// Row `id`'s launch made `file` (or a folder of its own): it goes with
+    /// the row.
     pub fn remember(&self, id: TermId, file: PathBuf) {
         if let Ok(mut inner) = self.inner.lock() {
-            if let Some(old) = inner.files.insert(id, file) {
-                let _ = std::fs::remove_file(old);
-            }
+            inner.files.entry(id).or_default().push(file);
         }
     }
 
-    /// Remove row `id`'s launch file (its run is over, or never started).
+    /// Remove row `id`'s launch files (its run is over, or never started).
     pub fn forget(&self, id: TermId) {
-        let file = self.inner.lock().ok().and_then(|mut i| i.files.remove(&id));
-        if let Some(file) = file {
-            let _ = std::fs::remove_file(file);
+        let files = self.inner.lock().ok().and_then(|mut i| i.files.remove(&id));
+        for file in files.unwrap_or_default() {
+            let _ = if file.is_dir() {
+                std::fs::remove_dir_all(file)
+            } else {
+                std::fs::remove_file(file)
+            };
         }
     }
 }

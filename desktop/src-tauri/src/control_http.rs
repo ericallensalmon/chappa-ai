@@ -440,7 +440,7 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/agent_tools",
         fields: &[],
-        description: "Registered agent tools (the shape {id, name, command, tool_type, enabled} plus model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container (the tool's container name, or null), program, args, env (the variable NAMES only; values are never served), max_busy). `command` is DERIVED for display; program/args are the truth.",
+        description: "Registered agent tools (the shape {id, name, command, tool_type, enabled} plus model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container (the tool's container name, or null), program, args, env (the variable NAMES only; values are never served), has_instructions (whether the tool has standing instructions; their text is never served), max_busy). `command` is DERIVED for display; program/args are the truth.",
         handler: list_agent_tools,
         access: Access::Project,
     },
@@ -2799,6 +2799,11 @@ pub fn agent_tool_rows(state: &ControlState) -> Vec<Value> {
             // tokens), and every token holder can read this route: the
             // names say what the tool is given without handing it out.
             row["env"] = json!(t.env.keys().collect::<Vec<_>>());
+            // The person's own words to that agent: only whether there are any.
+            row["has_instructions"] = json!(!t.instructions.is_empty());
+            if let Some(row) = row.as_object_mut() {
+                row.remove("instructions");
+            }
             row
         })
         .collect()

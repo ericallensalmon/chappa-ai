@@ -488,6 +488,7 @@ mod tests {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: run_as.map(str::to_owned),
         }
     }

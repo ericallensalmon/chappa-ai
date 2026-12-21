@@ -332,6 +332,10 @@ pub struct AgentTool {
     /// A named account must pass the separate-user check at every launch
     /// (see [`crate::run_as`]); a host tool only.
     pub run_as: Option<String>,
+    /// The tool's standing instructions (its role prompt), passed to the
+    /// CLI at every launch the way it supports ([`crate::tool_instructions`]).
+    /// Empty = none.
+    pub instructions: String,
 }
 
 /// How a refused `extra_args` from an agent starts (a 400).
@@ -564,6 +568,7 @@ impl AgentTool {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         }
     }
@@ -712,6 +717,7 @@ impl AgentTool {
             .take()
             .map(|a| a.trim().to_owned())
             .filter(|a| !a.is_empty());
+        self.instructions = crate::tool_instructions::normalize(&self.instructions);
     }
 
     /// An entry that can neither be listed nor spawned.
@@ -1166,9 +1172,10 @@ impl AgentToolStore {
         self.tools.iter().find(|t| t.id == id)
     }
 
-    /// Insert (`id == 0`) or replace (`id` known). Returns the stored tool
-    /// with its id assigned. Errors: blank program/container, unknown id.
-    pub fn upsert(&mut self, mut tool: AgentTool) -> Result<AgentTool, String> {
+    /// `tool` exactly as [`AgentToolStore::upsert`] would store it (but for
+    /// the id a new one gets), or why it would refuse it. Stores nothing and
+    /// asks for no approval. Preparing a prepared tool changes nothing.
+    pub fn prepare(&self, mut tool: AgentTool) -> Result<AgentTool, String> {
         tool.normalize();
         if tool.program.is_empty() {
             return Err("program is required".to_owned());
@@ -1241,6 +1248,30 @@ impl AgentToolStore {
                 tool.remove_session_hook(hooks);
             }
         }
+        crate::tool_instructions::check(&tool)?;
+        if tool.id == 0 {
+            if let Some(hooks) = self.claude_hooks.as_deref() {
+                if tool.wants_session_hook() {
+                    tool.add_session_hook(hooks);
+                }
+            }
+        } else {
+            let stored = self
+                .get(tool.id)
+                .ok_or_else(|| format!("no such agent tool: {}", tool.id))?;
+            // The edit form does not carry the opt-out, so it is kept from
+            // the stored tool; an edit that drops `--settings` sets it.
+            tool.hooks_opt_out = tool.hooks_opt_out
+                || stored.hooks_opt_out
+                || (has_settings_flag(&stored.args) && !has_settings_flag(&tool.args));
+        }
+        Ok(tool)
+    }
+
+    /// Insert (`id == 0`) or replace (`id` known). Returns the stored tool
+    /// with its id assigned. Errors: blank program/container, unknown id.
+    pub fn upsert(&mut self, tool: AgentTool) -> Result<AgentTool, String> {
+        let tool = self.prepare(tool)?;
         // Letting agents pass more than nothing needs the person's key, for
         // exactly this program and these words; an unchanged setting that
         // was approved before asks nothing.
@@ -1257,30 +1288,61 @@ impl AgentToolStore {
                 description: &format!("Let agents pass {what} to the tool \"{}\"", tool.name),
             })?;
         }
-        if tool.id == 0 {
-            if let Some(hooks) = self.claude_hooks.as_deref() {
-                if tool.wants_session_hook() {
-                    tool.add_session_hook(hooks);
-                }
-            }
-            tool.id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1).max(1);
-            self.tools.push(tool.clone());
-        } else {
-            let slot = self
-                .tools
-                .iter_mut()
-                .find(|t| t.id == tool.id)
-                .ok_or_else(|| format!("no such agent tool: {}", tool.id))?;
-            // The edit form does not carry the opt-out, so it is kept from
-            // the stored tool; an edit that drops `--settings` sets it.
-            tool.hooks_opt_out = tool.hooks_opt_out
-                || slot.hooks_opt_out
-                || (has_settings_flag(&slot.args) && !has_settings_flag(&tool.args));
-            *slot = tool.clone();
-        }
+        let tool = self.put(tool);
         self.save()?;
         Ok(tool)
+    }
+
+    /// Store a prepared tool, giving a new one its id.
+    fn put(&mut self, mut tool: AgentTool) -> AgentTool {
+        if tool.id == 0 {
+            tool.id = self.next_id;
+            self.next_id = self.next_id.wrapping_add(1).max(1);
+        }
+        match self.tools.iter_mut().find(|t| t.id == tool.id) {
+            Some(slot) => *slot = tool.clone(),
+            None => self.tools.push(tool.clone()),
+        }
+        tool
+    }
+
+    /// Store every reviewed tool in one write, or none of them. Each comes
+    /// with the stored tool it was reviewed against (`None`: a new tool):
+    /// one that changed since, or a tool that would not be stored exactly as
+    /// reviewed, refuses the lot.
+    pub fn save_reviewed(
+        &mut self,
+        tools: &[(Option<AgentTool>, AgentTool)],
+    ) -> Result<Vec<AgentTool>, String> {
+        let mut next = self.clone();
+        let mut stored = Vec::new();
+        for (base, tool) in tools {
+            let same_base = match base {
+                Some(b) => b.id == tool.id && self.get(b.id) == Some(b),
+                None => tool.id == 0,
+            };
+            if !same_base || self.prepare(tool.clone())? != *tool {
+                return Err(format!(
+                    "the agent tool \"{}\" changed since you opened this page; review it again",
+                    tool.name
+                ));
+            }
+            // Never a way to widen what agents may pass: that has its own
+            // approval.
+            let unchanged_args = base
+                .as_ref()
+                .is_some_and(|b| b.agent_args_hash() == tool.agent_args_hash());
+            if tool.agent_args_widened() && !unchanged_args {
+                return Err(format!(
+                    "what agents may pass to \"{}\" is approved on its own, in Settings",
+                    tool.name
+                ));
+            }
+            stored.push(next.put(tool.clone()));
+        }
+        next.save()?;
+        *self = next;
+        Ok(stored)
     }
 
     pub fn delete(&mut self, id: u32) -> Result<(), String> {
@@ -1379,6 +1441,29 @@ impl AgentToolsState {
             .upsert(tool)
     }
 
+    /// [`AgentToolStore::prepare`].
+    pub fn prepare(&self, tool: AgentTool) -> Result<AgentTool, String> {
+        self.inner
+            .lock()
+            .map_err(|_| "agent tools state poisoned".to_owned())?
+            .as_ref()
+            .ok_or_else(|| "agent tools store not initialized".to_owned())?
+            .prepare(tool)
+    }
+
+    /// [`AgentToolStore::save_reviewed`].
+    pub fn save_reviewed(
+        &self,
+        tools: &[(Option<AgentTool>, AgentTool)],
+    ) -> Result<Vec<AgentTool>, String> {
+        self.inner
+            .lock()
+            .map_err(|_| "agent tools state poisoned".to_owned())?
+            .as_mut()
+            .ok_or_else(|| "agent tools store not initialized".to_owned())?
+            .save_reviewed(tools)
+    }
+
     pub fn delete(&self, id: u32) -> Result<(), String> {
         let mut guard = self
             .inner
@@ -1443,11 +1528,14 @@ pub fn list_agent_tools(tools: State<'_, AgentToolsState>) -> Result<AgentToolsL
     })
 }
 
+/// The person's own save, from the settings form in the main window.
 #[tauri::command]
 pub fn upsert_agent_tool(
+    window: tauri::Window,
     tools: State<'_, AgentToolsState>,
     tool: AgentTool,
 ) -> Result<AgentTool, String> {
+    crate::sources::main_window_only(&window)?;
     tools.upsert(tool)
 }
 

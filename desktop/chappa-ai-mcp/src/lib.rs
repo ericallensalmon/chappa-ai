@@ -607,7 +607,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "list_agent_tools",
-            "description": "Registered agent tools: [{id, name, command, tool_type, enabled, model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container, program, args, env, max_busy}]. `command` is a derived display string; program/args are the truth, and spawn_agent takes the id.",
+            "description": "Registered agent tools: [{id, name, command, tool_type, enabled, model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container, program, args, env, has_instructions, max_busy}]. `command` is a derived display string; program/args are the truth, and spawn_agent takes the id.",
             "inputSchema": schema(json!({}), &[]),
             "annotations": annotations(true, false, true),
         }),

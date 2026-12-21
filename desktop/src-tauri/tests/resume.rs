@@ -258,6 +258,7 @@ impl World {
                 hooks_opt_out: false,
                 agent_args_allowed: Vec::new(),
                 agent_args_any: false,
+                instructions: String::new(),
                 run_as: None,
             })
             .unwrap()
@@ -327,6 +328,7 @@ fn host_meta(tool_id: u32, tool_type: ToolType, uuid: &str) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Json,
         awaiting_input: false,
+        placed_instructions: false,
         run_as: None,
     }
 }
@@ -573,6 +575,7 @@ fn a_json_agent_copies_its_session_from_the_event_stream() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap();

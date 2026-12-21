@@ -394,6 +394,9 @@ export interface AgentToolDto {
   agent_args_any?: boolean;
   /** The local account the CLI runs as; absent / null = you. */
   run_as?: string | null;
+  /** The tool's standing instructions (its role prompt), passed to the CLI
+   *  at every launch the way it supports; absent / empty = none. */
+  instructions?: string;
 }
 
 export type AgentTransport = "tty" | "json";

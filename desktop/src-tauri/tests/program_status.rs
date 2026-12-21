@@ -70,6 +70,7 @@ fn meta() -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Json,
         awaiting_input: false,
+        placed_instructions: false,
         run_as: None,
     }
 }

@@ -5,6 +5,7 @@ import { AgentsSection, mcpServerNote } from "./agents_section";
 import {
   AgentToolsStore,
   CLAUDE_ALT_SCREEN_ENV,
+  instructionsRoute,
   runtimeSummary,
   templateFor,
   type AgentTool,
@@ -292,6 +293,41 @@ describe("Agents settings section", () => {
     expect(copy.id).not.toBe(source.id);
     expect(copy).toMatchObject({ ...source, id: copy.id, name: "worker copy" });
     s.dispose();
+  });
+
+  it("instructions are saved as typed, copied by Duplicate, and the form says when a program gets none", async () => {
+    const text = "You review.\nSay \"no\" to 100%.\n";
+    const source = docker(3, { tool_type: "claude", instructions: text });
+    const { api, host, section: s } = await section([source]);
+    action(host, "duplicateAgent").click();
+    let modal = s.modalElement!;
+    const box = field<HTMLTextAreaElement>(modal, "instructions");
+    expect(box.value).toBe(text);
+    expect(box.dataset.passed).toBe("true");
+    box.value = `${text}More.`;
+    action(modal, "saveAgent").click();
+    await FLUSH();
+    expect(api.tools()[1].instructions).toBe(`${text}More.`);
+    expect(api.tools()[0].instructions).toBe(text);
+
+    action(host, "editAgent").click();
+    modal = s.modalElement!;
+    const type = field<HTMLSelectElement>(modal, "tool_type");
+    type.value = "custom";
+    type.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(field<HTMLTextAreaElement>(modal, "instructions").dataset.passed).toBe("false");
+    expect(modal.querySelector(".chappa-agent-instructions-hint")!.textContent).toContain("Not passed");
+    s.dispose();
+  });
+
+  it("instructions reach a program through its own option or where its arguments name them", () => {
+    expect(instructionsRoute("claude", [], true).passed).toBe(true);
+    expect(instructionsRoute("opencode", [], false).passed).toBe(true);
+    expect(instructionsRoute("opencode", [], true).passed).toBe(false);
+    expect(instructionsRoute("custom", ["--x"], false).passed).toBe(false);
+    expect(instructionsRoute("custom", ["--role={instructions}"], true).passed).toBe(true);
+    expect(instructionsRoute("gemini", ["{instructions_file}"], false).passed).toBe(true);
+    expect(instructionsRoute("gemini", ["{instructions_file}"], true).passed).toBe(false);
   });
 
   it("the agent settings commit through the settings store and snap back to the clamped value", async () => {

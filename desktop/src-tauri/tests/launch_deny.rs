@@ -113,6 +113,7 @@ fn a_claude_launch_carries_deny_rules_for_the_app_folders_and_not_its_own_projec
             hooks_opt_out: true,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap()
