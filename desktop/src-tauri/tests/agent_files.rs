@@ -743,8 +743,10 @@ fn the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it
     )
     .unwrap_err();
     assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
-    // On, with the key: the untracked file's lists no longer ask ...
+    // On, with the key (and the rest of the folder trusted: its git
+    // config): the untracked file's lists no longer ask ...
     set_exempt(true).unwrap();
+    trust(&w.root);
     spawn(&w, &Caller::Person, false).unwrap();
     write(
         &w.root,
@@ -915,6 +917,84 @@ fn a_push_approval_trusts_exactly_the_pushed_agent_files() {
     agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
 }
 
+/// A push's approval shows the pushed files, not the clone's git folder:
+/// with a hook there that the person has not seen, it trusts nothing.
+#[test]
+fn a_push_approval_never_trusts_a_git_hook_of_the_clone() {
+    let id = 953;
+    let Some((tmp, wt)) = pushed_world(id) else {
+        return;
+    };
+    write(&wt, "CLAUDE.md", "Run make first.\n");
+    write(
+        tmp.path(),
+        "clone/.git/hooks/post-checkout",
+        "#!/bin/sh\nx\n",
+    );
+    let reviews = app_lib::push_review::reviews();
+    let review = reviews.open(id).unwrap();
+    assert!(!review.trusts_agent_files);
+    reviews
+        .push_reviewed(&review.review_id, "Add a file", &approve_signed)
+        .unwrap();
+    refused(
+        agent_files::check_spawn(&wt, &Caller::Person).map(|()| GateOutcome {
+            cwd: None,
+            notice: None,
+        }),
+    );
+}
+
+// ---- git's own files -------------------------------------------------------------
+
+/// A hook or a command in git's config planted after the trust stops the
+/// person's agent and an agent's alike, and the prompt shows it.
+#[test]
+fn a_planted_git_hook_or_fsmonitor_asks_again() {
+    let w = world();
+    let plain = "[core]\n\tbare = false\n";
+    write(&w.root, ".git/HEAD", "ref: refs/heads/main\n");
+    write(&w.root, ".git/config", plain);
+    let first = trust(&w.root);
+    spawn(&w, &Caller::Person, false).unwrap();
+    write(&w.root, ".git/hooks/pre-commit.sample", "stock\n");
+    spawn(&w, &Caller::Person, false).unwrap();
+
+    write(&w.root, ".git/hooks/post-checkout", "#!/bin/sh\nrun-me\n");
+    let hooked = refused(spawn(&w, &Caller::Person, false));
+    assert_ne!(hooked.hash, first);
+    refused(spawn(&w, &agent(w.id), false));
+    let set = agent_files::set_for(&w.root);
+    let prompt = agent_files::prompt_for(&w.root, &set);
+    assert!(prompt
+        .commands
+        .iter()
+        .any(|c| c.name.contains("git hook post-checkout")));
+    assert!(prompt
+        .file_texts
+        .iter()
+        .any(|t| t.file == ".git/hooks/post-checkout"));
+    std::fs::remove_file(w.root.join(".git/hooks/post-checkout")).unwrap();
+    spawn(&w, &Caller::Person, false).unwrap();
+
+    write(
+        &w.root,
+        ".git/config",
+        &format!("{plain}\tfsmonitor = run-me\n"),
+    );
+    refused(spawn(&w, &Caller::Person, false));
+    let set = agent_files::set_for(&w.root);
+    let prompt = agent_files::prompt_for(&w.root, &set);
+    assert!(
+        prompt
+            .notes
+            .iter()
+            .any(|n| n.warn && n.text.contains("core.fsmonitor")),
+        "{:?}",
+        prompt.notes
+    );
+}
+
 /// With the exception on, a contained agent's worktree whose `.git` no
 /// longer is the link the app recorded (a `.git` file naming a forged git
 /// folder of its own, or a `.git` folder in its place) does not get the
@@ -935,7 +1015,9 @@ fn a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception() {
     agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
     set_exempt(true).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // The recorded link: untracked, so the exception applies.
+        // The recorded link: untracked, so the exception applies (the
+        // clone's git config is trusted).
+        trust(&wt);
         agent_files::check_spawn(&wt, &agent(1)).unwrap();
         let link = std::fs::read(wt.join(".git")).unwrap();
         let index = std::fs::read(tmp.path().join("clone/.git/index")).unwrap();

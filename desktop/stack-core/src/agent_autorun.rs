@@ -50,6 +50,9 @@
 //!   that leads out of the repository, or to a folder no tool's folder
 //!   covers, refuses the set (a link to a folder is never followed).
 //! - `.gemini/.env`: its bytes (the agent's environment).
+//! - What git runs when the agent uses it: each repository's hooks, its
+//!   config and what that includes, and the attributes that bind files to
+//!   drivers, by their bytes ([`git_files`]).
 //! - The files those settings name inside the folder, by their bytes
 //!   ([`ContentSet::add_argv`] over every string of the covered keys, with
 //!   the folder variables the tools expand read as the folder itself).
@@ -84,6 +87,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::content_trust::{hash_file, ContentSet};
+
+mod git_config;
+mod git_files;
 
 /// The auto-run files of one agent tool the app can launch, relative to
 /// each folder of the chain.
@@ -390,6 +396,12 @@ pub enum FileKind {
     /// Commands, sub-agents and skills the agent may run, with what they
     /// bundle: the bytes.
     Commands,
+    /// A git config file: the bytes.
+    GitConfig,
+    /// A git hook, or a file a hook or git's config names: the bytes.
+    GitHook,
+    /// A git attributes file: the bytes.
+    GitAttributes,
 }
 
 impl FileKind {
@@ -398,6 +410,14 @@ impl FileKind {
         matches!(
             self,
             FileKind::Rules | FileKind::Instructions | FileKind::Commands
+        ) || self.is_git()
+    }
+
+    /// Whether git reads a file of this kind, rather than the agent.
+    pub fn is_git(self) -> bool {
+        matches!(
+            self,
+            FileKind::GitConfig | FileKind::GitHook | FileKind::GitAttributes
         )
     }
 }
@@ -610,6 +630,19 @@ pub struct AutorunSet {
     /// file's key: read once the chain's own files are (not part of the
     /// hash; what they lead to is).
     named_instructions: Vec<(String, Vec<String>)>,
+    /// The folders the walk found that hold a `.git` or are shaped like a
+    /// git folder, and the `.gitattributes` files: read once the walk ends
+    /// (not part of the hash; what they lead to is).
+    git_repos: Vec<PathBuf>,
+    git_attributes: Vec<PathBuf>,
+    /// The keys of the covered files of git's own folders, and of those its
+    /// hooks and config name.
+    git_keys: std::collections::BTreeSet<String>,
+    /// Those files hold more than settings that describe the repository.
+    git_extra: bool,
+    /// What git's files make it run or bring in, for the prompt (not part
+    /// of the hash; the files' bytes are).
+    findings: Vec<String>,
 }
 
 /// A folder the walk looked through, by how many files and folders it saw
@@ -988,7 +1021,12 @@ fn covered_part(kind: FileKind, doc: &Value, lists: bool) -> Result<Option<Value
             }
             doc.clone()
         }
-        FileKind::Rules | FileKind::Instructions | FileKind::Commands => return Ok(None),
+        FileKind::Rules
+        | FileKind::Instructions
+        | FileKind::Commands
+        | FileKind::GitConfig
+        | FileKind::GitHook
+        | FileKind::GitAttributes => return Ok(None),
     };
     Ok(match &part {
         Value::Object(m) if m.is_empty() => None,
@@ -1679,6 +1717,10 @@ struct Walk<'t> {
     seen: AtomicU64,
     /// Files named like an instruction file, with their nested repository.
     found: Mutex<Vec<(PathBuf, Option<PathBuf>)>>,
+    /// Folders that hold a `.git` or are shaped like a git folder.
+    git_repos: Mutex<Vec<PathBuf>>,
+    /// Files named `.gitattributes`.
+    git_attributes: Mutex<Vec<PathBuf>>,
     /// Entries seen in each folder one or two below the top, and whether
     /// it is a nested repository.
     sizes: Mutex<BTreeMap<Vec<String>, (u64, bool)>>,
@@ -1705,6 +1747,8 @@ impl<'t> Walk<'t> {
             timed_out: AtomicBool::new(false),
             seen: AtomicU64::new(0),
             found: Mutex::new(Vec::new()),
+            git_repos: Mutex::new(Vec::new()),
+            git_attributes: Mutex::new(Vec::new()),
             sizes: Mutex::new(BTreeMap::new()),
         }
     }
@@ -1771,6 +1815,9 @@ impl<'t> Walk<'t> {
         let mut dirs: Vec<PathBuf> = Vec::new();
         let mut files: Vec<PathBuf> = Vec::new();
         let mut is_repo = false;
+        // What makes a folder a git folder: `HEAD`, with `objects` and
+        // `refs` or a `commondir`.
+        let (mut head, mut objects, mut refs, mut commondir) = (false, false, false, false);
         let mut n = 0u64;
         for e in rd.flatten() {
             n += 1;
@@ -1781,9 +1828,14 @@ impl<'t> Walk<'t> {
                 }
             }
             let name = e.file_name();
-            if name == ".git" {
+            // Without case, as some file systems find it.
+            if name.eq_ignore_ascii_case(".git") {
                 is_repo = true;
             }
+            head |= name.eq_ignore_ascii_case("HEAD");
+            objects |= name.eq_ignore_ascii_case("objects");
+            refs |= name.eq_ignore_ascii_case("refs");
+            commondir |= name.eq_ignore_ascii_case("commondir");
             let Ok(ft) = e.file_type() else {
                 continue;
             };
@@ -1797,7 +1849,12 @@ impl<'t> Walk<'t> {
                 })
             {
                 files.push(e.path());
+            } else if name.eq_ignore_ascii_case(".gitattributes") {
+                lock(&self.git_attributes).push(e.path());
             }
+        }
+        if is_repo || (head && ((objects && refs) || commondir)) {
+            lock(&self.git_repos).push(item.dir.clone());
         }
         self.seen.fetch_add(n % 4096, Ordering::Relaxed);
         let repo = if is_repo && item.dir != self.top {
@@ -2096,6 +2153,7 @@ impl AutorunSet {
         set.walk_nested(&start_real, &top_real, opts);
         set.add_named_instructions(&start_real, &top_real);
         set.follow_imports(&start_real, &top_real);
+        set.add_git(folders, &start_real, &top_real, opts);
         set
     }
 
@@ -2442,6 +2500,8 @@ impl AutorunSet {
             self.cancel();
             return;
         }
+        self.git_repos = std::mem::take(&mut *lock(&walk.git_repos));
+        self.git_attributes = std::mem::take(&mut *lock(&walk.git_attributes));
         let mut found = std::mem::take(&mut *lock(&walk.found));
         found.sort();
         for (path, repo) in found {
@@ -2562,7 +2622,7 @@ impl AutorunSet {
         let mut todo: Vec<(String, PathBuf, String, usize)> = self
             .configs
             .iter()
-            .filter(|(k, c)| c.kind.by_bytes() && !k.ends_with(".env"))
+            .filter(|(k, c)| c.kind.by_bytes() && !c.kind.is_git() && !k.ends_with(".env"))
             .filter_map(|(k, c)| c.text.clone().map(|t| (k.clone(), c.path.clone(), t, 0)))
             .collect();
         let mut seen: std::collections::BTreeSet<PathBuf> = todo

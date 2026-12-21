@@ -1204,6 +1204,32 @@ a_link_out_of_the_repository_refuses_the_agent_set @unix
 a_link_to_a_folder_is_not_followed @unix
 a_linked_skill_script_asks_again_when_the_linked_file_changes @unix
 a_link_out_of_the_repository_refuses_the_agent_files_trust @unix
+# What git runs when an agent uses it is in the same trust: a repository's
+# hooks, its config and what that includes, the worktree's own config, the
+# attributes that bind files to drivers; for submodules, nested clones and
+# folders shaped like a git folder too. What lies outside the repository is
+# named as not covered. git's files are read, never git asked; a contained
+# agent's worktree is read only through the link the app recorded; a push's
+# approval never trusts a hook or a command of the clone.
+a_new_or_changed_git_hook_changes_the_agent_hash
+a_script_a_git_hook_names_is_covered_by_its_bytes
+a_sample_git_hook_changes_nothing
+a_git_fsmonitor_line_changes_the_agent_hash_and_is_a_finding
+every_command_running_git_config_key_is_a_finding
+git_config_text_is_read_as_git_reads_it
+a_git_include_outside_the_repository_is_a_finding_and_not_covered
+a_git_include_inside_the_repository_is_followed_once
+a_change_in_the_folder_git_hooks_path_names_changes_the_agent_hash
+a_worktrees_own_git_config_and_its_clones_hooks_are_in_the_agent_set
+submodule_nested_and_bare_shaped_repositories_are_in_the_agent_set
+a_git_attributes_file_counts_only_when_it_names_a_driver
+a_recorded_worktree_with_another_git_link_refuses_the_agent_set
+a_git_folder_on_another_machine_is_refused_unread
+only_plain_git_files_join_a_pushed_trees_set
+a_password_in_a_git_remote_is_masked_and_code_is_not
+real_git_worktrees_and_submodules_are_read_without_findings
+a_planted_git_hook_or_fsmonitor_asks_again
+a_push_approval_never_trusts_a_git_hook_of_the_clone
 # A contained agent's change that touches auto-run files or CI workflows is
 # named at the top of its push review.
 auto_run_paths_are_recognised_in_a_change

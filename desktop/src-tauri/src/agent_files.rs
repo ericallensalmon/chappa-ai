@@ -20,6 +20,10 @@
 //! - an agent's spawn is refused with no way past it, and the folder waits
 //!   in Needs you ([`agent_files_waiting`]) until the person reviews it.
 //!
+//! The set also holds what git runs when an agent uses it there: hooks,
+//! the commands a repository's config names, what that config includes. It
+//! is read from git's files; the prompt names each such setting.
+//!
 //! What is stored is the hash, in the app-private store under the start
 //! folder (like a project's trust records), beside the files' manifest and
 //! copies of the texts as they were trusted, which only explain the next
@@ -31,9 +35,12 @@
 //! push ([`trust_pushed`]): the approval's hash covers the agent files of
 //! the pushed tree as well ([`push_content_hash`], computed from the tree's
 //! own bytes by [`hash_of_tree`]), and the worktree is trusted only when
-//! its files after the push hash to exactly that. The record keeps the
-//! signed push approval, checked again at every spawn: a record naming
-//! another hash than the approval covered counts for nothing.
+//! its files after the push hash to exactly that. No tree holds git's own
+//! files: they join that hash only while they hold nothing but settings that
+//! describe the repository; a hook or a command among them asks as usual.
+//! The record keeps the signed push approval, checked again at every spawn:
+//! a record naming another hash than the approval covered counts for
+//! nothing.
 //!
 //! Every exception that lets a change through without asking is a setting
 //! ([`Exemptions`]), off unless the person turned it on with the key; a
@@ -837,6 +844,13 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
             file: None,
         });
     }
+    for finding in set.findings() {
+        notes.push(PromptNote {
+            warn: true,
+            text: finding.clone(),
+            file: None,
+        });
+    }
     for (key, c) in set.configs() {
         match &c.state {
             ConfigState::Raw { reason, .. } => notes.push(PromptNote {
@@ -980,7 +994,7 @@ pub fn confirm(
         target: &target(dir),
         content_hash: &hash,
         description: &format!(
-            "Trust what agents started in \"{}\" run and follow (the hooks, servers, tasks, instructions, rules, commands and skills of its agent files)",
+            "Trust what agents started in \"{}\" run and follow (the hooks, servers, tasks, instructions, rules, commands and skills of its agent files, and its git hooks and git config)",
             crate::touch_gate::prompt_part(&shown_dir)
         ),
     })?;
@@ -1029,7 +1043,7 @@ pub fn hash_of_tree(
     let keys: Vec<String> = disk
         .read_keys()
         .into_iter()
-        .filter(|k| !k.starts_with("../") && !k.ends_with('/'))
+        .filter(|k| !k.starts_with("../") && !k.ends_with('/') && !disk.is_git_file(k))
         .collect();
     if keys.is_empty() {
         return Ok(None);
@@ -1053,7 +1067,7 @@ pub fn hash_of_tree(
     if set.is_empty() || set.refusal().is_some() || set.scripts().refusal().is_some() {
         return Ok(None);
     }
-    Ok(Some(set.hash()))
+    Ok(set.with_plain_git_of(&disk).map(|s| s.hash()))
 }
 
 /// After the person's approved push of `dir` (a contained agent's

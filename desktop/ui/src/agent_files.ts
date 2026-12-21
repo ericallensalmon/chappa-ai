@@ -1,7 +1,7 @@
 // The webview side of the agent files trust: a spawn refused because what
 // the folder's agent files hold is not trusted (a session hook, a server, a
 // plugin, an editor task, an instruction or rules file, a command or skill,
-// for every agent tool the app launches) becomes the
+// for every agent tool the app launches, or a git hook or git config) becomes the
 // trust prompt for that folder, and on Trust (through the security key gate,
 // for exactly the hash the prompt showed) the same launch is tried once
 // more. Every launch the person starts goes through it: a new agent, a
@@ -45,6 +45,7 @@ export function trustQuestion(folder: string): string {
     `Trust what agents started in ${visibleText(folder)} run and follow? ` +
     "Its agent and editor settings run the commands below without asking whenever an agent starts there, " +
     "its plugins run as code when the agent starts, " +
+    "its git hooks and the commands its git config names run when an agent uses git, " +
     "and its instruction, rules, command and skill files are instructions the agent follows. " +
     "Trusting covers exactly what is listed; a change to any of it asks again."
   );
