@@ -93,7 +93,7 @@ export function readConfig(path, platform = process.platform) {
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw fail("must be a JSON object with `url` and `token`");
   let server;
   try { server = parseServer(body.url); } catch (e) { throw fail(e.message); }
-  if (typeof body.token !== "string" || !/^[\x21-\x7e]{16,512}$/.test(body.token)) throw fail("`token` is missing or is not an access token");
+  if (typeof body.token !== "string" || !/^[\x21\x23-\x5b\x5d-\x7e]{16,512}$/.test(body.token)) throw fail("`token` is missing or is not an access token");
   if (body.ca !== undefined && (typeof body.ca !== "string" || !body.ca.includes("-----BEGIN CERTIFICATE-----"))) {
     throw fail("`ca` must be a certificate in PEM text");
   }

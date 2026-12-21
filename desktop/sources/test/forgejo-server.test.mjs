@@ -207,7 +207,7 @@ test("the access token is never served or logged, whatever the server answers", 
   // A mistake in the file next to the token is not quoted either.
   await withSource(`{"url": "https://forge.example.test", "token": ${ACCESS_TOKEN}}`, async (src) => {
     const { body } = await src.call("/api/work");
-    assert.match(body.freshness.errors[0].message, /not valid JSON/);
+    assert.match(body.freshness.errors[0].message, /not valid JSON$/, "the parser's own message quotes the file");
     assert.ok(!src.output().includes(ACCESS_TOKEN.slice(0, 12)));
   });
 });
