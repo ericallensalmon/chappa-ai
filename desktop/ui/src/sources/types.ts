@@ -126,7 +126,8 @@ export interface LocalStatus {
  * Which group a PR sits in. For role "mine": action, draft, ready, waiting,
  * recent. For role "reviewing": replied (the author answered my thread),
  * vote (my vote is asked for and not given), mythreads (I commented, nothing
- * new), voted (I voted, nothing new), group (I am on it only through a team).
+ * new), voted (I voted, nothing new), group (I am on it only through a team),
+ * listed (nobody asked me: it is open in a repository the project named).
  *
  * The bucket says where the ball is; the app decides what needs the user
  * from it: my PRs in action / draft / ready, and reviews in replied, or in
@@ -135,7 +136,7 @@ export interface LocalStatus {
  */
 export type Bucket =
   | "action" | "draft" | "ready" | "waiting" | "recent"
-  | "replied" | "vote" | "mythreads" | "voted" | "group";
+  | "replied" | "vote" | "mythreads" | "voted" | "group" | "listed";
 
 /**
  * One pull (or merge) request. The same PR served by two sources is one row:
@@ -144,7 +145,7 @@ export type Bucket =
  * served it are offered, each run against its own source.
  */
 export interface Pr {
-  /** "github", "gitlab", "azure-devops", ... */
+  /** "github", "gitlab", "azure-devops", "forgejo", ... */
   forge: string;
   repo: string;
   /** A grouping above the repo on forges that have one; absent or null elsewhere. */

@@ -131,6 +131,10 @@ export interface PrsViewDeps extends SourceViewDeps {
   readsPullRequest?(url: string): boolean;
 }
 
+/** Forges whose pull requests the in-app page has no reader for: their rows
+ *  open their details, and the browser from there. */
+const PAGELESS_FORGES: ReadonlySet<string> = new Set(["forgejo", "gitea"]);
+
 /** An item-key chip's tooltip: the item, and how the PR joined it. */
 export function itemChipTitle(item: { key: string; title: string; how: JoinHow }): string {
   const how = item.how === "linked" ? "linked by the item" : item.how === "branch" ? "matched by its branch" : `matched by ${item.how}`;
@@ -840,8 +844,10 @@ export class PrsView {
   }
 
   /** Whether the row's PR opens on its own page (a GitHub or Azure DevOps
-   *  address, and an app that has the page). */
+   *  address, and an app that has the page). A row of a forge the page
+   *  cannot read never does, whatever its address looks like. */
   private canOpenPr(row: PrRow): boolean {
+    if (PAGELESS_FORGES.has(row.forge.toLowerCase())) return false;
     return !!this.deps.openPullRequest && looksLikePrUrl(row.url) && (this.deps.readsPullRequest?.(row.url) ?? true);
   }
 
