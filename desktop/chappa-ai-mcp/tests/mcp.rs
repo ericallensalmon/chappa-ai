@@ -235,6 +235,11 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
             200,
             json!({"process_id": 12, "term_id": 12, "name": "worker", "agent_instructions": "You are running as chappa-ai process 12.", "prompt_receipt": {"delivered": true}}),
         ),
+        ("POST", "/agent_tool_proposals") => (202, json!({"id": "ab12", "state": "waiting"})),
+        ("GET", "/agent_tool_proposals/ab12") => (
+            200,
+            json!({"state": "saved", "tools": [{"id": 7, "name": "reviewer"}]}),
+        ),
         ("POST", "/agents/reap") => (
             200,
             json!({"results": [{"container": "dev-worker", "user": "dev", "pid": 42, "uuid": "orphan-uuid", "verdict": "gone"}]}),

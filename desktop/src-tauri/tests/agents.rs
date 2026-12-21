@@ -400,7 +400,9 @@ fn control_routes_list_tools_and_guard_spawns() {
     let mut tool = host_tool(&tools, "guarded", Some(1));
     tool.env
         .insert("SERVICE_API_KEY".into(), "not-for-token-holders".into());
-    tool.args.push("{instructions}".into());
+    // Before the last argument, which is the one the program prints.
+    tool.args
+        .insert(tool.args.len() - 1, "{instructions}".into());
     tool.instructions = "words-for-this-agent-only".into();
     let tool = tools.upsert(tool).unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
