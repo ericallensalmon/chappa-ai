@@ -369,7 +369,10 @@ describe("Agents settings section", () => {
     const saved = api.tools().find((t) => t.tool_type === "claude")!;
     expect(saved.transport).toBe("json");
     // …and an opencode tool edited to codex loses json on save.
-    action(host, "editAgent").click();
+    const worker = [...host.querySelectorAll<HTMLElement>(".chappa-agent-row")].find(
+      (r) => r.querySelector(".chappa-agent-name")?.textContent === "worker",
+    )!;
+    action(worker, "editAgent").click();
     const edit = s.modalElement!;
     const editType = field<HTMLSelectElement>(edit, "tool_type");
     editType.value = "codex";
