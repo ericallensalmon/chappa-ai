@@ -20,7 +20,7 @@ describe("links on your network", () => {
       remove: async () => [],
     });
     expect(view.element.querySelectorAll("[data-host]")).toHaveLength(0);
-    expect(view.element.textContent).toContain("anyone on that network can read or change what is shown");
+    expect(view.element.textContent).toContain("Anyone on that network can read or change what is shown");
     await view.refresh();
     const states = [...view.element.querySelectorAll('[data-role="lanLinkState"]')].map((e) => e.textContent);
     expect(states).toEqual([
