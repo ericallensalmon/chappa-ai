@@ -2561,6 +2561,40 @@ pub fn spawn_agent_with(
         }
         instructed
     };
+    // The app's own MCP server, on every launch (a resume too), speaking
+    // with the token minted above. A drafted reply's agent gets no server.
+    let mut mounted_mcp = false;
+    let mut instructed = instructed;
+    if req.draft.is_none() {
+        let on_host = matches!(tool.runtime, Runtime::Host);
+        let contained = tool.runtime.is_contained() && crate::contained::has_mcp_server();
+        let server = ctx.tools.agent_mcp();
+        let program = (cfg!(windows) && on_host).then(|| {
+            crate::run_as::resolve_program(&tool.program)
+                .unwrap_or_else(|| PathBuf::from(&tool.program))
+        });
+        let added = crate::agent_mcp::for_launch(
+            &tool,
+            crate::agent_mcp::Launch {
+                extra: &req.extra_args,
+                on: settings.agent_mcp && !tool.mcp_off,
+                as_account: account.is_some(),
+                host: server.as_ref(),
+                contained,
+                program: program.as_deref(),
+            },
+            &|name| {
+                env.get(name)
+                    .cloned()
+                    .or_else(|| on_host.then(|| std::env::var(name).ok()).flatten())
+            },
+        );
+        mounted_mcp = contained && !added.args.is_empty();
+        for (k, v) in added.env {
+            env.insert(k, v);
+        }
+        instructed.args = crate::agent_mcp::with_words(&instructed.args, added.args);
+    }
     // A json-transport tool is planned as its machine-mode
     // variant (flags prepended, docker `-i` only — a pipe, not a tty).
     let json_mode = launch_mode(&tool, req.machine || req.draft.is_some())?;
@@ -2688,6 +2722,7 @@ pub fn spawn_agent_with(
             args: &plan.args,
             env_names: plan.env.iter().map(|(k, _)| k.clone()).collect(),
             instructions: mounted_instructions.then_some(tool.instructions.as_str()),
+            mcp_config: mounted_mcp,
         })?;
         plan.command = command;
         plan.args = args;

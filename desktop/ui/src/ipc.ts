@@ -397,6 +397,9 @@ export interface AgentToolDto {
   /** The tool's standing instructions (its role prompt), passed to the CLI
    *  at every launch the way it supports; absent / empty = none. */
   instructions?: string;
+  /** The person switched the app's own MCP server off for this tool; absent
+   *  = its agents get it, when the app's switch is on. */
+  mcp_off?: boolean;
 }
 
 export type AgentTransport = "tty" | "json";
@@ -1358,6 +1361,12 @@ export interface SettingsDto {
    *  live row owns, at app start and on each bridge probe tick. Default
    *  TRUE. The explicit `reap_orphans` control route is NOT gated by this. */
   agentReapOrphans: boolean;
+  /** Agents started from the app get its MCP server (each tool may opt
+   *  out). Default TRUE. */
+  agentMcp: boolean;
+  /** The groups of MCP tools agents do not get, by id; the app refuses
+   *  their calls. Empty by default. */
+  mcpGroupsOff: string[];
   /** What an OSC 52 clipboard store from terminal output does: dropped
    *  ("off"), confirmed once per terminal ("ask", the default), or applied
    *  ("allow"). Frontend-only consumer (clipboard_gate.ts); any other value
@@ -3796,6 +3805,73 @@ export function toolProposalSave(id: string, hash: string): Promise<SavedToolDto
 
 export function toolProposalDecline(id: string, note: string): Promise<void> {
   return call("tool_proposal_decline", { id, note });
+}
+
+// --- the app's MCP server (Settings ▸ MCP) ------------------------------------
+
+export interface McpGroupDto {
+  id: string;
+  label: string;
+  /** It cannot be switched off. */
+  always: boolean;
+  tools: { name: string; say: string }[];
+}
+
+export interface McpStatusDto {
+  /** The server's program; null: found nowhere. */
+  server: string | null;
+  /** The control surface's address; null: it is down. */
+  surface: string | null;
+  groups: McpGroupDto[];
+}
+
+export interface McpTestDto {
+  ok: boolean;
+  say: string;
+  tools: string[];
+}
+
+export type McpAct = "register" | "update" | "remove";
+
+/** One agent CLI found on this computer. */
+export interface McpOutsideRowDto {
+  id: string;
+  label: string;
+  program: string;
+  state: "none" | "current" | "outdated" | "unknown";
+  say: string;
+  /** What can be done, each with the exact commands it runs. */
+  offers: { act: McpAct; commands: string[]; key: boolean }[];
+  /** Lines to paste, for a CLI without a command of its own. */
+  snippet: string | null;
+  config: string;
+}
+
+export interface McpOutsideDto {
+  rows: McpOutsideRowDto[];
+  /** Lines most other clients read. */
+  snippet: string | null;
+  /** Why nothing can be registered here. */
+  refusal: string | null;
+}
+
+export function mcpStatus(): Promise<McpStatusDto> {
+  return call("mcp_status");
+}
+
+/** Starts the server and asks for its tools. */
+export function mcpTest(): Promise<McpTestDto> {
+  return call("mcp_test");
+}
+
+export function mcpOutside(): Promise<McpOutsideDto> {
+  return call("mcp_outside");
+}
+
+/** Runs exactly the commands `shown`; registering and updating ask for the
+ *  security key (gate permitting). */
+export function mcpOutsideApply(id: string, act: McpAct, shown: string[]): Promise<McpOutsideRowDto> {
+  return gatedCall("mcp_outside_apply", { id, act, shown });
 }
 
 /** What a spawn refused for untrusted agent settings begins with; the JSON

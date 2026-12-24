@@ -321,6 +321,7 @@ fn rows(tool: &AgentTool) -> Vec<Row> {
         agent_args_any,
         run_as,
         instructions,
+        mcp_off,
     } = tool;
     let opt = |v: &Option<String>| v.iter().cloned().collect::<Vec<_>>();
     let num = |v: &Option<u32>| v.iter().map(u32::to_string).collect::<Vec<_>>();
@@ -423,6 +424,7 @@ fn rows(tool: &AgentTool) -> Vec<Row> {
             "Session hook left off",
             yes(*hooks_opt_out),
         ),
+        ("mcp_off", "App's MCP server left off", yes(*mcp_off)),
     ]);
     out
 }

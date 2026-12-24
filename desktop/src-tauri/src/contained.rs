@@ -548,6 +548,29 @@ pub struct Launch<'a> {
     /// The tool's instructions, for a CLI that reads them from a file: put
     /// in the read-only folder mounted for this agent.
     pub instructions: Option<&'a str>,
+    /// Whether its arguments name the MCP config, put in the same folder.
+    pub mcp_config: bool,
+}
+
+/// The helpers this app mounts, wherever it runs from.
+fn installed_helpers(exe: &Path) -> Result<Helpers, String> {
+    find_helpers(
+        &helper_dirs(
+            exe,
+            helper_arch(),
+            helper_triple(),
+            cfg!(target_os = "linux"),
+        ),
+        exe.parent().unwrap_or(Path::new("")),
+    )
+}
+
+/// Whether a contained agent finds the MCP server in its container.
+pub fn has_mcp_server() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| installed_helpers(&exe).ok())
+        .is_some_and(|h| h.mcp.is_some())
 }
 
 /// The folders a contained agent's worktree keeps away from: the home
@@ -709,16 +732,7 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         .ok()
         .filter(|e| e.parent().is_some())
         .ok_or_else(|| format!("{REFUSAL_LEAD} the app's own folder is not known"))?;
-    let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    let helpers = find_helpers(
-        &helper_dirs(
-            &exe,
-            helper_arch(),
-            helper_triple(),
-            cfg!(target_os = "linux"),
-        ),
-        &exe_dir,
-    )?;
+    let helpers = installed_helpers(&exe)?;
     if let Some(root) = tls_root {
         let text = std::fs::read_to_string(root)
             .map_err(|e| format!("{REFUSAL_LEAD} the stack's TLS root {root}: {e}"))?;
@@ -927,6 +941,13 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     if let Some(text) = l.instructions {
         crate::tool_instructions::write_file(&spec.standin_dir.join("instructions"), text)
             .map_err(fail)?;
+    }
+    if l.mcp_config {
+        crate::agent_mcp::write_config(
+            &spec.standin_dir,
+            &crate::agent_mcp::contained_server().command,
+        )
+        .map_err(|e| fail(format!("{REFUSAL_LEAD} the MCP config: {e}")))?;
     }
 
     let engine: Arc<dyn contain::engine::Engine> = Arc::new(contain::engine::Cli {

@@ -121,6 +121,7 @@ export function templateFor(toolType: AgentToolType, os: HostOs = detectHostOs()
     agent_args_any: false,
     run_as: null,
     instructions: "",
+    mcp_off: false,
   };
 }
 
@@ -169,6 +170,51 @@ export function instructionsRoute(
   }
 }
 
+/** How a tool's agents get the app's MCP server. */
+export type McpRouteKind = "launch" | "off" | "strict" | "own" | "account" | "container" | "unsupported";
+
+/** What of a tool decides it. */
+export type McpRouteInput = Pick<AgentTool, "tool_type" | "args" | "run_as" | "mcp_off"> & {
+  runtime: { kind: AgentRuntime["kind"] };
+};
+
+/** How a tool's agents get the app's MCP server, for the form and the MCP
+ *  page. The launch itself is decided in Rust. `appOn`: the app-wide
+ *  switch. */
+export function mcpRoute(tool: McpRouteInput, appOn: boolean): { kind: McpRouteKind; say: string } {
+  const type = tool.tool_type;
+  if ((tool.run_as ?? "").trim() !== "") {
+    return { kind: "account", say: "Not passed: the account the tool runs as cannot read the app's files." };
+  }
+  if (tool.runtime.kind === "docker_exec") {
+    return { kind: "container", say: "Not passed: the app cannot put its server into this container." };
+  }
+  if (type === "gemini" || type === "kimi" || type === "amp" || type === "custom") {
+    return {
+      kind: "unsupported",
+      say: `Not passed: the app knows no launch option of ${type === "custom" ? "a custom program" : type} for it.`,
+    };
+  }
+  if (!appOn) return { kind: "off", say: "Not passed: switched off for every agent." };
+  if (tool.mcp_off) return { kind: "off", say: "Not passed: switched off for this tool." };
+  // After `--` every word is the prompt.
+  const end = tool.args.indexOf("--");
+  const options = end < 0 ? tool.args : tool.args.slice(0, end);
+  if (type === "claude" && options.includes("--strict-mcp-config")) {
+    return { kind: "strict", say: "Not passed: --strict-mcp-config asks for only the tool's own servers." };
+  }
+  if (type === "codex" && options.some((a) => a.includes("mcp_servers.chappa-ai"))) {
+    return { kind: "own", say: "Not passed: the arguments already define chappa-ai." };
+  }
+  return {
+    kind: "launch",
+    say:
+      tool.runtime.kind === "contained"
+        ? "Passed at every start, resumes too, when the app has its server for the container."
+        : "Passed at every start, resumes too.",
+  };
+}
+
 /** Deep copy so a form can edit without touching the store's object. */
 export function cloneTool(t: AgentTool): AgentTool {
   return {
@@ -183,6 +229,7 @@ export function cloneTool(t: AgentTool): AgentTool {
     agent_args_any: t.agent_args_any ?? false,
     run_as: t.run_as ?? null,
     instructions: t.instructions ?? "",
+    mcp_off: t.mcp_off ?? false,
   };
 }
 
@@ -243,10 +290,6 @@ export class AgentToolsStore {
   /** The tool types with a machine mode, as Rust reports them
    *  (`list_agent_tools.machine_mode_types`) — no frontend copy. */
   private machineModeTypes: AgentToolType[] = [];
-  /** `list_agent_tools.mcp_server`: the MCP server's absolute path, `null`
-   *  when the app found none, `undefined` while unknown (not loaded yet, or
-   *  outside Tauri). */
-  private mcpServerPath: string | null | undefined = undefined;
   /** `list_agent_tools.protection`: per tool id, whether its CLI is told to
    *  refuse the app's folders and other projects at launch. */
   private protectionById: Record<string, ipc.ToolProtectionDto> = {};
@@ -277,12 +320,6 @@ export class AgentToolsStore {
     return this.machineModeTypes.includes(toolType);
   }
 
-  /** The MCP server binary's absolute path as the app resolved it; `null`
-   *  when nothing resolved, `undefined` while unknown. */
-  mcpServer(): string | null | undefined {
-    return this.mcpServerPath;
-  }
-
   /** What Rust says about tool `id`'s launch protection; `undefined` while
    *  unknown (not loaded yet, outside Tauri). */
   protection(id: number): ipc.ToolProtectionDto | undefined {
@@ -294,7 +331,6 @@ export class AgentToolsStore {
       const listing = await this.api.listAgentTools();
       this.tools = listing.tools;
       this.machineModeTypes = [...listing.machine_mode_types];
-      this.mcpServerPath = listing.mcp_server;
       this.protectionById = { ...(listing.protection ?? {}) };
       this.loaded = true;
     } catch {

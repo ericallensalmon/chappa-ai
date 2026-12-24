@@ -1375,6 +1375,27 @@ a_network_host_is_one_exact_host_and_port_on_a_private_address
 a_settings_file_need_names_exactly_one_file
 a_node_source_reads_a_declared_settings_file_only_while_it_is_the_persons_alone
 
+# The app's MCP server in an app-started agent speaks with that agent's own
+# token or not at all, and no token is written or passed on a command line.
+an_agents_server_never_uses_the_persons_token_file
+the_mcp_file_names_the_agents_variables_and_never_holds_a_value
+off_also_stops_a_registration_that_would_hide_the_agent_from_the_server
+a_start_and_a_resume_both_hand_the_agent_the_server_with_its_own_token @unix
+both_switches_and_a_strict_tool_leave_the_command_line_alone @unix
+
+# A group of tools that is off is refused in the app, whatever an agent
+# sends, and no agent can turn one on.
+a_tool_group_that_is_off_is_refused_by_the_app_and_not_listed
+nothing_agents_can_call_switches_a_group_or_registers_the_server
+a_tool_and_the_routes_that_serve_it_are_in_the_same_group
+the_mcp_settings_survive_a_bad_hand_edit_without_opening_a_group_that_is_off
+
+# A CLI outside the app gets the server only with the person's key, over
+# exactly the commands they were shown.
+registering_waits_for_the_persons_key_over_exactly_the_shown_command
+a_registration_that_is_not_this_apps_server_is_named_and_updated
+a_profile_registers_nothing
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1709,6 +1730,7 @@ an edit in the agent tool form goes back to the proposal, never to the saved too
 # host nobody approved is never shown as open.
 a row of a forge the page cannot read never opens it, whatever its address
 a network host stored without the key's approval is shown as opening nothing
+registering shows the whole command first, says the session acts as the person, and sends back what was shown
 
 [node]
 gh missing gives an empty list and one clear error

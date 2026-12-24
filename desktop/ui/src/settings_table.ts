@@ -19,6 +19,8 @@ const SHEET = `
 .chappa-table[data-table="sources"]{grid-template-columns:fit-content(45%) auto minmax(0,1fr);}
 .chappa-table[data-table="hosts"]{grid-template-columns:fit-content(40%) minmax(0,1fr) auto;}
 .chappa-table[data-table="services"]{grid-template-columns:fit-content(40%) fit-content(30%) minmax(0,1fr);}
+.chappa-table[data-table="mcp-agents"]{grid-template-columns:fit-content(40%) fit-content(20%) minmax(0,1fr);}
+.chappa-table[data-table="mcp-outside"]{grid-template-columns:fit-content(40%) minmax(0,1fr) fit-content(50%);}
 /* Agents: one line where there is room; else what the agent runs in and its
    protection share a second line, halves of the same width in every row; at
    the narrowest each of them and the buttons get a line of their own. */
@@ -51,7 +53,7 @@ function injectStyles(): void {
 }
 
 /** Make `list` the grid whose columns its rows share. */
-export function asTable(list: HTMLElement, name: "agents" | "sources" | "hosts" | "services"): void {
+export function asTable(list: HTMLElement, name: "agents" | "sources" | "hosts" | "services" | "mcp-agents" | "mcp-outside"): void {
   injectStyles();
   list.classList.add("chappa-table");
   list.dataset.table = name;

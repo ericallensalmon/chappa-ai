@@ -11,7 +11,7 @@
 //
 // Tabs: Terminal (behavior, stopping programs, opening files, appearance, shell profiles),
 // Appearance (the app's theme, theme files and density), Agents (the tool
-// registry and the agent knobs), Credentials (the credential broker's
+// registry and the agent knobs), MCP (the app's MCP server), Credentials (the credential broker's
 // services, overrides and audit log), Timers (the idle-timer knobs), About (the
 // log folder). Only tabs
 // with content exist; the last tab used is remembered.
@@ -38,6 +38,7 @@ import { CredentialsSection } from "./credentials_section";
 import { ForgesSection, type ForgesApi } from "./forges_section";
 import type { BrokerApi } from "./broker_api";
 import { TimersSection } from "./timers_section";
+import { McpSection, type McpApi } from "./mcp_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
@@ -108,6 +109,7 @@ export type SettingsTab =
   | "projects"
   | "workspace"
   | "agents"
+  | "mcp"
   | "sources"
   | "security"
   | "credentials"
@@ -122,6 +124,7 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "projects", label: "Projects" },
   { id: "workspace", label: "Workspace" },
   { id: "agents", label: "Agents" },
+  { id: "mcp", label: "MCP" },
   { id: "sources", label: "Sources" },
   { id: "security", label: "Security" },
   { id: "credentials", label: "Credentials" },
@@ -236,6 +239,9 @@ export interface SettingsPaneOptions {
   /** The credential broker behind the Credentials tab. Defaults to the
    *  app's commands; tests inject a fake. */
   broker?: BrokerApi;
+  /** The app's MCP server behind the MCP tab. Defaults to the app's
+   *  commands; tests inject a fake. */
+  mcp?: McpApi;
   /** The forge hosts behind Credentials ▸ Forges. Defaults to the app's
    *  commands; tests inject a fake. */
   forges?: ForgesApi;
@@ -325,6 +331,8 @@ export class SettingsPane {
 
   /** The Agents tab: its own store, its own list/modal. */
   private readonly agents: AgentsSection;
+  /** The MCP tab: the app's MCP server, who gets it, its tool groups. */
+  private readonly mcp: McpSection;
   /** The Sources tab: the source list, trust, hide switches, attach. */
   private readonly sources: SourcesSection;
   /** The Security tab: the pre-launch secret scan. */
@@ -969,6 +977,10 @@ export class SettingsPane {
     });
     this.panels.get("agents")!.appendChild(this.agents.element);
 
+    // --- MCP tab ---------------------------------------------------------------
+    this.mcp = new McpSection({ settings: this.store, tools: opts.agentTools ?? agentToolsStore, api: opts.mcp });
+    this.panels.get("mcp")!.appendChild(this.mcp.element);
+
     // --- Sources tab -----------------------------------------------------------
     this.sources = new SourcesSection({
       store: opts.sources ?? sourcesStore,
@@ -1172,6 +1184,7 @@ export class SettingsPane {
     void this.workspaceSection?.refresh();
     this.unsubscribe = this.store.subscribe((s) => this.sync(s));
     this.agents.activate();
+    this.mcp.activate();
     this.sources.activate();
     this.security.activate();
     this.credentials.activate();
@@ -1192,6 +1205,7 @@ export class SettingsPane {
     this.unsubscribe = null;
     this.syncPreview();
     this.agents.deactivate();
+    this.mcp.deactivate();
     this.sources.deactivate();
     this.security.deactivate();
     this.credentials.deactivate();
@@ -1242,6 +1256,7 @@ export class SettingsPane {
     this.textContrastPicker.dispose();
     this.minimumContrastPicker.dispose();
     this.agents.dispose();
+    this.mcp.dispose();
     this.sources.dispose();
     this.security.dispose();
     this.timers.dispose();

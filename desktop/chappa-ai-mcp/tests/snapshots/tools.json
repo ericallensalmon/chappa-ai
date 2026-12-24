@@ -6,7 +6,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Who this MCP server speaks as: {kind: person | agent, process_id?, project_id?, parent?, tool?, name?, routes: [{method, path, access}]}. An agent the app spawned (or a terminal an agent opened) holds its own token, scoped to its own row and the rows it spawned (its subtree), its own project, and project-level reads; `routes` lists what it may call and how far each reaches. The person's token reaches everything.",
+    "description": "Who this MCP server speaks as: {kind: person | agent, process_id?, project_id?, parent?, tool?, name?, tool_groups_off: [names], routes: [{method, path, access}]}. An agent the app spawned (or a terminal an agent opened) holds its own token, scoped to its own row and the rows it spawned (its subtree), its own project, and project-level reads; `tool_groups_off` names the tool groups the person switched off (their calls are refused); `routes` lists what it may call and how far each reaches. The person's token reaches everything.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},

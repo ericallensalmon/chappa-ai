@@ -1,6 +1,7 @@
 //! `chappa-ai-mcp` — stdio MCP server for the chappa-ai desktop app.
-//! Register with Claude Code by its full path, so an agent finds it whether
-//! or not its folder is on `PATH` (an app bundle's is not):
+//! The app gives it to the agents it starts itself (`--agent`: the agent's
+//! own token or an error, never the person's). A session outside the app
+//! registers it by its full path, since its folder is usually not on `PATH`:
 //! `claude mcp add chappa-ai -- "/full/path/to/chappa-ai-mcp"`; `--help`
 //! prints that line with this binary's own path.
 //! Environment: CHAPPA_AI_CONTROL_URL (a loopback `http://` address only,
@@ -39,7 +40,10 @@ fn main() {
             .unwrap_or_else(|_| "chappa-ai-mcp".to_owned());
         eprintln!(
             "chappa-ai-mcp {} — stdio MCP server proxying to the chappa-ai control surface.\n\
+             Agents started from the app get this server by themselves. For a session outside the app:\n\
              Usage: claude mcp add chappa-ai -- \"{me}\"\n\
+             \x20      Such a session acts as you: it may do everything your token may.\n\
+             \x20      chappa-ai-mcp --agent       (started for an agent: its own CHAPPA_AI_CONTROL_TOKEN or an error, never your token)\n\
              \x20      chappa-ai-mcp session-hook  (Claude Code SessionStart and UserPromptSubmit hook; JSON on stdin)\n\
              \x20      chappa-ai-mcp broker ...    (a call through the app's credential broker; `broker --help`)\n\
              Env: CHAPPA_AI_CONTROL_URL, CHAPPA_AI_CONTROL_ENDPOINT_FILE,\n\
@@ -54,6 +58,10 @@ fn main() {
         );
         return;
     }
-    let client = chappa_ai_mcp::Client::from_env();
-    chappa_ai_mcp::serve_stdio(&client);
+    let client = if args.iter().any(|a| a == chappa_ai_mcp::AGENT_FLAG) {
+        chappa_ai_mcp::Client::for_agent()
+    } else {
+        chappa_ai_mcp::Client::from_env()
+    };
+    chappa_ai_mcp::serve_stdio(&client.as_mcp_server());
 }

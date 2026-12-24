@@ -90,6 +90,7 @@ pub const PROFILE_BIND: &str = "127.0.0.1:0";
 /// stack source is told it, so its relay never forwards a container to it.
 pub static BOUND_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 pub const TOKEN_FILE: &str = "control_token";
+use chappa_ai_mcp::groups;
 use chappa_ai_mcp::identity::{self, TokenDigest};
 /// `<app-config>/control_endpoint` (written on each successful bind) and the
 /// one tokenless route. Defined in the MCP crate, which owns the client side
@@ -320,7 +321,7 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/whoami",
         fields: &[],
-        description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, boundary?, routes: [{method, path, access}]} — for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), where it runs and so where everything it spawns runs (boundary: {kind: host} | {kind: run_as, account} | {kind: container, container, user} | {kind: contained, tool, runtime, worktree}), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
+        description: "Who the presented token is: {kind: person | agent, process_id?, project_id?, parent?, tool?, boundary?, tool_groups_off: [names], routes: [{method, path, access}]} — `tool_groups_off`: the groups of tools the person switched off for agents (Settings ▸ MCP); for an agent token the row it was minted for, that row's project, the agent row that spawned it (null when the person did), where it runs and so where everything it spawns runs (boundary: {kind: host} | {kind: run_as, account} | {kind: container, container, user} | {kind: contained, tool, runtime, worktree}), and the routes it may call with how far each reaches. An agent token is minted for each spawned agent (and each terminal an agent opens), delivered only in the child's CHAPPA_AI_CONTROL_TOKEN, held only in the app's memory, and revoked when the row exits or closes; the X-Chappa-Actor header is ignored for it.",
         handler: whoami,
         access: Access::Any,
     },
@@ -1372,8 +1373,16 @@ fn respond(state: &ControlState, token: &str, mut request: tiny_http::Request) {
     // The identity challenge is answered without a token: its whole point is
     // that a client checks the server BEFORE handing the token over.
     let public = method == "GET" && url.split('?').next() == Some(IDENTITY_PATH);
+    // A session outside the app presents the person's token; its MCP server
+    // says so, and a tool group that is off is off there too.
+    let mcp = request.headers().iter().any(|h| {
+        h.field.equiv(groups::CLIENT_HEADER) && h.value.as_str().trim() == groups::CLIENT_MCP
+    });
+    let refused = group_off(state, url.split('?').next().unwrap_or_default());
     let response = if public {
         guarded(|| dispatch_as(state, None, &method, &url, ""))
+    } else if let (true, Some(Caller::Person), Some(group)) = (mcp, &caller, refused) {
+        group_refusal(group)
     } else if let Some(caller) = caller {
         let body = read_body(&mut request.as_reader());
         let actor = match caller.grant() {
@@ -1539,6 +1548,9 @@ pub fn dispatch_caller(
                 }
                 params.caller = caller.clone();
                 if let Caller::Agent(grant) = caller {
+                    if let Some(group) = group_off(state, route.path) {
+                        return group_refusal(group);
+                    }
                     if let Err(why) = authorize(state, route.access, grant, &params) {
                         return json(403, json!({"error": why}));
                     }
@@ -1560,6 +1572,28 @@ pub fn dispatch_caller(
             json!({"error": "unknown route (GET / lists the surface)"}),
         )
     }
+}
+
+/// The tool group the route at `path` belongs to, when the person switched
+/// it off (Settings ▸ MCP).
+fn group_off(state: &ControlState, path: &str) -> Option<&'static groups::Group> {
+    let group = groups::of_path(path);
+    if group.always {
+        return None;
+    }
+    groups::switched_off(&state.settings.snapshot().mcp_groups_off)
+        .contains(&group)
+        .then_some(group)
+}
+
+fn group_refusal(group: &groups::Group) -> Resp {
+    json(
+        403,
+        json!({"error": format!(
+            "refused: the person switched the {} tools off for agents (Settings ▸ MCP)",
+            group.label
+        )}),
+    )
 }
 
 /// Whether an agent token reaches this route for these parameters.
@@ -1654,7 +1688,10 @@ fn error_detail(_: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
 fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
     let routes: Vec<Value> = ROUTES
         .iter()
-        .filter(|r| !(params.caller.is_agent() && r.access == Access::Person))
+        .filter(|r| {
+            !(params.caller.is_agent()
+                && (r.access == Access::Person || group_off(state, r.path).is_some()))
+        })
         .map(|r| {
             json!({
                 "method": r.method,
@@ -1663,7 +1700,15 @@ fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
             })
         })
         .collect();
-    let mut out = json!({ "kind": params.caller.kind(), "routes": routes });
+    let off: Vec<&str> = groups::switched_off(&state.settings.snapshot().mcp_groups_off)
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    let mut out = json!({
+        "kind": params.caller.kind(),
+        "tool_groups_off": off,
+        "routes": routes,
+    });
     if let Some(grant) = params.caller.grant() {
         out["process_id"] = json!(grant.process_id);
         out["project_id"] = json!(grant.project_id);
@@ -3431,7 +3476,10 @@ held_id, reason}` and the person releases or drops it on the row; a body that is
 `y`, `n`, `a`, Enter, Escape, arrow keys) is refused (403); into another agent's terminal it goes with a \
 first line `[from <row name> (process <id>) · agent]` that the body cannot forge (leading lines of that \
 shape are removed from it first), and raw `/bytes` into another agent's terminal are refused. \
-Settings, trust and acknowledgements are not on this surface at all.\n\n\
+Settings, trust and acknowledgements are not on this surface at all. The person can switch groups of tools off \
+for agents (Settings ▸ MCP: scratchpads, todos, timers, the credential broker, stack jobs): every route of such a \
+group answers 403 to an agent token, and to the person's token when the request comes from the MCP server \
+(`X-Chappa-Client: mcp`, a session outside the app); the person's own scripts are not affected.\n\n\
 **This boundary is complete only for agents that cannot read the person's files** — containerised \
 (docker-exec) tools that see only their own workspace, and tools set to run as a separate local account \
 that passes the app's separate-user check at every launch (not the person, not an administrator or in a \
