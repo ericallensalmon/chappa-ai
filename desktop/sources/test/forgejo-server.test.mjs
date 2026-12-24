@@ -149,7 +149,7 @@ test("one failing list is reported and the rest still renders", () => withStub({
   },
 }, async (src) => {
   const work = (await src.call("/api/work")).body;
-  assert.match(work.freshness.errors[0].message, /issues assigned to me: not allowed; .*read scopes/);
+  assert.match(work.freshness.errors[0].message, /issues assigned to me: not allowed; .*read:issue and read:repository/);
   assert.equal((await src.call("/api/prs")).body.items.length, 4);
 }));
 
@@ -283,3 +283,58 @@ test("held by Node, the source runs with its folder and its settings file and no
     assert.deepEqual(stub.requests, []);
   }, { nodeArgs: () => allow(null) }));
 });
+
+// A token limited to some repositories carries read:issue and
+// read:repository at most, never read:user: the server refuses /user.
+const noUserScope = (url, _req, res) => {
+  if (!url.pathname.endsWith("/api/v1/user")) return false;
+  res.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ message: "token does not have at least one of required scope(s): [read:user]" }));
+  return true;
+};
+const searched = (stub) => stub.requests.filter((r) => r.path.includes("/repos/issues/search"));
+
+test("a token limited to the named repositories reads only those, marks nothing as mine, and says why", () => withStub({ answer: noUserScope }, async (src, stub) => {
+  const work = (await src.call("/api/work")).body;
+  assert.equal(work.freshness.errors, undefined);
+  assert.deepEqual(work.items.map((i) => i.key), ["owner/app#1", "owner/app#2", "owner/app#3"]);
+  assert.ok(work.items.every((i) => i.assignedToMe === false));
+  const prs = (await src.call("/api/prs")).body;
+  assert.equal(prs.freshness.errors, undefined);
+  assert.equal(prs.items.length, 5);
+  assert.ok(prs.items.every((p) => p.role === "reviewing"));
+  assert.deepEqual(searched(stub), [], "no search across every repository");
+  assert.ok(stub.requests.every((r) => !r.path.includes("owner/lib")));
+  const who = (await src.call("/api/notices")).body.notices.find((n) => n.id === "who-am-i");
+  assert.equal(who.level, "info");
+  assert.match(who.detail, /read:user/);
+  assert.match(who.detail, /CHAPPA_FORGEJO_USER/);
+}, { env: { CHAPPA_FORGEJO_REPOS: "owner/app" } }));
+
+test("a token without read:user marks what is yours by the user name you set", () => withStub({ answer: noUserScope }, async (src, stub) => {
+  const work = (await src.call("/api/work")).body;
+  assert.equal(by(work.items, "key", "owner/app#1").assignedToMe, true);
+  assert.equal(by(work.items, "key", "owner/app#3").assignedToMe, false);
+  const prs = (await src.call("/api/prs")).body;
+  assert.equal(by(prs.items, "number", "#10").role, "mine");
+  assert.equal(by(prs.items, "number", "#12").me.required, true);
+  assert.deepEqual(searched(stub), []);
+  const who = (await src.call("/api/notices")).body.notices.find((n) => n.id === "who-am-i");
+  assert.match(who.detail, /user name you set, me/);
+}, { env: { CHAPPA_FORGEJO_REPOS: "owner/app", CHAPPA_FORGEJO_USER: "me" } }));
+
+test("a token without read:user and no repositories named is an error saying to name them", () => withStub({ answer: noUserScope }, async (src, stub) => {
+  const work = (await src.call("/api/work")).body;
+  assert.deepEqual(work.items, []);
+  assert.match(work.freshness.errors[0].message, /read:user/);
+  assert.match(work.freshness.errors[0].message, /name the repositories to show in CHAPPA_FORGEJO_REPOS/);
+  assert.match((await src.call("/api/prs")).body.freshness.errors[0].message, /CHAPPA_FORGEJO_REPOS/);
+  assert.deepEqual(searched(stub), []);
+}));
+
+test("with repositories named, a token that can say who it is still reads only those", () => withStub({}, async (src, stub) => {
+  await src.call("/api/prs");
+  assert.deepEqual(searched(stub), []);
+  assert.ok(stub.requests.some((r) => r.path.endsWith("/api/v1/user")));
+  const notices = (await src.call("/api/notices")).body.notices;
+  assert.ok(!notices.some((n) => n.id === "who-am-i"));
+}, { env: { CHAPPA_FORGEJO_REPOS: "owner/app" } }));
