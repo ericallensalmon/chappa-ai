@@ -483,12 +483,14 @@ fn run_found(
     } = answers;
     let tools = deps.tools.list();
     let roots = roots_for(deps, &info);
+    let lan = crate::lan_links::allowed();
     let verdict = action_verdict(
         &action,
         &VerdictContext {
             tools: &tools,
             roots: &roots,
             link_hosts: &info.link_hosts,
+            lan: &lan,
         },
     );
     if !verdict.enabled {

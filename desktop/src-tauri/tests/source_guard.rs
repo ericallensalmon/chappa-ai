@@ -255,6 +255,81 @@ fn a_node_source_reads_nothing_outside_its_folder_at_run_time() {
     sources.shutdown();
 }
 
+/// A settings file outside the folder is read only when the source declares
+/// exactly it, and the source is not started while other users can read the
+/// file, while it is a link, or when it is one of the app's own.
+#[test]
+fn a_node_source_reads_a_declared_settings_file_only_while_it_is_the_persons_alone() {
+    if !node_on_path() {
+        eprintln!("skipping: `node` is not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (project, outside) = probe_project(dir.path());
+    let config = dir.path().join("config");
+    let sources = started(&config);
+    let settings = dir.path().join("settings.json");
+    stack_core::owner_only::write_new(&settings, b"mine").unwrap();
+    let launch = |read: &Path, need: &Path| {
+        let read = read.display().to_string();
+        guarded(
+            &sources,
+            &project,
+            "probe",
+            &probe_words(&project, &["read", &read]),
+            &[&format!("fs_read:{}", need.display())],
+        )
+    };
+    if enforced_here(&project) {
+        assert_eq!(result_of(&launch(&settings, &settings).unwrap()), "ok mine");
+        // Declaring one file lets in no other.
+        let r = result_of(&launch(&outside, &settings).unwrap());
+        assert!(r.starts_with("denied ERR_ACCESS_DENIED"), "{r}");
+    }
+
+    let missing = dir.path().join("missing.json");
+    assert!(launch(&missing, &missing)
+        .unwrap_err()
+        .contains("does not exist"));
+    assert!(launch(&project, &project)
+        .unwrap_err()
+        .contains("not a plain file"));
+    let own = config.join("control-token");
+    std::fs::create_dir_all(&config).unwrap();
+    stack_core::owner_only::write_new(&own, b"app").unwrap();
+    assert!(launch(&own, &own)
+        .unwrap_err()
+        .contains("the app's own files"));
+
+    // `outside` was made like any file, open to whoever its folder is; on
+    // Unix that is spelled out, so the umask does not decide.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&settings, &link).unwrap();
+        assert!(launch(&link, &link)
+            .unwrap_err()
+            .contains("not a plain file"));
+    }
+    let err = launch(&outside, &outside).unwrap_err();
+    assert!(err.contains("other users can read"), "{err}");
+
+    let content = LaunchContent::read(
+        &project,
+        &project,
+        &SourceCommand::argv(&probe_words(&project, &[]), &["fs_read:~/x/s.json"]),
+    )
+    .unwrap();
+    assert_eq!(content.hold_summary().read_files, ["~/x/s.json"]);
+    if matches!(content.hold, Hold::Enforced(_)) {
+        let entry = content.hold_entry();
+        assert!(entry.contains("and the file ~/x/s.json"), "{entry}");
+    }
+    sources.shutdown();
+}
+
 /// Starting a program is refused unless the source declares
 /// `child_process`; a source that declares it is trusted by its whole
 /// folder instead, and the prompt says so and why.

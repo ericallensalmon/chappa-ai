@@ -272,7 +272,7 @@ pub fn check_issue_keys(
     if url[..authority_end].contains('{') {
         return Err("url: `{key}` must come after the host".into());
     }
-    let checked = source_link_shape_check(&url.replace(KEY_SLOT, "KEY-1"), link_hosts)
+    let checked = source_link_shape_check(&url.replace(KEY_SLOT, "KEY-1"), link_hosts, &|_| false)
         .map_err(|why| format!("url: {why}"))?;
     // Listing checks skip the name lookup that decides plain http on a
     // name; a template is fixed, so it is held to the stricter rule now:

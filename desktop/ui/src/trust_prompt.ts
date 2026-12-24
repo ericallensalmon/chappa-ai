@@ -766,6 +766,7 @@ export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
   }
   if (h.kind === "node") {
     const out = [`It can read only ${joinNames(h.reads)}.`];
+    if (h.readFiles?.length) out.push(`It can also read this outside its folder: ${joinNames(h.readFiles)}.`);
     out.push(h.writes.length ? `It can write only in ${joinNames(h.writes)}.` : "It cannot write files.");
     out.push("It cannot start programs or load native add-ons.");
     if (h.workers) out.push("It can start worker threads; each loads only the files listed below.");

@@ -24,6 +24,7 @@ import { SECRET_SCAN_POLICIES, type Settings, type SettingsStore } from "./setti
 import { INPUT_CSS, SELECT_CSS, settingsRow, settingsSection } from "./settings_widgets";
 import { GateSection } from "./gate_section";
 import { AgentFilesSettings, type AgentFilesSettingsApi } from "./agent_files_settings";
+import { LanLinksSettings, type LanLinksApi } from "./lan_links_settings";
 import { ReviewerSection, type ReviewerApi } from "./reviewer_section";
 
 export type ScanSwitch = "auto" | "on" | "off";
@@ -91,6 +92,9 @@ export interface SecuritySectionOptions {
   scannerInfo?: () => Promise<ipc.ScannerInfoDto>;
   /** The agent files exceptions. Defaults to the Tauri commands. */
   agentFiles?: AgentFilesSettingsApi;
+  /** The network hosts plain http links open on. Defaults to the Tauri
+   *  commands. */
+  lanLinks?: LanLinksApi;
   /** The change reviewer's settings. Defaults to the Tauri commands; tests
    *  inject a fake. */
   reviewer?: ReviewerApi;
@@ -116,6 +120,8 @@ export class SecuritySection {
   readonly gate: GateSection;
   /** The exceptions to the agent files trust, below the secret scan. */
   readonly agentFiles: AgentFilesSettings;
+  /** Plain http links to servers on the person's network. */
+  readonly lanLinks: LanLinksSettings;
   /** The optional change reviewer, below the secret scan. */
   readonly reviewer: ReviewerSection;
 
@@ -241,6 +247,8 @@ export class SecuritySection {
     this.element.appendChild(section.element);
     this.agentFiles = new AgentFilesSettings(opts.agentFiles);
     this.element.appendChild(this.agentFiles.element);
+    this.lanLinks = new LanLinksSettings(opts.lanLinks);
+    this.element.appendChild(this.lanLinks.element);
     this.reviewer = new ReviewerSection(opts.reviewer);
     this.element.appendChild(this.reviewer.element);
     this.sync(this.settings.get());
@@ -254,6 +262,7 @@ export class SecuritySection {
     void this.refreshInfo();
     void this.gate.refresh();
     void this.agentFiles.refresh();
+    void this.lanLinks.refresh();
     void this.reviewer.refresh();
   }
 

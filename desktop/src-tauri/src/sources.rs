@@ -471,6 +471,8 @@ pub struct HoldSummary {
     pub reads: Vec<String>,
     /// The folders it declares it writes in (`fs_write:`).
     pub writes: Vec<String>,
+    /// The files outside those folders it declares it reads (`fs_read:`).
+    pub read_files: Vec<String>,
     /// It declares it starts worker threads.
     pub workers: bool,
     /// The declared trust folder (`root:`), relative to the project.
@@ -640,6 +642,13 @@ impl LaunchContent {
         program: String,
         args: Vec<String>,
     ) -> Result<guard::GuardedCommand, String> {
+        let home = crate::start_folder::home_dir();
+        let settings_files = self
+            .read_files()
+            .iter()
+            .map(|f| guard::settings_file(f, home.as_deref(), guard_dir.parent()))
+            .collect::<Result<Vec<PathBuf>, String>>()
+            .map_err(|e| format!("source needs: {e}; nothing was started"))?;
         match &self.hold {
             guard::Hold::Enforced(plan) => {
                 if let Some(why) = self.refusal() {
@@ -656,7 +665,15 @@ impl LaunchContent {
                     .map(|(p, h)| (guard::plain_path(p), h.to_owned()))
                     .collect();
                 let (url, hook, list) = guard::write_files(guard_dir, key, &files)?;
-                guard::node_command(plan, &self.root, &self.needs, &url, &hook, &list)
+                guard::node_command(
+                    plan,
+                    &self.root,
+                    &self.needs,
+                    &settings_files,
+                    &url,
+                    &hook,
+                    &list,
+                )
             }
             guard::Hold::WholeFolder { .. } => Ok((
                 program,
@@ -699,6 +716,7 @@ impl LaunchContent {
             node_version,
             reads,
             writes,
+            read_files: self.read_files(),
             workers: self.needs.contains(&guard::Need::Worker),
             folder: self.folder.as_ref().map(|f| f.rel.clone()),
             whole_folder: guard::plain_path(&self.root),
@@ -708,6 +726,17 @@ impl LaunchContent {
             exact: self.hold_entry(),
             skipped_build_output: self.skipped_build_output(),
         }
+    }
+
+    /// The files outside its folder it declares it reads, as written.
+    fn read_files(&self) -> Vec<String> {
+        self.needs
+            .iter()
+            .filter_map(|n| match n {
+                guard::Need::FsRead(file) => Some(file.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The build output folders the folder walk left out, relative to the
@@ -759,12 +788,17 @@ impl LaunchContent {
                         may.join(" and ")
                     )
                 };
+                let files: String = self
+                    .read_files()
+                    .iter()
+                    .map(|f| format!(" and the file {f}"))
+                    .collect();
                 let to = match &self.folder {
                     Some(f) => format!(", to the folder {}", f.rel),
                     None => String::new(),
                 };
                 format!(
-                    "How it is held: enforced by Node {}{to}.\n    It can read only inside {}.\n    \
+                    "How it is held: enforced by Node {}{to}.\n    It can read only inside {}{files}.\n    \
                      It loads only the files listed below as they are now, the installed packages \
                      it reaches included: a module that is not listed, or changed since, is \
                      refused when it loads.\n    {may}\n    {declared}",
@@ -3293,10 +3327,12 @@ impl Sources {
                     .unwrap_or_default(),
             )
         };
+        let lan = crate::lan_links::allowed();
         let ctx = VerdictContext {
             tools,
             roots,
             link_hosts: &hosts,
+            lan: &lan,
         };
         let blocks = self.data_safety_blocks();
         let mut out = Vec::new();
@@ -3604,10 +3640,12 @@ impl Sources {
             let (offered, info, _) = Self::item_actions_on(&inner, source_id, view, owner_id, key)?;
             (offered, info)
         };
+        let lan = crate::lan_links::allowed();
         let ctx = VerdictContext {
             tools,
             roots,
             link_hosts: &info.link_hosts,
+            lan: &lan,
         };
         let blocks = self.data_safety_blocks();
         Ok(offered
@@ -3645,8 +3683,8 @@ impl Sources {
     }
 
     /// Rule for links a trusted source hands over: on a host the user
-    /// trusted with the manifest, https — or plain http to this machine
-    /// (see `sources::links`). A plain-http name is looked up here, with a
+    /// trusted with the manifest, https — or plain http to this machine, or
+    /// to a host on their own network they allowed with their key (see `sources::links`). A plain-http name is looked up here, with a
     /// deadline, after the lock is released; call it off the UI thread.
     pub fn link_check(&self, source_id: &str, url: &str) -> Result<(), String> {
         let hosts = {
@@ -3658,7 +3696,7 @@ impl Sources {
                 .map(|m| m.link_hosts.clone())
                 .unwrap_or_default()
         };
-        links::source_link_check(url, &hosts).map(|_| ())
+        links::source_link_check(url, &hosts, &crate::lan_links::allowed()).map(|_| ())
     }
 
     /// A fresh, verified client for a trusted source, plus its manifest.
