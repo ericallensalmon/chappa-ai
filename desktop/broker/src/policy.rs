@@ -69,7 +69,8 @@ pub enum Auth {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpDef {
-    /// `https://host[:port][/prefix]`; `http://` only for a loopback host.
+    /// `https://host[:port][/prefix]`; `http://` only for a loopback host or,
+    /// once the person allows it, one on their own network.
     pub base: String,
     #[serde(default)]
     pub auth: Auth,
@@ -349,7 +350,7 @@ impl Service {
             return Err(format!("{name}: a service needs http:, cli: or git:"));
         }
         if let Some(h) = &def.http {
-            crate::http::check_base(&h.base).map_err(|e| format!("{name}: {e}"))?;
+            crate::http::check_service_base(&h.base).map_err(|e| format!("{name}: {e}"))?;
             if h.auth == Auth::Header && !h.header.as_deref().is_some_and(check_header_name) {
                 return Err(format!("{name}: auth: header needs a header name"));
             }
@@ -589,7 +590,7 @@ services:
         for bad in [
             "services: { X: { cli: { program: az } } }",
             "services: { a: {} }",
-            "services: { a: { http: { base: 'http://example.com' } } }",
+            "services: { a: { http: { base: 'http://192.0.2.7' } } }",
             "services: { a: { http: { base: 'https://user:pw@example.com' } } }",
             "services: { a: { cli: { program: az }, rules: [ { allow: x, deny: y } ] } }",
             "services: { a: { cli: { program: az }, rules: [ { allow: 'GET /x' } ] } }",

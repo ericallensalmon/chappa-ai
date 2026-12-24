@@ -1,6 +1,8 @@
-// What the Forgejo source is told: the server and the access token, from a
-// settings file outside every repository, and the project's own choices
-// (which repositories, which labels are a status), from the environment.
+// What the Forgejo source is told: the server (and, without a credential
+// broker service, the access token) from a settings file outside every
+// repository, and the project's own choices (which repositories, which
+// labels are a status), from the environment. Through a broker service the
+// app holds the token and the file is not read at all (see link.mjs).
 //
 // The settings file is JSON: {"url": "https://forge.example.test",
 // "token": "...", "ca": "-----BEGIN CERTIFICATE-----..."} (`ca` optional).
@@ -93,7 +95,7 @@ export function readConfig(path, platform = process.platform) {
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw fail("must be a JSON object with `url` and `token`");
   let server;
   try { server = parseServer(body.url); } catch (e) { throw fail(e.message); }
-  if (typeof body.token !== "string" || !/^[\x21\x23-\x5b\x5d-\x7e]{16,512}$/.test(body.token)) throw fail("`token` is missing or is not an access token");
+  if (typeof body.token !== "string" || !/^[\x21\x23-\x5b\x5d-\x7e]{16,512}$/.test(body.token)) throw fail("`token` is missing or is not an access token (or keep the token in the app: declare the forge's credential broker service under the source's `needs`)");
   if (body.ca !== undefined && (typeof body.ca !== "string" || !body.ca.includes("-----BEGIN CERTIFICATE-----"))) {
     throw fail("`ca` must be a certificate in PEM text");
   }

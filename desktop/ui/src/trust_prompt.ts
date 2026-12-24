@@ -770,6 +770,7 @@ export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
     out.push(h.writes.length ? `It can write only in ${joinNames(h.writes)}.` : "It cannot write files.");
     out.push("It cannot start programs or load native add-ons.");
     if (h.workers) out.push("It can start worker threads; each loads only the files listed below.");
+    out.push(...serviceSentences(h));
     out.push(
       `Why: Node${h.nodeVersion ? ` ${h.nodeVersion}` : ""} enforces these limits while it runs, and every module it loads is checked against the files listed below, so a file that is not listed, or changed since, is refused.`,
     );
@@ -796,7 +797,23 @@ export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
   } else {
     out.push("Programs it starts from outside that folder are not covered by this trust.");
   }
+  out.push(...serviceSentences(h));
   return out;
+}
+
+/** The credential broker services a source declares (`service:<name>`),
+ *  as the sentence that says what that lets it do. */
+function serviceSentences(h: ipc.SourceHoldDto): string[] {
+  const services = h.needs.filter((n) => n.startsWith("service:")).map((n) => n.slice("service:".length));
+  if (!services.length) return [];
+  const plain = (h.plainHttp ?? []).map((entry) => {
+    const [service, host] = entry.split(" ");
+    return `The service ${service} reaches ${host} over plain http: its token travels unencrypted, and anyone on that network can read it and change the replies. The right setup is https on the server, with a certificate this computer trusts; until plain http is allowed for the service in Settings ▸ Credentials, nothing is sent there.`;
+  });
+  return [
+    `It can call ${joinNames(services.map((s) => `the service ${s}`))} through the app's credential broker, under that service's rules: the app adds the token, which the source never receives.`,
+    ...plain,
+  ];
 }
 
 /** Why a source is trusted by its folder, in plain words (the exact

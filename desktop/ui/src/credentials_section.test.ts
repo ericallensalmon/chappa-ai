@@ -8,6 +8,7 @@ import { FakeBroker, fakeState } from "./broker_fake";
 import {
   CredentialsSection,
   OVERRIDE_MARK,
+  PLAIN_HTTP_WARNING,
   SERVICE_WARNING,
   allowedByOverride,
   serviceProblem,
@@ -86,6 +87,51 @@ describe("Settings ▸ Credentials", () => {
     expect(within(service("forge"), "[data-role=brokerTokenState]").textContent).toBe("Token: not set");
   });
 
+  it("plain http to a server on your network is off and warned about; allowing it is confirmed, taking it back is not", async () => {
+    const state = fakeState();
+    state.services[0].http = { base: "http://192.168.1.20:3000/api", tokenSet: true, networkHost: "192.168.1.20:3000", networkAllowed: false };
+    const api = new FakeBroker(state);
+    const asked: string[] = [];
+    await mounted(api, async (message) => {
+      asked.push(message);
+      return true;
+    });
+    const warning = () => within(service("forge"), "[data-role=brokerPlainHttpWarning]").textContent ?? "";
+    expect(warning()).toContain("Off: nothing is sent to 192.168.1.20:3000");
+    expect(warning()).toContain(PLAIN_HTTP_WARNING);
+    expect(PLAIN_HTTP_WARNING).toContain("anyone on that network can read it");
+    expect(PLAIN_HTTP_WARNING).toContain("The right setup is https on the server");
+    within<HTMLButtonElement>(service("forge"), "[data-action=brokerAllowPlainHttp]").click();
+    await FLUSH();
+    await FLUSH();
+    await FLUSH();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("192.168.1.20:3000");
+    expect(asked[0]).toContain(PLAIN_HTTP_WARNING);
+    expect(api.called("allowPlainHttp")).toEqual([{ cmd: "allowPlainHttp", args: ["forge", "192.168.1.20:3000"] }]);
+    expect(warning()).toContain("Allowed: the token goes to 192.168.1.20:3000 over plain http");
+    within<HTMLButtonElement>(service("forge"), "[data-action=brokerRemovePlainHttp]").click();
+    await FLUSH();
+    await FLUSH();
+    expect(asked).toHaveLength(1);
+    expect(api.called("removePlainHttp")).toEqual([{ cmd: "removePlainHttp", args: ["forge"] }]);
+    expect(warning()).toContain("Off:");
+  });
+
+  it("declining the plain http confirmation sends nothing, and https shows no plain http line", async () => {
+    const state = fakeState();
+    state.services[0].http = { base: "http://forge.lan:3000", tokenSet: true, networkHost: "forge.lan:3000", networkAllowed: false };
+    const api = new FakeBroker(state);
+    await mounted(api, async () => false);
+    within<HTMLButtonElement>(service("forge"), "[data-action=brokerAllowPlainHttp]").click();
+    await FLUSH();
+    await FLUSH();
+    expect(api.called("allowPlainHttp")).toEqual([]);
+    document.body.replaceChildren();
+    await mounted(new FakeBroker());
+    expect(service("forge").querySelector("[data-role=brokerPlainHttp]")).toBeNull();
+  });
+
   it("an empty token field sends nothing", async () => {
     const api = new FakeBroker();
     await mounted(api);
@@ -138,12 +184,21 @@ describe("Settings ▸ Credentials", () => {
     }
   });
 
-  it("a personal service reaches https only, plain http only on this computer, and never carries credentials in its URL", () => {
+  it("a personal service reaches https, plain http only on this computer or a private network, and never carries credentials in its URL", () => {
     const ok = (base: string) => serviceProblem({ name: "svc", http: { base } }, []);
     expect(ok("https://api.example.test")).toBeNull();
     expect(ok("http://localhost:8080")).toBeNull();
     expect(ok("http://127.0.0.1:9000/x")).toBeNull();
-    expect(ok("http://api.example.test")).toMatch(/https/);
+    // Plain http off this computer: a name or a private address (sent only
+    // once allowed with the key), never a public address.
+    expect(ok("http://forge.lan:3000")).toBeNull();
+    expect(ok("http://192.168.1.20:3000")).toBeNull();
+    expect(ok("http://10.0.0.5")).toBeNull();
+    expect(ok("http://[fd00::1]:3000")).toBeNull();
+    expect(ok("http://192.0.2.7")).toMatch(/https/);
+    expect(ok("http://169.254.169.254")).toMatch(/https/);
+    expect(ok("http://100.64.0.1")).toMatch(/https/);
+    expect(ok("http://[2001:db8::1]")).toMatch(/https/);
     expect(ok("ftp://api.example.test")).toMatch(/https/);
     expect(ok("https://user:pw@api.example.test")).toMatch(/password/);
     expect(serviceProblem({ name: "svc" }, [])).toMatch(/base URL/);
@@ -162,7 +217,7 @@ describe("Settings ▸ Credentials", () => {
     const confirm = vi.fn(async () => true);
     const section = await mounted(api, confirm);
     within<HTMLInputElement>(section.element, "[data-role=brokerAddName]").value = "svc";
-    within<HTMLInputElement>(section.element, "[data-role=brokerAddBase]").value = "http://api.example.test";
+    within<HTMLInputElement>(section.element, "[data-role=brokerAddBase]").value = "http://192.0.2.7";
     within<HTMLButtonElement>(section.element, "[data-action=brokerAddService]").click();
     await FLUSH();
     expect(confirm).not.toHaveBeenCalled();

@@ -87,6 +87,10 @@ pub enum ActionKind {
     /// person's own network: whoever is on that network can read or change
     /// what is shown.
     LanLinks,
+    /// Let one credential broker service send its token over plain http to
+    /// one exact host and port on the person's own network: whoever is on
+    /// that network can read the token and change the replies.
+    BrokerPlainHttp,
     /// Register the app's MCP server with an agent CLI the person starts
     /// outside the app, over exactly the commands that do it: its sessions
     /// then act as the person.
@@ -94,7 +98,7 @@ pub enum ActionKind {
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 25] = [
+    pub const ALL: [ActionKind; 26] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -119,6 +123,7 @@ impl ActionKind {
         ActionKind::ReviewerPolicy,
         ActionKind::AgentToolProposal,
         ActionKind::LanLinks,
+        ActionKind::BrokerPlainHttp,
         ActionKind::McpRegistration,
     ];
 
@@ -148,6 +153,7 @@ impl ActionKind {
             ActionKind::ReviewerPolicy => "reviewer-policy",
             ActionKind::AgentToolProposal => "agent-tool-proposal",
             ActionKind::LanLinks => "lan-links",
+            ActionKind::BrokerPlainHttp => "broker-plain-http",
             ActionKind::McpRegistration => "mcp-registration",
         }
     }
@@ -157,7 +163,8 @@ impl ActionKind {
     /// arguments, host jobs, host folders, registries, model servers), sends
     /// the person's changes somewhere new (a reviewer endpoint), replaces
     /// what the change reviewer looks for (its policy), opens unencrypted
-    /// links to a server on the person's network or changes the gate itself (keys, settings, off). These need the key's
+    /// links to a server on the person's network, sends a service's token
+    /// unencrypted to one, or changes the gate itself (keys, settings, off). These need the key's
     /// PIN or fingerprint as well as a touch. Everything else is an
     /// everyday approval of one thing the person is looking at (trusting
     /// content they reviewed, acknowledging a finding, one call, one job,
@@ -191,6 +198,7 @@ impl ActionKind {
             | ActionKind::ReviewerPolicy
             | ActionKind::AgentToolProposal
             | ActionKind::LanLinks
+            | ActionKind::BrokerPlainHttp
             | ActionKind::McpRegistration => true,
         }
     }
@@ -226,6 +234,9 @@ impl ActionKind {
             ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
             ActionKind::AgentToolProposal => "Save these proposed agent tools",
             ActionKind::LanLinks => "Open unencrypted links to a server on your network",
+            ActionKind::BrokerPlainHttp => {
+                "Send a service's token unencrypted to a server on your network"
+            }
             ActionKind::McpRegistration => "Let sessions outside the app act as you in it",
         }
     }

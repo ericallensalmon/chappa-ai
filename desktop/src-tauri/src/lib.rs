@@ -16,6 +16,7 @@ pub mod boundary;
 #[cfg(test)]
 mod branding_build;
 pub mod broker_app;
+pub mod broker_network;
 // Build-time code, run only by build.rs (so it lives outside `src/`, which
 // is what the app runs); here only for its tests, which leave the git
 // runner unused.
@@ -670,6 +671,8 @@ pub fn run() {
         lan_links::lan_links,
         lan_links::allow_lan_link,
         lan_links::remove_lan_link,
+        broker_network::broker_allow_plain_http,
+        broker_network::broker_remove_plain_http,
         agent_files::agent_files_cancel_walk,
     ]);
     #[cfg(not(debug_assertions))]
@@ -869,6 +872,8 @@ pub fn run() {
         lan_links::lan_links,
         lan_links::allow_lan_link,
         lan_links::remove_lan_link,
+        broker_network::broker_allow_plain_http,
+        broker_network::broker_remove_plain_http,
         agent_files::agent_files_cancel_walk,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,

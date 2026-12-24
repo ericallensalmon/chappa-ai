@@ -281,6 +281,7 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::ReviewerEndpoint
             | ActionKind::ReviewerPolicy
             | ActionKind::LanLinks
+            | ActionKind::BrokerPlainHttp
     )
 }
 

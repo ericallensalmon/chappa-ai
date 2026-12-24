@@ -1,9 +1,16 @@
-// The Forgejo / Gitea REST API (v1), read only. The access token goes into
-// one header of requests to the configured server and nowhere else: a
-// redirect to any other scheme, host or port is refused, plain http
-// connects only to an address on a private network, a certificate that does
-// not verify is an error, and no message built here carries an answer's
-// text or a header.
+// The Forgejo / Gitea REST API (v1), read only.
+//
+// Through the app's credential broker (the documented way): every request
+// goes to the app's loopback link with the launch's own secret, and the app
+// adds the access token from the keychain and sends it to the service's
+// host; this process never holds the token.
+//
+// From a settings file: the access token goes into one header of requests
+// to the configured server and nowhere else: a redirect to any other
+// scheme, host or port is refused, plain http connects only to an address
+// on a private network, a certificate that does not verify is an error.
+//
+// Either way no message built here carries an answer's text or a header.
 import http from "node:http";
 import https from "node:https";
 import { lookup as dnsLookup } from "node:dns";
@@ -55,19 +62,30 @@ function networkMessage(e, host, seconds) {
   return `${host} could not be reached${/^[A-Z0-9_]+$/.test(code) ? ` (${code})` : ""}`;
 }
 
-function statusError(status, what) {
-  if (status === 401) return new ApiError("the server refused the access token; make a new one and put it in the settings file", { status, fatal: true });
+function statusError(status, what, link) {
+  if (status === 401) {
+    return new ApiError(link
+      ? `the server refused the access token; make a new one and set it for the service \`${link.service}\` in Settings ▸ Credentials`
+      : "the server refused the access token; make a new one and put it in the settings file", { status, fatal: true });
+  }
   if (status === 403) return new ApiError(`${what}: not allowed; the access token needs the read scopes for issues, repositories and the user`, { status });
   if (status === 404) return new ApiError(`${what}: not found, or the access token cannot see it`, { status });
   if (status === 429) return new ApiError(`${what}: the server asks for fewer requests; trying again later`, { status });
   return new ApiError(`${what}: the server answered ${status}`, { status });
 }
 
-/** `{ get, pages }` for the server of `config`. */
-export function createClient({ server, token, ca }, { timeoutMs = 20_000 } = {}) {
+/**
+ * `{ get, pages }` for the server of `config`. With `link` ({ base, secret,
+ * service }: the app's link to the broker service), requests go there with
+ * the link's secret instead, and `token` is not used.
+ */
+export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 } = {}) {
+  // Where requests really go: the server, or the app's link to it.
+  const target = link ? { base: link.base, origin: new URL(link.base).origin, plain: true } : server;
+  const authorization = link ? `Bearer ${link.secret}` : `token ${token}`;
   // An agent of our own: the default one may be told by the environment to
   // send requests, token included, through a proxy.
-  const agent = server.plain
+  const agent = target.plain
     ? new http.Agent({ keepAlive: true, lookup: privateLookup() })
     : new https.Agent({ keepAlive: true, rejectUnauthorized: true, ...(ca ? { ca } : {}) });
   let running = 0;
@@ -80,9 +98,9 @@ export function createClient({ server, token, ca }, { timeoutMs = 20_000 } = {})
 
   function once(url, signal) {
     return new Promise((ok, no) => {
-      const req = (server.plain ? http : https).request(url, {
+      const req = (target.plain ? http : https).request(url, {
         agent, signal,
-        headers: { authorization: `token ${token}`, accept: "application/json", "user-agent": "chappa-source" },
+        headers: { authorization, accept: "application/json", "user-agent": "chappa-source" },
       }, (res) => {
         const parts = [];
         let size = 0;
@@ -101,25 +119,32 @@ export function createClient({ server, token, ca }, { timeoutMs = 20_000 } = {})
   }
 
   async function request(path, params, what) {
-    let url = new URL(`${server.base}/api/v1${path}`);
+    let url = new URL(`${target.base}/api/v1${path}`);
     for (const [k, v] of Object.entries(params ?? {})) url.searchParams.set(k, String(v));
     const signal = AbortSignal.timeout(timeoutMs);
     for (let hop = 0; ; hop++) {
       let res;
       try { res = await once(url, signal); } catch (e) {
-        throw new ApiError(networkMessage(e, server.host, timeoutMs / 1000));
+        throw new ApiError(networkMessage(e, link ? "the app's link to the service" : server.host, timeoutMs / 1000));
+      }
+      // The app's own refusal (not trusted yet, a rule, a redirect it did
+      // not follow): its message says what to do.
+      if (link && res.headers["x-chappa-broker"] === "refused") {
+        let message = "";
+        try { message = String(JSON.parse(res.text).message ?? ""); } catch { /* the status says it */ }
+        throw new ApiError(`${what}: the app did not pass this on${message ? `: ${message.slice(0, 300)}` : ` (${res.status})`}`, { status: res.status, fatal: res.status === 401 });
       }
       if (![301, 302, 303, 307, 308].includes(res.status)) {
-        if (res.status !== 200) throw statusError(res.status, what);
+        if (res.status !== 200) throw statusError(res.status, what, link);
         try { return { body: JSON.parse(res.text), headers: res.headers }; } catch {
           throw new ApiError(`${what}: the answer is not JSON; is \`url\` the address of a Forgejo or Gitea server?`);
         }
       }
       let next;
-      try { next = new URL(String(res.headers.location ?? ""), url); } catch { throw statusError(res.status, what); }
+      try { next = new URL(String(res.headers.location ?? ""), url); } catch { throw statusError(res.status, what, link); }
       // Same scheme, host and port, or the token would go somewhere it was
       // not given for.
-      if (next.origin !== server.origin) {
+      if (next.origin !== target.origin) {
         throw new ApiError(`${what}: the server redirects to another address (${next.host || "unknown"}); not followed. Put the address it really answers at under \`url\``);
       }
       if (hop >= MAX_REDIRECTS) throw new ApiError(`${what}: too many redirects`);
