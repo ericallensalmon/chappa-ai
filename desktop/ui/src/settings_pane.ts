@@ -32,6 +32,7 @@ import { isBackKey, mountPageHeader } from "./page_header";
 import { Segmented } from "./segmented";
 import { isMac } from "./platform";
 import { AgentsSection } from "./agents_section";
+import type { AddSourceDeps } from "./add_source_page";
 import { SourcesSection } from "./sources_section";
 import { SecuritySection } from "./security_section";
 import { CredentialsSection } from "./credentials_section";
@@ -217,6 +218,8 @@ export interface SettingsPaneOptions {
   /** Restarts the command that runs a launched source that is down (the
    *  Sources tab's Restart). Absent: no Restart there. */
   restartSource?: (source: Source) => Promise<void>;
+  /** What the Sources tab's Add source uses. Absent: no Add source. */
+  addSource?: AddSourceDeps;
   /** Where the pane attaches. Defaults to document.body. */
   container?: HTMLElement;
   /** Fired after a close so the caller can hand focus back to the terminal. */
@@ -986,6 +989,7 @@ export class SettingsPane {
       store: opts.sources ?? sourcesStore,
       modalContainer: opts.container,
       restartSource: opts.restartSource,
+      addSource: opts.addSource,
     });
     this.panels.get("sources")!.appendChild(this.sources.element);
     const workItems = settingsSection(

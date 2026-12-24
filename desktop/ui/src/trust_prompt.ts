@@ -756,6 +756,19 @@ export function sourceSummary(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
 /** What a source's hold means for the machine, in plain sentences: what it
  *  can read, write and start, and why it is held that way. */
 export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto): string[] {
+  const shipped = trust.hold?.shipped;
+  const own = shipped
+    ? [
+        `Its code is the app's own: the ${SHIPPED_LABELS[shipped] ?? shipped} source shipped with this app, checked file by file before each start. What you trust here is its settings: what it reaches, what it may call and the views it feeds.`,
+      ]
+    : [];
+  return [...own, ...holdSentencesOf(source, trust)];
+}
+
+/** The shipped sources by their `shipped:` name, as the prompt names them. */
+const SHIPPED_LABELS: Record<string, string> = { forgejo: "Forgejo / Gitea", github: "GitHub" };
+
+function holdSentencesOf(source: ipc.SourceDto, trust: ipc.SourceTrustDto): string[] {
   const h = trust.hold;
   if (!h) {
     return source.origin.kind === "attached"

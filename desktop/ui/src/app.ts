@@ -61,6 +61,8 @@ import {
   type Level,
 } from "./notifications";
 import * as ipc from "./ipc";
+import { realBrokerApi } from "./broker_api";
+import type { AddSourceDeps } from "./add_source_page";
 import { copyDetailsButton, errorRefOf } from "./error_ref";
 import { registerDismiss } from "./dismiss";
 import { NotifyCenter, type CenterEntry } from "./notify_center";
@@ -5530,6 +5532,7 @@ export class App {
         workspace: this.workspaceSettingsApi(),
         sources: this.sources,
         restartSource: (source) => this.restartSource(source),
+        addSource: this.addSourceDeps(),
         onClose: () => {
           this.gear.classList.remove("open");
           if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
@@ -5538,6 +5541,25 @@ export class App {
       });
     }
     return this.settingsPane;
+  }
+
+  /** What Settings ▸ Sources ▸ Add source calls: the broker for the
+   *  service and its token, the project list, and the same save as Add
+   *  command (its answer adopted the same way). */
+  private addSourceDeps(): AddSourceDeps {
+    return {
+      addService: (def) => realBrokerApi.addService(def),
+      setToken: (service, token) => realBrokerApi.setToken(service, token),
+      allowPlainHttp: (service, host) => realBrokerApi.allowPlainHttp(service, host),
+      serviceNames: async () => (await realBrokerApi.state()).services.map((s) => s.name),
+      projects: async () => (await ipc.listProjects()).map((p) => ({ id: p.id, name: p.name })),
+      saveProcess: async (projectId, def) => {
+        const rows = await this.api.saveProjectProcess(projectId, null, def);
+        this.applyMutationAnswer(projectId, rows);
+      },
+      test: (kind, service, repos) => ipc.addSourceTest(kind, service, repos),
+      confirm: (message, okLabel) => confirmDialog(message, { okLabel, safeDefault: true }),
+    };
   }
 
   /** What the Settings Projects tab reads and calls: the stored list with

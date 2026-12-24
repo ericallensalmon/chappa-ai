@@ -1018,6 +1018,14 @@ describe("drawing a source prompt", () => {
     expect(lan).toContain("The right setup is https on the server");
   });
 
+  it("a shipped source's prompt says its code is the app's own and that the trust covers its settings", () => {
+    const hold0 = trustDto().hold!;
+    const shipped = holdSentences(sourceDto(), trustDto({ hold: { ...hold0, shipped: "forgejo" } }));
+    expect(shipped[0]).toContain("Its code is the app's own: the Forgejo / Gitea source shipped with this app");
+    expect(shipped[0]).toContain("What you trust here is its settings");
+    expect(holdSentences(sourceDto(), trustDto()).join(" ")).not.toContain("the app's own");
+  });
+
   it("names the build output a folder trust leaves out", () => {
     const hold = { ...trustDto().hold!, kind: "folder" as const, why: "its program is not Node", needs: [] };
     const skipped = holdSentences(

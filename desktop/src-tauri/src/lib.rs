@@ -1,5 +1,6 @@
 use tauri::{Manager, RunEvent};
 
+pub mod add_source;
 pub mod agent_delivery;
 pub mod agent_files;
 pub mod agent_jobs;
@@ -673,6 +674,7 @@ pub fn run() {
         lan_links::remove_lan_link,
         broker_network::broker_allow_plain_http,
         broker_network::broker_remove_plain_http,
+        add_source::add_source_test,
         agent_files::agent_files_cancel_walk,
     ]);
     #[cfg(not(debug_assertions))]
@@ -874,6 +876,7 @@ pub fn run() {
         lan_links::remove_lan_link,
         broker_network::broker_allow_plain_http,
         broker_network::broker_remove_plain_http,
+        add_source::add_source_test,
         agent_files::agent_files_cancel_walk,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,

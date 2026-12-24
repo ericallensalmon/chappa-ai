@@ -1980,6 +1980,9 @@ export interface ProcessDefDto {
   /** The command's `notify:`; null removes the key (the app's setting
    *  applies). */
   notify?: ActivityNotice | null;
+  /** Makes the command a source (Add source): the shipped source it is,
+   *  if one, and its needs. Left out, an edit keeps `source:` as it is. */
+  source?: { shipped?: string; needs: string[] };
 }
 
 /** What hidden output of a command earns a notice: `output` = any output,
@@ -2424,6 +2427,9 @@ export interface SourceHoldDto {
   /** Declared services whose base is plain http to a server on the
    *  person's network, each `service host:port`. */
   plainHttp?: string[];
+  /** The shipped source it is (`forgejo`, `github`), when what it runs is
+   *  exactly the files shipped with the app. */
+  shipped?: string;
 }
 
 /** What was kept of a source's prompt when it was trusted. */
@@ -3508,7 +3514,9 @@ export type BrokerDecideResult = { ok: true };
  *  later, from "always" answers or a service pack. */
 export interface BrokerServiceDef {
   name: string;
-  http?: { base: string };
+  http?: { base: string; auth?: "bearer" | "basic" | "header" | "token" };
+  /** The service's rules, as `chappa.yml` writes them. */
+  rules?: Array<{ allow?: string; gate?: string; deny?: string; say?: string }>;
   cli?: { program: string; login: string[] };
   git?: { host: string };
 }
@@ -3575,6 +3583,18 @@ export function brokerClearToken(service: string): Promise<void> {
 
 /** Let a service send its token over plain http to one exact host and port
  *  on the person's network (key-gated: it weakens a protection). */
+/** Settings ▸ Sources ▸ Add source ▸ Test: the fixed reads of `kind`
+ *  through the service, as the person; never a body back. */
+export interface AddSourceTestReport {
+  ok: boolean;
+  user?: string;
+  lines: string[];
+}
+
+export function addSourceTest(kind: string, service: string, repos: string[]): Promise<AddSourceTestReport> {
+  return call("add_source_test", { kind, service, repos });
+}
+
 export function brokerAllowPlainHttp(service: string, host: string): Promise<void> {
   return gatedCall("broker_allow_plain_http", { service, host });
 }

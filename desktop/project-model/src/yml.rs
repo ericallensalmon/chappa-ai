@@ -251,6 +251,27 @@ impl SourceOptions {
             Some(_) => Err("`root` must be a path, written as text".to_owned()),
         }
     }
+
+    /// The `shipped:` name as written: the source is one of the sources
+    /// shipped with the app (`forgejo`, `github`), run by the command's
+    /// Node from the app's own copy of its files, so the definition names
+    /// no path on one machine. The app checks the name and the files.
+    ///
+    /// ```yaml
+    /// command: [node]
+    /// source:
+    ///   shipped: forgejo
+    ///   needs: ["service:forgejo"]
+    /// ```
+    pub fn shipped(&self) -> Result<Option<String>, String> {
+        match self.options.get("shipped") {
+            None | Some(YamlValue::Null) => Ok(None),
+            Some(YamlValue::String(s)) => Ok(Some(s.trim().to_owned())),
+            Some(_) => {
+                Err("`shipped` must be the name of a shipped source, written as text".to_owned())
+            }
+        }
+    }
 }
 
 fn default_auto_start() -> bool {
