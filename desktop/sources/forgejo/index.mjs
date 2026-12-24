@@ -171,7 +171,9 @@ function notices() {
     });
   }
   if (TOKEN_FILE) out.push({ id: "token-file", level: "info", title: "The access token is read from a settings file", detail: TOKEN_FILE });
-  if (whoami.from === "setting") {
+  if (whoami.from === "server" && userSetting && whoami.user && userSetting.toLowerCase() !== whoami.user.toLowerCase()) {
+    out.push({ id: "who-am-i", level: "info", title: "The server's user name is used, not the one you set", detail: `The access token belongs to ${whoami.user}, so that is what marks what is yours; the user name you set, ${userSetting}, is not used.` });
+  } else if (whoami.from === "setting") {
     out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: `It has no read:user scope, as a token limited to some repositories cannot. What is yours is marked by the user name you set, ${whoami.user}; only the named repositories are read.` });
   } else if (whoami.from === "none") {
     out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: "It has no read:user scope, as a token limited to some repositories cannot, so nothing is marked as yours or assigned to you; only the named repositories are read. Set your user name on the server (CHAPPA_FORGEJO_USER) to mark them." });
@@ -252,6 +254,7 @@ async function fetchAll() {
     viewer = (await client.get("/user", {}, "who the access token belongs to"))?.login;
     if (typeof viewer !== "string" || !viewer) throw new ApiError("the server did not say who the access token belongs to");
     whoami.from = "server";
+    whoami.user = viewer;
   } catch (e) {
     // Refused by the server (not the app): a token without read:user. With
     // repositories named it still reads them; a token the server refuses
