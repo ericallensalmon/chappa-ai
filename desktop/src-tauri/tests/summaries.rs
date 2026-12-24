@@ -185,6 +185,7 @@ impl World {
                 hooks_opt_out: false,
                 agent_args_allowed: Vec::new(),
                 agent_args_any: false,
+                instructions: String::new(),
                 run_as: None,
             })
             .unwrap()
@@ -206,6 +207,7 @@ fn host_meta(uuid: &str) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Json,
         awaiting_input: false,
+        placed_instructions: false,
         run_as: None,
     }
 }

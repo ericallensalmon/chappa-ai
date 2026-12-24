@@ -9,7 +9,9 @@
 // page binds it with {@link isBackKey}.
 //
 // Dialogs, toasts, notification entries and the notification drawer are not
-// pages and keep their own close controls.
+// pages and keep their own close controls. The agent tool form is the
+// exception: it is long enough to scroll its Cancel button out of view, so it
+// keeps this header pinned at its top.
 
 export const BACK_ARROW_CLASS = "chappa-back-arrow";
 export const PAGE_TITLE_CLASS = "chappa-page-title";

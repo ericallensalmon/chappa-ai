@@ -440,7 +440,7 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/agent_tools",
         fields: &[],
-        description: "Registered agent tools (the shape {id, name, command, tool_type, enabled} plus model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container (the tool's container name, or null), program, args, env (the variable NAMES only; values are never served), max_busy). `command` is DERIVED for display; program/args are the truth.",
+        description: "Registered agent tools (the shape {id, name, command, tool_type, enabled} plus model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container (the tool's container name, or null), program, args, env (the variable NAMES only; values are never served), has_instructions (whether the tool has standing instructions; their text is never served), max_busy). `command` is DERIVED for display; program/args are the truth.",
         handler: list_agent_tools,
         access: Access::Project,
     },
@@ -570,6 +570,22 @@ pub const ROUTES: &[Route] = &[
         fields: &["wait_ms?"],
         description: "The outcome of a push review ask, for the agent that made it only. Another caller gets 404, as for an unknown id. Answers 202 {outcome: waiting} until the person decides, then 200 {outcome: pushed, commit, branch, remote}, {outcome: refused, reason} or {outcome: changes-requested, note} (the person's own words). `wait_ms` (at most 5000) waits that long for a decision before answering.",
         handler: crate::push_review::route_poll,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/agent_tool_proposals",
+        fields: &["tools", "reason?"],
+        description: "Propose agent tools for the person to review and save. Nothing is stored and nothing can be started until the person saves it with the security key, over exactly what the review page shows; saving starts nothing. `tools` holds 1 to 8 definitions with the fields of `GET /agent_tools` (`name`, `tool_type`, `program`, `args`, `model`, `runtime`, `env`, `enabled`, `max_busy`, `transport`, `resume_argv`, `prompt_argv`, `session_capture`, `run_as`), with `env` as {NAME: value}, and `instructions` (the tool's standing instructions, in full). Without an `id` it is a new tool, which needs `name` and `program` and takes the defaults of its `tool_type` for the rest; with the `id` of a saved tool it changes the fields it names and keeps the others (`env` replaces every variable). An unknown field is refused. `agent_args_allowed` and `agent_args_any` are never set this way, and neither are allowed model servers: the page lists them as left to do. `reason` (at most 4096 bytes) is shown to the person as the agent's own unverified words. Answers 202 {id, state: waiting}; 400 names the tool and what is wrong with it; 403 for a contained agent; 413 above 262144 bytes; 429 after 20 proposals by one agent or while 10 wait. A newer proposal replaces the same agent's waiting one. Follow it with `GET /agent_tool_proposals/{name}`.",
+        handler: crate::tool_proposals::route_propose,
+        access: Access::Any,
+    },
+    Route {
+        method: "GET",
+        path: "/agent_tool_proposals/{name}",
+        fields: &["wait_ms?"],
+        description: "What became of a proposal, for the agent that made it only. Another caller, the person's token included, gets 404, as for an unknown id. {state: waiting}, {state: saved, tools: [{id, name}]}, {state: saved-with-edits, tools} (the person edited a tool or left one out), {state: declined, note} (the person's own words, or null) or {state: replaced} (by a newer proposal of the same agent). `wait_ms` (at most 5000) waits that long for a decision before answering.",
+        handler: crate::tool_proposals::route_state,
         access: Access::Any,
     },
     Route {
@@ -2799,6 +2815,11 @@ pub fn agent_tool_rows(state: &ControlState) -> Vec<Value> {
             // tokens), and every token holder can read this route: the
             // names say what the tool is given without handing it out.
             row["env"] = json!(t.env.keys().collect::<Vec<_>>());
+            // The person's own words to that agent: only whether there are any.
+            row["has_instructions"] = json!(!t.instructions.is_empty());
+            if let Some(row) = row.as_object_mut() {
+                row.remove("instructions");
+            }
             row
         })
         .collect()
@@ -2871,7 +2892,10 @@ fn spawn_agent(state: &ControlState, params: &Params, _: &str, body: &str) -> Re
         Err(err) if err.starts_with(crate::boundary::REFUSAL_LEAD) => {
             json(403, json!({"error": err}))
         }
-        Err(err) if err.starts_with(crate::run_as::REFUSAL_LEAD) => {
+        Err(err)
+            if err.starts_with(crate::run_as::REFUSAL_LEAD)
+                || err.starts_with(crate::tool_instructions::REFUSAL_LEAD) =>
+        {
             json(409, json!({"error": err}))
         }
         Err(err) if err.starts_with(crate::agent_tools::AGENT_ARGS_REFUSAL_LEAD) => {

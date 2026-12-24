@@ -80,6 +80,9 @@ pub enum ActionKind {
     /// Ask the change reviewer to look for something other than the shipped
     /// policy, over exactly the person's text: a weaker policy flags less.
     ReviewerPolicy,
+    /// Save the agent tools an agent proposed, over exactly the page the
+    /// person read.
+    AgentToolProposal,
     /// Open a source's plain http links to one exact host and port on the
     /// person's own network: whoever is on that network can read or change
     /// what is shown.
@@ -87,7 +90,7 @@ pub enum ActionKind {
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 23] = [
+    pub const ALL: [ActionKind; 24] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -110,6 +113,7 @@ impl ActionKind {
         ActionKind::AgentFilesSettings,
         ActionKind::ReviewerEndpoint,
         ActionKind::ReviewerPolicy,
+        ActionKind::AgentToolProposal,
         ActionKind::LanLinks,
     ];
 
@@ -137,6 +141,7 @@ impl ActionKind {
             ActionKind::AgentFilesSettings => "agent-files-settings",
             ActionKind::ReviewerEndpoint => "reviewer-endpoint",
             ActionKind::ReviewerPolicy => "reviewer-policy",
+            ActionKind::AgentToolProposal => "agent-tool-proposal",
             ActionKind::LanLinks => "lan-links",
         }
     }
@@ -178,6 +183,7 @@ impl ActionKind {
             | ActionKind::AgentFilesSettings
             | ActionKind::ReviewerEndpoint
             | ActionKind::ReviewerPolicy
+            | ActionKind::AgentToolProposal
             | ActionKind::LanLinks => true,
         }
     }
@@ -211,6 +217,7 @@ impl ActionKind {
             }
             ActionKind::ReviewerEndpoint => "Send changes for review to this model endpoint",
             ActionKind::ReviewerPolicy => "Use your own policy for the change reviewer",
+            ActionKind::AgentToolProposal => "Save these proposed agent tools",
             ActionKind::LanLinks => "Open unencrypted links to a server on your network",
         }
     }

@@ -160,7 +160,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Registered agent tools: [{id, name, command, tool_type, enabled, model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container, program, args, env, max_busy}]. `command` is a derived display string; program/args are the truth, and spawn_agent takes the id.",
+    "description": "Registered agent tools: [{id, name, command, tool_type, enabled, model, runtime {kind: host | docker_exec, container?, user?, workdir?, tty?, max_busy_in_container?}, container, program, args, env, has_instructions, max_busy}]. `command` is a derived display string; program/args are the truth, and spawn_agent takes the id.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -255,6 +255,162 @@
       "type": "object"
     },
     "name": "spawn_agent"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Propose agent tools (new ones, or changes to saved ones by id) for the person to review. Nothing is stored and nothing can be started until the person saves it with their security key; they may edit a tool or leave one out. Give complete definitions, the instructions in full. What agents may pass on a tool's command line and the model servers a contained tool may reach are never set this way; the person sets those. Answers {id, state: waiting}; follow it with get_agent_tool_proposal. A newer proposal replaces your waiting one. Not for contained agents.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "description": "Why, in your words; the person sees them as yours, unverified.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "1 to 8 definitions, with the fields list_agent_tools shows: a new tool needs name and program, and takes its tool_type's defaults for the rest; a change names the saved tool's id and only the fields to change. An unknown field is refused.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "description": "argv, one element per argument.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Every variable of the tool: a change replaces them all.",
+                "type": "object"
+              },
+              "id": {
+                "description": "The saved tool to change; leave it out for a new one.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "instructions": {
+                "description": "Its standing instructions (role prompt), in full, at most 24 KB. A gemini, kimi, amp or custom tool takes them only where its args name {instructions} or {instructions_file}.",
+                "type": "string"
+              },
+              "max_busy": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "model": {
+                "description": "Attribution only; choose the model in args.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name, at most 100 characters.",
+                "type": "string"
+              },
+              "program": {
+                "description": "The CLI to start: a name on PATH, or a full path.",
+                "type": "string"
+              },
+              "prompt_argv": {
+                "description": "argv that carries the first prompt, with {prompt}.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "resume_argv": {
+                "description": "argv that continues a session, with {session_id}.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "run_as": {
+                "description": "The local account it runs as (default: the person).",
+                "type": "string"
+              },
+              "runtime": {
+                "description": "{kind: host}, {kind: docker_exec, container, user?, workdir?, tty?, max_busy_in_container?} or {kind: contained, image, egress?: [host], stack_host?, tls_root?, tty?, worktree?: writable | read-only}.",
+                "type": "object"
+              },
+              "session_capture": {
+                "description": "{kind: json | announced | none} or {kind: regex, pattern}.",
+                "type": "object"
+              },
+              "tool_type": {
+                "enum": [
+                  "claude",
+                  "opencode",
+                  "codex",
+                  "gemini",
+                  "copilot",
+                  "kimi",
+                  "amp",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              "transport": {
+                "enum": [
+                  "tty",
+                  "json"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "type": "object"
+    },
+    "name": "propose_agent_tools"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "What became of your proposal of agent tools: {state: waiting | saved | saved-with-edits | declined | replaced}; saved ones carry tools: [{id, name}] to pass to spawn_agent, a declined one the person's note (or null). Only your own proposals are found.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The id propose_agent_tools answered.",
+          "type": "string"
+        },
+        "wait_ms": {
+          "description": "How long to wait for a decision before answering (default 0).",
+          "maximum": 5000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_agent_tool_proposal"
   },
   {
     "annotations": {

@@ -101,6 +101,8 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "list_agent_tools",
     "spawn_terminal",
     "spawn_agent",
+    "propose_agent_tools",
+    "get_agent_tool_proposal",
     "get_agent_events",
     "send_input",
     "send_bytes",
@@ -474,6 +476,10 @@ pub struct AgentMeta {
     /// The local account the CLI runs as (the row shows "as <account>");
     /// `None` = the person.
     pub run_as: Option<String>,
+    /// The launch wrote the tool's instructions inside its docker
+    /// container: removed with the pid file.
+    #[serde(skip)]
+    pub placed_instructions: bool,
 }
 
 impl AgentMeta {
@@ -548,6 +554,23 @@ pub fn wrapper_script(uuid: &str) -> String {
     format!("mkdir -p {PID_DIR} && echo $$ > {PID_DIR}/{uuid}.pid && exec \"$0\" \"$@\"")
 }
 
+/// [`wrapper_script`] for a tool whose CLI reads its instructions from a
+/// file: written, readable by its own user only, from the variable that
+/// carries them, which the program itself then does not see. A file that
+/// cannot be written stops the launch.
+pub fn wrapper_script_with_instructions(uuid: &str) -> String {
+    let (folder, var) = (
+        crate::tool_instructions::docker_folder(uuid),
+        crate::tool_instructions::PLACE_ENV,
+    );
+    format!(
+        "mkdir -p {PID_DIR} && echo $$ > {PID_DIR}/{uuid}.pid && \
+         (umask 077 && mkdir -p {folder} && printf '%s' \"${var}\" > {folder}/{}) && \
+         unset {var} && exec \"$0\" \"$@\"",
+        crate::tool_instructions::FILE_NAME
+    )
+}
+
 /// Everything a spawn needs, derived from the tool + request. Pure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnPlan {
@@ -589,7 +612,11 @@ pub fn build_spawn_plan(
             let nspid = if with_wrapper {
                 args.push("sh".into());
                 args.push("-c".into());
-                args.push(wrapper_script(uuid));
+                args.push(if env.contains_key(crate::tool_instructions::PLACE_ENV) {
+                    wrapper_script_with_instructions(uuid)
+                } else {
+                    wrapper_script(uuid)
+                });
                 NsPid::PidFile
             } else {
                 NsPid::Unresolved
@@ -1540,6 +1567,13 @@ pub fn remove_pid_file(docker: &dyn DockerCli, meta: &AgentMeta, verdict: CloseV
             &exec_args(container, &["rm", "-f", &meta.pid_file()]),
             DOCKER_CALL_TIMEOUT,
         );
+        if meta.placed_instructions {
+            let folder = crate::tool_instructions::docker_folder(&meta.spawn_uuid);
+            let _ = docker.run(
+                &exec_args(container, &["rm", "-rf", &folder]),
+                DOCKER_CALL_TIMEOUT,
+            );
+        }
     }
 }
 
@@ -2447,7 +2481,86 @@ pub fn spawn_agent_with(
             .entry(crate::caller::URL_ENV.to_owned())
             .or_insert(url);
     }
-    let env = merge_env(&[], &tool_env, &identity);
+    let mut env = merge_env(&[], &tool_env, &identity);
+    // Only the app says what the launch wrapper writes into a container.
+    env.shift_remove(crate::tool_instructions::PLACE_ENV);
+    // The tool's own instructions, on every launch (a resume too): in its
+    // arguments or a variable, with the file its CLI reads them from.
+    let launch_config = ctx.registry.launch_files().config();
+    let mut placed_instructions = false;
+    let mut mounted_instructions = false;
+    let instructed: AgentTool = if tool.instructions.is_empty() {
+        tool.clone()
+    } else {
+        let place = crate::tool_instructions::Place::of(
+            &tool,
+            &uuid,
+            launch_config.as_ref().map(|c| c.launch_dir.as_path()),
+        );
+        let on_host = matches!(tool.runtime, Runtime::Host);
+        let delivery = crate::tool_instructions::deliver(
+            &tool,
+            &req.extra_args,
+            account.is_some(),
+            // Where no place is known, a CLI that needs a file is refused
+            // below; one that takes the text needs none.
+            place
+                .as_ref()
+                .unwrap_or(&crate::tool_instructions::Place::container("")),
+            // A tool on this computer inherits what it does not set itself.
+            &|name| {
+                env.get(name).cloned().or_else(|| {
+                    (on_host && account.is_none())
+                        .then(|| std::env::var(name).ok())
+                        .flatten()
+                })
+            },
+        )?;
+        let mut instructed = tool.clone();
+        if let Some(delivery) = delivery {
+            if delivery.text_on_line && cfg!(windows) {
+                let program = match on_host {
+                    true => crate::run_as::resolve_program(&tool.program)
+                        .unwrap_or_else(|| PathBuf::from(&tool.program)),
+                    false => PathBuf::from("docker.exe"),
+                };
+                for arg in delivery.args.iter().filter(|a| !tool.args.contains(a)) {
+                    if let Some(why) = crate::tool_instructions::text_refusal(arg, &program) {
+                        return Err(why);
+                    }
+                }
+            }
+            if delivery.needs_file {
+                let place = place?;
+                match &tool.runtime {
+                    Runtime::Host => {
+                        let folder = PathBuf::from(&place.folder);
+                        ctx.registry.launch_files().remember(id, folder.clone());
+                        crate::tool_instructions::write_file(&folder, &tool.instructions)?;
+                    }
+                    Runtime::DockerExec { container, .. } => {
+                        if !with_wrapper {
+                            return Err(format!(
+                                "{} the container \"{container}\" has no shell to write the file with",
+                                crate::tool_instructions::REFUSAL_LEAD
+                            ));
+                        }
+                        placed_instructions = true;
+                        env.insert(
+                            crate::tool_instructions::PLACE_ENV.to_owned(),
+                            tool.instructions.clone(),
+                        );
+                    }
+                    Runtime::Contained { .. } => mounted_instructions = true,
+                }
+            }
+            for (k, v) in delivery.env {
+                env.insert(k, v);
+            }
+            instructed.args = delivery.args;
+        }
+        instructed
+    };
     // A json-transport tool is planned as its machine-mode
     // variant (flags prepended, docker `-i` only — a pipe, not a tty).
     let json_mode = launch_mode(&tool, req.machine || req.draft.is_some())?;
@@ -2465,10 +2578,10 @@ pub fn spawn_agent_with(
         None => Vec::new(),
     };
     let planned_tool = match json_mode {
-        Some(mode) => json_planned_tool(&tool, mode, &resume_args),
+        Some(mode) => json_planned_tool(&instructed, mode, &resume_args),
         None => {
-            let mut planned = tool.clone();
-            planned.args = [resume_args.clone(), tool.args.clone()].concat();
+            let mut planned = instructed.clone();
+            planned.args = [resume_args.clone(), instructed.args.clone()].concat();
             planned
         }
     };
@@ -2574,6 +2687,7 @@ pub fn spawn_agent_with(
             program: &plan.command,
             args: &plan.args,
             env_names: plan.env.iter().map(|(k, _)| k.clone()).collect(),
+            instructions: mounted_instructions.then_some(tool.instructions.as_str()),
         })?;
         plan.command = command;
         plan.args = args;
@@ -2665,6 +2779,7 @@ pub fn spawn_agent_with(
             Transport::Tty
         },
         awaiting_input: false,
+        placed_instructions,
         run_as: account.clone(),
     };
     // The durable half, BEFORE the terminal: the record (new, or the one
@@ -4094,6 +4209,7 @@ mod tests {
             bridge: Bridge::Ok,
             transport: Transport::Tty,
             awaiting_input: false,
+            placed_instructions: false,
             run_as: None,
         }
     }

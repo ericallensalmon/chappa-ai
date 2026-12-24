@@ -171,6 +171,7 @@ fn agent_meta(project_id: Option<u32>) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Transport::Tty,
         awaiting_input: false,
+        placed_instructions: false,
         run_as: None,
     }
 }

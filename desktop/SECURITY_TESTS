@@ -1299,6 +1299,29 @@ a_notice_action_is_an_endpoint_or_a_link_and_the_action_path_finds_only_kept_one
 a_notices_action_runs_through_the_source_action_path_and_only_if_shown
 raising_notices_is_a_declared_path_and_part_of_what_trust_covers
 
+# A tool's instructions reach its CLI whole or the launch is refused, and
+# the file that carries them is readable by its owner only.
+a_claude_tool_gets_its_instructions_by_file_never_on_the_command_line
+instructions_that_would_be_lost_are_refused
+text_for_a_command_line_is_refused_when_windows_would_not_pass_it_whole
+a_start_and_a_resume_both_pass_the_instructions_and_closing_removes_the_file @unix
+the_container_wrapper_writes_the_instructions_owner_only_and_drops_the_variable @unix
+
+# Agent tools an agent proposes: nothing is stored or can be started before
+# the person saves it with the key, over exactly the page they read; what a
+# reader must not miss is called out; contained agents cannot propose.
+proposed_tools_are_saved_only_with_the_key_and_all_at_once
+an_approval_covers_only_the_proposal_that_was_shown
+a_registry_change_at_the_key_stops_the_save
+a_proposal_never_sets_what_agents_may_pass
+proposals_are_capped_and_a_newer_one_replaces_the_waiting_one
+a_contained_agent_cannot_propose_agent_tools
+a_waiting_or_declined_tool_cannot_be_started
+a_proposals_state_is_read_by_the_agent_that_made_it_only
+a_proposed_tool_calls_out_everything_that_widens_what_it_can_do
+only_the_apps_own_settings_file_goes_without_a_callout
+a_change_shows_each_stored_value_beside_the_new_one
+a_definition_with_a_field_the_app_does_not_know_is_refused
 # Plain-http links to a server on the person's own network: off by default,
 # one exact host and port, only with the key, never a public address (also
 # not through a name that moved to one).
@@ -1635,6 +1658,13 @@ a notice draws source text as text, never markup
 a notice from a source always names it and cannot read as the app's own
 a notice is themed status UI, never a dialog or a security surface
 
+# The review page of agent tools an agent proposed: what a reader must not
+# miss leads it, every field is whole, and what is saved is what it shows.
+leads with every callout, in the open and in the fixed security colours
+shows every field whole, hidden characters drawn, and the agent's reason as its own words
+a change shows the stored value and the new one, for the fields that differ
+saves exactly the page shown, and offers the new page when it moved on
+an edit in the agent tool form goes back to the proposal, never to the saved tools
 # Rows of a forge the app has no page for never open one, and a network
 # host nobody approved is never shown as open.
 a row of a forge the page cannot read never opens it, whatever its address

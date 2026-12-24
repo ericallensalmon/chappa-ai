@@ -120,7 +120,53 @@ export function templateFor(toolType: AgentToolType, os: HostOs = detectHostOs()
     agent_args_allowed: [],
     agent_args_any: false,
     run_as: null,
+    instructions: "",
   };
+}
+
+/** In a tool's arguments: replaced by the instructions themselves. */
+export const INSTRUCTIONS_SLOT = "{instructions}";
+/** In a tool's arguments: replaced by the path of a file holding them. */
+export const INSTRUCTIONS_FILE_SLOT = "{instructions_file}";
+
+/** Whether and how a tool's instructions reach its CLI, for the form. The
+ *  save itself is checked in Rust, which decides. */
+export function instructionsRoute(
+  toolType: AgentToolType,
+  args: readonly string[],
+  asAccount: boolean,
+): { passed: boolean; say: string } {
+  const named = (slot: string): boolean => args.some((a) => a.includes(slot));
+  const unreadable = {
+    passed: false,
+    say: "Not passed: they go in a file of the app's own, which the account the tool runs as cannot read.",
+  };
+  if (named(INSTRUCTIONS_FILE_SLOT)) {
+    return asAccount
+      ? unreadable
+      : { passed: true, say: `Passed as a file, where the arguments say ${INSTRUCTIONS_FILE_SLOT}.` };
+  }
+  if (named(INSTRUCTIONS_SLOT)) {
+    return { passed: true, say: `Passed as text, where the arguments say ${INSTRUCTIONS_SLOT}.` };
+  }
+  switch (toolType) {
+    case "claude":
+      return { passed: true, say: "Added to Claude's own system prompt at every start, resumes too." };
+    case "codex":
+      return { passed: true, say: "Added to Codex's own instructions at every start, resumes too." };
+    case "opencode":
+    case "copilot":
+      return asAccount
+        ? unreadable
+        : { passed: true, say: "Added to the CLI's own instructions at every start, resumes too." };
+    default:
+      return {
+        passed: false,
+        say:
+          `Not passed: the app knows no option of ${toolType === "custom" ? "a custom program" : toolType} for them. ` +
+          `Put ${INSTRUCTIONS_FILE_SLOT} or ${INSTRUCTIONS_SLOT} in the arguments.`,
+      };
+  }
 }
 
 /** Deep copy so a form can edit without touching the store's object. */
@@ -136,6 +182,7 @@ export function cloneTool(t: AgentTool): AgentTool {
     agent_args_allowed: [...(t.agent_args_allowed ?? [])],
     agent_args_any: t.agent_args_any ?? false,
     run_as: t.run_as ?? null,
+    instructions: t.instructions ?? "",
   };
 }
 

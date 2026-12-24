@@ -15,6 +15,7 @@
 // round-trips through the store, which adopts what Rust returns.
 
 import { SECURE_PROTECTION_CSS, secureAccountCheckCss, secureAccountSummaryCss } from "./security_palette";
+import { mountPageHeader } from "./page_header";
 import { Segmented } from "./segmented";
 import {
   AGENT_TOOL_TYPES,
@@ -22,6 +23,7 @@ import {
   PROMPT_SLOT,
   SESSION_ID_SLOT,
   detectHostOs,
+  instructionsRoute,
   runtimeSummary,
   templateFor,
   type AgentTool,
@@ -94,6 +96,11 @@ const BOX_CSS =
   "width:560px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow-y:auto;" +
   "background:var(--ui-bg-menu);border:1px solid var(--ui-border);border-radius:var(--ui-radius-lg);padding:16px 18px;" +
   "color:var(--ui-text);font:var(--ui-size-body) var(--ui-font-sans);box-shadow:0 8px 32px var(--ui-shadow-strong);";
+/** The form's header stays at the top while the fields scroll under it. The
+ *  negative margins undo BOX_CSS's padding, so nothing shows around it. */
+const FORM_HEADER_CSS =
+  "position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;margin:-16px -18px 0;padding:12px 18px 8px;" +
+  "background:var(--ui-bg-menu);";
 /** A settings row's list with its button under it. */
 const LIST_CONTROL_CSS = "display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:340px;max-width:100%;";
 /** A form control made of several parts (a list with its buttons and notes). */
@@ -373,6 +380,15 @@ export interface AgentsSectionOptions {
   models?: ModelServersApi;
 }
 
+const INSTRUCTIONS_DETAILS =
+  "The agent's role in your own words, up to 24 KB. The app keeps them with the tool and passes them at every " +
+  "launch; nothing is written into your project.\n\n" +
+  "Claude Code and any arguments with {instructions_file} read them from a file made for the launch, which only " +
+  "you can read. Codex takes them on its command line; on Windows that needs the tool's program to be codex.exe " +
+  "itself, not the codex.cmd script. opencode and Copilot are pointed at the file through a variable.\n\n" +
+  "Gemini, Kimi, Amp and custom programs get them only where the arguments name {instructions_file} (a path) or " +
+  "{instructions} (the text). A tool whose instructions cannot be passed is not saved.";
+
 /** What the modal edits: a tool draft plus what the paste box could not
  *  classify. */
 interface Draft {
@@ -380,6 +396,9 @@ interface Draft {
   warnings: string[];
   /** The stored id being edited (0 = insert). */
   originalId: number;
+  /** The form edits a tool that is not the registry's: Save hands it here
+   *  and shows the refusal it answers, null once it is taken over. */
+  save?: (next: AgentTool) => Promise<string | null>;
 }
 
 export class AgentsSection {
@@ -1045,6 +1064,12 @@ export class AgentsSection {
     this.closeModal();
   };
 
+  /** The form on a tool an agent proposed. Save hands the edited tool to
+   *  `save`; nothing reaches the registry from here. */
+  editProposed(tool: AgentTool, save: (next: AgentTool) => Promise<string | null>): void {
+    this.openModal({ tool, warnings: [], originalId: tool.id, save });
+  }
+
   private openModal(draft: Draft): void {
     this.closeModal();
     const tool = draft.tool;
@@ -1052,14 +1077,20 @@ export class AgentsSection {
     wrap.className = "chappa-agent-modal";
     wrap.style.cssText = BACKDROP_CSS;
     wrap.setAttribute("role", "dialog");
-    wrap.setAttribute("aria-label", draft.originalId ? "Edit agent tool" : "New agent tool");
+    const heading = draft.save ? "Edit proposed agent tool" : draft.originalId ? "Edit agent tool" : "New agent tool";
+    wrap.setAttribute("aria-label", heading);
     const box = document.createElement("div");
     box.style.cssText = BOX_CSS;
     wrap.appendChild(box);
-    const title = document.createElement("div");
-    title.style.cssText = "font:600 15px var(--ui-font-sans);padding-bottom:8px;";
-    title.textContent = draft.originalId ? "Edit agent tool" : "New agent tool";
-    box.appendChild(title);
+    const header = document.createElement("div");
+    header.className = "chappa-agent-modal-header";
+    header.style.cssText = FORM_HEADER_CSS;
+    mountPageHeader(header, {
+      title: heading,
+      backTo: draft.save ? "the proposal" : "the agent list",
+      onBack: () => this.closeModal(),
+    });
+    box.appendChild(header);
 
     if (draft.warnings.length > 0) {
       const warn = document.createElement("div");
@@ -1113,6 +1144,18 @@ export class AgentsSection {
 
     const modelInput = textInput("model", tool.model ?? "");
     field("Model", modelInput, { line: "Attribution only: to choose the model, put it in the arguments." });
+
+    // The tool's own standing instructions: plain text of any length, kept
+    // with the tool. The help line says whether this CLI gets them at all.
+    const instructionsInput = document.createElement("textarea");
+    instructionsInput.value = tool.instructions ?? "";
+    instructionsInput.rows = 6;
+    instructionsInput.spellcheck = false;
+    instructionsInput.placeholder = "e.g. You review changes. Report problems; do not edit files.";
+    instructionsInput.style.cssText = `${INPUT_CSS}flex:1 1 auto;resize:vertical;`;
+    instructionsInput.dataset.field = "instructions";
+    const instructionsHelp = new FieldHelp("Instructions", "", "chappa-agent-instructions-hint");
+    field("Instructions", instructionsInput, instructionsHelp);
 
     box.appendChild(formSection("Where it runs"));
     // Runtime picker + the docker-only fields it reveals.
@@ -1233,7 +1276,7 @@ export class AgentsSection {
     const askModels = (): void => {
       if (modelsAsked) return;
       modelsAsked = true;
-      if (!draft.originalId) {
+      if (draft.save || !draft.originalId) {
         modelsNote.textContent = "Save the tool first; model servers are approved for a saved tool.";
         return;
       }
@@ -1615,6 +1658,22 @@ export class AgentsSection {
     enabledToggle.checked = tool.enabled;
     enabledToggle.dataset.field = "enabled";
     enabledToggle.style.cssText = "flex:none;accent-color:var(--ui-accent);";
+    const syncInstructions = (): void => {
+      const { passed, say } = instructionsRoute(
+        typeSelect.value as AgentToolType,
+        argsInput.value(),
+        runAsInput.value.trim() !== "",
+      );
+      instructionsInput.dataset.passed = String(passed);
+      instructionsHelp.set({ line: say, details: INSTRUCTIONS_DETAILS });
+    };
+    // The type, the arguments and the account all decide it.
+    box.addEventListener("input", syncInstructions);
+    box.addEventListener("change", syncInstructions);
+    // Removing an argument is a click.
+    box.addEventListener("click", syncInstructions);
+    syncInstructions();
+
     field("Enabled", enabledToggle, { line: "Off: the tool leaves the New agent menu and cannot be started." });
 
     const error = document.createElement("div");
@@ -1720,11 +1779,15 @@ export class AgentsSection {
         agent_args_allowed: allowedInput.value(),
         agent_args_any: anyArgsToggle.checked,
         run_as: runAsInput.value.trim() || null,
+        instructions: instructionsInput.value,
       };
-      void this.commit(next).then((ok) => {
-        if (ok) this.closeModal();
+      const saved = draft.save
+        ? draft.save(next)
+        : this.commit(next).then((ok) => (ok ? null : (this.error.textContent ?? "")));
+      void saved.then((refusal) => {
+        if (refusal === null) this.closeModal();
         else {
-          error.textContent = this.error.textContent;
+          error.textContent = refusal;
           error.style.display = "";
         }
       });

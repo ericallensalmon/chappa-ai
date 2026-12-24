@@ -279,3 +279,31 @@ export const SECURE_BROKER = Object.freeze({
     `font:13px ${SANS};color:${S.text};word-break:break-word;`,
   previewRule: `margin:4px 0 0;font:12px ${MONO};color:${S.muted};white-space:pre-wrap;word-break:break-all;`,
 });
+
+/** The review page of agent tools an agent proposed: the page itself, the
+ *  callouts that lead it, one card per tool and its fields. */
+export const SECURE_PROPOSAL = Object.freeze({
+  page:
+    "position:fixed;top:0;right:0;bottom:0;left:0;z-index:60;flex-direction:column;overflow:hidden;" +
+    `background:${S.surface};color:${S.text};font:13px ${SANS};line-height:1.5;outline:none;`,
+  header: `flex:none;display:flex;align-items:center;gap:8px;padding:12px 26px 8px;border-bottom:1px solid ${S.border};`,
+  pageTitle: `min-width:0;font:600 15px ${SANS};color:${S.title};`,
+  arrow:
+    "flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0;padding:0;" +
+    `border:0;border-radius:6px;background:none;color:${S.muted};font:600 17px ${SANS};line-height:1;cursor:pointer;`,
+  body: `flex:1;min-height:0;overflow:auto;padding:12px 32px 24px;color:${S.text};font:13px ${SANS};`,
+  calloutTitle: `margin:0 0 4px;font:600 13px ${SANS};color:${S.unprotectedFg};overflow-wrap:anywhere;`,
+  calloutList: "margin:0;padding:0 0 0 18px;",
+  callout: `font:13px ${SANS};color:${S.unprotectedFg};line-height:1.5;overflow-wrap:anywhere;`,
+  card: `margin:0 0 12px;padding:10px 12px;border:1px solid ${S.border};border-radius:8px;background:${S.sunken};`,
+  cardOut: `margin:0 0 12px;padding:10px 12px;border:1px dashed ${S.border};border-radius:8px;background:${S.surface};`,
+  cardHead: "display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;",
+  values: "display:flex;flex-direction:column;gap:2px;margin:2px 0;",
+  value:
+    `min-height:16px;padding:0 4px;border-left:2px solid ${S.border};background:${S.control};` +
+    `font:12px ${MONO};color:${S.title};${WRAP}`,
+  note:
+    `display:block;width:100%;box-sizing:border-box;min-height:56px;resize:vertical;margin:0 0 8px;padding:6px 8px;` +
+    `border:1px solid ${S.controlBorder};border-radius:6px;background:${S.control};color:${S.text};font:13px ${SANS};`,
+  actions: "display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px;",
+});

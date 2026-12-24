@@ -103,6 +103,7 @@ import {
 } from "./record_pane";
 import { firstLine } from "./markdown";
 import { PushReviewPage } from "./push_review";
+import { ToolProposalPage } from "./tool_proposals";
 import { PrPage } from "./pr_page";
 import { onForgeHost } from "./pr_page_model";
 import { forgeHosts } from "./forge_ipc";
@@ -120,7 +121,7 @@ import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleV
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
-import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
+import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type ToolProposalRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
 import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
@@ -1839,6 +1840,9 @@ export class App {
   private forgeHostNames: Set<string> = new Set(["github.com", "dev.azure.com"]);
   /** Contained agents' asks to have their work pushed (Needs you rows). */
   private pushAsks: ipc.PushReviewAskDto[] = [];
+  private toolProposalPage: ToolProposalPage | null = null;
+  /** The agent tool proposals waiting for the person. */
+  private toolAsks: ipc.ToolProposalAskDto[] = [];
   /** Folders whose agent settings refused an agent's spawn. */
   private agentFilesAsks: ipc.AgentFilesAskDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
@@ -4336,6 +4340,9 @@ export class App {
     // An agent's ask to review and push its work started or stopped waiting.
     on<unknown>("push-reviews-changed", () => void this.refreshPushAsks());
     void this.refreshPushAsks();
+    // An agent proposed agent tools, or a proposal was settled.
+    on<unknown>("tool-proposals-changed", () => void this.refreshToolAsks());
+    void this.refreshToolAsks();
     // A folder's agent settings refused an agent's spawn, or were trusted.
     on<unknown>("agent-files-changed", () => void this.refreshAgentFilesAsks());
     // A check of a start folder's agent files that takes a while shows its
@@ -7925,6 +7932,37 @@ export class App {
     }));
   }
 
+  /** Read the waiting agent tool proposals again and repaint Needs you. */
+  private async refreshToolAsks(): Promise<void> {
+    void this.toolProposalPage?.refresh();
+    try {
+      this.toolAsks = (await ipc.toolProposalsWaiting()) ?? [];
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private toolProposalRows(): ToolProposalRow[] {
+    return this.toolAsks.map((ask) => ({ ask, open: () => void this.openToolProposal(ask.id) }));
+  }
+
+  /** Open the review page of proposal `id`. */
+  private async openToolProposal(id: string): Promise<void> {
+    if (!this.toolProposalPage) {
+      this.toolProposalPage = new ToolProposalPage({
+        edit: (tool, save) => this.ensureSettingsPane().agentsSection.editProposed(tool, save),
+        onClose: () => {
+          if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
+        },
+        onDone: (text) => this.showToast(text),
+        onSaved: () => void this.agentTools.load().catch(() => undefined),
+      });
+      this.root.appendChild(this.toolProposalPage.host);
+    }
+    await this.toolProposalPage.open(id, this.needsYouView?.active ? VIEW_LABELS.attention : "the workspace");
+  }
+
   /** Read the forge host list again (it changes in Settings). */
   private refreshForgeHosts(): void {
     if (!ipc.inTauri()) return;
@@ -9533,6 +9571,7 @@ export class App {
       brokerAsks: this.brokerAsks?.pending ?? [],
       fileProblems: this.fileProblemRows(),
       pushReviews: this.pushReviewRows(),
+      toolProposals: this.toolProposalRows(),
       agentFiles: this.agentFilesRows(),
     });
     this.needsYouModel = model;

@@ -545,6 +545,9 @@ pub struct Launch<'a> {
     pub args: &'a [String],
     /// The variables the spawn sets (passed by name into the container).
     pub env_names: Vec<String>,
+    /// The tool's instructions, for a CLI that reads them from a file: put
+    /// in the read-only folder mounted for this agent.
+    pub instructions: Option<&'a str>,
 }
 
 /// The folders a contained agent's worktree keeps away from: the home
@@ -921,6 +924,10 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         &map,
     )
     .map_err(|e| fail(format!("{REFUSAL_LEAD} the stand-ins: {e}")))?;
+    if let Some(text) = l.instructions {
+        crate::tool_instructions::write_file(&spec.standin_dir.join("instructions"), text)
+            .map_err(fail)?;
+    }
 
     let engine: Arc<dyn contain::engine::Engine> = Arc::new(contain::engine::Cli {
         program: ENGINE.into(),

@@ -925,6 +925,7 @@ fn a_contained_agent_cannot_start_anything_on_the_host_through_its_socket() {
         hooks_opt_out: false,
         agent_args_allowed: Vec::new(),
         agent_args_any: false,
+        instructions: String::new(),
         run_as: None,
     };
     let contained = |image: &str| Runtime::Contained {

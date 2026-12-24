@@ -86,6 +86,7 @@ fn docker_meta(nspid: NsPid) -> AgentMeta {
         bridge: Bridge::Ok,
         transport: Default::default(),
         awaiting_input: false,
+        placed_instructions: false,
         run_as: None,
     }
 }
@@ -306,6 +307,7 @@ fn host_tool(tools: &AgentToolsState, name: &str, max_busy: Option<u32>) -> Agen
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap()
@@ -398,6 +400,10 @@ fn control_routes_list_tools_and_guard_spawns() {
     let mut tool = host_tool(&tools, "guarded", Some(1));
     tool.env
         .insert("SERVICE_API_KEY".into(), "not-for-token-holders".into());
+    // Before the last argument, which is the one the program prints.
+    tool.args
+        .insert(tool.args.len() - 1, "{instructions}".into());
+    tool.instructions = "words-for-this-agent-only".into();
     let tool = tools.upsert(tool).unwrap();
     let registry = Registry::with_docker(FakeDocker::new());
     // Where an agent with no project and no folder starts.
@@ -424,6 +430,12 @@ fn control_routes_list_tools_and_guard_spawns() {
     assert_eq!(list[0]["env"], json!(["SERVICE_API_KEY"]));
     assert!(
         !list.to_string().contains("not-for-token-holders"),
+        "{list}"
+    );
+    // Its instructions are the person's words to it: only that it has some.
+    assert_eq!(list[0]["has_instructions"], true);
+    assert!(
+        !list.to_string().contains("words-for-this-agent-only"),
         "{list}"
     );
 
@@ -610,6 +622,7 @@ fn json_transport_spawns_over_pipes_and_flips_awaiting_input() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap();
@@ -817,6 +830,7 @@ fn json_transport_spawn_failure_and_per_turn_idle() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
             enabled: true,
             ..AgentTool::default()
@@ -862,6 +876,7 @@ fn json_transport_spawn_failure_and_per_turn_idle() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
             enabled: true,
             ..AgentTool::default()
@@ -981,6 +996,7 @@ fn json_persistent_no_prompt_spawn_is_awaiting_after_the_ready_signal() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
             enabled: true,
             ..AgentTool::default()
@@ -1093,6 +1109,7 @@ fn json_persistent_child_exit_clears_awaiting_on_the_record() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
             enabled: true,
             ..AgentTool::default()
@@ -1291,6 +1308,7 @@ fn docker_tools(dir: &std::path::Path, extra_container: Option<&str>) -> AgentTo
         hooks_opt_out: false,
         agent_args_allowed: Vec::new(),
         agent_args_any: false,
+        instructions: String::new(),
         run_as: None,
     };
     tools.upsert(tool.clone()).unwrap();
@@ -1830,6 +1848,7 @@ fn an_agent_settings_file_written_during_a_run_is_found_when_the_agent_exits() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap();

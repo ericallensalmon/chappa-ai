@@ -178,6 +178,7 @@ fn stage_with(edit: impl FnOnce(&Path)) -> Option<Stage> {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap();
@@ -997,6 +998,7 @@ fn spawn_working_dir_is_checked_against_the_roots() {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap();

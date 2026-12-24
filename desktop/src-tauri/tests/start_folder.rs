@@ -46,6 +46,7 @@ fn host_tool(tools: &AgentToolsState) -> AgentTool {
             hooks_opt_out: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
+            instructions: String::new(),
             run_as: None,
         })
         .unwrap()

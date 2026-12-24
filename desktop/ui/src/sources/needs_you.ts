@@ -92,7 +92,7 @@ export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "agentFiles";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -163,6 +163,8 @@ export interface NeedsYouInput {
   fileProblems?: FileProblemRow[];
   /** Agents asking the person to review and push their work. */
   pushReviews?: readonly PushReviewRow[];
+  /** Agent tools agents proposed. */
+  toolProposals?: readonly ToolProposalRow[];
   /** Folders whose agent settings refused an agent's spawn. */
   agentFiles?: readonly AgentFilesRow[];
 }
@@ -206,6 +208,45 @@ export function pushReviewSection(rows: readonly PushReviewRow[]): NeedsYouSecti
       actions: [],
       opens: null,
       local: { label: "Review and push", run: r.open },
+    })),
+  };
+}
+
+/** One agent's proposal of agent tools, as Needs you lists it. */
+export interface ToolProposalRow {
+  ask: ipc.ToolProposalAskDto;
+  /** Opens its review page. */
+  open: () => void;
+}
+
+/** The section for agent tools agents proposed: one counted row per
+ *  proposal, with the tools' names and the agent's reason (its own words,
+ *  made visible character for character). */
+export function toolProposalSection(rows: readonly ToolProposalRow[]): NeedsYouSection | null {
+  if (!rows.length) return null;
+  return {
+    id: "tool-proposals",
+    title: "Agent tools to review",
+    rows: rows.map((r) => ({
+      id: `tools:${r.ask.id}`,
+      kind: "tools",
+      title: `${visibleText(r.ask.agent)} proposes ${r.ask.tools.length === 1 ? "an agent tool" : `${r.ask.tools.length} agent tools`}`,
+      detail: [
+        r.ask.tools.map((t) => visibleText(t)).join(", "),
+        r.ask.reason ? `"${visibleText(firstLine(r.ask.reason))}"` : null,
+        `waiting ${waitedText(r.ask.ageSecs)}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      badge: { text: "review", tone: "warn" },
+      tone: "warn",
+      folded: false,
+      counted: true,
+      sourceId: null,
+      sourceLabel: null,
+      actions: [],
+      opens: null,
+      local: { label: "Review", run: r.open },
     })),
   };
 }
@@ -435,6 +476,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   if (broker) sections.push(broker);
   const pushes = pushReviewSection(input.pushReviews ?? []);
   if (pushes) sections.push(pushes);
+  const proposals = toolProposalSection(input.toolProposals ?? []);
+  if (proposals) sections.push(proposals);
   const agentFiles = agentFilesSection(input.agentFiles ?? []);
   if (agentFiles) sections.push(agentFiles);
 
