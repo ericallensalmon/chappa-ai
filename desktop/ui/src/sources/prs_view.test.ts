@@ -726,6 +726,21 @@ describe("PrsView: a pull request's own page", () => {
     v.dispose();
   });
 
+  it("a row of a forge the page cannot read never opens it, whatever its address", () => {
+    const opened: string[] = [];
+    const v = new PrsView(deps({ openPullRequest: (u) => void opened.push(u), readsPullRequest: () => true }));
+    const data = input();
+    for (const g of [...data.model.mine, ...data.model.reviewing, ...data.model.all]) for (const r of g.rows) r.forge = "Forgejo";
+    v.update(data);
+    row(v, "github/owner/repo/#1").querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    expect(opened).toEqual([]);
+    expect(v.openPrPage?.id).toBe("github/owner/repo/#1");
+    openMenu(v, "github/owner/repo/#1");
+    const entries = [...menu(v)!.querySelectorAll<HTMLButtonElement>(".chappa-dt-menu-entry")];
+    expect(entries.map((b) => b.textContent)).toEqual(["Open details"]);
+    v.dispose();
+  });
+
   it("Open PR URL… asks for an address and opens only a pull request address", async () => {
     const opened: string[] = [];
     const d = deps({ openPullRequest: (u) => void opened.push(u) });

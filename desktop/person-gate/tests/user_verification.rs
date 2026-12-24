@@ -15,7 +15,7 @@ use person_gate::state::{
 };
 use person_gate::verify::Verification;
 
-const SECURITY_CHANGES: [ActionKind; 12] = [
+const SECURITY_CHANGES: [ActionKind; 13] = [
     ActionKind::ToolArgs,
     ActionKind::ChangeGate,
     ActionKind::BrokerLoosen,
@@ -28,6 +28,7 @@ const SECURITY_CHANGES: [ActionKind; 12] = [
     ActionKind::ReviewerEndpoint,
     ActionKind::ReviewerPolicy,
     ActionKind::AgentToolProposal,
+    ActionKind::LanLinks,
 ];
 
 fn everyday() -> Vec<ActionKind> {

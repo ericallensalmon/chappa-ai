@@ -196,6 +196,7 @@ export const BUCKETS: Record<Pr["role"], BucketInfo[]> = {
     { bucket: "mythreads", label: "I commented; nothing new", needsYou: "no", chip: { text: "you commented", tone: "muted" } },
     { bucket: "voted", label: "I voted; nothing new", needsYou: "no", chip: { text: "you voted", tone: "muted" } },
     { bucket: "group", label: "Only via a team", needsYou: "no", chip: { text: "via a team", tone: "muted" } },
+    { bucket: "listed", label: "Open in a named repository", needsYou: "no", chip: { text: "open", tone: "muted" } },
   ],
 };
 

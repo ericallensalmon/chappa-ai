@@ -180,8 +180,12 @@ Settings ▸ Sources.
 
 Bundled: a GitHub source (`desktop/sources/github`: issues assigned to you,
 your pull requests, and the GitHub Actions runs of their repositories on the
-Environment view, through the `gh` CLI, so no token is held) and a
-fixture source that serves every view from JSON files. Writing your own, in
+Environment view, through the `gh` CLI, so no token is held), a
+Forgejo and Gitea source (`desktop/sources/forgejo`: issues and pull
+requests, with a read-only access token kept outside the project) and a
+fixture source that serves every view from JSON files. Links open over
+https; plain http links to a server on your own network open only for the
+exact hosts you allow with your security key in **Settings ▸ Security**. Writing your own, in
 any language: [`desktop/sources/README.md`](desktop/sources/README.md).
 
 <!-- screenshot: assets/screenshots/work.png — The Work view: items grouped by status, the active item on top, one item open with its actions and joined pull requests -->

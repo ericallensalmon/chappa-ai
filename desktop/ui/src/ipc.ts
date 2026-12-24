@@ -2380,6 +2380,8 @@ export interface SourceHoldDto {
   nodeVersion?: string;
   reads: string[];
   writes: string[];
+  /** Files outside those folders it may read (`fs_read:`). */
+  readFiles?: string[];
   workers: boolean;
   folder?: string;
   wholeFolder: string;
@@ -3872,6 +3874,29 @@ export function agentFilesWalkSettings(): Promise<AgentFilesWalkStateDto> {
  *  permitting). */
 export function setAgentFilesWalkSettings(settings: AgentFilesWalkSettingsDto): Promise<AgentFilesWalkStateDto> {
   return gatedCall("set_agent_files_walk_settings", { settings });
+}
+
+/** One host on the person's network whose plain http links open. */
+export interface LanLinkDto {
+  /** `host:port`, the port always written. */
+  host: string;
+  /** It counts only with the person's signed grant. */
+  effective: boolean;
+}
+
+export function lanLinks(): Promise<LanLinkDto[]> {
+  return call("lan_links");
+}
+
+/** Allow plain http links to exactly this host and port; asks for the
+ *  security key (gate permitting). */
+export function allowLanLink(host: string): Promise<LanLinkDto[]> {
+  return gatedCall("allow_lan_link", { host });
+}
+
+/** Stop allowing it; asks nothing. */
+export function removeLanLink(host: string): Promise<LanLinkDto[]> {
+  return call("remove_lan_link", { host });
 }
 
 /** A running agent files check, as the backend reports it. */

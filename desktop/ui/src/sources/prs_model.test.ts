@@ -110,7 +110,7 @@ describe("the fixture's PRs", () => {
     expect(needsYouOf("reviewing", "action")).toBe("no");
     expect(needsYouOf("mine", "brand-new-bucket")).toBe("no");
     expect(BUCKETS.mine.map((b) => b.needsYou)).toEqual(["yes", "yes", "yes", "folded", "no"]);
-    expect(BUCKETS.reviewing.map((b) => b.needsYou)).toEqual(["yes", "required", "no", "no", "no"]);
+    expect(BUCKETS.reviewing.map((b) => b.needsYou)).toEqual(["yes", "required", "no", "no", "no", "no"]);
   });
 });
 

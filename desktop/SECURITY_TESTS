@@ -1322,6 +1322,19 @@ a_proposed_tool_calls_out_everything_that_widens_what_it_can_do
 only_the_apps_own_settings_file_goes_without_a_callout
 a_change_shows_each_stored_value_beside_the_new_one
 a_definition_with_a_field_the_app_does_not_know_is_refused
+# Plain-http links to a server on the person's own network: off by default,
+# one exact host and port, only with the key, never a public address (also
+# not through a name that moved to one).
+network_links_are_off_by_default_and_a_host_opens_only_with_the_key
+a_public_address_cannot_be_allowed_for_plain_http
+plain_http_on_the_network_opens_only_for_the_exact_host_and_port_allowed
+plain_http_never_opens_a_public_address_whatever_is_allowed
+the_private_ranges_are_exactly_these
+a_network_host_is_one_exact_host_and_port_on_a_private_address
+# A source's settings file with a credential: one declared file, read only
+# while it is the person's alone, and never one of the app's own.
+a_settings_file_need_names_exactly_one_file
+a_node_source_reads_a_declared_settings_file_only_while_it_is_the_persons_alone
 
 [ui]
 # Review and push shows the whole change, and the agent's words and the
@@ -1652,6 +1665,10 @@ shows every field whole, hidden characters drawn, and the agent's reason as its 
 a change shows the stored value and the new one, for the fields that differ
 saves exactly the page shown, and offers the new page when it moved on
 an edit in the agent tool form goes back to the proposal, never to the saved tools
+# Rows of a forge the app has no page for never open one, and a network
+# host nobody approved is never shown as open.
+a row of a forge the page cannot read never opens it, whatever its address
+a network host stored without the key's approval is shown as opening nothing
 
 [node]
 gh missing gives an empty list and one clear error
@@ -1665,3 +1682,13 @@ a branch reaches gh encoded, so it can never change the endpoint
 links are built from the checked repository and ids, never taken from the answer
 re-running failed jobs needs the person, a confirmation and a failed run this source listed
 the checker passes only when every listed test ran and passed
+
+# The Forgejo source: its access token goes only to the configured server,
+# over a connection that is encrypted and verified or private, and is never
+# served, logged or read from a file others can read.
+the access token goes only to the configured server: a redirect to another address is refused
+the access token is never served or logged, whatever the server answers
+a settings file other users can read is refused, and nothing is asked of the server @linux
+a certificate that does not verify is an error unless its authority is in the settings
+plain http is accepted only for a private address
+links are built from the configured server, never taken from the answer

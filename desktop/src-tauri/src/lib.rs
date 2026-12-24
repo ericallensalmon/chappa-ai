@@ -39,6 +39,7 @@ pub mod event_ring;
 pub mod forges;
 pub mod hook_reports;
 pub mod item_project;
+pub mod lan_links;
 pub mod launch_deny;
 pub mod login_path;
 pub mod model_endpoints;
@@ -659,6 +660,9 @@ pub fn run() {
         agent_files::set_agent_files_exemptions,
         agent_files::agent_files_walk_settings,
         agent_files::set_agent_files_walk_settings,
+        lan_links::lan_links,
+        lan_links::allow_lan_link,
+        lan_links::remove_lan_link,
         agent_files::agent_files_cancel_walk,
     ]);
     #[cfg(not(debug_assertions))]
@@ -851,6 +855,9 @@ pub fn run() {
         agent_files::set_agent_files_exemptions,
         agent_files::agent_files_walk_settings,
         agent_files::set_agent_files_walk_settings,
+        lan_links::lan_links,
+        lan_links::allow_lan_link,
+        lan_links::remove_lan_link,
         agent_files::agent_files_cancel_walk,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,

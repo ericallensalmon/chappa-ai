@@ -28,6 +28,13 @@
 //! answer or a failed lookup refuses the link: traffic that could leave the
 //! machine stays on https.
 //!
+//! **Plain http on the person's own network.** A server at home often has
+//! only `http` on a private address. One exact `host:port` can be allowed in
+//! Settings ▸ Security, with the person's key ([`crate::lan_links`]). For
+//! such a host, on top of everything above, the address (or every address
+//! the name resolves to, at click time) must be private
+//! ([`is_own_network`]) or this machine: never a public one.
+//!
 //! The caveat, accepted knowingly: the browser resolves the name again when
 //! it opens the link, so a name whose records change between our lookup
 //! and the browser's could reach another address. That needs the name to
@@ -50,6 +57,19 @@ pub const RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// What the plain-http refusals say, in one place.
 pub const PLAIN_HTTP_RULE: &str = "plain http is only opened for addresses on this machine";
+
+/// Added to a plain-http refusal for a host on a private address.
+const LAN_HINT: &str = "; a server on your own network can be allowed, by its exact host and \
+                        port, in Settings ▸ Security";
+
+/// Whether the person allowed plain-http links to exactly this
+/// `host:port` (the port always written; see [`lan_key`]).
+pub type LanAllowed<'a> = &'a dyn Fn(&str) -> bool;
+
+/// How an allowed host is named: `host:port`, the default port included.
+pub fn lan_key(host: &str, port: Option<u16>) -> String {
+    format!("{host}:{}", port.unwrap_or(80))
+}
 
 /// The parts of a URL the check looks at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,17 +128,22 @@ impl HostResolver for SystemResolver {
 
 /// The full check, with the OS resolver for plain-http names. Blocks for
 /// at most [`RESOLVE_DEADLINE`]; call it off the UI thread.
-pub fn source_link_check(url: &str, trusted_link_hosts: &[String]) -> Result<CheckedLink, String> {
-    source_link_check_with(url, trusted_link_hosts, &SystemResolver::default())
+pub fn source_link_check(
+    url: &str,
+    trusted_link_hosts: &[String],
+    lan: LanAllowed<'_>,
+) -> Result<CheckedLink, String> {
+    source_link_check_with(url, trusted_link_hosts, lan, &SystemResolver::default())
 }
 
 /// The full check with an explicit resolver.
 pub fn source_link_check_with(
     url: &str,
     trusted_link_hosts: &[String],
+    lan: LanAllowed<'_>,
     resolver: &dyn HostResolver,
 ) -> Result<CheckedLink, String> {
-    let parsed = parse_and_match(url, trusted_link_hosts)?;
+    let parsed = parse_and_match(url, trusted_link_hosts, lan)?;
     if parsed.plain_http {
         if let Locality::NeedsLookup = locality(&parsed.host) {
             let port = parsed.port.unwrap_or(80);
@@ -135,10 +160,17 @@ pub fn source_link_check_with(
                 ));
             }
             if let Some(away) = addrs.iter().find(|a| !is_loopback(a)) {
-                return Err(format!(
-                    "{PLAIN_HTTP_RULE}; `{}` resolves to {away}, which is not (use https for it)",
-                    parsed.shown
-                ));
+                // Allowed by the person for exactly this host and port, and
+                // only while every address is on a private network: a name
+                // that moved to a public one is refused.
+                let own = addrs.iter().all(|a| is_loopback(a) || is_own_network(a));
+                if !(own && lan(&lan_key(&parsed.host, parsed.port))) {
+                    return Err(format!(
+                        "{PLAIN_HTTP_RULE}; `{}` resolves to {away}, which is not (use https for it){}",
+                        parsed.shown,
+                        if own { LAN_HINT } else { "" }
+                    ));
+                }
             }
         }
     }
@@ -154,8 +186,9 @@ pub fn source_link_check_with(
 pub fn source_link_shape_check(
     url: &str,
     trusted_link_hosts: &[String],
+    lan: LanAllowed<'_>,
 ) -> Result<CheckedLink, String> {
-    let parsed = parse_and_match(url, trusted_link_hosts)?;
+    let parsed = parse_and_match(url, trusted_link_hosts, lan)?;
     Ok(CheckedLink {
         host: parsed.shown,
         plain_http: parsed.plain_http,
@@ -171,8 +204,12 @@ struct Parsed {
 }
 
 /// Scheme, shape, userinfo, the trusted-host match and — for http — the
-/// loopback rule for literals and names that need no lookup.
-fn parse_and_match(url: &str, trusted_link_hosts: &[String]) -> Result<Parsed, String> {
+/// address rule for literals and names that need no lookup.
+fn parse_and_match(
+    url: &str,
+    trusted_link_hosts: &[String],
+    lan: LanAllowed<'_>,
+) -> Result<Parsed, String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("the link has no address".into());
@@ -222,10 +259,14 @@ fn parse_and_match(url: &str, trusted_link_hosts: &[String]) -> Result<Parsed, S
         ));
     }
     if plain_http {
-        if let Locality::Elsewhere = locality(&host) {
-            return Err(format!(
-                "{PLAIN_HTTP_RULE} (`{shown}` is not one); other links must be https"
-            ));
+        if let Locality::Elsewhere(ip) = locality(&host) {
+            let own = is_own_network(&ip);
+            if !(own && lan(&lan_key(&host, port))) {
+                return Err(format!(
+                    "{PLAIN_HTTP_RULE} (`{shown}` is not one); other links must be https{}",
+                    if own { LAN_HINT } else { "" }
+                ));
+            }
         }
     }
     Ok(Parsed {
@@ -240,7 +281,7 @@ enum Locality {
     /// A loopback literal or `localhost`.
     Here,
     /// An IP literal that is not loopback.
-    Elsewhere,
+    Elsewhere(IpAddr),
     /// A name: only a lookup can tell.
     NeedsLookup,
 }
@@ -254,7 +295,7 @@ fn locality(host: &str) -> Locality {
         return if is_loopback(&ip) {
             Locality::Here
         } else {
-            Locality::Elsewhere
+            Locality::Elsewhere(ip)
         };
     }
     if host == "localhost" || host == "localhost." {
@@ -270,6 +311,90 @@ fn is_loopback(ip: &IpAddr) -> bool {
         IpAddr::V6(v6) => {
             v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
         }
+    }
+}
+
+/// An address on a private network (`10.0.0.0/8`, `172.16.0.0/12`,
+/// `192.168.0.0/16`, `fc00::/7`, and the IPv4 ones written inside IPv6).
+/// Link-local and carrier-shared ranges are not: a cloud machine's metadata
+/// service and other people's machines answer there.
+pub fn is_own_network(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_private(),
+            None => (v6.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+/// The `host:port` a person typed for the network setting, as
+/// [`lan_key`] writes it. An `http://` in front and a `/` behind are taken
+/// (a pasted address); a wildcard, a path, credentials, a character no host
+/// name holds or an address in a short or numeric spelling (`127.1`,
+/// `0x7f.1`) is refused.
+pub fn parse_lan_host(text: &str) -> Result<String, String> {
+    let text = text.trim().to_ascii_lowercase();
+    if text.starts_with("https://") {
+        return Err("https links to a trusted host open already; this is for plain http".into());
+    }
+    let rest = text.strip_prefix("http://").unwrap_or(&text);
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let bad = || format!("`{rest}` is not a host and port such as 192.168.1.20:3000");
+    let (host, port) = split_port(rest).map_err(|_| bad())?;
+    if port == Some(0) {
+        return Err(bad());
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let host = match bare.parse::<IpAddr>() {
+        // In its one canonical spelling, which is how links name it.
+        Ok(IpAddr::V6(ip)) if host.starts_with('[') => format!("[{ip}]"),
+        Ok(IpAddr::V4(ip)) if !host.starts_with('[') => ip.to_string(),
+        Ok(_) => return Err(bad()),
+        Err(_) => {
+            let plain = host.split('.').all(|l| {
+                !l.is_empty()
+                    && l.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            });
+            let numeric = host
+                .rsplit('.')
+                .next()
+                .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()));
+            if !plain || numeric || host.len() > 253 {
+                return Err(bad());
+            }
+            host.to_owned()
+        }
+    };
+    Ok(lan_key(&host, port))
+}
+
+/// Whether the `host:port` `key` (from [`parse_lan_host`]) is on a private
+/// network now: its address, or every address its name resolves to.
+pub fn check_lan_host(key: &str, resolver: &dyn HostResolver) -> Result<(), String> {
+    let (host, port) = split_port(key)?;
+    let addrs = match locality(host) {
+        Locality::Here => return Err(format!("`{key}` is this machine; its links open already")),
+        Locality::Elsewhere(ip) => vec![ip],
+        Locality::NeedsLookup => resolver
+            .resolve(host, port.unwrap_or(80))
+            .map_err(|e| format!("`{host}` could not be looked up ({e})"))?,
+    };
+    if addrs.is_empty() {
+        return Err(format!("`{host}` resolved to no address"));
+    }
+    let away = addrs
+        .iter()
+        .find(|a| !(is_loopback(a) || is_own_network(a)));
+    match away {
+        None => Ok(()),
+        Some(ip) => Err(format!(
+            "only a server on a private network can be allowed; `{host}` is at {ip}, which is not on one"
+        )),
     }
 }
 
@@ -330,6 +455,23 @@ mod tests {
 
     fn hosts(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Nothing is allowed on the network: the default the cases below judge.
+    fn source_link_check(url: &str, trusted: &[String]) -> Result<CheckedLink, String> {
+        super::source_link_check(url, trusted, &|_| false)
+    }
+
+    fn source_link_check_with(
+        url: &str,
+        trusted: &[String],
+        r: &dyn HostResolver,
+    ) -> Result<CheckedLink, String> {
+        super::source_link_check_with(url, trusted, &|_| false, r)
+    }
+
+    fn source_link_shape_check(url: &str, trusted: &[String]) -> Result<CheckedLink, String> {
+        super::source_link_shape_check(url, trusted, &|_| false)
     }
 
     /// A resolver with canned answers that records what it was asked.
@@ -664,6 +806,142 @@ mod tests {
                 .unwrap_err()
                 .contains(PLAIN_HTTP_RULE)
         );
+    }
+
+    const LAN: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+
+    /// Plain http to a private address opens only for the exact host and
+    /// port the person allowed; the port 80 default is written out.
+    #[test]
+    fn plain_http_on_the_network_opens_only_for_the_exact_host_and_port_allowed() {
+        let trusted = hosts(&["192.168.1.20:*", "192.168.1.21:*", "forge.example.test:*"]);
+        let allowed = |k: &str| {
+            k == "192.168.1.20:3000" || k == "192.168.1.21:80" || k == "forge.example.test:3000"
+        };
+        let r = Fake::answering(Ok(vec![LAN]));
+        let check = |url: &str| super::source_link_check_with(url, &trusted, &allowed, &r);
+        let ok = check("http://192.168.1.20:3000/owner/app/issues/1").unwrap();
+        assert!(ok.plain_http);
+        assert!(check("http://192.168.1.21/").is_ok());
+        assert!(check("http://forge.example.test:3000/").is_ok());
+        for other in [
+            "http://192.168.1.20/",
+            "http://192.168.1.20:3001/",
+            "http://192.168.1.21:3000/",
+            "http://forge.example.test/",
+            "http://forge.example.test:3001/",
+        ] {
+            let err = check(other).unwrap_err();
+            assert!(
+                err.contains(PLAIN_HTTP_RULE) && err.contains("Settings ▸ Security"),
+                "{other}: {err}"
+            );
+        }
+        // Allowed is not trusted: the source's own hosts still decide.
+        let github = hosts(&["github.com"]);
+        let err = super::source_link_check_with("http://192.168.1.20:3000/", &github, &allowed, &r)
+            .unwrap_err();
+        assert!(err.contains("not one of the hosts"), "{err}");
+        // Listing judges a literal the same way, without a lookup.
+        let shape = |url: &str| super::source_link_shape_check(url, &trusted, &allowed);
+        assert!(shape("http://192.168.1.20:3000/").is_ok());
+        assert!(shape("http://192.168.1.20:3001/").is_err());
+    }
+
+    /// A public address never opens over plain http, not even one that is
+    /// on the list, and not through a name that was private when it was
+    /// allowed and resolves elsewhere when the link is opened.
+    #[test]
+    fn plain_http_never_opens_a_public_address_whatever_is_allowed() {
+        let everything = |_: &str| true;
+        let trusted = hosts(&["192.0.2.7", "169.254.169.254", "forge.example.test:3000"]);
+        for literal in ["http://192.0.2.7/", "http://169.254.169.254/latest"] {
+            let err = super::source_link_check_with(literal, &trusted, &everything, &never())
+                .unwrap_err();
+            assert!(err.contains(PLAIN_HTTP_RULE), "{literal}: {err}");
+        }
+        let url = "http://forge.example.test:3000/";
+        let open = |addrs: Vec<IpAddr>| {
+            super::source_link_check_with(url, &trusted, &everything, &Fake::answering(Ok(addrs)))
+        };
+        assert!(open(vec![LAN]).is_ok());
+        assert!(open(vec![LAN, V4_HERE]).is_ok());
+        for moved in [vec![AWAY], vec![LAN, AWAY], vec![]] {
+            assert!(open(moved.clone()).is_err(), "{moved:?}");
+        }
+        let failed = Fake::answering(Err("no such host".into()));
+        assert!(super::source_link_check_with(url, &trusted, &everything, &failed).is_err());
+    }
+
+    #[test]
+    fn the_private_ranges_are_exactly_these() {
+        let own = |s: &str| is_own_network(&s.parse().unwrap());
+        for ip in [
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.20",
+            "fc00::1",
+            "fdff::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(own(ip), "{ip}");
+        }
+        for ip in [
+            "172.15.0.1",
+            "172.32.0.1",
+            "192.0.2.7",
+            "100.64.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "fe80::1",
+            "2001:db8::1",
+            "::ffff:192.0.2.7",
+        ] {
+            assert!(!own(ip), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_network_host_is_one_exact_host_and_port_on_a_private_address() {
+        let key = |t: &str| parse_lan_host(t);
+        assert_eq!(key(" 192.168.1.20:3000 ").unwrap(), "192.168.1.20:3000");
+        assert_eq!(
+            key("http://Forge.Example.Test/").unwrap(),
+            "forge.example.test:80"
+        );
+        assert_eq!(key("[FD00:0::1]:3000").unwrap(), "[fd00::1]:3000");
+        for bad in [
+            "",
+            "https://192.168.1.20",
+            "192.168.1.20:*",
+            "192.168.1.*",
+            "*",
+            "me@192.168.1.20",
+            "192.168.1.20/path",
+            "192.168.1.20:0",
+            "192.168.1.20:99999",
+            "192.168.1",
+            "0x7f.1",
+            "fd00::1",
+            "a..b",
+            "a b",
+            "a%2eb",
+        ] {
+            assert!(key(bad).is_err(), "{bad:?}");
+        }
+        let check = |k: &str, addrs: Vec<IpAddr>| check_lan_host(k, &Fake::answering(Ok(addrs)));
+        assert!(check("192.168.1.20:3000", vec![]).is_ok());
+        assert!(check("forge.example.test:80", vec![LAN]).is_ok());
+        for (k, addrs) in [
+            ("192.0.2.7:80", vec![]),
+            ("127.0.0.1:80", vec![]),
+            ("localhost:80", vec![]),
+            ("forge.example.test:80", vec![]),
+            ("forge.example.test:80", vec![LAN, AWAY]),
+        ] {
+            assert!(check(k, addrs).is_err(), "{k}");
+        }
     }
 
     /// The system resolver answers for an IP literal (no network needed).

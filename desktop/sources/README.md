@@ -41,6 +41,13 @@ under `needs`; it is part of the trust and shown in the prompt:
 - `worker`: start worker threads (each loads through the same check).
 - `fs_write:<path>`: write under this path inside the folder (made when
   missing).
+- `fs_read:<file>`: read this one file outside the folder, as `~/…` (your
+  home folder) or by its full path; no `..`, no `*`. It is meant for a
+  settings file with a credential, which has no place in a project. Before
+  each start the app checks that the file exists, is no link, is none of
+  the app's own files and can be read by you alone; otherwise the source is
+  not started and the reason says what to do (`chmod 600 <file>`; on
+  Windows `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`).
 - `child_process`, `addons`: start programs, load native add-ons. Node
   cannot hold what those do, so such a source is trusted by its whole
   folder (and the installed packages its script reaches), like a source in
@@ -184,7 +191,11 @@ machine (`localhost`, `127.0.0.1`, `[::1]`), an IP literal, or a name of
 two or more labels that is not a public suffix (`dev.example.test:*` is
 fine, `test:*`, `co.uk:*` and `devbox:*` are not). Any other `*`, a bare
 `*` included, makes the manifest unusable. Links still need `https`, or
-plain `http` to this machine.
+plain `http` to this machine, or plain `http` to one exact host and port on
+your own network that you allowed in Settings ▸ Security ▸ Links on your
+network (off by default, asks for your security key; only private
+addresses, checked again each time a link opens, because anyone on that
+network can read or change what such a page shows).
 
 ### Issue keys
 
@@ -1186,3 +1197,89 @@ Tests (Node 22, no packages):
 ```sh
 cd desktop && npm run test:sources
 ```
+
+## Forgejo and Gitea source
+
+`forgejo/` serves the Work and PRs views from a Forgejo or Gitea server
+through its REST API (`/api/v1`). It is plain Node, starts no program, and
+the folder is self-contained.
+
+1. On the server, make an access token (your settings ▸ Applications) with
+   only these scopes, all **read**: `read:user`, `read:issue`,
+   `read:repository`. The source never writes.
+2. Put the address and the token in `~/.config/chappa/forgejo.json`, never
+   in the project:
+
+   ```json
+   { "url": "https://forge.example.test", "token": "<the access token>" }
+   ```
+
+   and make the file yours alone:
+
+   ```sh
+   chmod 600 ~/.config/chappa/forgejo.json
+   ```
+
+   ```bat
+   icacls "%USERPROFILE%\.config\chappa\forgejo.json" /inheritance:r /grant:r "%USERNAME%:F"
+   ```
+
+   A server under a path (`https://example.test/git`) works. For a server
+   whose certificate your own authority signed, add `"ca"` with that
+   authority's certificate as PEM text; a certificate that does not verify
+   is always an error, never a question.
+3. Add the source to `chappa.yml`:
+
+   ```yaml
+   processes:
+     forgejo-source:
+       command: [node, sources/forgejo/index.mjs]
+       env:
+         CHAPPA_FORGEJO_REPOS: owner/app, owner/lib   # optional
+       source:
+         needs: ["fs_read:~/.config/chappa/forgejo.json"]
+   ```
+
+   Another project uses the bundled source by the full path of
+   `index.mjs` in its `command`, or by a copy of the `forgejo` folder in
+   its own repository (better when the file is shared: a full path is one
+   machine's).
+
+| variable | meaning |
+|---|---|
+| `CHAPPA_FORGEJO_REPOS` | `owner/repo`, comma or space separated: show every open issue and pull request of these |
+| `CHAPPA_FORGEJO_STATUS_LABELS` | labels that are a status, as `label=todo`, `label=doing` or `label=done`, comma separated |
+| `CHAPPA_FORGEJO_CONFIG` | another settings file (name it in `fs_read:` too) |
+| `CHAPPA_FORGEJO_REFRESH_SECONDS` | the least time between two fetches (120) |
+| `CHAPPA_FORGEJO_TIMEOUT_SECONDS` | how long one answer may take (20) |
+
+What it serves:
+
+- `GET /api/work`: the open issues assigned to you across repositories, or
+  every open issue of the repositories you named. Keys are
+  `owner/repo#12`. The status is the issue's first status label, else "In
+  progress" while an open pull request says it closes the issue (or its
+  branch is named after it), else "Open". Labels, the milestone and the
+  due date (late ones marked) are shown, and linked pull requests join the
+  PRs view.
+- `GET /api/prs`: your open pull requests, the ones asking for your
+  review, and every open one of the repositories you named (those nobody
+  asked you about are in "Open in a named repository", bucket `listed`),
+  with review state, conflicts and the commit's checks.
+- `GET /api/notices`: a settings file that cannot be used, and the plain
+  http warning below.
+
+Everything opens in the browser; the app's own pull request page does not
+read this forge. Lists stop at a cap and say so ("showing 100 of 212"),
+and a list that fails is an error while the others still show.
+
+The token is sent only to the configured server, in a header; a redirect to
+any other host or port is refused, proxies from the environment are not
+used, and it is blanked out of everything the source serves or logs.
+
+**A server that has only plain http** (`http://192.168.1.20:3000`) works on
+a private address only, and your token and what you read then cross the
+network unencrypted: anyone on it can read the token and use it. The source
+says so in its name ("plain http"), in a notice and on both views. Prefer
+https with your own authority. Its links open only after you allow exactly
+that host and port in Settings ▸ Security ▸ Links on your network.
