@@ -277,9 +277,11 @@ pub enum ReviewOp {
     },
 }
 
-/// The fetch for a PR's head: github's pull ref, else its source branch.
+/// The fetch for a PR's head: the pull ref where the forge has one (github,
+/// forgejo, gitea), else its source branch. A PR from a fork has its branch
+/// elsewhere, so origin's branch of the same name would be other code.
 fn fetch_of(pr: &TargetPrRow) -> Result<(String, String), String> {
-    if pr.forge == "github" {
+    if matches!(pr.forge.as_str(), "github" | "forgejo" | "gitea") {
         let local = format!("refs/remotes/origin/pr/{}", pr.number);
         return Ok((format!("+refs/pull/{}/head:{local}", pr.number), local));
     }
@@ -995,6 +997,9 @@ mod tests {
         }
         let gh = fetch_of(&pr).unwrap();
         assert_eq!(gh.0, "+refs/pull/12/head:refs/remotes/origin/pr/12");
+        let mut forgejo = pr.clone();
+        forgejo.forge = "forgejo".into();
+        assert_eq!(fetch_of(&forgejo).unwrap(), gh);
         let mut ado = pr.clone();
         ado.forge = "azure-devops".into();
         assert_eq!(

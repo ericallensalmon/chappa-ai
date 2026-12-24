@@ -1069,6 +1069,8 @@ pub struct VerdictContext<'a> {
     pub tools: &'a [AgentTool],
     pub roots: &'a [Root],
     pub link_hosts: &'a [String],
+    /// The hosts on the person's network plain-http links may open on.
+    pub lan: super::links::LanAllowed<'a>,
 }
 
 /// The judgement on one action, as the button needs it: enabled or not,
@@ -1272,10 +1274,12 @@ pub fn action_verdict(action: &SourceAction, ctx: &VerdictContext<'_>) -> Action
         } => ActionVerdict::disabled(why.clone()),
         SourceAction::Endpoint { .. } => ActionVerdict::ok(),
         // Listing never waits on a name lookup; opening does the full check.
-        SourceAction::Link { url, .. } => match source_link_shape_check(url, ctx.link_hosts) {
-            Ok(_) => ActionVerdict::ok(),
-            Err(why) => ActionVerdict::disabled(why),
-        },
+        SourceAction::Link { url, .. } => {
+            match source_link_shape_check(url, ctx.link_hosts, ctx.lan) {
+                Ok(_) => ActionVerdict::ok(),
+                Err(why) => ActionVerdict::disabled(why),
+            }
+        }
         SourceAction::Panel { endpoint, .. } => match validate_endpoint_path(endpoint) {
             Ok(()) => ActionVerdict::ok(),
             Err(why) => ActionVerdict::disabled(format!("the panel's endpoint is unusable: {why}")),
@@ -1373,6 +1377,7 @@ mod tests {
             tools: &tools,
             roots: &[],
             link_hosts: &[],
+            lan: &|_| false,
         };
         for bad in [
             "fast\nEXTRA=1",
@@ -1917,6 +1922,7 @@ mod tests {
             tools: &tools,
             roots: &roots,
             link_hosts: &hosts,
+            lan: &|_| false,
         };
         let inside = root.join("wt").display().to_string();
         let agent = |tool: Option<&str>, cwd: &str| SourceAction::Agent {

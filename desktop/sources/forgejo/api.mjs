@@ -1,0 +1,154 @@
+// The Forgejo / Gitea REST API (v1), read only. The access token goes into
+// one header of requests to the configured server and nowhere else: a
+// redirect to any other scheme, host or port is refused, plain http
+// connects only to an address on a private network, a certificate that does
+// not verify is an error, and no message built here carries an answer's
+// text or a header.
+import http from "node:http";
+import https from "node:https";
+import { lookup as dnsLookup } from "node:dns";
+import { isPrivateAddress } from "./config.mjs";
+
+const MAX_BODY = 16 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+const MAX_AT_ONCE = 6;
+export const PAGE_SIZE = 50;
+const MAX_PAGES = 40;
+
+/** A failure with a message fit to show as-is. `fatal`: the token itself
+ *  is refused, so nothing shown before can be taken as still visible. */
+export class ApiError extends Error {
+  constructor(message, { status = 0, fatal = false } = {}) {
+    super(message);
+    this.status = status;
+    this.fatal = fatal;
+  }
+}
+
+/**
+ * A name lookup for plain http that hands over addresses only when every
+ * one is on a private network. The connection goes to the addresses
+ * checked here, so a name that later points elsewhere is caught at the
+ * next connection.
+ */
+export function privateLookup(resolve = dnsLookup) {
+  return (hostname, options, cb) => {
+    resolve(hostname, { ...options, all: true }, (err, found) => {
+      if (err) return cb(err);
+      if (!found?.length || found.some((a) => !isPrivateAddress(a.address))) {
+        return cb(Object.assign(new Error("not a private address"), { code: "ENOTPRIVATE" }));
+      }
+      return options?.all ? cb(null, found) : cb(null, found[0].address, found[0].family);
+    });
+  };
+}
+
+function networkMessage(e, host, seconds) {
+  const code = String(e?.code ?? "");
+  if (e?.name === "AbortError" || e?.name === "TimeoutError" || code === "ABORT_ERR") return `${host} did not answer within ${seconds} s`;
+  if (code === "ENOTPRIVATE") return `plain http is only for a server on your own network, and ${host} is not on one; use https`;
+  if (/CERT|SELF_SIGNED|VERIFY|ISSUER|ERR_TLS/.test(code)) {
+    return `the certificate of ${host} is not trusted (${code}); put the certificate of its authority under \`ca\` in the settings file`;
+  }
+  if (code === "ECONNREFUSED") return `${host} refused the connection; is the server running?`;
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `${host} could not be looked up`;
+  return `${host} could not be reached${/^[A-Z0-9_]+$/.test(code) ? ` (${code})` : ""}`;
+}
+
+function statusError(status, what) {
+  if (status === 401) return new ApiError("the server refused the access token; make a new one and put it in the settings file", { status, fatal: true });
+  if (status === 403) return new ApiError(`${what}: not allowed; the access token needs the read scopes for issues, repositories and the user`, { status });
+  if (status === 404) return new ApiError(`${what}: not found, or the access token cannot see it`, { status });
+  if (status === 429) return new ApiError(`${what}: the server asks for fewer requests; trying again later`, { status });
+  return new ApiError(`${what}: the server answered ${status}`, { status });
+}
+
+/** `{ get, pages }` for the server of `config`. */
+export function createClient({ server, token, ca }, { timeoutMs = 20_000 } = {}) {
+  // An agent of our own: the default one may be told by the environment to
+  // send requests, token included, through a proxy.
+  const agent = server.plain
+    ? new http.Agent({ keepAlive: true, lookup: privateLookup() })
+    : new https.Agent({ keepAlive: true, rejectUnauthorized: true, ...(ca ? { ca } : {}) });
+  let running = 0;
+  const waiting = [];
+  const turn = async (fn) => {
+    if (running >= MAX_AT_ONCE) await new Promise((ok) => waiting.push(ok));
+    running++;
+    try { return await fn(); } finally { running--; waiting.shift()?.(); }
+  };
+
+  function once(url, signal) {
+    return new Promise((ok, no) => {
+      const req = (server.plain ? http : https).request(url, {
+        agent, signal,
+        headers: { authorization: `token ${token}`, accept: "application/json", "user-agent": "chappa-source" },
+      }, (res) => {
+        const parts = [];
+        let size = 0;
+        res.on("data", (c) => {
+          size += c.length;
+          if (size > MAX_BODY) res.destroy(Object.assign(new Error("too large"), { code: "ETOOLARGE" }));
+          else parts.push(c);
+        });
+        res.on("end", () => ok({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString("utf8") }));
+        res.on("error", no);
+        res.on("aborted", () => no(Object.assign(new Error("cut short"), { code: "ECONNRESET" })));
+      });
+      req.on("error", no);
+      req.end();
+    });
+  }
+
+  async function request(path, params, what) {
+    let url = new URL(`${server.base}/api/v1${path}`);
+    for (const [k, v] of Object.entries(params ?? {})) url.searchParams.set(k, String(v));
+    const signal = AbortSignal.timeout(timeoutMs);
+    for (let hop = 0; ; hop++) {
+      let res;
+      try { res = await once(url, signal); } catch (e) {
+        throw new ApiError(networkMessage(e, server.host, timeoutMs / 1000));
+      }
+      if (![301, 302, 303, 307, 308].includes(res.status)) {
+        if (res.status !== 200) throw statusError(res.status, what);
+        try { return { body: JSON.parse(res.text), headers: res.headers }; } catch {
+          throw new ApiError(`${what}: the answer is not JSON; is \`url\` the address of a Forgejo or Gitea server?`);
+        }
+      }
+      let next;
+      try { next = new URL(String(res.headers.location ?? ""), url); } catch { throw statusError(res.status, what); }
+      // Same scheme, host and port, or the token would go somewhere it was
+      // not given for.
+      if (next.origin !== server.origin) {
+        throw new ApiError(`${what}: the server redirects to another address (${next.host || "unknown"}); not followed. Put the address it really answers at under \`url\``);
+      }
+      if (hop >= MAX_REDIRECTS) throw new ApiError(`${what}: too many redirects`);
+      url = next;
+    }
+  }
+
+  const get = (path, params, what) => turn(() => request(path, params, what));
+
+  return {
+    get: async (path, params, what) => (await get(path, params, what)).body,
+    /**
+     * A list, page by page, up to `cap` entries: `{ items, total }`, where
+     * `total` is how many there are when the server says. A server may cap
+     * a page below the size asked for, so a short page is the last one only
+     * when no total was given.
+     */
+    pages: async (path, params, what, cap) => {
+      const items = [];
+      let total = null;
+      for (let page = 1; page <= MAX_PAGES && items.length < cap; page++) {
+        const { body, headers } = await get(path, { ...params, limit: PAGE_SIZE, page }, what);
+        if (!Array.isArray(body)) throw new ApiError(`${what}: the answer is not a list`);
+        items.push(...body);
+        const said = Number(headers["x-total-count"]);
+        total = headers["x-total-count"] !== undefined && Number.isInteger(said) && said >= 0 ? said : null;
+        if (body.length === 0 || (total === null ? body.length < PAGE_SIZE : items.length >= total)) break;
+      }
+      return { items: items.slice(0, cap), total: Math.max(total ?? items.length, items.length) };
+    },
+  };
+}

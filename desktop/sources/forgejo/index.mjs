@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+// A chappa source for a self-hosted Forgejo or Gitea server: open issues
+// (the Work view) and open pull requests (the PRs view), read over the REST
+// API. It changes nothing on the server and starts no program.
+//
+// The server's address and the access token come from a settings file
+// outside every repository (see config.mjs), so neither is ever in
+// chappa.yml, on a command line or in the environment. chappa sets
+// CHAPPA_SOURCE_ADDR and CHAPPA_SOURCE_TOKEN when it launches a source.
+// Optional, from the command's `env:`:
+//   CHAPPA_FORGEJO_CONFIG           the settings file (default
+//                                   ~/.config/chappa/forgejo.json); the
+//                                   source must also declare it under
+//                                   `needs` as `fs_read:<the same path>`
+//   CHAPPA_FORGEJO_REPOS            the project's repositories (owner/repo,
+//                                   comma or space separated): Work then
+//                                   shows every open issue of these instead
+//                                   of the ones assigned to me, and PRs also
+//                                   shows every open pull request of them
+//   CHAPPA_FORGEJO_STATUS_LABELS    labels that are a work status, first
+//                                   match first: `name` or
+//                                   `name=todo|doing|done`, comma separated
+//   CHAPPA_FORGEJO_REFRESH_SECONDS  minimum seconds between fetches
+//                                   (default 120), however often the app polls
+//   CHAPPA_FORGEJO_TIMEOUT_SECONDS  how long one request may take (default 20)
+// No packages; one line per request on stderr.
+import { createServer } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { isValidChallenge, proof } from "./identity.mjs";
+import { DEFAULT_FILE, parseRepos, parseStatusLabels, readConfig, validRepo } from "./config.mjs";
+import { ApiError, createClient } from "./api.mjs";
+import { closesIssues, issueKey, linkOf, toPr, toWorkItem } from "./map.mjs";
+
+const VERSION = "0.1.0";
+const CAP_PER_LIST = 100;
+const CAP_ISSUES = 300;
+const CAP_REPOS = 20;
+const CAP_ERRORS = 10;
+
+const addr = process.env.CHAPPA_SOURCE_ADDR;
+const token = process.env.CHAPPA_SOURCE_TOKEN;
+delete process.env.CHAPPA_SOURCE_ADDR;
+delete process.env.CHAPPA_SOURCE_TOKEN;
+
+if (!addr || !/^[0-9a-f]{64}$/.test(token ?? "")) {
+  console.error("CHAPPA_SOURCE_ADDR and a 64-hex-char CHAPPA_SOURCE_TOKEN are required");
+  process.exit(2);
+}
+const m = /^(\[[0-9a-fA-F:]+\]|[^:]+):(\d{1,5})$/.exec(addr);
+const host = m && m[1].replace(/^\[|\]$/g, "");
+if (!m || !["127.0.0.1", "::1", "localhost"].includes(host)) {
+  console.error(`refusing to bind ${addr}: a source listens on loopback only`);
+  process.exit(2);
+}
+
+const seconds = (name, fallback) => {
+  const n = Number(process.env[name] ?? fallback);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+const refreshMs = 1000 * seconds("CHAPPA_FORGEJO_REFRESH_SECONDS", 120);
+const timeoutMs = Math.max(1, 1000 * seconds("CHAPPA_FORGEJO_TIMEOUT_SECONDS", 20));
+const { repos: named, refused: refusedRepos } = parseRepos(process.env.CHAPPA_FORGEJO_REPOS);
+const { statuses, refused: refusedLabels } = parseStatusLabels(process.env.CHAPPA_FORGEJO_STATUS_LABELS);
+
+let config = null;
+let configError = null;
+try { config = readConfig(process.env.CHAPPA_FORGEJO_CONFIG || DEFAULT_FILE); } catch (e) { configError = e.message; }
+const client = config && createClient(config, { timeoutMs });
+
+/** The access token never leaves this process but in the one header
+ *  api.mjs writes: were an answer to echo it, what is served and logged
+ *  still would not hold it. */
+const withoutToken = (text) => (config ? text.split(config.token).join("[access token]") : text);
+const log = (line) => console.error(withoutToken(line));
+
+const EXPOSED = config?.server.exposed
+  ? `${config.server.host} is reached over plain http: anyone on that network can read or change what is shown here, and can read the access token on its way`
+  : null;
+
+// Said about every answer, whatever was fetched.
+const STANDING = [
+  ...(EXPOSED ? [EXPOSED] : []),
+  ...(refusedRepos.length ? [`CHAPPA_FORGEJO_REPOS: left out ${refusedRepos.map((r) => JSON.stringify(r)).join(", ")} (not owner/repo)`] : []),
+  ...(refusedLabels.length ? [`CHAPPA_FORGEJO_STATUS_LABELS: left out ${refusedLabels.map((r) => JSON.stringify(r)).join(", ")}`] : []),
+];
+
+const MANIFEST = {
+  contract: 1,
+  // The label is what the trust prompt names the source by.
+  source: { id: "forgejo", label: EXPOSED ? "Forgejo (plain http)" : "Forgejo", version: VERSION },
+  views: {
+    work: { list: "/api/work", pollSeconds: 120 },
+    prs: { list: "/api/prs", pollSeconds: 120 },
+  },
+  actions: "/api/actions",
+  notices: "/api/notices",
+  linkHosts: config ? [config.server.host] : [],
+  roots: [],
+};
+
+function notices() {
+  if (configError) return [{ id: "settings", level: "error", title: "The Forgejo source is not set up", detail: configError }];
+  return EXPOSED ? [{ id: "plain-http", level: "warn", title: "The server is reached over plain http", detail: `${EXPOSED}.` }] : [];
+}
+
+const tokenDigest = createHash("sha256").update(token).digest();
+function authorized(req) {
+  const given = /^Bearer (.*)$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
+  // Compare fixed-length digests so neither length nor content leaks by timing.
+  return timingSafeEqual(createHash("sha256").update(given).digest(), tokenDigest);
+}
+
+// ---- fetch + cache -------------------------------------------------------
+
+const cache = {
+  last: null,         // last bodies served: { prs, work }
+  lists: new Map(),   // list name -> its last good answer
+  inflight: null,
+  lastStart: 0,
+};
+
+const messageOf = (e) => (e instanceof ApiError ? e.message : `unexpected: ${e?.name ?? "error"}`);
+const repoPath = (repo) => `/repos/${repo.split("/").map(encodeURIComponent).join("/")}`;
+const repoOf = (issue) => {
+  const name = issue?.repository?.full_name;
+  return validRepo(name) ? name : null;
+};
+
+/** What went wrong, each thing once, and only so many. */
+function errorList() {
+  const seen = new Map();
+  return {
+    add: (source, message) => { if (!seen.has(message)) seen.set(message, { source, message }); },
+    all: () => {
+      const all = [...seen.values()];
+      return all.length <= CAP_ERRORS ? all : [...all.slice(0, CAP_ERRORS), { source: "forgejo", message: `and ${all.length - CAP_ERRORS} more problems` }];
+    },
+  };
+}
+
+/**
+ * One list of the server, up to `cap`. A list that fails is named in
+ * `errors` and its previous answer stands in, so the others still render;
+ * one cut by the cap is a quiet notice.
+ */
+async function fetchList(name, label, path, params, { cap = CAP_PER_LIST, errors, notes }) {
+  try {
+    const found = await client.pages(path, params, label, cap);
+    cache.lists.set(name, found.items);
+    if (found.total > found.items.length) notes.add(`${label}: showing ${found.items.length} of ${found.total}`);
+    return found.items;
+  } catch (e) {
+    if (e.fatal) throw e;
+    const kept = cache.lists.get(name);
+    errors.add(`forgejo:${name}`, `${messageOf(e)}${kept ? " (showing the previous results)" : ""}`);
+    return kept ?? [];
+  }
+}
+
+const body = (started, errors, notes, items) => ({
+  freshness: {
+    asOf: new Date(started).toISOString(),
+    ...(errors.all().length ? { errors: errors.all() } : {}),
+    ...(notes.size ? { notices: [...notes] } : {}),
+  },
+  items,
+});
+
+async function fetchAll() {
+  const started = Date.now();
+  const viewer = (await client.get("/user", {}, "who the access token belongs to"))?.login;
+  if (typeof viewer !== "string" || !viewer) throw new ApiError("the server did not say who the access token belongs to");
+
+  const work = { errors: errorList(), notes: new Set(STANDING) };
+  const prs = { errors: errorList(), notes: new Set(STANDING) };
+  const search = (name, label, params, to) => fetchList(name, label, "/repos/issues/search", { state: "open", ...params }, to);
+  const [assigned, mine, requested, ...ofNamed] = await Promise.all([
+    named.length ? [] : search("issues", "issues assigned to me", { type: "issues", assigned: true }, work),
+    search("mine", "my open pull requests", { type: "pulls", created: true }, prs),
+    search("requested", "pull requests asking for my review", { type: "pulls", review_requested: true }, prs),
+    ...named.map((repo) => fetchList(`issues ${repo}`, `issues of ${repo}`, `${repoPath(repo)}/issues`, { state: "open", type: "issues" }, { cap: CAP_ISSUES, ...work })),
+  ]);
+  const issues = [
+    ...assigned.map((issue) => ({ issue, repo: repoOf(issue) })),
+    ...ofNamed.flatMap((found, i) => found.map((issue) => ({ issue, repo: named[i] }))),
+  ].filter((x) => x.repo && Number.isInteger(x.issue?.number));
+
+  // The open pull requests of every repository met, whole: the searches
+  // answer without branches or reviewers, and an issue's linked pull
+  // request may be anyone's.
+  const namedKeys = new Set(named.map((r) => r.toLowerCase()));
+  const repos = new Map(named.map((r) => [r.toLowerCase(), r]));
+  for (const repo of [...mine, ...requested].map(repoOf).concat(issues.map((x) => x.repo))) {
+    if (repo && !repos.has(repo.toLowerCase())) repos.set(repo.toLowerCase(), repo);
+  }
+  const looked = [...repos.values()].slice(0, Math.max(CAP_REPOS, named.length));
+  if (looked.length < repos.size) work.notes.add(`linked pull requests: looked in ${looked.length} of ${repos.size} repositories`);
+  const pulls = new Map();
+  await Promise.all(looked.map(async (repo) => {
+    const found = await fetchList(`pulls ${repo}`, `pull requests of ${repo}`, `${repoPath(repo)}/pulls`, { state: "open" }, prs);
+    for (const pull of found) if (Number.isInteger(pull?.number)) pulls.set(issueKey(repo, pull.number).toLowerCase(), { pull, repo });
+  }));
+
+  // One found by a search but past a cap above is asked for by itself.
+  const asking = new Set();
+  const wanted = new Map();
+  for (const [found, asks] of [[mine, false], [requested, true]]) {
+    for (const hit of found) {
+      const repo = repoOf(hit);
+      if (!repo || !Number.isInteger(hit.number)) continue;
+      const key = issueKey(repo, hit.number).toLowerCase();
+      wanted.set(key, { repo, number: hit.number });
+      if (asks) asking.add(key);
+    }
+  }
+  await Promise.all([...wanted].filter(([key]) => !pulls.has(key)).map(async ([key, { repo, number }]) => {
+    try {
+      const pull = await client.get(`${repoPath(repo)}/pulls/${number}`, {}, `pull request ${issueKey(repo, number)}`);
+      if (pull?.number === number) pulls.set(key, { pull, repo });
+    } catch (e) {
+      if (e.fatal) throw e;
+      prs.errors.add("forgejo", messageOf(e));
+    }
+  }));
+
+  // Mine and the ones asking for me first, so a cap cuts the others.
+  const shown = [...pulls].filter(([key, p]) => wanted.has(key) || namedKeys.has(p.repo.toLowerCase()))
+    .sort(([a], [b]) => Number(wanted.has(b)) - Number(wanted.has(a)));
+  const cap = 2 * CAP_PER_LIST;
+  if (shown.length > cap) prs.notes.add(`showing ${cap} of ${shown.length} pull requests`);
+
+  const items = new Map();
+  for (const { issue, repo } of issues) items.set(issueKey(repo, issue.number).toLowerCase(), { issue, repo, linked: [] });
+  const closes = new Map();
+  for (const [key, { pull, repo }] of pulls) {
+    for (const target of closesIssues(pull, repo, config.server)) {
+      const item = items.get(target);
+      if (!item) continue;
+      item.linked.push(linkOf(pull, repo, config.server));
+      closes.set(key, [...(closes.get(key) ?? []), issueKey(item.repo, item.issue.number)]);
+    }
+  }
+
+  const rows = await Promise.all(shown.slice(0, cap).map(async ([key, { pull, repo }]) => {
+    const part = async (path, what) => {
+      try { return await client.get(path, { limit: 50 }, what); } catch (e) {
+        if (e.fatal) throw e;
+        prs.errors.add("forgejo", messageOf(e));
+        return null;
+      }
+    };
+    const sha = /^[0-9a-f]{7,64}$/i.test(pull.head?.sha ?? "") ? pull.head.sha : null;
+    const [reviews, status] = await Promise.all([
+      part(`${repoPath(repo)}/pulls/${pull.number}/reviews`, `reviews in ${repo}`),
+      sha ? part(`${repoPath(repo)}/commits/${sha}/status`, `checks in ${repo}`) : null,
+    ]);
+    const row = toPr(pull, { repo, viewer, server: config.server, reviews, status, requested: asking.has(key) });
+    return row && { ...row, ...(closes.has(key) ? { workKeys: closes.get(key) } : {}) };
+  }));
+  const now = Date.now();
+  return {
+    prs: body(started, prs.errors, prs.notes, rows.filter(Boolean)),
+    work: body(started, work.errors, work.notes, [...items.values()]
+      .map(({ issue, repo, linked }) => toWorkItem(issue, { repo, viewer, server: config.server, statuses, linked, now })).filter(Boolean)),
+  };
+}
+
+/** Both bodies when nothing could be fetched: what was shown before with
+ *  the reason, or nothing when the token itself was refused. */
+function failedBodies(message, empty) {
+  const keep = (prev) => ({
+    freshness: { asOf: prev?.freshness?.asOf ?? null, errors: [{ source: "forgejo", message }], ...(STANDING.length ? { notices: STANDING } : {}) },
+    items: empty ? [] : prev?.items ?? [],
+  });
+  return { prs: keep(cache.last?.prs), work: keep(cache.last?.work) };
+}
+
+/** Start a fetch unless one is running or the last started too recently. */
+function maybeRefresh(force = false) {
+  if (cache.inflight) return cache.inflight;
+  if (!force && cache.last && Date.now() - cache.lastStart < refreshMs) return null;
+  cache.lastStart = Date.now();
+  cache.inflight = (client ? fetchAll() : Promise.reject(new ApiError(configError, { fatal: true })))
+    .catch((e) => {
+      if (e.fatal) cache.lists.clear();
+      return failedBodies(messageOf(e), e.fatal === true);
+    })
+    .then((bodies) => { cache.last = bodies; return bodies; })
+    .finally(() => { cache.inflight = null; });
+  return cache.inflight;
+}
+
+/** A view's body. The very first request waits for the first fetch; after
+ *  that the cached body is served at once while a refresh runs behind it. */
+async function served(view) {
+  const running = maybeRefresh();
+  if (!cache.last && running) await running;
+  const last = cache.last[view];
+  const next = new Date(Math.max(cache.lastStart + refreshMs, Date.now())).toISOString();
+  return { ...last, freshness: { ...last.freshness, refreshing: Boolean(cache.inflight), nextUtc: next } };
+}
+
+// ---- http ----------------------------------------------------------------
+
+function send(res, status, value) {
+  const text = withoutToken(JSON.stringify(value));
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+  res.end(text);
+}
+const fail = (res, status, kind, message) => send(res, status, { kind, message });
+
+function readJson(req) {
+  return new Promise((ok, no) => {
+    const parts = []; let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > 64 * 1024) { no(new Error("body too large")); req.destroy(); } else parts.push(c);
+    });
+    req.on("end", () => {
+      try { ok(parts.length ? JSON.parse(Buffer.concat(parts).toString("utf8")) : {}); } catch { no(new Error("the body is not JSON")); }
+    });
+    req.on("error", no);
+  });
+}
+
+// A forced refresh still waits this long after the previous fetch, so a
+// button held down cannot hammer the server.
+const FORCED_MIN_MS = 10_000;
+
+async function handleAction(req, res) {
+  const { id } = await readJson(req);
+  if (id !== "refresh") return fail(res, 404, "unknown-action", `No action ${JSON.stringify(id)}`);
+  if (!cache.inflight && Date.now() - cache.lastStart < Math.min(FORCED_MIN_MS, refreshMs)) {
+    return send(res, 200, { message: "Refreshed moments ago" });
+  }
+  maybeRefresh(true);
+  return send(res, 200, { message: "Refreshing" });
+}
+
+async function route(req, res, url) {
+  const p = url.pathname;
+  const get = req.method === "GET";
+  if (get && p === "/chappa/v1/identity") {
+    const challenge = url.searchParams.get("challenge");
+    if (!isValidChallenge(challenge)) return fail(res, 400, "bad-challenge", "challenge must be 64 lowercase hex characters");
+    return send(res, 200, { proof: proof(token, challenge, addr) });
+  }
+  if (!authorized(req)) return fail(res, 401, "unauthorized", "A bearer token is required");
+  if (get && p === "/chappa/v1/manifest") return send(res, 200, MANIFEST);
+  if (get && p === "/api/prs") return send(res, 200, await served("prs"));
+  if (get && p === "/api/work") return send(res, 200, await served("work"));
+  if (get && p === "/api/notices") return send(res, 200, { notices: notices() });
+  if (req.method === "POST" && p === "/api/actions") return handleAction(req, res);
+  return fail(res, 404, "not-found", `No route for ${req.method} ${p}`);
+}
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url, "http://source.invalid");
+  res.on("finish", () => log(`${req.method} ${url.pathname} ${res.statusCode}`));
+  route(req, res, url).catch((e) => {
+    if (!res.headersSent) fail(res, 400, "bad-request", String(e?.message ?? e));
+  });
+});
+
+server.listen(Number(m[2]), host, () => {
+  if (configError) log(configError);
+  log(`forgejo source listening on ${addr}`);
+  maybeRefresh(); // warm the cache so the first poll is quick
+});

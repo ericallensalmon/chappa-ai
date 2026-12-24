@@ -977,6 +977,11 @@ describe("drawing a source prompt", () => {
       "It cannot start programs or load native add-ons.",
       expect.stringContaining("Why: Node v22.15.0 enforces these limits"),
     ]);
+    // A settings file outside the folder is named.
+    const hold0 = trustDto().hold!;
+    expect(holdSentences(sourceDto(), trustDto({ hold: { ...hold0, readFiles: ["~/.config/chappa/forgejo.json"] } }))).toContain(
+      "It can also read this outside its folder: ~/.config/chappa/forgejo.json.",
+    );
     const folder = holdSentences(
       sourceDto(),
       trustDto({

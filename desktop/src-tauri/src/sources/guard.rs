@@ -69,6 +69,11 @@ pub enum Need {
     Addons,
     /// Write under this path, relative to the project or workspace folder.
     FsWrite(String),
+    /// Read this one file outside the folder (`~/…` or an absolute path): a
+    /// settings file with a credential, which has no place in a project.
+    /// The app starts the source only while the file is readable by the
+    /// person alone ([`settings_file`]).
+    FsRead(String),
 }
 
 impl Need {
@@ -79,6 +84,7 @@ impl Need {
             Need::Worker => "worker".to_owned(),
             Need::Addons => "addons".to_owned(),
             Need::FsWrite(p) => format!("fs_write:{p}"),
+            Need::FsRead(p) => format!("fs_read:{p}"),
         }
     }
 }
@@ -120,10 +126,70 @@ fn parse_need(word: &str) -> Result<Need, String> {
         }
         return Ok(Need::FsWrite(rel.to_owned()));
     }
+    if let Some(file) = word.strip_prefix("fs_read:") {
+        let file = file.trim();
+        let at_home = file.strip_prefix("~/");
+        let p = Path::new(at_home.unwrap_or(file));
+        // `*` would be a pattern to Node, letting in more than one file.
+        let plain = !file.contains(['*', '\0', '\n', '\r'])
+            && !file.ends_with(['/', '\\'])
+            && p.is_absolute() != at_home.is_some()
+            && !p
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        if !plain {
+            return Err(format!(
+                "`fs_read:{file}` must name one file, as `~/…` in your home folder or by its full \
+                 path, without `..` or `*`"
+            ));
+        }
+        return Ok(Need::FsRead(file.to_owned()));
+    }
     Err(format!(
-        "unknown need `{word}`: a source can declare child_process, worker, addons \
-         or fs_write:<path inside the folder>"
+        "unknown need `{word}`: a source can declare child_process, worker, addons, \
+         fs_write:<path inside the folder> or fs_read:<one file outside it>"
     ))
+}
+
+/// The file a declared `fs_read:` (`written`) names, checked just before the
+/// launch: it exists, is a file and not a link, is not one of the app's own
+/// (`app_dir`: its tokens and stores), and only the person can read it. A
+/// credential other users can read may already be theirs, so the source is
+/// not started until that is put right.
+pub fn settings_file(
+    written: &str,
+    home: Option<&Path>,
+    app_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let path = match written.strip_prefix("~/") {
+        Some(rest) => home
+            .ok_or_else(|| format!("`{written}`: there is no home folder"))?
+            .join(rest),
+        None => PathBuf::from(written),
+    };
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|_| format!("the settings file {written} does not exist; make it first"))?;
+    if is_link(&meta) || !meta.is_file() {
+        return Err(format!("`{written}` is not a plain file"));
+    }
+    let real = std::fs::canonicalize(&path).map_err(|e| format!("`{written}`: {e}"))?;
+    let app_real = app_dir.and_then(|d| std::fs::canonicalize(d).ok());
+    if app_real.is_some_and(|d| real.starts_with(d)) {
+        return Err(format!("`{written}` is one of the app's own files"));
+    }
+    match stack_core::owner_only::is_owner_only(&path) {
+        Ok(true) => Ok(path),
+        Ok(false) => Err(format!(
+            "other users can read the settings file {written}; make it yours alone ({}) and \
+             replace the credential in it",
+            if cfg!(windows) {
+                "icacls <file> /inheritance:r /grant:r \"%USERNAME%:F\""
+            } else {
+                "chmod 600"
+            }
+        )),
+        Err(e) => Err(format!("who can read {written} could not be checked: {e}")),
+    }
 }
 
 /// A source's declared trust folder (`root:` in its `source:` options),
@@ -492,11 +558,13 @@ pub type GuardedCommand = (String, Vec<String>, Vec<(String, String)>);
 /// The enforced command line: the program, then the permission flags, then
 /// the script and its words. The hook travels in NODE_OPTIONS (returned
 /// with the environment), where a worker thread inherits it even when it
-/// is started with options of its own.
+/// is started with options of its own. `settings_files` are the files its
+/// `fs_read:` needs name, each checked by [`settings_file`].
 pub fn node_command(
     plan: &NodePlan,
     root: &Path,
     needs: &[Need],
+    settings_files: &[PathBuf],
     hook_url: &str,
     hook: &Path,
     list: &Path,
@@ -507,8 +575,17 @@ pub fn node_command(
     }
     args.push(format!("--allow-fs-read={}", plain_path(hook)));
     args.push(format!("--allow-fs-read={}", plain_path(list)));
+    for file in settings_files {
+        args.push(format!("--allow-fs-read={}", plain_path(file)));
+        let real = std::fs::canonicalize(file).map_err(|e| e.to_string())?;
+        if plain_path(&real) != plain_path(file) {
+            args.push(format!("--allow-fs-read={}", plain_path(&real)));
+        }
+    }
     for need in needs {
         match need {
+            // Checked and handed over by the caller, above.
+            Need::FsRead(_) => {}
             Need::Worker => args.push("--allow-worker".to_owned()),
             Need::FsWrite(rel) => {
                 let target = root.join(rel);
@@ -572,6 +649,32 @@ mod tests {
             "fs_write:C:/x",
             "fs_write:",
             "Worker",
+        ] {
+            assert!(parse_needs(&words(&[bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_settings_file_need_names_exactly_one_file() {
+        assert_eq!(
+            parse_needs(&words(&["fs_read:~/.config/chappa/forgejo.json"])).unwrap(),
+            [Need::FsRead("~/.config/chappa/forgejo.json".into())]
+        );
+        let full = if cfg!(windows) {
+            "C:/x/s.json"
+        } else {
+            "/x/s.json"
+        };
+        assert!(parse_needs(&[format!("fs_read:{full}")]).is_ok());
+        for bad in [
+            "fs_read:",
+            "fs_read:~",
+            "fs_read:~/",
+            "fs_read:~/x/",
+            "fs_read:~/../other/s.json",
+            "fs_read:~/x/*",
+            "fs_read:s.json",
+            "fs_read:../s.json",
         ] {
             assert!(parse_needs(&words(&[bad])).is_err(), "{bad}");
         }
