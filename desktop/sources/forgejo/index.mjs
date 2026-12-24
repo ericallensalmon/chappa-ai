@@ -23,8 +23,15 @@
 //   CHAPPA_FORGEJO_REPOS            the project's repositories (owner/repo,
 //                                   comma or space separated): Work then
 //                                   shows every open issue of these instead
-//                                   of the ones assigned to me, and PRs also
-//                                   shows every open pull request of them
+//                                   of the ones assigned to me, and PRs
+//                                   every open pull request of them; only
+//                                   these are read (no search across every
+//                                   repository), so a token limited to them
+//                                   with read:issue and read:repository is
+//                                   enough
+//   CHAPPA_FORGEJO_USER             your user name on the server, for a token
+//                                   that cannot say who it belongs to (no
+//                                   read:user scope): marks what is yours
 //   CHAPPA_FORGEJO_STATUS_LABELS    labels that are a work status, first
 //                                   match first: `name` or
 //                                   `name=todo|doing|done`, comma separated
@@ -75,6 +82,8 @@ const refreshMs = 1000 * seconds("CHAPPA_FORGEJO_REFRESH_SECONDS", 120);
 const timeoutMs = Math.max(1, 1000 * seconds("CHAPPA_FORGEJO_TIMEOUT_SECONDS", 20));
 const { repos: named, refused: refusedRepos } = parseRepos(process.env.CHAPPA_FORGEJO_REPOS);
 const { statuses, refused: refusedLabels } = parseStatusLabels(process.env.CHAPPA_FORGEJO_STATUS_LABELS);
+const userWritten = (process.env.CHAPPA_FORGEJO_USER ?? "").trim();
+const userSetting = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(userWritten) ? userWritten : "";
 
 /**
  * The server and how it is reached: through the broker service the source
@@ -118,7 +127,16 @@ const STANDING = [
   ...(EXPOSED ? [EXPOSED] : []),
   ...(refusedRepos.length ? [`CHAPPA_FORGEJO_REPOS: left out ${refusedRepos.map((r) => JSON.stringify(r)).join(", ")} (not owner/repo)`] : []),
   ...(refusedLabels.length ? [`CHAPPA_FORGEJO_STATUS_LABELS: left out ${refusedLabels.map((r) => JSON.stringify(r)).join(", ")}`] : []),
+  ...(userWritten && !userSetting ? [`CHAPPA_FORGEJO_USER: left out ${JSON.stringify(userWritten.slice(0, 80))} (not a user name)`] : []),
 ];
+
+// Who the token belongs to, as the last fetch learned it: `server` (it
+// said, through read:user), `setting` (CHAPPA_FORGEJO_USER) or `none`.
+const whoami = { from: "server" };
+
+// A token limited to some repositories cannot carry read:user, so it cannot
+// say who it belongs to; the searches across every repository need that.
+const NEEDS_REPOS = "the access token cannot say who it belongs to (it has no read:user scope, as a token limited to some repositories cannot), so there is nothing to search across every repository: name the repositories to show in CHAPPA_FORGEJO_REPOS, or give the token read:user";
 
 const MANIFEST = {
   contract: 1,
@@ -153,6 +171,11 @@ function notices() {
     });
   }
   if (TOKEN_FILE) out.push({ id: "token-file", level: "info", title: "The access token is read from a settings file", detail: TOKEN_FILE });
+  if (whoami.from === "setting") {
+    out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: `It has no read:user scope, as a token limited to some repositories cannot. What is yours is marked by the user name you set, ${whoami.user}; only the named repositories are read.` });
+  } else if (whoami.from === "none") {
+    out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: "It has no read:user scope, as a token limited to some repositories cannot, so nothing is marked as yours or assigned to you; only the named repositories are read. Set your user name on the server (CHAPPA_FORGEJO_USER) to mark them." });
+  }
   if (config?.link && !config.tokenSet) {
     out.push({ id: "no-token", level: "warn", title: `No access token is set for the service ${config.service}`, detail: `Set it in Settings ▸ Credentials; until then the server is asked without one.` });
   }
@@ -224,16 +247,34 @@ const body = (started, errors, notes, items) => ({
 
 async function fetchAll() {
   const started = Date.now();
-  const viewer = (await client.get("/user", {}, "who the access token belongs to"))?.login;
-  if (typeof viewer !== "string" || !viewer) throw new ApiError("the server did not say who the access token belongs to");
+  let viewer;
+  try {
+    viewer = (await client.get("/user", {}, "who the access token belongs to"))?.login;
+    if (typeof viewer !== "string" || !viewer) throw new ApiError("the server did not say who the access token belongs to");
+    whoami.from = "server";
+  } catch (e) {
+    // Refused by the server (not the app): a token without read:user. With
+    // repositories named it still reads them; a token the server refuses
+    // outright fails again on the first of them.
+    if (e.byApp || ![401, 403].includes(e.status)) throw e;
+    if (!named.length) {
+      if (e.status === 401) throw e;
+      throw new ApiError(NEEDS_REPOS);
+    }
+    viewer = userSetting || null;
+    whoami.from = userSetting ? "setting" : "none";
+    whoami.user = userSetting;
+  }
 
   const work = { errors: errorList(), notes: new Set(STANDING) };
   const prs = { errors: errorList(), notes: new Set(STANDING) };
   const search = (name, label, params, to) => fetchList(name, label, "/repos/issues/search", { state: "open", ...params }, to);
   const [assigned, mine, requested, ...ofNamed] = await Promise.all([
     named.length ? [] : search("issues", "issues assigned to me", { type: "issues", assigned: true }, work),
-    search("mine", "my open pull requests", { type: "pulls", created: true }, prs),
-    search("requested", "pull requests asking for my review", { type: "pulls", review_requested: true }, prs),
+    // With repositories named only those are read: a token limited to them
+    // is enough, and the searches would reach past them.
+    named.length ? [] : search("mine", "my open pull requests", { type: "pulls", created: true }, prs),
+    named.length ? [] : search("requested", "pull requests asking for my review", { type: "pulls", review_requested: true }, prs),
     ...named.map((repo) => fetchList(`issues ${repo}`, `issues of ${repo}`, `${repoPath(repo)}/issues`, { state: "open", type: "issues" }, { cap: CAP_ISSUES, ...work })),
   ]);
   const issues = [

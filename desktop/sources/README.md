@@ -1285,9 +1285,19 @@ cd desktop && npm run test:sources
 through its REST API (`/api/v1`). It is plain Node, starts no program, and
 the folder is self-contained.
 
-1. On the server, make an access token (your settings ▸ Applications) with
-   only these scopes, all **read**: `read:user`, `read:issue`,
-   `read:repository`. The source never writes.
+1. On the server, make an access token (your settings ▸ Applications),
+   **read** only: the source never writes.
+   - Best: limited to the repositories this project shows, with
+     `read:issue` and `read:repository`. Name the same repositories in
+     `CHAPPA_FORGEJO_REPOS`; only they are read. Such a token cannot carry
+     `read:user`, so it cannot say who it belongs to: set your user name in
+     `CHAPPA_FORGEJO_USER` to mark what is yours and assigned to you (without
+     it nothing is, and a notice says why).
+   - For every repository you can see (what is assigned to you, your pull
+     requests and the ones asking for your review, wherever they are): a
+     token for all repositories with `read:user` as well, and no
+     `CHAPPA_FORGEJO_REPOS`. Without `read:user` and with no repositories
+     named, the source shows an error saying to name them.
 2. Declare the server as a credential broker service and the source with
    it in `chappa.yml`:
 
@@ -1354,7 +1364,8 @@ of the service:
 
 | variable | meaning |
 |---|---|
-| `CHAPPA_FORGEJO_REPOS` | `owner/repo`, comma or space separated: show every open issue and pull request of these |
+| `CHAPPA_FORGEJO_REPOS` | `owner/repo`, comma or space separated: show every open issue and pull request of these, and read nothing else |
+| `CHAPPA_FORGEJO_USER` | your user name on the server, for a token without `read:user` (one limited to some repositories) |
 | `CHAPPA_FORGEJO_STATUS_LABELS` | labels that are a status, as `label=todo`, `label=doing` or `label=done`, comma separated |
 | `CHAPPA_FORGEJO_SERVICE` | the forge's broker service, when the source declares several |
 | `CHAPPA_FORGEJO_CONFIG` | without a service: another settings file (name it in `fs_read:` too) |
@@ -1364,18 +1375,20 @@ of the service:
 What it serves:
 
 - `GET /api/work`: the open issues assigned to you across repositories, or
-  every open issue of the repositories you named. Keys are
+  every open issue of the repositories you named (then nothing is searched
+  across repositories). Keys are
   `owner/repo#12`. The status is the issue's first status label, else "In
   progress" while an open pull request says it closes the issue (or its
   branch is named after it), else "Open". Labels, the milestone and the
   due date (late ones marked) are shown, and linked pull requests join the
   PRs view.
-- `GET /api/prs`: your open pull requests, the ones asking for your
-  review, and every open one of the repositories you named (those nobody
-  asked you about are in "Open in a named repository", bucket `listed`),
+- `GET /api/prs`: your open pull requests and the ones asking for your
+  review across repositories, or every open one of the repositories you
+  named (those nobody asked you about are in "Open in a named
+  repository", bucket `listed`),
   with review state, conflicts and the commit's checks.
 - `GET /api/notices`: a setup that cannot be used, a service without a
-  token set, a token read from a settings file, and the plain http warning
+  token set, a token that cannot say who it belongs to, a token read from a settings file, and the plain http warning
   below.
 
 Everything opens in the browser; the app's own pull request page does not
