@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stack_core::push::{self, FileChange, Pushed, Review, Target};
 
+use crate::agent_files::{GitFileText, TreeAgentFiles};
 use crate::control_http::{json as reply, ControlState, Params, Resp};
 use crate::registry::TermId;
 
@@ -116,6 +117,8 @@ struct Open {
     process_id: TermId,
     target: Target,
     review: Review,
+    /// What the page said approving also trusts.
+    agent_files: Option<TreeAgentFiles>,
 }
 
 /// A review as the page shows it.
@@ -142,6 +145,9 @@ pub struct ReviewDto {
     /// Approving the push also trusts the agent files the change's tree
     /// holds, for agents started in the worktree.
     pub trusts_agent_files: bool,
+    /// The worktree's git config, which that trust covers too though the
+    /// change does not hold it (empty when it covers none).
+    pub trusts_git_files: Vec<GitFileText>,
     pub patch_lines: usize,
     pub page_lines: usize,
 }
@@ -423,6 +429,10 @@ impl PushReviews {
         let (target, agent) = self.target_of(id)?;
         let (message, reason) = self.latest_ask(id);
         let review = push::review(&target, &message, &self.scratch_root())?;
+        let agent_files =
+            crate::agent_files::hash_of_tree(&target, &review.tree, &self.scratch_root())
+                .ok()
+                .flatten();
         let review_id = new_id()?;
         let dto = ReviewDto {
             review_id: review_id.clone(),
@@ -437,14 +447,11 @@ impl PushReviews {
             reason,
             files: review.files.clone(),
             autorun: autorun_changes(&review.files),
-            trusts_agent_files: crate::agent_files::hash_of_tree(
-                &target,
-                &review.tree,
-                &self.scratch_root(),
-            )
-            .ok()
-            .flatten()
-            .is_some(),
+            trusts_agent_files: agent_files.is_some(),
+            trusts_git_files: agent_files
+                .as_ref()
+                .map(|a| a.git_files.clone())
+                .unwrap_or_default(),
             patch_lines: review.patch.lines().count(),
             page_lines: PAGE_LINES,
         };
@@ -454,6 +461,7 @@ impl PushReviews {
                 process_id: id,
                 target,
                 review,
+                agent_files,
             },
         );
         Ok(dto)
@@ -501,13 +509,18 @@ impl PushReviews {
         message: &str,
         approve: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<Option<SignedGrant>, String>,
     ) -> Result<Pushed, String> {
-        let (id, target, reviewed) = {
+        let (id, target, reviewed, shown) = {
             let inner = self.inner();
             let open = inner
                 .open
                 .get(review_id)
                 .ok_or("that review is no longer open")?;
-            (open.process_id, open.target.clone(), open.review.clone())
+            (
+                open.process_id,
+                open.target.clone(),
+                open.review.clone(),
+                open.agent_files.clone(),
+            )
         };
         let agent = self.recorded(id).map(|r| r.agent).unwrap_or_default();
         let root = self.scratch_root();
@@ -522,16 +535,23 @@ impl PushReviews {
                 None
             }
         };
+        // Trust only what the page showed: a git config that changed while
+        // the review was open is not the one the person read.
+        let as_shown = agent_files == shown;
+        let agent_files = agent_files.filter(|_| as_shown);
         let folder = crate::agent_files::target(&target.worktree);
         let content = match &agent_files {
-            Some(af) => crate::agent_files::push_content_hash(&now.hash, &folder, af),
+            Some(af) => crate::agent_files::push_content_hash(&now.hash, &folder, &af.hash),
             None => now.hash.clone(),
         };
         let mut description = gate_description(&agent, &target, now.files.len(), message);
-        if agent_files.is_some() {
+        if let Some(af) = &agent_files {
             description.push_str(
                 ", and trust the agent files it holds (instructions, settings, commands) for agents started in its worktree",
             );
+            if !af.git_files.is_empty() {
+                description.push_str(", with the git config the review shows");
+            }
         }
         let grant = approve(&crate::touch_gate::Action {
             kind: ActionKind::PushReview,
@@ -540,8 +560,15 @@ impl PushReviews {
             description: &description,
         })?;
         let mut pushed = push::push(&target, message, &now.hash, &root)?;
+        if !as_shown {
+            pushed.notes.push(
+                "The agent files were not trusted: the worktree's git files changed after the review was opened"
+                    .to_owned(),
+            );
+        }
         if let Some(af) = &agent_files {
-            if let Err(e) = crate::agent_files::trust_pushed(&target.worktree, af, &now.hash, grant)
+            if let Err(e) =
+                crate::agent_files::trust_pushed(&target.worktree, &af.hash, &now.hash, grant)
             {
                 pushed
                     .notes

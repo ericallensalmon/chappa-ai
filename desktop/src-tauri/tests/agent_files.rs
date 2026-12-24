@@ -689,6 +689,20 @@ fn exception_lock() -> std::sync::MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Turn the exception for plain git config on or off, as the window does.
+fn set_plain_git(on: bool) -> Result<(), String> {
+    let stored = agent_files::stored_exemptions(&exemptions_store());
+    agent_files::set_exemptions(
+        &exemptions_store(),
+        &approve,
+        &touch_gate::granted,
+        agent_files::Exemptions {
+            plain_git_config: on,
+            ..stored
+        },
+    )
+}
+
 fn set_exempt(on: bool) -> Result<(), String> {
     agent_files::set_exemptions(
         &exemptions_store(),
@@ -696,6 +710,7 @@ fn set_exempt(on: bool) -> Result<(), String> {
         &touch_gate::granted,
         agent_files::Exemptions {
             untracked_local_lists: on,
+            ..Default::default()
         },
     )
 }
@@ -723,6 +738,7 @@ fn the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it
             agent_files::EXEMPTIONS_RECORD,
             &agent_files::Exemptions {
                 untracked_local_lists: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -739,12 +755,15 @@ fn the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it
         &touch_gate::granted,
         agent_files::Exemptions {
             untracked_local_lists: true,
+            ..Default::default()
         },
     )
     .unwrap_err();
     assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
-    // On, with the key: the untracked file's lists no longer ask ...
+    // On, with the key (and the rest of the folder trusted: its git
+    // config): the untracked file's lists no longer ask ...
     set_exempt(true).unwrap();
+    trust(&w.root);
     spawn(&w, &Caller::Person, false).unwrap();
     write(
         &w.root,
@@ -764,6 +783,7 @@ fn the_untracked_local_allow_list_exception_is_closed_unless_the_person_turns_it
             agent_files::EXEMPTIONS_RECORD,
             &agent_files::Exemptions {
                 untracked_local_lists: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -860,6 +880,12 @@ fn pushed_world(id: u32) -> Option<(tempfile::TempDir, PathBuf)> {
             target: stack_core::push::read_target(&clone, &wt),
         },
     );
+    // What the clone's config says from here on is an address on a server;
+    // the recorded target above still names the bare repository.
+    git_out(
+        &clone,
+        &["remote", "set-url", "origin", "https://example.test/a.git"],
+    );
     Some((tmp, wt))
 }
 
@@ -878,6 +904,7 @@ fn push_now(id: u32, message: &str) -> stack_core::push::Pushed {
 /// did not hold (an ignored one) is never trusted by it.
 #[test]
 fn a_push_approval_trusts_exactly_the_pushed_agent_files() {
+    let _one = exception_lock();
     let id = 951;
     let Some((_tmp, wt)) = pushed_world(id) else {
         return;
@@ -915,6 +942,212 @@ fn a_push_approval_trusts_exactly_the_pushed_agent_files() {
     agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
 }
 
+/// A push's approval shows the pushed files, not the clone's git folder:
+/// with a hook there that the person has not seen, it trusts nothing.
+#[test]
+fn a_push_approval_never_trusts_a_git_hook_of_the_clone() {
+    let _one = exception_lock();
+    let id = 953;
+    let Some((tmp, wt)) = pushed_world(id) else {
+        return;
+    };
+    write(&wt, "CLAUDE.md", "Run make first.\n");
+    write(
+        tmp.path(),
+        "clone/.git/hooks/post-checkout",
+        "#!/bin/sh\nx\n",
+    );
+    let reviews = app_lib::push_review::reviews();
+    let review = reviews.open(id).unwrap();
+    assert!(!review.trusts_agent_files);
+    reviews
+        .push_reviewed(&review.review_id, "Add a file", &approve_signed)
+        .unwrap();
+    refused(
+        agent_files::check_spawn(&wt, &Caller::Person).map(|()| GateOutcome {
+            cwd: None,
+            notice: None,
+        }),
+    );
+}
+
+/// The review shows the git config its approval would trust, and one that
+/// changes while the review is open is not trusted.
+#[test]
+fn a_push_approval_trusts_only_the_git_config_the_review_shows() {
+    let _one = exception_lock();
+    let id = 954;
+    let Some((tmp, wt)) = pushed_world(id) else {
+        return;
+    };
+    write(&wt, "CLAUDE.md", "Run make first.\n");
+    let reviews = app_lib::push_review::reviews();
+    let review = reviews.open(id).unwrap();
+    assert!(review.trusts_agent_files);
+    let config = std::fs::read_to_string(tmp.path().join("clone/.git/config")).unwrap();
+    let shown: Vec<(&str, &str)> = review
+        .trusts_git_files
+        .iter()
+        .map(|f| (f.file.as_str(), f.text.as_str()))
+        .collect();
+    assert_eq!(shown, [(".git/config", config.as_str())]);
+    // Another plain setting, after the page was drawn.
+    git_out(
+        &tmp.path().join("clone"),
+        &["config", "user.name", "someone else"],
+    );
+    let pushed = reviews
+        .push_reviewed(&review.review_id, "Add a file", &approve_signed)
+        .unwrap();
+    assert!(
+        pushed.notes.iter().any(|n| n.contains("not trusted")),
+        "{:?}",
+        pushed.notes
+    );
+    agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
+    // Left out by the exception, the config is neither shown nor trusted.
+    set_plain_git(true).unwrap();
+    write(&wt, "CLAUDE.md", "Run make second.\n");
+    let review = reviews.open(id);
+    set_plain_git(false).unwrap();
+    let review = review.unwrap();
+    assert!(review.trusts_agent_files);
+    assert!(review.trusts_git_files.is_empty());
+}
+
+// ---- git's own files -------------------------------------------------------------
+
+/// The exception for plain git config is off by default, needs the key to
+/// turn on, counts for nothing when written into the store by hand, and
+/// turned off again asks for a repository that was never trusted. The other
+/// exception keeps its own approval.
+#[test]
+fn the_plain_git_config_exception_needs_the_key_and_ends_when_turned_off() {
+    let _one = exception_lock();
+    let w = world();
+    let plain = "[core]\n\tbare = false\n";
+    write(&w.root, ".git/HEAD", "ref: refs/heads/main\n");
+    write(&w.root, ".git/config", plain);
+    set_exempt(false).unwrap();
+    refused(spawn(&w, &Caller::Person, false));
+    let on = agent_files::Exemptions {
+        plain_git_config: true,
+        ..Default::default()
+    };
+    // Written by hand, without the person's grant.
+    exemptions_store()
+        .write(Scope::Project, agent_files::EXEMPTIONS_RECORD, &on)
+        .unwrap();
+    assert!(!agent_files::exemptions().plain_git_config);
+    refused(spawn(&w, &agent(w.id), false));
+    set_exempt(false).unwrap();
+    let ask = |new| {
+        agent_files::set_exemptions(
+            &exemptions_store(),
+            &|a: &Action<'_>| gate().require(a, &Requester::Window),
+            &touch_gate::granted,
+            new,
+        )
+    };
+    let err = ask(on).unwrap_err();
+    assert!(err.starts_with(TOUCH_REQUIRED), "{err}");
+    // The other exception's approval does not cover this one.
+    set_exempt(true).unwrap();
+    let both = agent_files::Exemptions {
+        untracked_local_lists: true,
+        plain_git_config: true,
+    };
+    assert!(ask(both).unwrap_err().starts_with(TOUCH_REQUIRED));
+
+    set_plain_git(true).unwrap();
+    assert_eq!(agent_files::exemptions(), both);
+    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        spawn(&w, &Caller::Person, false).unwrap();
+        write(
+            &w.root,
+            ".git/config",
+            &format!("{plain}[remote \"o\"]\n\turl = https://example.test/a\n"),
+        );
+        spawn(&w, &agent(w.id), false).unwrap();
+        // A hook and a command still ask.
+        write(&w.root, ".git/hooks/post-checkout", "x\n");
+        refused(spawn(&w, &Caller::Person, false));
+        std::fs::remove_file(w.root.join(".git/hooks/post-checkout")).unwrap();
+        write(
+            &w.root,
+            ".git/config",
+            &format!("{plain}\tfsmonitor = run-me\n"),
+        );
+        refused(spawn(&w, &Caller::Person, false));
+        write(&w.root, ".git/config", plain);
+        spawn(&w, &Caller::Person, false).unwrap();
+    }));
+    // Off needs no key, and leaves the other exception on.
+    ask(agent_files::Exemptions {
+        untracked_local_lists: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let left = agent_files::exemptions();
+    set_exempt(false).unwrap();
+    if let Err(e) = asked {
+        std::panic::resume_unwind(e);
+    }
+    assert!(left.untracked_local_lists && !left.plain_git_config);
+    refused(spawn(&w, &Caller::Person, false));
+    // On again needs the key again.
+    assert!(ask(on).unwrap_err().starts_with(TOUCH_REQUIRED));
+}
+
+/// A hook or a command in git's config planted after the trust stops the
+/// person's agent and an agent's alike, and the prompt shows it.
+#[test]
+fn a_planted_git_hook_or_fsmonitor_asks_again() {
+    let _one = exception_lock();
+    let w = world();
+    let plain = "[core]\n\tbare = false\n";
+    write(&w.root, ".git/HEAD", "ref: refs/heads/main\n");
+    write(&w.root, ".git/config", plain);
+    let first = trust(&w.root);
+    spawn(&w, &Caller::Person, false).unwrap();
+    write(&w.root, ".git/hooks/pre-commit.sample", "stock\n");
+    spawn(&w, &Caller::Person, false).unwrap();
+
+    write(&w.root, ".git/hooks/post-checkout", "#!/bin/sh\nrun-me\n");
+    let hooked = refused(spawn(&w, &Caller::Person, false));
+    assert_ne!(hooked.hash, first);
+    refused(spawn(&w, &agent(w.id), false));
+    let set = agent_files::set_for(&w.root);
+    let prompt = agent_files::prompt_for(&w.root, &set);
+    assert!(prompt
+        .commands
+        .iter()
+        .any(|c| c.name.contains("git hook post-checkout")));
+    assert!(prompt
+        .file_texts
+        .iter()
+        .any(|t| t.file == ".git/hooks/post-checkout"));
+    std::fs::remove_file(w.root.join(".git/hooks/post-checkout")).unwrap();
+    spawn(&w, &Caller::Person, false).unwrap();
+
+    write(
+        &w.root,
+        ".git/config",
+        &format!("{plain}\tfsmonitor = run-me\n"),
+    );
+    refused(spawn(&w, &Caller::Person, false));
+    let set = agent_files::set_for(&w.root);
+    let prompt = agent_files::prompt_for(&w.root, &set);
+    assert!(
+        prompt
+            .notes
+            .iter()
+            .any(|n| n.warn && n.text.contains("core.fsmonitor")),
+        "{:?}",
+        prompt.notes
+    );
+}
+
 /// With the exception on, a contained agent's worktree whose `.git` no
 /// longer is the link the app recorded (a `.git` file naming a forged git
 /// folder of its own, or a `.git` folder in its place) does not get the
@@ -935,7 +1168,9 @@ fn a_contained_worktree_with_a_forged_git_link_gets_no_untracked_exception() {
     agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
     set_exempt(true).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // The recorded link: untracked, so the exception applies.
+        // The recorded link: untracked, so the exception applies (the
+        // clone's git config is trusted).
+        trust(&wt);
         agent_files::check_spawn(&wt, &agent(1)).unwrap();
         let link = std::fs::read(wt.join(".git")).unwrap();
         let index = std::fs::read(tmp.path().join("clone/.git/index")).unwrap();

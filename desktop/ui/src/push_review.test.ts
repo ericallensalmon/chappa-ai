@@ -119,6 +119,25 @@ describe("the review-and-push page", () => {
     page.host.remove();
   });
 
+  it("a push that trusts the worktree's git config shows that config on the page", async () => {
+    const open = async (over: Partial<ipc.PushReviewDto>): Promise<HTMLElement> => {
+      const page = new PushReviewPage({ api: fakeApi({ open: async () => review(over) }), onClose: () => undefined });
+      document.body.appendChild(page.host);
+      await page.open(7, "coder", "the workspace");
+      await FLUSH();
+      page.host.remove();
+      return page.host;
+    };
+    const text = "[remote \"origin\"]\n\turl = https://example.com/<b>r</b>.git\n";
+    const host = await open({ trustsAgentFiles: true, trustsGitFiles: [{ file: ".git/config", text }] });
+    const shown = q(host, "trustsGitFiles");
+    expect(shown.textContent).toContain(".git/config");
+    expect(shown.textContent).toContain("https://example.com/<b>r</b>.git");
+    expect(shown.querySelector("b")).toBeNull();
+    const none = await open({ trustsAgentFiles: true, trustsGitFiles: [] });
+    expect(none.querySelector("[data-role=trustsGitFiles]")).toBeNull();
+  });
+
   it("asks for changes only with a note, and refuses without one", async () => {
     const api = fakeApi();
     const page = new PushReviewPage({ api, onClose: () => undefined });

@@ -856,6 +856,21 @@ exactly it (through the security key); any change asks again.
   instruction files after the folder's own, under its path. The walk lists
   folders on several threads and reads only files with an instruction
   file's name; it never follows a link to a folder.
+- **What git runs is part of it.** An agent runs git, often as it starts,
+  and git runs a repository's hooks and the commands its config names. So
+  the hooks (not git's `*.sample` ones), the repository's and the
+  worktree's config with the files it includes, and attributes that bind
+  files to a driver are covered by their bytes, in submodules and nested
+  clones too, and each setting that runs a command is named in the prompt.
+  Any change to a repository's config asks again, a new remote or a
+  tracked branch included. A hooks folder or an include outside the
+  repository is named as not covered. Your own global git config is yours
+  and does not ask. If plain config changes ask too often, Settings ▸
+  Security ▸ Agent files has a switch for them (off by default, turning it
+  on needs your security key): it leaves out a config whose every setting
+  only describes the repository, such as remotes on a server and tracked
+  branches. Hooks, commands, includes, redirects and settings the app does
+  not know still ask.
 - **It has a time limit, and fails closed.** A check that takes longer than
   the limit (30 seconds by default; Settings ▸ Security ▸ Agent files, any
   other value needs your security key) refuses the folder, never trusts

@@ -180,9 +180,9 @@ describe("the agent settings trust in the window", () => {
 
   it("the agent files exceptions are off by default, and one stored without the key's approval shows off", async () => {
     const sets: ipc.AgentFilesExemptionsDto[] = [];
-    const off = { untrackedLocalLists: false };
+    const off = { untrackedLocalLists: false, plainGitConfig: false };
     const view = new AgentFilesSettings({
-      get: async () => ({ stored: { untrackedLocalLists: true }, effective: off }),
+      get: async () => ({ stored: { untrackedLocalLists: true, plainGitConfig: true }, effective: off }),
       set: async (v) => {
         sets.push(v);
         return { stored: v, effective: off };
@@ -199,8 +199,15 @@ describe("the agent settings trust in the window", () => {
     box.checked = true;
     box.dispatchEvent(new Event("change"));
     await new Promise((r) => setTimeout(r, 0));
-    expect(sets).toEqual([{ untrackedLocalLists: true }]);
+    expect(sets).toEqual([{ untrackedLocalLists: true, plainGitConfig: false }]);
     expect(box.checked).toBe(false);
+    const git = view.element.querySelector<HTMLInputElement>('input[data-exception="plainGitConfig"]')!;
+    expect(git.checked).toBe(false);
+    git.checked = true;
+    git.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sets[1]).toEqual({ untrackedLocalLists: false, plainGitConfig: true });
+    expect(git.checked).toBe(false);
   });
 
   it("Cancel on a running agent files check cancels exactly that folder's check, and a finished check's row goes", async () => {
@@ -251,7 +258,7 @@ describe("the agent settings trust in the window", () => {
   it("the check's time limit shows the built-in one unless the key approved the stored one", async () => {
     const sets: ipc.AgentFilesWalkSettingsDto[] = [];
     const exemptions = {
-      get: async () => ({ stored: { untrackedLocalLists: false }, effective: { untrackedLocalLists: false } }),
+      get: async () => ({ stored: { untrackedLocalLists: false, plainGitConfig: false }, effective: { untrackedLocalLists: false, plainGitConfig: false } }),
       set: async (v: ipc.AgentFilesExemptionsDto) => ({ stored: v, effective: v }),
     };
     const view = new AgentFilesSettings(exemptions, {

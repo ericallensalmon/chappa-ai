@@ -492,7 +492,7 @@ impl Pin {
 
 /// `p` without the Windows verbatim prefix `\\?\` that resolving a path
 /// adds there, which not every git build takes.
-fn plain(p: PathBuf) -> PathBuf {
+pub(crate) fn plain(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let s = p.to_string_lossy();

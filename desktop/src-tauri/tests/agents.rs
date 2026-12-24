@@ -1857,6 +1857,10 @@ fn an_agent_settings_file_written_during_a_run_is_found_when_the_agent_exits() {
     registry.set_agent_scratch(test_scratch());
     let settings = SettingsState::default();
     let records = app_lib::records::Records::default();
+    // The folder is a repository: its git config is trusted first.
+    stack_core::gate_store::install_for_tests();
+    let hash = app_lib::agent_files::set_for(&root).hash();
+    app_lib::agent_files::confirm(&root, &hash, &|_| Ok(())).expect("trust");
     let resp = app_lib::agents::spawn_agent_headless(
         SpawnContext {
             registry: &registry,
