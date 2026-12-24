@@ -963,6 +963,18 @@ fn resolve_launch_program(cwd: &Path, program: &str) -> Option<PathBuf> {
     }
 }
 
+/// The Node a shipped source would run on (`program` as its command names
+/// it, from `cwd`), and its version; or why it cannot, saying what to
+/// install.
+pub fn shipped_node(cwd: &Path, program: &str) -> Result<String, String> {
+    let found = resolve_launch_program(cwd, program.trim_matches(['"', '\'']));
+    let version = found.as_deref().and_then(guard::node_guard_version);
+    match shipped::node_problem(found.as_deref(), version.as_deref()) {
+        Some(problem) => Err(problem),
+        None => Ok(version.unwrap_or_default()),
+    }
+}
+
 /// The script argument: the first word after the program naming an
 /// existing file, its index, and the file.
 fn script_of(cwd: &Path, words: &[String]) -> Option<(usize, PathBuf)> {
@@ -1791,6 +1803,13 @@ impl Sources {
         if let Some(name) = source.shipped.clone() {
             let found = shipped::find(&name)?;
             shipped::check_command(&source.words)?;
+            if source.root.is_some() {
+                return Err(
+                    "source root: a shipped source is trusted by its own folder; leave `root` out"
+                        .to_owned(),
+                );
+            }
+            shipped_node(&cwd, &source.words[0])?;
             let base = dir
                 .parent()
                 .map(|p| p.join("shipped-sources"))

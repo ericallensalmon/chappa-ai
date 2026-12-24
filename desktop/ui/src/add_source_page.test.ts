@@ -26,6 +26,7 @@ function fakeDeps(over: Partial<AddSourceDeps> = {}) {
       return { ok: true, user: "me", lines: ["The token belongs to me.", "owner/app: can be read."] };
     }),
     confirm: vi.fn(async () => true),
+    nodeCheck: async () => "v22.15.0",
     ...over,
   };
   return { deps, calls, called: (cmd: string) => calls.filter((c) => c.cmd === cmd) };
@@ -149,6 +150,32 @@ describe("Add source page", () => {
     await p.click("addSourceSave");
     expect(f.calls).toEqual([]);
     expect(p.text("addSourceError")).toMatch(/https/);
+  });
+
+  it("without a Node that can run shipped sources, the form says what to install and makes nothing", async () => {
+    const missing = "This source needs Node.js 22.15 or later, and no `node` was found on PATH. Install the current Node.js LTS";
+    const f = fakeDeps({ nodeCheck: async () => Promise.reject(new Error(missing)) });
+    const p = await open(f.deps, "forgejo");
+    p.set("address", "https://forge.example.test");
+    p.set("token", TOKEN);
+    await p.click("addSourceTest");
+    await p.click("addSourceSave");
+    expect(f.calls).toEqual([]);
+    expect(p.text("addSourceError")).toBe(missing);
+    expect(p.onClose).not.toHaveBeenCalled();
+    const gh = await open(f.deps, "github");
+    await gh.click("addSourceSave");
+    expect(f.calls).toEqual([]);
+    expect(gh.text("addSourceError")).toContain("Node.js 22.15");
+  });
+
+  it("the form says it writes to the project's chappa.yml before anything is saved", async () => {
+    const f = fakeDeps();
+    for (const kind of ["forgejo", "github", "custom"]) {
+      const p = await open(f.deps, kind);
+      expect(p.container.textContent).toContain("writes this to the project's chappa.yml");
+    }
+    expect(f.calls).toEqual([]);
   });
 
   it("the server's user name wins over the one typed, and the test says so", async () => {

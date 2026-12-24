@@ -60,6 +60,15 @@ fn a_shipped_source_runs_the_apps_own_files_written_back_before_each_start() {
     let sources = started(&config);
     let command = SourceCommand::argv(&["node".to_owned()], &[]).shipped("forgejo");
 
+    // Without a Node that can run it, the start says so plainly, and
+    // nothing is written.
+    if let Err(problem) = app_lib::sources::shipped_node(&project, "node") {
+        let refused = launch(&sources, &project, &command).unwrap_err();
+        assert_eq!(refused, problem);
+        assert!(refused.contains("22.15"), "{refused}");
+        assert!(!config.join("shipped-sources").exists());
+        return;
+    }
     let spec = launch(&sources, &project, &command).expect("a shipped source starts");
     let script = shipped_file(&config, "forgejo/index.mjs");
     let script = std::fs::canonicalize(&script).unwrap_or(script);
@@ -106,6 +115,15 @@ fn a_shipped_source_cannot_be_pointed_at_another_script_or_name() {
 
     let unknown = SourceCommand::argv(&["node".to_owned()], &[]).shipped("../forgejo");
     assert!(launch(&sources, &project, &unknown).is_err());
+
+    // A Node that is not there is named plainly, with what to install,
+    // instead of a failed spawn.
+    let nowhere = dir.path().join("nowhere").join("node");
+    let missing =
+        SourceCommand::argv(&[nowhere.to_string_lossy().into_owned()], &[]).shipped("forgejo");
+    let refused = launch(&sources, &project, &missing).unwrap_err();
+    assert!(refused.contains("Node.js 22.15 or later"), "{refused}");
+    assert!(refused.contains("Install"), "{refused}");
 
     let not_node = SourceCommand::argv(&["python".to_owned()], &[]).shipped("forgejo");
     assert!(launch(&sources, &project, &not_node).is_err());
