@@ -2890,6 +2890,46 @@ pub struct ProcessDefDto {
     /// always sends what its picker shows, so `null` removes the key.
     #[serde(default)]
     pub notify: Option<project_model::yml::ActivityNotice>,
+    /// Makes the command a source (Settings ▸ Sources ▸ Add source). Left
+    /// out, an edit keeps the command's `source:` as it is.
+    #[serde(default)]
+    pub source: Option<SourceDefDto>,
+}
+
+/// The `source:` options Add source writes: the shipped source it is, if
+/// one, and its needs. Anything else is written by hand.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceDefDto {
+    #[serde(default)]
+    pub shipped: Option<String>,
+    #[serde(default)]
+    pub needs: Vec<String>,
+}
+
+impl SourceDefDto {
+    fn into_options(self) -> project_model::yml::SourceOptions {
+        use serde_yaml::Value as YamlValue;
+        let mut options = IndexMap::new();
+        if let Some(name) = self
+            .shipped
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+        {
+            options.insert("shipped".to_owned(), YamlValue::String(name));
+        }
+        let needs: Vec<YamlValue> = self
+            .needs
+            .into_iter()
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .map(YamlValue::String)
+            .collect();
+        if !needs.is_empty() {
+            options.insert("needs".to_owned(), YamlValue::Sequence(needs));
+        }
+        project_model::yml::SourceOptions { options }
+    }
 }
 
 fn default_true() -> bool {
@@ -2919,9 +2959,9 @@ impl ProcessDefDto {
                     .filter(|g| !g.is_empty())
                     .collect(),
                 env: self.env.into_iter().collect(),
-                // Not editable here; `edit_process` carries the existing
+                // Left out by the editor; `edit_process` carries the existing
                 // value over, so an edit never strips a command's `source:`.
-                source: None,
+                source: self.source.map(SourceDefDto::into_options),
                 unknown: IndexMap::new(),
                 stop_grace: None,
                 notify: self.notify,

@@ -531,3 +531,31 @@ describe("a source that is down or still starting", () => {
     section.dispose();
   });
 });
+
+describe("Add source", () => {
+  it("opens the Add source page over the pane, and only when the app gives it what it needs", async () => {
+    const api = fakeApi({ sources: [], hiddenViews: [] });
+    const plain = new SourcesSection({ store: new SourcesStore(api) });
+    expect(plain.element.querySelector('[data-action="addSource"]')).toBeNull();
+
+    const container = document.createElement("div");
+    const deps = {
+      addService: vi.fn(async () => undefined),
+      setToken: vi.fn(async () => undefined),
+      allowPlainHttp: vi.fn(async () => undefined),
+      serviceNames: async () => [],
+      projects: async () => [{ id: 1, name: "app" }],
+      saveProcess: vi.fn(async () => undefined),
+      test: vi.fn(async () => ({ ok: true, lines: [] })),
+      confirm: vi.fn(async () => true),
+    };
+    const section = new SourcesSection({ store: new SourcesStore(api), modalContainer: container, addSource: deps });
+    const add = section.element.querySelector<HTMLButtonElement>('[data-action="addSource"]')!;
+    add.click();
+    expect(container.querySelector(".chappa-add-source-page")).not.toBeNull();
+    add.click();
+    expect(container.querySelectorAll(".chappa-add-source-page")).toHaveLength(1);
+    container.querySelector<HTMLButtonElement>("[data-back]")!.click();
+    expect(container.querySelector(".chappa-add-source-page")).toBeNull();
+  });
+});

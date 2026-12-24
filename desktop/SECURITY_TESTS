@@ -1429,6 +1429,15 @@ registering_waits_for_the_persons_key_over_exactly_the_shown_command
 a_registration_that_is_not_this_apps_server_is_named_and_updated
 a_profile_registers_nothing
 
+# A shipped source runs only the files built into the app: one whose files
+# changed is not trusted as shipped, its copy is written back before each
+# start, and a definition cannot point it at another script or name.
+a_shipped_source_whose_files_changed_is_not_trusted_as_shipped
+a_shipped_source_runs_the_apps_own_files_written_back_before_each_start
+a_shipped_source_cannot_be_pointed_at_another_script_or_name
+# Add source's Test asks only fixed read paths, never one the window names.
+a_test_reads_only_fixed_paths_and_plain_repository_names
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.
@@ -1770,6 +1779,15 @@ names the broker services a source may call, and that it never holds their token
 plain http to a server on your network is off and warned about; allowing it is confirmed, taking it back is not
 declining the plain http confirmation sends nothing, and https shows no plain http line
 registering shows the whole command first, says the session acts as the person, and sends back what was shown
+
+# Add source: the token goes only to the keychain; plain http to the
+# network only through the confirmed, key-gated allowance; never to a
+# public plain-http address.
+the access token goes only to the keychain: never into the service, the command, its environment or the test
+plain http to the network is warned about and goes only through the key-approved allowance, after a confirmation
+declining an Add source confirmation sends nothing
+a public plain-http address is refused in the form, and nothing is made
+a supported source cannot be pointed at a public plain-http address, and a private one needs the allowance
 
 [node]
 gh missing gives an empty list and one clear error

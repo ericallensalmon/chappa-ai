@@ -60,6 +60,7 @@ pub mod links;
 pub mod manifest;
 pub mod notices;
 pub mod owner_updates;
+pub mod shipped;
 pub mod start_exit;
 pub mod store;
 pub mod verdicts;
@@ -457,6 +458,9 @@ pub struct LaunchContent {
     pub folder: Option<guard::TrustFolder>,
     pub hold: guard::Hold,
     pub set: ContentSet,
+    /// The shipped source it is, when what it runs is exactly the files
+    /// built into the app ([`shipped::is_shipped_content`]).
+    pub shipped: Option<String>,
 }
 
 /// How a launched source is held, for the trust prompt: `node` (Node's
@@ -493,6 +497,10 @@ pub struct HoldSummary {
     /// Why it cannot be trusted at all, if it cannot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// The shipped source it is (its code is the app's own, checked by
+    /// content), when it is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipped: Option<String>,
     /// The whole explanation as one text, for the exact details.
     pub exact: String,
     /// `folder`: the build output folders left out of the trust (Cargo's
@@ -516,6 +524,12 @@ pub struct SourceCommand {
     pub needs: Vec<String>,
     pub root: Option<String>,
     pub runner: bool,
+    /// `shipped:` as written: one of the sources shipped with the app.
+    pub shipped: Option<String>,
+    /// Where the shipped files were written for this launch: the shipped
+    /// folder and the source's own folder in it (set by
+    /// [`Sources::guard_launch`], never by a definition).
+    shipped_at: Option<(PathBuf, PathBuf)>,
 }
 
 impl SourceCommand {
@@ -542,6 +556,14 @@ impl SourceCommand {
                 .map_err(|e| format!("source root: {e}"))?
                 .flatten(),
             runner: crate::stack_trust::is_stack_runner(def),
+            shipped: def
+                .source
+                .as_ref()
+                .map(|s| s.shipped())
+                .transpose()
+                .map_err(|e| format!("source: {e}"))?
+                .flatten(),
+            shipped_at: None,
         })
     }
 
@@ -553,7 +575,15 @@ impl SourceCommand {
             needs: needs.iter().map(|s| s.to_string()).collect(),
             root: None,
             runner: false,
+            shipped: None,
+            shipped_at: None,
         }
+    }
+
+    /// The same launch as the shipped source `name`.
+    pub fn shipped(mut self, name: &str) -> SourceCommand {
+        self.shipped = Some(name.to_owned());
+        self
     }
 
     /// The same launch with `root:` declared.
@@ -571,9 +601,21 @@ impl LaunchContent {
     pub fn read(root: &Path, cwd: &Path, command: &SourceCommand) -> Result<LaunchContent, String> {
         let needs = guard::parse_needs(&command.needs).map_err(|e| format!("source needs: {e}"))?;
         let words = command.words.clone();
-        let folder = match &command.root {
-            None => None,
-            Some(written) => Some(
+        let folder = match (&command.root, &command.shipped_at) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "source root: a shipped source is trusted by its own folder; leave `root` out"
+                        .to_owned(),
+                )
+            }
+            (None, Some((_, dir))) => Some(guard::TrustFolder {
+                rel: "shipped with the app".to_owned(),
+                path: dir.clone(),
+                real: std::fs::canonicalize(dir)
+                    .map_err(|e| format!("the shipped source's folder {}: {e}", dir.display()))?,
+            }),
+            (None, None) => None,
+            (Some(written), None) => Some(
                 guard::trust_folder(root, written, script_file(cwd, &words).as_deref())
                     .map_err(|e| format!("source root: {e}; nothing was started"))?,
             ),
@@ -581,6 +623,12 @@ impl LaunchContent {
         let scope = folder.as_ref().map_or(root, |f| f.path.as_path());
         let hold = decide_hold(scope, cwd, &words, command, &needs);
         let set = launch_content_set(root, folder.as_ref(), cwd, &words, &hold);
+        let shipped = match (&command.shipped, &command.shipped_at) {
+            (Some(name), Some((base, _))) if shipped::is_shipped_content(&set, base) => {
+                Some(name.clone())
+            }
+            _ => None,
+        };
         Ok(LaunchContent {
             root: root.to_path_buf(),
             cwd: cwd.to_path_buf(),
@@ -589,6 +637,7 @@ impl LaunchContent {
             folder,
             hold,
             set,
+            shipped,
         })
     }
 
@@ -736,6 +785,7 @@ impl LaunchContent {
             exact: self.hold_entry(),
             skipped_build_output: self.skipped_build_output(),
             plain_http: Vec::new(),
+            shipped: self.shipped.clone(),
         }
     }
 
@@ -790,6 +840,13 @@ impl LaunchContent {
         } else {
             format!("It declares it needs: {}.", needs.join(", "))
         };
+        if let Some(name) = &self.shipped {
+            let label = shipped::find(name).map_or(name.as_str(), |s| s.label);
+            declared.push_str(&format!(
+                "\n    Its code is the app's own: the {label} source shipped with this app, \
+                 checked file by file before each start. What you trust here is its settings."
+            ));
+        }
         let services = self.services();
         if !services.is_empty() {
             declared.push_str(&format!(
@@ -1725,11 +1782,36 @@ impl Sources {
         spec: &mut term_core::pty::PtySpec,
     ) -> Result<(), String> {
         let cwd = spec.cwd.clone().unwrap_or_else(|| root.to_path_buf());
-        let content = LaunchContent::read(root, &cwd, source)?;
-        let key = SourceStore::launched_key(project_path, command);
         let dir = self
             .guard_dir()
             .ok_or_else(|| "sources store not initialized".to_owned())?;
+        // A shipped source runs the app's own copy of its files: written
+        // (back) now, added as the script, and checked by content below.
+        let mut source = source.clone();
+        if let Some(name) = source.shipped.clone() {
+            let found = shipped::find(&name)?;
+            shipped::check_command(&source.words)?;
+            let base = dir
+                .parent()
+                .map(|p| p.join("shipped-sources"))
+                .ok_or_else(|| "sources store not initialized".to_owned())?;
+            let script = shipped::materialize(&base, found)?;
+            let script = script.to_string_lossy().into_owned();
+            source.words.push(script.clone());
+            source.direct = true;
+            spec.args = vec![script];
+            source.shipped_at = Some((base.clone(), shipped::folder_of(&base, found)));
+        }
+        let source = &source;
+        let content = LaunchContent::read(root, &cwd, source)?;
+        if source.shipped.is_some() && content.shipped.is_none() {
+            return Err(
+                "This source is not started: what it would run is not exactly the files shipped \
+                 with this app"
+                    .to_owned(),
+            );
+        }
+        let key = SourceStore::launched_key(project_path, command);
         let (program, args, env) =
             content.guarded_command(&dir, &key, spec.command.clone(), spec.args.clone())?;
         // A source that calls broker services gets the app's link and a

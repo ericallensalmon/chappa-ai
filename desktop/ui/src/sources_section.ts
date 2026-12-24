@@ -39,6 +39,7 @@ import {
   settingsSection,
 } from "./settings_widgets";
 import { asTable, tableCell, tableRow } from "./settings_table";
+import { AddSourcePage, type AddSourceDeps } from "./add_source_page";
 
 const NAME_CSS = "min-width:0;overflow-wrap:anywhere;font:var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
 const ORIGIN_CSS = "overflow-wrap:anywhere;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-muted);";
@@ -68,6 +69,9 @@ export interface SourcesSectionOptions {
    *  content not trusted does not start. Rejects with a message to show.
    *  Without it, no Restart button. */
   restartSource?: (source: Source) => Promise<void>;
+  /** What Add source uses (the broker, the projects, the project file).
+   *  Without it, no Add source button. */
+  addSource?: AddSourceDeps;
 }
 
 /** How long a source has been starting, as the status chip says it. Pure. */
@@ -104,6 +108,7 @@ export class SourcesSection {
   /** One live trust prompt per source. */
   private readonly trustSlots = new TrustSlots();
   private unsubscribe: (() => void) | null = null;
+  private addPage: AddSourcePage | null = null;
 
   constructor(opts: SourcesSectionOptions) {
     this.store = opts.store;
@@ -140,6 +145,28 @@ export class SourcesSection {
     refreshAll.dataset.action = "refreshAllSources";
     refreshAll.addEventListener("click", () => void this.runRefresh(refreshAll, () => this.store.refreshAll()));
     this.refreshAll = refreshAll;
+    if (opts.addSource) {
+      const deps = opts.addSource;
+      const add = document.createElement("button");
+      add.type = "button";
+      add.textContent = "Add source…";
+      add.title = "A source shipped with the app, or one of your own";
+      add.style.cssText = `${SMALL_BTN_CSS}align-self:flex-start;`;
+      add.dataset.action = "addSource";
+      add.addEventListener("click", () => {
+        if (this.addPage) return;
+        this.addPage = new AddSourcePage({
+          deps,
+          container: this.modalContainer,
+          onClose: () => {
+            this.addPage = null;
+            add.focus();
+          },
+          onAttach: () => this.attachAddr.focus(),
+        });
+      });
+      sources.card.appendChild(settingsBlock(add));
+    }
     sources.card.appendChild(settingsBlock(this.list, this.error));
 
     const attachRow = document.createElement("div");
