@@ -675,6 +675,7 @@ pub fn run() {
         broker_network::broker_allow_plain_http,
         broker_network::broker_remove_plain_http,
         add_source::add_source_test,
+        add_source::add_source_node_check,
         agent_files::agent_files_cancel_walk,
     ]);
     #[cfg(not(debug_assertions))]
@@ -877,6 +878,7 @@ pub fn run() {
         broker_network::broker_allow_plain_http,
         broker_network::broker_remove_plain_http,
         add_source::add_source_test,
+        add_source::add_source_node_check,
         agent_files::agent_files_cancel_walk,
         workspace::list_workspace_commands,
         workspace::save_workspace_command,

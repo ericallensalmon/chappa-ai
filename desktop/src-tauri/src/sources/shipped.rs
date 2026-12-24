@@ -131,6 +131,32 @@ pub fn check_command(words: &[String]) -> Result<(), String> {
     }
 }
 
+/// The oldest Node the shipped sources run on: the one whose permission
+/// model and load hooks hold a source to its files.
+pub const NODE_NEEDED: &str = "22.15";
+
+/// Why the Node found (`found`, and the version it answered the guard's
+/// probe with, `guard_version`) cannot run a shipped source, in words that
+/// say what to install; `None` when it can.
+pub fn node_problem(found: Option<&Path>, guard_version: Option<&str>) -> Option<String> {
+    let install =
+        "Install the current Node.js LTS (from nodejs.org or your package manager) so that \
+                   `node` is on PATH, then start the source again (restart the app if it was open \
+                   while you installed it).";
+    match (found, guard_version) {
+        (_, Some(_)) => None,
+        (None, None) => Some(format!(
+            "This source needs Node.js {NODE_NEEDED} or later, and no `node` was found on PATH. \
+             {install}"
+        )),
+        (Some(p), None) => Some(format!(
+            "This source needs Node.js {NODE_NEEDED} or later; the Node at {} is older (it cannot \
+             hold a source to its files). {install}",
+            p.display()
+        )),
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -221,6 +247,22 @@ mod tests {
         let prefix = format!("{}{}", base.display(), std::path::MAIN_SEPARATOR);
         set.add_folder(&prefix, base);
         set
+    }
+
+    #[test]
+    fn a_missing_or_old_node_is_named_with_what_to_install() {
+        let missing = node_problem(None, None).unwrap();
+        assert!(missing.contains("no `node` was found on PATH"), "{missing}");
+        assert!(
+            missing.contains("22.15") && missing.contains("Install"),
+            "{missing}"
+        );
+        let old = node_problem(Some(Path::new("/usr/bin/node")), None).unwrap();
+        assert!(
+            old.contains("/usr/bin/node") && old.contains("older"),
+            "{old}"
+        );
+        assert!(node_problem(Some(Path::new("/usr/bin/node")), Some("v22.15.0")).is_none());
     }
 
     #[test]

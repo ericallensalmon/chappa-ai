@@ -131,6 +131,18 @@ pub fn report(kind: &str, results: &[(String, Answer)]) -> TestReport {
     TestReport { ok, user, lines }
 }
 
+/// Whether the Node on PATH can run the shipped sources: its version, or
+/// why not with what to install. Asked before Add source saves anything.
+#[tauri::command]
+pub async fn add_source_node_check(window: tauri::Window) -> Result<String, String> {
+    crate::sources::main_window_only(&window)?;
+    let home = crate::start_folder::home_dir().unwrap_or_else(std::env::temp_dir);
+    // Starts Node once: off the main thread.
+    tauri::async_runtime::spawn_blocking(move || crate::sources::shipped_node(&home, "node"))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Test a source's service: the fixed reads of its kind, as the person.
 #[tauri::command]
 pub async fn add_source_test(

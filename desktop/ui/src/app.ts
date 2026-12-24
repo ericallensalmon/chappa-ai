@@ -5558,6 +5558,7 @@ export class App {
         this.applyMutationAnswer(projectId, rows);
       },
       test: (kind, service, repos) => ipc.addSourceTest(kind, service, repos),
+      nodeCheck: () => ipc.addSourceNodeCheck(),
       confirm: (message, okLabel) => confirmDialog(message, { okLabel, safeDefault: true }),
     };
   }

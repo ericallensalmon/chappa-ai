@@ -32,6 +32,9 @@ export interface AddSourceDeps {
   saveProcess(projectId: number, def: ipc.ProcessDefDto): Promise<unknown>;
   test(kind: string, service: string, repos: string[]): Promise<ipc.AddSourceTestReport>;
   confirm(message: string, okLabel: string): Promise<boolean>;
+  /** The Node on PATH can run the shipped sources: its version; rejects
+   *  with what to install when it cannot. */
+  nodeCheck(): Promise<string>;
 }
 
 /** The token scopes the Forgejo form recommends. */
@@ -315,7 +318,7 @@ export class AddSourcePage {
     const where = el(
       "div",
       NOTE_CSS,
-      "Saved in the project's chappa.yml (made if the project has none), where you can review and share it. Nothing in it is a secret.",
+      "Add source writes this to the project's chappa.yml (made if the project has none), where you can review and share it. Nothing written there is a secret.",
     );
     this.body.append(labelled("Project", project));
     if (!project.options.length) {
@@ -432,7 +435,7 @@ export class AddSourcePage {
       });
     guarded(test, async () => {
       const p = await plan();
-      if (!p || !(await prepare(p))) return;
+      if (!p || !(await this.nodeReady(error)) || !(await prepare(p))) return;
       const r = await this.deps.test("forgejo", p.service.name, p.repos);
       const typedUser = user.value.trim();
       const differs = r.user && typedUser && r.user.toLowerCase() !== typedUser.toLowerCase();
@@ -444,7 +447,7 @@ export class AddSourcePage {
     });
     guarded(add, async () => {
       const p = await plan();
-      if (!p || !(await prepare(p))) return;
+      if (!p || !(await this.nodeReady(error)) || !(await prepare(p))) return;
       await this.deps.saveProcess(projectId(), p.def);
       this.close();
     });
@@ -474,13 +477,29 @@ export class AddSourcePage {
         error.textContent = p.error;
         return;
       }
-      void this.deps.saveProcess(projectId(), p.def).then(
-        () => this.close(),
-        (e) => {
-          error.textContent = String(e instanceof Error ? e.message : e);
-        },
-      );
+      void this.nodeReady(error)
+        .then((ready) => (ready ? this.deps.saveProcess(projectId(), p.def).then(() => true) : false))
+        .then(
+          (saved) => {
+            if (saved) this.close();
+          },
+          (e) => {
+            error.textContent = String(e instanceof Error ? e.message : e);
+          },
+        );
     });
+  }
+
+  /** Whether the Node on PATH can run a shipped source; when it cannot,
+   *  `error` says what to install and nothing is made. */
+  private async nodeReady(error: HTMLElement): Promise<boolean> {
+    try {
+      await this.deps.nodeCheck();
+      return true;
+    } catch (e) {
+      error.textContent = String(e instanceof Error ? e.message : e);
+      return false;
+    }
   }
 
   private customForm(projectId: () => number, where: HTMLElement, error: HTMLElement): void {

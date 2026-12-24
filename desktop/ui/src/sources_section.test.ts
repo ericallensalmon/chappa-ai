@@ -548,6 +548,7 @@ describe("Add source", () => {
       saveProcess: vi.fn(async () => undefined),
       test: vi.fn(async () => ({ ok: true, lines: [] })),
       confirm: vi.fn(async () => true),
+      nodeCheck: async () => "v22.15.0",
     };
     const section = new SourcesSection({ store: new SourcesStore(api), modalContainer: container, addSource: deps });
     const add = section.element.querySelector<HTMLButtonElement>('[data-action="addSource"]')!;

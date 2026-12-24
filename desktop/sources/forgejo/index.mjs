@@ -24,11 +24,10 @@
 //                                   comma or space separated): Work then
 //                                   shows every open issue of these instead
 //                                   of the ones assigned to me, and PRs
-//                                   every open pull request of them; only
-//                                   these are read (no search across every
-//                                   repository), so a token limited to them
-//                                   with read:issue and read:repository is
-//                                   enough
+//                                   every open pull request of them; a
+//                                   token limited to them with read:issue
+//                                   and read:repository is enough (then
+//                                   only these are read)
 //   CHAPPA_FORGEJO_USER             your user name on the server, for a token
 //                                   that cannot say who it belongs to (no
 //                                   read:user scope): marks what is yours
@@ -174,7 +173,7 @@ function notices() {
   if (whoami.from === "server" && userSetting && whoami.user && userSetting.toLowerCase() !== whoami.user.toLowerCase()) {
     out.push({ id: "who-am-i", level: "info", title: "The server's user name is used, not the one you set", detail: `The access token belongs to ${whoami.user}, so that is what marks what is yours; the user name you set, ${userSetting}, is not used.` });
   } else if (whoami.from === "setting") {
-    out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: `It has no read:user scope, as a token limited to some repositories cannot. What is yours is marked by the user name you set, ${whoami.user}; only the named repositories are read.` });
+    out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: `It has no read:user scope, as a token limited to some repositories cannot. What is yours is marked by the user name you set, ${whoami.user}; only the named repositories are read, and pull requests of yours elsewhere are not shown.` });
   } else if (whoami.from === "none") {
     out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: "It has no read:user scope, as a token limited to some repositories cannot, so nothing is marked as yours or assigned to you; only the named repositories are read. Set your user name on the server (CHAPPA_FORGEJO_USER) to mark them." });
   }
@@ -269,15 +268,17 @@ async function fetchAll() {
     whoami.user = userSetting;
   }
 
+  const canSearch = whoami.from === "server";
   const work = { errors: errorList(), notes: new Set(STANDING) };
   const prs = { errors: errorList(), notes: new Set(STANDING) };
   const search = (name, label, params, to) => fetchList(name, label, "/repos/issues/search", { state: "open", ...params }, to);
   const [assigned, mine, requested, ...ofNamed] = await Promise.all([
     named.length ? [] : search("issues", "issues assigned to me", { type: "issues", assigned: true }, work),
-    // With repositories named only those are read: a token limited to them
-    // is enough, and the searches would reach past them.
-    named.length ? [] : search("mine", "my open pull requests", { type: "pulls", created: true }, prs),
-    named.length ? [] : search("requested", "pull requests asking for my review", { type: "pulls", review_requested: true }, prs),
+    // A token that cannot say who it is (one limited to some repositories)
+    // cannot search across every repository: then only the named ones are
+    // read.
+    canSearch ? search("mine", "my open pull requests", { type: "pulls", created: true }, prs) : [],
+    canSearch ? search("requested", "pull requests asking for my review", { type: "pulls", review_requested: true }, prs) : [],
     ...named.map((repo) => fetchList(`issues ${repo}`, `issues of ${repo}`, `${repoPath(repo)}/issues`, { state: "open", type: "issues" }, { cap: CAP_ISSUES, ...work })),
   ]);
   const issues = [

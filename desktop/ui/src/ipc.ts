@@ -3595,6 +3595,12 @@ export function addSourceTest(kind: string, service: string, repos: string[]): P
   return call("add_source_test", { kind, service, repos });
 }
 
+/** The Node on PATH can run the shipped sources: its version; rejects with
+ *  what to install when it cannot. */
+export function addSourceNodeCheck(): Promise<string> {
+  return call("add_source_node_check");
+}
+
 export function brokerAllowPlainHttp(service: string, host: string): Promise<void> {
   return gatedCall("broker_allow_plain_http", { service, host });
 }

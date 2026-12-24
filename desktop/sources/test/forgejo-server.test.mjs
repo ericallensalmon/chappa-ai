@@ -331,10 +331,13 @@ test("a token without read:user and no repositories named is an error saying to 
   assert.deepEqual(searched(stub), []);
 }));
 
-test("with repositories named, a token that can say who it is still reads only those", () => withStub({}, async (src, stub) => {
-  await src.call("/api/prs");
-  assert.deepEqual(searched(stub), []);
-  assert.ok(stub.requests.some((r) => r.path.endsWith("/api/v1/user")));
+test("with repositories named, a token that can say who it is still finds my pull requests and review requests everywhere", () => withStub({}, async (src, stub) => {
+  const prs = (await src.call("/api/prs")).body;
+  const kinds = searched(stub).map((r) => new URL(r.path, "http://x").searchParams);
+  assert.ok(kinds.some((q) => q.get("created") === "true"), "my pull requests");
+  assert.ok(kinds.some((q) => q.get("review_requested") === "true"), "review requested");
+  assert.ok(!kinds.some((q) => q.get("type") === "issues"), "issues come from the named repositories");
+  assert.equal(by(prs.items, "number", "#10").role, "mine");
   const notices = (await src.call("/api/notices")).body.notices;
   assert.ok(!notices.some((n) => n.id === "who-am-i"));
 }, { env: { CHAPPA_FORGEJO_REPOS: "owner/app" } }));
@@ -346,3 +349,18 @@ test("when the server says who the token belongs to, that wins over the user nam
   assert.match(who.detail, /belongs to me/);
   assert.match(who.detail, /someone-else, is not used/);
 }, { env: { CHAPPA_FORGEJO_REPOS: "owner/app", CHAPPA_FORGEJO_USER: "someone-else" } }));
+
+test("a full token with other repositories named still shows my pull requests where they are", () => withStub({}, async (src) => {
+  const prs = (await src.call("/api/prs")).body;
+  assert.deepEqual(prs.freshness.errors, undefined);
+  assert.equal(by(prs.items, "number", "#10").role, "mine");
+  assert.equal(by(prs.items, "number", "#12").bucket, "vote");
+  const work = (await src.call("/api/work")).body;
+  assert.deepEqual(work.items.map((i) => i.key), ["owner/lib#7"]);
+}, { env: { CHAPPA_FORGEJO_REPOS: "owner/lib" } }));
+
+test("a limited token with other repositories named shows none of my pull requests elsewhere", () => withStub({ answer: noUserScope }, async (src, stub) => {
+  const prs = (await src.call("/api/prs")).body;
+  assert.deepEqual(prs.items, []);
+  assert.deepEqual(searched(stub), []);
+}, { env: { CHAPPA_FORGEJO_REPOS: "owner/lib", CHAPPA_FORGEJO_USER: "me" } }));
