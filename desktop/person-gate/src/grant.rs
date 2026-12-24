@@ -91,10 +91,14 @@ pub enum ActionKind {
     /// one exact host and port on the person's own network: whoever is on
     /// that network can read the token and change the replies.
     BrokerPlainHttp,
+    /// Register the app's MCP server with an agent CLI the person starts
+    /// outside the app, over exactly the commands that do it: its sessions
+    /// then act as the person.
+    McpRegistration,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 25] = [
+    pub const ALL: [ActionKind; 26] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -120,6 +124,7 @@ impl ActionKind {
         ActionKind::AgentToolProposal,
         ActionKind::LanLinks,
         ActionKind::BrokerPlainHttp,
+        ActionKind::McpRegistration,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -149,6 +154,7 @@ impl ActionKind {
             ActionKind::AgentToolProposal => "agent-tool-proposal",
             ActionKind::LanLinks => "lan-links",
             ActionKind::BrokerPlainHttp => "broker-plain-http",
+            ActionKind::McpRegistration => "mcp-registration",
         }
     }
 
@@ -192,7 +198,8 @@ impl ActionKind {
             | ActionKind::ReviewerPolicy
             | ActionKind::AgentToolProposal
             | ActionKind::LanLinks
-            | ActionKind::BrokerPlainHttp => true,
+            | ActionKind::BrokerPlainHttp
+            | ActionKind::McpRegistration => true,
         }
     }
 
@@ -230,6 +237,7 @@ impl ActionKind {
             ActionKind::BrokerPlainHttp => {
                 "Send a service's token unencrypted to a server on your network"
             }
+            ActionKind::McpRegistration => "Let sessions outside the app act as you in it",
         }
     }
 }

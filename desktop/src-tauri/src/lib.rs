@@ -4,6 +4,7 @@ pub mod agent_delivery;
 pub mod agent_files;
 pub mod agent_jobs;
 pub mod agent_json;
+pub mod agent_mcp;
 pub mod agent_sessions;
 pub mod agent_settings;
 pub mod agent_tools;
@@ -43,6 +44,8 @@ pub mod item_project;
 pub mod lan_links;
 pub mod launch_deny;
 pub mod login_path;
+pub mod mcp_outside;
+pub mod mcp_page;
 pub mod model_endpoints;
 pub mod open_path;
 pub mod person_draft;
@@ -653,6 +656,10 @@ pub fn run() {
         tool_proposals::tool_proposal_include,
         tool_proposals::tool_proposal_save,
         tool_proposals::tool_proposal_decline,
+        mcp_page::mcp_status,
+        mcp_page::mcp_test,
+        mcp_outside::mcp_outside,
+        mcp_outside::mcp_outside_apply,
         agent_files::agent_files_prompt,
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,
@@ -850,6 +857,10 @@ pub fn run() {
         tool_proposals::tool_proposal_include,
         tool_proposals::tool_proposal_save,
         tool_proposals::tool_proposal_decline,
+        mcp_page::mcp_status,
+        mcp_page::mcp_test,
+        mcp_outside::mcp_outside,
+        mcp_outside::mcp_outside_apply,
         agent_files::agent_files_prompt,
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,

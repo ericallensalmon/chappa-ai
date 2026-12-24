@@ -111,6 +111,7 @@ fn a_claude_launch_carries_deny_rules_for_the_app_folders_and_not_its_own_projec
             prompt_argv: Vec::new(),
             session_capture: Default::default(),
             hooks_opt_out: true,
+            mcp_off: false,
             agent_args_allowed: Vec::new(),
             agent_args_any: false,
             instructions: String::new(),

@@ -193,6 +193,8 @@ export function defaultSettings(): Settings {
     // On by default — orphans of a hard restart / mid-close docker
     // hiccup are exactly the leak this reaps (matches `project_model`).
     agentReapOrphans: true,
+    agentMcp: true,
+    mcpGroupsOff: [],
     // Ask by default: terminal output must not replace the clipboard
     // unseen, but tools that use OSC 52 on purpose keep working after one
     // confirmation (matches `project_model`).
@@ -410,6 +412,8 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     // Default TRUE — a missing/garbage value lands on the ON
     // default, mirroring the ctrl-v/ctrl-c deliberate-upgrade shape.
     agentReapOrphans: s.agentReapOrphans !== false,
+    agentMcp: s.agentMcp !== false,
+    mcpGroupsOff: Array.isArray(s.mcpGroupsOff) ? s.mcpGroupsOff.filter((g) => typeof g === "string") : [],
     clipboardWrites: clampClipboardWrites(s.clipboardWrites),
     atLaunch: clampAtLaunch(s.atLaunch),
     editorCommand: clampEditorCommand(s.editorCommand),

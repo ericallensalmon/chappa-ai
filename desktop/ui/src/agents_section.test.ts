@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPane } from "./settings_pane";
-import { AgentsSection, mcpServerNote } from "./agents_section";
+import { AgentsSection } from "./agents_section";
 import {
   AgentToolsStore,
   CLAUDE_ALT_SCREEN_ENV,
   instructionsRoute,
+  mcpRoute,
   runtimeSummary,
   templateFor,
   type AgentTool,
   type AgentToolsApi,
-  type AgentToolsListing,
 } from "./agent_tools";
 import { stubSettings } from "./term/test-utils";
 import type { AccountReportDto } from "./ipc";
@@ -337,6 +337,47 @@ describe("Agents settings section", () => {
     s.dispose();
   });
 
+  it("the MCP server is on unless switched off, and the form says what this program really gets", async () => {
+    const source = docker(3, { tool_type: "claude", args: [], runtime: { kind: "host" } });
+    const { host, api, section: s } = await section([source]);
+    host.querySelector<HTMLButtonElement>('[data-action="editAgent"]')!.click();
+    let modal = s.modalElement!;
+    const say = (): string => modal.querySelector(".chappa-agent-mcp-hint")!.textContent ?? "";
+    expect(field<HTMLInputElement>(modal, "mcp").checked).toBe(true);
+    expect(say()).toContain("Passed at every start");
+    const type = field<HTMLSelectElement>(modal, "tool_type");
+    type.value = "gemini";
+    type.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(say()).toContain("knows no launch option of gemini");
+    type.value = "claude";
+    type.dispatchEvent(new Event("change", { bubbles: true }));
+    const box = field<HTMLInputElement>(modal, "mcp");
+    box.click();
+    expect(say()).toContain("switched off for this tool");
+    modal.querySelector<HTMLButtonElement>('[data-action="saveAgent"]')!.click();
+    await FLUSH();
+    expect(api.tools()[0].mcp_off).toBe(true);
+    host.querySelector<HTMLButtonElement>('[data-action="editAgent"]')!.click();
+    modal = s.modalElement!;
+    expect(field<HTMLInputElement>(modal, "mcp").checked).toBe(false);
+    s.dispose();
+  });
+
+  it("the MCP server's route follows the program, its arguments, where it runs and both switches", () => {
+    const of = (over: Partial<AgentTool>, on = true): string =>
+      mcpRoute({ ...docker(1, { runtime: { kind: "host" }, args: [], tool_type: "claude" }), ...over }, on).kind;
+    for (const tool_type of ["claude", "codex", "copilot", "opencode"] as const) expect(of({ tool_type })).toBe("launch");
+    for (const tool_type of ["gemini", "kimi", "amp", "custom"] as const) expect(of({ tool_type })).toBe("unsupported");
+    expect(of({}, false)).toBe("off");
+    expect(of({ mcp_off: true })).toBe("off");
+    expect(of({ args: ["--strict-mcp-config"] })).toBe("strict");
+    expect(of({ args: ["--", "--strict-mcp-config"] })).toBe("launch");
+    expect(of({ tool_type: "codex", args: ["-c", "mcp_servers.chappa-ai.command='x'"] })).toBe("own");
+    expect(of({ run_as: "agent" })).toBe("account");
+    expect(of({ runtime: { kind: "docker_exec", container: "c", user: null, workdir: null, tty: true, max_busy_in_container: null } })).toBe("container");
+    expect(of({ runtime: { kind: "contained", image: "i" } as AgentTool["runtime"] })).toBe("launch");
+  });
+
   it("instructions reach a program through its own option or where its arguments name them", () => {
     expect(instructionsRoute("claude", [], true).passed).toBe(true);
     expect(instructionsRoute("opencode", [], false).passed).toBe(true);
@@ -555,51 +596,6 @@ describe("Agents settings section", () => {
     expect(pane.agentsSection.modalElement).toBeNull();
     expect(pane.isOpen()).toBe(true);
     pane.dispose();
-  });
-});
-
-describe("the MCP server note", () => {
-  async function withServer(mcp_server: string | null | undefined) {
-    const listing: AgentToolsListing = {
-      tools: [],
-      machine_mode_types: ["claude"],
-      ...(mcp_server === undefined ? {} : { mcp_server }),
-    };
-    const api: AgentToolsApi = { ...fakeApi([]), listAgentTools: async () => listing };
-    const store = new AgentToolsStore(api);
-    const settings = stubSettings();
-    await settings.store.load();
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const el = new AgentsSection({ store, settings: settings.store, modalContainer: host });
-    host.appendChild(el.element);
-    el.activate();
-    await FLUSH();
-    return { host, section: el, note: host.querySelector<HTMLElement>(".chappa-agent-mcp")! };
-  }
-
-  it("shows the full path to register, quoted so a folder with spaces stays one argument", async () => {
-    const path = "/Applications/chappa ai.app/Contents/MacOS/chappa-ai-mcp";
-    const { note, section: s } = await withServer(path);
-    expect(note.style.display).toBe("");
-    expect(note.textContent).toContain(`MCP server: ${path}.`);
-    expect(note.textContent).toContain(`claude mcp add chappa-ai -- "${path}"`);
-    s.dispose();
-  });
-
-  it("says so when the app found no server", async () => {
-    const { note, section: s } = await withServer(null);
-    expect(note.style.display).toBe("");
-    expect(note.textContent).toContain("not found beside the app or on PATH");
-    expect(note.textContent).toContain("no session hook");
-    s.dispose();
-  });
-
-  it("shows nothing while the path is unknown", async () => {
-    const { note, section: s } = await withServer(undefined);
-    expect(note.style.display).toBe("none");
-    expect(mcpServerNote(undefined)).toBeNull();
-    s.dispose();
   });
 });
 

@@ -25,6 +25,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 pub mod broker_cli;
+pub mod groups;
 pub mod http;
 pub mod identity;
 pub mod job_cli;
@@ -58,6 +59,8 @@ pub enum ToolError {
     Unreachable(String),
     /// The token file could not be read.
     Token(String),
+    /// An agent's server that was not handed the agent's own token.
+    NoAgentToken,
     /// The app answered with an error status.
     Http { status: u16, message: String },
     /// Bad tool name or arguments (client-side).
@@ -82,6 +85,12 @@ impl std::fmt::Display for ToolError {
                 f,
                 "cannot read the chappa-ai control token ({detail}). The app writes it at first launch to \
                  <app-config>/control_token; set CHAPPA_AI_CONTROL_TOKEN_FILE if the app-config dir is elsewhere."
+            ),
+            ToolError::NoAgentToken => write!(
+                f,
+                "this MCP server was started for an agent, but the agent's own control token did not reach it \
+                 ({CONTROL_TOKEN_ENV} is missing or empty). The person's token is never used in its place. \
+                 Start the agent from the chappa-ai app; if it was, its CLI does not pass that variable on."
             ),
             ToolError::Http { status, message } => write!(f, "chappa-ai answered {status}: {message}"),
             ToolError::Invalid(detail) => write!(f, "invalid tool call: {detail}"),
@@ -108,6 +117,9 @@ impl std::fmt::Display for ToolError {
 /// the app actually rejects it.
 #[derive(Debug, Clone)]
 pub struct Client {
+    /// Whether requests say they come from the MCP server
+    /// ([`groups::CLIENT_HEADER`]).
+    mcp: bool,
     pub target: Target,
     pub token: TokenSource,
     /// The last token read from `token`. Shared across clones so the reload
@@ -150,12 +162,46 @@ pub enum Target {
 /// The control socket's variable (set inside a contained agent).
 pub const CONTROL_SOCKET_ENV: &str = "CHAPPA_AI_CONTROL_SOCKET";
 
+/// The variable an agent's own token arrives in.
+pub const CONTROL_TOKEN_ENV: &str = "CHAPPA_AI_CONTROL_TOKEN";
+
+/// The argument that makes the server an agent's: it speaks with the
+/// agent's own token or not at all. The app puts it on every server it
+/// hands an agent, because some CLIs start their servers with a trimmed
+/// environment: without the token *and* without anything that says an agent
+/// started it, the server would otherwise look like the person's own.
+pub const AGENT_FLAG: &str = "--agent";
+
+/// Variables only a process the app started for an agent has. Any of them
+/// means the same as [`AGENT_FLAG`], so a server the person registered with
+/// a CLI does not hand an agent the person's token either.
+pub const AGENT_MARKERS: [&str; 3] = [
+    "CHAPPA_AI_SPAWN_UUID",
+    "CHAPPA_AI_AGENT_TOOL_ID",
+    "CHAPPA_AI_PROCESS_ID",
+];
+
+/// What an agent's server needs from the agent's environment, for the CLIs
+/// that hand a server only the variables named for it. Names only: a config
+/// never holds a value.
+pub const AGENT_ENV: [&str; 7] = [
+    CONTROL_TOKEN_ENV,
+    "CHAPPA_AI_CONTROL_URL",
+    CONTROL_SOCKET_ENV,
+    "CHAPPA_AI_PROCESS_ID",
+    "CHAPPA_AI_PROJECT_ID",
+    "CHAPPA_AI_AGENT_TOOL_ID",
+    profile::PROFILE_DIR_ENV,
+];
+
 #[derive(Debug, Clone)]
 pub enum TokenSource {
     /// A literal token (tests, `CHAPPA_AI_CONTROL_TOKEN`).
     Literal(String),
     /// Read this file (once, then cached — see [`Client::token`]).
     File(PathBuf),
+    /// An agent's server without the agent's token: every call is an error.
+    MissingAgentToken,
 }
 
 impl Client {
@@ -173,6 +219,7 @@ impl Client {
         Self {
             target,
             token,
+            mcp: false,
             cached: Arc::new(Mutex::new(None)),
             actor: None,
             project_id: None,
@@ -186,6 +233,12 @@ impl Client {
     pub fn with_timeouts(mut self, connect: Duration, read: Duration) -> Self {
         self.connect_timeout = connect;
         self.read_timeout = read;
+        self
+    }
+
+    /// Mark every request as the MCP server's own.
+    pub fn as_mcp_server(mut self) -> Self {
+        self.mcp = true;
         self
     }
 
@@ -203,21 +256,35 @@ impl Client {
     /// path. Identity from `CHAPPA_AI_PROCESS_ID` / `CHAPPA_AI_PROJECT_ID`,
     /// read from THIS process's environment — the agent that spawned us
     /// inherits them from the app's spawn_agent, so the app can attribute
-    /// our writes.
+    /// our writes. Under an agent the app started ([`AGENT_MARKERS`]) the
+    /// token files are the person's and are never read.
     pub fn from_env() -> Self {
-        let actor = std::env::var("CHAPPA_AI_PROCESS_ID")
-            .ok()
+        Self::from_vars(false, &|name| std::env::var_os(name))
+    }
+
+    /// [`Client::from_env`] for a server started for an agent
+    /// ([`AGENT_FLAG`]): the agent's own token, or an error on every call.
+    pub fn for_agent() -> Self {
+        Self::from_vars(true, &|name| std::env::var_os(name))
+    }
+
+    /// The client `var` describes; `agent`: it was started for an agent,
+    /// whatever its environment says. An empty variable counts as unset: a
+    /// config that names a variable the CLI does not have passes it empty.
+    pub fn from_vars(agent: bool, var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let os = |name: &str| var(name).filter(|v| !v.is_empty());
+        let text = |name: &str| os(name).and_then(|v| v.into_string().ok());
+        let agent = agent || AGENT_MARKERS.iter().any(|name| os(name).is_some());
+        let actor = text("CHAPPA_AI_PROCESS_ID")
             .map(|a| a.trim().to_owned())
             .filter(|a| !a.is_empty());
-        let project_id = std::env::var("CHAPPA_AI_PROJECT_ID")
-            .ok()
-            .and_then(|p| p.trim().parse().ok());
-        let token_file = std::env::var_os("CHAPPA_AI_CONTROL_TOKEN_FILE").map(PathBuf::from);
-        let target = if let Some(p) = std::env::var_os(CONTROL_SOCKET_ENV) {
+        let project_id = text("CHAPPA_AI_PROJECT_ID").and_then(|p| p.trim().parse().ok());
+        let token_file = os("CHAPPA_AI_CONTROL_TOKEN_FILE").map(PathBuf::from);
+        let target = if let Some(p) = os(CONTROL_SOCKET_ENV) {
             Target::Socket(PathBuf::from(p))
-        } else if let Ok(url) = std::env::var("CHAPPA_AI_CONTROL_URL") {
+        } else if let Some(url) = text("CHAPPA_AI_CONTROL_URL") {
             Target::Url(url)
-        } else if let Some(p) = std::env::var_os("CHAPPA_AI_CONTROL_ENDPOINT_FILE") {
+        } else if let Some(p) = os("CHAPPA_AI_CONTROL_ENDPOINT_FILE") {
             Target::EndpointFile(PathBuf::from(p))
         } else {
             let dir = token_file
@@ -226,19 +293,20 @@ impl Client {
                 .unwrap_or_else(default_config_dir);
             Target::EndpointFile(dir.join(ENDPOINT_FILE))
         };
-        let token = if let Ok(t) = std::env::var("CHAPPA_AI_CONTROL_TOKEN") {
-            TokenSource::Literal(t)
-        } else if let Some(p) = token_file {
-            TokenSource::File(p)
-        } else {
-            TokenSource::File(default_token_path())
+        let own = text(CONTROL_TOKEN_ENV)
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        let token = match own {
+            Some(t) => TokenSource::Literal(t),
+            None if agent => TokenSource::MissingAgentToken,
+            None => TokenSource::File(token_file.unwrap_or_else(default_token_path)),
         };
         Self::with_target(target, token).with_identity(actor.as_deref(), project_id)
     }
 
     /// The bearer token to send, plus whether it came from the cache.
     /// `reload` forces a fresh read of the file (see [`Client::request`]).
-    fn token(&self, reload: bool) -> Result<(String, bool), ToolError> {
+    pub fn token(&self, reload: bool) -> Result<(String, bool), ToolError> {
         if !reload {
             if let Some(cached) = self.cached.lock().ok().and_then(|c| c.clone()) {
                 return Ok((cached, true));
@@ -247,6 +315,7 @@ impl Client {
         let fresh =
             match &self.token {
                 TokenSource::Literal(t) => t.clone(),
+                TokenSource::MissingAgentToken => return Err(ToolError::NoAgentToken),
                 TokenSource::File(path) => std::fs::read_to_string(path)
                     .map(|s| s.trim().to_owned())
                     .map_err(|e| ToolError::Token(format!("{}: {e}", path.display())))?,
@@ -408,8 +477,13 @@ impl Client {
             .as_deref()
             .map(|a| format!("{ACTOR_HEADER}: {a}\r\n"))
             .unwrap_or_default();
+        let client = if self.mcp {
+            format!("{}: {}\r\n", groups::CLIENT_HEADER, groups::CLIENT_MCP)
+        } else {
+            String::new()
+        };
         let req = format!(
-            "{method} {target} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n{actor}\
+            "{method} {target} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n{actor}{client}\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
             payload.len()
         );
@@ -586,7 +660,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "whoami",
-            "description": "Who this MCP server speaks as: {kind: person | agent, process_id?, project_id?, parent?, tool?, name?, routes: [{method, path, access}]}. An agent the app spawned (or a terminal an agent opened) holds its own token, scoped to its own row and the rows it spawned (its subtree), its own project, and project-level reads; `routes` lists what it may call and how far each reaches. The person's token reaches everything.",
+            "description": "Who this MCP server speaks as: {kind: person | agent, process_id?, project_id?, parent?, tool?, name?, tool_groups_off: [names], routes: [{method, path, access}]}. An agent the app spawned (or a terminal an agent opened) holds its own token, scoped to its own row and the rows it spawned (its subtree), its own project, and project-level reads; `tool_groups_off` names the tool groups the person switched off (their calls are refused); `routes` lists what it may call and how far each reaches. The person's token reaches everything.",
             "inputSchema": schema(json!({}), &[]),
             "annotations": annotations(true, false, true),
         }),
@@ -2274,6 +2348,22 @@ fn tool_result(outcome: Result<Value, ToolError>) -> Value {
     }
 }
 
+/// [`tools`] without the groups the person switched off, as the app reports
+/// them. All of them when the app cannot be asked: it refuses the calls
+/// itself, whatever is listed here.
+pub fn offered_tools(client: &Client) -> Vec<Value> {
+    let off: Vec<String> = client
+        .request("GET", "/whoami", None)
+        .ok()
+        .and_then(|me| serde_json::from_value(me.get("tool_groups_off")?.clone()).ok())
+        .unwrap_or_default();
+    let off = groups::switched_off(&off);
+    tools()
+        .into_iter()
+        .filter(|t| !off.contains(&groups::of_tool(t["name"].as_str().unwrap_or_default())))
+        .collect()
+}
+
 /// Handle one incoming JSON-RPC message. `None` = nothing to write back
 /// (notifications, and requests without an id).
 pub fn handle_message(client: &Client, msg: &Value) -> Option<Value> {
@@ -2298,7 +2388,7 @@ pub fn handle_message(client: &Client, msg: &Value) -> Option<Value> {
             )
         }
         "ping" => rpc_result(&id, json!({})),
-        "tools/list" => rpc_result(&id, json!({"tools": tools()})),
+        "tools/list" => rpc_result(&id, json!({"tools": offered_tools(client)})),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);

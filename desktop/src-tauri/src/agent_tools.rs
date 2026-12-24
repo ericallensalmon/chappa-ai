@@ -336,6 +336,9 @@ pub struct AgentTool {
     /// CLI at every launch the way it supports ([`crate::tool_instructions`]).
     /// Empty = none.
     pub instructions: String,
+    /// The person switched the app's own MCP server off for this tool
+    /// ([`crate::agent_mcp`]); on by default.
+    pub mcp_off: bool,
 }
 
 /// How a refused `extra_args` from an agent starts (a 400).
@@ -570,6 +573,7 @@ impl AgentTool {
             agent_args_any: false,
             instructions: String::new(),
             run_as: None,
+            mcp_off: false,
         }
     }
 
@@ -1373,6 +1377,8 @@ pub struct AgentToolsState {
     /// The MCP server binary found at startup (`None`: nothing resolved),
     /// shown in Settings so the person knows the path to register.
     mcp_server: Arc<Mutex<Option<PathBuf>>>,
+    /// The app's data folder, where the agents' MCP config file goes.
+    data_dir: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl AgentToolsState {
@@ -1396,8 +1402,35 @@ impl AgentToolsState {
         if let Ok(mut guard) = self.inner.lock() {
             *guard = Some(store);
         }
+        self.set_mcp_server(binary, config_dir);
+    }
+
+    /// Hand agents the MCP server at `binary` (`None`: there is none),
+    /// through a config file in `data_dir`.
+    pub fn set_mcp_server(&self, binary: Option<PathBuf>, data_dir: PathBuf) {
         if let Ok(mut guard) = self.mcp_server.lock() {
             *guard = binary;
+        }
+        if let Ok(mut guard) = self.data_dir.lock() {
+            *guard = Some(data_dir);
+        }
+    }
+
+    /// The MCP server for a launch on this computer, its config file
+    /// written again if anything changed it. `None`: no server, or no file
+    /// (logged), and the agent starts without one.
+    pub fn agent_mcp(&self) -> Option<crate::agent_mcp::Server> {
+        let command = self.mcp_server()?.to_str()?.to_owned();
+        let dir = self.data_dir.lock().ok()?.clone()?;
+        match crate::agent_mcp::write_config(&dir, &command) {
+            Ok(file) => Some(crate::agent_mcp::Server {
+                command,
+                file: file.to_str()?.to_owned(),
+            }),
+            Err(err) => {
+                log::error!("[agent_tools] cannot write the agents' MCP config: {err}");
+                None
+            }
         }
     }
 
