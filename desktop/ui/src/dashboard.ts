@@ -68,6 +68,8 @@ export interface CardInput {
   recordId: string | null;
   /** The record's newest run as last seen. */
   lastRun: PaneRun | null;
+  /** The newest session the record had, as the backend knows it. */
+  savedSession?: ipc.SavedSessionDto | null;
   canResume?: boolean;
   captures?: boolean;
   /** A source job's origin (its record knows it). */
@@ -132,7 +134,7 @@ function isLiveStatus(status: string): boolean {
  *  while a terminal is attached. */
 export function cardView(input: CardInput, now: number): CardView {
   const view = recordView(
-    { kind: input.kind, name: input.name, lastRun: input.lastRun, canResume: input.canResume, captures: input.captures, job: input.job },
+    { kind: input.kind, name: input.name, lastRun: input.lastRun, savedSession: input.savedSession, canResume: input.canResume, captures: input.captures, job: input.job },
     now,
   );
   // A source job is never started or restarted from its card: running it

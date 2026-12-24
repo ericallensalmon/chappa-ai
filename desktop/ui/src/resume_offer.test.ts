@@ -122,6 +122,7 @@ describe("stopped row label and resume entry", () => {
   it("an agent row reads its last title unless renaming is off; other rows read their name", () => {
     expect(recordLabel(rec("a", { lastTitle: "Fixing the parser" }))).toBe("Fixing the parser");
     expect(recordLabel(rec("a", { lastTitle: "  " }))).toBe("agent a");
+    expect(recordLabel(rec("a", { lastTitle: "C:\\WINDOWS\\system32\\cmd.exe" }))).toBe("agent a");
     expect(recordLabel(rec("a", { lastTitle: null }))).toBe("agent a");
     expect(
       recordLabel(

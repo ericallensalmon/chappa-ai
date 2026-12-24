@@ -28,8 +28,10 @@ use app_lib::agents::{
 use app_lib::control_http::{self, ControlState};
 use app_lib::coordination::Coordination;
 use app_lib::projects::Projects;
-use app_lib::records::{Records, ResumeCheck, ResumeFailure, Scope, StartDeps};
-use app_lib::registry::{EventSink, JsonEvent, Registry, RunRecorder, TERM_SESSION};
+use app_lib::records::{
+    Records, ResumeCheck, ResumeFailure, Scope, StartDeps, PROGRAM_MISSING_MESSAGE,
+};
+use app_lib::registry::{EventSink, JsonEvent, Registry, RunExit, RunRecorder, TERM_SESSION};
 use app_lib::settings::SettingsState;
 use app_lib::workspace::Workspace;
 use project_model::projects::ProjectStore;
@@ -837,6 +839,229 @@ fn resume_distinguishes_no_session_rejection_and_acceptance() {
         .unwrap_err();
     assert!(matches!(&err, ResumeFailure::Unavailable { .. }), "{err:?}");
     let _ = (&w.workspace, &w.projects);
+}
+
+/// An agent record of `tool_id` in the workspace, with no runs.
+fn stored_agent(w: &World, record_id: &str, tool_id: u32) {
+    w.records
+        .add_agent_record(
+            Scope::Workspace,
+            project_model::records::AgentRecord {
+                record_id: record_id.into(),
+                name: "agent".into(),
+                tool_id,
+                favorite: false,
+                disable_auto_rename: false,
+                notification_level: None,
+                parent_record_id: None,
+                extra_args: vec![],
+                prompt: None,
+                working_dir: None,
+                last_run: None,
+            },
+        )
+        .unwrap();
+}
+
+/// A finished run of `record_id`, started at `at` and failed a second later,
+/// with the session it held (if any).
+fn failed_run(w: &World, record_id: &str, run_uuid: &str, at: u64, session: Option<Session>) {
+    let mut run = Run::begin(run_uuid, at, TailKind::Text);
+    run.session = session;
+    w.records
+        .begin_run(
+            Scope::Workspace,
+            project_model::records::RecordKind::Agent,
+            record_id,
+            &run,
+        )
+        .unwrap();
+    w.records.run_exited(
+        record_id,
+        run_uuid,
+        RunExit {
+            ended_at_ms: at + 1_000,
+            exit_code: Some(1),
+            success: false,
+            tail_kind: TailKind::Text,
+            tail: vec![],
+        },
+    );
+}
+
+/// The session `list` says a resume would continue: its id and its run.
+fn offered(w: &World, record_id: &str) -> Option<(String, String)> {
+    w.records
+        .list(&w.registry)
+        .into_iter()
+        .find(|r| r.record_id == record_id)
+        .unwrap()
+        .resume_session
+        .map(|s| (s.session.session_id, s.run_uuid))
+}
+
+fn at(id: &str, run: &str) -> Option<(String, String)> {
+    Some((id.into(), run.into()))
+}
+
+/// A start that failed before the agent was up, and a resume the provider
+/// refused, leave the session of the run before them on offer: in the list,
+/// for the session picker, and for a resume that names none. It is worked
+/// out from the stored runs, so records stored before now read right too.
+#[test]
+fn a_failed_start_or_a_refused_resume_never_hides_the_earlier_session() {
+    let w = world();
+    let mut tool = w.tool(
+        "resumable",
+        shell_program(),
+        vec![],
+        SessionCapture::Announced,
+        rejecting_resume_argv(),
+    );
+    stored_agent(&w, "a-hidden", tool.id);
+    assert_eq!(offered(&w, "a-hidden"), None);
+    let named = |id: &str| Session::new("custom", id, SessionSource::Announced, 5);
+    let asked = |id: &str| {
+        let mut session = Session::new("custom", id, SessionSource::Resume, 5);
+        session.resumed_from = Some(id.into());
+        session
+    };
+    failed_run(&w, "a-hidden", "run-1", 10_000, Some(named("ses-kept")));
+    failed_run(&w, "a-hidden", "run-2", 20_000, None);
+    assert_eq!(offered(&w, "a-hidden"), at("ses-kept", "run-1"));
+    failed_run(&w, "a-hidden", "run-3", 30_000, Some(asked("ses-kept")));
+    assert_eq!(offered(&w, "a-hidden"), at("ses-kept", "run-1"));
+    // Refused on an id picked from further back: still the newest one had.
+    failed_run(&w, "a-hidden", "run-4", 40_000, Some(asked("ses-older")));
+    assert_eq!(offered(&w, "a-hidden"), at("ses-kept", "run-1"));
+    let picker = w
+        .records
+        .agent_sessions(&w.tools, None, "a-hidden")
+        .unwrap();
+    assert_eq!(picker.saved.as_deref(), Some("ses-kept"));
+
+    // A resume that names no session continues it, and one refused now
+    // leaves it on offer.
+    let err = w
+        .records
+        .resume(w.deps(), "a-hidden", None, None)
+        .unwrap_err();
+    assert!(
+        matches!(&err, ResumeFailure::Rejected { provider_text, .. } if provider_text.contains("ses-kept")),
+        "{err:?}"
+    );
+    assert_eq!(offered(&w, "a-hidden"), at("ses-kept", "run-1"));
+    tool.resume_argv = accepting_resume_argv();
+    w.tools.upsert(tool).unwrap();
+    let ok = w
+        .records
+        .resume(w.deps(), "a-hidden", None, None)
+        .expect("accepted");
+    assert_eq!(ok.session_id, "ses-kept");
+    w.registry.close(ok.term_id);
+}
+
+/// A new session started on purpose takes over once its id is known, and
+/// not before.
+#[test]
+fn a_new_session_replaces_the_earlier_one_once_it_is_known() {
+    let w = world();
+    stored_agent(&w, "a-new", 1);
+    let named = |id: &str| Session::new("custom", id, SessionSource::Announced, 5);
+    failed_run(&w, "a-new", "run-1", 10_000, Some(named("ses-first")));
+    w.records
+        .begin_run(
+            Scope::Workspace,
+            project_model::records::RecordKind::Agent,
+            "a-new",
+            &Run::begin("run-2", 20_000, TailKind::Text),
+        )
+        .unwrap();
+    assert_eq!(offered(&w, "a-new"), at("ses-first", "run-1"));
+    w.records.run_session("a-new", "run-2", named("ses-second"));
+    assert_eq!(offered(&w, "a-new"), at("ses-second", "run-2"));
+    w.records.run_stopped("a-new", "run-2", 50_000);
+    failed_run(&w, "a-new", "run-3", 60_000, None);
+    assert_eq!(offered(&w, "a-new"), at("ses-second", "run-2"));
+}
+
+/// More failed starts than the ledger keeps runs do not push out the run
+/// whose session is on offer.
+#[test]
+fn a_streak_of_failed_starts_keeps_the_run_with_the_session() {
+    let w = world();
+    stored_agent(&w, "a-streak", 1);
+    let session = Session::new("custom", "ses-kept", SessionSource::Announced, 5);
+    failed_run(&w, "a-streak", "run-kept", 10_000, Some(session));
+    for i in 0..(project_model::records::RUNS_RETAINED as u64 + 5) {
+        failed_run(
+            &w,
+            "a-streak",
+            &format!("run-{i}"),
+            20_000 + i * 2_000,
+            None,
+        );
+    }
+    assert_eq!(offered(&w, "a-streak"), at("ses-kept", "run-kept"));
+}
+
+/// An agent whose program is gone (it may be updating) is told apart from a
+/// provider that refused: when the launcher names a file that does not
+/// exist, and when the program itself does not. The session stays on offer.
+#[test]
+fn a_missing_program_is_not_a_refused_resume() {
+    let w = world();
+    let flag = if cfg!(windows) { "/C" } else { "-c" };
+    let mut tool = w.tool(
+        "updating",
+        shell_program(),
+        vec![],
+        SessionCapture::Announced,
+        vec![flag.into(), "no-such-agent-program {session_id}".into()],
+    );
+    stored_agent(&w, "a-gone", tool.id);
+    let session = Session::new("custom", "ses-kept", SessionSource::Announced, 5);
+    failed_run(&w, "a-gone", "run-1", 10_000, Some(session));
+    let err = w
+        .records
+        .resume(w.deps(), "a-gone", None, None)
+        .unwrap_err();
+    let ResumeFailure::ProgramMissing {
+        run_uuid: Some(run_uuid),
+        message,
+        ..
+    } = &err
+    else {
+        panic!("expected a missing program: {err:?}");
+    };
+    assert_eq!(message, PROGRAM_MISSING_MESSAGE);
+    assert_eq!(err.status(), 409);
+    assert_eq!(err.to_json()["error"], json!("program_missing"));
+    // The run says so when it is read back, for the card.
+    wait_until(|| {
+        let runs = w.records.runs("a-gone", 1).ok()?;
+        (runs[0].run_uuid == *run_uuid && runs[0].program_missing).then_some(())
+    });
+    assert_eq!(offered(&w, "a-gone"), at("ses-kept", "run-1"));
+
+    tool.program = w
+        .dir
+        .path()
+        .join("no-such-agent-program.exe")
+        .to_string_lossy()
+        .into_owned();
+    w.tools.upsert(tool).unwrap();
+    let err = w
+        .records
+        .resume(w.deps(), "a-gone", None, None)
+        .unwrap_err();
+    assert!(
+        matches!(&err, ResumeFailure::ProgramMissing { run_uuid: None, .. }),
+        "{err:?}"
+    );
+    let err = w.records.start(w.deps(), "a-gone", None, 0).unwrap_err();
+    assert_eq!(err.message(), PROGRAM_MISSING_MESSAGE);
+    assert_eq!(offered(&w, "a-gone"), at("ses-kept", "run-1"));
 }
 
 // ---- control routes ----------------------------------------------------------

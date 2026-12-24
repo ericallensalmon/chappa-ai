@@ -619,7 +619,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Resume a stopped agent record: the PROVIDER continues the saved session (default: the record's last_run.session; or pass session_id from an earlier run in get_record_runs), so the agent comes back with its complete prior conversation — nothing is replayed by the app, and your next send_input lands on top of all of that context. The tool's resume_argv (claude `--resume <id>`, opencode `-s <id>`) goes on the command line; the start is then watched and the reply says how it was judged: {record_id, kind, term_id, run_uuid, session_id, check: quiet | ready_by_timeout | silent | deferred} (deferred = a per-turn CLI that can only refuse on the first message — watch that send's receipt). A provider that refuses — the child exits before it is ready, e.g. `No conversation found with session ID: <id>` — fails this call with error resume_rejected carrying provider_text and the failed run_uuid (its output stays in get_record_runs); it is never turned into a silent fresh start. error no_session = nothing saved to resume (use start_record); resume_unavailable = running already, not an agent, tool gone or no resume command.",
+    "description": "Resume a stopped agent record: the PROVIDER continues the saved session (default: the newest session any of the record's runs had; or pass session_id from an earlier run in get_record_runs), so the agent comes back with its complete prior conversation — nothing is replayed by the app, and your next send_input lands on top of all of that context. The tool's resume_argv (claude `--resume <id>`, opencode `-s <id>`) goes on the command line; the start is then watched and the reply says how it was judged: {record_id, kind, term_id, run_uuid, session_id, check: quiet | ready_by_timeout | silent | deferred} (deferred = a per-turn CLI that can only refuse on the first message — watch that send's receipt). A provider that refuses — the child exits before it is ready, e.g. `No conversation found with session ID: <id>` — fails this call with error resume_rejected carrying provider_text and the failed run_uuid (its output stays in get_record_runs); it is never turned into a silent fresh start. error program_missing = the agent's program did not exist (it may be updating; try again in a moment). error no_session = nothing saved to resume (use start_record); resume_unavailable = running already, not an agent, tool gone or no resume command.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -628,7 +628,7 @@
           "type": "string"
         },
         "session_id": {
-          "description": "A specific session to continue (from a run's `session.session_id` in get_record_runs). Default: the last run's saved session.",
+          "description": "A specific session to continue (from a run's `session.session_id` in get_record_runs). Default: the newest session any of the record's runs had.",
           "type": "string"
         }
       },

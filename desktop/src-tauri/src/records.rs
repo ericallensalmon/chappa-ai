@@ -35,7 +35,9 @@
 //! replayed here — and watches the start: a child that exits before it is
 //! ready was refused by the provider, and the caller gets that refusal (with
 //! the provider's own words) as a typed failure, never a fresh session
-//! dressed up as a resume.
+//! dressed up as a resume. The session continued is the newest one any of
+//! the record's runs had (`session_to_resume`): a start that failed before
+//! the agent was up never hides the conversation of the run before it.
 //!
 //! **Summaries.** A process says what its run was about — `OSC
 //! 777;summary;<text>` printed by the process, or `set_summary` over the
@@ -49,14 +51,16 @@
 //! `workspace.rs` directly while they hold their own lock (they cannot call
 //! back in here), and they hold a [`RunLedger`] for the ledger half.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use std::time::{Duration, Instant};
 
 use project_model::records::{
-    AgentRecord, AgentRecordPatch, JobRecord, RecordKind, Run, RunHead, RunUpdate, Session,
-    SessionSource, StoredRecord, SummarySource, TailKind, TerminalRecord, RUNS_RETAINED,
+    session_to_resume, AgentRecord, AgentRecordPatch, JobRecord, RecordKind, Run, RunHead,
+    RunUpdate, SavedSession, Session, SessionSource, StoredRecord, SummarySource, TailKind,
+    TerminalRecord, RUNS_RETAINED,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -175,7 +179,8 @@ impl RunLedger {
     }
 
     /// Insert a run's row and prune the record to its newest
-    /// [`RUNS_RETAINED`] runs.
+    /// [`RUNS_RETAINED`] runs, plus the run whose session a resume would
+    /// continue: a streak of failed starts must not push it out.
     pub fn insert(
         &self,
         record_id: &str,
@@ -205,13 +210,37 @@ impl RunLedger {
                     run.session.as_ref().and_then(|s| serde_json::to_string(s).ok()),
                 ],
             )?;
+            // Without the new run: a resume that just began holds an id it
+            // may yet be refused.
+            let keep = session_to_resume(
+                saved_sessions(tx, Some(record_id))?
+                    .into_iter()
+                    .map(|(_, saved)| saved)
+                    .filter(|saved| saved.run_uuid != run.run_uuid),
+            )
+            .map(|saved| saved.run_uuid);
             tx.execute(
-                "DELETE FROM runs WHERE record_id = ?1 AND run_uuid NOT IN (
+                "DELETE FROM runs WHERE record_id = ?1 AND run_uuid IS NOT ?3 AND run_uuid NOT IN (
                     SELECT run_uuid FROM runs WHERE record_id = ?1
                     ORDER BY started_at_ms DESC, rowid DESC LIMIT ?2)",
-                rusqlite::params![record_id, RUNS_RETAINED as i64],
+                rusqlite::params![record_id, RUNS_RETAINED as i64, keep],
             )?;
             Ok(())
+        })
+    }
+
+    /// The sessions runs saved, newest run first, by record: one record's,
+    /// or every record's.
+    pub fn sessions(
+        &self,
+        record_id: Option<&str>,
+    ) -> Result<HashMap<String, Vec<SavedSession>>, CoordError> {
+        self.coord.with_tx(|tx| {
+            let mut out: HashMap<String, Vec<SavedSession>> = HashMap::new();
+            for (record_id, saved) in saved_sessions(tx, record_id)? {
+                out.entry(record_id).or_default().push(saved);
+            }
+            Ok(out)
         })
     }
 
@@ -309,7 +338,7 @@ impl RunLedger {
                 let summary: Option<String> = r.get(8)?;
                 let session: Option<String> = r.get(9)?;
                 let summary_source: Option<String> = r.get(10)?;
-                Ok(Run {
+                let mut run = Run {
                     run_uuid: r.get(0)?,
                     status: parse_status(&status),
                     started_at_ms: r.get::<_, i64>(2)? as u64,
@@ -324,7 +353,10 @@ impl RunLedger {
                     stopped_by: None,
                     title: None,
                     interrupted: false,
-                })
+                    program_missing: false,
+                };
+                run.program_missing = run.program_was_missing();
+                Ok(run)
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
         })
@@ -343,6 +375,33 @@ impl RunLedger {
             Ok(total)
         })
     }
+}
+
+/// The saved sessions of one record's runs (or of every record's), newest
+/// run first. A stored session this build cannot read is skipped.
+fn saved_sessions(
+    tx: &rusqlite::Transaction<'_>,
+    record_id: Option<&str>,
+) -> rusqlite::Result<Vec<(String, SavedSession)>> {
+    let mut stmt = tx.prepare(
+        "SELECT record_id, run_uuid, started_at_ms, ended_at_ms, session FROM runs
+         WHERE session IS NOT NULL AND (?1 IS NULL OR record_id = ?1)
+         ORDER BY started_at_ms DESC, rowid DESC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![record_id], |r| {
+        let session: String = r.get(4)?;
+        let Ok(session) = serde_json::from_str::<Session>(&session) else {
+            return Ok(None);
+        };
+        let saved = SavedSession {
+            run_uuid: r.get(1)?,
+            started_at_ms: r.get::<_, i64>(2)? as u64,
+            ended_at_ms: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+            session,
+        };
+        Ok(Some((r.get::<_, String>(0)?, saved)))
+    })?;
+    rows.filter_map(Result::transpose).collect()
 }
 
 fn parse_status(s: &str) -> ProcessStatus {
@@ -436,7 +495,7 @@ pub enum ResumeCheck {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResumeFailure {
-    /// The record's last run (or the named run) has no saved session.
+    /// None of the record's runs saved a session.
     NoSession {
         record_id: String,
         message: String,
@@ -450,6 +509,18 @@ pub enum ResumeFailure {
         term_id: TermId,
         exit_code: Option<i32>,
         provider_text: String,
+        message: String,
+    },
+    /// The agent's program, or the file its launcher script names, did not
+    /// exist: nothing was asked of the provider, so trying again in a
+    /// moment is right (an agent that updates itself is gone for a few
+    /// seconds). The run and terminal are absent when none was started.
+    ProgramMissing {
+        record_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_uuid: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        term_id: Option<TermId>,
         message: String,
     },
     /// Not an agent, no tool, no resume command, already running.
@@ -471,6 +542,7 @@ impl ResumeFailure {
         match self {
             ResumeFailure::NoSession { .. }
             | ResumeFailure::Rejected { .. }
+            | ResumeFailure::ProgramMissing { .. }
             | ResumeFailure::Unavailable { .. } => 409,
             ResumeFailure::NotFound { .. } => 404,
             ResumeFailure::Internal { .. } => 500,
@@ -481,6 +553,7 @@ impl ResumeFailure {
         match self {
             ResumeFailure::NoSession { .. } => "no_session",
             ResumeFailure::Rejected { .. } => "resume_rejected",
+            ResumeFailure::ProgramMissing { .. } => "program_missing",
             ResumeFailure::Unavailable { .. } => "resume_unavailable",
             ResumeFailure::NotFound { .. } => "not_found",
             ResumeFailure::Internal { .. } => "internal",
@@ -491,6 +564,7 @@ impl ResumeFailure {
         match self {
             ResumeFailure::NoSession { message, .. }
             | ResumeFailure::Rejected { message, .. }
+            | ResumeFailure::ProgramMissing { message, .. }
             | ResumeFailure::Unavailable { message, .. }
             | ResumeFailure::NotFound { message, .. }
             | ResumeFailure::Internal { message } => message,
@@ -525,6 +599,27 @@ impl From<RecordError> for ResumeFailure {
     }
 }
 
+/// What a start says when the agent's program did not exist.
+pub const PROGRAM_MISSING_MESSAGE: &str =
+    "The agent's program was not found; it may be updating. Try again in a moment.";
+
+/// Whether a spawn error says the program does not exist (as opposed to one
+/// that exists and would not start).
+fn spawn_found_no_program(error: &str) -> bool {
+    let windows = error.contains("CreateProcessW")
+        && (error.contains("(os error 2)") || error.contains("(os error 3)"));
+    let unix = error.contains("Unable to spawn")
+        && !error.contains("not executable")
+        && [
+            "because it does not exist",
+            "because it doesn't exist",
+            "No viable candidates found in PATH",
+        ]
+        .iter()
+        .any(|words| error.contains(words));
+    windows || unix
+}
+
 /// How long a resume watches a child that prints nothing at all before
 /// counting it as accepted ([`ResumeCheck::Silent`]).
 const RESUME_SILENT_MS: u64 = 5_000;
@@ -556,6 +651,9 @@ pub struct RecordDto {
     pub status: ProcessStatus,
     pub term_id: Option<TermId>,
     pub last_run: Option<RunHead>,
+    /// The session a resume would continue and the run it is from, which is
+    /// not always the last one. Agents only.
+    pub resume_session: Option<SavedSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -702,10 +800,32 @@ impl Records {
 
     /// The frontend's record list: every record with its live binding.
     pub fn list(&self, registry: &Registry) -> Vec<RecordDto> {
+        let mut sessions = self.ledger_sessions(None);
         self.all()
             .into_iter()
-            .map(|(scope, record)| record_dto(registry, scope, record))
+            .map(|(scope, record)| {
+                let ledger = sessions.remove(&record.record_id).unwrap_or_default();
+                record_dto(registry, scope, record, ledger)
+            })
             .collect()
+    }
+
+    /// [`RunLedger::sessions`], empty when the ledger cannot be read: the
+    /// stored heads still say what the last runs saved.
+    fn ledger_sessions(&self, record_id: Option<&str>) -> HashMap<String, Vec<SavedSession>> {
+        self.parts().ledger.sessions(record_id).unwrap_or_else(|e| {
+            log::warn!("[records] saved sessions not read: {e}");
+            HashMap::new()
+        })
+    }
+
+    /// The session a resume of `record` continues.
+    fn saved_session(&self, record: &StoredRecord) -> Option<SavedSession> {
+        let ledger = self
+            .ledger_sessions(Some(&record.record_id))
+            .remove(&record.record_id)
+            .unwrap_or_default();
+        saved_session_of(record, ledger)
     }
 
     /// Store a new agent record in its scope.
@@ -1009,7 +1129,11 @@ impl Records {
         let (scope, record) = self
             .get(record_id)
             .ok_or_else(|| RecordError::NotFound(format!("no such record: {record_id}")))?;
-        Ok(record_dto(registry, scope, record))
+        let ledger = self
+            .ledger_sessions(Some(record_id))
+            .remove(record_id)
+            .unwrap_or_default();
+        Ok(record_dto(registry, scope, record, ledger))
     }
 
     /// Start a fresh run of a stopped record: a new terminal, a new run
@@ -1103,6 +1227,9 @@ impl Records {
                 let resp = spawn_agent_with(ctx, req, sink, on_notify).map_err(|e| {
                     if crate::data_safety::is_refusal(&e) {
                         RecordError::Unavailable(e)
+                    } else if spawn_found_no_program(&e) {
+                        log::warn!("[records] start of {record_id}: {e}");
+                        RecordError::Unavailable(PROGRAM_MISSING_MESSAGE.into())
                     } else {
                         RecordError::Internal(e)
                     }
@@ -1310,7 +1437,7 @@ impl RunRecorder for Records {
 
 impl Records {
     /// Resume an agent record: start it again with the PROVIDER continuing
-    /// `session_id` (default: the last run's saved session), then watch the
+    /// `session_id` (default: the newest session its runs had), then watch the
     /// start. The agent comes back with its complete prior conversation —
     /// nothing is replayed from here. A record with nothing to resume
     /// answers [`ResumeFailure::NoSession`] so the caller can fall through to
@@ -1338,17 +1465,14 @@ impl Records {
                 ),
             });
         }
+        let saved = self.saved_session(&record);
         let agent = record.agent.ok_or_else(|| ResumeFailure::Internal {
             message: "agent record without its facts".into(),
         })?;
         let session_id = match session_id.filter(|id| !id.trim().is_empty()) {
             Some(id) => id,
-            None => match record
-                .last_run
-                .as_ref()
-                .and_then(|run| run.session.as_ref())
-            {
-                Some(session) => session.session_id.clone(),
+            None => match saved {
+                Some(saved) => saved.session.session_id,
                 None => {
                     return Err(ResumeFailure::NoSession {
                         record_id: rid(),
@@ -1432,6 +1556,14 @@ impl Records {
                     record_id: rid(),
                     message: e,
                 }
+            } else if spawn_found_no_program(&e) {
+                log::warn!("[records] resume of {record_id}: {e}");
+                ResumeFailure::ProgramMissing {
+                    record_id: rid(),
+                    run_uuid: None,
+                    term_id: None,
+                    message: PROGRAM_MISSING_MESSAGE.into(),
+                }
             } else {
                 ResumeFailure::Internal { message: e }
             }
@@ -1484,6 +1616,14 @@ impl Records {
                         _ => std::thread::sleep(Duration::from_millis(25)),
                     }
                 };
+                if run.as_ref().is_some_and(Run::program_was_missing) {
+                    return Err(ResumeFailure::ProgramMissing {
+                        record_id: rid(),
+                        run_uuid: Some(run_uuid),
+                        term_id: Some(term_id),
+                        message: PROGRAM_MISSING_MESSAGE.into(),
+                    });
+                }
                 let exit_code = run.as_ref().and_then(|r| r.exit_code);
                 let provider_text = run
                     .as_ref()
@@ -1586,9 +1726,32 @@ fn rejection_text(tail: &[Value]) -> String {
     lines.join("\n")
 }
 
+/// The session a resume of `record` continues, from its stored last run and
+/// the sessions the ledger holds for it. The stored head speaks for its own
+/// run; the ledger does when the head holds none.
+fn saved_session_of(record: &StoredRecord, ledger: Vec<SavedSession>) -> Option<SavedSession> {
+    let head = record.last_run.as_ref().and_then(SavedSession::of);
+    let head_run = head.as_ref().map(|saved| saved.run_uuid.clone());
+    session_to_resume(
+        head.into_iter().chain(
+            ledger
+                .into_iter()
+                .filter(|saved| Some(&saved.run_uuid) != head_run.as_ref()),
+        ),
+    )
+}
+
 /// One record's DTO: the live binding wins over the stored head while a
-/// terminal is attached.
-fn record_dto(registry: &Registry, scope: Scope, record: StoredRecord) -> RecordDto {
+/// terminal is attached. `ledger` = the sessions its runs saved.
+fn record_dto(
+    registry: &Registry,
+    scope: Scope,
+    record: StoredRecord,
+    ledger: Vec<SavedSession>,
+) -> RecordDto {
+    let resume_session = (record.kind == RecordKind::Agent)
+        .then(|| saved_session_of(&record, ledger))
+        .flatten();
     let live = registry.term_of_record(&record.record_id);
     let (status, term_id, last_run) = match live {
         Some((term_id, head)) => (head.status, Some(term_id), Some(head)),
@@ -1610,6 +1773,7 @@ fn record_dto(registry: &Registry, scope: Scope, record: StoredRecord) -> Record
         status,
         term_id,
         last_run,
+        resume_session,
         agent: record.agent.map(|a| AgentFacts {
             tool_id: a.tool_id,
             parent_record_id: a.parent_record_id,
@@ -1641,7 +1805,7 @@ fn record_dto(registry: &Registry, scope: Scope, record: StoredRecord) -> Record
 
 impl Records {
     /// The sessions agent record `record_id`'s tool keeps for the folder the
-    /// agent works in, with the id its last run saved: what the choice of a
+    /// agent works in, with the id a resume would continue: what the choice of a
     /// session to continue is made from when that id is missing or is not
     /// among them. `home` is the person's home folder.
     pub fn agent_sessions(
@@ -1653,14 +1817,12 @@ impl Records {
         let (scope, record) = self
             .get(record_id)
             .ok_or_else(|| RecordError::NotFound(format!("no such record: {record_id}")))?;
+        let saved = self
+            .saved_session(&record)
+            .map(|saved| saved.session.session_id);
         let agent = record
             .agent
             .ok_or_else(|| RecordError::Invalid(format!("not an agent record: {record_id}")))?;
-        let saved = record
-            .last_run
-            .as_ref()
-            .and_then(|run| run.session.as_ref())
-            .map(|s| s.session_id.clone());
         let unlisted = AgentSessionsDto {
             listable: false,
             sessions: Vec::new(),
@@ -1992,8 +2154,8 @@ command line; anything else is dropped, and a stored id of another shape is refu
 goes through the run-uuid rule; a change broadcasts `term://session {term_id, record_id, \
 run_uuid, session}`. Only the id is stored, never a transcript — whether the conversation can be \
 picked up again depends on the provider's own history.\n\n\
-`POST /records/{record_id}/resume` (`session_id?`, default the last run's saved session) starts an \
-agent record again with the PROVIDER continuing that session, so the agent comes back with its \
+`POST /records/{record_id}/resume` (`session_id?`, default the newest session any of the record's runs \
+had — a start that failed before the agent was up hides nothing) starts an agent record again with the PROVIDER continuing that session, so the agent comes back with its \
 complete prior conversation; nothing is replayed from here. The tool's `resume_argv` (`{session_id}` \
 substituted; claude `--resume=<id>`, opencode `-s <id>`) goes before the tool's own args — after \
 the machine-mode flags for a json tool; a per-turn json CLI is continued through its adapter instead. \
@@ -2003,7 +2165,9 @@ answering `{record_id, kind, term_id, run_uuid, session_id, check: quiet | ready
 exits before it is ready was REFUSED by the provider: 409 `{error: resume_rejected, record_id, \
 run_uuid, term_id, exit_code, provider_text, message}` with the provider's own words (the last lines \
 of the failed run's tail, e.g. claude's `No conversation found with session ID: <id>`), and the \
-failed run stays readable in the ledger — never a fresh session passed off as a resume. A record \
+failed run stays readable in the ledger — never a fresh session passed off as a resume. When the \
+program itself (or the file its launcher script names) did not exist, nothing was refused: 409 \
+`{error: program_missing, message}`, worth trying again in a moment. A record \
 with nothing to resume answers 409 `{error: no_session}`; a running record, a non-agent, a missing \
 tool or an empty `resume_argv` answer 409 `{error: resume_unavailable}`.\n\n\
 **Run summaries.** `last_run.summary` is what the process itself said its run was about — \

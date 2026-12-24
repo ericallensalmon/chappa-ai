@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import type * as ipc from "./ipc";
 import {
   FrozenStrip,
+  PROGRAM_MISSING_TEXT,
   RecordPane,
   formatAgo,
   formatDuration,
@@ -11,6 +13,7 @@ import {
   recordView,
   runSummary,
   summaryStripText,
+  type PaneRun,
   type RecordPaneKind,
 } from "./record_pane";
 
@@ -123,6 +126,41 @@ describe("recordView", () => {
       sessionTitle: null,
       summary: null,
       origin: null,
+    });
+  });
+
+  describe("the session on offer when the last run has none of its own", () => {
+    const session = (id: string, source: "announced" | "resume") => ({ provider: "claude", session_id: id, captured_at_ms: 5, source });
+    const saved = { run_uuid: "r1", started_at_ms: NOW - 200_000, ended_at_ms: NOW - 120_000, session: session("kept-aaaa", "announced") };
+    const failed = { run_uuid: "r2", status: "failed", started_at_ms: NOW - 60_000, ended_at_ms: NOW - 59_000, exit_code: 1 };
+    const card = (lastRun: PaneRun, savedSession: ipc.SavedSessionDto | null = saved) =>
+      recordView({ kind: "agent", name: "claude", lastRun, savedSession, canResume: true, captures: true }, NOW);
+
+    it("a failed start keeps Resume, and the line says which run the session is from", () => {
+      const view = card(failed);
+      expect(view.actions.map((a) => a.id)).toEqual(["resume", "start"]);
+      expect(view.session).toBe("Session saved · claude · …aaaa · from the run that ended 2 min ago");
+      expect(view.sessionTitle).toBe("kept-aaaa");
+      expect(card(failed, null).session).toBe("Resume unavailable (no session id seen)");
+    });
+
+    it("a refused resume of another id does not replace it; one that ran on, or a new session, does", () => {
+      const asked = { ...failed, session: session("asked-bbbb", "resume") };
+      expect(card(asked).sessionTitle).toBe("kept-aaaa");
+      expect(card(asked, null).sessionTitle).toBe("asked-bbbb");
+      expect(card({ ...asked, ended_at_ms: NOW - 40_000 }).sessionTitle).toBe("asked-bbbb");
+      const fresh = card({ ...failed, session: session("new-cccc", "announced") });
+      expect(fresh.session).toBe("Session saved · claude · …cccc");
+    });
+
+    it("a start that found no program says so, for an agent only", () => {
+      const gone = { ...failed, program_missing: true };
+      expect(card(gone).problem).toBe(PROGRAM_MISSING_TEXT);
+      expect(card(failed).problem).toBeUndefined();
+      expect(recordView({ kind: "command", name: "x", lastRun: gone }, NOW).problem).toBeUndefined();
+      expect(frozenStripText({ status: "failed", exitCode: 1, endedAtMs: null, problem: PROGRAM_MISSING_TEXT }, NOW)).toBe(
+        `failed · code 1 · ${PROGRAM_MISSING_TEXT}`,
+      );
     });
   });
 

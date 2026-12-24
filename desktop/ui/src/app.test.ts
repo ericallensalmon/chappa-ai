@@ -7750,6 +7750,111 @@ describe("App record rows and the record pane", () => {
     root.remove();
   });
 
+  /** A record whose last run failed at once, with an older run's session. */
+  function hiddenSession(over: Partial<ipc.RunHeadDto> = {}): ipc.RecordDto {
+    const base = agentRecord();
+    return {
+      ...base,
+      last_run: { ...base.last_run!, run_uuid: "r2", status: "failed", exit_code: 1, started_at_ms: 100_000, ended_at_ms: 101_000, ...over },
+      resume_session: {
+        run_uuid: "r1",
+        started_at_ms: 1000,
+        ended_at_ms: 61_000,
+        session: { provider: "claude", session_id: "abcd1234wxyz", captured_at_ms: 5, source: "announced" },
+      },
+    };
+  }
+  const cardActions = (root: HTMLElement) =>
+    [...root.querySelectorAll<HTMLButtonElement>(".chappa-record-action")].map((b) => b.dataset.action);
+  const clickResume = (root: HTMLElement) =>
+    root.querySelector<HTMLButtonElement>(".chappa-record-action[data-action=resume]")!.click();
+
+  it("after a refused resume the card keeps Resume beside Start, and its session line", async () => {
+    const { api, root, app } = await mounted([hiddenSession()], { tools: [resumableTool()] });
+    recordRows(root)[0].click();
+    await FLUSH();
+    const line = "Session saved · claude · …wxyz · from the run that ended 2 min ago";
+    expect(root.querySelector(".chappa-record-session")?.textContent).toBe(line);
+    vi.mocked(api.resumeRecord).mockRejectedValueOnce({
+      kind: "resume_rejected",
+      record_id: "a1",
+      run_uuid: "r3",
+      term_id: 9,
+      exit_code: 1,
+      provider_text: "refused",
+      message: "refused",
+    });
+    // The refused run, as the card reads it back.
+    vi.mocked(api.getRecordRuns).mockResolvedValue([
+      {
+        run_uuid: "r3",
+        status: "failed",
+        started_at_ms: 170_000,
+        ended_at_ms: 171_000,
+        exit_code: 1,
+        tail_kind: "text",
+        tail: ["refused"],
+        session: { provider: "claude", session_id: "abcd1234wxyz", captured_at_ms: 6, source: "resume", resumed_from: "abcd1234wxyz" },
+      },
+    ]);
+    clickResume(root);
+    for (let i = 0; i < 4; i++) await FLUSH();
+    expect(root.querySelector(".chappa-record-failure")?.textContent).toBe("Resume failed: refused");
+    expect(root.querySelector(".chappa-record-session")?.textContent).toBe(line);
+    expect(cardActions(root)).toEqual(["resume", "start"]);
+    // What the provider refused is never tried again by itself.
+    expect(api.resumeRecord).toHaveBeenCalledTimes(1);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the card is headed by the agent's name whatever title was left; the row skips only a program's path", async () => {
+    for (const [title, label] of [
+      ["C:\\WINDOWS\\system32\\cmd.exe", "claude"],
+      ["Fixing the parser", "Fixing the parser"],
+    ]) {
+      const { root, app } = await mounted([hiddenSession({ title })], { tools: [resumableTool()] });
+      recordRows(root)[0].click();
+      await FLUSH();
+      expect(root.querySelector(".chappa-record-title")?.textContent).toBe("claude is stopped");
+      expect(recordRows(root)[0].querySelector(".chappa-rail-name")?.textContent).toBe(label);
+      panelDispose(app);
+      root.remove();
+    }
+  });
+
+  it("the card's session line and actions follow the run it reads back", async () => {
+    const { api, root, app } = await mounted([agentRecord()], { tools: [resumableTool()] });
+    vi.mocked(api.listRecords).mockResolvedValue([hiddenSession()]);
+    vi.mocked(api.getRecordRuns).mockResolvedValue([
+      { run_uuid: "r2", status: "failed", started_at_ms: 100_000, ended_at_ms: 101_000, exit_code: 1, tail_kind: "text", tail: [], program_missing: true },
+    ]);
+    recordRows(root)[0].click();
+    expect(cardActions(root)).toEqual(["start"]);
+    for (let i = 0; i < 2; i++) await FLUSH();
+    expect(cardActions(root)).toEqual(["resume", "start"]);
+    expect(root.querySelector(".chappa-record-session")?.textContent).toContain("…wxyz");
+    expect(root.querySelector(".chappa-record-failure")?.textContent).toContain("program was not found");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("a resume that found no program says so and is tried once more by itself, not twice", async () => {
+    const { api, root, app } = await mounted([hiddenSession()], { tools: [resumableTool()], app: { programRetryMs: 1 } });
+    vi.mocked(api.resumeRecord).mockRejectedValue({ kind: "program_missing", record_id: "a1", message: "not found, may be updating" });
+    recordRows(root)[0].click();
+    await FLUSH();
+    clickResume(root);
+    await vi.waitFor(() => expect(api.resumeRecord).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(api.resumeRecord).toHaveBeenCalledTimes(2);
+    expect(api.startRecord).not.toHaveBeenCalled();
+    expect(root.querySelector(".chappa-record-failure")?.textContent).toBe("not found, may be updating");
+    expect(cardActions(root)).toEqual(["resume", "start"]);
+    panelDispose(app);
+    root.remove();
+  });
+
   /** A record whose last run the app's quit cut off, with its own id. */
   function cutOff(id: string, name: string, over: Partial<ipc.RunHeadDto> = {}): ipc.RecordDto {
     const base = resumableRecord();
@@ -8692,6 +8797,13 @@ describe("App record rows and the record pane", () => {
       expect(api.resumeRecord).toHaveBeenCalledTimes(1);
       expect(vi.mocked(api.resumeRecord).mock.calls[0][0]).toBe("a1");
       expect(api.startRecord).not.toHaveBeenCalled();
+      teardown(app, root);
+    });
+
+    it("a failed last run leaves the menu's Resume on the session before it", async () => {
+      const { root, app } = await mounted([hiddenSession()], { tools: [resumableTool()] });
+      rightClick(recordRows(root)[0]);
+      expect(menuItems(root).slice(0, 3)).toEqual(["Start", "Resume last session (wxyz)", "---"]);
       teardown(app, root);
     });
 
