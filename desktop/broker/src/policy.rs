@@ -350,7 +350,7 @@ impl Service {
             return Err(format!("{name}: a service needs http:, cli: or git:"));
         }
         if let Some(h) = &def.http {
-            crate::http::check_base(&h.base).map_err(|e| format!("{name}: {e}"))?;
+            crate::http::check_service_base(&h.base).map_err(|e| format!("{name}: {e}"))?;
             if h.auth == Auth::Header && !h.header.as_deref().is_some_and(check_header_name) {
                 return Err(format!("{name}: auth: header needs a header name"));
             }

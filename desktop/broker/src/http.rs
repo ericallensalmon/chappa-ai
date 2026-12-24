@@ -135,13 +135,32 @@ pub fn guard_builder(builder: ureq::AgentBuilder, url: &Url) -> ureq::AgentBuild
     }
 }
 
-/// Check a declared base URL.
+/// Check a base URL: `https://`, or plain `http://` only to this machine.
+/// What every token-carrying base outside the broker's own services uses
+/// (a forge's API, for one): it has no per-service plain-http setting.
 pub fn check_base(base: &str) -> Result<Url, String> {
+    check(base, false)
+}
+
+/// Check a broker service's declared base: as [`check_base`], and plain
+/// http to a name or a private address too. Such a base carries nothing
+/// until the person allows that service that host and port (the engine
+/// refuses the call), and connects only to private addresses.
+pub fn check_service_base(base: &str) -> Result<Url, String> {
+    check(base, true)
+}
+
+fn check(base: &str, network: bool) -> Result<Url, String> {
     let url = Url::parse(base).map_err(|e| format!("`{base}` is not a URL: {e}"))?;
     let host = url.host().ok_or_else(|| format!("`{base}` has no host"))?;
     match url.scheme() {
         "https" => {}
         "http" if is_loopback_host(&host) => {}
+        "http" if !network => {
+            return Err(format!(
+                "`{base}`: plain http is allowed only to this machine; use https"
+            ))
+        }
         // A name is looked up, and judged, for every request.
         "http" if matches!(host, url::Host::Domain(_)) => {}
         "http" => {
@@ -181,7 +200,7 @@ pub fn origin_of(base: &str) -> Option<String> {
 /// The full URL of `call` under `base`, checked to stay on the base's
 /// origin and under its path.
 pub fn request_url(base: &str, call: &Call) -> Result<Url, String> {
-    let base_url = check_base(base)?;
+    let base_url = check_service_base(base)?;
     let path = call.http_path().ok_or("not an HTTP call")?;
     let prefix = base_url.path().trim_end_matches('/');
     let full = format!(
@@ -436,15 +455,20 @@ mod tests {
 
     #[test]
     fn a_base_is_https_loopback_or_network_http_without_credentials() {
-        assert!(check_base("https://example.com/org").is_ok());
-        assert!(check_base("http://127.0.0.1:9000").is_ok());
-        assert!(check_base("http://localhost:9000/x").is_ok());
-        assert!(check_base("http://[::1]:9000").is_ok());
+        assert!(check_service_base("https://example.com/org").is_ok());
+        assert!(check_service_base("http://127.0.0.1:9000").is_ok());
+        assert!(check_service_base("http://localhost:9000/x").is_ok());
+        assert!(check_service_base("http://[::1]:9000").is_ok());
         // Accepted as written; sent only once the person allows it, and
         // only while it is on a private network.
-        assert!(check_base("http://192.168.1.20:3000").is_ok());
-        assert!(check_base("http://[fd00::1]:3000").is_ok());
-        assert!(check_base("http://forge.example.test").is_ok());
+        assert!(check_service_base("http://192.168.1.20:3000").is_ok());
+        assert!(check_service_base("http://[fd00::1]:3000").is_ok());
+        assert!(check_service_base("http://forge.example.test").is_ok());
+        // Outside the broker's services, plain http is this machine only.
+        assert!(check_base("http://127.0.0.1:9000").is_ok());
+        for bad in ["http://192.168.1.20:3000", "http://forge.example.test"] {
+            assert!(check_base(bad).is_err(), "{bad}");
+        }
         for bad in [
             "http://192.0.2.7",
             "http://8.8.8.8:80",
@@ -457,7 +481,7 @@ mod tests {
             "https://example.com/#x",
             "not a url",
         ] {
-            assert!(check_base(bad).is_err(), "{bad}");
+            assert!(check_service_base(bad).is_err(), "{bad}");
         }
     }
 

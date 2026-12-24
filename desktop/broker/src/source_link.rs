@@ -244,13 +244,15 @@ impl SourceLink<'_> {
                 .services
                 .iter()
                 .map(|name| match self.broker.service_info(caller.actor.project, name) {
-                    Some(info) => json!({
-                        "name": name,
-                        "base": info.base,
-                        "tokenSet": info.token_set,
-                        "networkHost": info.network_host,
-                        "networkAllowed": info.network_allowed,
-                    }),
+                    Some(info) => {
+                        let mut entry =
+                            json!({"name": name, "base": info.base, "tokenSet": info.token_set});
+                        if let Some(host) = &info.network_host {
+                            entry["networkHost"] = json!(host);
+                            entry["networkAllowed"] = json!(info.network_allowed);
+                        }
+                        entry
+                    }
                     None => json!({"name": name, "problem": format!(
                         "no service `{name}` is declared for this source (in its project's trusted file, or in your own services)"
                     )}),
