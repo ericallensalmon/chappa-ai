@@ -91,6 +91,7 @@ async function setup() {
     server,
     service: service.name,
     tokenSet: service.tokenSet,
+    plainHttp: service.plainHttp ?? null,
     link: { base: serviceBase(link, service.name), secret: link.secret, service: service.name },
   };
 }
@@ -137,10 +138,20 @@ const TOKEN_FILE = config?.token
   ? "Any program running as you can read that file, and it travels with backups and folder sync. Keep the token in the app's keychain instead: give the server a credential broker service, set its token in Settings ▸ Credentials, declare `service:<name>` under the source's needs and take the token out of the file."
   : null;
 
+const HTTPS_POSTURE = "The right setup is https on the server, with a certificate this computer trusts; plain http is a stopgap until then.";
+
 function notices() {
   if (configError) return [{ id: "settings", level: "error", title: "The Forgejo source is not set up", detail: configError }];
   const out = [];
-  if (EXPOSED) out.push({ id: "plain-http", level: "warn", title: "The server is reached over plain http", detail: `${EXPOSED}.` });
+  if (EXPOSED) out.push({ id: "plain-http", level: "warn", title: "The server is reached over plain http", detail: `${EXPOSED}. ${HTTPS_POSTURE}` });
+  if (config?.plainHttp && !config.plainHttp.allowed) {
+    out.push({
+      id: "plain-http-off",
+      level: "error",
+      title: `Plain http to ${config.plainHttp.host} is off for the service ${config.service}`,
+      detail: `The app sends nothing there, so nothing is shown. ${HTTPS_POSTURE} As a stopgap, allow plain http for the service in Settings ▸ Credentials, with your security key.`,
+    });
+  }
   if (TOKEN_FILE) out.push({ id: "token-file", level: "info", title: "The access token is read from a settings file", detail: TOKEN_FILE });
   if (config?.link && !config.tokenSet) {
     out.push({ id: "no-token", level: "warn", title: `No access token is set for the service ${config.service}`, detail: `Set it in Settings ▸ Credentials; until then the server is asked without one.` });

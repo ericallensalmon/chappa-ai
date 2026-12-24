@@ -1009,6 +1009,13 @@ describe("drawing a source prompt", () => {
     );
     expect(folder.join(" ")).toContain("It can call the service a and the service b through the app's credential broker");
     expect(holdSentences(sourceDto(), trustDto()).join(" ")).not.toContain("credential broker");
+    expect(node.join(" ")).not.toContain("plain http");
+    const lan = holdSentences(
+      sourceDto(),
+      trustDto({ hold: { ...hold0, needs: ["service:forge"], plainHttp: ["forge 192.168.1.20:3000"] } }),
+    ).join(" ");
+    expect(lan).toContain("The service forge reaches 192.168.1.20:3000 over plain http: its token travels unencrypted");
+    expect(lan).toContain("The right setup is https on the server");
   });
 
   it("names the build output a folder trust leaves out", () => {

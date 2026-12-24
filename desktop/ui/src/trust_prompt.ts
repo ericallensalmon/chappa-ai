@@ -806,8 +806,13 @@ export function holdSentences(source: ipc.SourceDto, trust: ipc.SourceTrustDto):
 function serviceSentences(h: ipc.SourceHoldDto): string[] {
   const services = h.needs.filter((n) => n.startsWith("service:")).map((n) => n.slice("service:".length));
   if (!services.length) return [];
+  const plain = (h.plainHttp ?? []).map((entry) => {
+    const [service, host] = entry.split(" ");
+    return `The service ${service} reaches ${host} over plain http: its token travels unencrypted, and anyone on that network can read it and change the replies. The right setup is https on the server, with a certificate this computer trusts; until plain http is allowed for the service in Settings ▸ Credentials, nothing is sent there.`;
+  });
   return [
     `It can call ${joinNames(services.map((s) => `the service ${s}`))} through the app's credential broker, under that service's rules: the app adds the token, which the source never receives.`,
+    ...plain,
   ];
 }
 

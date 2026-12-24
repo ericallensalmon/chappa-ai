@@ -1,8 +1,14 @@
 //! The HTTP transport: one request to the service's declared base, with its
 //! token, and nothing else.
 //!
-//! - The base is `https://` (plain `http://` only to a loopback host, where
-//!   nothing crosses a network) without credentials, query or fragment.
+//! - The base is `https://` without credentials, query or fragment. Plain
+//!   `http://` goes to a loopback host, where nothing crosses a network, or,
+//!   as a stopgap the person turns on per service with their security key,
+//!   to one exact host and port on their own network ([`network_key`]): the
+//!   engine refuses such a call unless that is allowed, and the connection
+//!   then goes only to addresses on a private network, looked up again for
+//!   every request ([`PrivateOnly`]), so a name that moves to a public
+//!   address carries nothing there. The right setup is https on the server.
 //! - The request URL is the base plus the matched path: built from the
 //!   checked segments, then parsed again and compared with the base's
 //!   scheme, host and port, so no path can carry the token elsewhere.
@@ -20,6 +26,7 @@
 //!   through a proxy. Without `HTTPS_PROXY` the broker connects directly.
 
 use std::io::Read as _;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use url::Url;
@@ -43,6 +50,91 @@ fn is_loopback_host(host: &url::Host<&str>) -> bool {
     }
 }
 
+/// An address on a private network (`10.0.0.0/8`, `172.16.0.0/12`,
+/// `192.168.0.0/16`, `fc00::/7`, and the IPv4 ones written inside IPv6).
+/// Link-local and carrier-shared ranges are not: a cloud machine's metadata
+/// service and other people's machines answer there.
+pub fn is_own_network(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_private(),
+            None => (v6.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+fn is_loopback_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// The `host:port` a plain-http `url` reaches on the person's network (the
+/// port written out, 80 when left out), or `None` for https and for this
+/// machine. What the person allows, per service, with their key.
+pub fn network_key(url: &Url) -> Option<String> {
+    if url.scheme() != "http" || url.host().is_none_or(|h| is_loopback_host(&h)) {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(format!("{host}:{}", url.port().unwrap_or(80)))
+}
+
+/// [`network_key`] of a base as written (none when it is not a URL).
+pub fn network_key_of(base: &str) -> Option<String> {
+    Url::parse(base).ok().as_ref().and_then(network_key)
+}
+
+/// What a plain-http connection may go to: every address `netloc` has, when
+/// each is on a private network (or this machine). One public address
+/// among them refuses the connection, so a name pointed elsewhere since it
+/// was allowed carries nothing there.
+pub fn private_only(netloc: &str, addrs: Vec<SocketAddr>) -> std::io::Result<Vec<SocketAddr>> {
+    let refuse = |why: String| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            why,
+        ))
+    };
+    if addrs.is_empty() {
+        return refuse(format!("{netloc} has no address"));
+    }
+    if let Some(a) = addrs
+        .iter()
+        .find(|a| !(is_own_network(&a.ip()) || is_loopback_ip(&a.ip())))
+    {
+        return refuse(format!(
+            "plain http goes only to a server on your own network, and {netloc} is at {}, which is not on one",
+            a.ip()
+        ));
+    }
+    Ok(addrs)
+}
+
+/// The resolver of a plain-http connection to the person's network: the
+/// system's lookup, every time, through [`private_only`].
+pub struct PrivateOnly;
+
+impl ureq::Resolver for PrivateOnly {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        private_only(netloc, netloc.to_socket_addrs()?.collect())
+    }
+}
+
+/// `builder` for a request to `url`: a plain-http one to the person's
+/// network connects only through [`PrivateOnly`].
+pub fn guard_builder(builder: ureq::AgentBuilder, url: &Url) -> ureq::AgentBuilder {
+    if network_key(url).is_some() {
+        builder.resolver(PrivateOnly)
+    } else {
+        builder
+    }
+}
+
 /// Check a declared base URL.
 pub fn check_base(base: &str) -> Result<Url, String> {
     let url = Url::parse(base).map_err(|e| format!("`{base}` is not a URL: {e}"))?;
@@ -50,10 +142,19 @@ pub fn check_base(base: &str) -> Result<Url, String> {
     match url.scheme() {
         "https" => {}
         "http" if is_loopback_host(&host) => {}
+        // A name is looked up, and judged, for every request.
+        "http" if matches!(host, url::Host::Domain(_)) => {}
         "http" => {
-            return Err(format!(
-                "`{base}`: plain http is allowed only to this machine; use https"
-            ))
+            let ip: IpAddr = match host {
+                url::Host::Ipv4(v4) => v4.into(),
+                url::Host::Ipv6(v6) => v6.into(),
+                url::Host::Domain(_) => unreachable!("a name is taken above"),
+            };
+            if !is_own_network(&ip) {
+                return Err(format!(
+                    "`{base}`: plain http goes only to this machine or a server on your own network; use https"
+                ));
+            }
         }
         other => return Err(format!("`{base}`: `{other}` is not http or https")),
     }
@@ -151,8 +252,9 @@ pub fn proxy_for(
     url: &Url,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
-    // Loopback goes direct, always: it is the one place plain http (with
-    // the token in the clear) is allowed, and a proxy is another host.
+    // Loopback goes direct, always, and so does plain http (to this
+    // machine or, where the person allowed it, their own network): the
+    // token is in the clear there, and a proxy is another host.
     let loopback = url.host().is_some_and(|h| is_loopback_host(&h));
     if loopback || url.scheme() != "https" {
         return Ok(None);
@@ -264,10 +366,11 @@ pub fn send(def: &HttpDef, call: &Call, token: Option<&str>) -> Result<HttpReply
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(1, MAX_TIMEOUT_SECS);
     let proxy = proxy_for(&url, &|n| std::env::var(n).ok())?;
-    let mut builder = ureq::AgentBuilder::new()
+    let builder = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(timeout))
         .user_agent("credential-broker");
+    let mut builder = guard_builder(builder, &url);
     if let Some(p) = &proxy {
         let p = ureq::Proxy::new(p).map_err(|e| {
             without_proxy_secret(&format!("the proxy in HTTPS_PROXY: {e}"), Some(p))
@@ -332,13 +435,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_base_is_https_or_loopback_http_without_credentials() {
+    fn a_base_is_https_loopback_or_network_http_without_credentials() {
         assert!(check_base("https://example.com/org").is_ok());
         assert!(check_base("http://127.0.0.1:9000").is_ok());
         assert!(check_base("http://localhost:9000/x").is_ok());
         assert!(check_base("http://[::1]:9000").is_ok());
+        // Accepted as written; sent only once the person allows it, and
+        // only while it is on a private network.
+        assert!(check_base("http://192.168.1.20:3000").is_ok());
+        assert!(check_base("http://[fd00::1]:3000").is_ok());
+        assert!(check_base("http://forge.example.test").is_ok());
         for bad in [
-            "http://example.com",
+            "http://192.0.2.7",
+            "http://8.8.8.8:80",
+            "http://169.254.169.254",
+            "http://100.64.0.1",
+            "http://[2001:db8::1]",
             "ftp://example.com",
             "https://u:p@example.com",
             "https://example.com/?a=1",
@@ -439,5 +551,43 @@ mod tests {
         assert_eq!(b64(b":pat"), "OnBhdA==");
         assert_eq!(b64(b"user:tok"), "dXNlcjp0b2s=");
         assert_eq!(b64(b"ab"), "YWI=");
+    }
+
+    #[test]
+    fn a_network_key_is_the_exact_host_and_port_of_plain_http_off_this_machine() {
+        let key = |u: &str| network_key(&Url::parse(u).unwrap());
+        assert_eq!(
+            key("http://192.168.1.20:3000/git"),
+            Some("192.168.1.20:3000".into())
+        );
+        assert_eq!(
+            key("http://Forge.Example.Test/"),
+            Some("forge.example.test:80".into())
+        );
+        assert_eq!(key("http://[fd00::1]:8080"), Some("[fd00::1]:8080".into()));
+        assert_eq!(key("http://127.0.0.1:3000"), None);
+        assert_eq!(key("http://localhost:3000"), None);
+        assert_eq!(key("https://192.168.1.20:3000"), None);
+    }
+
+    #[test]
+    fn plain_http_connects_only_to_private_addresses_whatever_a_name_says() {
+        let at = |list: &[&str]| -> Vec<SocketAddr> {
+            list.iter().map(|a| a.parse().unwrap()).collect()
+        };
+        assert!(private_only("h:80", at(&["192.168.1.20:80"])).is_ok());
+        assert!(private_only("h:80", at(&["10.1.2.3:80", "[fd12::1]:80"])).is_ok());
+        assert!(private_only("h:80", at(&["127.0.0.1:80"])).is_ok());
+        for bad in [
+            &["192.0.2.7:80"][..],
+            &["192.168.1.20:80", "192.0.2.7:80"],
+            &["169.254.169.254:80"],
+            &["100.64.0.1:80"],
+            &["[2001:db8::1]:80"],
+            &["[::ffff:192.0.2.7]:80"],
+            &[],
+        ] {
+            assert!(private_only("h:80", at(bad)).is_err(), "{bad:?}");
+        }
     }
 }

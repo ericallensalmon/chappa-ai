@@ -270,6 +270,7 @@ test("a server reached over plain http on the network is said so in the label, a
     const [notice] = (await src.call("/api/notices")).body.notices;
     assert.equal(notice.level, "warn");
     assert.match(notice.detail, /can read the access token/);
+    assert.match(notice.detail, /right setup is https on the server/);
     assert.match((await src.call("/api/work")).body.freshness.notices[0], /anyone on that network can read or change/);
   }, { env: { CHAPPA_FORGEJO_TIMEOUT_SECONDS: "0.2" } }));
 

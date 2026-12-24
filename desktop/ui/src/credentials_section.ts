@@ -125,6 +125,29 @@ export function appIdProblem(text: string): string | null {
   return /^[1-9][0-9]{0,15}$/.test(text.trim()) ? null : "The App ID is the number on the app's page on GitHub.";
 }
 
+/** What the person reads wherever a service's token may go over plain http
+ *  to a server on their network. */
+export const PLAIN_HTTP_WARNING =
+  "Plain http: the token travels unencrypted, and anyone on that network can read it and change the replies. " +
+  "The right setup is https on the server, with a certificate this computer trusts; allowing plain http is a stopgap until then.";
+
+/** An IP address written as a URL host on a private network (10/8,
+ *  172.16/12, 192.168/16, fc00::/7). Link-local and carrier-shared ranges
+ *  are not private. Pure. */
+export function isPrivateAddress(hostname: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  const v6 = /^\[([0-9a-f:.]+)\]$/i.exec(hostname);
+  return v6 !== null && /^f[cd][0-9a-f]{0,2}:/i.test(v6[1]);
+}
+
+function isIpLiteral(hostname: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.startsWith("[");
+}
+
 /** Why a personal service cannot be added as typed, or null. Pure. The
  *  broker checks again (with the same rules); this only says it sooner. */
 export function serviceProblem(def: ipc.BrokerServiceDef, existing: readonly string[]): string | null {
@@ -141,8 +164,11 @@ export function serviceProblem(def: ipc.BrokerServiceDef, existing: readonly str
       return "The base URL is not a URL.";
     }
     const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-      return "The base URL must use https (plain http only for this computer).";
+    // Plain http off this computer: a name, or an address on a private
+    // network; it carries nothing until allowed with the key.
+    const network = !isIpLiteral(url.hostname) || isPrivateAddress(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && (loopback || network))) {
+      return "The base URL must use https (plain http only for this computer or a server on your own network).";
     }
     if (url.username || url.password) return "The base URL must not carry a user name or password.";
   }
@@ -456,6 +482,8 @@ export class CredentialsSection {
       );
       line.dataset.role = "brokerHttp";
       row.appendChild(line);
+      const host = s.http.networkHost;
+      if (host) row.appendChild(this.plainHttpLine(s.name, host, s.http.networkAllowed === true));
     }
     if (s.cli) {
       const controls: HTMLElement[] = [];
@@ -725,6 +753,39 @@ export class CredentialsSection {
       await this.api.addService(def);
       for (const i of [this.addName, this.addBase, this.addProgram, this.addLogin, this.addGit]) i.value = "";
     });
+  }
+
+  /** The plain-http line of a service whose base is on the person's
+   *  network: the warning, always, and allowing that exact host (with the
+   *  key, after a confirmation that says the same) or taking it back. */
+  private plainHttpLine(service: string, host: string, allowed: boolean): HTMLElement {
+    const warn = el(
+      "div",
+      secureStatusCss("warn"),
+      allowed
+        ? `Allowed: the token goes to ${host} over plain http. ${PLAIN_HTTP_WARNING}`
+        : `Off: nothing is sent to ${host} until you allow plain http for it. ${PLAIN_HTTP_WARNING}`,
+    );
+    warn.dataset.role = "brokerPlainHttpWarning";
+    const button = allowed
+      ? smallButton("Stop plain http", "brokerRemovePlainHttp")
+      : smallButton("Allow plain http…", "brokerAllowPlainHttp");
+    button.addEventListener("click", () => {
+      if (allowed) {
+        void this.run(() => this.api.removePlainHttp(service));
+        return;
+      }
+      void (async () => {
+        const ok = await this.confirm(
+          `Let ${service} send its token over plain http to ${host}?\n\n${PLAIN_HTTP_WARNING}\n\nYour security key approves this.`,
+          "Allow plain http",
+        );
+        if (ok) await this.run(() => this.api.allowPlainHttp(service, host));
+      })();
+    });
+    const line = tableRow(tableCell("name", warn), tableCell("actions", button));
+    line.dataset.role = "brokerPlainHttp";
+    return line;
   }
 
   /** Run one change, show its error, then read the state again. */

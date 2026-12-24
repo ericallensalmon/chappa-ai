@@ -275,11 +275,12 @@ fn forward<C: Write + ?Sized>(
     feed_url: &str,
     conn: &mut C,
 ) -> Result<(u16, u64), String> {
-    let mut builder = ureq::AgentBuilder::new()
+    let builder = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(MIN_READ_TIMEOUT.max(Duration::from_secs(pass.timeout_secs)))
         .user_agent("chappa-ai-feed");
+    let mut builder = crate::http::guard_builder(builder, &pass.url);
     if let Some(p) = &pass.proxy {
         builder = builder.proxy(ureq::Proxy::new(p).map_err(|e| e.to_string())?);
     }

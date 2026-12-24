@@ -244,7 +244,13 @@ impl SourceLink<'_> {
                 .services
                 .iter()
                 .map(|name| match self.broker.service_info(caller.actor.project, name) {
-                    Some(info) => json!({"name": name, "base": info.base, "tokenSet": info.token_set}),
+                    Some(info) => json!({
+                        "name": name,
+                        "base": info.base,
+                        "tokenSet": info.token_set,
+                        "networkHost": info.network_host,
+                        "networkAllowed": info.network_allowed,
+                    }),
                     None => json!({"name": name, "problem": format!(
                         "no service `{name}` is declared for this source (in its project's trusted file, or in your own services)"
                     )}),
@@ -399,11 +405,12 @@ fn forward<C: Write + ?Sized>(
     conn: &mut C,
 ) -> Result<(u16, u64), Stop> {
     let secrets = secrets_of(pass);
-    let mut builder = ureq::AgentBuilder::new()
+    let builder = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(pass.timeout_secs))
         .user_agent("chappa-ai-source-link");
+    let mut builder = crate::http::guard_builder(builder, &pass.url);
     if let Some(p) = &pass.proxy {
         builder = builder.proxy(ureq::Proxy::new(p).map_err(|e| Stop::Failed(e.to_string()))?);
     }

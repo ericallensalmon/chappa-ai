@@ -25,8 +25,9 @@ export const serviceBase = (link, service) => `http://${link.addr}/service/${enc
 
 /**
  * The broker service to use: `wanted` (by name), or the one the source
- * declares when it declares one. `{ name, base, tokenSet }`, or an Error
- * fit to show.
+ * declares when it declares one. `{ name, base, tokenSet }` (and
+ * `plainHttp: { host, allowed }` for plain http to the person's network),
+ * or an Error fit to show.
  */
 export function pickService(list, wanted) {
   const services = Array.isArray(list?.services) ? list.services : [];
@@ -40,7 +41,11 @@ export function pickService(list, wanted) {
   const [s] = named;
   if (typeof s.problem === "string") throw new Error(s.problem);
   if (typeof s.base !== "string") throw new Error(`the service \`${s.name}\` has no http base; give it \`http: { base: <the server's address> }\``);
-  return { name: s.name, base: s.base, tokenSet: s.tokenSet === true };
+  const picked = { name: s.name, base: s.base, tokenSet: s.tokenSet === true };
+  // Plain http to a server on the person's network: the app sends nothing
+  // there until the person allows it for this service.
+  if (typeof s.networkHost === "string") picked.plainHttp = { host: s.networkHost, allowed: s.networkAllowed === true };
+  return picked;
 }
 
 /** The services the source declares, as the app lists them. */

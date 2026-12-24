@@ -641,7 +641,7 @@ the_token_never_appears_in_a_reply_an_error_or_the_audit_log
 a_secret_never_reaches_the_audit_file
 a_token_goes_only_to_the_host_it_was_set_for
 a_redirect_to_another_host_is_never_followed
-a_base_is_https_or_loopback_http_without_credentials
+a_base_is_https_loopback_or_network_http_without_credentials
 the_request_url_stays_on_the_base
 a_path_that_could_leave_its_base_is_refused
 the_child_env_holds_only_harmless_names_and_points_homes_at_the_profile
@@ -1393,6 +1393,17 @@ a_source_link_sends_nothing_until_the_source_is_trusted
 a_source_call_is_decided_by_the_services_rules
 a_redirect_off_the_services_base_is_refused
 a_source_call_never_reaches_another_host
+# A broker service's token over plain http to a server on the person's own
+# network: off by default, per service one exact host and port allowed with
+# the key (a hand-written record does nothing, another service's grant does
+# not apply), taken back without the key, never a public address, and every
+# connection checked again to go to a private address only.
+a_service_sends_plain_http_to_your_network_only_to_the_host_allowed_with_the_key
+a_public_address_cannot_be_allowed_for_a_services_plain_http
+plain_http_to_your_network_goes_only_where_the_service_is_allowed_that_exact_host
+a_public_address_is_never_a_plain_http_base_whatever_is_allowed
+a_network_key_is_the_exact_host_and_port_of_plain_http_off_this_machine
+plain_http_connects_only_to_private_addresses_whatever_a_name_says
 
 [ui]
 # Review and push shows the whole change, and the agent's words and the
@@ -1547,7 +1558,7 @@ a waiting broker call is a Needs you row read by its sentence, counted, opening 
 a broker call waiting for the person is a counted row of its own, titled by its sentence made visible, first on the page
 a token is write-only: the field is emptied when sent and the tab says only set or not set
 adding a personal service shows the loosening warning, names the key only while the gate is on, and adds nothing when cancelled
-a personal service reaches https only, plain http only on this computer, and never carries credentials in its URL
+a personal service reaches https, plain http only on this computer or a private network, and never carries credentials in its URL
 overrides are listed with when and from which ask, loosening ones stay marked, and Revoke removes one in one click
 the audit log filters by service and period and marks calls allowed by an override
 service names, rules and audit text from the broker are drawn as text
@@ -1730,6 +1741,10 @@ a row of a forge the page cannot read never opens it, whatever its address
 a network host stored without the key's approval is shown as opening nothing
 # The trust prompt names the broker services a source may call.
 names the broker services a source may call, and that it never holds their token
+# A broker service's plain http to the person's network is warned about
+# wherever it shows, and allowing it is a confirmed, key-gated step.
+plain http to a server on your network is off and warned about; allowing it is confirmed, taking it back is not
+declining the plain http confirmation sends nothing, and https shows no plain http line
 
 [node]
 gh missing gives an empty list and one clear error
@@ -1758,3 +1773,4 @@ links are built from the configured server, never taken from the answer
 forgejo through the app's link: the token stays with the app and the address comes from the service
 forgejo through the app's link: a call the app refuses is shown with its reason
 the link the app gives is loopback with a 64-hex secret, and the service is the declared one
+forgejo through the app's link: plain http to the network that is not allowed says so, and how to set it up right

@@ -498,6 +498,11 @@ pub struct HoldSummary {
     /// `folder`: the build output folders left out of the trust (Cargo's
     /// `target` beside a `Cargo.toml`), relative to the project folder.
     pub skipped_build_output: Vec<String>,
+    /// The declared services whose base is plain http to a server on the
+    /// person's network, each `service host:port`: their token travels
+    /// unencrypted there (once the person allows it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plain_http: Vec<String>,
 }
 
 /// The launch of a source as the person wrote it: its words, whether they
@@ -730,6 +735,7 @@ impl LaunchContent {
             refusal: self.refusal(),
             exact: self.hold_entry(),
             skipped_build_output: self.skipped_build_output(),
+            plain_http: Vec::new(),
         }
     }
 
@@ -1188,9 +1194,30 @@ fn summary_of(
             .summary("The files it runs", true, kept.as_ref(), copies.as_ref())
             .into_iter()
             .collect();
-        summary.hold = Some(c.hold_summary());
+        let mut hold = c.hold_summary();
+        let project = match &state.origin {
+            Origin::Launched { project_id, .. } => *project_id,
+            Origin::Attached { .. } => None,
+        };
+        hold.plain_http = plain_http_services(project, &c.services());
+        summary.hold = Some(hold);
     }
     summary
+}
+
+/// Of `services`, those whose base is plain http to the person's network,
+/// as `service host:port` (see [`HoldSummary::plain_http`]).
+fn plain_http_services(project: Option<u32>, services: &[String]) -> Vec<String> {
+    let Some(broker) = crate::broker_app::installed() else {
+        return Vec::new();
+    };
+    services
+        .iter()
+        .filter_map(|name| {
+            let base = broker.service_info(project, name)?.base?;
+            broker::http::network_key_of(&base).map(|host| format!("{name} {host}"))
+        })
+        .collect()
 }
 
 /// The gate-store record name of a source's files as trusted (kept to say

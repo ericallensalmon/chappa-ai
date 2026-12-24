@@ -2412,6 +2412,9 @@ export interface SourceHoldDto {
   /** `folder`: build output folders left out of the trust (a Cargo
    *  `target` beside its `Cargo.toml`). Absent from older builds. */
   skippedBuildOutput?: string[];
+  /** Declared services whose base is plain http to a server on the
+   *  person's network, each `service host:port`. */
+  plainHttp?: string[];
 }
 
 /** What was kept of a source's prompt when it was trusted. */
@@ -3387,7 +3390,10 @@ export interface BrokerServiceDto {
   name: string;
   layer: BrokerServiceLayer;
   /** The token itself never crosses the wire: only whether one is stored. */
-  http?: { base: string; tokenSet: boolean };
+  /** `networkHost`: the `host:port` on the person's network a plain-http
+   *  base reaches (absent for https and for this computer); the token goes
+   *  there only while `networkAllowed`. */
+  http?: { base: string; tokenSet: boolean; networkHost?: string; networkAllowed?: boolean };
   /** `loggedIn` null: the broker cannot tell. */
   cli?: { program: string; loggedIn: boolean | null };
   /** Git fetch/push through the broker, for this host. */
@@ -3556,6 +3562,17 @@ export function brokerSetToken(service: string, token: string): Promise<void> {
 
 export function brokerClearToken(service: string): Promise<void> {
   return gatedCall("broker_clear_token", { service });
+}
+
+/** Let a service send its token over plain http to one exact host and port
+ *  on the person's network (key-gated: it weakens a protection). */
+export function brokerAllowPlainHttp(service: string, host: string): Promise<void> {
+  return gatedCall("broker_allow_plain_http", { service, host });
+}
+
+/** Stop that; needs no key. */
+export function brokerRemovePlainHttp(service: string): Promise<void> {
+  return call("broker_remove_plain_http", { service });
 }
 
 /** Import a GitHub App's private key (the .pem text) and id for a service.

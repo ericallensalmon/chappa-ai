@@ -186,7 +186,9 @@ requests, with a read-only access token kept in the OS keychain by the
 credential broker below, which adds it on the app's side) and a
 fixture source that serves every view from JSON files. Links open over
 https; plain http links to a server on your own network open only for the
-exact hosts you allow with your security key in **Settings ▸ Security**. Writing your own, in
+exact hosts you allow with your security key in **Settings ▸ Security**
+(the right setup is https on the server; plain http, also for a broker
+service's token, is a stopgap you allow per host). Writing your own, in
 any language: [`desktop/sources/README.md`](desktop/sources/README.md).
 
 <!-- screenshot: assets/screenshots/work.png — The Work view: items grouped by status, the active item on top, one item open with its actions and joined pull requests -->

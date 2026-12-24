@@ -127,6 +127,16 @@ test("forgejo through the app's link: a service without a token set says so", ()
     assert.match(notices[0].detail, /Settings ▸ Credentials/);
   }));
 
+test("forgejo through the app's link: plain http to the network that is not allowed says so, and how to set it up right", () =>
+  withLinkSource({ services: { services: [{ name: "forge", base: "http://192.168.1.20:3000", tokenSet: true, networkHost: "192.168.1.20:3000", networkAllowed: false }] } }, async (src) => {
+    const { notices } = (await src.call("/api/notices")).body;
+    assert.deepEqual(notices.map((n) => n.id), ["plain-http", "plain-http-off"]);
+    assert.match(notices[0].detail, /right setup is https on the server/);
+    assert.match(notices[1].title, /192\.168\.1\.20:3000 is off for the service forge/);
+    assert.match(notices[1].detail, /https on the server/);
+    assert.match(notices[1].detail, /Settings ▸ Credentials/);
+  }));
+
 test("the link the app gives is loopback with a 64-hex secret, and the service is the declared one", () => {
   assert.equal(linkFromEnv({}), null);
   assert.deepEqual(linkFromEnv({ CHAPPA_BROKER_ADDR: "127.0.0.1:5", CHAPPA_BROKER_SECRET: SECRET }), { addr: "127.0.0.1:5", secret: SECRET });
@@ -134,6 +144,8 @@ test("the link the app gives is loopback with a 64-hex secret, and the service i
   assert.throws(() => linkFromEnv({ CHAPPA_BROKER_ADDR: "127.0.0.1:5", CHAPPA_BROKER_SECRET: "short" }), /64 hex/);
   const list = { services: [{ name: "a", base: "https://a.test", tokenSet: true }, { name: "b", problem: "no service `b` is declared" }] };
   assert.deepEqual(pickService(list, "a"), { name: "a", base: "https://a.test", tokenSet: true });
+  const lan = { services: [{ name: "a", base: "http://192.168.1.20", tokenSet: true, networkHost: "192.168.1.20:80", networkAllowed: true }] };
+  assert.deepEqual(pickService(lan).plainHttp, { host: "192.168.1.20:80", allowed: true });
   assert.throws(() => pickService(list, "b"), /no service `b`/);
   assert.throws(() => pickService(list, "c"), /does not declare/);
   assert.throws(() => pickService(list), /several services/);

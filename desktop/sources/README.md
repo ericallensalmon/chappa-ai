@@ -106,9 +106,10 @@ What the app holds a call to:
   you decide), a denied one is refused; each is in the audit log, as
   `source <label>`;
 - the service's base only: https verified against the system's
-  certificate authorities (install your own authority there; plain http
-  only to this machine); no redirect is followed: one under the base comes
-  back pointing at the link, one anywhere else is refused;
+  certificate authorities (install your own authority there), or plain
+  http to this machine, or plain http to a server on your own network
+  once you allow it (below); no redirect is followed: one under the base
+  comes back pointing at the link, one anywhere else is refused;
 - of what the source sends, only the path, the body and `Accept`,
   `Content-Type`, `If-None-Match` and `If-Modified-Since` go on; every
   occurrence of the token (and of the header that carries it) in what comes
@@ -116,6 +117,22 @@ What the app holds a call to:
 
 An answer the app makes itself (a refusal) has `X-Chappa-Broker: refused`
 and `{"kind": "refused", "message"}`; any other status is the service's.
+
+**The right setup is https on the server**, with a certificate the system
+trusts (your own authority installed in the system's trust store is fine).
+A server that has only plain http on your own network can still be a
+service, as a stopgap: its token then travels unencrypted, and anyone on
+that network can read it and change the replies. The broker sends nothing
+there until you allow it in **Settings ▸ Credentials**: per service, the
+one host and port of its base, on a private address (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`; link-local and
+`100.64.0.0/10` are not), approved with your security key. Taking it back
+needs no key. A base on a public address is refused outright, and a name is
+looked up again at every request: one that now points at a public address
+carries nothing there. The services list says `networkHost` and
+`networkAllowed` for such a service, and the trust prompt says it. A
+certificate authority of your own per service (rather than the system's)
+is not offered.
 
 ### A smaller trust folder
 
@@ -1370,10 +1387,15 @@ file, the token is sent only to the configured server, in a header; a
 redirect to any other host or port is refused, proxies from the environment
 are not used, and it is blanked out of everything the source serves or logs.
 
-**A server that has only plain http** (`http://192.168.1.20:3000`) cannot
-be a broker service (the broker sends a token over plain http only to this
-machine); from a settings file it works on a private address only, and your token and what you read then cross the
-network unencrypted: anyone on it can read the token and use it. The source
-says so in its name ("plain http"), in a notice and on both views. Prefer
-https with your own authority. Its links open only after you allow exactly
-that host and port in Settings ▸ Security ▸ Links on your network.
+**The right setup is https on the server**, with a certificate the system
+trusts (your own authority, installed in the system's trust store, is
+fine). **A server that has only plain http** (`http://192.168.1.20:3000`)
+works as a stopgap, on a private address only, and your token and what you
+read then cross the network unencrypted: anyone on it can read the token,
+use it and change what you see. As a broker service, the broker sends
+nothing there until you allow plain http for that service, exactly that
+host and port, with your security key in Settings ▸ Credentials (until
+then the source shows why, in a notice); from a settings file it is sent
+as is. Either way the source says so in its name ("plain http"), in a
+notice and on both views. Its links open only after you allow exactly that
+host and port in Settings ▸ Security ▸ Links on your network.

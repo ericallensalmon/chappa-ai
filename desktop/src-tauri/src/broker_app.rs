@@ -55,6 +55,10 @@ impl AppGate {
 }
 
 impl KeyGate for AppGate {
+    fn plain_http_allowed(&self, service: &str, host: &str) -> bool {
+        crate::broker_network::allowed(service, host)
+    }
+
     fn gate_off(&self) -> bool {
         match self.gate() {
             Some(g) => matches!(g.mode(), Mode::Unprotected | Mode::Off(_)),

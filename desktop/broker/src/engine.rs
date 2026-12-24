@@ -75,6 +75,23 @@ pub trait KeyGate: Send + Sync {
     ) -> Result<(), String> {
         Err("this gate cannot approve a change to a credential".to_owned())
     }
+    /// Whether the person allowed, with their key, the service `service`
+    /// to send its token over plain http to exactly `host` (`host:port` on
+    /// their own network). Off unless a gate says so.
+    fn plain_http_allowed(&self, _service: &str, _host: &str) -> bool {
+        false
+    }
+}
+
+/// Why a plain-http call to the person's network is refused while the
+/// service is not allowed it.
+pub fn plain_http_refusal(service: &str, host: &str) -> String {
+    format!(
+        "`{service}` sends its token over plain http to {host}, which is off: anyone on that \
+         network could read the token and change the replies. Set the server up with https \
+         (a certificate the system trusts) and point the service at it; as a stopgap you can \
+         allow exactly {host} for `{service}` in Settings > Credentials, with your security key"
+    )
 }
 
 /// A project's trusted baseline.
@@ -421,6 +438,13 @@ pub enum Exact {
 pub struct HttpState {
     pub base: String,
     pub token_set: bool,
+    /// The `host:port` on the person's network a plain-http base reaches
+    /// (none for https and for this machine), and whether the person
+    /// allowed this service to send its token there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_host: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub network_allowed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -614,6 +638,12 @@ pub struct ServiceInfo {
     pub base: Option<String>,
     /// A token (or a GitHub App) is set for it.
     pub token_set: bool,
+    /// The `host:port` on the person's network a plain-http base reaches,
+    /// and whether the person allowed this service to send its token there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_host: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub network_allowed: bool,
 }
 
 /// What a feed request came to.
@@ -775,9 +805,18 @@ impl Broker {
     pub fn service_info(&self, project: Option<u32>, name: &str) -> Option<ServiceInfo> {
         let p = self.personal();
         let (service, _, _) = self.find_service(project, name, &p)?;
+        let network_host = service
+            .def
+            .http
+            .as_ref()
+            .and_then(|h| crate::http::network_key_of(&h.base));
         Some(ServiceInfo {
             base: service.def.http.as_ref().map(|h| h.base.clone()),
             token_set: service.def.github_app.is_some() || self.token_for(&service).is_some(),
+            network_allowed: network_host
+                .as_deref()
+                .is_some_and(|k| self.gate.plain_http_allowed(&service.name, k)),
+            network_host,
         })
     }
 
@@ -825,6 +864,22 @@ impl Broker {
                     req.call.transport()
                 ),
             });
+        }
+        // Plain http off this machine only where the person allowed this
+        // service exactly this host and port.
+        if let Some(key) = service
+            .def
+            .http
+            .as_ref()
+            .and_then(|h| crate::http::network_key_of(&h.base))
+        {
+            if matches!(req.call, Call::Http { .. })
+                && !self.gate.plain_http_allowed(&service.name, &key)
+            {
+                return Routed::Done(Answer::Failed {
+                    message: plain_http_refusal(&service.name, &key),
+                });
+            }
         }
         let overrides = self.override_rules(&p, &service.name);
         let host = service
@@ -1764,9 +1819,16 @@ impl Broker {
         ServiceState {
             name: s.name.clone(),
             layer,
-            http: s.def.http.as_ref().map(|h| HttpState {
-                base: h.base.clone(),
-                token_set: self.token_for(s).is_some(),
+            http: s.def.http.as_ref().map(|h| {
+                let network_host = crate::http::network_key_of(&h.base);
+                HttpState {
+                    base: h.base.clone(),
+                    token_set: self.token_for(s).is_some(),
+                    network_allowed: network_host
+                        .as_deref()
+                        .is_some_and(|k| self.gate.plain_http_allowed(&s.name, k)),
+                    network_host,
+                }
             }),
             cli: s.def.cli.as_ref().map(|c| CliState {
                 program: c.program.clone(),
