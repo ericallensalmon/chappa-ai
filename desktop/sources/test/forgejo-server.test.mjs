@@ -338,3 +338,11 @@ test("with repositories named, a token that can say who it is still reads only t
   const notices = (await src.call("/api/notices")).body.notices;
   assert.ok(!notices.some((n) => n.id === "who-am-i"));
 }, { env: { CHAPPA_FORGEJO_REPOS: "owner/app" } }));
+
+test("when the server says who the token belongs to, that wins over the user name you set, with a note", () => withStub({}, async (src) => {
+  const work = (await src.call("/api/work")).body;
+  assert.equal(by(work.items, "key", "owner/app#1").assignedToMe, true);
+  const who = (await src.call("/api/notices")).body.notices.find((n) => n.id === "who-am-i");
+  assert.match(who.detail, /belongs to me/);
+  assert.match(who.detail, /someone-else, is not used/);
+}, { env: { CHAPPA_FORGEJO_REPOS: "owner/app", CHAPPA_FORGEJO_USER: "someone-else" } }));
