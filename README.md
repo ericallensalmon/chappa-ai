@@ -182,7 +182,8 @@ Bundled: a GitHub source (`desktop/sources/github`: issues assigned to you,
 your pull requests, and the GitHub Actions runs of their repositories on the
 Environment view, through the `gh` CLI, so no token is held), a
 Forgejo and Gitea source (`desktop/sources/forgejo`: issues and pull
-requests, with a read-only access token kept outside the project) and a
+requests, with a read-only access token kept in the OS keychain by the
+credential broker below, which adds it on the app's side) and a
 fixture source that serves every view from JSON files. Links open over
 https; plain http links to a server on your own network open only for the
 exact hosts you allow with your security key in **Settings ▸ Security**. Writing your own, in
@@ -340,6 +341,12 @@ only. A proxy comes from the app's own environment: `HTTPS_PROXY` (an
 direct); loopback always goes direct. Without `HTTPS_PROXY` the broker
 connects directly. Every call is in the audit log (Settings ▸ Credentials),
 kept 30 days.
+
+A source can call a service too: it declares it under its `needs`
+(`service:<name>`, part of its trust and named in the prompt) and sends its
+requests to the app's loopback link with a secret of its launch's own; the
+app adds the token and the same rules decide. The token never enters the
+source's process (see [`desktop/sources/README.md`](desktop/sources/README.md)).
 
 #### Agents as a GitHub App
 

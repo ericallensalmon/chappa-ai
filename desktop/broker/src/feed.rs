@@ -136,7 +136,7 @@ pub fn split_target(target: &str) -> Option<(String, String)> {
     Some((feed.to_owned(), under))
 }
 
-fn read_head<C: Read + ?Sized>(conn: &mut C) -> io::Result<String> {
+pub(crate) fn read_head<C: Read + ?Sized>(conn: &mut C) -> io::Result<String> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     while !buf.ends_with(b"\r\n\r\n") {
@@ -151,7 +151,7 @@ fn read_head<C: Read + ?Sized>(conn: &mut C) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn header<'h>(head: &'h str, name: &str) -> Option<&'h str> {
+pub(crate) fn header<'h>(head: &'h str, name: &str) -> Option<&'h str> {
     head.lines().skip(1).find_map(|l| {
         let (k, v) = l.split_once(':')?;
         k.trim().eq_ignore_ascii_case(name).then(|| v.trim())

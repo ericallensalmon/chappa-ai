@@ -48,10 +48,74 @@ under `needs`; it is part of the trust and shown in the prompt:
   the app's own files and can be read by you alone; otherwise the source is
   not started and the reason says what to do (`chmod 600 <file>`; on
   Windows `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`).
+- `service:<name>`: call this credential broker service through the app
+  (see [Calling a service through the broker](#calling-a-service-through-the-broker)).
+  The token stays in the app; any source may declare it.
 - `child_process`, `addons`: start programs, load native add-ons. Node
   cannot hold what those do, so such a source is trusted by its whole
   folder (and the installed packages its script reaches), like a source in
   another language: any change there asks again.
+
+### Calling a service through the broker
+
+A source that needs a service's token (an issue tracker, a forge) should
+not hold it. Declare the service, by its credential broker name, under
+`needs`, and let the app add the token:
+
+```yaml
+broker:
+  services:
+    forge:
+      http: { base: "https://forge.example.test", auth: token }
+      rules:
+        - allow: GET /api/v1/*
+processes:
+  my-source:
+    command: [node, tools/my-source/index.mjs]
+    source:
+      needs: ["service:forge"]
+```
+
+Set the token once in **Settings ▸ Credentials** (the service's row,
+"Set token"): it is kept in the OS keychain for that service and its host
+only. The declaration is part of the source's trust, and the prompt says
+which services it may call.
+
+A source that declares a service is started with two more variables:
+`CHAPPA_BROKER_ADDR` (the app's link, `127.0.0.1:<port>`) and
+`CHAPPA_BROKER_SECRET` (64 hex characters, new on every start). Every
+request carries `Authorization: Bearer <CHAPPA_BROKER_SECRET>`:
+
+- `GET /chappa/v1/services`: the services it declares, each
+  `{"name", "base", "tokenSet"}` (or `{"name", "problem"}`). This one is
+  answered before the source is trusted, so it can name its link hosts in
+  its manifest. Never a token.
+- `<METHOD> /service/<name>/<path under the base>[?query]`: one call. The
+  app sends it to the service's base with the token in the service's
+  header, and passes back the status, the body and `Content-Type`,
+  `X-Total-Count`, `Link`, `Retry-After`, `ETag` and `Last-Modified`. A body
+  goes with `Content-Length` (at most 1 MiB).
+
+What the app holds a call to:
+
+- only the source started with that secret, only the services it
+  declares, and only while you trust it as it runs now; until then every
+  call is refused;
+- the service's rules decide, as for any other caller: a call they allow
+  goes at once, a gated one waits in your list (the request is held until
+  you decide), a denied one is refused; each is in the audit log, as
+  `source <label>`;
+- the service's base only: https verified against the system's
+  certificate authorities (install your own authority there; plain http
+  only to this machine); no redirect is followed: one under the base comes
+  back pointing at the link, one anywhere else is refused;
+- of what the source sends, only the path, the body and `Accept`,
+  `Content-Type`, `If-None-Match` and `If-Modified-Since` go on; every
+  occurrence of the token (and of the header that carries it) in what comes
+  back is replaced.
+
+An answer the app makes itself (a refusal) has `X-Chappa-Broker: refused`
+and `{"kind": "refused", "message"}`; any other status is the service's.
 
 ### A smaller trust folder
 
@@ -1207,49 +1271,76 @@ the folder is self-contained.
 1. On the server, make an access token (your settings ▸ Applications) with
    only these scopes, all **read**: `read:user`, `read:issue`,
    `read:repository`. The source never writes.
-2. Put the address and the token in `~/.config/chappa/forgejo.json`, never
-   in the project:
-
-   ```json
-   { "url": "https://forge.example.test", "token": "<the access token>" }
-   ```
-
-   and make the file yours alone:
-
-   ```sh
-   chmod 600 ~/.config/chappa/forgejo.json
-   ```
-
-   ```bat
-   icacls "%USERPROFILE%\.config\chappa\forgejo.json" /inheritance:r /grant:r "%USERNAME%:F"
-   ```
-
-   A server under a path (`https://example.test/git`) works. For a server
-   whose certificate your own authority signed, add `"ca"` with that
-   authority's certificate as PEM text; a certificate that does not verify
-   is always an error, never a question.
-3. Add the source to `chappa.yml`:
+2. Declare the server as a credential broker service and the source with
+   it in `chappa.yml`:
 
    ```yaml
+   broker:
+     services:
+       forgejo:
+         http: { base: "https://forge.example.test", auth: token }
+         rules:
+           - allow: GET /api/v1/*
    processes:
      forgejo-source:
        command: [node, sources/forgejo/index.mjs]
        env:
          CHAPPA_FORGEJO_REPOS: owner/app, owner/lib   # optional
        source:
-         needs: ["fs_read:~/.config/chappa/forgejo.json"]
+         needs: ["service:forgejo"]
    ```
 
-   Another project uses the bundled source by the full path of
-   `index.mjs` in its `command`, or by a copy of the `forgejo` folder in
-   its own repository (better when the file is shared: a full path is one
-   machine's).
+   A server under a path (`base: https://example.test/git`) works.
+3. In **Settings ▸ Credentials**, paste the access token on the
+   `forgejo` row and press "Set token". It is kept in the OS keychain and
+   added to each request on the app's side; the source never receives it
+   (see [Calling a service through the broker](#calling-a-service-through-the-broker)).
+   The address is the service's base: no settings file is read. For a
+   server whose certificate your own authority signed, install that
+   authority in the system's trust store; a certificate that does not
+   verify is always an error, never a question.
+
+Another project uses the bundled source by the full path of `index.mjs` in
+its `command`, or by a copy of the `forgejo` folder in its own repository
+(better when the file is shared: a full path is one machine's). When the
+source declares more than one service, `CHAPPA_FORGEJO_SERVICE` names the
+forge's.
+
+**From a settings file** (still read when the source declares no service;
+the source says in a notice that the keychain is the better place, since any
+program running as you can read the file, and it travels with backups and
+folder sync): put the address and the token in
+`~/.config/chappa/forgejo.json`, never in the project:
+
+```json
+{ "url": "https://forge.example.test", "token": "<the access token>" }
+```
+
+and make the file yours alone:
+
+```sh
+chmod 600 ~/.config/chappa/forgejo.json
+```
+
+```bat
+icacls "%USERPROFILE%\.config\chappa\forgejo.json" /inheritance:r /grant:r "%USERNAME%:F"
+```
+
+For a server whose certificate your own authority signed, add `"ca"`
+with that authority's certificate as PEM text. Declare the file instead
+of the service:
+
+```yaml
+    source:
+      needs: ["fs_read:~/.config/chappa/forgejo.json"]
+```
 
 | variable | meaning |
 |---|---|
 | `CHAPPA_FORGEJO_REPOS` | `owner/repo`, comma or space separated: show every open issue and pull request of these |
 | `CHAPPA_FORGEJO_STATUS_LABELS` | labels that are a status, as `label=todo`, `label=doing` or `label=done`, comma separated |
-| `CHAPPA_FORGEJO_CONFIG` | another settings file (name it in `fs_read:` too) |
+| `CHAPPA_FORGEJO_SERVICE` | the forge's broker service, when the source declares several |
+| `CHAPPA_FORGEJO_CONFIG` | without a service: another settings file (name it in `fs_read:` too) |
 | `CHAPPA_FORGEJO_REFRESH_SECONDS` | the least time between two fetches (120) |
 | `CHAPPA_FORGEJO_TIMEOUT_SECONDS` | how long one answer may take (20) |
 
@@ -1266,19 +1357,22 @@ What it serves:
   review, and every open one of the repositories you named (those nobody
   asked you about are in "Open in a named repository", bucket `listed`),
   with review state, conflicts and the commit's checks.
-- `GET /api/notices`: a settings file that cannot be used, and the plain
-  http warning below.
+- `GET /api/notices`: a setup that cannot be used, a service without a
+  token set, a token read from a settings file, and the plain http warning
+  below.
 
 Everything opens in the browser; the app's own pull request page does not
 read this forge. Lists stop at a cap and say so ("showing 100 of 212"),
 and a list that fails is an error while the others still show.
 
-The token is sent only to the configured server, in a header; a redirect to
-any other host or port is refused, proxies from the environment are not
-used, and it is blanked out of everything the source serves or logs.
+Through the broker the source never holds the token. From a settings
+file, the token is sent only to the configured server, in a header; a
+redirect to any other host or port is refused, proxies from the environment
+are not used, and it is blanked out of everything the source serves or logs.
 
-**A server that has only plain http** (`http://192.168.1.20:3000`) works on
-a private address only, and your token and what you read then cross the
+**A server that has only plain http** (`http://192.168.1.20:3000`) cannot
+be a broker service (the broker sends a token over plain http only to this
+machine); from a settings file it works on a private address only, and your token and what you read then cross the
 network unencrypted: anyone on it can read the token and use it. The source
 says so in its name ("plain http"), in a notice and on both views. Prefer
 https with your own authority. Its links open only after you allow exactly

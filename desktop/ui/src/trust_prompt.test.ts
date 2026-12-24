@@ -997,6 +997,20 @@ describe("drawing a source prompt", () => {
     expect(folder.join(" ")).not.toContain("its program is not Node");
   });
 
+  it("names the broker services a source may call, and that it never holds their token", () => {
+    const hold0 = trustDto().hold!;
+    const node = holdSentences(sourceDto(), trustDto({ hold: { ...hold0, needs: ["service:forge", "fs_write:out"] } }));
+    expect(node).toContain(
+      "It can call the service forge through the app's credential broker, under that service's rules: the app adds the token, which the source never receives.",
+    );
+    const folder = holdSentences(
+      sourceDto(),
+      trustDto({ hold: { ...hold0, kind: "folder", why: "its program is not Node", needs: ["service:a", "service:b"] } }),
+    );
+    expect(folder.join(" ")).toContain("It can call the service a and the service b through the app's credential broker");
+    expect(holdSentences(sourceDto(), trustDto()).join(" ")).not.toContain("credential broker");
+  });
+
   it("names the build output a folder trust leaves out", () => {
     const hold = { ...trustDto().hold!, kind: "folder" as const, why: "its program is not Node", needs: [] };
     const skipped = holdSentences(

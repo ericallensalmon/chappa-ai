@@ -1374,6 +1374,25 @@ a_network_host_is_one_exact_host_and_port_on_a_private_address
 # while it is the person's alone, and never one of the app's own.
 a_settings_file_need_names_exactly_one_file
 a_node_source_reads_a_declared_settings_file_only_while_it_is_the_persons_alone
+# A source's calls to a credential broker service: only the launch holding
+# the link's secret, only its declared services and only once trusted; the
+# service's rules decide; the token is added on the app's side, never in the
+# source's environment or in anything that comes back; nothing reaches
+# another host, and a redirect elsewhere is refused.
+a_service_need_names_one_broker_service
+a_launch_is_given_the_links_address_and_its_own_secret_and_no_service_token
+a_source_that_declares_a_service_gets_the_link_and_a_launch_secret_never_the_token
+a_source_without_a_service_need_gets_no_link
+a_target_names_its_service_and_the_path_under_it
+a_location_under_the_base_comes_back_through_the_link_and_no_other
+a_source_call_gets_the_token_added_app_side_and_never_back
+a_basic_credential_echoed_back_is_removed_too
+a_source_link_refuses_a_caller_without_its_secret
+a_source_link_refuses_a_service_the_source_does_not_declare
+a_source_link_sends_nothing_until_the_source_is_trusted
+a_source_call_is_decided_by_the_services_rules
+a_redirect_off_the_services_base_is_refused
+a_source_call_never_reaches_another_host
 
 [ui]
 # Review and push shows the whole change, and the agent's words and the
@@ -1709,6 +1728,8 @@ an edit in the agent tool form goes back to the proposal, never to the saved too
 # host nobody approved is never shown as open.
 a row of a forge the page cannot read never opens it, whatever its address
 a network host stored without the key's approval is shown as opening nothing
+# The trust prompt names the broker services a source may call.
+names the broker services a source may call, and that it never holds their token
 
 [node]
 gh missing gives an empty list and one clear error
@@ -1732,3 +1753,8 @@ a settings file other users can read is refused, and nothing is asked of the ser
 a certificate that does not verify is an error unless its authority is in the settings
 plain http is accepted only for a private address
 links are built from the configured server, never taken from the answer
+# Through the app's link the Forgejo source never holds the token: the app
+# adds it; a refusal by the app is shown, and the link is loopback only.
+forgejo through the app's link: the token stays with the app and the address comes from the service
+forgejo through the app's link: a call the app refuses is shown with its reason
+the link the app gives is loopback with a 64-hex secret, and the service is the declared one

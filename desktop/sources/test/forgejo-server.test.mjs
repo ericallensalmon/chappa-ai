@@ -79,7 +79,10 @@ test("forgejo: identity first, then the token; the manifest names exactly the co
   assert.deepEqual(Object.keys(body.views), ["work", "prs"]);
   assert.deepEqual(body.linkHosts, [new URL(stub.url).host]);
   assert.equal(body.source.label, "Forgejo", "plain http to this machine is no warning");
-  assert.deepEqual((await src.call("/api/notices")).body, { notices: [] });
+  // A token in the settings file still works, with a notice pointing at the keychain.
+  const { notices } = (await src.call("/api/notices")).body;
+  assert.deepEqual(notices.map((n) => [n.id, n.level]), [["token-file", "info"]]);
+  assert.match(notices[0].detail, /keychain/);
 }));
 
 for (const flavor of ["forgejo", "gitea"]) {

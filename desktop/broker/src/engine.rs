@@ -98,7 +98,7 @@ pub trait Baselines: Send + Sync {
 /// Who is calling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
-    /// person | agent
+    /// person | agent | source
     pub kind: &'static str,
     /// What the person reads ("you", "agent 7 (claude)").
     pub label: String,
@@ -113,6 +113,9 @@ impl Actor {
     fn key(&self) -> String {
         match self.process_id {
             Some(p) => format!("agent:{p}"),
+            // A source's waiting call is its own: neither the person's
+            // control token nor another source comes back for it.
+            None if self.kind == "source" => format!("source:{}", self.label),
             None => "person".to_owned(),
         }
     }
@@ -602,6 +605,17 @@ pub struct Pass {
     go: Go,
 }
 
+/// A service as a caller may see it ([`Broker::service_info`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInfo {
+    /// The HTTP base, when the service has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// A token (or a GitHub App) is set for it.
+    pub token_set: bool,
+}
+
 /// What a feed request came to.
 pub enum PassAnswer {
     /// Send it (allowed, or approved by the person).
@@ -753,6 +767,18 @@ impl Broker {
         Service::parse(name, &ps.def)
             .ok()
             .map(|s| (s, Layer::Override, None))
+    }
+
+    /// What a caller of `project` may learn about the service `name`
+    /// before it calls it: the HTTP base calls go to, and whether a
+    /// credential is set for it. Never the credential.
+    pub fn service_info(&self, project: Option<u32>, name: &str) -> Option<ServiceInfo> {
+        let p = self.personal();
+        let (service, _, _) = self.find_service(project, name, &p)?;
+        Some(ServiceInfo {
+            base: service.def.http.as_ref().map(|h| h.base.clone()),
+            token_set: service.def.github_app.is_some() || self.token_for(&service).is_some(),
+        })
     }
 
     // ---- calls -------------------------------------------------------------

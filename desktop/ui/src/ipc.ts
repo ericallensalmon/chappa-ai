@@ -3452,7 +3452,7 @@ export interface BrokerStateDto {
 }
 
 export interface BrokerActorDto {
-  kind: "person" | "agent";
+  kind: "person" | "agent" | "source";
   label: string;
   project?: string;
 }

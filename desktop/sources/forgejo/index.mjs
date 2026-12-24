@@ -3,12 +3,20 @@
 // (the Work view) and open pull requests (the PRs view), read over the REST
 // API. It changes nothing on the server and starts no program.
 //
-// The server's address and the access token come from a settings file
-// outside every repository (see config.mjs), so neither is ever in
-// chappa.yml, on a command line or in the environment. chappa sets
-// CHAPPA_SOURCE_ADDR and CHAPPA_SOURCE_TOKEN when it launches a source.
+// The access token stays in the app's keychain: the source declares the
+// credential broker service of the forge (`service:<name>` under its
+// `needs`), learns the server's address from the app, and sends every
+// request through the app's link (see link.mjs), which adds the token on
+// the app's side. Without such a service it reads the address and the
+// token from a settings file outside every repository (see config.mjs), and
+// says so in a notice. Either way neither is ever in chappa.yml, on a
+// command line or in the environment. chappa sets CHAPPA_SOURCE_ADDR and
+// CHAPPA_SOURCE_TOKEN when it launches a source, and CHAPPA_BROKER_ADDR and
+// CHAPPA_BROKER_SECRET for one that declares a service.
 // Optional, from the command's `env:`:
-//   CHAPPA_FORGEJO_CONFIG           the settings file (default
+//   CHAPPA_FORGEJO_SERVICE          the broker service, when the source
+//                                   declares more than one
+//   CHAPPA_FORGEJO_CONFIG           without a service: the settings file (default
 //                                   ~/.config/chappa/forgejo.json); the
 //                                   source must also declare it under
 //                                   `needs` as `fs_read:<the same path>`
@@ -27,8 +35,9 @@
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isValidChallenge, proof } from "./identity.mjs";
-import { DEFAULT_FILE, parseRepos, parseStatusLabels, readConfig, validRepo } from "./config.mjs";
+import { DEFAULT_FILE, parseRepos, parseServer, parseStatusLabels, readConfig, validRepo } from "./config.mjs";
 import { ApiError, createClient } from "./api.mjs";
+import { linkFromEnv, listServices, pickService, serviceBase } from "./link.mjs";
 import { closesIssues, issueKey, linkOf, toPr, toWorkItem } from "./map.mjs";
 
 const VERSION = "0.1.0";
@@ -39,8 +48,13 @@ const CAP_ERRORS = 10;
 
 const addr = process.env.CHAPPA_SOURCE_ADDR;
 const token = process.env.CHAPPA_SOURCE_TOKEN;
+let link = null;
+let linkError = null;
+try { link = linkFromEnv(process.env); } catch (e) { linkError = e.message; }
 delete process.env.CHAPPA_SOURCE_ADDR;
 delete process.env.CHAPPA_SOURCE_TOKEN;
+delete process.env.CHAPPA_BROKER_ADDR;
+delete process.env.CHAPPA_BROKER_SECRET;
 
 if (!addr || !/^[0-9a-f]{64}$/.test(token ?? "")) {
   console.error("CHAPPA_SOURCE_ADDR and a 64-hex-char CHAPPA_SOURCE_TOKEN are required");
@@ -62,15 +76,36 @@ const timeoutMs = Math.max(1, 1000 * seconds("CHAPPA_FORGEJO_TIMEOUT_SECONDS", 2
 const { repos: named, refused: refusedRepos } = parseRepos(process.env.CHAPPA_FORGEJO_REPOS);
 const { statuses, refused: refusedLabels } = parseStatusLabels(process.env.CHAPPA_FORGEJO_STATUS_LABELS);
 
+/**
+ * The server and how it is reached: through the broker service the source
+ * declares (`{ server, service, tokenSet }`), or from the settings file
+ * (`{ server, token, ca }`).
+ */
+async function setup() {
+  if (linkError) throw new Error(linkError);
+  if (!link) return readConfig(process.env.CHAPPA_FORGEJO_CONFIG || DEFAULT_FILE);
+  const service = pickService(await listServices(link, timeoutMs), process.env.CHAPPA_FORGEJO_SERVICE);
+  let server;
+  try { server = parseServer(service.base); } catch (e) { throw new Error(`the service \`${service.name}\`: ${e.message}`); }
+  return {
+    server,
+    service: service.name,
+    tokenSet: service.tokenSet,
+    link: { base: serviceBase(link, service.name), secret: link.secret, service: service.name },
+  };
+}
+
 let config = null;
 let configError = null;
-try { config = readConfig(process.env.CHAPPA_FORGEJO_CONFIG || DEFAULT_FILE); } catch (e) { configError = e.message; }
+try { config = await setup(); } catch (e) { configError = e.message; }
 const client = config && createClient(config, { timeoutMs });
 
-/** The access token never leaves this process but in the one header
- *  api.mjs writes: were an answer to echo it, what is served and logged
- *  still would not hold it. */
-const withoutToken = (text) => (config ? text.split(config.token).join("[access token]") : text);
+/** Through the broker this process never holds the access token. From the
+ *  settings file the token never leaves it but in the one header api.mjs
+ *  writes: were an answer to echo it, what is served and logged still
+ *  would not hold it. */
+const secrets = [config?.token, link?.secret].filter(Boolean);
+const withoutToken = (text) => secrets.reduce((t, s) => t.split(s).join("[access token]"), text);
 const log = (line) => console.error(withoutToken(line));
 
 const EXPOSED = config?.server.exposed
@@ -98,9 +133,19 @@ const MANIFEST = {
   roots: [],
 };
 
+const TOKEN_FILE = config?.token
+  ? "Any program running as you can read that file, and it travels with backups and folder sync. Keep the token in the app's keychain instead: give the server a credential broker service, set its token in Settings ▸ Credentials, declare `service:<name>` under the source's needs and take the token out of the file."
+  : null;
+
 function notices() {
   if (configError) return [{ id: "settings", level: "error", title: "The Forgejo source is not set up", detail: configError }];
-  return EXPOSED ? [{ id: "plain-http", level: "warn", title: "The server is reached over plain http", detail: `${EXPOSED}.` }] : [];
+  const out = [];
+  if (EXPOSED) out.push({ id: "plain-http", level: "warn", title: "The server is reached over plain http", detail: `${EXPOSED}.` });
+  if (TOKEN_FILE) out.push({ id: "token-file", level: "info", title: "The access token is read from a settings file", detail: TOKEN_FILE });
+  if (config?.link && !config.tokenSet) {
+    out.push({ id: "no-token", level: "warn", title: `No access token is set for the service ${config.service}`, detail: `Set it in Settings ▸ Credentials; until then the server is asked without one.` });
+  }
+  return out;
 }
 
 const tokenDigest = createHash("sha256").update(token).digest();
@@ -365,5 +410,8 @@ const server = createServer((req, res) => {
 server.listen(Number(m[2]), host, () => {
   if (configError) log(configError);
   log(`forgejo source listening on ${addr}`);
-  maybeRefresh(); // warm the cache so the first poll is quick
+  // Warm the cache so the first poll is quick. Not through the app's link:
+  // it sends nothing before the person trusts the source, and a refused
+  // first fetch would hold the next one back for a whole interval.
+  if (!config?.link) maybeRefresh();
 });
