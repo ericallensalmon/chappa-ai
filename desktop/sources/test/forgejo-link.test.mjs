@@ -125,6 +125,7 @@ test("forgejo through the app's link: a service without a token set says so", ()
     const { notices } = (await src.call("/api/notices")).body;
     assert.deepEqual(notices.map((n) => n.id), ["no-token"]);
     assert.match(notices[0].detail, /Settings ▸ Credentials/);
+    assert.equal(notices[0].settings, "credentials");
   }));
 
 test("forgejo through the app's link: plain http to the network that is not allowed says so, and how to set it up right", () =>
@@ -135,6 +136,9 @@ test("forgejo through the app's link: plain http to the network that is not allo
     assert.match(notices[1].title, /192\.168\.1\.20:3000 is off for the service forge/);
     assert.match(notices[1].detail, /https on the server/);
     assert.match(notices[1].detail, /Settings ▸ Credentials/);
+    // It points to the page where it is fixed; the warning above has nothing to do there.
+    assert.equal(notices[1].settings, "credentials");
+    assert.equal(notices[0].settings, undefined);
   }));
 
 test("the link the app gives is loopback with a 64-hex secret, and the service is the declared one", () => {

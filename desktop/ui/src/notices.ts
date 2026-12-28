@@ -12,6 +12,10 @@
 //   later it is news again.
 // - The tray (at the top of the notifications drawer) lists every active
 //   notice, so a dismissed toast can still be found while it is active.
+// - A source's warnings and errors also stand in the notification center
+//   (counted by the bell) while they hold, and one that asks the person to
+//   act (its action, or the settings page it points to) is a Needs you row
+//   while it holds. Info notices stay in the toasts and the tray.
 //
 // Source text is drawn as text, never markup, and every toast and tray row
 // starts with who raised it. A notice is ordinary themed UI with a status
@@ -19,8 +23,64 @@
 // so a source cannot make one pass for a trust question.
 
 import type * as ipc from "./ipc";
+import type { CenterEntryInput, NotifyCenter } from "./notify_center";
 
 export type Notice = ipc.NoticeDto;
+
+/** A settings page a notice may point to (Rust keeps only these). */
+export type NoticeSettingsPage = NonNullable<Notice["settings"]>;
+
+/** The app's own words for the way to a page a notice points to: the
+ *  source names the page, never the button. */
+export const SETTINGS_PAGE_LABEL: Record<NoticeSettingsPage, string> = {
+  credentials: "Open Settings ▸ Credentials",
+  sources: "Open Settings ▸ Sources",
+};
+
+/** The page a notice points to, when it is one the app knows. */
+export function noticeSettings(n: Pick<Notice, "settings">): NoticeSettingsPage | null {
+  const page = n.settings;
+  return page && Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_LABEL, page) ? page : null;
+}
+
+/** A source's warning or error: the bell counts it while it holds. Info
+ *  notices, and the app's own (it says those itself), stay out. */
+export function inBell(n: Notice): boolean {
+  return n.origin === "source" && (n.level === "warn" || n.level === "error");
+}
+
+/** A source's notice that asks the person to act: it carries an action or
+ *  points to a settings page. Needs you lists it while it holds. */
+export function asksToAct(n: Notice): boolean {
+  return n.origin === "source" && !!n.sourceId && (!!n.action || noticeSettings(n) !== null);
+}
+
+/** The center keys of notices start with this. */
+export const NOTICE_KEY = "notice\u001f";
+
+/** The center entry that stands for one notice: under the source's name
+ *  (said the same way as on its toast), its title and detail as text. */
+export function noticeCenterInput(n: Notice): CenterEntryInput {
+  return {
+    termId: 0,
+    projectId: null,
+    processName: noticeFrom(n),
+    kind: "notify",
+    title: n.title,
+    body: n.detail ?? "",
+    notice: n.uid,
+  };
+}
+
+/** Keep the center in step with the active notices: one standing entry per
+ *  source warning or error (the same notice on the next poll is not news;
+ *  a changed one is, once), and an entry whose notice was withdrawn goes. */
+export function syncNoticeBell(center: NotifyCenter, list: readonly Notice[]): void {
+  const shown = new Map<string, Notice>();
+  for (const n of list) if (inBell(n) && !shown.has(n.uid)) shown.set(n.uid, n);
+  center.drop((e) => (e.key ?? "").startsWith(NOTICE_KEY) && !shown.has(e.key!.slice(NOTICE_KEY.length)));
+  for (const [uid, n] of shown) center.standing(`${NOTICE_KEY}${uid}`, noticeCenterInput(n));
+}
 
 /** What one snapshot asks of the surfaces. */
 export interface NoticeChanges {
@@ -112,6 +172,8 @@ function injectStyles(): void {
 export interface NoticeElementOptions {
   /** The notice's action button was pressed. */
   onAction?: (n: Notice) => void;
+  /** The way to the settings page the notice points to was pressed. */
+  onSettings?: (page: NoticeSettingsPage) => void;
   /** Dismiss (a toast's close; absent on a tray row). */
   onDismiss?: () => void;
 }
@@ -151,6 +213,16 @@ export function noticeElement(n: Notice, opts: NoticeElementOptions = {}): HTMLE
     b.addEventListener("click", () => opts.onAction?.(n));
     buttons.appendChild(b);
   }
+  const page = n.origin === "source" ? noticeSettings(n) : null;
+  if (page && opts.onSettings) {
+    const s = document.createElement("button");
+    s.type = "button";
+    s.className = "chappa-notice-settings";
+    s.textContent = SETTINGS_PAGE_LABEL[page];
+    s.title = "Open the app's settings page this notice points to";
+    s.addEventListener("click", () => opts.onSettings?.(page));
+    buttons.appendChild(s);
+  }
   if (opts.onDismiss) {
     const d = document.createElement("button");
     d.type = "button";
@@ -176,6 +248,8 @@ export interface NoticesDeps {
   /** Run a notice's action through the source-action path (its confirm, its
    *  checks). */
   runAction(n: Notice): Promise<void>;
+  /** Open the settings page a notice points to. */
+  openSettings?: (page: NoticeSettingsPage) => void;
   /** The toast stack the notice toasts join. */
   container: HTMLElement;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -271,6 +345,7 @@ export class NoticesController {
     }
     const el = noticeElement(n, {
       onAction: (x) => void this.deps.runAction(x),
+      ...(this.deps.openSettings ? { onSettings: this.deps.openSettings } : {}),
       onDismiss: () => this.closeToast(n.uid),
     });
     el.classList.add("chappa-notice-toast");
@@ -297,7 +372,10 @@ export class NoticesController {
     const active = this.tracker.active;
     this.tray.hidden = active.length === 0;
     for (const n of active) {
-      const row = noticeElement(n, { onAction: (x) => void this.deps.runAction(x) });
+      const row = noticeElement(n, {
+        onAction: (x) => void this.deps.runAction(x),
+        ...(this.deps.openSettings ? { onSettings: this.deps.openSettings } : {}),
+      });
       row.classList.add("chappa-notice-row");
       this.trayList.appendChild(row);
     }

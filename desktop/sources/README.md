@@ -512,6 +512,17 @@ answer it with every notice that holds now:
   `target: {view: "notices", key: <the notice id>}`. An `agent`,
   `terminal` or `panel` action is left out of a notice (the notice is
   kept).
+- `settings` (optional): the app's settings page where the person fixes
+  it, `credentials` or `sources`. The app adds its own "Open Settings ▸
+  Credentials" button; it only opens the page. Any other value is left out
+  (the notice is kept).
+- A `warn` or `error` notice also stands in the notification bell (counted
+  until read, under the source's name) while it is listed; clicking it
+  opens its settings page, else Needs you when it has an action, else
+  Settings ▸ Sources. One with an action or a settings page is a row in
+  **Needs you** while it is listed. Listing it again unchanged is not news;
+  leaving it out takes it out of both. `info` notices stay in the toast and
+  the drawer's "Active notices".
 - Every toast and entry starts with "From the source <name>" and is drawn
   like the app's other messages, never like its trust or security
   questions. An untrusted source's notices are not read at all.

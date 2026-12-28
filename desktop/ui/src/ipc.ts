@@ -2760,6 +2760,8 @@ export interface NoticeDto {
   /** Its one action, asked for and run as a source action on the
    *  `notices` view with the notice id as the key. */
   action: { id: string; label: string; kind: "endpoint" | "link" } | null;
+  /** The app's settings page it points to; Rust keeps only these names. */
+  settings?: "credentials" | "sources" | null;
   /** Changes whenever what it says or offers changes. */
   revision: string;
   /** This revision may raise a toast. */

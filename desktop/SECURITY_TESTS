@@ -1337,6 +1337,9 @@ toasts_are_rate_limited_per_source_and_the_rest_go_to_the_tray_quietly
 a_notice_action_is_an_endpoint_or_a_link_and_the_action_path_finds_only_kept_ones
 a_notices_action_runs_through_the_source_action_path_and_only_if_shown
 raising_notices_is_a_declared_path_and_part_of_what_trust_covers
+# A notice may point only to a settings page the app names; anything else
+# is left out, so a source cannot send the person somewhere made up.
+a_notice_points_only_to_a_settings_page_the_app_names
 
 # A tool's instructions reach its CLI whole or the launch is refused, and
 # the file that carries them is readable by its owner only.
@@ -1760,6 +1763,11 @@ tell which addresses are on a forge host the app reads
 a notice draws source text as text, never markup
 a notice from a source always names it and cannot read as the app's own
 a notice is themed status UI, never a dialog or a security surface
+# In the bell and in Needs you a notice still reads as the source's, and its
+# way to a settings page is the app's own button for a page the app names.
+a bell entry always names the source that raised it
+a notice points only to a settings page the app names, under the app's own words
+a notice row always says which source raised it, and the app's own notices are not listed
 
 # The review page of agent tools an agent proposed: what a reader must not
 # miss leads it, every field is whole, and what is saved is what it shows.

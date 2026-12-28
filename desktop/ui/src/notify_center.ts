@@ -52,6 +52,9 @@ export interface CenterEntryInput {
   /** A credential broker call waiting for the person: clicking the entry
    *  opens its approval window. */
   brokerAsk?: string;
+  /** A source's notice, by its uid, while it holds: clicking the entry
+   *  opens what the notice points to. */
+  notice?: string;
   /** The terminal is waiting for the person to answer it: read once they go
    *  to it, gone once it stops waiting or closes. */
   waiting?: boolean;

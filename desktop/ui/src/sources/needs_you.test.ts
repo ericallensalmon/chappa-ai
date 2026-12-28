@@ -12,6 +12,7 @@ import {
 } from "./needs_you";
 import { fixture, payload, pr, prsBody } from "./test-utils";
 import { fakeAsk } from "../broker_fake";
+import type * as ipc from "../ipc";
 
 const empty: NeedsYouInput = { terminals: [], work: [], prs: null, attention: [], terminalsSection: false };
 const term = (key: string, over: Partial<TerminalAttention> = {}): TerminalAttention => ({
@@ -298,5 +299,67 @@ describe("pollResult", () => {
     expect(pollResult("attention", payload("s", { contract: 2, items: [] }))).toEqual({ ok: false });
     const partial = pollResult("prs", payload("s", prsBody([pr("#1")], null, { errors: [{ source: "s:search", message: "x" }] })));
     expect(partial).toEqual({ ok: true, items: [], partial: true });
+  });
+});
+
+describe("source notices in Needs you", () => {
+  const n = (over: Partial<ipc.NoticeDto> = {}): ipc.NoticeDto => {
+    const id = over.id ?? "keys";
+    return {
+      uid: `source:s1:${id}`,
+      origin: "source",
+      sourceId: "s1",
+      sourceLabel: "Keyring",
+      id,
+      level: "warn",
+      title: "The API key was refused",
+      detail: null,
+      action: null,
+      revision: "r1",
+      toast: true,
+      sinceMs: 1,
+      ...over,
+    };
+  };
+  const rowsOf = (m: ReturnType<typeof buildNeedsYou>) => m.sections.find((s) => s.id === "notices")?.rows ?? [];
+
+  it("an actionable notice is in Needs you while the source sends it, and leaves when it stops", () => {
+    const reload = n({ action: { id: "reload", label: "Reload keys", kind: "endpoint" }, level: "error", detail: "Rotated on the server.\nReload it." });
+    const opened: string[] = [];
+    const plainHttp = n({ id: "http", title: "Plain http is off", settings: "credentials" });
+    const m = buildNeedsYou({
+      ...empty,
+      notices: [reload, plainHttp, n({ id: "quiet" }), n({ id: "info", level: "info" })],
+      openSettings: (p) => opened.push(p),
+    });
+    const rows = rowsOf(m);
+    expect(rows.map((r) => r.id)).toEqual(["notice:source:s1:keys", "notice:source:s1:http"]);
+    expect(rows.every((r) => r.counted && r.kind === "notice")).toBe(true);
+    expect(m.count).toBe(2);
+    // Its own action, read from the source, and only that one.
+    expect(rows[0].actions).toEqual([{ sourceId: "s1", sourceLabel: "Keyring", view: "notices", key: "keys", only: ["reload"] }]);
+    expect(rows[0].badge).toEqual({ text: "error", tone: "bad" });
+    expect(rows[0].detail).toBe("From the source Keyring · Rotated on the server.");
+    // The way to the settings page, in the app's words.
+    expect(rows[1].actions).toEqual([]);
+    expect(rows[1].local?.label).toBe("Open Settings ▸ Credentials");
+    rows[1].local!.run();
+    expect(opened).toEqual(["credentials"]);
+    // The next answer leaves them out: so does Needs you.
+    expect(rowsOf(buildNeedsYou({ ...empty, notices: [n({ id: "quiet" })] }))).toEqual([]);
+    expect(buildNeedsYou({ ...empty, notices: [] }).sections.some((s) => s.id === "notices")).toBe(false);
+  });
+
+  it("a notice row always says which source raised it, and the app's own notices are not listed", () => {
+    const action = { id: "go", label: "Go", kind: "link" as const };
+    const m = buildNeedsYou({
+      ...empty,
+      notices: [
+        n({ id: "a", sourceLabel: "", action }),
+        n({ id: "b", sourceLabel: "the app", action }),
+        n({ id: "c", uid: "app:c", origin: "app", sourceId: null, sourceLabel: "", action }),
+      ],
+    });
+    expect(rowsOf(m).map((r) => r.detail)).toEqual(["From a source", "From the source the app"]);
   });
 });
