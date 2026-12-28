@@ -11,7 +11,9 @@
 //! or audit entry carries one.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+use keyring_core::{CredentialStore, Entry, Error as KeyError};
 
 /// The keychain service name entries are kept under.
 pub const KEYCHAIN_SERVICE: &str = "chappa-ai credential broker";
@@ -76,47 +78,149 @@ pub fn check_token(token: &str) -> Result<&str, String> {
 }
 
 /// The OS keychain.
+///
+/// Entries are where earlier builds put them, so a token set before an
+/// update is still found: on Windows a generic credential named
+/// `{account}.{service}` holding the account as its user name (text as
+/// UTF-16, keys as raw bytes); on macOS a generic password in the login
+/// keychain with the service and the account as its attributes; on Linux a
+/// Secret Service item found by its `service` and `username` attributes in
+/// any collection, new ones going to the default collection.
 pub struct Keychain;
+
+/// The keychain store, opened on first use. A failed open is not kept, so a
+/// keychain that comes up after the app (a Secret Service started late) is
+/// still found on the next call.
+static STORE: Mutex<Option<Arc<CredentialStore>>> = Mutex::new(None);
+
+/// Windows: the plain configuration. It names an entry `{account}.{service}`,
+/// as earlier builds did; any prefix, divider or suffix would name it
+/// differently and find none of the tokens already kept.
+#[cfg(windows)]
+fn open_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    let s: Arc<CredentialStore> = windows_native_keyring_store::Store::new()?;
+    Ok(s)
+}
+
+/// macOS: the login keychain.
+#[cfg(target_os = "macos")]
+fn open_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    let s: Arc<CredentialStore> = apple_native_keyring_store::keychain::Store::new()?;
+    Ok(s)
+}
+
+/// Linux and the other Unixes: the Secret Service over the session bus,
+/// with the secrets encrypted on the bus. A bus that accepts the connection
+/// but never answers is given up on instead of hanging the caller.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    let config = HashMap::from([("connect-timeout", "10")]);
+    let s: Arc<CredentialStore> =
+        dbus_secret_service_keyring_store::Store::new_with_configuration(&config)?;
+    Ok(s)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn open_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Err(KeyError::NotSupportedByStore(
+        "this system has no keychain the app can use".to_owned(),
+    ))
+}
+
+fn store() -> Result<Arc<CredentialStore>, String> {
+    let mut kept = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = kept.as_ref() {
+        return Ok(s.clone());
+    }
+    let s = open_store().map_err(|e| format!("the keychain is not available: {}", describe(&e)))?;
+    *kept = Some(s.clone());
+    Ok(s)
+}
+
+/// After a failure of the keychain itself (the bus went away), the next
+/// call opens the store again.
+fn note_failure(e: &KeyError) {
+    if matches!(e, KeyError::PlatformFailure(_)) {
+        *STORE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn entry(account: &str) -> Result<Entry, String> {
+    Entry::new_in_store(&store()?, KEYCHAIN_SERVICE, account)
+        .map_err(|e| format!("the keychain refused the entry: {}", describe(&e)))
+}
+
+/// A keychain error in words. Some errors carry the stored value (one that
+/// is not text, one in an unexpected form); those words never include it,
+/// so no error message, log line or reply can carry a token.
+pub fn describe(e: &KeyError) -> String {
+    match e {
+        KeyError::NoEntry => "no entry".to_owned(),
+        KeyError::PlatformFailure(p) => p.to_string(),
+        KeyError::NoStorageAccess(p) => format!("the keychain is locked or refused access ({p})"),
+        KeyError::BadEncoding(_) | KeyError::BadDataFormat(..) => {
+            "the kept value is not in the expected form".to_owned()
+        }
+        KeyError::BadStoreFormat(_) => "the keychain's own data is malformed".to_owned(),
+        KeyError::TooLong(what, max) => {
+            format!("the {what} is longer than the keychain allows ({max})")
+        }
+        KeyError::Invalid(what, why) => format!("the {what} is not accepted: {why}"),
+        KeyError::Ambiguous(found) => format!("{} keychain entries match", found.len()),
+        KeyError::NoDefaultStore => "no keychain is set up".to_owned(),
+        KeyError::NotSupportedByStore(why) => format!("not supported: {why}"),
+        _ => "the keychain failed".to_owned(),
+    }
+}
 
 impl SecretStore for Keychain {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
-        match entry.get_password() {
+        match entry(account)?.get_password() {
             Ok(s) => Ok(Some(s)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("the keychain did not answer: {e}")),
+            Err(KeyError::NoEntry) => Ok(None),
+            Err(e) => {
+                note_failure(&e);
+                Err(format!("the keychain did not answer: {}", describe(&e)))
+            }
         }
     }
 
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
-        entry
-            .set_password(secret)
-            .map_err(|e| format!("the keychain did not keep the token: {e}"))
+        entry(account)?.set_password(secret).map_err(|e| {
+            note_failure(&e);
+            format!("the keychain did not keep the token: {}", describe(&e))
+        })
     }
 
     fn clear(&self, account: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("the keychain did not clear the token: {e}")),
+        match entry(account)?.delete_credential() {
+            Ok(()) | Err(KeyError::NoEntry) => Ok(()),
+            Err(e) => {
+                note_failure(&e);
+                Err(format!(
+                    "the keychain did not clear the token: {}",
+                    describe(&e)
+                ))
+            }
         }
     }
 
     fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
-        match entry.get_secret() {
+        match entry(account)?.get_secret() {
             Ok(b) => Ok(Some(b)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("the keychain did not answer: {e}")),
+            Err(KeyError::NoEntry) => Ok(None),
+            Err(e) => {
+                note_failure(&e);
+                Err(format!("the keychain did not answer: {}", describe(&e)))
+            }
         }
     }
 
     fn set_bytes(&self, account: &str, secret: &[u8]) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())?;
-        entry
-            .set_secret(secret)
-            .map_err(|e| format!("the keychain did not keep the key: {e}"))
+        entry(account)?.set_secret(secret).map_err(|e| {
+            note_failure(&e);
+            format!("the keychain did not keep the key: {}", describe(&e))
+        })
     }
 }
 
@@ -148,5 +252,27 @@ impl SecretStore for MemoryStore {
             .unwrap_or_else(|e| e.into_inner())
             .remove(account);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keychain_error_never_carries_the_stored_value() {
+        let kept = "kept-value-7f3a9c";
+        let io = || -> keyring_core::error::PlatformError {
+            Box::new(std::io::Error::other(format!("could not decode {kept}")))
+        };
+        for e in [
+            KeyError::BadEncoding(kept.as_bytes().to_vec()),
+            KeyError::BadDataFormat(kept.as_bytes().to_vec(), io()),
+        ] {
+            let words = describe(&e);
+            assert!(!words.contains(kept), "{words}");
+            assert!(!words.contains("7f3a9c"), "{words}");
+            assert!(!words.is_empty());
+        }
     }
 }

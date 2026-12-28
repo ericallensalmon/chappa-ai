@@ -11,6 +11,5 @@
 # really must be waived; prefer upgrading the dependency.
 
 [rust]
-RUSTSEC-2026-0724@zbus@4.4.0 In Cargo.lock only through keyring 3's weak crypto-rust feature on its zbus-based secret-service backend, which the app does not enable (Linux uses the libdbus one); never compiled, `cargo tree -i zbus@4.4.0` is empty. Removed by #145.
 
 [npm]

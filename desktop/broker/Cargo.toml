@@ -27,8 +27,8 @@ stack-core = { path = "../stack-core" }
 # is ever followed.
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
 # Service tokens live in the OS keychain: Credential Manager, Keychain, the
-# Secret Service.
-keyring = { version = "3.6", default-features = false }
+# Secret Service. The keychain API, with one store crate per OS below.
+keyring-core = "1.1"
 # A GitHub App as a service's credential: its RS256 request signature (the
 # same signing library the TLS stack and the security-key gate already use)
 # and the base64 of its key and its signed requests.
@@ -36,7 +36,7 @@ ring = "0.17"
 base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
-keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+windows-native-keyring-store = "1.1"
 # A timed-out call's program ends with everything it started: it runs in a
 # job object (the one the terminal's clean stop uses), created suspended and
 # resumed once inside it.
@@ -44,15 +44,28 @@ term-core = { path = "../term-core" }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 
+# The Secret Service over libdbus, the secrets encrypted on the bus.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
 
 [dev-dependencies]
 tempfile = "3"
 # A loopback server stands in for the services in the transport tests.
 tiny_http = "0.12"
+# The keychain tests write entries the way earlier builds did and read them
+# back through today's store.
+keyring3 = { package = "keyring", version = "=3.6.3", default-features = false }
+
+[target.'cfg(windows)'.dev-dependencies]
+keyring3 = { package = "keyring", version = "=3.6.3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+keyring3 = { package = "keyring", version = "=3.6.3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+keyring3 = { package = "keyring", version = "=3.6.3", default-features = false, features = ["sync-secret-service"] }
 
 [target.'cfg(unix)'.dependencies]
 # The CLI transport stops a timed-out program's whole process group.
