@@ -61,7 +61,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config file \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev
+            libayatana-appindicator3-dev librsvg2-dev \
+            gnome-keyring dbus
 
       # The source tests and the script-driver tests start `node`; without it
       # they skip.
@@ -149,7 +150,25 @@ jobs:
           # The contained-agent round trip needs rootless podman (Linux only).
           CHAPPA_TEST_PODMAN: ${{ runner.os == 'Linux' && '1' || '0' }}
           CHAPPA_TEST_STATIC_BIN: ${{ runner.temp }}/static-target/x86_64-unknown-linux-gnu/release
+          # The real keychain: Credential Manager and the login keychain are
+          # there on the Windows and macOS runners. Linux has no Secret
+          # Service in this session; the next step runs those tests in one.
+          CHAPPA_TEST_KEYCHAIN: ${{ runner.os != 'Linux' && '1' || '0' }}
         run: cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+
+      # The keychain tests against a real Secret Service: a private session
+      # bus with GNOME Keyring unlocked by a throwaway password. Their output
+      # joins the test log, so the security-test check sees these runs.
+      - name: cargo test (keychain, Secret Service)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.test.outcome != 'skipped' }}
+        working-directory: desktop
+        env:
+          CHAPPA_TEST_KEYCHAIN: "1"
+        run: |
+          dbus-run-session -- bash -eo pipefail -c '
+            printf "%s" "ci-throwaway" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            cargo test -p broker --test keychain --no-fail-fast
+          ' 2>&1 | tee -a "$RUNNER_TEMP/cargo-test.log"
 
       # Nothing the contained-agent test pulled or made stays behind.
       - name: Remove podman images and volumes
