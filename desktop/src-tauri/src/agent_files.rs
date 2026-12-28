@@ -42,6 +42,13 @@
 //! a record naming another hash than the approval covered counts for
 //! nothing.
 //!
+//! A contained agent's container mounts only its worktree, so the files in
+//! the folders above it cannot reach the agent: its launch is checked for
+//! the folders its mount plan lets it see ([`Reach`], [`split_chain`]), and
+//! its prompt and refusal name the folders above that were left out. A
+//! launch on the host or in a docker-exec container (whose mounts the app
+//! does not know) reads every folder above, as before.
+//!
 //! Every exception that lets a change through without asking is a setting
 //! ([`Exemptions`]), off unless the person turned it on with the key; a
 //! stored value without the person's signed grant for exactly it counts as
@@ -415,12 +422,17 @@ struct WalkJob {
 
 type WalkListener = Arc<dyn Fn(&WalkEvent) + Send + Sync>;
 
+/// A running walk: its start folder and the folders it reads.
+type WalkKey = (PathBuf, Vec<PathBuf>);
+
 /// The checks running now, one per folder: a second start of a folder
 /// whose check is running waits for that check rather than starting its
 /// own (a large folder is walked once, not once per start).
 #[derive(Default)]
 pub struct Walks {
-    running: Mutex<HashMap<PathBuf, Arc<WalkJob>>>,
+    /// Keyed by the start folder and the folders the walk reads (a
+    /// contained launch reads fewer than one on the host).
+    running: Mutex<HashMap<WalkKey, Arc<WalkJob>>>,
     listener: Mutex<Option<WalkListener>>,
 }
 
@@ -439,7 +451,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// a panic) a refused set, so a caller waiting on it is never let through.
 struct WalkEnd<'w> {
     walks: &'w Walks,
-    key: PathBuf,
+    key: WalkKey,
     job: Arc<WalkJob>,
     set: Option<AutorunSet>,
 }
@@ -484,19 +496,18 @@ impl Walks {
     /// refused. False when none runs.
     pub fn cancel(&self, folder: &Path) -> bool {
         let key = crate::roots::resolve_best_effort(folder);
-        match lock(&self.running).get(&key) {
-            Some(job) => {
-                job.cancelled.store(true, Ordering::Relaxed);
-                true
-            }
-            None => false,
+        let mut any = false;
+        for (_, job) in lock(&self.running).iter().filter(|(k, _)| k.0 == key) {
+            job.cancelled.store(true, Ordering::Relaxed);
+            any = true;
         }
+        any
     }
 
     /// Whether a check of `folder` runs now.
     pub fn is_running(&self, folder: &Path) -> bool {
         let key = crate::roots::resolve_best_effort(folder);
-        lock(&self.running).contains_key(&key)
+        lock(&self.running).keys().any(|k| k.0 == key)
     }
 
     /// How many starts wait on the running check of `folder` besides the
@@ -504,18 +515,22 @@ impl Walks {
     pub fn joined(&self, folder: &Path) -> usize {
         let key = crate::roots::resolve_best_effort(folder);
         lock(&self.running)
-            .get(&key)
-            .map_or(0, |j| j.joined.load(Ordering::Relaxed))
+            .iter()
+            .filter(|(k, _)| k.0 == key)
+            .map(|(_, j)| j.joined.load(Ordering::Relaxed))
+            .sum()
     }
 
-    /// The set of `dir` from `walk` (given the progress hook to pass on):
-    /// run here when no check of the folder runs, else the running one's.
-    pub fn run(
+    /// The set of `dir` read from `folders` by `walk` (given the progress
+    /// hook to pass on): run here when no check of the folder over the same
+    /// folders runs, else the running one's.
+    pub fn run_folders(
         &self,
         dir: &Path,
+        folders: &[PathBuf],
         walk: impl FnOnce(&dyn Fn(u64) -> bool) -> AutorunSet,
     ) -> AutorunSet {
-        let key = crate::roots::resolve_best_effort(dir);
+        let key: WalkKey = (crate::roots::resolve_best_effort(dir), folders.to_vec());
         let (job, owner) = {
             let mut running = lock(&self.running);
             match running.get(&key) {
@@ -543,7 +558,7 @@ impl Walks {
             job: job.clone(),
             set: None,
         };
-        let folder = crate::roots::display(&key);
+        let folder = crate::roots::display(&key.0);
         self.emit(&folder, 0, WalkPhase::Started);
         let began = Instant::now();
         let last: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
@@ -632,11 +647,91 @@ pub struct Refusal {
     /// An agent asked: the person reviews it in Needs you.
     pub agent_started: bool,
     pub message: String,
+    /// A contained agent's launch: the prompt and the trust read the folder
+    /// as its container sees it.
+    #[serde(default)]
+    pub contained: bool,
+    /// The folders above the start folder that launch did not check, each
+    /// with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// The folders an agent started in `dir` reads its settings from.
 pub fn folders_for(dir: &Path) -> Vec<PathBuf> {
     stack_core::agent_autorun::chain(dir, crate::start_folder::home_dir().as_deref())
+}
+
+/// What an agent's launch can read of the folders above its start folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// On the host, or in a container whose mounts the app does not know
+    /// (a docker-exec tool): every folder above can reach the agent.
+    #[default]
+    Host,
+    /// A contained agent: its container sees only the host folders of its
+    /// mount plan, so instruction files in a folder above them cannot reach
+    /// it.
+    Contained { mounts: Vec<PathBuf> },
+}
+
+impl Reach {
+    /// A contained agent whose worktree is `worktree` (the folder it starts
+    /// in), as its container's mount plan mounts it.
+    pub fn contained(worktree: &Path) -> Reach {
+        Reach::Contained {
+            mounts: contain::plan::worktree_mounts(&crate::roots::resolve_best_effort(worktree)),
+        }
+    }
+
+    /// `contained`: [`Reach::contained`] of `dir`, else the host's.
+    pub fn of(dir: &Path, contained: bool) -> Reach {
+        if contained {
+            Reach::contained(dir)
+        } else {
+            Reach::Host
+        }
+    }
+
+    pub fn is_contained(&self) -> bool {
+        matches!(self, Reach::Contained { .. })
+    }
+}
+
+/// The folders of `chain` (the start folder first, then each one above it)
+/// a launch with `reach` is checked for, and the ones above them it skips.
+/// The start folder is always checked. A contained launch checks a folder
+/// above only while its container sees it; a folder above one it cannot
+/// see is not seen either (a mount holding it would hold the one below),
+/// so what is checked is always the start and the folders right above it.
+pub fn split_chain(chain: Vec<PathBuf>, reach: &Reach) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let Reach::Contained { mounts } = reach else {
+        return (chain, Vec::new());
+    };
+    let host = contain::plan::HostOs::this();
+    let cut = chain
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, f)| !contain::plan::sees(host, f, mounts))
+        .map_or(chain.len(), |(i, _)| i);
+    let mut checked = chain;
+    let skipped = checked.split_off(cut);
+    (checked, skipped)
+}
+
+/// [`split_chain`] of the folders an agent started in `dir` reads.
+pub fn folders_in_reach(dir: &Path, reach: &Reach) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    split_chain(folders_for(dir), reach)
+}
+
+/// Why a contained launch skips a folder above its worktree, as the trust
+/// prompt and the refusal say it.
+pub fn skipped_note(folder: &Path) -> String {
+    format!(
+        "{} is not checked: a contained agent's container mounts only its worktree, so the files in this folder above it cannot reach the agent.",
+        crate::roots::display(folder)
+    )
 }
 
 /// The set of what an agent started in `dir` runs on its own, as it is now,
@@ -646,14 +741,21 @@ pub fn folders_for(dir: &Path) -> Vec<PathBuf> {
 ///
 /// The walk for nested instruction files runs within the time limit that
 /// counts ([`walk_settings`]), once per folder however many starts ask at
-/// the same time ([`Walks::run`]), and can be cancelled from the window.
+/// the same time ([`Walks::run_folders`]), and can be cancelled from the window.
 pub fn set_for(dir: &Path) -> AutorunSet {
+    set_in(dir, &Reach::Host)
+}
+
+/// [`set_for`] as a launch with `reach` reads it: the folders above the
+/// start folder its agent cannot see are left out ([`split_chain`]).
+pub fn set_in(dir: &Path, reach: &Reach) -> AutorunSet {
     let recorded = crate::push_review::reviews().recorded_worktrees();
     let budget = walk_settings().budget();
     let exempt = exemptions();
-    walks().run(dir, |progress| {
+    let (folders, _) = folders_in_reach(dir, reach);
+    walks().run_folders(dir, &folders, |progress| {
         AutorunSet::collect_with(
-            &folders_for(dir),
+            &folders,
             &Options {
                 exempt_untracked_local_lists: exempt.untracked_local_lists,
                 exempt_plain_git_config: exempt.plain_git_config,
@@ -707,6 +809,12 @@ pub fn trusted(dir: &Path, hash: &str) -> bool {
 
 /// The refusal of a spawn in `dir` whose set hashes to `hash`.
 pub fn refusal(dir: &Path, hash: &str, agent_started: bool) -> String {
+    refusal_in(dir, hash, agent_started, &Reach::Host)
+}
+
+/// [`refusal`] of a launch with `reach`: a contained one says so, and names
+/// the folders above it that were not checked.
+pub fn refusal_in(dir: &Path, hash: &str, agent_started: bool, reach: &Reach) -> String {
     let message = if agent_started {
         "refused: the agent settings in this folder run commands on their own that the person has not trusted; the folder waits for the person's review in the app"
     } else {
@@ -717,6 +825,12 @@ pub fn refusal(dir: &Path, hash: &str, agent_started: bool) -> String {
         hash: hash.to_owned(),
         agent_started,
         message: message.to_owned(),
+        contained: reach.is_contained(),
+        skipped: folders_in_reach(dir, reach)
+            .1
+            .iter()
+            .map(|f| skipped_note(f))
+            .collect(),
     };
     format!(
         "{REFUSAL_PREFIX}{}",
@@ -734,7 +848,13 @@ pub fn parse_refusal(err: &str) -> Option<Refusal> {
 /// and hashed now, and the spawn goes ahead only when it is empty or this
 /// exact hash is trusted. An agent's refused spawn waits in Needs you.
 pub fn check_spawn(dir: &Path, caller: &Caller) -> Result<(), String> {
-    let set = set_for(dir);
+    check_spawn_in(dir, caller, &Reach::Host)
+}
+
+/// [`check_spawn`] of a launch with `reach`: a contained agent's is checked
+/// for the folders its container sees ([`set_in`]).
+pub fn check_spawn_in(dir: &Path, caller: &Caller, reach: &Reach) -> Result<(), String> {
+    let set = set_in(dir, reach);
     // Cancelled: nothing starts, and nothing waits for a review (the
     // person stopped it on purpose).
     if set.cancelled() {
@@ -751,9 +871,9 @@ pub fn check_spawn(dir: &Path, caller: &Caller) -> Result<(), String> {
         return Ok(());
     }
     if let Some(grant) = caller.grant() {
-        asks().add(dir, &hash, grant.process_id);
+        asks().add_in(dir, &hash, grant.process_id, reach.is_contained());
     }
-    Err(refusal(dir, &hash, caller.is_agent()))
+    Err(refusal_in(dir, &hash, caller.is_agent(), reach))
 }
 
 // ---- the prompt ---------------------------------------------------------------
@@ -817,6 +937,12 @@ fn content_of(set: &AutorunSet) -> PromptContent {
 /// packed, and each settings and rules file's text: in full at a first
 /// trust, as a diff against the text trusted last otherwise.
 pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
+    prompt_in(dir, set, &Reach::Host)
+}
+
+/// [`prompt_for`] of a launch with `reach`: a contained one's also names
+/// each folder above the worktree it did not check, and why.
+pub fn prompt_in(dir: &Path, set: &AutorunSet, reach: &Reach) -> TrustPrompt {
     let record = record_of(dir);
     let had = record.as_ref().map(|r| r.hash.clone());
     let trusted = record
@@ -824,7 +950,15 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
         .filter(|r| counts(dir, r))
         .map(|r| r.hash.as_str());
     let baseline = trusted.is_some();
-    let mut notes = Vec::new();
+    let mut notes: Vec<PromptNote> = folders_in_reach(dir, reach)
+        .1
+        .iter()
+        .map(|f| PromptNote {
+            warn: false,
+            text: skipped_note(f),
+            file: None,
+        })
+        .collect();
     if let Some(r) = set.refusal() {
         notes.push(PromptNote {
             warn: true,
@@ -1006,7 +1140,18 @@ pub fn confirm(
     shown: &str,
     approve: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let set = set_for(dir);
+    confirm_in(dir, shown, &Reach::Host, approve)
+}
+
+/// [`confirm`] of the prompt a launch with `reach` showed: the set is read
+/// again as that launch reads it.
+pub fn confirm_in(
+    dir: &Path,
+    shown: &str,
+    reach: &Reach,
+    approve: &dyn Fn(&crate::touch_gate::Action<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let set = set_in(dir, reach);
     let hash = set.hash();
     if hash != shown {
         return Err(format!(
@@ -1093,7 +1238,7 @@ pub fn hash_of_tree(
     tree: &str,
     scratch_root: &Path,
 ) -> Result<Option<TreeAgentFiles>, String> {
-    let disk = set_for(&t.worktree);
+    let disk = set_in(&t.worktree, &Reach::contained(&t.worktree));
     let keys: Vec<String> = disk
         .read_keys()
         .into_iter()
@@ -1147,7 +1292,9 @@ pub fn trust_pushed(
     review: &str,
     grant: Option<SignedGrant>,
 ) -> Result<(), String> {
-    let set = set_for(dir);
+    // The worktree as its contained agent's launch reads it, so the trust
+    // holds the hash that launch checks.
+    let set = set_in(dir, &Reach::contained(dir));
     let hash = set.hash();
     if hash != expected {
         return Err(
@@ -1181,6 +1328,7 @@ struct Ask {
     hash: String,
     by: TermId,
     created: Instant,
+    contained: bool,
 }
 
 /// A folder an agent's spawn was refused in, as Needs you lists it.
@@ -1192,6 +1340,9 @@ pub struct AskDto {
     /// The agent whose spawn was refused.
     pub process_id: TermId,
     pub age_secs: u64,
+    /// A contained agent's spawn: Review reads the folder as its container
+    /// sees it.
+    pub contained: bool,
 }
 
 type Listener = Box<dyn Fn() + Send + Sync>;
@@ -1249,6 +1400,11 @@ impl Asks {
     /// An agent's spawn in `folder` was refused for `hash`: one entry per
     /// folder, the newest replacing an older one.
     pub fn add(&self, folder: &Path, hash: &str, by: TermId) {
+        self.add_in(folder, hash, by, false)
+    }
+
+    /// [`Asks::add`] of a contained agent's spawn when `contained`.
+    pub fn add_in(&self, folder: &Path, hash: &str, by: TermId, contained: bool) {
         let id = crate::control_http::random_hex(12)
             .unwrap_or_else(|_| hash[..24.min(hash.len())].to_owned());
         let folder = crate::roots::resolve_best_effort(folder);
@@ -1261,6 +1417,7 @@ impl Asks {
                 hash: hash.to_owned(),
                 by,
                 created: Instant::now(),
+                contained,
             });
         }
         self.changed();
@@ -1294,6 +1451,7 @@ impl Asks {
                 folder: crate::roots::display(&a.folder),
                 process_id: a.by,
                 age_secs: a.created.elapsed().as_secs(),
+                contained: a.contained,
             })
             .collect()
     }
@@ -1325,17 +1483,21 @@ pub struct AgentFilesPromptDto {
 pub async fn agent_files_prompt(
     window: tauri::Window,
     folder: String,
+    contained: Option<bool>,
 ) -> Result<AgentFilesPromptDto, String> {
     crate::sources::main_window_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let dir = PathBuf::from(&folder);
-        let set = set_for(&dir);
+        // Only what is shown and trusted differs: every launch is checked
+        // again as it really runs, so a wrong flag here only asks again.
+        let reach = Reach::of(&dir, contained.unwrap_or(false));
+        let set = set_in(&dir, &reach);
         if set.cancelled() {
             return Err(format!("{CANCELLED}."));
         }
         Ok(AgentFilesPromptDto {
             hash: set.hash(),
-            prompt: prompt_for(&dir, &set),
+            prompt: prompt_in(&dir, &set, &reach),
             largest: set.largest().to_vec(),
             folder,
         })
@@ -1352,10 +1514,13 @@ pub async fn confirm_agent_files_trust(
     window: tauri::Window,
     folder: String,
     hash: String,
+    contained: Option<bool>,
 ) -> Result<(), String> {
     crate::sources::main_window_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        confirm(Path::new(&folder), &hash, &crate::touch_gate::require)
+        let dir = Path::new(&folder);
+        let reach = Reach::of(dir, contained.unwrap_or(false));
+        confirm_in(dir, &hash, &reach, &crate::touch_gate::require)
     })
     .await
     .map_err(|e| e.to_string())?

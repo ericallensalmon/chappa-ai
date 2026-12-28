@@ -1754,6 +1754,7 @@ impl Registry {
         let kind = match agent {
             Some(meta) => SpawnKind::Agent {
                 container: meta.runtime.is_docker(),
+                contained: meta.runtime.is_contained(),
             },
             None => SpawnKind::Terminal,
         };

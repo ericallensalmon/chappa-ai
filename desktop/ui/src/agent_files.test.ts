@@ -57,6 +57,7 @@ describe("the agent settings trust in the window", () => {
       hash: "h1",
       agentStarted: false,
       message: "review them",
+      contained: false,
     });
     expect(parseAgentFilesRefusal("secret-scan-blocked:{}")).toBeNull();
     expect(parseAgentFilesRefusal(`${ipc.AGENT_FILES_REFUSAL}{not json`)).toBeNull();
@@ -78,6 +79,37 @@ describe("the agent settings trust in the window", () => {
       },
     });
     await expect(askAgentFilesTrust("/w/app", stale)).rejects.toThrow("changed after the prompt was shown");
+  });
+
+  it("a contained agent's refused launch asks about the folder as its container sees it, prompt and trust alike", async () => {
+    const contained = REFUSAL.replace('"agentStarted":false', '"agentStarted":false,"contained":true');
+    expect(parseAgentFilesRefusal(new Error(contained))?.contained).toBe(true);
+    const asked: [string, boolean][] = [];
+    const run = vi.fn<() => Promise<string>>();
+    run.mockRejectedValueOnce(new Error(contained)).mockResolvedValueOnce("started");
+    const ask = async (folder: string, inContainer: boolean) => {
+      asked.push([folder, inContainer]);
+      return true;
+    };
+    expect(await withAgentFilesTrust(run, ask)).toBe("started");
+    expect(asked).toEqual([["/w/app", true]]);
+    // The prompt and the trust both get the flag; a host launch's do not.
+    const seen: [string, boolean][] = [];
+    const f = flow(true, {
+      prompt: vi.fn(async (folder: string, c: boolean) => {
+        seen.push(["prompt", c]);
+        return { folder, hash: "h2", prompt: promptData() };
+      }),
+      trust: vi.fn(async (_folder: string, _hash: string, c: boolean) => void seen.push(["trust", c])),
+    });
+    expect(await askAgentFilesTrust("/w/app", f, true)).toBe(true);
+    expect(await askAgentFilesTrust("/w/app", f)).toBe(true);
+    expect(seen).toEqual([
+      ["prompt", true],
+      ["trust", true],
+      ["prompt", false],
+      ["trust", false],
+    ]);
   });
 
   it("an agent's refused spawn waits in Needs you as a counted row with Review", () => {

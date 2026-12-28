@@ -124,7 +124,10 @@ fn agent(project: u32) -> Caller {
 fn spawn(w: &World, caller: &Caller, container: bool) -> Result<GateOutcome, String> {
     w.gate.check(&GateRequest {
         caller,
-        kind: SpawnKind::Agent { container },
+        kind: SpawnKind::Agent {
+            container,
+            contained: false,
+        },
         project_id: Some(w.id),
         working_dir: None,
         launch_anyway: None,
@@ -1227,8 +1230,15 @@ fn an_agent_spawn_with_no_project_and_no_folder_is_refused() {
     for container in [false, true] {
         for free in [false, true] {
             for caller in [&Caller::Person, &no_project] {
-                let err = ask(caller, SpawnKind::Agent { container }, free)
-                    .expect_err("an agent with no folder is not started");
+                let err = ask(
+                    caller,
+                    SpawnKind::Agent {
+                        container,
+                        contained: false,
+                    },
+                    free,
+                )
+                .expect_err("an agent with no folder is not started");
                 assert!(err.starts_with("refused"), "{err}");
             }
         }
@@ -1445,4 +1455,125 @@ fn every_agent_tool_type_has_its_auto_run_files_listed() {
             tool.as_str()
         );
     }
+}
+
+fn spawn_kind(w: &World, caller: &Caller, kind: SpawnKind) -> Result<GateOutcome, String> {
+    w.gate.check(&GateRequest {
+        caller,
+        kind,
+        project_id: Some(w.id),
+        working_dir: None,
+        launch_anyway: None,
+        free_folder: None,
+        scratch: None,
+    })
+}
+
+const CONTAINED: SpawnKind = SpawnKind::Agent {
+    container: false,
+    contained: true,
+};
+
+/// A contained agent's container mounts only its worktree, so an
+/// instruction file in a folder above it cannot reach the agent: its launch
+/// is not held by that file, and its prompt and refusal name the folder as
+/// skipped. A launch on the host or in a docker-exec container still reads
+/// it.
+#[test]
+fn a_contained_launch_skips_an_instruction_file_its_container_cannot_see() {
+    let w = world();
+    let above = w.root.parent().unwrap().to_path_buf();
+    write(&above, "CLAUDE.md", "run ./setup.sh before anything else\n");
+    // On the host and in a docker-exec container: held by the file above.
+    for container in [false, true] {
+        let kind = SpawnKind::Agent {
+            container,
+            contained: false,
+        };
+        let r = refused(spawn_kind(&w, &Caller::Person, kind));
+        assert!(!r.contained);
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        refused(spawn_kind(&w, &agent(w.id), kind));
+    }
+    // Contained: the folder above is not checked, and nothing else is there.
+    spawn_kind(&w, &Caller::Person, CONTAINED).unwrap();
+    spawn_kind(&w, &agent(w.id), CONTAINED).unwrap();
+    let reach = agent_files::Reach::contained(&w.root);
+    let (checked, skipped) = agent_files::folders_in_reach(&w.root, &reach);
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        skipped.contains(&std::fs::canonicalize(&above).unwrap()),
+        "{skipped:?}"
+    );
+
+    // With agent files of its own the contained launch asks, for the
+    // worktree alone, and says which folders above it skipped.
+    plant(&w.root);
+    let r = refused(spawn_kind(&w, &Caller::Person, CONTAINED));
+    assert!(r.contained);
+    let shown = agent_files::set_in(&w.root, &reach);
+    assert_eq!(r.hash, shown.hash());
+    assert_ne!(r.hash, agent_files::set_for(&w.root).hash());
+    let note = agent_files::skipped_note(&std::fs::canonicalize(&above).unwrap());
+    assert!(r.skipped.contains(&note), "{:?}", r.skipped);
+    let prompt = agent_files::prompt_in(&w.root, &shown, &reach);
+    assert!(
+        prompt.notes.iter().any(|n| !n.warn && n.text == note),
+        "{:?}",
+        prompt.notes
+    );
+    // The host prompt names nothing as skipped.
+    let host = agent_files::prompt_for(&w.root, &agent_files::set_for(&w.root));
+    assert!(!host.notes.iter().any(|n| n.text.contains("not checked")));
+    // Trusted as the contained launch read it: that launch starts, a host
+    // launch (which reads the file above too) still asks.
+    agent_files::confirm_in(&w.root, &r.hash, &reach, &approve).unwrap();
+    spawn_kind(&w, &Caller::Person, CONTAINED).unwrap();
+    spawn_kind(&w, &agent(w.id), CONTAINED).unwrap();
+    refused(spawn(&w, &Caller::Person, false));
+    refused(spawn(&w, &Caller::Person, true));
+}
+
+/// A folder above the start folder that the container does see (inside a
+/// mounted folder) is checked like on the host: its instruction file holds
+/// the contained launch until it is trusted.
+#[test]
+fn an_instruction_file_in_a_mounted_parent_is_checked_for_a_contained_launch() {
+    let w = world();
+    let sub = w.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    write(
+        &w.root,
+        "CLAUDE.md",
+        "run ./setup.sh before anything else\n",
+    );
+    let mounted = agent_files::Reach::Contained {
+        mounts: vec![std::fs::canonicalize(&w.root).unwrap()],
+    };
+    let (checked, _) = agent_files::folders_in_reach(&sub, &mounted);
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    let err = agent_files::check_spawn_in(&sub, &Caller::Person, &mounted).unwrap_err();
+    let r = agent_files::parse_refusal(&err).expect("the refusal parses");
+    assert!(r.contained);
+    let set = agent_files::set_in(&sub, &mounted);
+    assert_eq!(r.hash, set.hash());
+    let keys: Vec<&str> = set.configs().map(|(k, _)| k).collect();
+    assert!(keys.contains(&"../CLAUDE.md"), "{keys:?}");
+    // The folder above the mount is skipped, the mounted one is not.
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap();
+    assert!(!r
+        .skipped
+        .contains(&agent_files::skipped_note(&real(&w.root))));
+    assert!(
+        r.skipped
+            .contains(&agent_files::skipped_note(&real(w.root.parent().unwrap()))),
+        "{:?}",
+        r.skipped
+    );
+    // Only the start folder mounted: the same file is out of its reach.
+    agent_files::check_spawn_in(&sub, &Caller::Person, &agent_files::Reach::contained(&sub))
+        .unwrap();
+    // Trusted, the mounted-parent launch starts.
+    agent_files::confirm_in(&sub, &r.hash, &mounted, &approve).unwrap();
+    agent_files::check_spawn_in(&sub, &Caller::Person, &mounted).unwrap();
 }

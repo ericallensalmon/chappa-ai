@@ -3900,6 +3900,9 @@ export interface AgentFilesRefusalDto {
   hash: string;
   agentStarted: boolean;
   message: string;
+  /** A contained agent's launch: its prompt and trust read the folder as
+   *  the agent's container sees it (the folders above it left out). */
+  contained: boolean;
 }
 
 /** A folder's agent settings prompt and the hash a Trust answers with. */
@@ -3924,15 +3927,17 @@ export interface AgentFilesAskDto {
   folder: string;
   processId: number;
   ageSecs: number;
+  /** A contained agent's spawn (see `AgentFilesRefusalDto.contained`). */
+  contained?: boolean;
 }
 
-export function agentFilesPrompt(folder: string): Promise<AgentFilesPromptDto> {
-  return call("agent_files_prompt", { folder });
+export function agentFilesPrompt(folder: string, contained = false): Promise<AgentFilesPromptDto> {
+  return call("agent_files_prompt", { folder, contained });
 }
 
 /** Trusts exactly `hash`, through the security key gate. */
-export function confirmAgentFilesTrust(folder: string, hash: string): Promise<void> {
-  return gatedCall("confirm_agent_files_trust", { folder, hash });
+export function confirmAgentFilesTrust(folder: string, hash: string, contained = false): Promise<void> {
+  return gatedCall("confirm_agent_files_trust", { folder, hash, contained });
 }
 
 export function agentFilesWaiting(): Promise<AgentFilesAskDto[]> {

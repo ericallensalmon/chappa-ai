@@ -4353,7 +4353,7 @@ export class App {
     // Every other launch the person starts (a resumed or restarted record, a
     // drafted reply, a source's agent action) asks about the folder's agent
     // files the same way the New agent launch does.
-    setAgentFilesAsker((folder) => this.askAgentFiles(folder));
+    setAgentFilesAsker((folder, contained) => this.askAgentFiles(folder, contained));
     void this.refreshAgentFilesAsks();
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
@@ -5940,7 +5940,7 @@ export class App {
       // once per launch; a second refusal is shown as is.
       const agentFiles = parseAgentFilesRefusal(err);
       if (agentFiles && !start.agentFilesAsked) {
-        if (await this.askAgentFiles(agentFiles.folder)) {
+        if (await this.askAgentFiles(agentFiles.folder, agentFiles.contained)) {
           return this.spawnAgent(toolId, projectId, launchAnyway, { ...start, agentFilesAsked: true });
         }
         return null;
@@ -7894,19 +7894,24 @@ export class App {
       return {
         ask,
         agent: entry ? this.entryLabel(entry) : `agent ${ask.processId}`,
-        review: () => void this.askAgentFiles(ask.folder),
+        review: () => void this.askAgentFiles(ask.folder, ask.contained === true),
       };
     });
   }
 
-  /** The trust prompt for what agents started in `folder` run on their own;
-   *  true once the folder is trusted as it is now. */
-  private async askAgentFiles(folder: string): Promise<boolean> {
+  /** The trust prompt for what agents started in `folder` run on their own
+   *  (as a contained agent's container sees it, when `contained`); true
+   *  once the folder is trusted as it is now. */
+  private async askAgentFiles(folder: string, contained = false): Promise<boolean> {
     try {
-      return await askAgentFilesTrust(folder, {
-        ...tauriAgentFiles,
-        confirm: (question, prompt) => trustDialog(question, { kind: "file", data: prompt }, { okLabel: "Trust" }),
-      });
+      return await askAgentFilesTrust(
+        folder,
+        {
+          ...tauriAgentFiles,
+          confirm: (question, prompt) => trustDialog(question, { kind: "file", data: prompt }, { okLabel: "Trust" }),
+        },
+        contained,
+      );
     } catch (err) {
       if (isStaleTrust(err)) this.showToast(`${errorText(err)}.`, "warn");
       else if (!errorText(err).includes("cancelled")) void this.showError(errorText(err));
