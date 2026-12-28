@@ -25,10 +25,12 @@ const MAX_PAGES = 40;
 /** A failure with a message fit to show as-is. `fatal`: the token itself
  *  is refused, so nothing shown before can be taken as still visible. */
 export class ApiError extends Error {
-  constructor(message, { status = 0, fatal = false } = {}) {
+  constructor(message, { status = 0, fatal = false, byApp = false } = {}) {
     super(message);
     this.status = status;
     this.fatal = fatal;
+    // The app refused it (its link), not the server.
+    this.byApp = byApp;
   }
 }
 
@@ -68,7 +70,7 @@ function statusError(status, what, link) {
       ? `the server refused the access token; make a new one and set it for the service \`${link.service}\` in Settings ▸ Credentials`
       : "the server refused the access token; make a new one and put it in the settings file", { status, fatal: true });
   }
-  if (status === 403) return new ApiError(`${what}: not allowed; the access token needs the read scopes for issues, repositories and the user`, { status });
+  if (status === 403) return new ApiError(`${what}: not allowed; the access token needs read:issue and read:repository for this repository (and read:user to list across every repository)`, { status });
   if (status === 404) return new ApiError(`${what}: not found, or the access token cannot see it`, { status });
   if (status === 429) return new ApiError(`${what}: the server asks for fewer requests; trying again later`, { status });
   return new ApiError(`${what}: the server answered ${status}`, { status });
@@ -132,7 +134,7 @@ export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 }
       if (link && res.headers["x-chappa-broker"] === "refused") {
         let message = "";
         try { message = String(JSON.parse(res.text).message ?? ""); } catch { /* the status says it */ }
-        throw new ApiError(`${what}: the app did not pass this on${message ? `: ${message.slice(0, 300)}` : ` (${res.status})`}`, { status: res.status, fatal: res.status === 401 });
+        throw new ApiError(`${what}: the app did not pass this on${message ? `: ${message.slice(0, 300)}` : ` (${res.status})`}`, { status: res.status, fatal: res.status === 401, byApp: true });
       }
       if (![301, 302, 303, 307, 308].includes(res.status)) {
         if (res.status !== 200) throw statusError(res.status, what, link);

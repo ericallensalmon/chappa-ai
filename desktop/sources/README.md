@@ -1198,6 +1198,46 @@ curl "http://127.0.0.1:5055/chappa/v1/identity?challenge=$(printf 'ab%.0s' $(seq
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:5055/chappa/v1/manifest
 ```
 
+## Sources shipped with the app
+
+The Forgejo / Gitea and GitHub sources below are built into the app. The
+easy way to add one is **Settings ▸ Sources ▸ Add source**: pick it from the
+list and fill in a short form. For Forgejo / Gitea the form makes a
+personal credential broker service for the server, allowed to read only
+(`GET /api/v1/*`), sets the access token for it in the OS keychain, allows
+plain http to a server on your network if you tick it (with your security
+key, after the warning), and writes the command into the project's
+`chappa.yml`. **Test** makes a few fixed reads through the service (who the
+token belongs to, each repository named) and says what it found. The token
+is written nowhere but the keychain. The same page adds a custom source (a
+command you name) or attaches one running elsewhere.
+
+What the form writes, and what you can write by hand:
+
+```yaml
+processes:
+  forgejo:
+    command: [node]
+    env:
+      CHAPPA_FORGEJO_REPOS: owner/app
+    source:
+      shipped: forgejo
+      needs: ["service:forgejo"]
+```
+
+`shipped:` names the source (`forgejo`, `github`), and the command is Node
+alone: the app adds the script. Before each start it writes its own copy of
+the source's files into a folder of its own (a file changed there is
+written back) and runs your Node on it, held as any other source (Node's
+permission model for Forgejo, which then reads only that folder; the whole
+folder for GitHub, which starts `gh`). Only when what it would run is
+exactly the files built into the app is the source started, and the trust
+prompt then says its code is the app's own, so what you review is its
+settings: the services it may call, the hosts its links open and the views
+it feeds. They run on the Node on your `PATH` (22.15 or later can hold the
+Forgejo source to its folder; an older one is trusted by that folder
+instead); nothing else is installed.
+
 ## GitHub source
 
 `github/` is a real source: it serves the Work, PRs and Environment views
@@ -1285,9 +1325,19 @@ cd desktop && npm run test:sources
 through its REST API (`/api/v1`). It is plain Node, starts no program, and
 the folder is self-contained.
 
-1. On the server, make an access token (your settings ▸ Applications) with
-   only these scopes, all **read**: `read:user`, `read:issue`,
-   `read:repository`. The source never writes.
+1. On the server, make an access token (your settings ▸ Applications),
+   **read** only: the source never writes.
+   - Best: limited to the repositories this project shows, with
+     `read:issue` and `read:repository`. Name the same repositories in
+     `CHAPPA_FORGEJO_REPOS`; then only they are read. Such a token cannot carry
+     `read:user`, so it cannot say who it belongs to: set your user name in
+     `CHAPPA_FORGEJO_USER` to mark what is yours and assigned to you (without
+     it nothing is, and a notice says why).
+   - For every repository you can see (what is assigned to you, your pull
+     requests and the ones asking for your review, wherever they are): a
+     token for all repositories with `read:user` as well, and no
+     `CHAPPA_FORGEJO_REPOS`. Without `read:user` and with no repositories
+     named, the source shows an error saying to name them.
 2. Declare the server as a credential broker service and the source with
    it in `chappa.yml`:
 
@@ -1354,7 +1404,8 @@ of the service:
 
 | variable | meaning |
 |---|---|
-| `CHAPPA_FORGEJO_REPOS` | `owner/repo`, comma or space separated: show every open issue and pull request of these |
+| `CHAPPA_FORGEJO_REPOS` | `owner/repo`, comma or space separated: show every open issue and pull request of these (with a token that cannot say who it is, read nothing else) |
+| `CHAPPA_FORGEJO_USER` | your user name on the server, for a token without `read:user` (one limited to some repositories) |
 | `CHAPPA_FORGEJO_STATUS_LABELS` | labels that are a status, as `label=todo`, `label=doing` or `label=done`, comma separated |
 | `CHAPPA_FORGEJO_SERVICE` | the forge's broker service, when the source declares several |
 | `CHAPPA_FORGEJO_CONFIG` | without a service: another settings file (name it in `fs_read:` too) |
@@ -1372,10 +1423,11 @@ What it serves:
   PRs view.
 - `GET /api/prs`: your open pull requests, the ones asking for your
   review, and every open one of the repositories you named (those nobody
-  asked you about are in "Open in a named repository", bucket `listed`),
+  asked you about are in "Open in a named repository", bucket `listed`);
+  with a token that cannot say who it is, only the named repositories,
   with review state, conflicts and the commit's checks.
 - `GET /api/notices`: a setup that cannot be used, a service without a
-  token set, a token read from a settings file, and the plain http warning
+  token set, a token that cannot say who it belongs to, a token read from a settings file, and the plain http warning
   below.
 
 Everything opens in the browser; the app's own pull request page does not

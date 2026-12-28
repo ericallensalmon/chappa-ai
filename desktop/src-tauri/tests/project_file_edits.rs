@@ -31,6 +31,7 @@ fn dto(name: &str, command: &str) -> ProcessDefDto {
         restart_when_changed: Vec::new(),
         env: Vec::new(),
         notify: None,
+        source: None,
     }
 }
 
@@ -357,4 +358,36 @@ fn a_missing_project_folder_refuses_edits_and_creates_nothing() {
         vec!["web".to_owned()],
         "the stored commands are kept"
     );
+}
+
+/// Add source writes a source the way the person would by hand: a
+/// shipped one by name, with its needs, and no path or token anywhere; an
+/// edit that says nothing about `source:` keeps it.
+#[test]
+fn an_added_source_is_written_with_its_shipped_name_and_needs_and_an_edit_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::new(dir.path().join("projects.json"));
+    let (id, root) = project(dir.path(), "app", &mut store, true);
+    let projects = Projects::with_store(store);
+    let mut def = dto("forgejo", "node");
+    def.env = vec![("CHAPPA_FORGEJO_REPOS".into(), "owner/app".into())];
+    def.source = Some(app_lib::projects::SourceDefDto {
+        shipped: Some("forgejo".into()),
+        needs: vec!["service:forgejo".into()],
+    });
+    projects.save_process_definition(id, None, def).unwrap();
+    let text = std::fs::read_to_string(root.join(CHAPPA_YML_NAME)).unwrap();
+    let source = on_disk(&root).processes["forgejo"].source.clone().unwrap();
+    assert_eq!(source.shipped().unwrap().as_deref(), Some("forgejo"));
+    assert_eq!(source.needs().unwrap(), ["service:forgejo"]);
+    assert!(
+        disk_trusted(&projects, id, &root),
+        "the app's own write: {text}"
+    );
+
+    projects
+        .save_process_definition(id, Some("forgejo"), dto("forgejo", "node"))
+        .unwrap();
+    let kept = on_disk(&root).processes["forgejo"].source.clone().unwrap();
+    assert_eq!(kept.shipped().unwrap().as_deref(), Some("forgejo"));
 }
