@@ -1146,6 +1146,26 @@ mod tests {
         }
     }
 
+    /// A folder or a mount that cannot be compared counts as seen, so the
+    /// agent-files check reads it rather than skipping it.
+    #[test]
+    fn a_path_that_cannot_be_compared_counts_as_seen_by_the_container() {
+        let mounts = vec![PathBuf::from("/home/p/code/shop")];
+        assert!(sees(HostOs::Unix, Path::new("relative/folder"), &mounts));
+        assert!(sees(
+            HostOs::Windows,
+            Path::new(r"\\server\share\x"),
+            &mounts
+        ));
+        assert!(sees(
+            HostOs::Unix,
+            Path::new("/home/p"),
+            &[PathBuf::from("not/absolute")]
+        ));
+        // Negative control: a comparable folder outside every mount is not.
+        assert!(!sees(HostOs::Unix, Path::new("/home/p"), &mounts));
+    }
+
     /// A read-only worktree leaves the agent no writable host folder at all;
     /// everything else of the plan stays as it is (the negative control: the
     /// same spec writable mounts it `rw`).
