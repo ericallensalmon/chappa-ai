@@ -76,6 +76,9 @@ export interface ProjectEditInfo {
   ymlError: string | null;
   running: number;
   total: number;
+  /** Open in the rail. A closed project has no live counts and no load
+   *  state, so the overview says Closed instead of guessing. */
+  open: boolean;
 }
 
 export interface EditPaneOptions {
@@ -93,6 +96,8 @@ export interface EditPaneOptions {
   container?: HTMLElement;
   /** Fired after a close so the caller can hand focus back. */
   onClose?: () => void;
+  /** Open a closed project from the overview's Open button. */
+  openProject?: (id: number) => void | Promise<void>;
 }
 
 export class EditPane {
@@ -105,6 +110,7 @@ export class EditPane {
   private readonly ymlRow: HTMLDivElement;
   private readonly ymlChip: HTMLSpanElement;
   private readonly commandsValue: HTMLSpanElement;
+  private readonly openButton: HTMLButtonElement;
 
   // Settings controls.
   private readonly identity: ProjectIdentityEditor;
@@ -172,7 +178,14 @@ export class EditPane {
     this.commandsValue = document.createElement("span");
     this.commandsValue.style.cssText = OVERVIEW_VALUE_CSS;
     this.commandsValue.dataset.value = "counts";
-    overview.append(this.ymlRow, this.overviewRow("COMMANDS", this.commandsValue, null, false));
+    // A closed project's row reads Closed and offers Open instead.
+    this.openButton = document.createElement("button");
+    this.openButton.type = "button";
+    this.openButton.className = "chappa-edit-open";
+    this.openButton.textContent = "Open";
+    this.openButton.style.cssText = SMALL_BTN_CSS;
+    this.openButton.addEventListener("click", () => void this.opts.openProject?.(this.id));
+    overview.append(this.ymlRow, this.overviewRow("COMMANDS", this.commandsValue, this.openButton, false));
 
     // --- SETTINGS --------------------------------------------------------------
     const settings = document.createElement("div");
@@ -294,13 +307,21 @@ export class EditPane {
     }
     this.title.textContent = info.name;
     this.pathValue.textContent = info.path;
-    this.commandsValue.textContent = `${info.running} Running · ${info.total} Total`;
+    this.commandsValue.textContent = info.open ? `${info.running} Running · ${info.total} Total` : "Closed";
+    this.openButton.style.display = info.open || !this.opts.openProject ? "none" : "";
     // The project file row is always present; the chip is Valid (load state)
     // or the reason the last chappa.yml reload failed.
     const broken = info.ymlError !== null;
-    this.ymlChip.textContent = broken ? "Error" : "Valid";
-    this.ymlChip.style.color = broken ? "var(--ui-danger)" : "var(--ui-ok)";
-    this.ymlChip.style.border = `1px solid ${broken ? "var(--ui-danger-border)" : "var(--ui-ok-border-chip)"}`;
+    if (!info.open) {
+      // The file is only read when the project opens: no verdict to show.
+      this.ymlChip.textContent = "Not checked while closed";
+      this.ymlChip.style.color = "var(--ui-text-muted)";
+      this.ymlChip.style.border = "1px solid var(--ui-border-subtle)";
+    } else {
+      this.ymlChip.textContent = broken ? "Error" : "Valid";
+      this.ymlChip.style.color = broken ? "var(--ui-danger)" : "var(--ui-ok)";
+      this.ymlChip.style.border = `1px solid ${broken ? "var(--ui-danger-border)" : "var(--ui-ok-border-chip)"}`;
+    }
     this.ymlChip.title = info.ymlError ?? "";
     this.levelPicker.setValue(resolveLevel(null, info.notificationLevel));
     this.identity.sync();

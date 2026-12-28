@@ -10348,6 +10348,7 @@ export class App {
       ymlError: state?.ymlError ?? null,
       running,
       total,
+      open: state !== undefined,
     };
   }
 
@@ -10364,6 +10365,7 @@ export class App {
         },
         setLevel: (pid, level) => this.setProjectLevel(pid, level),
         setIdentity: (pid, initials, color) => this.setProjectIdentityApply(pid, initials, color),
+        openProject: (pid) => this.openProject(pid),
       });
     }
     this.editPane.open(id);

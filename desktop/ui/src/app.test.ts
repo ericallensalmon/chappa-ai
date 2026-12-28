@@ -10986,6 +10986,27 @@ describe("App badge menu and identity editor", () => {
     root.remove();
   });
 
+  it("the Edit page of a closed project says Closed, claims no validity, and offers Open", async () => {
+    const { calls, root, app } = await multiProject();
+    app.openEditPane(2);
+    const pane = app.editPaneElement!;
+    const counts = (): string | null | undefined => pane.querySelector('[data-value="counts"]')?.textContent;
+    const open = pane.querySelector<HTMLButtonElement>(".chappa-edit-open")!;
+    expect(counts()).toBe("Closed");
+    expect(pane.textContent).toContain("Not checked while closed");
+    expect(pane.textContent).not.toContain("Valid");
+    expect(open.style.display).not.toBe("none");
+    open.click();
+    await FLUSH();
+    await FLUSH();
+    expect(calls.openProject).toEqual([2]);
+    expect(counts()).toMatch(/^\d+ Running · \d+ Total$/);
+    expect(pane.textContent).not.toContain("Not checked while closed");
+    expect(open.style.display).toBe("none");
+    panelDispose(app);
+    root.remove();
+  });
+
   it("the Settings ▸ Projects row and the badge editor show the same fields", async () => {
     const { root, app } = await multiProject();
     app.openEditPane(1);
