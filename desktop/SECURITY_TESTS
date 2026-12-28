@@ -1799,3 +1799,7 @@ forgejo through the app's link: the token stays with the app and the address com
 forgejo through the app's link: a call the app refuses is shown with its reason
 the link the app gives is loopback with a 64-hex secret, and the service is the declared one
 forgejo through the app's link: plain http to the network that is not allowed says so, and how to set it up right
+# The dependency audit: a waiver pinned to one package version hides only
+# that copy; the same advisory on any other version still fails the build.
+a version-pinned waiver hides only that package at that version
+a pinned waiver for another package or version waives nothing and is reported stale

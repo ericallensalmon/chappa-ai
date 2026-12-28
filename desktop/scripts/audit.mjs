@@ -17,6 +17,13 @@
 // advisory id per line followed by the reason it is waived; `#` comments and
 // blank lines ignored. An entry without a reason is an error, and an entry
 // that matches nothing is reported so a stale waiver gets removed.
+//
+// A `[rust]` entry may pin the waiver to one package at one exact version:
+// `RUSTSEC-2026-0001@crate-a@1.0.0 reason`. It then waives the advisory only
+// for that package at that version, so the same advisory on another copy or a
+// later downgrade still fails. A bare id waives the advisory everywhere.
+// npm reports carry no installed version per advisory, so `[npm]` entries
+// take the bare id only.
 
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -48,7 +55,25 @@ export function parseIgnore(text) {
       errors.push(`line ${i + 1}: \`${line}\` has no reason; say why it is waived`);
       return;
     }
-    sections[current].set(m[1], m[2]);
+    const key = m[1];
+    const first = key.indexOf("@");
+    if (first === -1) {
+      sections[current].set(key, { id: key, reason: m[2] });
+      return;
+    }
+    const last = key.lastIndexOf("@");
+    const id = key.slice(0, first);
+    const name = key.slice(first + 1, last);
+    const version = key.slice(last + 1);
+    if (current !== "rust") {
+      errors.push(`line ${i + 1}: \`${key}\`: only [rust] entries can pin a package version`);
+      return;
+    }
+    if (first === last || id === "" || name === "" || version === "") {
+      errors.push(`line ${i + 1}: \`${key}\`: a pinned entry is ID@package@version`);
+      return;
+    }
+    sections[current].set(key, { id, name, version, reason: m[2] });
   });
   return { sections, errors };
 }
@@ -57,6 +82,7 @@ export function parseIgnore(text) {
 export function rustFindings(report) {
   const failing = (report?.vulnerabilities?.list ?? []).map((v) => ({
     ids: [v.advisory.id, ...(v.advisory.aliases ?? [])],
+    pkg: { name: v.package.name, version: v.package.version },
     text: `${v.advisory.id} ${v.package.name} ${v.package.version}: ${v.advisory.title}` +
       (v.versions?.patched?.length ? ` (fixed in ${v.versions.patched.join(", ")})` : ""),
   }));
@@ -90,8 +116,14 @@ export function judge(findings, waivers) {
   const used = new Set();
   const open = [];
   for (const f of findings) {
-    const hit = f.ids.find((id) => waivers.has(id));
-    if (hit) used.add(hit);
+    let hit = null;
+    for (const [key, w] of waivers) {
+      if (!f.ids.includes(w.id)) continue;
+      if (w.name !== undefined && (f.pkg?.name !== w.name || f.pkg?.version !== w.version)) continue;
+      hit = key;
+      break;
+    }
+    if (hit !== null) used.add(hit);
     else open.push(f.text);
   }
   const stale = [...waivers.keys()].filter((id) => !used.has(id));
