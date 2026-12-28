@@ -10905,3 +10905,129 @@ describe("trust prompts follow the newest content", () => {
     t.done();
   });
 });
+
+// --- the badge's project menu, open or closed, and the one identity editor ---
+
+describe("App badge menu and identity editor", () => {
+  const badgeTile = (root: HTMLElement, id: number): HTMLButtonElement =>
+    root.querySelector<HTMLButtonElement>(`.chappa-badge-bar-item[data-id="${id}"]`)!;
+  const menuLabels = (root: HTMLElement): string[] =>
+    [...root.querySelectorAll<HTMLButtonElement>(".chappa-project-ctx .chappa-row-menu-item")].map((i) => i.textContent ?? "");
+
+  it("a closed project's badge opens a menu: Open, Edit project…, Remove from list…", async () => {
+    const { calls, root, app } = await multiProject();
+    await app.openProject(1);
+    await FLUSH();
+    const menu = root.querySelector<HTMLElement>(".chappa-project-ctx")!;
+    contextMenu(badgeTile(root, 2));
+    expect(menu.style.display).toBe("block");
+    expect(menuLabels(root)).toEqual(["Open", "Edit project…", "Remove from list…"]);
+    // The open project's badge keeps the open project's menu.
+    menu.style.display = "none";
+    contextMenu(badgeTile(root, 1));
+    expect(menuLabels(root)).toEqual(["Edit project…", "Close project", "Remove project…"]);
+    // Open from the closed badge's menu opens it.
+    contextMenu(badgeTile(root, 2));
+    root.querySelector<HTMLButtonElement>('.chappa-project-ctx [data-action="Open"]')!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(calls.openProject).toEqual([1, 2]);
+    expect(menu.style.display).toBe("none");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("Remove from list… on a closed badge runs the remove flow", async () => {
+    const { calls, root, app } = await multiProject();
+    const confirmSpy = vi.spyOn(app as unknown as { confirmProjectRemove: () => Promise<boolean> }, "confirmProjectRemove");
+    confirmSpy.mockResolvedValue(true);
+    contextMenu(badgeTile(root, 2));
+    root.querySelector<HTMLButtonElement>('.chappa-project-ctx [data-action="Remove from list…"]')!.click();
+    await FLUSH();
+    await FLUSH();
+    expect(calls.removeProject).toEqual([2]);
+    expect(badgeTile(root, 2)).toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("Edit project… from a closed badge changes the name, initials and colour, and the badge bar follows", async () => {
+    const { api, calls, root, app } = await multiProject();
+    contextMenu(badgeTile(root, 2));
+    root.querySelector<HTMLButtonElement>('.chappa-project-ctx [data-action="Edit project…"]')!.click();
+    const pane = app.editPaneElement!;
+    expect(pane.style.display).toBe("flex");
+    const name = pane.querySelector<HTMLInputElement>('[data-field="name"]')!;
+    const initials = pane.querySelector<HTMLInputElement>('[data-field="initials"]')!;
+    expect(name.value).toBe("health");
+    expect(initials.placeholder).toBe("HE");
+
+    name.value = "Lab cluster";
+    name.dispatchEvent(new Event("input"));
+    // The preview follows the typing before anything is saved.
+    expect(pane.querySelector('[data-role="badge-preview"]')?.textContent).toBe("LC");
+    name.dispatchEvent(new Event("change"));
+    await FLUSH();
+    expect(calls.renameProject).toEqual([[2, "Lab cluster"]]);
+    expect(badgeTile(root, 2).querySelector(".chappa-project-badge")?.textContent).toBe("LC");
+
+    initials.value = "lx";
+    initials.dispatchEvent(new Event("change"));
+    await FLUSH();
+    expect(api.setProjectIdentity).toHaveBeenLastCalledWith(2, "LX", null);
+    expect(badgeTile(root, 2).querySelector(".chappa-project-badge")?.textContent).toBe("LX");
+
+    pane.querySelector<HTMLButtonElement>('[data-field="color"] [data-color="teal"]')!.click();
+    await FLUSH();
+    expect(api.setProjectIdentity).toHaveBeenLastCalledWith(2, "LX", "teal");
+    expect(badgeTile(root, 2).querySelector<HTMLElement>(".chappa-project-badge")?.dataset.color).toBe("teal");
+    expect(pane.querySelector('[data-field="color"] [data-color="teal"]')?.getAttribute("aria-checked")).toBe("true");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the Edit page of a closed project says Closed, claims no validity, and offers Open", async () => {
+    const { calls, root, app } = await multiProject();
+    app.openEditPane(2);
+    const pane = app.editPaneElement!;
+    const counts = (): string | null | undefined => pane.querySelector('[data-value="counts"]')?.textContent;
+    const open = pane.querySelector<HTMLButtonElement>(".chappa-edit-open")!;
+    expect(counts()).toBe("Closed");
+    expect(pane.textContent).toContain("Not checked while closed");
+    expect(pane.textContent).not.toContain("Valid");
+    expect(open.style.display).not.toBe("none");
+    open.click();
+    await FLUSH();
+    await FLUSH();
+    expect(calls.openProject).toEqual([2]);
+    expect(counts()).toMatch(/^\d+ Running · \d+ Total$/);
+    expect(pane.textContent).not.toContain("Not checked while closed");
+    expect(open.style.display).toBe("none");
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the Settings ▸ Projects row and the badge editor show the same fields", async () => {
+    const { root, app } = await multiProject();
+    app.openEditPane(1);
+    const fieldsOf = (el: ParentNode): string[] =>
+      [...el.querySelectorAll<HTMLElement>("[data-field]")]
+        .map((f) => f.dataset.field!)
+        .filter((f) => f === "name" || f === "initials" || f === "color");
+    const swatchesOf = (el: ParentNode): string[] =>
+      [...el.querySelectorAll<HTMLElement>('[data-field="color"] [data-color]')].map((s) => s.dataset.color!);
+    const pane = app.editPaneElement!;
+    app.openSettings("projects");
+    const row = app.settingsPaneElement!.querySelector<HTMLElement>('.chappa-projects-row[data-project-id="1"]')!;
+    expect(fieldsOf(pane)).toEqual(["name", "initials", "color"]);
+    expect(fieldsOf(row)).toEqual(fieldsOf(pane));
+    expect(swatchesOf(row)).toEqual(swatchesOf(pane));
+    expect(row.querySelector<HTMLInputElement>('[data-field="initials"]')!.maxLength).toBe(
+      pane.querySelector<HTMLInputElement>('[data-field="initials"]')!.maxLength,
+    );
+    expect(row.querySelector("[data-role='badge-preview']")).not.toBeNull();
+    expect(pane.querySelector("[data-role='badge-preview']")).not.toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+});

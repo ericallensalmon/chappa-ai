@@ -294,7 +294,7 @@ describe("visible help stays one short line", () => {
 
   it("on the edit project page", () => {
     const pane = new EditPane({
-      info: () => ({ name: "p", path: "/p", initials: null, color: null, notificationLevel: null, ymlError: null, running: 0, total: 0 }),
+      info: () => ({ name: "p", path: "/p", initials: null, color: null, notificationLevel: null, ymlError: null, running: 0, total: 0, open: true }),
       rename: async () => {},
       setLevel: () => {},
       setIdentity: () => {},

@@ -1805,6 +1805,7 @@ export class App {
    *  project header and every collapsed summary row, with the three entries
    *  Edit project… / Close project / Remove project…. */
   private readonly projectCtxMenu: HTMLElement;
+  private readonly projectCtxOpen: HTMLButtonElement;
   private readonly projectCtxEdit: HTMLButtonElement;
   private readonly projectCtxClose: HTMLButtonElement;
   private readonly projectCtxRemove: HTMLButtonElement;
@@ -2645,16 +2646,20 @@ export class App {
     // The project context menu: right-click the expanded project
     // header or a collapsed summary row. Three entries IN ORDER (the
     // a fuller menu — Commands/Add/Go to… — is out of
-    // scope): Edit project…, Close project, Remove project…. The same
-    // capture-phase dismiss with Escape as the command-row menu, anchored to
-    // the one surface.
+    // scope): Edit project…, Close project, Remove project…. A CLOSED
+    // project (its badge in the badge bar) gets Open, Edit project…, Remove
+    // from list… instead: nothing to close, and removing it stops nothing.
+    // The same capture-phase dismiss with Escape as the command-row menu,
+    // anchored to the one surface.
     this.projectCtxMenu = document.createElement("div");
     this.projectCtxMenu.className = "chappa-row-menu chappa-project-ctx";
     this.projectCtxMenu.style.display = "none";
+    this.projectCtxOpen = this.rowMenuCtxItem("Open");
     this.projectCtxEdit = this.rowMenuCtxItem("Edit project…");
     this.projectCtxClose = this.rowMenuCtxItem("Close project");
     this.projectCtxRemove = this.rowMenuCtxItem("Remove project…");
     this.projectCtxRemove.classList.add("chappa-project-ctx-remove");
+    this.projectCtxOpen.addEventListener("click", () => this.onProjectCtxOpen());
     this.projectCtxEdit.addEventListener("click", () => this.onProjectCtxEdit());
     this.projectCtxClose.addEventListener("click", () => this.onProjectCtxClose());
     this.projectCtxRemove.addEventListener("click", () => this.onProjectCtxRemove());
@@ -6403,9 +6408,9 @@ export class App {
         else if (this.openProjects.has(p.id)) this.expandProject(p.id);
         else void this.openProject(p.id);
       });
-      item.addEventListener("contextmenu", (e) => {
-        if (this.openProjects.has(p.id)) this.showProjectCtxMenu(e, p.id);
-      });
+      // Open or closed, the badge offers the project menu; its entries
+      // follow the project's state.
+      item.addEventListener("contextmenu", (e) => this.showProjectCtxMenu(e, p.id));
       this.badgeBarList.appendChild(item);
     }
     this.tileScroller.update();
@@ -10406,12 +10411,12 @@ export class App {
       ymlError: state?.ymlError ?? null,
       running,
       total,
+      open: state !== undefined,
     };
   }
 
-  /** Open the Edit-project pane for a project. Built lazily like the settings
-   *  pane; the context menu targets an OPEN project (expanded header or any
-   *  collapsed summary row). */
+  /** Open the Edit-project pane for a project, open or closed (the badge
+   *  menu reaches closed ones). Built lazily like the settings pane. */
   openEditPane(id: number): void {
     if (!this.projects.has(id)) return;
     if (!this.editPane) {
@@ -10423,6 +10428,7 @@ export class App {
         },
         setLevel: (pid, level) => this.setProjectLevel(pid, level),
         setIdentity: (pid, initials, color) => this.setProjectIdentityApply(pid, initials, color),
+        openProject: (pid) => this.openProject(pid),
       });
     }
     this.editPane.open(id);
@@ -10534,14 +10540,26 @@ export class App {
     return btn;
   }
 
-  /** Right-click on the expanded project header or a collapsed summary row:
-   *  the project context menu (Edit project… / Close project / Remove
-   *  project…). preventDefault so the webview's native menu never joins. */
+  /** Right-click on the expanded project header, a collapsed summary row or
+   *  a badge: the project context menu. An open project offers Edit project…
+   *  / Close project / Remove project…; a closed one Open / Edit project… /
+   *  Remove from list…. preventDefault so the webview's native menu never
+   *  joins. */
   private showProjectCtxMenu(e: MouseEvent, id: number | null): void {
     e.preventDefault();
-    if (id === null) return;
-    // A collapsed row can target a project that is NOT the expanded one.
+    if (id === null || !this.projects.has(id)) return;
+    // A collapsed row or a badge can target a project that is NOT the
+    // expanded one.
     this.projectCtxMenuFor = id;
+    if (this.openProjects.has(id)) {
+      this.projectCtxRemove.textContent = "Remove project…";
+      this.projectCtxRemove.dataset.action = "Remove project…";
+      this.projectCtxMenu.replaceChildren(this.projectCtxEdit, this.projectCtxClose, this.projectCtxRemove);
+    } else {
+      this.projectCtxRemove.textContent = "Remove from list…";
+      this.projectCtxRemove.dataset.action = "Remove from list…";
+      this.projectCtxMenu.replaceChildren(this.projectCtxOpen, this.projectCtxEdit, this.projectCtxRemove);
+    }
     this.projectCtxMenu.style.display = "block";
     const rect = this.projectCtxMenu.getBoundingClientRect();
     const left = Math.max(0, Math.min(e.clientX, window.innerWidth - rect.width));
@@ -10552,6 +10570,12 @@ export class App {
 
   private hideProjectCtxMenu(): void {
     this.projectCtxMenu.style.display = "none";
+  }
+
+  private onProjectCtxOpen(): void {
+    const id = this.projectCtxMenuFor;
+    this.hideProjectCtxMenu();
+    if (id !== null) void this.openProject(id);
   }
 
   private onProjectCtxEdit(): void {

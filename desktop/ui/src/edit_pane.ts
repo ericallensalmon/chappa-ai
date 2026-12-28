@@ -25,7 +25,8 @@ import { isBackKey, mountPageHeader } from "./page_header";
 import { FieldHelp, HELP_LINE_CSS, labelWithHelp, type Help } from "./field_help";
 import { Segmented } from "./segmented";
 import { LEVELS, LEVEL_LABELS, resolveLevel, type Level } from "./notifications";
-import { MAX_INITIALS, PROJECT_COLORS, deriveInitials, projectBadge, type ProjectColor } from "./project_badge";
+import { MAX_INITIALS } from "./project_badge";
+import { ProjectIdentityEditor } from "./project_identity_editor";
 
 const PANE_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:60;display:none;" +
@@ -56,18 +57,9 @@ const SETROW_CSS =
 const SETTEXT_CSS = "flex:1 1 240px;min-width:0;";
 const SETTITLE_CSS = "font:600 var(--ui-size-body) var(--ui-font-sans);color:var(--ui-text);";
 const CONTROL_CSS = "flex:0 1 auto;min-width:0;max-width:100%;display:flex;align-items:center;gap:8px;";
-const INPUT_CSS =
-  "background:var(--ui-bg);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:3px 6px;" +
-  "font:var(--ui-size-small) var(--ui-font-mono);outline:none;min-width:0;";
 const SMALL_BTN_CSS =
   "flex:none;border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-sm);background:var(--ui-bg-control);color:var(--ui-text-muted);" +
   "font:var(--ui-size-caption) var(--ui-font-sans);cursor:pointer;padding:3px 8px;";
-/** The colour swatches: a ring of the palette plus an "auto" (∅) first. The
- *  chosen one carries a bright outline. */
-const SWATCH_CSS =
-  "flex:none;width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;" +
-  "display:inline-flex;align-items:center;justify-content:center;font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);";
-
 /** A live snapshot of the project being edited, as the pane should read it.
  *  The app derives these straight from its `projects`/`openProjects` state. */
 export interface ProjectEditInfo {
@@ -84,6 +76,9 @@ export interface ProjectEditInfo {
   ymlError: string | null;
   running: number;
   total: number;
+  /** Open in the rail. A closed project has no live counts and no load
+   *  state, so the overview says Closed instead of guessing. */
+  open: boolean;
 }
 
 export interface EditPaneOptions {
@@ -101,6 +96,8 @@ export interface EditPaneOptions {
   container?: HTMLElement;
   /** Fired after a close so the caller can hand focus back. */
   onClose?: () => void;
+  /** Open a closed project from the overview's Open button. */
+  openProject?: (id: number) => void | Promise<void>;
 }
 
 export class EditPane {
@@ -113,13 +110,11 @@ export class EditPane {
   private readonly ymlRow: HTMLDivElement;
   private readonly ymlChip: HTMLSpanElement;
   private readonly commandsValue: HTMLSpanElement;
+  private readonly openButton: HTMLButtonElement;
 
   // Settings controls.
-  private readonly nameInput: HTMLInputElement;
+  private readonly identity: ProjectIdentityEditor;
   private readonly levelPicker: Segmented<Level>;
-  private readonly initialsInput: HTMLInputElement;
-  private readonly swatches = new Map<ProjectColor | "auto", HTMLButtonElement>();
-  private readonly badgePreview: HTMLSpanElement;
 
   private id = -1;
   private opened = false;
@@ -183,7 +178,14 @@ export class EditPane {
     this.commandsValue = document.createElement("span");
     this.commandsValue.style.cssText = OVERVIEW_VALUE_CSS;
     this.commandsValue.dataset.value = "counts";
-    overview.append(this.ymlRow, this.overviewRow("COMMANDS", this.commandsValue, null, false));
+    // A closed project's row reads Closed and offers Open instead.
+    this.openButton = document.createElement("button");
+    this.openButton.type = "button";
+    this.openButton.className = "chappa-edit-open";
+    this.openButton.textContent = "Open";
+    this.openButton.style.cssText = SMALL_BTN_CSS;
+    this.openButton.addEventListener("click", () => void this.opts.openProject?.(this.id));
+    overview.append(this.ymlRow, this.overviewRow("COMMANDS", this.commandsValue, this.openButton, false));
 
     // --- SETTINGS --------------------------------------------------------------
     const settings = document.createElement("div");
@@ -193,62 +195,28 @@ export class EditPane {
     settingsLabel.textContent = "SETTINGS";
     settings.append(settingsLabel);
 
-    // 1. Name — a text field committed on Enter/blur (the `change` event),
-    //    through the same rename flow + validation (blank is a rejection,
-    //    unchanged is a no-op), mirroring the settings profile-name editor.
-    this.nameInput = document.createElement("input");
-    this.nameInput.type = "text";
-    this.nameInput.spellcheck = false;
-    this.nameInput.style.cssText = `${INPUT_CSS}width:220px;`;
-    this.nameInput.dataset.field = "name";
-    this.nameInput.setAttribute("aria-label", "Display name");
-    this.nameInput.addEventListener("change", () => this.commitName());
-    settings.append(this.settingRow("Display name", "What the app calls this project (chappa.yml is not rewritten).", this.nameInput));
-
-    // 2. Badge — the initials and colour every rail surface marks the
-    //    project with. Both derive from the name until overridden; a blank
-    //    field or the ∅ swatch hands that half back to the derivation.
-    this.badgePreview = document.createElement("span");
-    this.badgePreview.dataset.role = "badge-preview";
-    this.initialsInput = document.createElement("input");
-    this.initialsInput.type = "text";
-    this.initialsInput.maxLength = MAX_INITIALS;
-    this.initialsInput.spellcheck = false;
-    this.initialsInput.style.cssText = `${INPUT_CSS}width:68px;text-align:center;text-transform:uppercase;`;
-    this.initialsInput.dataset.field = "initials";
+    // 1-2. Display name and badge: the shared identity editor, the same one
+    //    the Settings ▸ Projects rows use, so the two never offer different
+    //    fields. The name commits on Enter/blur through the app's rename flow;
+    //    the badge initials and colour derive from the name until overridden
+    //    (a blank field or the ∅ swatch hands that half back), and the
+    //    preview follows what is typed before it is saved.
+    this.identity = new ProjectIdentityEditor({
+      read: () => {
+        const info = this.opts.info(this.id);
+        return info ? { name: info.name, initials: info.initials ?? null, color: info.color ?? null } : null;
+      },
+      rename: (name) => this.opts.rename(this.id, name),
+      setIdentity: (initials, color) => this.opts.setIdentity(this.id, initials, color),
+      swatchClass: "chappa-edit-color",
+    });
+    settings.append(this.settingRow("Display name", "What the app calls this project. A rename also sets name: in its chappa.yml, when it has one.", this.identity.nameInput));
     const initialsLabel = document.createElement("label");
     initialsLabel.style.cssText = "display:flex;align-items:center;gap:6px;";
-    initialsLabel.append("Initials", this.initialsInput);
-    this.initialsInput.addEventListener("change", () => void this.commitIdentity());
-    const swatchRow = document.createElement("div");
-    swatchRow.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:4px;";
-    swatchRow.setAttribute("role", "radiogroup");
-    swatchRow.setAttribute("aria-label", "Badge colour");
-    const auto = document.createElement("button");
-    auto.type = "button";
-    auto.className = "chappa-edit-color";
-    auto.dataset.color = "auto";
-    auto.title = "Colour from the name";
-    auto.textContent = "∅";
-    auto.style.cssText = `${SWATCH_CSS}background:var(--ui-bg-control);`;
-    auto.addEventListener("click", () => void this.commitIdentity("auto"));
-    swatchRow.appendChild(auto);
-    this.swatches.set("auto", auto);
-    for (const c of PROJECT_COLORS) {
-      const swatch = document.createElement("button");
-      swatch.type = "button";
-      swatch.className = "chappa-edit-color";
-      swatch.dataset.color = c.key;
-      swatch.title = c.label;
-      swatch.setAttribute("aria-label", c.label);
-      swatch.style.cssText = `${SWATCH_CSS}background:${c.bg};`;
-      swatch.addEventListener("click", () => void this.commitIdentity(c.key));
-      swatchRow.appendChild(swatch);
-      this.swatches.set(c.key, swatch);
-    }
+    initialsLabel.append("Initials", this.identity.initialsInput);
     const badgeControls = document.createElement("div");
     badgeControls.style.cssText = "display:flex;align-items:center;gap:10px;flex-wrap:wrap;";
-    badgeControls.append(this.badgePreview, initialsLabel, swatchRow);
+    badgeControls.append(this.identity.preview, initialsLabel, this.identity.colorField);
     settings.append(
       this.settingRow(
         "Badge",
@@ -338,27 +306,25 @@ export class EditPane {
       return false;
     }
     this.title.textContent = info.name;
-    if (document.activeElement !== this.nameInput) this.nameInput.value = info.name;
     this.pathValue.textContent = info.path;
-    this.commandsValue.textContent = `${info.running} Running · ${info.total} Total`;
+    this.commandsValue.textContent = info.open ? `${info.running} Running · ${info.total} Total` : "Closed";
+    this.openButton.style.display = info.open || !this.opts.openProject ? "none" : "";
     // The project file row is always present; the chip is Valid (load state)
     // or the reason the last chappa.yml reload failed.
     const broken = info.ymlError !== null;
-    this.ymlChip.textContent = broken ? "Error" : "Valid";
-    this.ymlChip.style.color = broken ? "var(--ui-danger)" : "var(--ui-ok)";
-    this.ymlChip.style.border = `1px solid ${broken ? "var(--ui-danger-border)" : "var(--ui-ok-border-chip)"}`;
+    if (!info.open) {
+      // The file is only read when the project opens: no verdict to show.
+      this.ymlChip.textContent = "Not checked while closed";
+      this.ymlChip.style.color = "var(--ui-text-muted)";
+      this.ymlChip.style.border = "1px solid var(--ui-border-subtle)";
+    } else {
+      this.ymlChip.textContent = broken ? "Error" : "Valid";
+      this.ymlChip.style.color = broken ? "var(--ui-danger)" : "var(--ui-ok)";
+      this.ymlChip.style.border = `1px solid ${broken ? "var(--ui-danger-border)" : "var(--ui-ok-border-chip)"}`;
+    }
     this.ymlChip.title = info.ymlError ?? "";
     this.levelPicker.setValue(resolveLevel(null, info.notificationLevel));
-    if (document.activeElement !== this.initialsInput) this.initialsInput.value = info.initials ?? "";
-    this.initialsInput.placeholder = deriveInitials(info.name);
-    const chosen = info.color ?? "auto";
-    for (const [key, swatch] of this.swatches) {
-      const on = key === chosen;
-      swatch.setAttribute("aria-checked", String(on));
-      swatch.style.borderColor = on ? "var(--ui-text-strong)" : "transparent";
-    }
-    this.badgePreview.textContent = "";
-    this.badgePreview.appendChild(projectBadge(info));
+    this.identity.sync();
     return true;
   }
 
@@ -368,34 +334,6 @@ export class EditPane {
     e.stopPropagation();
     this.close();
   };
-
-  private commitName(): void {
-    const typed = this.nameInput.value.trim();
-    const info = this.opts.info(this.id);
-    if (!info) return;
-    if (typed === "" || typed === info.name) {
-      // Blank is a rejection (Rust refuses it too); unchanged is a no-op.
-      this.nameInput.value = info.name;
-      return;
-    }
-    this.opts.rename(this.id, typed).catch(() => {
-      const cur = this.opts.info(this.id);
-      if (cur) this.nameInput.value = cur.name;
-    });
-  }
-
-  /** Write the badge identity: the typed initials (blank → derived) and
-   *  either the swatch just clicked or the colour already stored. */
-  private async commitIdentity(color?: ProjectColor | "auto"): Promise<void> {
-    const info = this.opts.info(this.id);
-    if (!info) return;
-    const typed = this.initialsInput.value.trim().toUpperCase();
-    const initials = typed === "" ? null : typed;
-    const nextColor = color === undefined ? info.color : color === "auto" ? null : color;
-    if (initials === (info.initials ?? null) && nextColor === (info.color ?? null)) return;
-    await Promise.resolve(this.opts.setIdentity(this.id, initials, nextColor)).catch(() => {});
-    this.sync();
-  }
 
   private async commitLevel(level: Level): Promise<void> {
     const info = this.opts.info(this.id);
