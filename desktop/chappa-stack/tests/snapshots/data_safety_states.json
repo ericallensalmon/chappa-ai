@@ -133,7 +133,7 @@
     "reasons": [
       {
         "component": null,
-        "text": "the stack cannot be read: <project>/chappa.yml: did not find expected node content at line 2 column 1, while parsing a flow node"
+        "text": "the stack cannot be read: <project>/chappa.yml: unclosed bracket '[' at line 1, column 9"
       }
     ],
     "rulesHash": null,
