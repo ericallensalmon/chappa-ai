@@ -21,8 +21,9 @@
 //  - Work items with an approval pending, or whose current status may only be
 //    left by a human;
 //  - PRs that need the user (`attentionOf` in the PRs model: my PRs in
-//    action / draft / ready, reviews the author answered, and required
-//    reviews not yet voted; my PRs waiting on reviewers are shown folded,
+//    action / draft / ready, reviews the author answered, required
+//    reviews not yet voted, and then threads of mine another reviewer
+//    answered; my PRs waiting on reviewers are shown folded,
 //    not counted; optional and team-only reviews never appear);
 //  - the attention items sources serve, grouped under their own headings;
 //  - project and workspace files that are not loaded (nothing from them runs
@@ -604,7 +605,7 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
       lead: r.number,
       detail: prLine(r, r.status[0]),
       ...(r.status[0] ? { badge: r.status[0] } : {}),
-      tone: r.bucket === "action" ? "bad" : isFolded ? "muted" : "warn",
+      tone: r.bucket === "action" ? "bad" : isFolded ? "muted" : r.bucket === "otherreplies" ? "info" : "warn",
       folded: isFolded,
       counted: !isFolded,
       sourceId: r.primary.sourceId,

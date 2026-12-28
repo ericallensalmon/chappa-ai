@@ -211,6 +211,23 @@ describe("buildNeedsYou", () => {
   });
 });
 
+describe("replies in my review threads", () => {
+  it("another reviewer's reply is counted after the author's answer, in a quieter tone", () => {
+    const prs = buildPrsModel([
+      payload("a", prsBody([
+        pr("#1", { role: "reviewing", bucket: "otherreplies", me: { required: false, vote: "none" } }),
+        pr("#2", { role: "reviewing", bucket: "replied", me: { required: false, vote: "none" } }),
+      ])),
+    ]);
+    const m = buildNeedsYou({ ...empty, prs });
+    const rows = m.sections.find((s) => s.id === "prs")!.rows;
+    expect(rows.map((r) => [r.lead, r.tone, r.counted, r.badge?.text])).toEqual([
+      ["#2", "warn", true, "author replied"],
+      ["#1", "info", true, "replied"],
+    ]);
+  });
+});
+
 describe("the notification rules", () => {
   const items = (...ids: string[]) => ({ ok: true as const, items: ids.map((id) => ({ id, name: `item ${id}`, body: `body ${id}` })) });
 

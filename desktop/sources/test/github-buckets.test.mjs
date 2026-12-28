@@ -88,17 +88,32 @@ test("a stale run is ignored and a name counts once, at its worst", () => {
 
 test("on my PR, every unresolved thread whose last word is not mine needs me", () => {
   const t = { nodes: [thread(false, "sam", "sam"), thread(false, "alex", "sam"), thread(false, "sam", "alex"), thread(true, "sam", "sam")] };
-  assert.deepEqual(countThreads(t, "alex", true), { active: 3, resolved: 1, needsMe: 2 });
+  assert.deepEqual(countThreads(t, "alex", true, "alex"), { active: 3, resolved: 1, needsMe: 2, others: 0 });
+});
+
+test("on my PR, a thread someone else spoke last in waits on me, whoever it is", () => {
+  const t = { nodes: [thread(false, "sam", "kim"), thread(false, "alex", "kim"), thread(false, "kim", "sam")] };
+  assert.deepEqual(countThreads(t, "alex", true, "alex"), { active: 3, resolved: 0, needsMe: 3, others: 0 });
 });
 
 test("on someone else's PR, only unresolved threads I started and they answered need me", () => {
   const t = { nodes: [thread(false, "alex", "sam"), thread(false, "sam", "sam"), thread(false, "alex", "alex"), thread(true, "alex", "sam")] };
-  assert.deepEqual(countThreads(t, "alex", false), { active: 3, resolved: 1, needsMe: 1 });
+  assert.deepEqual(countThreads(t, "alex", false, "sam"), { active: 3, resolved: 1, needsMe: 1, others: 0 });
+});
+
+test("on someone else's PR, a third reviewer's last word in my thread is another reply, not the author's", () => {
+  const t = { nodes: [thread(false, "alex", "kim"), thread(false, "alex", "sam"), thread(false, "sam", "kim"), thread(true, "alex", "kim")] };
+  assert.deepEqual(countThreads(t, "alex", false, "sam"), { active: 3, resolved: 1, needsMe: 1, others: 1 });
+});
+
+test("with no known author, a reply in my thread is never taken for the author's", () => {
+  const t = { nodes: [thread(false, "alex", "sam")] };
+  assert.deepEqual(countThreads(t, "alex", false, undefined), { active: 1, resolved: 0, needsMe: 0, others: 1 });
 });
 
 test("login comparison ignores case, and an empty thread list is all zeros", () => {
-  assert.equal(countThreads({ nodes: [thread(false, "Alex", "Sam")] }, "alex", false).needsMe, 1);
-  assert.deepEqual(countThreads(null, "alex", true), { active: 0, resolved: 0, needsMe: 0 });
+  assert.equal(countThreads({ nodes: [thread(false, "Alex", "Sam")] }, "alex", false, "sAM").needsMe, 1);
+  assert.deepEqual(countThreads(null, "alex", true, "alex"), { active: 0, resolved: 0, needsMe: 0, others: 0 });
 });
 
 // ---- workKeys ---------------------------------------------------------------
@@ -260,6 +275,31 @@ test("reviewing: a reply in a thread I started is replied, before anything else"
   assert.deepEqual(pr.reasons, ["new reply in your thread"]);
   const two = reviewing({ threads: [thread(false, "alex", "sam"), thread(false, "alex", "sam")] });
   assert.deepEqual(two.reasons, ["new replies in 2 of your threads"]);
+});
+
+test("reviewing: the author's last word in my thread is replied, a third reviewer's is otherreplies", () => {
+  const author = reviewing({ threads: [thread(false, "alex", "sam")] });
+  assert.equal(author.bucket, "replied");
+  assert.equal(author.threads.needsMe, 1);
+  const other = reviewing({ threads: [thread(false, "alex", "kim")] });
+  assert.equal(other.bucket, "otherreplies");
+  assert.deepEqual(other.reasons, ["another reviewer replied in your thread"]);
+  assert.deepEqual(other.threads, { active: 1, resolved: 0, needsMe: 0 });
+  const two = reviewing({ threads: [thread(false, "alex", "kim"), thread(false, "alex", "lee")] });
+  assert.deepEqual(two.reasons, ["other reviewers replied in 2 of your threads"]);
+  assert.equal(reviewing({ threads: [thread(false, "alex", "alex")] }).bucket, "mythreads");
+});
+
+test("reviewing: the author's answer beats another reply, and a request beats another reply", () => {
+  assert.equal(reviewing({ threads: [thread(false, "alex", "kim"), thread(false, "alex", "sam")] }).bucket, "replied");
+  assert.equal(reviewing({ requests: [reqUser("alex", "Alex")], threads: [thread(false, "alex", "kim")] }).bucket, "vote");
+  assert.equal(reviewing({ reviews: [review("alex", "APPROVED", "Alex")], threads: [thread(false, "alex", "kim")] }).bucket, "otherreplies");
+});
+
+test("mine: a third reviewer's reply still waits on me", () => {
+  const pr = mine({ threads: [thread(false, "kim", "lee")] });
+  assert.equal(pr.threads.needsMe, 1);
+  assert.ok(pr.reasons.includes("1 thread to answer"));
 });
 
 test("reviewing: a resolved thread or one where I spoke last is not a reply", () => {

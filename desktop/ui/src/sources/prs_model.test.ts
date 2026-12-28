@@ -110,7 +110,7 @@ describe("the fixture's PRs", () => {
     expect(needsYouOf("reviewing", "action")).toBe("no");
     expect(needsYouOf("mine", "brand-new-bucket")).toBe("no");
     expect(BUCKETS.mine.map((b) => b.needsYou)).toEqual(["yes", "yes", "yes", "folded", "no"]);
-    expect(BUCKETS.reviewing.map((b) => b.needsYou)).toEqual(["yes", "required", "no", "no", "no", "no"]);
+    expect(BUCKETS.reviewing.map((b) => b.needsYou)).toEqual(["yes", "required", "yes", "no", "no", "no", "no"]);
   });
 });
 
@@ -128,6 +128,8 @@ describe("which PRs need the user", () => {
     ["reviewing", "vote", "required", "yes"],
     ["reviewing", "vote", "optional", "no"],
     ["reviewing", "vote", "team", "no"],
+    ["reviewing", "otherreplies", "required", "yes"],
+    ["reviewing", "otherreplies", "optional", "yes"],
     ["reviewing", "mythreads", "required", "no"],
     ["reviewing", "mythreads", "optional", "no"],
     ["reviewing", "voted", "required", "no"],
@@ -150,6 +152,27 @@ describe("which PRs need the user", () => {
     expect(attentionOf({ role: "reviewing", bucket: "replied", required: true, state: "merged" })).toBe("no");
     expect(attentionOf({ role: "reviewing", bucket: "vote", required: true, state: "draft" })).toBe("yes");
     expect(attentionOf({ role: "mine", bucket: "ready", required: false, state: "open" })).toBe("yes");
+  });
+});
+
+describe("replies in my threads", () => {
+  it("the author's answer and another reviewer's reply are separate groups with their own chips, the author's first", () => {
+    const m = buildPrsModel([
+      payload("a", prsBody([
+        review("#1", "otherreplies", { me: { required: false, vote: "none" } }),
+        review("#2", "vote", { me: { required: true, vote: "none" } }),
+        review("#3", "replied", { me: { required: false, vote: "none" } }),
+      ])),
+    ]);
+    expect(m.reviewing.map((g) => [g.id, g.label, g.rows.map((r) => r.number)])).toEqual([
+      ["replied", "The author answered my thread", ["#3"]],
+      ["vote", "My vote is asked for", ["#2"]],
+      ["otherreplies", "Other replies", ["#1"]],
+    ]);
+    expect(m.reviewing[0].rows[0].chips[0]).toEqual({ text: "author replied", tone: "warn" });
+    expect(m.reviewing[2].rows[0].chips[0]).toEqual({ text: "replied", tone: "info" });
+    // Needs you lists the author's answer and the asked vote before another reply.
+    expect(prsNeedingYou(m).yes.map((r) => r.number)).toEqual(["#3", "#2", "#1"]);
   });
 });
 

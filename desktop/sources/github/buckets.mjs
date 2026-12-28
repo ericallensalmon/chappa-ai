@@ -75,22 +75,30 @@ export function mapChecks(rollup) {
 
 /**
  * Review thread counts. `needsMe` counts unresolved threads that wait on
- * the viewer: the last comment is someone else's, and the thread is the
- * viewer's to answer. On the viewer's own PR every thread is theirs to
- * answer; on someone else's PR only the threads the viewer started are.
+ * the viewer. On the viewer's own PR that is every thread whose last
+ * comment is someone else's. On someone else's PR it is the threads the
+ * viewer started whose last comment is the PR author's: the author
+ * answered. A thread the viewer started where another reviewer spoke last
+ * is counted in `others` instead, so a third person's reply never reads as
+ * the author answering.
  */
-export function countThreads(threadConn, viewer, isMine) {
+export function countThreads(threadConn, viewer, isMine, author) {
   const me = lower(viewer);
-  let active = 0; let resolved = 0; let needsMe = 0;
+  const by = lower(author);
+  let active = 0; let resolved = 0; let needsMe = 0; let others = 0;
   for (const t of nodes(threadConn)) {
     if (t.isResolved) { resolved++; continue; }
     active++;
     const starter = lower(nodes(t.first)[0]?.author?.login);
     const last = lower(nodes(t.last)[0]?.author?.login);
     if (!last || last === me) continue;
-    if (isMine || starter === me) needsMe++;
+    if (isMine) needsMe++;
+    else if (starter === me) {
+      if (by && last === by) needsMe++;
+      else others++;
+    }
   }
-  return { active, resolved, needsMe };
+  return { active, resolved, needsMe, others };
 }
 
 /** Did the viewer write any comment in any review thread? */
@@ -145,7 +153,7 @@ const teamName = (t) => (t.organization?.login ? `${t.organization.login}/${t.sl
  *   role, state ("open"|"draft"|"merged"|"closed"), closedUtc, now (ms),
  *   checks {state, failing, pending}, mergeable, targetBranch,
  *   reviewDecision, rejectedBy [names], approvedBy [names],
- *   waitingOn [names], threads {needsMe},
+ *   waitingOn [names], threads {needsMe, others},
  *   me (reviewing only): { requestedDirectly, viaTeams [names], vote, commented }
  * Returns null when the PR should not be listed (closed long ago, or
  * closed and not mine).
@@ -162,6 +170,7 @@ export function bucketFor(f) {
   const failingLine = checks.failing?.length ? `${plural(checks.failing.length, "failing check")}: ${checks.failing.join(", ")}` : null;
   const pendingLine = checks.pending?.length ? `${plural(checks.pending.length, "pending check")}: ${checks.pending.join(", ")}` : null;
   const needsMe = f.threads?.needsMe ?? 0;
+  const others = f.threads?.others ?? 0;
 
   if (f.role === "mine") {
     const blockers = [];
@@ -201,6 +210,11 @@ export function bucketFor(f) {
     const lines = [me.vote === "approved" || me.vote === "rejected" ? "your review is requested again" : "your review is requested"];
     if (f.state === "draft") lines.push("still a draft");
     return { bucket: "vote", reasons: lines };
+  }
+  // Another reviewer answered a thread I started: worth a look, but the
+  // author has not spoken, so it ranks below an answer or a request.
+  if (others) {
+    return { bucket: "otherreplies", reasons: [others === 1 ? "another reviewer replied in your thread" : `other reviewers replied in ${others} of your threads`] };
   }
   if (me.vote === "approved" || me.vote === "rejected") {
     return { bucket: "voted", reasons: [me.vote === "approved" ? "you approved" : "you requested changes"] };
@@ -259,7 +273,7 @@ export function toPr(node, ctx) {
   }
 
   const checks = open ? mapChecks(nodes(node.commits)[0]?.commit?.statusCheckRollup ?? null) : null;
-  const threads = countThreads(node.reviewThreads, viewer, isMine);
+  const { others, ...threads } = countThreads(node.reviewThreads, viewer, isMine, node.author?.login);
   const mergeable = mapMergeable(node.mergeable, open);
   const commented = Boolean(ctx.via?.has?.("commented")) || viewerInThreads(node.reviewThreads, viewer) ||
     nodes(node.latestReviews).some((r) => lower(r.author?.login) === me && r.state === "COMMENTED");
@@ -267,7 +281,7 @@ export function toPr(node, ctx) {
   const placed = bucketFor({
     role: ctx.role, state, closedUtc, now: ctx.now, checks, mergeable,
     targetBranch: node.baseRefName, reviewDecision: node.reviewDecision,
-    rejectedBy, approvedBy, waitingOn, threads,
+    rejectedBy, approvedBy, waitingOn, threads: { ...threads, others },
     // Only a team request when no direct one exists: a group request.
     me: isMine ? null : { requestedDirectly, viaTeams: requestedDirectly ? [] : viaTeams, vote: myVote, commented },
   });
