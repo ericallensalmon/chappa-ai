@@ -56,7 +56,7 @@ pub(crate) fn validate_level(level: Option<&str>) -> Result<(), String> {
 /// are `skip_serializing_if = "Option::is_none"`, so a projects.json written
 /// by an earlier build round-trips byte-identical while untouched ("existing files without the new fields load unchanged").
 // `PartialEq` only: a row now embeds `ProcessDef`, whose `unknown`
-// passthrough is `serde_yaml::Value` and can carry floats — so `Eq` is gone,
+// passthrough is `stack_core::yaml::Value` and can carry floats — so `Eq` is not derived,
 // exactly as `ProcessDef` itself is `PartialEq` only. `Eq` is unused for
 // `Project` (store lookups are by `u32` id), so this is a no-op for callers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

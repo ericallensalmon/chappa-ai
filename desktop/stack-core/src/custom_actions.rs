@@ -43,10 +43,10 @@
 //! **Agents.** An agent may ask for an action only when it says
 //! `agents: true`; each such run still waits for the person's approval.
 
+use crate::yaml::Value as YamlValue;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use serde_yaml::Value as YamlValue;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -685,7 +685,7 @@ mod tests {
     use serde_json::json;
 
     fn def(yaml: &str) -> ActionDef {
-        serde_yaml::from_str(yaml).unwrap()
+        crate::yaml::from_str(yaml).unwrap()
     }
 
     fn pull() -> ActionDef {
@@ -693,7 +693,7 @@ mod tests {
     }
 
     fn errors(actions: &str) -> Vec<String> {
-        let map: IndexMap<String, ActionDef> = serde_yaml::from_str(actions).unwrap();
+        let map: IndexMap<String, ActionDef> = crate::yaml::from_str(actions).unwrap();
         validate(&map, "stacks.app.actions")
             .into_iter()
             .filter(|d| d.severity == Severity::Error)

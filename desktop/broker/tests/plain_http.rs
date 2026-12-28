@@ -88,7 +88,7 @@ fn plain_http_to_your_network_goes_only_where_the_service_is_allowed_that_exact_
         "services: {{ forge: {{ http: {{ base: '{BASE}' }}, rules: [ {{ allow: 'GET /*' }} ] }}, \
          other: {{ http: {{ base: '{BASE}' }}, rules: [ {{ allow: 'GET /*' }} ] }} }}"
     );
-    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
     let secrets = Arc::new(MemoryStore::default());
     let origin = broker::http::origin_of(BASE).unwrap();
     secrets.set(&account("forge", &origin), TOKEN).unwrap();
@@ -170,7 +170,7 @@ fn a_public_address_is_never_a_plain_http_base_whatever_is_allowed() {
         "http://[2001:db8::1]:3000",
     ] {
         let yaml = format!("services: {{ forge: {{ http: {{ base: '{base}' }} }} }}");
-        let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
         assert!(parse_section(&v).is_err(), "{base}");
     }
     // A name is accepted as written and judged at every connection: one

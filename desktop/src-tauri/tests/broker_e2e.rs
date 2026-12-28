@@ -109,7 +109,7 @@ fn fx() -> Fx {
            {{ gate: 'GET /pulls/{{id:number}}', say: 'Read pull request #{{id}}' }}, \
            {{ gate: 'PUT /pulls/{{id:number}}/merge', say: 'Merge pull request #{{id}}' }}{cli_rule} ] }} }}"
     );
-    let v: serde_yaml::Value = serde_yaml::from_str(&yml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yml).unwrap();
     let projects = Arc::new(Projects::default());
     projects.0.lock().unwrap().push(ProjectBaseline {
         id: 1,

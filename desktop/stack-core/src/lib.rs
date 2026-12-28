@@ -116,3 +116,4 @@ pub mod trust;
 pub mod workdir;
 pub mod workflow;
 pub mod workspace;
+pub mod yaml;

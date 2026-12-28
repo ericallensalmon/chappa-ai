@@ -52,9 +52,9 @@
 //!   database nobody checks is treated as sensitive, and the user should
 //!   know the floor they are standing on.
 
+use crate::yaml::Value as YamlValue;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value as YamlValue;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -1687,7 +1687,7 @@ impl StacksDocument {
         if is_blank_or_comment_only(text) {
             return Ok(StacksDocument::default());
         }
-        serde_yaml::from_str::<StacksDocument>(text).map_err(|e| e.to_string())
+        crate::yaml::from_str::<StacksDocument>(text).map_err(|e| e.to_string())
     }
 
     /// Pick the `stacks:` key out of a `chappa.yml` text. `Ok(None)` when
@@ -1696,12 +1696,12 @@ impl StacksDocument {
         if is_blank_or_comment_only(text) {
             return Ok(None);
         }
-        let value: YamlValue = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+        let value: YamlValue = crate::yaml::from_str(text).map_err(|e| e.to_string())?;
         let Some(stacks) = value.get("stacks") else {
             return Ok(None);
         };
         let stacks: IndexMap<String, StackDef> =
-            serde_yaml::from_value(stacks.clone()).map_err(|e| format!("stacks: {e}"))?;
+            crate::yaml::from_value(stacks.clone()).map_err(|e| format!("stacks: {e}"))?;
         Ok(Some(StacksDocument {
             stacks,
             unknown: IndexMap::new(),
@@ -1730,7 +1730,7 @@ impl StacksDocument {
                     return Err(LoadError::StackFileWithoutStacks);
                 }
                 let value: YamlValue =
-                    serde_yaml::from_str(&text).map_err(|e| LoadError::Parse {
+                    crate::yaml::from_str(&text).map_err(|e| LoadError::Parse {
                         path: stack_path.clone(),
                         message: e.to_string(),
                     })?;
@@ -3181,7 +3181,7 @@ stacks:
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].path, "stacks.app.components.api.normalyOff");
         assert_eq!(w[0].severity, Severity::Warning);
-        let back = serde_yaml::to_string(&doc).unwrap();
+        let back = crate::yaml::to_string(&doc).unwrap();
         assert!(back.contains("normalyOff: true"));
         assert_eq!(StacksDocument::parse(&back).unwrap(), doc);
     }
@@ -3942,7 +3942,7 @@ stacks:
         stack.status_slow_after = Some("0s".into());
         assert_eq!(stack.status_slow_after(), DEFAULT_STATUS_SLOW_AFTER);
         let doc: StacksDocument =
-            serde_yaml::from_str("stacks:\n  s:\n    statusSlowAfter: soon\n    components: {}\n")
+            crate::yaml::from_str("stacks:\n  s:\n    statusSlowAfter: soon\n    components: {}\n")
                 .unwrap();
         let diags = validate(&doc, &ValidationContext::default());
         assert!(
@@ -3955,7 +3955,7 @@ stacks:
 
     #[test]
     fn a_job_stop_grace_reads_in_seconds_and_past_a_minute_is_an_error() {
-        let doc: StacksDocument = serde_yaml::from_str(
+        let doc: StacksDocument = crate::yaml::from_str(
             "stacks:
   s:
     jobs:
@@ -3969,7 +3969,7 @@ stacks:
         assert!(validate(&doc, &ValidationContext::default())
             .iter()
             .all(|d| d.severity != Severity::Error || !d.path.ends_with("stopGrace")));
-        let doc: StacksDocument = serde_yaml::from_str(
+        let doc: StacksDocument = crate::yaml::from_str(
             "stacks:
   s:
     jobs:

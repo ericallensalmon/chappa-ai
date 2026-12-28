@@ -148,7 +148,9 @@ fn answers() -> Value {
     gate.setup("test key", Attachment::Any).unwrap();
     let projects = Arc::new(Projects::default());
     let parse = |y: &str| {
-        broker::policy::parse_section(&serde_yaml::from_str::<serde_yaml::Value>(y).unwrap())
+        broker::policy::parse_section(
+            &stack_core::yaml::from_str::<stack_core::yaml::Value>(y).unwrap(),
+        )
     };
     {
         let mut p = projects.0.lock().unwrap();

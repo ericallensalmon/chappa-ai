@@ -120,7 +120,7 @@ fn fx(rules: &str, auth: &str) -> Fx {
         "services: {{ corp: {{ http: {{ base: '{base}', {auth} }}, rules: {rules} }}, \
          other: {{ http: {{ base: '{base}' }}, rules: [ {{ allow: 'GET /*' }} ] }} }}"
     );
-    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
     let secrets = Arc::new(MemoryStore::default());
     let origin = broker::http::origin_of(&base).unwrap();
     secrets.set(&account("corp", &origin), TOKEN).unwrap();

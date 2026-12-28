@@ -538,7 +538,7 @@ mod tests {
         assert!(!Policy::Warn.blocks_agents());
         assert!(Policy::BlockAgents.blocks_agents());
         assert_eq!(
-            serde_yaml::from_str::<Policy>("block-agents").unwrap(),
+            crate::yaml::from_str::<Policy>("block-agents").unwrap(),
             Policy::BlockAgents
         );
         assert_eq!(Policy::BlockUp.to_string(), "block-up");

@@ -77,9 +77,9 @@
 //! Every value is part of the parsed definition and so of the stack's trust
 //! hash ([`crate::trust`]): a changed job asks for trust again.
 
+use crate::yaml::Value as YamlValue;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value as YamlValue;
 use std::time::Duration;
 
 use crate::definition::{
@@ -999,7 +999,7 @@ mod tests {
     use super::*;
 
     fn job(yaml: &str) -> JobDef {
-        serde_yaml::from_str(yaml).expect("job parses")
+        crate::yaml::from_str(yaml).expect("job parses")
     }
 
     fn refusals(yaml: &str) -> Vec<String> {

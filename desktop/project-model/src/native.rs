@@ -409,10 +409,10 @@ processes:
     }
 
     fn unknown_subtrees(yml: &ProjectYml) -> String {
-        let mut out = serde_yaml::to_string(&yml.unknown).unwrap();
+        let mut out = stack_core::yaml::to_string(&yml.unknown).unwrap();
         for (name, p) in &yml.processes {
             out.push_str(&format!("--- {name}\n"));
-            out.push_str(&serde_yaml::to_string(&p.unknown).unwrap());
+            out.push_str(&stack_core::yaml::to_string(&p.unknown).unwrap());
         }
         out
     }
@@ -886,7 +886,10 @@ processes:
             "one".to_owned(),
             ProcessDef {
                 command: "py 1.py".into(),
-                unknown: IndexMap::from([("priority".to_owned(), serde_yaml::Value::from(7))]),
+                unknown: IndexMap::from([(
+                    "priority".to_owned(),
+                    stack_core::yaml::Value::from(7),
+                )]),
                 ..ProcessDef::default()
             },
         );
@@ -895,7 +898,7 @@ processes:
         assert_eq!(rich.keys().collect::<Vec<_>>(), vec!["one renamed", "two"]);
         assert_eq!(
             rich["one renamed"].unknown["priority"],
-            serde_yaml::Value::from(7),
+            stack_core::yaml::Value::from(7),
             "unknown keys carry across the rename"
         );
         assert!(edit_process(&mut rich, "one renamed", "two", def("x")).is_err());

@@ -1103,7 +1103,7 @@ stacks:
     fn engine_kind_names_round_trip() {
         for k in EngineKind::ALL {
             assert_eq!(EngineKind::parse(k.name()), Some(k));
-            assert_eq!(serde_yaml::from_str::<EngineKind>(k.name()).unwrap(), k);
+            assert_eq!(crate::yaml::from_str::<EngineKind>(k.name()).unwrap(), k);
         }
         assert_eq!(EngineKind::parse("lxd"), None);
         assert!(EngineKind::Docker.is_container_engine());

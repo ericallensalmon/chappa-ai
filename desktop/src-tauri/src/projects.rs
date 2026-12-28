@@ -464,7 +464,7 @@ pub struct BrokerSection {
     /// The section, when the file has one AND its content is the content
     /// the person trusted; `None` otherwise (an untrusted section allows
     /// nothing).
-    pub section: Option<serde_yaml::Value>,
+    pub section: Option<stack_core::yaml::Value>,
     /// The file has a section that is not trusted (yet).
     pub untrusted: bool,
 }
@@ -2738,7 +2738,7 @@ fn project_prompt(
     stacks: &[crate::stack_trust::StackSource],
     scripts: &stack_core::content_trust::ContentSet,
     scan: Option<&ScanConfigSource>,
-    broker: Option<&serde_yaml::Value>,
+    broker: Option<&stack_core::yaml::Value>,
     bytes: Option<&[u8]>,
     always: bool,
 ) -> Option<crate::trust_prompt::TrustPrompt> {
@@ -2909,7 +2909,7 @@ pub struct SourceDefDto {
 
 impl SourceDefDto {
     fn into_options(self) -> project_model::yml::SourceOptions {
-        use serde_yaml::Value as YamlValue;
+        use stack_core::yaml::Value as YamlValue;
         let mut options = IndexMap::new();
         if let Some(name) = self
             .shipped

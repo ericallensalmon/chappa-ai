@@ -114,7 +114,7 @@ fn fx() -> Fx {
 
 impl Fx {
     fn project(&self, id: u32, yaml: &str) {
-        let v: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        let v: stack_core::yaml::Value = stack_core::yaml::from_str(yaml).unwrap();
         self.projects.0.lock().unwrap().push(ProjectBaseline {
             id,
             name: format!("project {id}"),

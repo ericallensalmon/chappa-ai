@@ -69,7 +69,7 @@ fn install_broker() {
         return;
     }
     let yaml = format!("services: {{ forge: {{ http: {{ base: '{BASE}', auth: token }}, rules: [ {{ allow: 'GET /*' }} ] }} }}");
-    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
     let secrets = Arc::new(MemoryStore::default());
     secrets
         .set(

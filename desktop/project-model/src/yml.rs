@@ -17,24 +17,25 @@
 //! - File cap 1MB; larger files are refused (`load` → None).
 //!
 //! `ProcessDef`'s field order is the order a written file gets, so a
-//! write→load roundtrip preserves key order (IndexMap + serde_yaml).
+//! write→load roundtrip preserves key order (IndexMap, and YAML maps that
+//! keep their order).
 //!
 //! ## Write-back passthrough
 //! The app WRITES this file, and a human edits it too, so a write-back must
 //! not quietly discard what it did not understand. Every level of the model
-//! carries an `unknown: IndexMap<String, serde_yaml::Value>` flattened
+//! carries an `unknown: IndexMap<String, stack_core::yaml::Value>` flattened
 //! passthrough: a key this version does not model (a newer field, a user's
 //! own annotation) survives with its value and its order among the other
 //! unknown keys intact. What the passthrough CANNOT keep, stated here
 //! because a write-back silently loses it:
-//! - comments (serde_yaml drops them; the first write per file is preceded by
+//! - comments (the parse drops them; the first write per file is preceded by
 //!   a `chappa.yml.chappa-bak` copy — see `writeback.rs`);
 //! - the POSITION of unknown keys relative to the known ones: serde's
 //!   `flatten` emits them after the modelled fields;
 //! - explicit `null`s for known optional keys (`icon: null`,
 //!   `working_dir: null`) — they re-emit as the key being absent, which
 //!   loads identically (both mean "default");
-//! - scalar spelling (`yes`/`on` → `true`, quoting style, flow vs block
+//! - scalar spelling (quoting style, flow vs block
 //!   collections, anchors/aliases — resolved on parse).
 
 use std::fs;
@@ -43,7 +44,7 @@ use std::path::{Component, Path, PathBuf};
 use indexmap::IndexMap;
 use log::warn;
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value as YamlValue;
+use stack_core::yaml::Value as YamlValue;
 
 /// Hard cap on the project file size (larger configs are refused).
 pub const MAX_YML_BYTES: usize = 1 << 20; // 1 MiB
@@ -61,7 +62,7 @@ pub const CHAPPA_YML_NAME: &str = "chappa.yml";
 /// variables alphabetically on write-back, which the "order too" rule
 /// forbids. Spawn semantics are unchanged (the actor applies them as a set).
 ///
-/// `PartialEq` only — `serde_yaml::Value` carries floats, so `Eq` is gone.
+/// `PartialEq` only: the passthrough values can carry floats.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProcessDef {
     /// Required. A string runs via the platform execution profile (`cmd /C`
@@ -585,12 +586,12 @@ impl ProjectYml {
         Self::parse(text).ok()
     }
 
-    /// [`from_str`](Self::from_str) with serde_yaml's error text.
+    /// [`from_str`](Self::from_str) with the parser's error text.
     pub fn parse(text: &str) -> Result<ProjectYml, String> {
         if is_blank_or_comment_only(text) {
             return Ok(ProjectYml::default());
         }
-        let raw = match serde_yaml::from_str::<ProjectYmlRaw>(text) {
+        let raw = match stack_core::yaml::from_str::<ProjectYmlRaw>(text) {
             Ok(raw) => raw,
             Err(e) => return Err(format!("chappa.yml: {e}")),
         };
@@ -644,8 +645,8 @@ impl ProjectYml {
 
     /// Serialize back to yaml (key order preserved; used by the
     /// write-back).
-    pub fn to_yaml_string(&self) -> Result<String, serde_yaml::Error> {
-        serde_yaml::to_string(self)
+    pub fn to_yaml_string(&self) -> Result<String, stack_core::yaml::Error> {
+        stack_core::yaml::to_string(self)
     }
 
     /// Replace `<dir>/chappa.yml` atomically (temp + rename) with this model.
@@ -765,8 +766,8 @@ fn valid_name(name: &str) -> Result<String, String> {
 }
 
 /// True when every non-empty line is a comment — accepted as an
-/// empty config (0.6.4). `serde_yaml` itself would error on a pure-comment
-/// document, so this guard runs before parsing.
+/// empty config (0.6.4): a pure-comment document is not a mapping, so this
+/// guard runs before parsing.
 fn is_blank_or_comment_only(text: &str) -> bool {
     text.lines()
         .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
