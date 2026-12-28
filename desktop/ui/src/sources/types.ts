@@ -124,19 +124,21 @@ export interface LocalStatus {
 
 /**
  * Which group a PR sits in. For role "mine": action, draft, ready, waiting,
- * recent. For role "reviewing": replied (the author answered my thread),
- * vote (my vote is asked for and not given), mythreads (I commented, nothing
- * new), voted (I voted, nothing new), group (I am on it only through a team),
- * listed (nobody asked me: it is open in a repository the project named).
+ * recent. For role "reviewing": replied (the PR's author has the last word
+ * in a thread I started), vote (my vote is asked for and not given),
+ * otherreplies (someone other than the author and me has the last word in a
+ * thread I started), mythreads (I commented, nothing new), voted (I voted,
+ * nothing new), group (I am on it only through a team), listed (nobody
+ * asked me: it is open in a repository the project named).
  *
  * The bucket says where the ball is; the app decides what needs the user
- * from it: my PRs in action / draft / ready, and reviews in replied, or in
- * vote while `me.required` is set. An optional or team-only review never
- * raises attention, whatever its bucket.
+ * from it: my PRs in action / draft / ready, and reviews in replied or
+ * otherreplies, or in vote while `me.required` is set. An optional or
+ * team-only review never raises attention, whatever its bucket.
  */
 export type Bucket =
   | "action" | "draft" | "ready" | "waiting" | "recent"
-  | "replied" | "vote" | "mythreads" | "voted" | "group" | "listed";
+  | "replied" | "vote" | "otherreplies" | "mythreads" | "voted" | "group" | "listed";
 
 /**
  * One pull (or merge) request. The same PR served by two sources is one row:

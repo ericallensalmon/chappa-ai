@@ -602,6 +602,23 @@ Under each pull request's title the PRs page shows who opened it with
 `sourceBranch → targetBranch`, and on the next line the `reasons` no chip
 already says; each stays one line, the whole text in its tooltip.
 
+A source that reads review threads places a pull request by who spoke
+last in its unresolved threads, the same way in every source:
+
+- On your own pull request, every thread whose last comment is someone
+  else's waits on you: it counts in `threads.needsMe` and makes the PR
+  `action` ("N threads to answer").
+- On someone else's pull request only the threads you started count.
+  When the PR's author has the last word, the author answered you: bucket
+  `replied` (chip "author replied", needs you). When anyone else (another
+  reviewer, a bot) has the last word, bucket `otherreplies` (chip
+  "replied"), listed in Needs you after the author's answers and the
+  reviews asked of you, and it does not count in `threads.needsMe`. When
+  you have the last word, neither: the ball is with the others.
+
+A source that cannot tell who wrote a thread's last comment leaves both
+buckets out rather than guess.
+
 A row of Work, PRs and Needs you can be copied (a right-click, its copy
 button, or Ctrl+C / Ctrl+Shift+C with the row focused; Cmd on macOS):
 its ID, its ID and title, its `url`, or a titled link. No field is
@@ -1277,7 +1294,8 @@ What it serves:
   `reviewing`), up to 100 per role. Buckets and reasons are computed in
   `github/buckets.mjs` from the review decision, requested reviewers (a
   team request alone puts a PR in `group`), latest reviews, check runs
-  and statuses, mergeability and review threads. `workKeys` lists the
+  and statuses, mergeability and review threads (who spoke last, as in
+  "Shaping the Work and PRs pages"). `workKeys` lists the
   same-repository issues the body or branch name points at
   (`owner/repo#12`).
 - `GET /api/work`: open issues assigned to you in every repository

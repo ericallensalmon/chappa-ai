@@ -6,7 +6,8 @@
 // The tabs:
 //  - My PRs: every PR I authored, grouped by bucket;
 //  - Reviewing: the reviews I am actively on: required of me by name, or
-//    ones I already engaged with (replied, mythreads, voted); open or draft;
+//    ones I already engaged with (replied, otherreplies, mythreads, voted);
+//    open or draft;
 //  - All: every open or draft review, grouped by how I am on it (required
 //    by name, optional, or one group per team that brought it to me): the
 //    inbox to pull from when there is time.
@@ -193,6 +194,7 @@ export const BUCKETS: Record<Pr["role"], BucketInfo[]> = {
   reviewing: [
     { bucket: "replied", label: "The author answered my thread", needsYou: "yes", chip: { text: "author replied", tone: "warn" } },
     { bucket: "vote", label: "My vote is asked for", needsYou: "required", chip: { text: "vote asked", tone: "info" } },
+    { bucket: "otherreplies", label: "Other replies", needsYou: "yes", chip: { text: "replied", tone: "info" } },
     { bucket: "mythreads", label: "I commented; nothing new", needsYou: "no", chip: { text: "you commented", tone: "muted" } },
     { bucket: "voted", label: "I voted; nothing new", needsYou: "no", chip: { text: "you voted", tone: "muted" } },
     { bucket: "group", label: "Only via a team", needsYou: "no", chip: { text: "via a team", tone: "muted" } },
@@ -201,7 +203,7 @@ export const BUCKETS: Record<Pr["role"], BucketInfo[]> = {
 };
 
 /** The reviewing buckets that mean I already engaged with the PR. */
-const ENGAGED: ReadonlySet<string> = new Set(["replied", "mythreads", "voted"]);
+const ENGAGED: ReadonlySet<string> = new Set(["replied", "otherreplies", "mythreads", "voted"]);
 
 /** Buckets that fold by default: present, counted, out of the way. */
 const FOLDED: ReadonlySet<string> = new Set(["waiting"]);
@@ -222,8 +224,10 @@ const isOpen = (state: Pr["state"]): boolean => state === "open" || state === "d
  * notifications):
  *  - mine: `action`, `draft`, `ready`; `waiting` is shown folded, never
  *    counted; `recent` never;
- *  - reviewing, open or draft only: `replied` (the author answered me), or
- *    `vote` while my review is required by name. `mythreads` / `voted` mean
+ *  - reviewing, open or draft only: `replied` (the author answered me),
+ *    `vote` while my review is required by name, then `otherreplies`
+ *    (another reviewer answered a thread I started; listed after the
+ *    others, as the author has not spoken). `mythreads` / `voted` mean
  *    the ball is with the author. An optional or team-only review never
  *    needs the user: it waits in the All tab.
  */
