@@ -33,6 +33,7 @@ export function parseAgentFilesRefusal(err: unknown): ipc.AgentFilesRefusalDto |
       hash: v.hash,
       agentStarted: v.agentStarted === true,
       message: typeof v.message === "string" ? v.message : "",
+      contained: v.contained === true,
     };
   } catch {
     return null;
@@ -53,10 +54,11 @@ export function trustQuestion(folder: string): string {
 
 /** What the window needs to ask about one folder. */
 export interface AgentFilesFlow {
-  prompt(folder: string): Promise<ipc.AgentFilesPromptDto>;
+  /** `contained`: as a contained agent's container sees the folder. */
+  prompt(folder: string, contained: boolean): Promise<ipc.AgentFilesPromptDto>;
   /** Shows the prompt; true only on Trust. */
   confirm(question: string, prompt: ipc.TrustPromptData): Promise<boolean>;
-  trust(folder: string, hash: string): Promise<void>;
+  trust(folder: string, hash: string, contained: boolean): Promise<void>;
 }
 
 export const tauriAgentFiles: Pick<AgentFilesFlow, "prompt" | "trust"> = {
@@ -67,20 +69,25 @@ export const tauriAgentFiles: Pick<AgentFilesFlow, "prompt" | "trust"> = {
 /** Ask the person about `folder`: the prompt as the folder is now, and on
  *  Trust exactly the hash it showed. Resolves true when the folder is now
  *  trusted. A folder that changed while the prompt was open is not
- *  trusted (the backend refuses the stale hash). */
-export async function askAgentFilesTrust(folder: string, flow: AgentFilesFlow): Promise<boolean> {
-  const p = await flow.prompt(folder);
+ *  trusted (the backend refuses the stale hash). `contained`: the refused
+ *  launch was a contained agent's, so the prompt and the trust read the
+ *  folder as its container sees it. */
+export async function askAgentFilesTrust(folder: string, flow: AgentFilesFlow, contained = false): Promise<boolean> {
+  const p = await flow.prompt(folder, contained);
   const yes = await flow.confirm(trustQuestion(p.folder), p.prompt);
   if (!yes) return false;
-  await flow.trust(p.folder, p.hash);
+  await flow.trust(p.folder, p.hash, contained);
   return true;
 }
 
-/** How the window asks about a folder: true once it is trusted as it is
- *  now. Set once by the window; until then a refusal is passed on as is. */
-let asker: ((folder: string) => Promise<boolean>) | null = null;
+/** How the window asks about a folder (as a contained agent's container
+ *  sees it when `contained`): true once it is trusted as it is now. */
+export type AgentFilesAsker = (folder: string, contained: boolean) => Promise<boolean>;
 
-export function setAgentFilesAsker(ask: ((folder: string) => Promise<boolean>) | null): void {
+/** Set once by the window; until then a refusal is passed on as is. */
+let asker: AgentFilesAsker | null = null;
+
+export function setAgentFilesAsker(ask: AgentFilesAsker | null): void {
   asker = ask;
 }
 
@@ -91,14 +98,14 @@ export function setAgentFilesAsker(ask: ((folder: string) => Promise<boolean>) |
  *  here (its refusal waits in Needs you). */
 export async function withAgentFilesTrust<T>(
   run: () => Promise<T>,
-  ask: ((folder: string) => Promise<boolean>) | null = asker,
+  ask: AgentFilesAsker | null = asker,
 ): Promise<T> {
   try {
     return await run();
   } catch (err) {
     const refusal = parseAgentFilesRefusal(err);
     if (!refusal || refusal.agentStarted || !ask) throw err;
-    if (!(await ask(refusal.folder))) throw err;
+    if (!(await ask(refusal.folder, refusal.contained))) throw err;
     return run();
   }
 }

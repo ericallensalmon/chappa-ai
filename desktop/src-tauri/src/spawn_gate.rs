@@ -43,9 +43,13 @@ use crate::settings::SettingsState;
 pub enum SpawnKind {
     Terminal,
     /// An agent; `container` = its tool runs in a container, which reads
-    /// the container's workspace rather than this folder (no secret scan).
+    /// the container's workspace rather than this folder (no secret scan);
+    /// `contained` = it runs in a container the app makes for it, which
+    /// mounts only this folder as its worktree (the folders above it are
+    /// not checked for agent files, since they cannot reach it).
     Agent {
         container: bool,
+        contained: bool,
     },
 }
 
@@ -204,11 +208,18 @@ impl SpawnGate for AppSpawnGate {
         };
         // Every agent, whoever starts it and wherever it runs, starts only
         // where what its settings run on their own is trusted as it is now.
-        if matches!(req.kind, SpawnKind::Agent { .. }) {
-            crate::agent_files::check_spawn(dir, req.caller)?;
+        if let SpawnKind::Agent { contained, .. } = req.kind {
+            let reach = crate::agent_files::Reach::of(dir, contained);
+            crate::agent_files::check_spawn_in(dir, req.caller, &reach)?;
         }
         crate::data_safety::check_launch(&self.projects.sources(), dir)?;
-        let container = matches!(req.kind, SpawnKind::Agent { container: true });
+        let container = matches!(
+            req.kind,
+            SpawnKind::Agent {
+                container: true,
+                ..
+            }
+        );
         let notice = if container {
             None
         } else {

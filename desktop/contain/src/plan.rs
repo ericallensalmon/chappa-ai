@@ -326,6 +326,28 @@ pub fn host_path(host: HostOs, p: &Path) -> Option<HostPath> {
     Some(HostPath { drive, parts, key })
 }
 
+/// The host folders a contained agent's plan mounts that can be, or hold, a
+/// folder its start folder lies in: the worktree alone. Every other mount
+/// (the stand-ins, the sockets, the gateway program and folder, the TLS
+/// root) is refused when it overlaps the worktree ([`plan`]), so none of
+/// them is or holds a folder at or above it.
+pub fn worktree_mounts(worktree: &Path) -> Vec<PathBuf> {
+    vec![worktree.to_path_buf()]
+}
+
+/// Whether the container sees host folder `folder` through `mounts` (host
+/// folders it mounts): `folder` is one of them or inside one. A path that
+/// cannot be compared is seen (it is checked like any other).
+pub fn sees(host: HostOs, folder: &Path, mounts: &[PathBuf]) -> bool {
+    let Some(f) = host_path(host, folder) else {
+        return true;
+    };
+    mounts.iter().any(|m| match host_path(host, m) {
+        Some(m) => f.within(&m),
+        None => true,
+    })
+}
+
 /// How the engine is told to mount host path `p`: as written on a Unix
 /// host, through the machine VM's drive share on Windows. Refused when the
 /// spelling could be read as more than one path by the engine's `-v`
@@ -1077,6 +1099,71 @@ mod tests {
             .unwrap();
         assert_eq!(p.run_agent[image + 1], "claude");
         assert_eq!(p.run_agent.last().unwrap(), "x");
+    }
+
+    /// The folders above the worktree are never inside a mount: of every
+    /// host folder the plan mounts, only the worktree is at or above the
+    /// worktree, and an app-side folder that holds it is refused. So the
+    /// worktree's own mount decides what a contained agent sees above it.
+    #[test]
+    fn no_mount_of_a_contained_plan_reaches_a_folder_above_the_worktree() {
+        let unix_above = ["/home/p/code", "/home/p", "/home", "/"];
+        let win_above = [r"C:\Users\p\code", r"C:\Users\p", r"C:\Users", r"C:\"];
+        for (s, above) in [(spec(), unix_above), (win_spec(), win_above)] {
+            let p = plan(&s).unwrap();
+            let above: Vec<PathBuf> = above.iter().map(PathBuf::from).collect();
+            for v in mounts(&p.run_agent) {
+                let src = v.split(':').next().unwrap();
+                if !src.starts_with('/') {
+                    continue;
+                }
+                let spelled_wt = mount_source(s.host, &s.worktree).unwrap();
+                if src == spelled_wt {
+                    continue;
+                }
+                // Every other source sits apart from the worktree.
+                assert!(
+                    !spelled_wt.starts_with(&format!("{src}/")),
+                    "{v} holds the worktree"
+                );
+            }
+            let m = worktree_mounts(&s.worktree);
+            assert!(sees(s.host, &s.worktree, &m));
+            let sep = if s.host == HostOs::Unix { "/" } else { "\\" };
+            let sub = PathBuf::from(format!("{}{sep}sub", s.worktree.display()));
+            assert!(sees(s.host, &sub, &m));
+            for a in &above {
+                assert!(!sees(s.host, a, &m), "{}", a.display());
+                // Negative control: a mount of the folder above sees it.
+                assert!(sees(s.host, a, std::slice::from_ref(a)));
+            }
+            // An app-side folder that holds the worktree is refused.
+            let wide = Spec {
+                standin_dir: above[0].clone(),
+                ..s.clone()
+            };
+            assert!(plan(&wide).is_err());
+        }
+    }
+
+    /// A folder or a mount that cannot be compared counts as seen, so the
+    /// agent-files check reads it rather than skipping it.
+    #[test]
+    fn a_path_that_cannot_be_compared_counts_as_seen_by_the_container() {
+        let mounts = vec![PathBuf::from("/home/p/code/shop")];
+        assert!(sees(HostOs::Unix, Path::new("relative/folder"), &mounts));
+        assert!(sees(
+            HostOs::Windows,
+            Path::new(r"\\server\share\x"),
+            &mounts
+        ));
+        assert!(sees(
+            HostOs::Unix,
+            Path::new("/home/p"),
+            &[PathBuf::from("not/absolute")]
+        ));
+        // Negative control: a comparable folder outside every mount is not.
+        assert!(!sees(HostOs::Unix, Path::new("/home/p"), &mounts));
     }
 
     /// A read-only worktree leaves the agent no writable host folder at all;

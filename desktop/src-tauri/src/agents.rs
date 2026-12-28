@@ -2362,6 +2362,7 @@ pub fn spawn_agent_with(
             caller: &caller,
             kind: SpawnKind::Agent {
                 container: tool.runtime.container().is_some(),
+                contained: tool.runtime.is_contained(),
             },
             project_id: req.project_id,
             working_dir: req.working_dir.as_deref(),
