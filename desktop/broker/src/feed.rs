@@ -136,7 +136,7 @@ pub fn split_target(target: &str) -> Option<(String, String)> {
     Some((feed.to_owned(), under))
 }
 
-fn read_head<C: Read + ?Sized>(conn: &mut C) -> io::Result<String> {
+pub(crate) fn read_head<C: Read + ?Sized>(conn: &mut C) -> io::Result<String> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     while !buf.ends_with(b"\r\n\r\n") {
@@ -151,7 +151,7 @@ fn read_head<C: Read + ?Sized>(conn: &mut C) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn header<'h>(head: &'h str, name: &str) -> Option<&'h str> {
+pub(crate) fn header<'h>(head: &'h str, name: &str) -> Option<&'h str> {
     head.lines().skip(1).find_map(|l| {
         let (k, v) = l.split_once(':')?;
         k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
@@ -275,11 +275,12 @@ fn forward<C: Write + ?Sized>(
     feed_url: &str,
     conn: &mut C,
 ) -> Result<(u16, u64), String> {
-    let mut builder = ureq::AgentBuilder::new()
+    let builder = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(MIN_READ_TIMEOUT.max(Duration::from_secs(pass.timeout_secs)))
         .user_agent("chappa-ai-feed");
+    let mut builder = crate::http::guard_builder(builder, &pass.url);
     if let Some(p) = &pass.proxy {
         builder = builder.proxy(ureq::Proxy::new(p).map_err(|e| e.to_string())?);
     }

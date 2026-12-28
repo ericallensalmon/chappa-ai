@@ -79,7 +79,10 @@ test("forgejo: identity first, then the token; the manifest names exactly the co
   assert.deepEqual(Object.keys(body.views), ["work", "prs"]);
   assert.deepEqual(body.linkHosts, [new URL(stub.url).host]);
   assert.equal(body.source.label, "Forgejo", "plain http to this machine is no warning");
-  assert.deepEqual((await src.call("/api/notices")).body, { notices: [] });
+  // A token in the settings file still works, with a notice pointing at the keychain.
+  const { notices } = (await src.call("/api/notices")).body;
+  assert.deepEqual(notices.map((n) => [n.id, n.level]), [["token-file", "info"]]);
+  assert.match(notices[0].detail, /keychain/);
 }));
 
 for (const flavor of ["forgejo", "gitea"]) {
@@ -267,6 +270,7 @@ test("a server reached over plain http on the network is said so in the label, a
     const [notice] = (await src.call("/api/notices")).body.notices;
     assert.equal(notice.level, "warn");
     assert.match(notice.detail, /can read the access token/);
+    assert.match(notice.detail, /right setup is https on the server/);
     assert.match((await src.call("/api/work")).body.freshness.notices[0], /anyone on that network can read or change/);
   }, { env: { CHAPPA_FORGEJO_TIMEOUT_SECONDS: "0.2" } }));
 

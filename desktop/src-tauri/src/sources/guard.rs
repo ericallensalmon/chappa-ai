@@ -74,6 +74,11 @@ pub enum Need {
     /// The app starts the source only while the file is readable by the
     /// person alone ([`settings_file`]).
     FsRead(String),
+    /// Call this credential broker service (by its name) through the app:
+    /// the app adds the service's token on its own side, so the source
+    /// never holds it ([`broker::source_link`]). Not a capability Node
+    /// holds: every source may declare it.
+    Service(String),
 }
 
 impl Need {
@@ -85,6 +90,7 @@ impl Need {
             Need::Addons => "addons".to_owned(),
             Need::FsWrite(p) => format!("fs_write:{p}"),
             Need::FsRead(p) => format!("fs_read:{p}"),
+            Need::Service(name) => format!("service:{name}"),
         }
     }
 }
@@ -145,9 +151,20 @@ fn parse_need(word: &str) -> Result<Need, String> {
         }
         return Ok(Need::FsRead(file.to_owned()));
     }
+    if let Some(name) = word.strip_prefix("service:") {
+        let name = name.trim();
+        if !broker::policy::valid_service_name(name) {
+            return Err(format!(
+                "`service:{name}` must name a credential broker service: lowercase letters, \
+                 digits, `-` and `_`"
+            ));
+        }
+        return Ok(Need::Service(name.to_owned()));
+    }
     Err(format!(
         "unknown need `{word}`: a source can declare child_process, worker, addons, \
-         fs_write:<path inside the folder> or fs_read:<one file outside it>"
+         fs_write:<path inside the folder>, fs_read:<one file outside it> or \
+         service:<a credential broker service>"
     ))
 }
 
@@ -586,6 +603,8 @@ pub fn node_command(
         match need {
             // Checked and handed over by the caller, above.
             Need::FsRead(_) => {}
+            // Reached over the app's own link, not a permission.
+            Need::Service(_) => {}
             Need::Worker => args.push("--allow-worker".to_owned()),
             Need::FsWrite(rel) => {
                 let target = root.join(rel);
@@ -649,6 +668,24 @@ mod tests {
             "fs_write:C:/x",
             "fs_write:",
             "Worker",
+        ] {
+            assert!(parse_needs(&words(&[bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_service_need_names_one_broker_service() {
+        assert_eq!(
+            parse_needs(&words(&["service:forge", "service:forge", "worker"])).unwrap(),
+            [Need::Worker, Need::Service("forge".into())]
+        );
+        assert_eq!(Need::Service("forge".into()).text(), "service:forge");
+        for bad in [
+            "service:",
+            "service:Forge",
+            "service:a b",
+            "service:../x",
+            "service:*",
         ] {
             assert!(parse_needs(&words(&[bad])).is_err(), "{bad}");
         }

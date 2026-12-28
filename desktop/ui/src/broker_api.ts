@@ -11,6 +11,11 @@ export interface BrokerApi {
   decide(id: string, decision: ipc.BrokerDecision, scope?: ipc.BrokerScope): Promise<ipc.BrokerDecideResult>;
   setToken(service: string, token: string): Promise<void>;
   clearToken(service: string): Promise<void>;
+  /** Let the service send its token over plain http to exactly `host`
+   *  (`host:port` on the person's network); key-gated. */
+  allowPlainHttp(service: string, host: string): Promise<void>;
+  /** Take that back; needs no key. */
+  removePlainHttp(service: string): Promise<void>;
   /** Import a GitHub App's private key (.pem text) and id; key-gated. */
   setGithubApp(service: string, appId: number, key: string): Promise<void>;
   clearGithubApp(service: string): Promise<void>;
@@ -37,6 +42,8 @@ export const realBrokerApi: BrokerApi = {
   decide: ipc.brokerDecide,
   setToken: ipc.brokerSetToken,
   clearToken: ipc.brokerClearToken,
+  allowPlainHttp: ipc.brokerAllowPlainHttp,
+  removePlainHttp: ipc.brokerRemovePlainHttp,
   setGithubApp: ipc.brokerSetGithubApp,
   clearGithubApp: ipc.brokerClearGithubApp,
   testGithubApp: ipc.brokerTestGithubApp,

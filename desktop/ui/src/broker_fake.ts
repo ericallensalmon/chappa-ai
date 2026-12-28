@@ -116,6 +116,18 @@ export class FakeBroker implements BrokerApi {
     if (s?.http) s.http.tokenSet = false;
   }
 
+  async allowPlainHttp(service: string, host: string): Promise<void> {
+    this.log("allowPlainHttp", service, host);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.http && s.http.networkHost === host) s.http.networkAllowed = true;
+  }
+
+  async removePlainHttp(service: string): Promise<void> {
+    this.log("removePlainHttp", service);
+    const s = this.stateValue.services.find((x) => x.name === service);
+    if (s?.http) s.http.networkAllowed = false;
+  }
+
   /** What `testGithubApp` answers; a refusal throws. */
   appReport: (service: string) => ipc.BrokerGithubAppReport = () => ({
     appId: 42,

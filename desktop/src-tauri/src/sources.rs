@@ -50,6 +50,7 @@
 //! what a work item or a pull request is.
 
 pub mod actions;
+pub mod broker_link;
 pub mod client;
 pub mod guard;
 pub mod identity;
@@ -338,6 +339,10 @@ struct SourceState {
     /// This launch passed the identity check: an exit from here on is not
     /// a failed start.
     answered: bool,
+    /// The secret this launch calls its declared broker services with
+    /// ([`broker_link`]); `None` when it declares none, and cleared on every
+    /// relaunch, so an old process's secret calls nothing.
+    link_secret: Option<String>,
     /// When this launch was prepared; an exit before it answered and within
     /// [`READY_TIMEOUT`] of this is a failed start.
     started_at: Option<Instant>,
@@ -493,6 +498,11 @@ pub struct HoldSummary {
     /// `folder`: the build output folders left out of the trust (Cargo's
     /// `target` beside a `Cargo.toml`), relative to the project folder.
     pub skipped_build_output: Vec<String>,
+    /// The declared services whose base is plain http to a server on the
+    /// person's network, each `service host:port`: their token travels
+    /// unencrypted there (once the person allows it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plain_http: Vec<String>,
 }
 
 /// The launch of a source as the person wrote it: its words, whether they
@@ -725,7 +735,19 @@ impl LaunchContent {
             refusal: self.refusal(),
             exact: self.hold_entry(),
             skipped_build_output: self.skipped_build_output(),
+            plain_http: Vec::new(),
         }
+    }
+
+    /// The credential broker services it declares it calls.
+    pub fn services(&self) -> Vec<String> {
+        self.needs
+            .iter()
+            .filter_map(|n| match n {
+                guard::Need::Service(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The files outside its folder it declares it reads, as written.
@@ -763,11 +785,23 @@ impl LaunchContent {
     /// The trust prompt's entry saying how this source is held and why.
     pub fn hold_entry(&self) -> String {
         let needs: Vec<String> = self.needs.iter().map(guard::Need::text).collect();
-        let declared = if needs.is_empty() {
+        let mut declared = if needs.is_empty() {
             "It declares no needs.".to_owned()
         } else {
             format!("It declares it needs: {}.", needs.join(", "))
         };
+        let services = self.services();
+        if !services.is_empty() {
+            declared.push_str(&format!(
+                "\n    It may call {} through the app's credential broker, under that \
+                 service's rules: the app adds the token, which the source never receives.",
+                services
+                    .iter()
+                    .map(|s| format!("the service {s}"))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ));
+        }
         match &self.hold {
             guard::Hold::Enforced(plan) => {
                 let reads: Vec<String> = plan.reads.iter().map(|p| guard::plain_path(p)).collect();
@@ -1160,9 +1194,30 @@ fn summary_of(
             .summary("The files it runs", true, kept.as_ref(), copies.as_ref())
             .into_iter()
             .collect();
-        summary.hold = Some(c.hold_summary());
+        let mut hold = c.hold_summary();
+        let project = match &state.origin {
+            Origin::Launched { project_id, .. } => *project_id,
+            Origin::Attached { .. } => None,
+        };
+        hold.plain_http = plain_http_services(project, &c.services());
+        summary.hold = Some(hold);
     }
     summary
+}
+
+/// Of `services`, those whose base is plain http to the person's network,
+/// as `service host:port` (see [`HoldSummary::plain_http`]).
+fn plain_http_services(project: Option<u32>, services: &[String]) -> Vec<String> {
+    let Some(broker) = crate::broker_app::installed() else {
+        return Vec::new();
+    };
+    services
+        .iter()
+        .filter_map(|name| {
+            let base = broker.service_info(project, name)?.base?;
+            broker::http::network_key_of(&base).map(|host| format!("{name} {host}"))
+        })
+        .collect()
 }
 
 /// The gate-store record name of a source's files as trusted (kept to say
@@ -1335,6 +1390,10 @@ fn reserved_ports(inner: &Inner, own: u16) -> Vec<u16> {
     let bound = crate::control_http::BOUND_PORT.load(std::sync::atomic::Ordering::Relaxed);
     if bound != 0 {
         ports.insert(bound);
+    }
+    let link = broker_link::bound_port();
+    if link != 0 {
+        ports.insert(link);
     }
     for state in inner.sources.values() {
         if let Some(port) = state
@@ -1541,6 +1600,7 @@ impl Sources {
             }
             state.retried = std::mem::take(&mut state.retry_pending);
             state.answered = false;
+            state.link_secret = None;
             state.started_at = Some(Instant::now());
             state.owner_sent.clear();
             // What this launch runs is read for it (`set_launch_content`).
@@ -1672,9 +1732,24 @@ impl Sources {
             .ok_or_else(|| "sources store not initialized".to_owned())?;
         let (program, args, env) =
             content.guarded_command(&dir, &key, spec.command.clone(), spec.args.clone())?;
+        // A source that calls broker services gets the app's link and a
+        // secret of this launch's own: the services' tokens stay here.
+        let link = if content.services().is_empty() {
+            None
+        } else {
+            let addr = broker_link::address(self)
+                .map_err(|e| format!("source needs: {e}; nothing was started"))?;
+            Some((addr, identity::new_token_hex()?))
+        };
         spec.command = program;
         spec.args = args;
         spec.env.extend(env);
+        if let Some((addr, secret)) = &link {
+            spec.env.extend(broker_link::env(addr, secret));
+        }
+        if let Some(state) = self.lock().sources.get_mut(&key) {
+            state.link_secret = link.map(|(_, secret)| secret);
+        }
         // What it runs as the trust shows it (never the env: it holds the
         // token), so a start that fails can be read next to its exit.
         log::info!(
@@ -1684,6 +1759,45 @@ impl Sources {
         );
         self.set_launch_content(project_path, command, content);
         Ok(())
+    }
+
+    /// The launched source whose link secret `bearer` is, as the broker link
+    /// serves it: who its calls are made as, the services its launch
+    /// declares, and whether the person trusts it as it runs now (its
+    /// manifest and what it runs, the declaration included). A secret of an
+    /// earlier launch, or of none, finds nothing.
+    pub fn link_caller(&self, bearer: &str) -> Option<broker::source_link::Caller> {
+        let inner = self.lock();
+        let labels = shown_labels(&inner);
+        let state = inner.sources.values().find(|s| {
+            s.link_secret.as_deref().is_some_and(|secret| {
+                identity::constant_time_eq(secret.as_bytes(), bearer.as_bytes())
+            })
+        })?;
+        let Origin::Launched {
+            project_id,
+            command,
+            ..
+        } = &state.origin
+        else {
+            return None;
+        };
+        let content = state.launch_content.as_ref()?;
+        let label = labels
+            .get(&state.id)
+            .cloned()
+            .unwrap_or_else(|| raw_label(state).to_owned());
+        Some(broker::source_link::Caller {
+            actor: broker::engine::Actor {
+                kind: "source",
+                label: format!("source {label} ({command})"),
+                process_id: None,
+                project: *project_id,
+            },
+            services: content.services(),
+            trusted: state.trusted && !state.folder_changed && state.manifest.is_some(),
+            reason: None,
+        })
     }
 
     /// A source trusted by its whole folder: any change there, while it
@@ -4244,6 +4358,7 @@ fn fresh_state(key: &str, origin: Origin) -> SourceState {
         folder_watch: None,
         waiting_since_ms: None,
         answered: false,
+        link_secret: None,
         started_at: None,
         retry_pending: false,
         retried: false,

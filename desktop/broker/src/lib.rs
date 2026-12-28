@@ -20,6 +20,8 @@
 //!   tokens minted per call).
 //! - [`feed`]: package feeds for stack jobs, streamed through the app with
 //!   the service's token added on the app's side.
+//! - [`source_link`]: a source's calls to the services it declares, sent
+//!   through the app with the service's token added on the app's side.
 
 pub mod audit;
 pub mod builtin;
@@ -34,3 +36,4 @@ pub mod http;
 pub mod pattern;
 pub mod policy;
 pub mod secrets;
+pub mod source_link;
