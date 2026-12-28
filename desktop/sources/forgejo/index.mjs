@@ -43,6 +43,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { isValidChallenge, proof } from "./identity.mjs";
 import { DEFAULT_FILE, parseRepos, parseServer, parseStatusLabels, readConfig, validRepo } from "./config.mjs";
 import { ApiError, createClient } from "./api.mjs";
+import { clock, limitText } from "./limits.mjs";
 import { linkFromEnv, listServices, pickService, serviceBase } from "./link.mjs";
 import { closesIssues, issueKey, linkOf, toPr, toWorkItem } from "./map.mjs";
 
@@ -107,7 +108,7 @@ async function setup() {
 let config = null;
 let configError = null;
 try { config = await setup(); } catch (e) { configError = e.message; }
-const client = config && createClient(config, { timeoutMs });
+const client = config && createClient(config, { timeoutMs, onLimit: () => retryLater() });
 
 /** Through the broker this process never holds the access token. From the
  *  settings file the token never leaves it but in the one header api.mjs
@@ -178,6 +179,10 @@ function notices() {
   } else if (whoami.from === "none") {
     out.push({ id: "who-am-i", level: "info", title: "The access token does not say who you are", detail: "It has no read:user scope, as a token limited to some repositories cannot, so nothing is marked as yours or assigned to you; only the named repositories are read. Set your user name on the server (CHAPPA_FORGEJO_USER) to mark them." });
   }
+  if (client?.hold.refusing()) {
+    const shown = cache.goodAt ? `Showing results from ${clock(cache.goodAt)}` : "Nothing fetched yet";
+    out.push({ id: "rate-limit", level: "warn", title: `${config.server.host} is limiting requests for this account`, detail: `${shown}; trying again at ${clock(client.hold.until())}.` });
+  }
   if (config?.link && !config.tokenSet) {
     out.push({ id: "no-token", level: "warn", title: `No access token is set for the service ${config.service}`, detail: `Set it in Settings ▸ Credentials; until then the server is asked without one.`, settings: "credentials" });
   }
@@ -198,7 +203,23 @@ const cache = {
   lists: new Map(),   // list name -> its last good answer
   inflight: null,
   lastStart: 0,
+  goodAt: null,       // epoch ms the last fetch the server answered in full started
 };
+
+// While the server limits requests nothing is asked (the client holds
+// them); once the hold is over the lists are fetched again by themselves,
+// so the time the views name is when it happens.
+let retryTimer = null;
+function retryLater() {
+  const at = client?.hold.until();
+  if (!at) return;
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => { retryTimer = null; maybeRefresh(); }, Math.max(at, cache.lastStart + refreshMs) - Date.now() + 50);
+  retryTimer.unref?.();
+}
+
+/** What a view says while the server limits requests. */
+const limitLine = () => limitText(config.server.host, cache.goodAt, client.hold.until() || Date.now());
 
 const messageOf = (e) => (e instanceof ApiError ? e.message : `unexpected: ${e?.name ?? "error"}`);
 const repoPath = (repo) => `/repos/${repo.split("/").map(encodeURIComponent).join("/")}`;
@@ -224,7 +245,8 @@ function errorList() {
  * `errors` and its previous answer stands in, so the others still render;
  * one cut by the cap is a quiet notice.
  */
-async function fetchList(name, label, path, params, { cap = CAP_PER_LIST, errors, notes }) {
+async function fetchList(name, label, path, params, to) {
+  const { cap = CAP_PER_LIST, errors, notes } = to;
   try {
     const found = await client.pages(path, params, label, cap);
     cache.lists.set(name, found.items);
@@ -233,19 +255,25 @@ async function fetchList(name, label, path, params, { cap = CAP_PER_LIST, errors
   } catch (e) {
     if (e.fatal) throw e;
     const kept = cache.lists.get(name);
-    errors.add(`forgejo:${name}`, `${messageOf(e)}${kept ? " (showing the previous results)" : ""}`);
+    // `view`: the view's own record, when `to` is a copy with another cap.
+    if (e.limited) (to.view ?? to).limited = true;
+    else errors.add(`forgejo:${name}`, `${messageOf(e)}${kept ? " (showing the previous results)" : ""}`);
     return kept ?? [];
   }
 }
 
-const body = (started, errors, notes, items) => ({
-  freshness: {
-    asOf: new Date(started).toISOString(),
-    ...(errors.all().length ? { errors: errors.all() } : {}),
-    ...(notes.size ? { notices: [...notes] } : {}),
-  },
-  items,
-});
+/** A view's body; one that the server limited says so first, once. */
+const body = (started, { errors, notes, limited }, items) => {
+  const all = [...(limited ? [{ source: "forgejo", message: limitLine() }] : []), ...errors.all()];
+  return {
+    freshness: {
+      asOf: new Date(started).toISOString(),
+      ...(all.length ? { errors: all } : {}),
+      ...(notes.size ? { notices: [...notes] } : {}),
+    },
+    items,
+  };
+};
 
 async function fetchAll() {
   const started = Date.now();
@@ -259,7 +287,7 @@ async function fetchAll() {
     // Refused by the server (not the app): a token without read:user. With
     // repositories named it still reads them; a token the server refuses
     // outright fails again on the first of them.
-    if (e.byApp || ![401, 403].includes(e.status)) throw e;
+    if (e.limited || e.byApp || ![401, 403].includes(e.status)) throw e;
     if (!named.length) {
       if (e.status === 401) throw e;
       throw new ApiError(NEEDS_REPOS);
@@ -280,7 +308,7 @@ async function fetchAll() {
     // read.
     canSearch ? search("mine", "my open pull requests", { type: "pulls", created: true }, prs) : [],
     canSearch ? search("requested", "pull requests asking for my review", { type: "pulls", review_requested: true }, prs) : [],
-    ...named.map((repo) => fetchList(`issues ${repo}`, `issues of ${repo}`, `${repoPath(repo)}/issues`, { state: "open", type: "issues" }, { cap: CAP_ISSUES, ...work })),
+    ...named.map((repo) => fetchList(`issues ${repo}`, `issues of ${repo}`, `${repoPath(repo)}/issues`, { state: "open", type: "issues" }, { cap: CAP_ISSUES, ...work, view: work })),
   ]);
   const issues = [
     ...assigned.map((issue) => ({ issue, repo: repoOf(issue) })),
@@ -321,7 +349,7 @@ async function fetchAll() {
       if (pull?.number === number) pulls.set(key, { pull, repo });
     } catch (e) {
       if (e.fatal) throw e;
-      prs.errors.add("forgejo", messageOf(e));
+      if (e.limited) prs.limited = true; else prs.errors.add("forgejo", messageOf(e));
     }
   }));
 
@@ -347,7 +375,7 @@ async function fetchAll() {
     const part = async (path, what) => {
       try { return await client.get(path, { limit: 50 }, what); } catch (e) {
         if (e.fatal) throw e;
-        prs.errors.add("forgejo", messageOf(e));
+        if (e.limited) prs.limited = true; else prs.errors.add("forgejo", messageOf(e));
         return null;
       }
     };
@@ -360,9 +388,10 @@ async function fetchAll() {
     return row && { ...row, ...(closes.has(key) ? { workKeys: closes.get(key) } : {}) };
   }));
   const now = Date.now();
+  if (!prs.limited && !work.limited) cache.goodAt = started;
   return {
-    prs: body(started, prs.errors, prs.notes, rows.filter(Boolean)),
-    work: body(started, work.errors, work.notes, [...items.values()]
+    prs: body(started, prs, rows.filter(Boolean)),
+    work: body(started, work, [...items.values()]
       .map(({ issue, repo, linked }) => toWorkItem(issue, { repo, viewer, server: config.server, statuses, linked, now })).filter(Boolean)),
   };
 }
@@ -380,12 +409,12 @@ function failedBodies(message, empty) {
 /** Start a fetch unless one is running or the last started too recently. */
 function maybeRefresh(force = false) {
   if (cache.inflight) return cache.inflight;
-  if (!force && cache.last && Date.now() - cache.lastStart < refreshMs) return null;
+  if (!force && cache.last && (Date.now() - cache.lastStart < refreshMs || client?.hold.until())) return null;
   cache.lastStart = Date.now();
   cache.inflight = (client ? fetchAll() : Promise.reject(new ApiError(configError, { fatal: true })))
     .catch((e) => {
       if (e.fatal) cache.lists.clear();
-      return failedBodies(messageOf(e), e.fatal === true);
+      return failedBodies(e.limited ? limitLine() : messageOf(e), e.fatal === true);
     })
     .then((bodies) => { cache.last = bodies; return bodies; })
     .finally(() => { cache.inflight = null; });
@@ -398,7 +427,7 @@ async function served(view) {
   const running = maybeRefresh();
   if (!cache.last && running) await running;
   const last = cache.last[view];
-  const next = new Date(Math.max(cache.lastStart + refreshMs, Date.now())).toISOString();
+  const next = new Date(Math.max(cache.lastStart + refreshMs, client?.hold.until() ?? 0, Date.now())).toISOString();
   return { ...last, freshness: { ...last.freshness, refreshing: Boolean(cache.inflight), nextUtc: next } };
 }
 
@@ -435,6 +464,8 @@ async function handleAction(req, res) {
   if (!cache.inflight && Date.now() - cache.lastStart < Math.min(FORCED_MIN_MS, refreshMs)) {
     return send(res, 200, { message: "Refreshed moments ago" });
   }
+  // A manual refresh tries once, rate-limit hold or not.
+  client?.hold.tryOnce();
   maybeRefresh(true);
   return send(res, 200, { message: "Refreshing" });
 }

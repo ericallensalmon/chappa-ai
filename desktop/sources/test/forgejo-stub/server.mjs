@@ -3,6 +3,7 @@
 // answer carries: `gitea` here has no `draft` flag (only the title prefix),
 // no `requested_reviewers` (only review entries), a page size below the one
 // asked for, and lives under a path.
+import { createHash } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 
@@ -61,10 +62,11 @@ function data(flavor, own) {
 
 /**
  * Start a stub. `change(data)` edits the answers; `answer(url, req, res)`
- * may take a request over (return true). Answers `{ url, requests, close }`,
- * `requests` holding each `{ path, authorization }`.
+ * may take a request over (return true); with `etags`, every answer has an
+ * ETag and one asked for with it again is a 304. Answers `{ url, requests,
+ * close }`, `requests` holding each `{ path, authorization, ifNoneMatch }`.
  */
-export async function startStub({ flavor = "forgejo", change, answer, tls } = {}) {
+export async function startStub({ flavor = "forgejo", change, answer, tls, etags = false } = {}) {
   const base = flavor === "gitea" ? "/git" : "";
   const pageCap = flavor === "gitea" ? 2 : 50;
   const requests = [];
@@ -72,9 +74,18 @@ export async function startStub({ flavor = "forgejo", change, answer, tls } = {}
   let db;
   const handler = (req, res) => {
     const url = new URL(req.url, "http://stub.invalid");
-    requests.push({ path: url.pathname + url.search, authorization: req.headers.authorization });
+    requests.push({ path: url.pathname + url.search, authorization: req.headers.authorization, ifNoneMatch: req.headers["if-none-match"] });
     if (answer?.(url, req, res)) return;
-    const send = (value, status = 200, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
+    const send = (value, status = 200, headers = {}) => {
+      const text = JSON.stringify(value);
+      if (etags && status === 200) {
+        const etag = `"${createHash("sha256").update(text).digest("hex").slice(0, 16)}"`;
+        if (req.headers["if-none-match"] === etag) { res.writeHead(304, { etag }); return res.end(); }
+        headers = { ...headers, etag };
+      }
+      res.writeHead(status, { "content-type": "application/json", ...headers });
+      res.end(text);
+    };
     if (req.headers.authorization !== `token ${ACCESS_TOKEN}`) return send({ message: `bad token ${req.headers.authorization}` }, 401);
     const page = (all) => {
       const size = Math.min(pageCap, Number(url.searchParams.get("limit") ?? 30));

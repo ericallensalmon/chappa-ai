@@ -15,22 +15,27 @@ import http from "node:http";
 import https from "node:https";
 import { lookup as dnsLookup } from "node:dns";
 import { isPrivateAddress } from "./config.mjs";
+import { createHold, limitOf } from "./limits.mjs";
 
 const MAX_BODY = 16 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const MAX_AT_ONCE = 6;
 export const PAGE_SIZE = 50;
 const MAX_PAGES = 40;
+const CACHE_MAX = 500;
 
 /** A failure with a message fit to show as-is. `fatal`: the token itself
  *  is refused, so nothing shown before can be taken as still visible. */
 export class ApiError extends Error {
-  constructor(message, { status = 0, fatal = false, byApp = false } = {}) {
+  constructor(message, { status = 0, fatal = false, byApp = false, limited = false } = {}) {
     super(message);
     this.status = status;
     this.fatal = fatal;
     // The app refused it (its link), not the server.
     this.byApp = byApp;
+    // The server refused it for asking too often (or the client held it
+    // back until the time the server named).
+    this.limited = limited;
   }
 }
 
@@ -72,16 +77,23 @@ function statusError(status, what, link) {
   }
   if (status === 403) return new ApiError(`${what}: not allowed; the access token needs read:issue and read:repository for this repository (and read:user to list across every repository)`, { status });
   if (status === 404) return new ApiError(`${what}: not found, or the access token cannot see it`, { status });
-  if (status === 429) return new ApiError(`${what}: the server asks for fewer requests; trying again later`, { status });
   return new ApiError(`${what}: the server answered ${status}`, { status });
 }
 
 /**
- * `{ get, pages }` for the server of `config`. With `link` ({ base, secret,
- * service }: the app's link to the broker service), requests go there with
- * the link's secret instead, and `token` is not used.
+ * `{ get, pages, hold }` for the server of `config`. With `link` ({ base,
+ * secret, service }: the app's link to the broker service), requests go
+ * there with the link's secret instead, and `token` is not used.
+ *
+ * Once the server refuses a request for asking too often (429, or its
+ * `retry-after`), every request is held until the time it names, or an
+ * increasing backoff (`hold`, see limits.mjs); `onLimit` is called then.
+ * An answer with an `ETag` or `Last-Modified` is asked for again
+ * conditionally, and an unchanged one (304) is the last one again.
  */
-export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 } = {}) {
+export function createClient({ server, token, ca, link }, { timeoutMs = 20_000, onLimit = () => {} } = {}) {
+  const hold = createHold();
+  const known = new Map(); // url -> { etag, modified, text, headers } of its last answer
   // Where requests really go: the server, or the app's link to it.
   const target = link ? { base: link.base, origin: new URL(link.base).origin, plain: true } : server;
   const authorization = link ? `Bearer ${link.secret}` : `token ${token}`;
@@ -99,10 +111,15 @@ export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 }
   };
 
   function once(url, signal) {
+    const last = known.get(url.href);
+    const conditional = {
+      ...(last?.etag ? { "if-none-match": last.etag } : {}),
+      ...(last?.modified ? { "if-modified-since": last.modified } : {}),
+    };
     return new Promise((ok, no) => {
       const req = (target.plain ? http : https).request(url, {
         agent, signal,
-        headers: { authorization, accept: "application/json", "user-agent": "chappa-source" },
+        headers: { authorization, accept: "application/json", "user-agent": "chappa-source", ...conditional },
       }, (res) => {
         const parts = [];
         let size = 0;
@@ -120,7 +137,26 @@ export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 }
     });
   }
 
+  /** Remember an answer to ask for it conditionally next time. */
+  function remember(url, res) {
+    const one = (v) => (typeof v === "string" && v.length <= 200 && !/[\r\n]/.test(v) ? v : null);
+    const etag = one(res.headers.etag);
+    const modified = one(res.headers["last-modified"]);
+    known.delete(url.href);
+    if (!etag && !modified) return;
+    known.set(url.href, { etag, modified, text: res.text, headers: res.headers });
+    if (known.size > CACHE_MAX) known.delete(known.keys().next().value);
+  }
+
+  const limitedError = (what) => new ApiError(`${what}: the server is limiting requests`, { status: 429, limited: true });
+
   async function request(path, params, what) {
+    const pass = await hold.admit();
+    if (!pass) throw limitedError(what);
+    try { return await requestNow(path, params, what, pass); } finally { hold.done(pass); }
+  }
+
+  async function requestNow(path, params, what, pass) {
     let url = new URL(`${target.base}/api/v1${path}`);
     for (const [k, v] of Object.entries(params ?? {})) url.searchParams.set(k, String(v));
     const signal = AbortSignal.timeout(timeoutMs);
@@ -137,7 +173,17 @@ export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 }
         throw new ApiError(`${what}: the app did not pass this on${message ? `: ${message.slice(0, 300)}` : ` (${res.status})`}`, { status: res.status, fatal: res.status === 401, byApp: true });
       }
       if (![301, 302, 303, 307, 308].includes(res.status)) {
-        if (res.status !== 200) throw statusError(res.status, what, link);
+        const last = known.get(url.href);
+        const answered = res.headers;
+        if (res.status === 304 && last) res = { status: 200, headers: last.headers, text: last.text };
+        else if (res.status !== 200) {
+          const limit = limitOf({ status: res.status, headers: res.headers });
+          if (limit) { hold.note(limit); onLimit(); throw limitedError(what); }
+          throw statusError(res.status, what, link);
+        } else remember(url, res);
+        if (pass === "probe") hold.cleared(); else hold.passed();
+        const quiet = limitOf({ ok: true, headers: answered });
+        if (quiet) { hold.note(quiet); onLimit(); }
         try { return { body: JSON.parse(res.text), headers: res.headers }; } catch {
           throw new ApiError(`${what}: the answer is not JSON; is \`url\` the address of a Forgejo or Gitea server?`);
         }
@@ -157,6 +203,7 @@ export function createClient({ server, token, ca, link }, { timeoutMs = 20_000 }
   const get = (path, params, what) => turn(() => request(path, params, what));
 
   return {
+    hold,
     get: async (path, params, what) => (await get(path, params, what)).body,
     /**
      * A list, page by page, up to `cap` entries: `{ items, total }`, where
