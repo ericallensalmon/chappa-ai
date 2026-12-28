@@ -20,6 +20,8 @@
 //                                   Environment view shows (owner/repo, comma
 //                                   or space separated), before the ones of
 //                                   my open PRs and assigned issues
+// When GitHub refuses requests for its rate limits, nothing more is asked
+// until the time it names (see ../lib/limits.mjs), and the views say so.
 // No packages; one line per request on stderr.
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -28,6 +30,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isValidChallenge, proof } from "../lib/identity.mjs";
+import { clock, createHold, limitOf, limitText, splitIncluded } from "../lib/limits.mjs";
 import { ISSUES_SEARCH, SEARCH_ISSUES, SEARCH_PRS, VIEWER, searches } from "./queries.mjs";
 import { RECENT_DAYS, toPr } from "./buckets.mjs";
 import { toWorkItem } from "./issues.mjs";
@@ -83,6 +86,7 @@ const MANIFEST = {
     environment: { list: "/api/env", pollSeconds: 60 },
   },
   actions: "/api/actions",
+  notices: "/api/notices",
   linkHosts: ["github.com"],
   roots: [],
 };
@@ -134,35 +138,64 @@ function ghProgram() {
   return file ? { file } : { error: "gh CLI not found on PATH; install it and run gh auth login" };
 }
 
-/** A gh failure with a message fit to show the user as-is. */
+/** A gh failure with a message fit to show the user as-is. `limited`:
+ *  GitHub refused it for its rate limits (or the source held it back for
+ *  them), and the message is not GitHub's own, which names the account. */
 class GhError extends Error {
-  constructor(message, fatal = false) { super(message); this.fatal = fatal; }
+  constructor(message, fatal = false, limited = false) { super(message); this.fatal = fatal; this.limited = limited; }
 }
 
+// GitHub's rate limits are per account and shared by every tool on it (the
+// gh CLI, scripts, CI watchers): once GitHub refuses, nothing more is asked
+// until the time it names, for every list this source fetches.
+const hold = createHold();
+const LIMITED = "GitHub is limiting requests for this account";
+
 /**
- * Run `gh <args>` (argv, never a shell) and parse what it prints as JSON
- * (an empty answer is `{}`). "gh not installed" and "gh not logged in" are
- * fatal for the whole fetch; anything else fails only this call.
+ * Run `gh <args>` (argv, never a shell) with the status line and headers
+ * in front (`--include`), and parse the body as JSON (an empty one is
+ * `{}`): `{ status, headers, body }`, where a 304 (an unchanged answer to a
+ * conditional request) has `body: null`. "gh not installed" and "gh not
+ * logged in" are fatal for the whole fetch; a rate-limit refusal holds
+ * every call after it; anything else fails only this call.
  */
-function ghJson(args) {
+async function ghCall(args) {
   const gh = ghProgram();
-  if (gh.error) return Promise.reject(new GhError(gh.error, true));
-  const [file, argv] = /\.[cm]?js$/i.test(gh.file) ? [process.execPath, [gh.file, ...args]] : [gh.file, args];
+  if (gh.error) throw new GhError(gh.error, true);
+  const turn = await hold.admit();
+  if (!turn) throw new GhError(LIMITED, false, true);
+  try { return await ghRun(gh, args, turn); } finally { hold.done(turn); }
+}
+
+function ghRun(gh, args, turn) {
+  const full = ["api", "--include", ...args.slice(1)];
+  const [file, argv] = /\.[cm]?js$/i.test(gh.file) ? [process.execPath, [gh.file, ...full]] : [gh.file, full];
   return new Promise((ok, no) => {
     execFile(file, argv, { cwd: HERE, maxBuffer: 64 * 1024 * 1024, timeout: GH_TIMEOUT_MS, windowsHide: true }, (err, stdout, stderr) => {
       const errText = String(stderr ?? "").trim();
+      const { status, headers, body } = splitIncluded(stdout);
       if (err) {
         if (err.code === "ENOENT") return no(new GhError(`gh CLI not found (${gh.file}); install it and run gh auth login`, true));
         if (err.code === 4 || /gh auth login/.test(errText)) return no(new GhError("gh is not logged in; run gh auth login", true));
         if (err.killed) return no(new GhError(`gh timed out after ${GH_TIMEOUT_MS / 1000} s`));
+        // gh exits non-zero on a 304, which is the cheap answer asked for.
+        if (status === 304) { hold.passed(); if (turn === "probe") hold.cleared(); return ok({ status, headers, body: null }); }
+        const limit = limitOf({ status, headers, message: errText });
+        if (limit) { hold.note(limit); retryLater(); return no(new GhError(LIMITED, false, true)); }
         const line = errText.split(/\r?\n/).find(Boolean) ?? `gh exited ${err.code}`;
         return no(new GhError(line.replace(/^gh:\s*/, "")));
       }
-      if (String(stdout).trim() === "") return ok({});
-      try { ok(JSON.parse(stdout)); } catch { no(new GhError("gh returned something that is not JSON")); }
+      if (turn === "probe") hold.cleared(); else hold.passed();
+      const quiet = limitOf({ ok: true, headers });
+      if (quiet) hold.note(quiet);
+      if (body.trim() === "") return ok({ status, headers, body: {} });
+      try { ok({ status, headers, body: JSON.parse(body) }); } catch { no(new GhError("gh returned something that is not JSON")); }
     });
   });
 }
+
+/** ghCall's parsed body. */
+const ghJson = async (args) => (await ghCall(args)).body ?? {};
 
 /** Run `gh api graphql` and return `data`. */
 async function ghOnce(query, vars = {}) {
@@ -173,24 +206,71 @@ async function ghOnce(query, vars = {}) {
   return parsed.data ?? {};
 }
 
+// The last answer and its ETag per REST endpoint: asked again with
+// If-None-Match, an unchanged one comes back as a 304, which does not count
+// against the rate limit.
+const restCache = new Map();
+const REST_CACHE_MAX = 500;
+// An ETag goes back to gh as a header argument: printable, one line.
+const ETAG = /^(W\/)?"[\x21\x23-\x7e]{1,200}"$/;
+
 /**
  * `gh api <endpoint>` for the REST API. The endpoint is built by
- * `ci.mjs` from checked names and encoded branches only.
+ * `ci.mjs` from checked names and encoded branches only. A GET is
+ * conditional once an answer with an ETag is known. A refused call
+ * (`limited`) carries the last answer as `previous`, when there is one.
  */
-function ghRest(endpoint, method = "GET") {
-  return ghJson(method === "GET" ? ["api", endpoint] : ["api", "-X", method, endpoint]);
+async function ghRest(endpoint, method = "GET") {
+  if (method !== "GET") return ghJson(["api", "-X", method, endpoint]);
+  const known = restCache.get(endpoint);
+  const args = known ? ["api", "-H", `If-None-Match: ${known.etag}`, endpoint] : ["api", endpoint];
+  let answer;
+  try { answer = await ghCall(args); } catch (e) {
+    if (e instanceof GhError && e.limited && known) e.previous = known.body;
+    throw e;
+  }
+  if (answer.status === 304 && known) return known.body;
+  const etag = String(answer.headers?.etag ?? "");
+  restCache.delete(endpoint);
+  if (ETAG.test(etag)) {
+    restCache.set(endpoint, { etag, body: answer.body });
+    if (restCache.size > REST_CACHE_MAX) restCache.delete(restCache.keys().next().value);
+  }
+  return answer.body ?? {};
 }
 
 /**
  * ghOnce with one retry: a large search now and then comes back cut
  * short or times out on GitHub's side, and a second try usually works.
- * Fatal errors (no gh, no login) are not retried.
+ * Fatal errors (no gh, no login) and rate-limit refusals are not retried.
  */
 async function gh(query, vars = {}) {
   try { return await ghOnce(query, vars); } catch (e) {
-    if (e instanceof GhError && e.fatal) throw e;
+    if (e instanceof GhError && (e.fatal || e.limited)) throw e;
     return ghOnce(query, vars);
   }
+}
+
+const limitedError = (e) => e instanceof GhError && e.limited;
+
+/** What a view says while GitHub limits requests: when what it shows is
+ *  from (`asOf`, null when nothing was fetched) and when it tries again. */
+const limitLine = (asOf) => limitText("GitHub", asOf, hold.until() || Date.now());
+
+// Once the hold is over, each list is fetched again by itself, so it is
+// fresh when next polled and the time the views name is when it happens.
+const retryTimers = { views: null, ci: null };
+function retryLater() {
+  const at = hold.until();
+  if (!at) return;
+  const arm = (name, from, every, refresh) => {
+    clearTimeout(retryTimers[name]);
+    retryTimers[name] = setTimeout(() => { retryTimers[name] = null; refresh(); }, Math.max(at, from + every) - Date.now() + 50);
+    retryTimers[name].unref?.();
+  };
+  arm("views", cache.lastStart, minRefreshMs, () => maybeRefresh());
+  // The workflow runs only once the Environment view has been asked for.
+  if (ci.last || ci.inflight) arm("ci", ci.lastStart, ciRefreshMs, () => maybeRefreshCi());
 }
 
 // ---- fetch + cache -------------------------------------------------------
@@ -201,6 +281,7 @@ const cache = {
   viewer: null,
   inflight: null,      // promise of the running fetch
   lastStart: 0,        // epoch ms the last fetch started
+  goodAt: null,        // epoch ms the last fetch GitHub answered in full started
 };
 
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -230,7 +311,8 @@ async function fetchWork(viewer, started) {
     }
   } catch (e) {
     const kept = cache.perSearch.get("issues");
-    errors.push({ source: "github:issues", message: `${e.message}${kept ? " (showing the previous results)" : ""}` });
+    if (limitedError(e)) errors.push({ source: "github", message: limitLine(cache.goodAt) });
+    else errors.push({ source: "github:issues", message: `${e.message}${kept ? " (showing the previous results)" : ""}` });
     found = kept ?? [];
   }
   const items = [];
@@ -265,9 +347,11 @@ async function fetchAll() {
     // gh missing or logged out: nothing it showed before can be trusted
     // to still be visible, so the lists empty. Any other failure keeps
     // what was shown before and says why it is not fresh.
-    return failedBodies(message, e instanceof GhError && e.fatal);
+    return failedBodies(limitedError(e) ? limitLine(cache.goodAt) : message, e instanceof GhError && e.fatal);
   }
   const [prs, work] = await Promise.all([fetchPrs(viewer, started), fetchWork(viewer, started)]);
+  const limited = [prs, work].some((b) => b.freshness.errors?.some((x) => x.message.startsWith(LIMITED)));
+  if (!limited) cache.goodAt = started;
   return { prs, work };
 }
 
@@ -275,6 +359,7 @@ async function fetchAll() {
 async function fetchPrs(viewer, started) {
   const errors = [];
   const notices = [];
+  let limited = false;
   const plan = searches(isoDay(started - RECENT_DAYS * 24 * 60 * 60 * 1000));
   const results = await Promise.all(Object.entries(plan).map(async ([name, s]) => {
     try {
@@ -289,10 +374,13 @@ async function fetchPrs(viewer, started) {
       return [name, s, found];
     } catch (e) {
       const kept = cache.perSearch.get(name);
-      errors.push({ source: `github:${name}`, message: `${e.message}${kept ? " (showing the previous results)" : ""}` });
+      if (limitedError(e)) limited = true;
+      else errors.push({ source: `github:${name}`, message: `${e.message}${kept ? " (showing the previous results)" : ""}` });
       return [name, s, kept ?? []];
     }
   }));
+  // One line for every search GitHub refused, first: it is why the list is old.
+  if (limited) errors.unshift({ source: "github", message: limitLine(cache.goodAt) });
 
   // Dedupe by node id within each role, remembering which searches found
   // each PR (a PR found by the "commented" search means I commented).
@@ -335,6 +423,7 @@ const ci = {
   last: null,              // the last answer, components still carrying `run`
   inflight: null,
   lastStart: 0,
+  goodAt: null,            // epoch ms the last fetch GitHub answered in full started
   defaultBranch: new Map(),// repo -> { name, at }
   failing: new Map(),      // "<repo>:<run id>:<attempt>" -> failing jobs (a finished attempt never changes)
 };
@@ -344,36 +433,44 @@ async function defaultBranchOf(repo) {
   const known = ci.defaultBranch.get(repo);
   if (known && Date.now() - known.at < DEFAULT_BRANCH_MS) return known.name;
   if (!validRepo(repo)) throw new GhError(`not a repository name: ${repo}`);
-  const body = await ghRest(`repos/${repo}`);
+  let body;
+  try { body = await ghRest(`repos/${repo}`); } catch (e) {
+    // Refused for the rate limit: the branch known before still stands.
+    if (limitedError(e) && known) { e.previous = { default_branch: known.name }; }
+    throw e;
+  }
   const name = typeof body?.default_branch === "string" && body.default_branch ? body.default_branch : null;
   if (!name) throw new GhError(`${repo}: GitHub did not name a default branch`);
   ci.defaultBranch.set(repo, { name, at: Date.now() });
   return name;
 }
 
-/** One repository's branches and their recent runs. */
-async function fetchRepoRuns(repo, prNodes, errors) {
+/** One repository's branches and their recent runs. A call GitHub refused
+ *  for its rate limit uses its previous answer and sets `round.limited`. */
+async function fetchRepoRuns(repo, prNodes, errors, round) {
   let defaultBranch = null;
   const branches = [];
   try {
     defaultBranch = await defaultBranchOf(repo);
-    branches.push({ branch: defaultBranch, pr: null });
   } catch (e) {
-    errors.push({ source: `github:ci:${repo}`, message: e.message });
+    if (limitedError(e)) { round.limited = true; defaultBranch = e.previous?.default_branch ?? null; }
+    else errors.push({ source: `github:ci:${repo}`, message: e.message });
   }
+  if (defaultBranch) branches.push({ branch: defaultBranch, pr: null });
   for (const b of prBranches(prNodes, repo, MAX_BRANCHES_PER_REPO)) {
     if (b.branch !== defaultBranch) branches.push({ branch: b.branch, pr: { number: b.number } });
   }
   await Promise.all(branches.map(async (b) => {
+    let body;
     try {
-      const body = await ghRest(runsEndpoint(repo, b.branch, b.pr ? 20 : 30));
-      // A run on another branch (GitHub matched loosely) is not this row's;
-      // only each workflow's newest run is shown (and looked into).
-      b.runs = latestPerWorkflow((Array.isArray(body?.workflow_runs) ? body.workflow_runs : []).filter((r) => r?.head_branch === b.branch));
+      body = await ghRest(runsEndpoint(repo, b.branch, b.pr ? 20 : 30));
     } catch (e) {
-      errors.push({ source: `github:ci:${repo}`, message: `${b.branch}: ${e.message}` });
-      b.runs = [];
+      if (limitedError(e)) { round.limited = true; body = e.previous; }
+      else errors.push({ source: `github:ci:${repo}`, message: `${b.branch}: ${e.message}` });
     }
+    // A run on another branch (GitHub matched loosely) is not this row's;
+    // only each workflow's newest run is shown (and looked into).
+    b.runs = latestPerWorkflow((Array.isArray(body?.workflow_runs) ? body.workflow_runs : []).filter((r) => r?.head_branch === b.branch));
   }));
   return { repo, defaultBranch, branches, failing: new Map() };
 }
@@ -392,7 +489,8 @@ async function fetchCi() {
   const prNodes = cache.perSearch.get("mineOpen") ?? [];
   const { repos, refused } = ciRepos({ configured: ciRepoList, prNodes, issueNodes: cache.perSearch.get("issues") ?? [] });
   if (refused.length) notices.push(`CHAPPA_GITHUB_CI_REPOS: left out ${refused.map((r) => JSON.stringify(r)).join(", ")} (not owner/repo)`);
-  const perRepo = await Promise.all(repos.map((r) => fetchRepoRuns(r, prNodes, errors)));
+  const round = { limited: false };
+  const perRepo = await Promise.all(repos.map((r) => fetchRepoRuns(r, prNodes, errors, round)));
   // The failing jobs of failed runs, looked up once per finished attempt.
   let lookups = 0;
   for (const r of perRepo) {
@@ -406,7 +504,8 @@ async function fetchCi() {
           try {
             ci.failing.set(key, failingJobs(await ghRest(jobsEndpoint(r.repo, run.id))));
           } catch (e) {
-            errors.push({ source: `github:ci:${r.repo}`, message: `jobs of run ${runId(run.id)}: ${e.message}` });
+            if (limitedError(e)) round.limited = true;
+            else errors.push({ source: `github:ci:${r.repo}`, message: `jobs of run ${runId(run.id)}: ${e.message}` });
             continue;
           }
         }
@@ -414,12 +513,14 @@ async function fetchCi() {
       }
     }
   }
+  if (round.limited) errors.unshift({ source: "github", message: limitLine(ci.goodAt) });
+  else ci.goodAt = started;
   return environmentBody({ perRepo, errors, notices, asOf: new Date(started).toISOString(), now: Date.now() });
 }
 
 function maybeRefreshCi(force = false) {
   if (ci.inflight) return ci.inflight;
-  if (!force && ci.last && Date.now() - ci.lastStart < ciRefreshMs) return null;
+  if (!force && ci.last && (Date.now() - ci.lastStart < ciRefreshMs || hold.until())) return null;
   ci.lastStart = Date.now();
   ci.inflight = fetchCi()
     .catch((e) => environmentBody({
@@ -435,7 +536,7 @@ function maybeRefreshCi(force = false) {
 async function servedCi() {
   const running = maybeRefreshCi();
   if (!ci.last && running) await running;
-  const next = new Date(Math.max(ci.lastStart + ciRefreshMs, Date.now())).toISOString();
+  const next = new Date(Math.max(ci.lastStart + ciRefreshMs, hold.until(), Date.now())).toISOString();
   const body = wire(ci.last);
   return { ...body, freshness: { ...body.freshness, refreshing: Boolean(ci.inflight), nextUtc: next } };
 }
@@ -443,7 +544,9 @@ async function servedCi() {
 /** Start a fetch unless one is running or the last started too recently. */
 function maybeRefresh(force = false) {
   if (cache.inflight) return cache.inflight;
-  if (!force && cache.last && Date.now() - cache.lastStart < minRefreshMs) return null;
+  // While GitHub holds requests back nothing is asked; the retry timer
+  // (retryLater) fetches again once the hold is over.
+  if (!force && cache.last && (Date.now() - cache.lastStart < minRefreshMs || hold.until())) return null;
   cache.lastStart = Date.now();
   cache.inflight = fetchAll()
     .catch((e) => failedBodies(String(e?.message ?? e), false))
@@ -454,7 +557,7 @@ function maybeRefresh(force = false) {
 
 function current(view) {
   const body = cache.last[view];
-  const next = new Date(Math.max(cache.lastStart + minRefreshMs, Date.now())).toISOString();
+  const next = new Date(Math.max(cache.lastStart + minRefreshMs, hold.until(), Date.now())).toISOString();
   return { ...body, freshness: { ...body.freshness, refreshing: Boolean(cache.inflight), nextUtc: next } };
 }
 
@@ -465,6 +568,18 @@ async function served(view) {
   // cached body is served at once while a refresh runs behind it.
   if (!cache.last && running) await running;
   return current(view);
+}
+
+/** What holds for the whole source: GitHub limiting its requests. */
+function notices() {
+  if (!hold.refusing()) return [];
+  const shown = cache.goodAt ? `Showing results from ${clock(cache.goodAt)}` : "Nothing fetched yet";
+  return [{
+    id: "rate-limit",
+    level: "warn",
+    title: LIMITED,
+    detail: `${shown}; trying again at ${clock(hold.until())}. The gh CLI, scripts and CI watchers on the same account share these limits.`,
+  }];
 }
 
 // ---- http ----------------------------------------------------------------
@@ -515,9 +630,12 @@ async function rerunFailed(req, res, body) {
   if (!row.actions?.some((a) => a.id === "rerun-failed")) {
     return fail(res, 409, "not-failed", "Only a failed run's jobs can be re-run");
   }
+  // The person asked: it goes through a rate-limit hold, once.
+  hold.tryOnce();
   try {
     await ghRest(rerunEndpoint(row.run.repo, row.run.id), "POST");
   } catch (e) {
+    if (limitedError(e)) return fail(res, 503, "rate-limited", `${LIMITED}; nothing was re-run. Try again after ${clock(hold.until() || Date.now())}`);
     if (e instanceof GhError && /timed out/.test(e.message)) return fail(res, 503, "uncertain", `${e.message}; the jobs may or may not run again`);
     return fail(res, 502, "gh-failed", e.message);
   }
@@ -533,12 +651,15 @@ async function handleAction(req, res) {
     if (!ci.inflight && Date.now() - ci.lastStart < Math.min(FORCED_MIN_MS, ciRefreshMs)) {
       return send(res, 200, { message: "Refreshed moments ago" });
     }
+    // A manual refresh tries once, rate-limit hold or not.
+    hold.tryOnce();
     maybeRefreshCi(true);
     return send(res, 200, { message: "Refreshing" });
   }
   if (!cache.inflight && Date.now() - cache.lastStart < Math.min(FORCED_MIN_MS, minRefreshMs)) {
     return send(res, 200, { message: "Refreshed moments ago" });
   }
+  hold.tryOnce();
   maybeRefresh(true);
   return send(res, 200, { message: "Refreshing" });
 }
@@ -556,6 +677,7 @@ async function route(req, res, url) {
   if (get && p === "/api/prs") return send(res, 200, await served("prs"));
   if (get && p === "/api/work") return send(res, 200, await served("work"));
   if (get && p === "/api/env") return send(res, 200, await servedCi());
+  if (get && p === "/api/notices") return send(res, 200, { notices: notices() });
   if (req.method === "POST" && p === "/api/actions") return handleAction(req, res);
   return fail(res, 404, "not-found", `No route for ${req.method} ${p}`);
 }

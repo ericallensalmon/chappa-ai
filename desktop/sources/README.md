@@ -1314,6 +1314,8 @@ What it serves:
 - Link actions (the PR, its files, its checks) and one endpoint action,
   `refresh`, which changes nothing on GitHub (on Environment it refreshes
   the runs).
+- `GET /api/notices`: one `warn` notice while GitHub is limiting requests
+  (below).
 
 GitHub is asked at most once a minute (`CHAPPA_GITHUB_REFRESH_SECONDS`)
 however often the app polls; the last list is served with
@@ -1323,6 +1325,25 @@ more than one page holds ("showing 100 of 212") says so in
 `freshness.notices`. Both views come from one fetch, so polling Work
 asks GitHub nothing extra; a failing issue search is an error on Work
 only.
+
+**Rate limits.** GitHub's limits are per account, and every tool on it
+(the `gh` CLI, scripts, CI watchers) shares them. The source reads gh's
+answers with their headers (`gh api --include`). When GitHub refuses a
+request for them (the primary limit, `x-ratelimit-remaining: 0`, until its
+reset time; a secondary limit, for its `retry-after`, or from a minute
+doubling up to 30 minutes when it names no time), the source asks nothing
+more, for any view, until then (at most two hours), and fetches again by
+itself at that time. Every view keeps what it showed and says, as its one
+line for everything refused: "GitHub is limiting requests for this
+account; showing results from 14:12, trying again at 14:55." (GitHub's own
+message, which names the account, is never shown.) `nextUtc` is that time,
+and the notice says it too. A manual Refresh still tries once: one request
+goes, and the rest of the fetch only if GitHub takes it. An answer that
+used the last request of the limit holds the next fetch until the reset,
+quietly. The Environment view's REST calls are conditional (`If-None-Match`
+with the last ETag): an unchanged answer is a 304, which does not count
+against the limit; a repository's default branch is looked up once an hour
+and a finished run's jobs once.
 
 Tests (Node 22, no packages):
 
@@ -1438,12 +1459,22 @@ What it serves:
   with a token that cannot say who it is, only the named repositories,
   with review state, conflicts and the commit's checks.
 - `GET /api/notices`: a setup that cannot be used, a service without a
-  token set, a token that cannot say who it belongs to, a token read from a settings file, and the plain http warning
-  below.
+  token set, a token that cannot say who it belongs to, a token read from a settings file, the server limiting
+  requests, and the plain http warning below.
 
 Everything opens in the browser; the app's own pull request page does not
 read this forge. Lists stop at a cap and say so ("showing 100 of 212"),
 and a list that fails is an error while the others still show.
+
+When the server refuses a request for asking too often (429, with its
+`retry-after`, or `x-ratelimit-remaining: 0` with a reset time), the source
+holds every request until then (from a minute, doubling, when it names no
+time), keeps what the views showed with one line, "forge.example.test is
+limiting requests for this account; showing results from 14:12, trying
+again at 14:55.", raises a `warn` notice and fetches again by itself at that
+time. A manual Refresh still tries once. Answers with an `ETag` or
+`Last-Modified` are asked for again conditionally (through the broker too),
+so an unchanged list is a 304.
 
 Through the broker the source never holds the token. From a settings
 file, the token is sent only to the configured server, in a header; a
