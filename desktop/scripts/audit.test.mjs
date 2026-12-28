@@ -59,6 +59,46 @@ test("a waiver needs a reason, matches by id or alias, and a stale one is report
   assert.deepEqual(stale, ["RUSTSEC-2020-0001"]);
 });
 
+const TWO_COPIES = {
+  vulnerabilities: {
+    list: ["4.4.0", "5.18.0"].map((version) => ({
+      advisory: { id: "RUSTSEC-2026-0003", aliases: [], title: "bus cut off" },
+      package: { name: "busy", version },
+      versions: { patched: ["^5.19.1"] },
+    })),
+  },
+};
+
+test("a version-pinned waiver hides only that package at that version", () => {
+  const { sections, errors } = parseIgnore("[rust]\nRUSTSEC-2026-0003@busy@4.4.0 never compiled\n");
+  assert.deepEqual(errors, []);
+  const { open, stale } = judge(rustFindings(TWO_COPIES).failing, sections.rust);
+  assert.equal(open.length, 1);
+  assert.match(open[0], /busy 5\.18\.0/);
+  assert.deepEqual(stale, []);
+});
+
+test("a pinned waiver for another package or version waives nothing and is reported stale", () => {
+  for (const key of ["RUSTSEC-2026-0003@busy@5.19.1", "RUSTSEC-2026-0003@other@4.4.0"]) {
+    const { sections } = parseIgnore(`[rust]\n${key} wrong copy\n`);
+    const { open, stale } = judge(rustFindings(TWO_COPIES).failing, sections.rust);
+    assert.equal(open.length, 2, key);
+    assert.deepEqual(stale, [key]);
+  }
+});
+
+test("a bare id still waives every copy of the advisory", () => {
+  const { sections } = parseIgnore("[rust]\nRUSTSEC-2026-0003 reviewed for all copies\n");
+  assert.deepEqual(judge(rustFindings(TWO_COPIES).failing, sections.rust).open, []);
+});
+
+test("a malformed pin and a pin in the npm section are refused", () => {
+  const { errors } = parseIgnore("[rust]\nRUSTSEC-2026-0003@busy reason\n[npm]\nGHSA-1111-2222-3333@lib@1.0.0 reason\n");
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /line 2: .*ID@package@version/);
+  assert.match(errors[1], /line 4: .*only \[rust\] entries/);
+});
+
 test("the checked-in ignore list parses and waives nothing without a reason", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const { errors } = parseIgnore(readFileSync(join(here, "..", "AUDIT_IGNORE"), "utf8"));
