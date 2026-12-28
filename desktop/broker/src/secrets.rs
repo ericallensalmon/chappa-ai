@@ -94,8 +94,8 @@ pub struct Keychain;
 static STORE: Mutex<Option<Arc<CredentialStore>>> = Mutex::new(None);
 
 /// Windows: the plain configuration. It names an entry `{account}.{service}`,
-/// as earlier builds did; the configurable one defaults to another prefix
-/// and divider and would find none of the tokens already kept.
+/// as earlier builds did; any prefix, divider or suffix would name it
+/// differently and find none of the tokens already kept.
 #[cfg(windows)]
 fn open_store() -> keyring_core::Result<Arc<CredentialStore>> {
     let s: Arc<CredentialStore> = windows_native_keyring_store::Store::new()?;
