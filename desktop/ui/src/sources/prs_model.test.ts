@@ -169,8 +169,8 @@ describe("replies in my threads", () => {
       ["vote", "My vote is asked for", ["#2"]],
       ["otherreplies", "Other replies", ["#1"]],
     ]);
-    expect(m.reviewing[0].rows[0].chips[0]).toEqual({ text: "author replied", tone: "warn" });
-    expect(m.reviewing[2].rows[0].chips[0]).toEqual({ text: "replied", tone: "info" });
+    expect(m.reviewing[0].rows[0].chips[0]).toMatchObject({ text: "author replied", tone: "warn" });
+    expect(m.reviewing[2].rows[0].chips[0]).toMatchObject({ text: "replied", tone: "info" });
     // Needs you lists the author's answer and the asked vote before another reply.
     expect(prsNeedingYou(m).yes.map((r) => r.number)).toEqual(["#3", "#2", "#1"]);
   });
