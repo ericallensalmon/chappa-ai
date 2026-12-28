@@ -1158,7 +1158,7 @@ desktop/
   sources/           the source contract, the GitHub source, a fixture source, their tests
   stack/             the starter data-safety rules and two example stacks (compose, script)
   demo/              builds a demo folder and profile
-  vendor/            a patched copy of tauri-runtime-wry (see desktop/Cargo.toml)
+  vendor/            a patched copy of portable-pty (see desktop/vendor/README.md)
   CONTROL_API.md     the control surface's routes, generated from the route table
 ```
 

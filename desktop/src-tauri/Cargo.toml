@@ -3,7 +3,7 @@ name = "chappa-ai-desktop"
 version = "0.1.0"
 description = "chappa-ai — terminal workspace for agents and dev processes"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.92"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -12,7 +12,7 @@ name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.5", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 # Reads the build's branding file (see build.rs). Already in the tree.
 serde_json = "1.0"
 
@@ -20,7 +20,7 @@ serde_json = "1.0"
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.12.6", features = [] }
+tauri = { version = "2.13.1", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-clipboard-manager = "2"
@@ -92,6 +92,10 @@ person-gate = { path = "../person-gate", features = ["soft-authenticator"] }
 # cannot meet another program that took the port. Already in the
 # dependency tree.
 socket2 = "0.6"
+# The window runtime itself, for a compile-time check that its handle
+# context reaches the event loop only through a weak reference
+# (tests/runtime_handle.rs). Already in the dependency tree via tauri.
+tauri-runtime-wry = "2.14"
 
 # `setsid` for the login-shell PATH read (login_path.rs). Already in the
 # dependency tree.
