@@ -10,8 +10,8 @@
 // or an identity actually changes, so a name being typed is never torn down
 // under the cursor.
 
-import { MAX_INITIALS, PROJECT_COLORS, deriveInitials, projectBadge, type ProjectColor } from "./project_badge";
-import { INPUT_CSS, SELECT_CSS, SMALL_BTN_CSS, settingsBlock, settingsSection } from "./settings_widgets";
+import { ProjectIdentityEditor } from "./project_identity_editor";
+import { SELECT_CSS, SMALL_BTN_CSS, settingsBlock, settingsSection } from "./settings_widgets";
 
 /** One project as the section reads it. */
 export interface ProjectRowInfo {
@@ -58,9 +58,6 @@ const FIELD_CSS = "display:flex;flex-direction:column;gap:3px;min-width:0;max-wi
 const FIELD_LABEL_CSS = "font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);";
 const PATH_CSS =
   "flex:1 1 100%;font:var(--ui-size-caption) var(--ui-font-mono);color:var(--ui-text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-const SWATCH_CSS =
-  "flex:none;width:20px;height:20px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;" +
-  "display:inline-flex;align-items:center;justify-content:center;font:var(--ui-size-caption) var(--ui-font-sans);color:var(--ui-text-muted);";
 const EMPTY_CSS = "font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);padding:2px 0;";
 
 /** Unique-id source for the `<label for>` associations. */
@@ -125,48 +122,23 @@ export class ProjectsSection {
     const line = document.createElement("div");
     line.style.cssText = ROW_CSS;
 
-    const badge = projectBadge(row);
-    badge.dataset.role = "badge";
+    // Name, initials and colour come from the shared identity editor, the
+    // same one the Edit-project page uses: one set of fields and rules.
+    const identity = new ProjectIdentityEditor({
+      read: () => {
+        const cur = this.api.list().find((r) => r.id === row.id);
+        return cur ? { name: cur.name, initials: cur.initials ?? null, color: cur.color ?? null } : null;
+      },
+      rename: (name) => this.api.rename(row.id, name),
+      setIdentity: (initials, color) => this.api.setIdentity(row.id, initials, color),
+      swatchClass: "chappa-projects-color",
+      swatchSize: 20,
+      colorLabel: `Badge colour for ${row.name}`,
+    });
     // A place of one width, so a longer badge does not shift its row.
     const badgeCell = document.createElement("div");
     badgeCell.style.cssText = "flex:0 0 44px;display:flex;";
-    badgeCell.appendChild(badge);
-
-    const name = document.createElement("input");
-    name.type = "text";
-    name.value = row.name;
-    name.spellcheck = false;
-    name.style.cssText = `${INPUT_CSS}width:220px;max-width:100%;box-sizing:border-box;`;
-    name.dataset.field = "name";
-    // Commit on change (blur/Enter): blank or unchanged is a no-op, a
-    // refused rename snaps the field back.
-    name.addEventListener("change", () => {
-      const typed = name.value.trim();
-      if (typed === "" || typed === row.name) {
-        name.value = row.name;
-        return;
-      }
-      void this.api.rename(row.id, typed).catch(() => {
-        name.value = row.name;
-      });
-    });
-
-    const initials = document.createElement("input");
-    initials.type = "text";
-    initials.maxLength = MAX_INITIALS;
-    initials.spellcheck = false;
-    initials.value = row.initials ?? "";
-    initials.placeholder = deriveInitials(row.name);
-    initials.style.cssText = `${INPUT_CSS}width:68px;text-align:center;text-transform:uppercase;`;
-    initials.dataset.field = "initials";
-    initials.addEventListener("change", () => {
-      const typed = initials.value.trim().toUpperCase();
-      const next = typed === "" ? null : typed;
-      if (next === (row.initials ?? null)) return;
-      void this.api.setIdentity(row.id, next, row.color).catch(() => {
-        initials.value = row.initials ?? "";
-      });
-    });
+    badgeCell.appendChild(identity.preview);
 
     const scan = document.createElement("select");
     scan.style.cssText = SELECT_CSS;
@@ -185,32 +157,6 @@ export class ProjectsSection {
         scan.value = secretScanChoice(row.secretScan ?? null);
       });
     });
-
-    const swatches = document.createElement("div");
-    swatches.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:4px;";
-    swatches.setAttribute("role", "radiogroup");
-    swatches.setAttribute("aria-label", `Badge colour for ${row.name}`);
-    const pick = (color: ProjectColor | "auto"): void => {
-      const next = color === "auto" ? null : color;
-      if (next === (row.color ?? null)) return;
-      void this.api.setIdentity(row.id, row.initials, next).catch(() => {});
-    };
-    const chosen = row.color ?? "auto";
-    const swatch = (key: ProjectColor | "auto", title: string, bg: string, glyph = ""): void => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "chappa-projects-color";
-      b.dataset.color = key;
-      b.title = title;
-      b.setAttribute("aria-label", title);
-      b.setAttribute("aria-checked", String(key === chosen));
-      b.textContent = glyph;
-      b.style.cssText = `${SWATCH_CSS}background:${bg};border-color:${key === chosen ? "var(--ui-text-strong)" : "transparent"};`;
-      b.addEventListener("click", () => pick(key));
-      swatches.appendChild(b);
-    };
-    swatch("auto", "Colour from the name", "var(--ui-bg-control)", "∅");
-    for (const c of PROJECT_COLORS) swatch(c.key, c.label, c.bg);
 
     const remove = document.createElement("button");
     remove.type = "button";
@@ -241,9 +187,9 @@ export class ProjectsSection {
 
     line.append(
       badgeCell,
-      this.field("Name", name),
-      this.field("Initials", initials),
-      this.field("Color", swatches),
+      this.field("Name", identity.nameInput),
+      this.field("Initials", identity.initialsInput),
+      this.field("Color", identity.colorField),
       this.field("Secrets", scan),
       remove,
       path,
