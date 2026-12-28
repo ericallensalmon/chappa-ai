@@ -10981,7 +10981,7 @@ describe("App badge menu and identity editor", () => {
     await FLUSH();
     expect(api.setProjectIdentity).toHaveBeenLastCalledWith(2, "LX", "teal");
     expect(badgeTile(root, 2).querySelector<HTMLElement>(".chappa-project-badge")?.dataset.color).toBe("teal");
-    expect(pane.querySelector('[data-color="teal"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(pane.querySelector('[data-field="color"] [data-color="teal"]')?.getAttribute("aria-checked")).toBe("true");
     panelDispose(app);
     root.remove();
   });
