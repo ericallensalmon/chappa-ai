@@ -182,9 +182,13 @@ export const WORK_VIEW_CSS = `
 .chappa-work-list{flex:1 1 auto;min-width:0;}
 .chappa-work-detail{display:none;flex:0 0 42%;min-width:0;border-left:1px solid var(--ui-border-subtle);padding-left:16px;}
 .chappa-work-split.has-detail .chappa-work-detail{display:block;}
+/* The details stay in view beside a long list and scroll on their own: a row
+   far down the list opens them where the person is looking, not at the top. */
+.chappa-work-split.has-detail{align-items:flex-start;}
+.chappa-work-split.has-detail .chappa-work-detail{position:sticky;top:0;max-height:calc(100vh - 110px);overflow-y:auto;overscroll-behavior:contain;}
 @media (max-width: 900px){
   .chappa-work-split.has-detail .chappa-work-list{display:none;}
-  .chappa-work-split.has-detail .chappa-work-detail{flex:1 1 auto;border-left:0;padding-left:0;}
+  .chappa-work-split.has-detail .chappa-work-detail{flex:1 1 auto;border-left:0;padding-left:0;position:static;max-height:none;overflow-y:visible;}
   .chappa-source-view.detail-open > .chappa-sv-header{display:none;}
   .chappa-source-view.detail-open .chappa-sv-banners,.chappa-source-view.detail-open .chappa-sv-errors,
   .chappa-source-view.detail-open .chappa-sv-notices,.chappa-source-view.detail-open .chappa-work-banners{display:none;}
@@ -1186,6 +1190,8 @@ class WorkDetail {
     if (sig === this.sig && this.shownId === row.id) return;
     this.sig = sig;
     if (this.projectKey !== row.key || this.shownId !== row.id) this.askProject(row.key);
+    // Another item starts at its top, not where the last one was scrolled to.
+    if (this.shownId !== row.id) this.el.scrollTop = 0;
     this.shownId = row.id;
     this.el.dataset.id = row.id;
     this.title.textContent = row.hasTitle ? `${row.key} ${row.title}` : row.key;
