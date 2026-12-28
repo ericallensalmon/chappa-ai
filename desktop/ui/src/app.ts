@@ -69,7 +69,7 @@ import { noticeText, offerAcknowledge, offerLaunchAnyway, parseSecretScanBlock }
 import { chooseStartFolder, exposedRefusal, offerExposedStart, rememberFolder, rememberedFolder } from "./start_folder";
 import { NotifyBanners } from "./notify_banners";
 import { NotifyDrawer } from "./notify_drawer";
-import { NoticesController, type Notice } from "./notices";
+import { NoticesController, asksToAct, noticeSettings, syncNoticeBell, type Notice } from "./notices";
 import { actionButtonState, outcomeText, runAction } from "./source_actions";
 import { StatsStore, statsChip, statsTooltip } from "./stats";
 import { agentToolsStore, type AgentToolsStore } from "./agent_tools";
@@ -2792,7 +2792,14 @@ export class App {
     this.notices = new NoticesController({
       list: async () => (ipc.inTauri() ? ipc.listNotices() : []),
       runAction: (n) => this.runNoticeAction(n),
+      openSettings: (page) => this.openSettings(page),
       container: this.toasts,
+    });
+    // A source's warnings and errors stand in the bell while they hold, and
+    // those asking the person to act are Needs you rows.
+    this.notices.subscribe(() => {
+      syncNoticeBell(this.center, this.notices.active);
+      this.renderNeedsYou();
     });
     this.unsubscribeNotices = this.sources.subscribe?.(() => void this.notices.refresh()) ?? null;
     this.brokerAsks = opts.brokerAsks ?? appBrokerAsks;
@@ -4892,6 +4899,10 @@ export class App {
       void this.brokerAsks.open(entry.brokerAsk);
       return;
     }
+    if (entry.notice !== undefined) {
+      this.openNoticeEntry(entry.notice);
+      return;
+    }
     if (entry.view !== undefined) {
       if (BUILT_VIEWS.includes(entry.view as RailView) && this.tabViews().includes(entry.view as RailView)) {
         this.openSourceView(entry.view as RailView);
@@ -6228,6 +6239,31 @@ export class App {
       title,
       body,
     });
+  }
+
+  /** The active notices; none while the app is still being built (a
+   *  source event can repaint Needs you before the notices exist). */
+  private activeNotices(): Notice[] {
+    return this.notices ? this.notices.active : [];
+  }
+
+  /** A notice's bell entry was clicked: the settings page it points to,
+   *  else Needs you where its action is (when that view is in play), else
+   *  the source's own place in Settings. A notice already withdrawn opens
+   *  nothing (its entry is on its way out). */
+  private openNoticeEntry(uid: string): void {
+    const n = this.notices.active.find((x) => x.uid === uid);
+    if (!n) return;
+    const page = noticeSettings(n);
+    if (page) {
+      this.openSettings(page);
+      return;
+    }
+    if (asksToAct(n) && this.tabViews().includes("attention")) {
+      this.openSourceView("attention");
+      return;
+    }
+    this.openSettings("sources");
   }
 
   /** A notice's one action, run exactly as the same action on a view: the
@@ -9573,6 +9609,8 @@ export class App {
       pushReviews: this.pushReviewRows(),
       toolProposals: this.toolProposalRows(),
       agentFiles: this.agentFilesRows(),
+      notices: this.activeNotices(),
+      openSettings: (page) => this.openSettings(page),
     });
     this.needsYouModel = model;
     this.renderRailViews();
@@ -9590,6 +9628,8 @@ export class App {
           prs: pickedPrs.length ? buildPrsModel(pickedPrs, data.needsUpdate()) : null,
           attention: filterPayloads(data.payloadsFor("attention"), pick),
           needsUpdate: data.needsUpdate().filter((n) => n.sourceId === pick),
+          notices: this.activeNotices().filter((n) => n.sourceId === pick),
+          openSettings: (page) => this.openSettings(page),
         });
     this.needsYouView.update({ model: shown, versions: data.versions() });
   }

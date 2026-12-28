@@ -1,6 +1,18 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { NOTICE_CSS, NoticeTracker, NoticesController, TOASTS_SHOWN, noticeElement, noticeFrom, type Notice } from "./notices";
+import {
+  NOTICE_CSS,
+  NOTICE_KEY,
+  NoticeTracker,
+  NoticesController,
+  TOASTS_SHOWN,
+  asksToAct,
+  inBell,
+  noticeElement,
+  noticeFrom,
+  syncNoticeBell,
+  type Notice,
+} from "./notices";
 import { NotifyCenter } from "./notify_center";
 import { NotifyDrawer } from "./notify_drawer";
 import { SECURITY } from "./security_palette";
@@ -221,5 +233,97 @@ describe("notice text and look", () => {
       expect(m[1], m[0]).toContain("var(--ui-");
     }
     el.remove();
+  });
+});
+
+describe("source notices in the bell", () => {
+  const noticeEntries = (center: NotifyCenter) => center.entries.filter((e) => (e.key ?? "").startsWith(NOTICE_KEY));
+
+  it("a source's warnings and errors reach the bell, its info notices and the app's own do not", () => {
+    const center = new NotifyCenter({ now: () => 1 });
+    syncNoticeBell(center, [
+      notice({ id: "w", uid: "source:s1:w", level: "warn", title: "Signed out" }),
+      notice({ id: "e", uid: "source:s1:e", level: "error", title: "Key refused" }),
+      notice({ id: "i", uid: "source:s1:i", level: "info", title: "Showing 50 of 212" }),
+      notice({ id: "a", uid: "app:a", origin: "app", sourceId: null, sourceLabel: "", level: "error", title: "Lockfile" }),
+    ]);
+    expect(noticeEntries(center).map((e) => e.title).sort()).toEqual(["Key refused", "Signed out"]);
+    expect(center.unread).toBe(2);
+    expect(inBell(notice({ level: "info" }))).toBe(false);
+  });
+
+  it("the same notice on every poll is one entry, not news again; a changed one is, once", () => {
+    let t = 1;
+    const center = new NotifyCenter({ now: () => t });
+    const n = notice({ level: "error", title: "Key refused", detail: "Rotate it" });
+    syncNoticeBell(center, [n]);
+    center.markAllRead();
+    for (let i = 0; i < 5; i++) {
+      t += 30_000;
+      syncNoticeBell(center, [{ ...n, sinceMs: t }]);
+    }
+    expect(noticeEntries(center)).toHaveLength(1);
+    expect(noticeEntries(center)[0]).toMatchObject({ count: 1, read: true, ts: 1 });
+    expect(center.unread).toBe(0);
+    syncNoticeBell(center, [{ ...n, revision: "r2", detail: "Rotate it again" }]);
+    expect(noticeEntries(center)).toHaveLength(1);
+    expect(noticeEntries(center)[0]).toMatchObject({ body: "Rotate it again", read: false, count: 2 });
+  });
+
+  it("a notice the source no longer sends leaves the bell, and only its own entry goes", () => {
+    const center = new NotifyCenter({ now: () => 1 });
+    center.record({ termId: 3, projectId: null, processName: "build", kind: "bell", title: "done", body: "" });
+    syncNoticeBell(center, [notice({ id: "a", uid: "source:s1:a" }), notice({ id: "b", uid: "source:s2:a", sourceId: "s2", title: "Other" })]);
+    expect(noticeEntries(center)).toHaveLength(2);
+    syncNoticeBell(center, [notice({ id: "b", uid: "source:s2:a", sourceId: "s2", title: "Other" })]);
+    expect(noticeEntries(center).map((e) => e.notice)).toEqual(["source:s2:a"]);
+    // Dropped to info: no longer a bell entry.
+    syncNoticeBell(center, [notice({ id: "b", uid: "source:s2:a", sourceId: "s2", title: "Other", level: "info" })]);
+    expect(noticeEntries(center)).toEqual([]);
+    expect(center.entries.map((e) => e.title)).toEqual(["done"]);
+  });
+
+  it("a bell entry always names the source that raised it", () => {
+    const center = new NotifyCenter({ now: () => 1 });
+    const labels = ["Keyring", "", "  ", "the app", "From the app"];
+    syncNoticeBell(
+      center,
+      labels.map((label, i) => notice({ id: `n${i}`, uid: `source:s${i}:n`, sourceId: `s${i}`, sourceLabel: label, title: `T${i}` })),
+    );
+    const entries = noticeEntries(center);
+    expect(entries).toHaveLength(labels.length);
+    for (const e of entries) {
+      expect(e.processName === "From a source" || e.processName!.startsWith("From the source ")).toBe(true);
+      expect(e.projectId).toBeNull();
+    }
+    // The drawer row shows it as the attribution line, as text.
+    const container = document.createElement("div");
+    const drawer = new NotifyDrawer({ center, container, onFocus: () => {}, projectLabel: () => "", now: () => 1 });
+    drawer.open();
+    const attribs = [...container.querySelectorAll(".chappa-drawer-row-attrib")].map((el) => el.textContent);
+    expect(attribs).toContain("From the source Keyring");
+    expect(attribs).toContain("From a source");
+    drawer.dispose();
+  });
+
+  it("a notice points only to a settings page the app names, under the app's own words", () => {
+    const onSettings = vi.fn();
+    const el = noticeElement(notice({ settings: "credentials" }), { onSettings });
+    const b = el.querySelector<HTMLButtonElement>(".chappa-notice-settings")!;
+    expect(b.textContent).toBe("Open Settings ▸ Credentials");
+    b.click();
+    expect(onSettings).toHaveBeenCalledWith("credentials");
+    // A page the app does not name (were Rust to pass one) gets no button
+    // and does not count as asking the person to act.
+    for (const page of ["security", "Credentials", "__proto__", "toString", ""]) {
+      const n = notice({ settings: page as Notice["settings"] });
+      expect(noticeElement(n, { onSettings }).querySelector(".chappa-notice-settings")).toBeNull();
+      expect(asksToAct(n)).toBe(false);
+    }
+    // The app's own notices carry none.
+    const app = notice({ uid: "app:x", origin: "app", sourceId: null, sourceLabel: "", settings: "credentials" });
+    expect(noticeElement(app, { onSettings }).querySelector(".chappa-notice-settings")).toBeNull();
+    expect(asksToAct(app)).toBe(false);
+    expect(asksToAct(notice({ settings: "credentials" }))).toBe(true);
   });
 });

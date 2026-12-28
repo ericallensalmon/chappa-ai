@@ -650,13 +650,18 @@ export interface EndpointInput {
  *  its content changes. Text is plain: a title of one line (cut at 120
  *  characters), a detail of up to 6 lines (600 characters). Its one action
  *  is an `endpoint` or a `link`, called with `target: {view: "notices",
- *  key: id}`. */
+ *  key: id}`. A warning or an error also stands in the notification bell
+ *  while it is listed; one with an action or a `settings` page is a Needs
+ *  you row while it is listed. */
 export interface SourceNotice {
   id: string;
   level?: "info" | "warn" | "error";
   title: string;
   detail?: string;
   action?: Extract<Action, { kind: "endpoint" | "link" }>;
+  /** The app's settings page where the person fixes it; any other name is
+   *  left out. The app words the button itself. */
+  settings?: "credentials" | "sources";
 }
 
 /** `GET {notices}`: every notice active now. One no longer listed is

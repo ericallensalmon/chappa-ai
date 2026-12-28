@@ -150,11 +150,12 @@ function notices() {
       level: "error",
       title: `Plain http to ${config.plainHttp.host} is off for the service ${config.service}`,
       detail: `The app sends nothing there, so nothing is shown. ${HTTPS_POSTURE} As a stopgap, allow plain http for the service in Settings ▸ Credentials, with your security key.`,
+      settings: "credentials",
     });
   }
   if (TOKEN_FILE) out.push({ id: "token-file", level: "info", title: "The access token is read from a settings file", detail: TOKEN_FILE });
   if (config?.link && !config.tokenSet) {
-    out.push({ id: "no-token", level: "warn", title: `No access token is set for the service ${config.service}`, detail: `Set it in Settings ▸ Credentials; until then the server is asked without one.` });
+    out.push({ id: "no-token", level: "warn", title: `No access token is set for the service ${config.service}`, detail: `Set it in Settings ▸ Credentials; until then the server is asked without one.`, settings: "credentials" });
   }
   return out;
 }

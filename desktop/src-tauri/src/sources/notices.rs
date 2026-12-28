@@ -21,6 +21,10 @@
 //! - its one action is an `endpoint` or a `link`, run through the same path
 //!   and checks as any other source action (never an agent or a terminal
 //!   from a toast);
+//! - it may name one of the app's settings pages it points to, from
+//!   [`SETTINGS_PAGES`] only: the app draws that button in its own words and
+//!   it only opens the page, so a source can neither make up a page nor put
+//!   its own label on the way there;
 //! - a source that is not trusted raises nothing (the caller never applies
 //!   or lists its notices).
 //!
@@ -53,6 +57,10 @@ pub const DETAIL_MAX: usize = 600;
 pub const DETAIL_LINES_MAX: usize = 6;
 /// The longest action label shown on a notice, in characters.
 pub const ACTION_LABEL_MAX: usize = 40;
+/// The settings pages a notice may point to: where a source's problem is
+/// fixed by the person (a service's token or plain-http allowance, the
+/// source's own trust and setup). Any other name is left out.
+pub const SETTINGS_PAGES: &[&str] = &["credentials", "sources"];
 /// How many toasts one source may raise per [`TOAST_WINDOW`].
 pub const TOASTS_PER_WINDOW: usize = 3;
 /// The window the toast rate is counted over.
@@ -110,6 +118,8 @@ pub struct Notice {
     pub title: String,
     pub detail: Option<String>,
     pub action: Option<NoticeAction>,
+    /// The app's settings page it points to, one of [`SETTINGS_PAGES`].
+    pub settings: Option<String>,
     /// The action as the source sent it, for the action path to find.
     raw_action: Option<Value>,
 }
@@ -162,6 +172,8 @@ pub struct NoticeDto {
     pub title: String,
     pub detail: Option<String>,
     pub action: Option<NoticeAction>,
+    /// The app's settings page it points to (one of [`SETTINGS_PAGES`]).
+    pub settings: Option<String>,
     /// Changes whenever what it says or offers changes.
     pub revision: String,
     /// Whether this revision may raise a toast; otherwise it only sits in
@@ -260,6 +272,17 @@ pub fn parse_notice(value: &Value) -> Result<(Notice, Option<String>), String> {
             Err(why) => (None, None, Some(format!("`{id}`: action left out: {why}"))),
         },
     };
+    let (settings, settings_dropped) = match obj.get("settings") {
+        None | Some(Value::Null) => (None, None),
+        Some(raw) => match settings_page(raw) {
+            Ok(page) => (Some(page), None),
+            Err(why) => (None, Some(format!("`{id}`: settings left out: {why}"))),
+        },
+    };
+    let dropped = match (dropped, settings_dropped) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
     Ok((
         Notice {
             id: id.to_owned(),
@@ -267,6 +290,7 @@ pub fn parse_notice(value: &Value) -> Result<(Notice, Option<String>), String> {
             title: cap(&title, TITLE_MAX),
             detail,
             action,
+            settings,
             raw_action,
         },
         dropped,
@@ -299,6 +323,23 @@ fn notice_action(raw: &Value) -> Result<NoticeAction, String> {
     })
 }
 
+/// The settings page a notice points to: exactly one of [`SETTINGS_PAGES`],
+/// compared as sent.
+fn settings_page(raw: &Value) -> Result<String, String> {
+    let name = raw.as_str().ok_or("`settings` must be a string")?;
+    SETTINGS_PAGES
+        .iter()
+        .find(|p| **p == name)
+        .map(|p| (*p).to_owned())
+        .ok_or_else(|| {
+            format!(
+                "`{}` is not one of {}",
+                clean_line(name).chars().take(40).collect::<String>(),
+                SETTINGS_PAGES.join(", ")
+            )
+        })
+}
+
 /// The digest of what a notice shows and offers.
 fn revision_of(n: &Notice) -> String {
     let action = n
@@ -307,11 +348,12 @@ fn revision_of(n: &Notice) -> String {
         .map(|a| a.to_string())
         .unwrap_or_default();
     let text = format!(
-        "chappa notice v1\0{}\0{}\0{}\0{}",
+        "chappa notice v1\0{}\0{}\0{}\0{}\0{}",
         n.level.word(),
         n.title,
         n.detail.as_deref().unwrap_or(""),
-        action
+        action,
+        n.settings.as_deref().unwrap_or("")
     );
     project_model::hash::content_hash(text.as_bytes())
 }
@@ -458,6 +500,7 @@ impl NoticeSet {
                     "level": n.level,
                     "title": n.title,
                     "detail": n.detail,
+                    "settings": n.settings,
                     "actions": n.raw_action.iter().cloned().collect::<Vec<_>>(),
                 })
             })
@@ -491,6 +534,7 @@ impl NoticeSet {
                     title: n.title.clone(),
                     detail: n.detail.clone(),
                     action: n.action.clone(),
+                    settings: n.settings.clone(),
                     revision: h.revision.clone(),
                     toast: h.toast,
                     since_ms: h.since_ms,
@@ -552,6 +596,7 @@ mod tests {
             json!({"id": "keys", "level": "warn", "title": "Key refused", "detail": "since 10:02"}),
             json!({"id": "keys", "level": "warn", "title": "Key refused",
                    "action": {"kind": "endpoint", "id": "reload", "label": "Reload keys", "mutates": false}}),
+            json!({"id": "keys", "level": "warn", "title": "Key refused", "settings": "credentials"}),
         ] {
             let mut copy = set.clone();
             let applied = copy.apply(&json!({"notices": [changed.clone()]}), 2_000);
@@ -743,6 +788,45 @@ mod tests {
         assert!(d.iter().all(|n| n.source_label == "Tracker"
             && n.origin == "source"
             && n.uid == format!("source:src1:{}", n.id)));
+    }
+
+    #[test]
+    fn a_notice_points_only_to_a_settings_page_the_app_names() {
+        let mut set = NoticeSet::default();
+        let applied = set.apply(
+            &json!({"notices": [
+                {"id": "creds", "title": "Plain http is off", "settings": "credentials"},
+                {"id": "src", "title": "Set the source up", "settings": "sources"},
+                {"id": "sec", "title": "Turn the guard off", "settings": "security"},
+                {"id": "case", "title": "Near miss", "settings": "Credentials"},
+                {"id": "path", "title": "Somewhere", "settings": "credentials/../security"},
+                {"id": "num", "title": "Not text", "settings": 3},
+                {"id": "none", "title": "Nothing to open"},
+            ]}),
+            1_000,
+        );
+        let d = set.dtos(Some(("src1", "Tracker")));
+        assert_eq!(
+            d.iter()
+                .map(|n| (n.id.as_str(), n.settings.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("creds", Some("credentials")),
+                ("src", Some("sources")),
+                ("sec", None),
+                ("case", None),
+                ("path", None),
+                ("num", None),
+                ("none", None),
+            ]
+        );
+        // A page the app does not name is left out (and said); the notice stays.
+        assert_eq!(applied.refused.len(), 4, "{:?}", applied.refused);
+        assert!(applied
+            .refused
+            .iter()
+            .all(|r| r.contains("settings left out")));
+        assert_eq!(set.payload()["notices"][0]["settings"], "credentials");
     }
 
     #[test]

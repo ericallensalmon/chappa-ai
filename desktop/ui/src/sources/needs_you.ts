@@ -8,6 +8,9 @@
 //    approval window, as its notification does, and nothing opens it unasked;
 //  - contained agents asking the person to commit and push their work: one
 //    row each, its click (and its "Review and push") opening the review page;
+//  - notices a source raises that ask the person to act (they carry an
+//    action, or point to a settings page): one row each while the source
+//    still lists it, always under the source's name;
 //  - folders where an agent's spawn was refused because what their agent
 //    settings run on their own is not trusted: one row each, with Review
 //    (the folder's trust prompt);
@@ -42,6 +45,7 @@ import { agentFilesSection, type AgentFilesRow } from "../agent_files";
 import { attentionText, type CardAttention } from "../dashboard";
 import { NOT_LOADED, shortReason, whereText } from "../file_problems";
 import type * as ipc from "../ipc";
+import { SETTINGS_PAGE_LABEL, asksToAct, noticeFrom, noticeSettings, type NoticeSettingsPage } from "../notices";
 import { visibleText } from "../visible";
 import { environmentNews } from "./environment_model";
 import { prCopyId, type CopyData } from "./copy_menu";
@@ -92,7 +96,7 @@ export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles" | "notice";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -167,6 +171,54 @@ export interface NeedsYouInput {
   toolProposals?: readonly ToolProposalRow[];
   /** Folders whose agent settings refused an agent's spawn. */
   agentFiles?: readonly AgentFilesRow[];
+  /** The active notices (only those asking the person to act are listed). */
+  notices?: readonly ipc.NoticeDto[];
+  /** Opens a settings page a notice points to. */
+  openSettings?: (page: NoticeSettingsPage) => void;
+}
+
+const NOTICE_BADGE: Record<ipc.NoticeDto["level"], Chip> = {
+  error: { text: "error", tone: "bad" },
+  warn: { text: "warning", tone: "warn" },
+  info: { text: "notice", tone: "info" },
+};
+
+/** The section for notices that ask the person to act: one counted row
+ *  each, its detail line starting with who raised it, its action read from
+ *  the source (just that one), and the way to the settings page it points
+ *  to in the app's own words. */
+export function noticesSection(
+  notices: readonly ipc.NoticeDto[],
+  openSettings?: (page: NoticeSettingsPage) => void,
+): NeedsYouSection | null {
+  const asks = notices.filter(asksToAct);
+  if (!asks.length) return null;
+  return {
+    id: "notices",
+    title: "Notices from sources",
+    rows: asks.map((n) => {
+      const page = noticeSettings(n);
+      const badge = NOTICE_BADGE[n.level] ?? NOTICE_BADGE.info;
+      return {
+        id: `notice:${n.uid}`,
+        kind: "notice" as const,
+        title: visibleText(n.title),
+        detail: [noticeFrom(n), n.detail ? visibleText(firstLine(n.detail)) : null].filter(Boolean).join(" · "),
+        badge,
+        tone: badge.tone,
+        folded: false,
+        counted: true,
+        sourceId: n.sourceId,
+        sourceLabel: n.sourceLabel,
+        actions: n.action && n.sourceId
+          ? [{ sourceId: n.sourceId, sourceLabel: n.sourceLabel, view: "notices", key: n.id, only: [n.action.id] }]
+          : [],
+        opens: null,
+        ...(page && openSettings ? { local: { label: SETTINGS_PAGE_LABEL[page], run: () => openSettings(page) } } : {}),
+        copy: { id: n.id, title: n.title, url: null },
+      };
+    }),
+  };
 }
 
 /** One agent's ask to review and push its work, as Needs you lists it. */
@@ -480,6 +532,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   if (proposals) sections.push(proposals);
   const agentFiles = agentFilesSection(input.agentFiles ?? []);
   if (agentFiles) sections.push(agentFiles);
+  const notices = noticesSection(input.notices ?? [], input.openSettings);
+  if (notices) sections.push(notices);
 
   const settingsFiles = agentSettingsSection(input.agentSettings ?? []);
   if (settingsFiles) sections.push(settingsFiles);
