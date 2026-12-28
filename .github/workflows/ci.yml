@@ -431,10 +431,12 @@ jobs:
   # checkout: the rules are gitleaks' defaults from a file written outside
   # it, and the ignore path is an empty directory.
   # Known advisories in the Rust lockfile and in the webview's production npm
-  # dependencies. Any advisory fails the job unless desktop/AUDIT_IGNORE
-  # waives it with a reason (scripts/audit.mjs). cargo-audit is a pinned
-  # release checked by its SHA-256, like gitleaks; the advisory database and
-  # the npm registry are read fresh on every run.
+  # dependencies. A yanked release fails the job, and so does a vulnerability
+  # unless desktop/AUDIT_IGNORE waives it with a reason; unmaintained and
+  # unsound crates go to the job summary (policy: scripts/audit.mjs).
+  # cargo-audit is a pinned release checked by its SHA-256, like gitleaks; the
+  # advisory database, the crates index (for yanked releases) and the npm
+  # registry are read fresh on every run.
   audit:
     runs-on: ubuntu-latest
     steps:

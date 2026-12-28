@@ -1846,3 +1846,11 @@ forgejo through the app's link: plain http to the network that is not allowed sa
 # that copy; the same advisory on any other version still fails the build.
 a version-pinned waiver hides only that package at that version
 a pinned waiver for another package or version waives nothing and is reported stale
+# A yanked release always fails the audit, a waiver is pinned and names its
+# issue, and a waiver left behind fails the run until it is removed.
+a yanked release fails the audit and no waiver hides it
+the audit run fails on a report with a yanked release
+the audit run passes with no yanked release, and lists the unmaintained crates in the job summary
+a bare advisory id in the rust section is refused, so a waiver never covers every copy
+a waiver whose reason names no issue is refused
+the audit run fails while a waiver matches nothing

@@ -1,14 +1,31 @@
 # Advisories the dependency audit lets pass, reviewed one by one.
 # `scripts/audit.mjs` reads this list against `cargo audit` (desktop/Cargo.lock)
 # and `npm audit --omit=dev` (desktop/ui) and fails the build on any
-# advisory that is not listed here. Adding an entry is a reviewed change.
+# vulnerability that is not listed here, and on any yanked release (those are
+# never waived: `cargo update -p NAME` moves off them). Adding an entry is a
+# reviewed change.
 #
-# Format: [rust] and [npm] sections, one advisory per line: its id (RUSTSEC-…
-# or GHSA-…), then why it does not affect the app or cannot be fixed yet.
-# A [rust] entry can pin the waiver to one package at one exact version as
-# ID@package@version; prefer that, so another copy or a downgrade still fails.
-# An entry without a reason is refused. Keep this empty unless a finding
-# really must be waived; prefer upgrading the dependency.
+# Policy (the full text heads scripts/audit.mjs):
+# 1. A vulnerability our build reaches with no fixed release fails the audit.
+# 2. Fix it by updating, or by moving to a maintained crate. A waiver here is
+#    only for code that is provably never built or called.
+# 3. Otherwise a patched fork: the smallest change, kept in the repository and
+#    wired with `[patch]`, a pull request sent upstream, and an issue to remove
+#    the fork once upstream releases the fix.
+# So: upgrade, then replace, then a patched fork; a waiver last.
+# Unmaintained and unsound warnings that come only through upstream
+# dependencies do not fail the run; the job summary lists them with who pulls
+# them in.
+#
+# Format: [rust] and [npm] sections, one waiver per line, then its reason.
+# A [rust] waiver is pinned to one package at one exact version:
+#   RUSTSEC-2026-0001@crate-a@1.0.0 never built: only behind a feature we leave off (#123)
+# so another copy or a downgrade still fails. An [npm] waiver is the bare
+# advisory id (GHSA-…), as npm reports no version per advisory. Every reason
+# names the issue that tracks the waiver (#123 or an issue link). An entry
+# without one is refused, and an entry that matches nothing any more fails
+# the run until it is removed. Keep this empty unless a finding really must
+# be waived.
 
 [rust]
 
