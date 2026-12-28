@@ -98,13 +98,62 @@ pub const EXEMPTIONS_RECORD: &str = "agent-files-exemptions";
 /// What the exceptions' grant is for.
 pub const EXEMPTIONS_TARGET: &str = "agent-files-exemptions";
 
-/// The stored trust: the hash, and when it came from an approved push,
-/// that approval.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The stored trust of a folder: one trusted hash per reach, so a folder
+/// started both on the host and in a container (which read different
+/// folders, so hash differently) stays trusted for each until its own
+/// files change. The top-level hash is the host launches' (and the one a
+/// record written before contained launches had their own holds); a
+/// contained launch's is under `contained`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct TrustRecord {
+    #[serde(default)]
     hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pushed: Option<PushedProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contained: Option<Trusted>,
+}
+
+/// One trusted hash, and when it came from an approved push, that approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Trusted {
+    hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pushed: Option<PushedProof>,
+}
+
+impl TrustRecord {
+    fn host(&self) -> Option<Trusted> {
+        (!self.hash.is_empty()).then(|| Trusted {
+            hash: self.hash.clone(),
+            pushed: self.pushed.clone(),
+        })
+    }
+
+    /// The trust of launches with `reach`.
+    fn slot(&self, reach: &Reach) -> Option<Trusted> {
+        if reach.is_contained() {
+            self.contained.clone()
+        } else {
+            self.host()
+        }
+    }
+
+    /// Both trusts: a set that hashes to either is exactly what the person
+    /// approved, whichever launch read it.
+    fn slots(&self) -> impl Iterator<Item = Trusted> {
+        self.host().into_iter().chain(self.contained.clone())
+    }
+
+    /// `t` as the trust of launches with `reach`; the other one is kept.
+    fn set(&mut self, reach: &Reach, t: Trusted) {
+        if reach.is_contained() {
+            self.contained = Some(t);
+        } else {
+            self.hash = t.hash;
+            self.pushed = t.pushed;
+        }
+    }
 }
 
 /// The person's approval of a push whose tree held the trusted agent
@@ -785,7 +834,7 @@ fn record_of(dir: &Path) -> Option<TrustRecord> {
 /// Whether a record's hash counts for `dir`: the person's signed grant for
 /// exactly that hash (while the security key gate is on), or the approved
 /// push it keeps covers exactly that hash for exactly this folder.
-fn counts(dir: &Path, r: &TrustRecord) -> bool {
+fn counts(dir: &Path, r: &Trusted) -> bool {
     let target = target(dir);
     if crate::touch_gate::granted(ActionKind::TrustAgentFiles, &target, &r.hash) {
         return true;
@@ -804,7 +853,7 @@ fn counts(dir: &Path, r: &TrustRecord) -> bool {
 /// file anything running as the person can write; the approval is signed
 /// by a key it does not hold.
 pub fn trusted(dir: &Path, hash: &str) -> bool {
-    record_of(dir).is_some_and(|r| r.hash == hash && counts(dir, &r))
+    record_of(dir).is_some_and(|r| r.slots().any(|t| t.hash == hash && counts(dir, &t)))
 }
 
 /// The refusal of a spawn in `dir` whose set hashes to `hash`.
@@ -943,12 +992,15 @@ pub fn prompt_for(dir: &Path, set: &AutorunSet) -> TrustPrompt {
 /// [`prompt_for`] of a launch with `reach`: a contained one's also names
 /// each folder above the worktree it did not check, and why.
 pub fn prompt_in(dir: &Path, set: &AutorunSet, reach: &Reach) -> TrustPrompt {
-    let record = record_of(dir);
-    let had = record.as_ref().map(|r| r.hash.clone());
-    let trusted = record
-        .as_ref()
-        .filter(|r| counts(dir, r))
-        .map(|r| r.hash.as_str());
+    // This reach's trust first; the other reach's is a baseline too (the
+    // same folder's files, read from fewer or more folders).
+    let record = record_of(dir).unwrap_or_default();
+    let had = record.slot(reach).or_else(|| record.slots().next());
+    let trusted_slot = record
+        .slot(reach)
+        .filter(|t| counts(dir, t))
+        .or_else(|| record.slots().find(|t| counts(dir, t)));
+    let trusted = trusted_slot.as_ref().map(|t| t.hash.as_str());
     let baseline = trusted.is_some();
     let mut notes: Vec<PromptNote> = folders_in_reach(dir, reach)
         .1
@@ -1177,17 +1229,16 @@ pub fn confirm_in(
             crate::touch_gate::prompt_part(&shown_dir)
         ),
     })?;
+    let mut record = record_of(dir).unwrap_or_default();
+    record.set(
+        reach,
+        Trusted {
+            hash: hash.clone(),
+            pushed: None,
+        },
+    );
     for_dir(dir)
-        .and_then(|g| {
-            g.write(
-                Scope::Project,
-                TRUST_RECORD,
-                &TrustRecord {
-                    hash: hash.clone(),
-                    pushed: None,
-                },
-            )
-        })
+        .and_then(|g| g.write(Scope::Project, TRUST_RECORD, &record))
         .map_err(|e| format!("the trust was not recorded: {e}"))?;
     keep(dir, &set, &hash);
     asks().remove_folder(dir);
@@ -1305,13 +1356,17 @@ pub fn trust_pushed(
     if set.refusal().is_some() || set.scripts().refusal().is_some() {
         return Err("the worktree's agent files cannot be trusted".to_owned());
     }
-    let record = TrustRecord {
-        hash: hash.clone(),
-        pushed: grant.map(|grant| PushedProof {
-            review: review.to_owned(),
-            grant,
-        }),
-    };
+    let mut record = record_of(dir).unwrap_or_default();
+    record.set(
+        &Reach::contained(dir),
+        Trusted {
+            hash: hash.clone(),
+            pushed: grant.map(|grant| PushedProof {
+                review: review.to_owned(),
+                grant,
+            }),
+        },
+    );
     for_dir(dir)
         .and_then(|g| g.write(Scope::Project, TRUST_RECORD, &record))
         .map_err(|e| format!("the trust was not recorded: {e}"))?;

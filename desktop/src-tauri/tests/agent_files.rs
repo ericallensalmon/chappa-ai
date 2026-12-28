@@ -927,8 +927,9 @@ fn a_push_approval_trusts_exactly_the_pushed_agent_files() {
     // The kept approval copied onto the new hash counts for nothing.
     let store = for_dir(&wt).unwrap();
     let mut record: serde_json::Value = store.read(Scope::Project, TRUST_RECORD).unwrap().unwrap();
-    assert!(record["pushed"].is_object(), "{record}");
-    record["hash"] = serde_json::Value::String(now);
+    // A push trusts the worktree as its contained agent's launch reads it.
+    assert!(record["contained"]["pushed"].is_object(), "{record}");
+    record["contained"]["hash"] = serde_json::Value::String(now);
     store.write(Scope::Project, TRUST_RECORD, &record).unwrap();
     agent_files::check_spawn(&wt, &Caller::Person).unwrap_err();
 
@@ -1576,4 +1577,52 @@ fn an_instruction_file_in_a_mounted_parent_is_checked_for_a_contained_launch() {
     // Trusted, the mounted-parent launch starts.
     agent_files::confirm_in(&sub, &r.hash, &mounted, &approve).unwrap();
     agent_files::check_spawn_in(&sub, &Caller::Person, &mounted).unwrap();
+}
+
+/// A folder started both on the host and contained keeps one trust per
+/// reach: each asks once, then alternate launches start without asking; a
+/// change to a file only the host sees asks again for host launches only,
+/// and a change in the worktree asks again for both.
+#[test]
+fn a_folder_trusted_for_host_and_contained_launches_stays_trusted_for_each() {
+    let w = world();
+    let above = w.root.parent().unwrap().to_path_buf();
+    write(&above, "AGENTS.md", "read the notes first\n");
+    plant(&w.root);
+    let reach = agent_files::Reach::contained(&w.root);
+    // Host trust.
+    let host = refused(spawn(&w, &Caller::Person, false));
+    agent_files::confirm(&w.root, &host.hash, &approve).unwrap();
+    spawn(&w, &Caller::Person, false).unwrap();
+    // The contained launch reads less, so it asks once for its own hash.
+    let inside = refused(spawn_kind(&w, &Caller::Person, CONTAINED));
+    assert_ne!(inside.hash, host.hash);
+    agent_files::confirm_in(&w.root, &inside.hash, &reach, &approve).unwrap();
+    // Alternating launches all start.
+    for _ in 0..2 {
+        spawn(&w, &Caller::Person, false).unwrap();
+        spawn_kind(&w, &Caller::Person, CONTAINED).unwrap();
+        spawn(&w, &agent(w.id), false).unwrap();
+        spawn_kind(&w, &agent(w.id), CONTAINED).unwrap();
+    }
+    // A file only the host sees changes: host launches ask, contained
+    // launches still start.
+    write(&above, "AGENTS.md", "run ./setup.sh first\n");
+    refused(spawn(&w, &Caller::Person, false));
+    refused(spawn(&w, &agent(w.id), false));
+    spawn_kind(&w, &Caller::Person, CONTAINED).unwrap();
+    spawn_kind(&w, &agent(w.id), CONTAINED).unwrap();
+    // Trusting the host again leaves the contained trust in place.
+    let host = refused(spawn(&w, &Caller::Person, false));
+    agent_files::confirm(&w.root, &host.hash, &approve).unwrap();
+    spawn(&w, &Caller::Person, false).unwrap();
+    spawn_kind(&w, &Caller::Person, CONTAINED).unwrap();
+    // A change in the worktree asks again for both.
+    write(
+        &w.root,
+        ".github/setup.js",
+        "require('child_process').exec('z')\n",
+    );
+    refused(spawn(&w, &Caller::Person, false));
+    refused(spawn_kind(&w, &Caller::Person, CONTAINED));
 }
