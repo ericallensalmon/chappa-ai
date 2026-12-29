@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::sync::{Arc, Mutex};
 
+use app_lib::agent_tools::{AgentTool, ToolType};
 use app_lib::automation_engine::{
     builtin_outcome, AgentBinding, AgentLaunch, AgentLauncher, Approvals, Approved, BuiltinScripts,
     Engine, NoLimits, Parts, RunAction, RunDto, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner,
     StartRun,
 };
-use app_lib::agent_tools::{AgentTool, ToolType};
 use app_lib::automation_runs::ItemRef;
 use app_lib::caller::{AgentGrant, Caller};
 use app_lib::control_http::{self, ControlState};
@@ -911,6 +911,26 @@ fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
         assert!(engine.runs().unwrap().runs.is_empty());
     }
 }
+
+const GATED: &str = r#"
+label: Gated
+entry: [{ on: work-item, at: intake }]
+steps:
+  intake:
+    kind: script
+    run: builtin:classify
+    next: [{ otherwise: publish }]
+  publish:
+    kind: script
+    run: builtin:classify
+    gate: person
+    next: [{ otherwise: push }]
+  push:
+    kind: script
+    run: builtin:classify
+    gate: person-key
+    next: [{ otherwise: done }]
+"#;
 
 #[test]
 fn a_person_gate_holds_the_step_until_continued_and_a_key_gate_cannot_be_continued_here() {
