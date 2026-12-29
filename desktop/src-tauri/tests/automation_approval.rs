@@ -207,6 +207,35 @@ fn a_store_entry_edited_by_hand_does_not_count_as_approved() {
         .granted(ActionKind::AutomationActivate, "automation ship", &doc.hash));
 }
 
+/// A gate that is off (or turned off by an administrator): every grant
+/// counts, so the approval record alone decides.
+struct GateOff;
+
+impl Gate for GateOff {
+    fn granted(&self, _: ActionKind, _: &str, _: &str) -> bool {
+        true
+    }
+    fn require(&self, _: &Action<'_>) -> Result<(), String> {
+        Ok(())
+    }
+    fn forget(&self, _: ActionKind, _: &str, _: &str) {}
+}
+
+/// With nothing signed to check, the record must still be the document the
+/// store resolves to now: an edited definition asks again.
+#[test]
+fn with_the_gate_off_an_edited_definition_still_asks_again() {
+    let f = fx();
+    f.approve_as("ship", &f.shown("ship"), &GateOff).unwrap();
+    let approved = |f: &Fx| f.store.approved("ship", &f.saved(), &GateOff).is_ok();
+    assert!(approved(&f), "negative control: approved as it was");
+    f.edit("Plan the change.", "Plan the change!");
+    assert!(
+        !approved(&f),
+        "an edited definition is not the approved one"
+    );
+}
+
 #[test]
 fn changing_one_prompt_character_invalidates_the_approval() {
     let f = fx();
