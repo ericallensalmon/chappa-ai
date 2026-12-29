@@ -298,41 +298,48 @@ fn request(
 ) -> Result<(u16, Value), String> {
     let parsed = url::Url::parse(url).map_err(|e| format!("`{url}`: {e}"))?;
     let proxy = crate::http::proxy_for(&parsed, &|n| std::env::var(n).ok())?;
-    let mut builder = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .user_agent("credential-broker");
-    if let Some(p) = &proxy {
-        let p = ureq::Proxy::new(p)
-            .map_err(|_| "the proxy in HTTPS_PROXY cannot be used".to_owned())?;
-        builder = builder.proxy(p);
-    }
-    let req = builder
-        .build()
-        .request(method, url)
-        .set("Accept", "application/vnd.github+json")
-        .set("X-GitHub-Api-Version", API_VERSION)
-        .set("Authorization", auth);
-    let result = match body {
-        Some(b) => req
-            .set("Content-Type", "application/json")
-            .send_bytes(&serde_json::to_vec(b).map_err(|e| e.to_string())?),
-        None => req.call(),
+    let proxy = match &proxy {
+        Some(p) => Some(
+            ureq::Proxy::new(p)
+                .map_err(|_| "the proxy in HTTPS_PROXY cannot be used".to_owned())?,
+        ),
+        None => None,
     };
-    let resp = match result {
+    let agent = crate::http::agent_for(
+        &parsed,
+        proxy,
+        "credential-broker",
+        crate::http::Waits {
+            total: Some(Duration::from_secs(TIMEOUT_SECS)),
+            ..crate::http::Waits::default()
+        },
+    );
+    let mut headers = vec![
+        ("Accept", "application/vnd.github+json"),
+        ("X-GitHub-Api-Version", API_VERSION),
+        ("Authorization", auth),
+    ];
+    let bytes = match body {
+        Some(b) => {
+            headers.push(("Content-Type", "application/json"));
+            Some(serde_json::to_vec(b).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
+    let resp = match crate::http::run(&agent, method, url, &headers, bytes.as_deref()) {
         Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => {
+        Err(e) => {
             let secret = auth.split_whitespace().last().unwrap_or_default();
             return Err(redact_all(
-                &format!("GitHub could not be reached: {t}"),
+                &format!("GitHub could not be reached: {e}"),
                 &[secret],
             ));
         }
     };
-    let status = resp.status();
+    let status = resp.status().as_u16();
     let mut buf = Vec::new();
-    resp.into_reader()
+    resp.into_body()
+        .into_reader()
         .take(REPLY_CAP)
         .read_to_end(&mut buf)
         .map_err(|e| format!("reading GitHub's answer: {e}"))?;

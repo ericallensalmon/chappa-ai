@@ -407,40 +407,34 @@ fn forward<C: Write + ?Sized>(
     conn: &mut C,
 ) -> Result<(u16, u64), Stop> {
     let secrets = secrets_of(pass);
-    let builder = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(pass.timeout_secs))
-        .user_agent("chappa-ai-source-link");
-    let mut builder = crate::http::guard_builder(builder, &pass.url);
-    if let Some(p) = &pass.proxy {
-        builder = builder.proxy(ureq::Proxy::new(p).map_err(|e| Stop::Failed(e.to_string()))?);
-    }
-    let agent = builder.build();
-    let mut req = agent.request(&pass.method, pass.url.as_str());
-    for (name, value) in passed {
-        req = req.set(name, value);
-    }
+    let proxy = match &pass.proxy {
+        Some(p) => Some(ureq::Proxy::new(p).map_err(|e| Stop::Failed(e.to_string()))?),
+        None => None,
+    };
+    let agent = crate::http::agent_for(
+        &pass.url,
+        proxy,
+        "chappa-ai-source-link",
+        crate::http::Waits {
+            connect: Some(CONNECT_TIMEOUT),
+            total: Some(Duration::from_secs(pass.timeout_secs)),
+            per_read: None,
+        },
+    );
+    let mut headers: Vec<(&str, &str)> = passed.iter().map(|(n, v)| (*n, v.as_str())).collect();
     // Last, so nothing the source sent stands in for it.
     if let Some((name, value)) = &pass.auth {
-        req = req.set(name, value);
+        headers.push((name.as_str(), value.as_str()));
     }
-    let result = match body {
-        Some(b) => req.send_bytes(b),
-        None => req.call(),
-    };
-    let resp = match result {
-        Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => return Err(Stop::Failed(t.to_string())),
-    };
-    let status = resp.status();
+    let resp = crate::http::run(&agent, &pass.method, pass.url.as_str(), &headers, body)
+        .map_err(|e| Stop::Failed(e.to_string()))?;
+    let status = resp.status().as_u16();
     let clean = |v: &str| -> Option<String> {
         (!v.chars().any(char::is_control)).then(|| scrub_text(v, &secrets))
     };
-    let reason = clean(resp.status_text()).unwrap_or_default();
+    let reason = clean(crate::http::reason(&resp)).unwrap_or_default();
     let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
-    if let Some(location) = resp.header("Location") {
+    if let Some(location) = crate::http::header(&resp, "Location") {
         match link_location(location, &pass.base, link_url) {
             Some(l) => {
                 if let Some(l) = clean(l.as_str()) {
@@ -460,7 +454,7 @@ fn forward<C: Write + ?Sized>(
     }
     let prefix = pass.base.trim_end_matches('/');
     for name in REPLY_HEADERS {
-        if let Some(v) = resp.header(name).and_then(clean) {
+        if let Some(v) = crate::http::header(&resp, name).and_then(clean) {
             // Paging links name the service's own URLs: they come here too.
             let v = if *name == "Link" {
                 v.replace(prefix, link_url)
@@ -477,7 +471,8 @@ fn forward<C: Write + ?Sized>(
         return Ok((status, 0));
     }
     let mut buf = Vec::new();
-    resp.into_reader()
+    resp.into_body()
+        .into_reader()
         .take(REPLY_CAP as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(io)?;

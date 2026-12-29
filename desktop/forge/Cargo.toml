@@ -10,7 +10,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 url = "2"
-ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
+# The proxy setting handed to the broker's HTTP agent (which owns the TLS
+# setup and the redirect and proxy rules).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
 stack-core = { path = "../stack-core" }
 broker = { path = "../broker" }
 
