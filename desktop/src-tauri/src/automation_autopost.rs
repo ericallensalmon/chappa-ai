@@ -50,6 +50,10 @@ pub fn target(id: &str) -> String {
     format!("automation {id}")
 }
 
+fn not_approved(why: String) -> String {
+    format!("automatic posting is turned on only for an automation approved with the security key as it is now: {why}")
+}
+
 const CHANGED: &str =
     "what automatic posting would cover changed since this page was shown; look at it again";
 
@@ -201,16 +205,21 @@ impl AutoPostStore {
     }
 
     /// Turn automatic posting of `id` on over the document whose hash is
-    /// `shown`, with the security key. The document is built again
-    /// (`current`) before the key is asked and once more after; a change at
-    /// either point refuses.
+    /// `shown`, with the security key. Only for an automation whose
+    /// definition is approved with the key as it is now (`approved`, the
+    /// same check the engine makes before every visit): it is asked before
+    /// the key and again after. The document is built again (`current`)
+    /// before the key is asked and once more after; a change at either
+    /// point refuses.
     pub fn turn_on(
         &self,
         id: &str,
         shown: &str,
         current: &dyn Fn() -> Result<AutoPostDocument, String>,
+        approved: &dyn Fn() -> Result<(), String>,
         gate: &dyn Gate,
     ) -> Result<(), String> {
+        approved().map_err(not_approved)?;
         let doc = current()?;
         if doc.hash != shown {
             return Err(CHANGED.to_owned());
@@ -221,6 +230,7 @@ impl AutoPostStore {
             content_hash: &doc.hash,
             description: &description(id, &doc),
         })?;
+        approved().map_err(not_approved)?;
         let again = current()?;
         if again.hash != shown {
             return Err(CHANGED.to_owned());
@@ -414,14 +424,17 @@ pub fn automation_auto_post(
 pub async fn automation_auto_post_on(
     window: tauri::Window,
     sources: tauri::State<'_, crate::sources::Sources>,
+    tools: tauri::State<'_, crate::agent_tools::AgentToolsState>,
     id: String,
     hash: String,
 ) -> Result<(), String> {
     crate::sources::main_window_only(&window)?;
     let sources = sources.inner().clone();
+    let tools = tools.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let current = || document(&id, &stored(&id)?, &app_sources(&sources));
-        let r = AutoPostStore::app()?.turn_on(&id, &hash, &current, &InstalledGate);
+        let approved = || crate::automation_approval::approved(&id, &tools).map(|_| ());
+        let r = AutoPostStore::app()?.turn_on(&id, &hash, &current, &approved, &InstalledGate);
         if r.is_ok() {
             crate::automation_approval::notify_changed();
         }

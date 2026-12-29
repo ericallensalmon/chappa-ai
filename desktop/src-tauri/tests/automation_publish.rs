@@ -309,6 +309,9 @@ struct Stage {
     gate: Arc<TouchGate>,
     forge: Arc<FakeForge>,
     approve: Arc<Approve>,
+    /// Whether the definition is approved with the key, as the app's
+    /// approval store would answer.
+    key_approved: Mutex<bool>,
     store: AutoPostStore,
     journal: Coordination,
     engine: Engine,
@@ -346,6 +349,7 @@ fn stage() -> Stage {
         gate,
         forge,
         approve,
+        key_approved: Mutex::new(true),
         store,
         journal,
         engine,
@@ -378,7 +382,14 @@ impl Stage {
 
     fn turn_on_as(&self, shown: &str, gate: &dyn Gate) -> Result<(), String> {
         let current = || self.document();
-        self.store.turn_on(ID, shown, &current, gate)
+        let approved = || {
+            if *self.key_approved.lock().unwrap() {
+                Ok(())
+            } else {
+                Err("automation `ship` is not approved".to_owned())
+            }
+        };
+        self.store.turn_on(ID, shown, &current, &approved, gate)
     }
 
     /// Turn automatic posting on with the key: the first answer asks for
@@ -734,4 +745,30 @@ fn posted_and_discarded_drafts_are_kept_thirty_days_and_waiting_ones_until_close
     assert_eq!(run.drafts.len(), 1, "the waiting one is kept");
     assert_eq!(run.drafts[0].kind, "pr");
     assert_eq!(purge_drafts(&s.journal, now + 3650 * day).unwrap(), 0);
+}
+
+/// Automatic posting is turned on only for an automation whose definition
+/// is approved with the key: refused before the key is asked otherwise, and
+/// nothing is recorded.
+#[test]
+fn automatic_posting_is_turned_on_only_for_a_key_approved_automation() {
+    let s = stage();
+    *s.key_approved.lock().unwrap() = false;
+    let shown = s.document().unwrap().hash;
+    let err = s.turn_on_as(&shown, &*s.gate).unwrap_err();
+    assert!(
+        !err.starts_with(TOUCH_REQUIRED),
+        "the key is not even asked: {err}"
+    );
+    assert!(err.contains("approved"), "{err}");
+    assert!(!s.store.was_on(ID));
+    let id = s.start("v:1");
+    assert_eq!(s.settled(&id).state, "waiting-person");
+    assert!(s.forge.did().is_empty());
+
+    // Negative control: approved, the same request asks for the key and
+    // goes through.
+    *s.key_approved.lock().unwrap() = true;
+    s.turn_on();
+    assert!(s.store.was_on(ID));
 }
