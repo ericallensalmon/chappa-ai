@@ -110,6 +110,7 @@ export function opensTitle(row: NeedsYouRow): string {
   if (row.kind === "broker") return "Open the approval window";
   if (row.kind === "push" || row.kind === "tools") return "Open the review";
   if (row.kind === "agentFiles") return "Review the agent settings";
+  if (row.kind === "projectEnvironment") return "Open the project's environments";
   if (row.kind === "notice") return row.local?.label ?? row.title;
   const o = row.opens;
   if (!o) return row.title;
@@ -312,7 +313,7 @@ export class NeedsYouView {
 
   private canOpen(row: NeedsYouRow): boolean {
     if (row.kind === "broker") return !!row.brokerAsk && !!this.deps.openBrokerAsk;
-    if (row.kind === "push" || row.kind === "tools" || row.kind === "agentFiles" || row.kind === "notice") return !!row.local;
+    if (row.kind === "push" || row.kind === "tools" || row.kind === "agentFiles" || row.kind === "projectEnvironment" || row.kind === "notice") return !!row.local;
     return row.kind === "terminal" ? !!row.terminalKey : row.opens !== null && !!row.sourceId;
   }
 
@@ -335,7 +336,7 @@ export class NeedsYouView {
       if (row.brokerAsk) this.deps.openBrokerAsk?.(row.brokerAsk);
       return;
     }
-    if (row.kind === "push" || row.kind === "tools" || row.kind === "agentFiles" || row.kind === "notice") {
+    if (row.kind === "push" || row.kind === "tools" || row.kind === "agentFiles" || row.kind === "projectEnvironment" || row.kind === "notice") {
       row.local?.run();
       return;
     }

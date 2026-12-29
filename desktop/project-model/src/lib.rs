@@ -15,6 +15,7 @@
 pub mod atomic;
 pub mod automation_limits;
 pub mod backoff;
+pub mod environments;
 pub mod file_problem;
 pub mod hash;
 pub mod link_hosts;

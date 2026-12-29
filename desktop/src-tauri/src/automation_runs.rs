@@ -1066,3 +1066,33 @@ pub fn open_drafts_of(tx: &Transaction<'_>, run_id: &str) -> Result<usize> {
     )?;
     Ok(usize::try_from(n).unwrap_or(0))
 }
+
+/// The live automation runs other than `except` that hold environment
+/// `name` of project `project_id`: a visit of theirs past pending worked in
+/// it. A run stops holding it when it ends, is parked or is stopped.
+pub fn environment_holders(
+    tx: &Transaction<'_>,
+    project_id: u32,
+    name: &str,
+    except: &str,
+) -> Result<Vec<String>> {
+    let live = [
+        RunState::Queued,
+        RunState::Running,
+        RunState::WaitingPerson,
+        RunState::WaitingExternal,
+    ];
+    let mut out = Vec::new();
+    for run in runs_in(tx, &live)? {
+        if run.id == except || run.project_id != Some(project_id) {
+            continue;
+        }
+        let holds = visits_of(tx, &run.id)?.iter().any(|v| {
+            v.state != VisitState::Pending && v.values.get("env").map(|e| e.trim()) == Some(name)
+        });
+        if holds {
+            out.push(run.id);
+        }
+    }
+    Ok(out)
+}

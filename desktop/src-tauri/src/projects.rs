@@ -513,6 +513,120 @@ impl Projects {
     }
 }
 
+/// A project's `environments:` section as it is on disk now, with whether
+/// that content is what the person trusted.
+#[derive(Debug, Clone)]
+pub struct EnvironmentsOnDisk {
+    pub name: String,
+    pub root: PathBuf,
+    pub section: Option<stack_core::yaml::Value>,
+    /// `None` while the file on disk is the trusted content (the stored
+    /// record and, while the security key gate is on, the person's grant);
+    /// why not otherwise.
+    pub untrusted: Option<String>,
+    /// The digest of the environments' commands' files as last trusted.
+    pub trusted_scripts: Option<String>,
+    /// The trust hash of the personal overlay as last trusted.
+    pub trusted_overlay: Option<String>,
+}
+
+impl Projects {
+    /// Project `id`'s environments section, read with the rest of the file
+    /// in one read, and whether exactly that content is trusted: nothing of
+    /// a section edited since it was trusted may run until it is trusted
+    /// again.
+    pub fn environments_on_disk(&self, id: u32) -> Result<EnvironmentsOnDisk, String> {
+        let (name, root) = self
+            .project_root(id)
+            .ok_or_else(|| format!("there is no project {id}"))?;
+        if !root.join(project_model::yml::CHAPPA_YML_NAME).exists() {
+            // Nothing described; and with no trusted file, nothing of an
+            // overlay runs either.
+            return Ok(EnvironmentsOnDisk {
+                untrusted: Some(format!(
+                    "{name} has no {} to trust",
+                    project_model::yml::CHAPPA_YML_NAME
+                )),
+                name,
+                root,
+                section: None,
+                trusted_scripts: None,
+                trusted_overlay: None,
+            });
+        }
+        let (yml, _, bytes) =
+            ProjectYml::load_with_bytes(&root).map_err(|e| format!("{name}: {e}"))?;
+        let hash = crate::stack_trust::project_trust_hash(
+            &project_model::yml::trust_file_hash(&bytes),
+            &crate::stack_trust::stack_sources(&root, &yml.processes),
+            ScanConfigSource::of(&root, &yml).as_ref(),
+            &crate::stack_trust::command_scripts(&root, &yml.processes),
+        );
+        let (trusted, scripts, overlay) = self.store_access(|s| {
+            let p = s.get(id);
+            (
+                trusted_content(s, id, &hash),
+                p.and_then(|p| p.trusted_environment_scripts.clone()),
+                p.and_then(|p| p.trusted_environment_overlay.clone()),
+            )
+        })?;
+        let untrusted = (!trusted).then(|| {
+            format!(
+                "{name}'s {} is not trusted as it is now: open the project and answer its trust prompt with Run",
+                project_model::yml::CHAPPA_YML_NAME
+            )
+        });
+        Ok(EnvironmentsOnDisk {
+            name,
+            root,
+            section: yml.environments,
+            untrusted,
+            trusted_scripts: scripts,
+            trusted_overlay: overlay,
+        })
+    }
+
+    /// Put `value` in place of environment `name` in project `id`'s file:
+    /// the person confirmed a drafted update. The section is checked as a
+    /// whole before anything is written. Trust carries across the write
+    /// only when `carry_trust` (the update names the same commands as
+    /// before) and the content on disk was trusted; otherwise the trust
+    /// prompt asks again before anything in the file runs.
+    pub fn write_environment(
+        &self,
+        id: u32,
+        name: &str,
+        value: stack_core::yaml::Value,
+        carry_trust: bool,
+    ) -> Result<(), String> {
+        let mut inner = self.store()?;
+        refuse_while_load_error(&inner, id)?;
+        let was_trusted = if carry_trust {
+            trusted_snapshot(&inner, id)
+        } else {
+            None
+        };
+        let base = was_trusted.as_ref().map(|s| s.file_hash.clone());
+        writeback::apply_on(
+            inner.store.as_mut().unwrap(),
+            id,
+            base.as_deref(),
+            |_, yml| {
+                let section = yml.environments.get_or_insert_with(|| {
+                    stack_core::yaml::Value::Mapping(stack_core::yaml::Mapping::new())
+                });
+                section
+                    .as_mapping_mut()
+                    .ok_or_else(|| "environments: is not a map".to_owned())?
+                    .insert(stack_core::yaml::Value::String(name.to_owned()), value);
+                project_model::environments::parse(section).map(|_| ())
+            },
+        )?;
+        trust_own_write(inner.store.as_mut().unwrap(), id, was_trusted.as_ref());
+        Ok(())
+    }
+}
+
 impl Projects {
     /// Called once from setup: point the store at the app-config dir, keep the
     /// handle for events, and start the 500ms-alive ticker.
@@ -2621,6 +2735,14 @@ pub fn confirm_project_trust(
             ),
         })?;
         mark_trusted_with_config(inner.store.as_mut().unwrap(), id, &root, hash.clone())?;
+        // The files the environments' commands name, as just trusted: a
+        // hook runs only while they are still these.
+        crate::project_environments::keep_trusted_scripts(
+            inner.store.as_mut().unwrap(),
+            id,
+            &root,
+            &yml,
+        );
         crate::stack_trust::keep_trusted_content(
             &root,
             crate::stack_trust::SCRIPTS_RECORD,
@@ -2780,7 +2902,16 @@ fn project_prompt(
         .collect();
     // The credential broker's baseline is part of the file: whoever trusts
     // it lets agents reach those services, so it is shown, and asks.
-    if !always && broker.is_none() && !tp::asks(&defs, held_back, stacks, scripts, scan.is_some()) {
+    // The environments' commands are part of the file too: a section that
+    // names any is shown, and asks.
+    let environment_lines = bytes
+        .map(crate::project_environments::trust_lines_of)
+        .unwrap_or_default();
+    if !always
+        && broker.is_none()
+        && environment_lines.is_empty()
+        && !tp::asks(&defs, held_back, stacks, scripts, scan.is_some())
+    {
         return None;
     }
     let stored = store.and_then(|s| s.get(id));
@@ -2799,6 +2930,11 @@ fn project_prompt(
                 file: None,
             }),
     );
+    notes.extend(environment_lines.into_iter().map(|text| tp::PromptNote {
+        warn: false,
+        text,
+        file: None,
+    }));
     let previous = tp::Previous::of(
         stored.is_some_and(|p| p.trusted_hash.is_some()),
         tp::kept(root, tp::PROJECT_RECORD),

@@ -27,6 +27,7 @@ import { Segmented } from "./segmented";
 import { LEVELS, LEVEL_LABELS, resolveLevel, type Level } from "./notifications";
 import { MAX_INITIALS } from "./project_badge";
 import { ProjectIdentityEditor } from "./project_identity_editor";
+import { EnvironmentsSection, type EnvironmentsApi } from "./project_environments";
 
 const PANE_CSS =
   "position:fixed;top:0;right:0;bottom:0;left:0;z-index:60;display:none;" +
@@ -98,6 +99,9 @@ export interface EditPaneOptions {
   onClose?: () => void;
   /** Open a closed project from the overview's Open button. */
   openProject?: (id: number) => void | Promise<void>;
+  /** The project's environments, read and acted on through these; no
+   *  section without them. */
+  environments?: EnvironmentsApi;
 }
 
 export class EditPane {
@@ -115,6 +119,8 @@ export class EditPane {
   // Settings controls.
   private readonly identity: ProjectIdentityEditor;
   private readonly levelPicker: Segmented<Level>;
+  /** The project's environments (when the app gives the api). */
+  readonly environments: EnvironmentsSection | null;
 
   private id = -1;
   private opened = false;
@@ -255,6 +261,8 @@ export class EditPane {
     column.className = "chappa-edit-column";
     column.style.cssText = COLUMN_CSS;
     column.append(header, overview, settings);
+    this.environments = opts.environments ? new EnvironmentsSection(opts.environments) : null;
+    if (this.environments) column.append(this.environments.element);
     this.wrap.appendChild(column);
     (opts.container ?? document.body).appendChild(this.wrap);
   }
@@ -273,6 +281,7 @@ export class EditPane {
     if (!this.sync()) return; // the project is gone — stay closed
     this.opened = true;
     this.wrap.style.display = "flex";
+    void this.environments?.show(id);
     document.addEventListener("keydown", this.escape, true);
   }
 
@@ -282,6 +291,16 @@ export class EditPane {
     this.wrap.style.display = "none";
     document.removeEventListener("keydown", this.escape, true);
     this.opts.onClose?.();
+  }
+
+  /** The project the pane shows, -1 when none. */
+  get projectId(): number {
+    return this.opened ? this.id : -1;
+  }
+
+  /** Read the environments again: they changed. */
+  reloadEnvironments(): void {
+    if (this.opened) void this.environments?.reload();
   }
 
   /** Re-read the live project snapshot and repaint every value. Called by the

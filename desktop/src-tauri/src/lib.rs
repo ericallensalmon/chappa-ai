@@ -59,6 +59,7 @@ pub mod model_endpoints;
 pub mod open_path;
 pub mod person_draft;
 pub mod profile;
+pub mod project_environments;
 pub mod projects;
 pub mod push_review;
 pub mod quit_guard;
@@ -378,6 +379,10 @@ pub fn run() {
             // its loop. After the coordination store and the records, before
             // the control surface that carries agents' step reports.
             automation_engine::install_app(app.handle());
+            // Project environments: what each project describes, whether it
+            // is still right, and what automation runs may use; handed to
+            // the engine.
+            project_environments::install_app(app.handle(), &config_dir);
             // Automation intake: which source items start which automation
             // (`<config>/automation/intake.yml`), heard from every fresh
             // Work and PRs payload of a trusted source.
@@ -720,6 +725,13 @@ pub fn run() {
         automation_engine::intake::automation_start,
         automation_engine::intake::automation_run_now,
         automation_engine::intake::automation_dismiss_missed,
+        // Project environments: the project's settings and Needs you.
+        project_environments::project_environments,
+        project_environments::project_environments_waiting,
+        project_environments::project_environment_verify,
+        project_environments::project_environment_mark_verified,
+        project_environments::project_environment_draft,
+        project_environments::project_environment_trust_overlay,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -957,6 +969,13 @@ pub fn run() {
         automation_engine::intake::automation_start,
         automation_engine::intake::automation_run_now,
         automation_engine::intake::automation_dismiss_missed,
+        // Project environments: the project's settings and Needs you.
+        project_environments::project_environments,
+        project_environments::project_environments_waiting,
+        project_environments::project_environment_verify,
+        project_environments::project_environment_mark_verified,
+        project_environments::project_environment_draft,
+        project_environments::project_environment_trust_overlay,
     ]);
 
     let app = builder

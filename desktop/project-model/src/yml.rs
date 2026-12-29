@@ -396,6 +396,12 @@ pub struct ProjectYml {
     /// part of the file, so a change asks for trust again).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker: Option<YamlValue>,
+    /// `environments:`, where the project's work is built, checked and run
+    /// (see [`crate::environments`]). Kept as written; a parse checks it, so
+    /// a file whose section does not read does not load, and nothing in it
+    /// can run misread. Part of the file, so its trust hash covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments: Option<YamlValue>,
     /// Top-level keys chappa-ai does not model, preserved through write-back.
     #[serde(default, flatten, skip_serializing_if = "IndexMap::is_empty")]
     pub unknown: IndexMap<String, YamlValue>,
@@ -433,6 +439,7 @@ impl Default for ProjectYml {
             processes: IndexMap::new(),
             secret_scan: None,
             broker: None,
+            environments: None,
             unknown: IndexMap::new(),
         }
     }
@@ -449,6 +456,8 @@ struct ProjectYmlRaw {
     secret_scan: Option<SecretScanOptions>,
     #[serde(default)]
     broker: Option<YamlValue>,
+    #[serde(default)]
+    environments: Option<YamlValue>,
     #[serde(flatten)]
     unknown: IndexMap<String, YamlValue>,
 }
@@ -462,6 +471,7 @@ impl Default for ProjectYmlRaw {
             processes: None,
             secret_scan: None,
             broker: None,
+            environments: None,
             unknown: IndexMap::new(),
         }
     }
@@ -603,6 +613,9 @@ impl ProjectYml {
                 check_stop_grace(Some(name), p.stop_grace)?;
             }
         }
+        if let Some(section) = &raw.environments {
+            crate::environments::parse(section).map_err(|e| format!("chappa.yml: {e}"))?;
+        }
         let processes = raw
             .processes
             .map(|map| {
@@ -639,6 +652,7 @@ impl ProjectYml {
             processes,
             secret_scan: raw.secret_scan,
             broker: raw.broker,
+            environments: raw.environments,
             unknown: raw.unknown,
         })
     }
@@ -1061,8 +1075,50 @@ processes:
             .collect(),
             secret_scan: None,
             broker: None,
+            environments: None,
             unknown: IndexMap::new(),
         }
+    }
+
+    #[test]
+    fn the_environments_section_is_read_checked_and_kept_through_write_back() {
+        let text = "processes:\n  web:\n    command: npm run dev\nenvironments:\n  local:\n    kind: local\n    check: npm test\n    exclusive: true\n";
+        let yml = ProjectYml::parse(text).unwrap();
+        assert!(yml.environments.is_some());
+        assert!(yml.unknown.is_empty(), "modelled, not passed through");
+        let again = ProjectYml::parse(&yml.to_yaml_string().unwrap()).unwrap();
+        assert_eq!(again, yml);
+        // A file without the key is as valid as before.
+        assert_eq!(
+            ProjectYml::parse("processes: {}\n").unwrap().environments,
+            None
+        );
+        // A section that does not read fails the load, with where.
+        let bad = "environments:\n  local:\n    kind: lab\n";
+        let err = ProjectYml::parse(bad).unwrap_err();
+        assert!(err.contains("environments.local"), "{err}");
+    }
+
+    #[test]
+    fn the_trust_hash_covers_the_environments_section() {
+        let base = "processes:\n  web:\n    command: npm run dev\nenvironments:\n  local:\n    verify: { run: ./scripts/check.sh }\n";
+        let same = base.to_owned();
+        let changed = base.replace("./scripts/check.sh", "./scripts/other.sh");
+        let added = format!("{base}  shared:\n    kind: shared\n");
+        // The negative control: the same bytes give the same hash.
+        assert_eq!(
+            trust_file_hash(base.as_bytes()),
+            trust_file_hash(same.as_bytes())
+        );
+        assert_ne!(
+            trust_file_hash(base.as_bytes()),
+            trust_file_hash(changed.as_bytes())
+        );
+        assert_ne!(
+            trust_file_hash(base.as_bytes()),
+            trust_file_hash(added.as_bytes())
+        );
+        assert!(!differs_only_in_name(base.as_bytes(), changed.as_bytes()));
     }
 
     #[test]
