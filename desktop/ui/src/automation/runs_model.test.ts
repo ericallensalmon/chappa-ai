@@ -16,7 +16,7 @@ import {
   whereText,
 } from "./runs_model";
 import type { AutomationRunState } from "./runs_types";
-import { NOW, gate, run, visit } from "./test-utils";
+import { NOW, gate, run, visit } from "./runs_fixtures";
 
 describe("grouping and filtering", () => {
   it("groups runs by automation in the engine's order and ranks what waits on the person first", () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildNeedsYou } from "../sources/needs_you";
 import { GATE_SECTION_PREFIX, gateRowId, gateSections } from "./gates";
-import { NOW, gate, run } from "./test-utils";
+import { NOW, gate, run } from "./runs_fixtures";
 
 const needsYou = (runs: ReturnType<typeof run>[]) =>
   buildNeedsYou({ terminals: [], work: [], prs: null, attention: [], terminalsSection: false, automationGates: gateSections(runs, NOW) });

@@ -11,7 +11,7 @@ import { promptDialog, type CommandForm } from "./dialog";
 import { SourcesStore, type SourcesApi, type SourcesListing } from "./sources_store";
 import { fixture as sourceFixture, pr as prItem, source as sourceRow } from "./sources/test-utils";
 import { readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab } from "./nav_bar";
-import { fakeApi as fakeAutomationApi, gate as autoGate, run as autoRun } from "./automation/test-utils";
+import { fakeApi as fakeAutomationApi, gate as autoGate, run as autoRun } from "./automation/runs_fixtures";
 import { RUNS_EMPTY } from "./automation/runs_view";
 
 /** A trust prompt listing `lines` as auto-start shell commands. */

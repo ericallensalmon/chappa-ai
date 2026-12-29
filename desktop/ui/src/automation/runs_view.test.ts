@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RUNS_EMPTY, RUNS_EMPTY_WAITING, AutomationView, type AutomationViewDeps } from "./runs_view";
 import type { RunsLoad } from "./runs_model";
 import type { AutomationRunDto, AutomationRunsDto } from "./runs_types";
-import { NOW, gate, run, visit } from "./test-utils";
+import { NOW, gate, run, visit } from "./runs_fixtures";
 
 const FLUSH = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
