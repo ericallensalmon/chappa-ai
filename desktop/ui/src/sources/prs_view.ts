@@ -81,6 +81,7 @@ import {
 import { CopyMenu, prCopyId, type CopyData, type CopyRow } from "./copy_menu";
 import { promptDialog } from "../dialog";
 import { looksLikePrUrl } from "../pr_page_model";
+import { automationChipEl, type AutomationRowLinks } from "../automation/row_chip";
 
 export type { PrsTab } from "./prs_model";
 
@@ -129,6 +130,9 @@ export interface PrsViewDeps extends SourceViewDeps {
   /** Whether `url` is on a forge host the app reads pull requests from
    *  (rows elsewhere keep opening their details). */
   readsPullRequest?(url: string): boolean;
+  /** The automation run a pull request's row links to (its chip). Absent:
+   *  none. */
+  automation?: AutomationRowLinks;
 }
 
 /** Forges whose pull requests the in-app page has no reader for: their rows
@@ -769,7 +773,8 @@ export class PrsView {
     r.primary.load(primary, versionOf(primary, input.versions));
     const items = input.workItems?.get(row.id) ?? [];
     const age = shortAge(row.ageUtc, this.deps.now());
-    const sig = JSON.stringify([row.title, row.url, row.repo, row.forge, row.project, row.number, row.author, row.branch, row.why, row.status, row.votes, row.comments, row.bucket, items, age]);
+    const run = this.deps.automation?.find("prs", row.origins) ?? null;
+    const sig = JSON.stringify([row.title, row.url, row.repo, row.forge, row.project, row.number, row.author, row.branch, row.why, row.status, row.votes, row.comments, row.bucket, items, age, run]);
     if (sig === r.sig) return;
     r.sig = sig;
     r.el.dataset.bucket = row.bucket;
@@ -786,6 +791,7 @@ export class PrsView {
     r.why.title = whyLine;
     r.status.textContent = "";
     for (const c of row.status) r.status.appendChild(chipEl(c));
+    if (run && this.deps.automation) r.status.appendChild(automationChipEl(run, this.deps.automation.open));
     r.votes.textContent = row.votes.summary;
     r.votes.dataset.tone = row.votes.tone;
     r.votes.title = row.votes.title;

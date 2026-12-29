@@ -27,7 +27,9 @@
 //    not counted; optional and team-only reviews never appear);
 //  - the attention items sources serve, grouped under their own headings;
 //  - project and workspace files that are not loaded (nothing from them runs
-//    until they are fixed), first, each with Open file.
+//    until they are fixed), first, each with Open file;
+//  - automation gates: one entry per gate, one section per automation run
+//    that waits (built by `automation/gates.ts`), each opening the run.
 // The stack's own state (components in a red state, data-safety blocks, the
 // relay's firewall findings, its banners) is not listed here: it lives in
 // Environment, whose tab carries the alert dot, so this page holds only
@@ -90,14 +92,15 @@ export interface ActionTarget {
   owner?: string;
 }
 
-/** Where an attention item's title leads. */
-export type Opens = { view: "work" | "prs" | "environment"; key: string } | { url: string } | null;
+/** Where an attention item's title leads. An automation gate leads to its
+ *  run's page (`key` is the run id); a source's item never leads there. */
+export type Opens = { view: "work" | "prs" | "environment" | "automation"; key: string } | { url: string } | null;
 
 export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles" | "notice";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles" | "notice" | "gate";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -174,6 +177,9 @@ export interface NeedsYouInput {
   agentFiles?: readonly AgentFilesRow[];
   /** The active notices (only those asking the person to act are listed). */
   notices?: readonly ipc.NoticeDto[];
+  /** The automation gates, one section per automation run that waits
+   *  (`gateSections`). */
+  automationGates?: readonly NeedsYouSection[];
   /** Opens a settings page a notice points to. */
   openSettings?: (page: NoticeSettingsPage) => void;
 }
@@ -531,6 +537,7 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   if (pushes) sections.push(pushes);
   const proposals = toolProposalSection(input.toolProposals ?? []);
   if (proposals) sections.push(proposals);
+  for (const gate of input.automationGates ?? []) if (gate.rows.length) sections.push(gate);
   const agentFiles = agentFilesSection(input.agentFiles ?? []);
   if (agentFiles) sections.push(agentFiles);
   const notices = noticesSection(input.notices ?? [], input.openSettings);

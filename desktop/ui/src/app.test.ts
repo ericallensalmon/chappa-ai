@@ -11,6 +11,8 @@ import { promptDialog, type CommandForm } from "./dialog";
 import { SourcesStore, type SourcesApi, type SourcesListing } from "./sources_store";
 import { fixture as sourceFixture, pr as prItem, source as sourceRow } from "./sources/test-utils";
 import { readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab } from "./nav_bar";
+import { fakeApi as fakeAutomationApi, gate as autoGate, run as autoRun } from "./automation/test-utils";
+import { RUNS_EMPTY } from "./automation/runs_view";
 
 /** A trust prompt listing `lines` as auto-start shell commands. */
 function promptOf(lines: string[]): ipc.TrustPromptData {
@@ -9306,11 +9308,12 @@ describe("App source views", () => {
     return { api, root, app, sources, actions };
   }
 
-  /** The view tabs the activity bar shows, in bar order. */
+  /** The source view tabs the activity bar shows, in bar order (the
+   *  Automation tab, which no source feeds, has its own tests). */
   const entries = (root: HTMLElement): string[] =>
     [...root.querySelectorAll<HTMLElement>(".chappa-activity-bar .chappa-nav-tab:not([hidden])")]
       .map((e) => e.dataset.tab!)
-      .filter((t) => t !== "projects");
+      .filter((t) => t !== "projects" && t !== "automation");
   const entry = (root: HTMLElement, view: string): HTMLButtonElement =>
     root.querySelector<HTMLButtonElement>(`.chappa-activity-bar .chappa-nav-tab[data-tab="${view}"]`)!;
   const idle = (root: HTMLElement): string[] => entries(root).filter((v) => entry(root, v).classList.contains("idle"));
@@ -9333,6 +9336,90 @@ describe("App source views", () => {
     // The views are no longer listed inside the project sidebar.
     expect(root.querySelector(".chappa-rail .chappa-nav-tab")).toBeNull();
     expect(entry(root, "projects").classList.contains("selected")).toBe(true);
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("the Automation tab: a page no source feeds before Projects, its gates in Needs you and its chip on Work rows, each opening the run", async () => {
+    const { api } = stubApi();
+    const sources = fakeSources({ sources: [sourceRow("fx", ALL)], hiddenViews: [] }, fixtureAnswers());
+    const waiting = autoRun("r1", {
+      item: { kind: "work-item", sourceId: "fx", key: "ABC-1", title: "Item", url: null },
+      state: "waiting-person",
+      currentStep: "publish",
+      gates: [autoGate("g1")],
+    });
+    const automation = fakeAutomationApi({ stopped: false, runs: [waiting] });
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new App({
+      root,
+      api,
+      settings: stubSettings().store,
+      confirm: async () => true,
+      sources: sources.store,
+      sourceActions: { actions: vi.fn(async () => [] as ipc.SourceActionDto[]), run: vi.fn(), openLink: vi.fn(async () => {}) },
+      automation,
+    });
+    await app.mount();
+    await FLUSH();
+    await FLUSH();
+    const order = [...root.querySelectorAll<HTMLElement>(".chappa-activity-bar .chappa-nav-tab")].map((e) => e.dataset.tab);
+    expect(order.slice(-2)).toEqual(["automation", "projects"]);
+    const tab = entry(root, "automation");
+    expect(tab.querySelector(".chappa-nav-label")?.textContent).toBe("Automation");
+    expect(tab.querySelector(".chappa-nav-badge")?.textContent).toBe("1");
+    expect(tab.title).toBe("Automation: 1 waiting on you");
+    tab.click();
+    const auto = page(root, "automation")!;
+    expect(auto.classList.contains("active")).toBe(true);
+    expect(tab.classList.contains("selected")).toBe(true);
+    expect([...auto.querySelectorAll<HTMLElement>(".chappa-auto-row")].map((r) => r.dataset.id)).toEqual(["r1"]);
+    // Needs you lists the gate under its run; it opens the run's page, and
+    // the arrows step back one level each: the list, then Needs you.
+    entry(root, "attention").click();
+    const needs = page(root, "attention")!;
+    expect(needs.querySelector('[data-section="automation-run:r1"]')).not.toBeNull();
+    const gateRow = needs.querySelector<HTMLElement>('.chappa-needs-row[data-kind="gate"]')!;
+    expect(gateRow.querySelector(".chappa-sv-title")?.textContent).toBe("Publish the draft pull request?");
+    gateRow.querySelector<HTMLButtonElement>(".chappa-sv-title")!.click();
+    expect(auto.classList.contains("active")).toBe(true);
+    expect(auto.querySelector<HTMLElement>(".chappa-auto-run")?.dataset.run).toBe("r1");
+    key(auto, { key: "Escape" });
+    expect(auto.querySelector(".chappa-auto-run")).toBeNull();
+    expect(auto.querySelector<HTMLButtonElement>(":scope > .chappa-sv-header > .chappa-back-arrow")?.getAttribute("aria-label")).toBe("Back to Needs you");
+    key(auto, { key: "Escape" });
+    expect(needs.classList.contains("active")).toBe(true);
+    // The Work row's chip names the current step and opens the same run.
+    entry(root, "work").click();
+    const work = page(root, "work")!;
+    const chip = work.querySelector<HTMLButtonElement>('.chappa-work-row[data-key="ABC-1"] .chappa-auto-chip')!;
+    expect(chip.textContent).toBe("⟳ Publish");
+    chip.click();
+    expect(auto.classList.contains("active")).toBe(true);
+    expect(auto.querySelector<HTMLElement>(".chappa-auto-run")?.dataset.run).toBe("r1");
+    // The gate resolved: it leaves Needs you and the tab's count.
+    automation.data = { stopped: false, runs: [{ ...waiting, state: "running", gates: [] }] };
+    automation.emit();
+    await FLUSH();
+    expect(tab.querySelector(".chappa-nav-badge")?.textContent).toBe("");
+    entry(root, "attention").click();
+    expect(needs.querySelector('.chappa-needs-row[data-kind="gate"]')).toBeNull();
+    panelDispose(app);
+    root.remove();
+  });
+
+  it("without an automation engine the Automation tab is quieter and says how runs appear", async () => {
+    const { root, app } = await mountedWithSources({ sources: [], hiddenViews: [] });
+    const tab = entry(root, "automation");
+    expect(tab.classList.contains("idle")).toBe(true);
+    expect(tab.title).toBe("Automation: no runs yet");
+    tab.click();
+    const auto = page(root, "automation")!;
+    expect(auto.querySelector(".chappa-sv-empty")?.textContent).toBe(RUNS_EMPTY);
+    expect(auto.querySelector<HTMLButtonElement>(".chappa-auto-stop")?.hidden).toBe(true);
+    entry(root, "projects").click();
+    expect(auto.classList.contains("active")).toBe(false);
     panelDispose(app);
     root.remove();
   });

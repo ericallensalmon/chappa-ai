@@ -102,6 +102,7 @@ import {
   type ViewLayout,
 } from "./view_layout";
 import { buildWorkModel, type WorkContribution, type WorkFilter, type WorkGroup, type WorkGroupId, type WorkModel, type WorkPrChip, type WorkRow } from "./work_model";
+import { automationChipEl, type AutomationRowLinks } from "../automation/row_chip";
 
 export interface WorkViewDeps extends SourceViewDeps {
   /** Open another view at an item (a PR chip → the PRs view); false when
@@ -114,6 +115,8 @@ export interface WorkViewDeps extends SourceViewDeps {
   /** "Start work from text…": the header button's action (reads the
    *  clipboard into the dialog). Absent: no button. */
   startFromText?: () => void;
+  /** The automation run an item's row links to (its chip). Absent: none. */
+  automation?: AutomationRowLinks;
 }
 
 export interface ItemProjectDeps {
@@ -971,7 +974,8 @@ export class WorkView {
     const meta = workMeta(row, now);
     const age = shortAge(row.lastTouchedUtc ?? row.created, now);
     const flow = workFlow(row);
-    const sig = JSON.stringify([row.key, row.title, row.statusChip, meta, row.labels, row.badges, row.prs, row.active, row.sourceLabel, row.banners, row.branches, row.reporter, age, flow, row.url]);
+    const run = this.deps.automation?.find("work", [{ sourceId: row.sourceId, key: row.key }, ...row.contributions]) ?? null;
+    const sig = JSON.stringify([row.key, row.title, row.statusChip, meta, row.labels, row.badges, row.prs, row.active, row.sourceLabel, row.banners, row.branches, row.reporter, age, flow, row.url, run]);
     if (sig === r.sig) return;
     r.sig = sig;
     r.dot.hidden = row.bannerTone === null;
@@ -990,6 +994,7 @@ export class WorkView {
     r.chips.textContent = "";
     for (const l of row.labels) r.chips.appendChild(chipEl({ text: l, tone: "muted" }));
     for (const b of row.badges) r.chips.appendChild(chipEl(b));
+    if (run && this.deps.automation) r.chips.appendChild(automationChipEl(run, this.deps.automation.open));
     r.status.textContent = "";
     if (row.statusChip) r.status.appendChild(chipEl(row.statusChip));
     r.flow.textContent = "";

@@ -1,6 +1,7 @@
 // The activity bar: a slim column on the window's far left with one tab per
-// cross-project view (Work, Needs you, PRs, Environment) and one for the
-// projects, plus a footer slot the app fills with Settings and the bell.
+// cross-project view (Work, Needs you, PRs, Environment), one per page that
+// no source feeds (Automation), and one for the projects, plus a footer
+// slot the app fills with Settings and the bell.
 //
 // The views span every open project, so they are not listed inside one
 // project's sidebar; the Projects tab is where the project sidebar lives.
@@ -12,9 +13,27 @@ import { isMac, shortcutLabel } from "./platform";
 import { navTabShortcut } from "./term/input";
 
 /** The tabs, in bar order. View tabs use the rail view names. */
-export const NAV_TABS = ["work", "attention", "prs", "environment", "projects"] as const;
+export const NAV_TABS = ["work", "attention", "prs", "environment", "automation", "projects"] as const;
 export type NavTab = (typeof NAV_TABS)[number];
-export type NavViewTab = Exclude<NavTab, "projects">;
+
+/** The tabs whose page no source feeds: the app registers a page for each
+ *  (it shows, hides and keeps its place like a view's), and their state
+ *  comes from that page, not from the sources listing. A new one joins by
+ *  adding its name here and to `NAV_TABS`. */
+export const NAV_PAGE_TABS = ["automation"] as const;
+export type NavPageTab = (typeof NAV_PAGE_TABS)[number];
+
+/** The tabs fed by sources (the rail views). */
+export type NavViewTab = Exclude<NavTab, "projects" | NavPageTab>;
+
+export function isNavPageTab(name: string): name is NavPageTab {
+  return (NAV_PAGE_TABS as readonly string[]).includes(name);
+}
+
+/** The tabs a Mod+digit press selects, by digit. A tab added later gets no
+ *  digit of its own, so the existing chords keep their tabs (and the
+ *  digits past these stay the terminal's). */
+export const NAV_SHORTCUT_TABS: readonly NavTab[] = ["work", "attention", "prs", "environment", "projects"];
 
 /** The short label under each icon. */
 export const NAV_LABELS: Record<NavTab, string> = {
@@ -22,6 +41,7 @@ export const NAV_LABELS: Record<NavTab, string> = {
   attention: "Needs you",
   prs: "PRs",
   environment: "Environment",
+  automation: "Automation",
   projects: "Projects",
 };
 
@@ -32,13 +52,14 @@ export function isNavTab(name: string): name is NavTab {
 /** The tab a Mod+digit press selects, or null. */
 export function navTabFor(e: KeyboardEvent): NavTab | null {
   const n = navTabShortcut(e);
-  return n === null ? null : (NAV_TABS[n - 1] ?? null);
+  return n === null ? null : (NAV_SHORTCUT_TABS[n - 1] ?? null);
 }
 
 /** The chord that selects `tab`, as this platform spells it (Cmd+digit on
- *  macOS, Ctrl+Shift+digit elsewhere). */
-export function navTabShortcutLabel(tab: NavTab): string {
-  const n = NAV_TABS.indexOf(tab) + 1;
+ *  macOS, Ctrl+Shift+digit elsewhere); null for a tab with no digit. */
+export function navTabShortcutLabel(tab: NavTab): string | null {
+  const n = NAV_SHORTCUT_TABS.indexOf(tab) + 1;
+  if (n === 0) return null;
   return shortcutLabel(isMac() ? `Mod+${n}` : `Mod+Shift+${n}`);
 }
 
@@ -121,6 +142,8 @@ const ICONS: Record<NavTab, string[]> = {
   attention: ["M8 1.75 A6.25 6.25 0 1 0 8 14.25 A6.25 6.25 0 1 0 8 1.75 Z", "M8 4.75 V8.75", "M8 11 V11.25"],
   // Two opposite arrows: a change offered and taken back for review.
   prs: ["M2.5 5 H12.5", "M10 2.5 L12.5 5 L10 7.5", "M13.5 11 H3.5", "M6 8.5 L3.5 11 L6 13.5"],
+  // Steps joined by a loop back: a flow that works itself.
+  automation: ["M2 8 H5.5", "M10.5 8 H14", "M5.5 5.5 H10.5 V10.5 H5.5 Z", "M12 8 V3.5 H4 V5.5"],
   // Three stacked servers.
   environment: ["M2.5 2 H13.5 V6 H2.5 Z", "M2.5 6 V10 H13.5 V6", "M2.5 10 V14 H13.5 V10", "M4.5 4 H5", "M4.5 8 H5", "M4.5 12 H5"],
   // A folder.
@@ -266,7 +289,8 @@ export class ActivityBar {
       badge.textContent = n > 0 ? (n > 99 ? "99+" : String(n)) : "";
       if (s.dot) dot.dataset.level = s.dot;
       else delete dot.dataset.level;
-      btn.title = `${s.title} (${navTabShortcutLabel(tab)})`;
+      const chord = navTabShortcutLabel(tab);
+      btn.title = chord ? `${s.title} (${chord})` : s.title;
       btn.setAttribute("aria-label", n > 0 ? `${NAV_LABELS[tab]}, ${n}` : s.dot ? `${NAV_LABELS[tab]}, ${s.dot === "bad" ? "alert" : "warning"}` : NAV_LABELS[tab]);
     }
     // The selected tab may have been hidden: keep one tab stop.

@@ -1482,6 +1482,14 @@ yaml::tests::from_value_does_not_guess_types_from_text
 shows the whole change: every path with binary files named, the patch paged, agent text as text
 shows the agent's message with its invisible characters made visible, first line only
 
+# The Automation tab and its gates in Needs you show what runs report (item
+# titles, asks, values, findings) only as text with invisible characters
+# made visible, and a run's item link opens only through its source's
+# trusted-host check.
+shows the ask and the item's title with their invisible characters made visible
+a run's ask, item, values and findings show their invisible characters made visible, as text
+the run page opens the item's link only through the source's trusted-host check
+
 # The home-folder warning: Cancel is the default, and only its Start anyway
 # lets the launch start there.
 warns with Choose folder / Start anyway / Cancel, Cancel first
