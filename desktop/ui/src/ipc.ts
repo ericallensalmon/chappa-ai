@@ -4265,3 +4265,125 @@ export function onAgentFilesChanged(handler: () => void): Promise<UnlistenFn> {
 export function onPushReviewsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("push-reviews-changed", () => handler());
 }
+
+// --- Project environments ----------------------------------------------------
+
+export interface EnvCommandDto {
+  field: string;
+  line: string;
+}
+
+export interface EnvNeedDto {
+  name: string;
+  /** Why the credential broker cannot serve it, null when it can. */
+  problem: string | null;
+}
+
+export interface EnvHookDto {
+  line: string;
+  when: string | null;
+  /** An agent prompt: shown, not run by the app. */
+  agent: boolean;
+}
+
+export interface EnvVerifyDto {
+  ok: boolean;
+  atUtc: string;
+  output: string;
+}
+
+export interface EnvDraftDto {
+  id: number;
+  title: string;
+  /** The proposed description, as YAML. */
+  body: string;
+  createdUtc: string;
+  /** Drafted against the description there is now. */
+  current: boolean;
+}
+
+export interface EnvironmentDto {
+  name: string;
+  kind: "local" | "shared" | "ephemeral";
+  origin: "file" | "overlay";
+  description: string | null;
+  commands: EnvCommandDto[];
+  ports: number[];
+  exclusive: boolean;
+  needs: EnvNeedDto[];
+  useGate: "none" | "person";
+  staleAfter: string | null;
+  verify: EnvHookDto | null;
+  draft: EnvHookDto | null;
+  derivedFrom: string[];
+  status: "fresh" | "stale" | "needs-you" | "verifying";
+  reasons: string[];
+  needsYou: string[];
+  verifiedUtc: string | null;
+  renewedBy: string | null;
+  lastVerify: EnvVerifyDto | null;
+  verifying: boolean;
+  heldBy: string[];
+  drafts: EnvDraftDto[];
+}
+
+export interface EnvOverlayDto {
+  path: string;
+  exists: boolean;
+  problem: string | null;
+  trusted: boolean;
+  hash: string | null;
+  lines: string[];
+  hooksRefusal: string | null;
+}
+
+export interface EnvironmentsDto {
+  projectId: number;
+  project: string;
+  environments: EnvironmentDto[];
+  problem: string | null;
+  untrusted: string | null;
+  hooksRefusal: string | null;
+  overlay: EnvOverlayDto;
+}
+
+export interface EnvWaitingDto {
+  projectId: number;
+  project: string;
+  environment: string | null;
+  why: string;
+  draftId: number | null;
+}
+
+export const PROJECT_ENVIRONMENTS_EVENT = "project-environments-changed";
+
+export function projectEnvironments(id: number): Promise<EnvironmentsDto> {
+  return call("project_environments", { id });
+}
+
+export function projectEnvironmentsWaiting(): Promise<EnvWaitingDto[]> {
+  return call("project_environments_waiting");
+}
+
+export function projectEnvironmentVerify(id: number, name: string): Promise<void> {
+  return call("project_environment_verify", { id, name });
+}
+
+export function projectEnvironmentMarkVerified(id: number, name: string): Promise<void> {
+  return call("project_environment_mark_verified", { id, name });
+}
+
+/** Apply (true) or set aside (false) a drafted update. */
+export function projectEnvironmentDraft(draftId: number, apply: boolean): Promise<void> {
+  return call("project_environment_draft", { draftId, apply });
+}
+
+/** Trust the overlay as shown (its hash), with the security key. */
+export function projectEnvironmentTrustOverlay(id: number, hash: string): Promise<void> {
+  return gatedCall("project_environment_trust_overlay", { id, hash });
+}
+
+/** `project-environments-changed`: anything shown about environments changed. */
+export function onProjectEnvironmentsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen(PROJECT_ENVIRONMENTS_EVENT, () => handler());
+}

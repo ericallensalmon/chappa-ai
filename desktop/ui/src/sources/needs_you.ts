@@ -45,6 +45,7 @@
 // rail.
 
 import { agentFilesSection, type AgentFilesRow } from "../agent_files";
+import { projectEnvironmentsSection, type ProjectEnvironmentRow } from "../project_environments";
 import { attentionText, type CardAttention } from "../dashboard";
 import { NOT_LOADED, shortReason, whereText } from "../file_problems";
 import type * as ipc from "../ipc";
@@ -100,7 +101,7 @@ export interface NeedsYouRow {
   /** Stable across polls: `term:…`, `work:<source>|<key>`, `pr:<id>`,
    *  `env:<source>|<component id>`, `att:<source>|<id>`. */
   id: string;
-  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles" | "notice" | "gate";
+  kind: "terminal" | "work" | "pr" | "environment" | "attention" | "broker" | "push" | "tools" | "agentFiles" | "projectEnvironment" | "notice" | "gate";
   /** Leads with the item or process name; markdown links stripped. */
   title: string;
   /** Before the title in its own column: a PR's number, an item's key. */
@@ -177,6 +178,9 @@ export interface NeedsYouInput {
   automationApprovals?: readonly AutomationApprovalRow[];
   /** Folders whose agent settings refused an agent's spawn. */
   agentFiles?: readonly AgentFilesRow[];
+  /** Project environments that wait for the person (a failed verify, a
+   *  proposed update, a credential the broker cannot serve). */
+  projectEnvironments?: readonly ProjectEnvironmentRow[];
   /** The active notices (only those asking the person to act are listed). */
   notices?: readonly ipc.NoticeDto[];
   /** The automation gates, one section per automation run that waits
@@ -601,6 +605,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   if (automations) sections.push(automations);
   const agentFiles = agentFilesSection(input.agentFiles ?? []);
   if (agentFiles) sections.push(agentFiles);
+  const environments = projectEnvironmentsSection(input.projectEnvironments ?? []);
+  if (environments) sections.push(environments);
   const notices = noticesSection(input.notices ?? [], input.openSettings);
   if (notices) sections.push(notices);
 

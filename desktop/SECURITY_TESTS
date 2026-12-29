@@ -1632,6 +1632,36 @@ a_hand_edit_cannot_switch_a_cap_off_and_a_bad_value_resets_only_itself
 the_keep_awake_hold_is_released_on_stop_and_on_exit_and_off_by_default
 every_automatic_action_in_a_sample_run_has_an_audit_record
 
+# Project environments: hooks run only under the project's trust (the
+# trust hash covers the section, the trust prompt lists every command it
+# names, the files those commands name must be the trusted ones) and an
+# overlay only under its own key-approved trust, never loosening the file;
+# an exclusive environment is used by one automation run at a time and a
+# stopped or parked run lets it go; a run waits while an environment is not
+# ready and asks before using one that needs the person; a proposed update
+# is written only when the person confirms it, never over a description
+# changed since, and carries trust only when it names the same commands; a
+# credential the broker cannot serve holds the environment for the person;
+# agents are given credential names, never more.
+the_trust_hash_covers_the_environments_section
+an_overlay_adds_and_replaces_but_never_loosens_the_file
+the_context_text_names_credentials_and_never_more
+two_automation_runs_never_use_an_exclusive_environment_at_once
+a_stopped_run_releases_its_exclusive_environment
+a_parked_run_releases_its_exclusive_environment
+an_environment_that_is_not_ready_holds_the_visit_and_launches_nothing
+a_step_naming_an_environment_the_project_does_not_describe_fails_and_launches_nothing
+using_an_environment_that_needs_the_person_asks_before_the_run_first_uses_it
+a_failed_verify_makes_the_environment_stale_and_its_proposed_update_waits_unapplied
+a_set_aside_update_is_never_written
+an_update_drafted_against_an_older_description_is_not_applied
+an_update_that_names_other_commands_does_not_carry_trust
+hooks_do_not_run_while_the_project_or_their_files_are_not_trusted
+the_trust_prompt_lists_every_command_an_environment_names_exactly
+a_hooks_files_must_be_the_ones_trusted
+an_overlay_holds_only_environments_and_its_hash_covers_its_files
+a_credential_the_broker_cannot_serve_marks_the_environment_as_needing_you
+
 [ui]
 # The automation diagram (what a person reads before approving an
 # automation) shows definition text only as text, invisible characters made
@@ -2013,6 +2043,14 @@ a supported source cannot be pointed at a public plain-http address, and a priva
 # and a write of another setting keeps them.
 a hand edit cannot switch a cap off, and a bad value resets only itself
 survive a whole-settings write of another setting
+
+# Project environments in a project's settings: a proposed update is
+# applied only on Apply, nothing is offered to run from an untrusted file,
+# the overlay is trusted only as shown, and hook text stays text.
+applies a proposed update only when the person clicks Apply
+runs nothing from an untrusted file and offers no verify there
+trusts the overlay with the hash that was shown, and never while it has a problem
+writes text from hooks as text, never as markup
 
 [node]
 gh missing gives an empty list and one clear error

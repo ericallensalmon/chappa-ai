@@ -18,7 +18,7 @@ pub const PARK: &str = "park";
 /// The names a values table may set, with what each one picks. A step's
 /// effective values are these and nothing else, so a misspelt name is an
 /// error rather than a value nobody reads.
-pub const VALUE_NAMES: [(&str, &str); 7] = [
+pub const VALUE_NAMES: [(&str, &str); 8] = [
     (
         "skill",
         "text placed at the head of an agent step's prompt, for example a slash command the tool understands",
@@ -29,6 +29,10 @@ pub const VALUE_NAMES: [(&str, &str); 7] = [
     ("batching", "how incoming feedback is grouped into one round"),
     ("address_to", "who posted comments are addressed to"),
     ("prompt_add", "text added to the end of an agent step's prompt"),
+    (
+        "env",
+        "the project environment the step works in; an exclusive one is used by one automation run at a time",
+    ),
 ];
 
 /// Whether `name` is one of [`VALUE_NAMES`].

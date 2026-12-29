@@ -113,6 +113,21 @@ pub struct Project {
     /// disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processes: Option<IndexMap<String, ProcessDef>>,
+    /// What the app knows about each of the project's environments (when it
+    /// was last verified, the hashes of the files it was derived from, how
+    /// its last verify went), by environment name. Kept here and never in
+    /// the project file. Absent until there is something to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_state: Option<BTreeMap<String, crate::environments::EnvState>>,
+    /// The digest of the files the environments' commands name, as they
+    /// were when the person last trusted the project: a hook runs only
+    /// while its files are still those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_environment_scripts: Option<String>,
+    /// The trust hash of the personal environment overlay the person last
+    /// trusted for this project (its text and the files its commands name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_environment_overlay: Option<String>,
     /// The project's agent records (durable rows; see `records.rs`), in
     /// creation order. Absent from the file while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -367,6 +382,9 @@ impl ProjectStore {
             secret_scan: None,
             trusted_scan_config: None,
             processes: None,
+            environment_state: None,
+            trusted_environment_scripts: None,
+            trusted_environment_overlay: None,
             agents: Vec::new(),
             terminals: Vec::new(),
             jobs: Vec::new(),
@@ -410,6 +428,81 @@ impl ProjectStore {
     /// during this run.
     pub fn last_written(&self, id: u32) -> Option<&str> {
         self.written.get(&id).map(String::as_str)
+    }
+
+    /// What is kept about environment `name` of project `id`.
+    pub fn environment_state(&self, id: u32, name: &str) -> Option<crate::environments::EnvState> {
+        self.get(id)
+            .and_then(|p| p.environment_state.as_ref())
+            .and_then(|m| m.get(name))
+            .cloned()
+    }
+
+    /// Keep `state` for environment `name` of project `id` (`None` forgets
+    /// it). Written only when it changes.
+    pub fn set_environment_state(
+        &mut self,
+        id: u32,
+        name: &str,
+        state: Option<crate::environments::EnvState>,
+    ) -> Result<(), String> {
+        self.writable()?;
+        let project = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("no such project: {id}"))?;
+        let map = project.environment_state.get_or_insert_with(BTreeMap::new);
+        let changed = match state {
+            Some(s) => map.insert(name.to_owned(), s.clone()).as_ref() != Some(&s),
+            None => map.remove(name).is_some(),
+        };
+        if map.is_empty() {
+            project.environment_state = None;
+        }
+        if changed {
+            self.save()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Record the digest of the files the environments' commands name, as
+    /// trusted (`None`: forget it).
+    pub fn set_trusted_environment_scripts(
+        &mut self,
+        id: u32,
+        digest: Option<String>,
+    ) -> Result<(), String> {
+        let project = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("no such project: {id}"))?;
+        if project.trusted_environment_scripts == digest {
+            return Ok(());
+        }
+        project.trusted_environment_scripts = digest;
+        self.save()
+    }
+
+    /// Record the trust hash of the environment overlay the person trusted
+    /// (`None`: forget it).
+    pub fn set_trusted_environment_overlay(
+        &mut self,
+        id: u32,
+        hash: Option<String>,
+    ) -> Result<(), String> {
+        let project = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("no such project: {id}"))?;
+        if project.trusted_environment_overlay == hash {
+            return Ok(());
+        }
+        project.trusted_environment_overlay = hash;
+        self.save()
     }
 
     pub fn set_trusted_scan_config(&mut self, id: u32, text: Option<String>) -> Result<(), String> {

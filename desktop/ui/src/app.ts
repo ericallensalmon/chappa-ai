@@ -60,6 +60,7 @@ import {
   resolveLevel,
   type Level,
 } from "./notifications";
+import { IPC_ENVIRONMENTS_API, type ProjectEnvironmentRow } from "./project_environments";
 import * as ipc from "./ipc";
 import { realBrokerApi } from "./broker_api";
 import type { AddSourceDeps } from "./add_source_page";
@@ -1880,6 +1881,8 @@ export class App {
   private automationAsks: ipc.AutomationProposalAskDto[] = [];
   /** Folders whose agent settings refused an agent's spawn. */
   private agentFilesAsks: ipc.AgentFilesAskDto[] = [];
+  /** Project environments that wait for the person. */
+  private environmentsWaiting: ipc.EnvWaitingDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
   private dashboardPrev: PagePrev = null;
   // --- the source views -------------------------------------------
@@ -4629,6 +4632,13 @@ export class App {
     // files the same way the New agent launch does.
     setAgentFilesAsker((folder, contained) => this.askAgentFiles(folder, contained));
     void this.refreshAgentFilesAsks();
+    // A project environment was verified, went stale, or has an update
+    // proposed: Needs you and an open project's settings read it again.
+    on<unknown>(ipc.PROJECT_ENVIRONMENTS_EVENT, () => {
+      void this.refreshEnvironmentsWaiting();
+      this.editPane?.reloadEnvironments();
+    });
+    void this.refreshEnvironmentsWaiting();
     // Rust held a quit because jobs run in panes here: ask.
     on<ipc.QuitBlockedDto>(ipc.QUIT_BLOCKED_EVENT, (p) => void this.askQuit(p));
     // A run learned its provider session: keep it on the record's newest
@@ -8213,6 +8223,24 @@ export class App {
     this.renderNeedsYou();
   }
 
+  /** Read the project environments waiting for the person and repaint
+   *  Needs you. */
+  private async refreshEnvironmentsWaiting(): Promise<void> {
+    try {
+      this.environmentsWaiting = (await ipc.projectEnvironmentsWaiting()) ?? [];
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private environmentRows(): ProjectEnvironmentRow[] {
+    return this.environmentsWaiting.map((waiting) => ({
+      waiting,
+      open: () => this.openEditPane(waiting.projectId),
+    }));
+  }
+
   private agentFilesRows(): AgentFilesRow[] {
     return this.agentFilesAsks.map((ask) => {
       const entry = this.entries.get(ask.processId);
@@ -9953,6 +9981,7 @@ export class App {
       toolProposals: this.toolProposalRows(),
       automationApprovals: this.automationApprovalRows(),
       agentFiles: this.agentFilesRows(),
+      projectEnvironments: this.environmentRows(),
       notices: this.activeNotices(),
       openSettings: (page) => this.openSettings(page),
       automationGates: gateSections(loadedRuns(this.automationLoad), this.now()),
@@ -10748,6 +10777,8 @@ export class App {
         setLevel: (pid, level) => this.setProjectLevel(pid, level),
         setIdentity: (pid, initials, color) => this.setProjectIdentityApply(pid, initials, color),
         openProject: (pid) => this.openProject(pid),
+        // Read through the backend only in the app itself.
+        environments: ipc.inTauri() ? { ...IPC_ENVIRONMENTS_API, say: (text) => this.showToast(text, "warn") } : undefined,
       });
     }
     this.editPane.open(id);
