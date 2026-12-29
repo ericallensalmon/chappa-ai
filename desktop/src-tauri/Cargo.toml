@@ -48,16 +48,14 @@ stack-core = { path = "../stack-core" }
 person-gate = { path = "../person-gate" }
 # The credential broker: policy, decisions, transports, the audit log.
 broker = { path = "../broker" }
-# Automation definitions: parse, validate, dry run, and the canonical
-# document an approval binds to.
-automation = { path = "../automation" }
 forge = { path = "../forge" }
 # Contained agents: the container plan, the gateway's app side, the
 # stand-ins.
 contain = { path = "../contain" }
 # The optional change reviewer: its prompt, its verdict and its request.
 reviewer = { path = "../reviewer" }
-# Automation definitions: what the engine follows, routes by and hashes.
+# Automation definitions: what the engine follows, routes by and hashes,
+# and the canonical document an approval binds to.
 automation = { path = "../automation" }
 # A project's `broker:` section is kept as written until the broker parses
 # it. Already in the dependency tree.
