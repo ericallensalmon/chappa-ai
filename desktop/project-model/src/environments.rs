@@ -1101,6 +1101,27 @@ preview:
         assert!(text.contains("  check: npm test"));
         assert!(text.contains("credentials (by name, served by the app's broker): cloud"));
         assert!(text.contains("using it asks the person first"));
+        // Nothing beyond the described fields: every line is one of them,
+        // and no credential is written as anything but its name.
+        const LINES: [&str; 10] = [
+            "- ",
+            "  build: ",
+            "  check: ",
+            "  run: ",
+            "  up: ",
+            "  down: ",
+            "  ports: ",
+            "  exclusive: ",
+            "  credentials (by name, served by the app's broker): ",
+            "  using it asks the person first",
+        ];
+        for line in text.lines() {
+            assert!(
+                LINES.iter().any(|p| line.starts_with(p)),
+                "an undescribed line: {line}"
+            );
+        }
+        assert!(!text.contains(CREDENTIAL_PREFIX));
     }
 
     #[test]
