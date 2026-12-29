@@ -706,6 +706,7 @@ impl EnvService {
                         target: Some(&target),
                         title: Some(title),
                         body,
+                        payload: None,
                     },
                     now,
                 )
