@@ -56,7 +56,7 @@ impl Endpoint {
         &self.0
     }
 
-    fn declared(path: &str, what: &str) -> Result<Self, ManifestError> {
+    pub(crate) fn declared(path: &str, what: &str) -> Result<Self, ManifestError> {
         validate_endpoint_path(path)
             .map_err(|why| ManifestError::Invalid(format!("{what}: {why}")))?;
         Ok(Endpoint(path.to_owned()))
@@ -321,6 +321,10 @@ pub struct Manifest {
     /// forward now (`{ports: [..]}`). Read-only, so not part of the trust
     /// hash; only a trusted source is ever asked.
     pub gateway_ports: Option<Endpoint>,
+    /// The forge writes it declares (see [`super::writes`]): a closed list
+    /// of operations, each through a credential broker service. Part of
+    /// what the user trusts.
+    pub writes: super::writes::Writes,
 }
 
 /// One `itemActions` entry: always an `endpoint` action (an agent or a
@@ -520,6 +524,7 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
         owner_updates: optional("ownerUpdates")?,
         notices: optional("notices")?,
         gateway_ports: optional("gatewayPorts")?,
+        writes: super::writes::parse_writes(obj.get("writes"))?,
         issue_keys: parse_issue_keys(obj.get("issueKeys"), &link_hosts)?,
         link_hosts,
     })
@@ -983,7 +988,8 @@ fn sorted_item_actions(manifest: &Manifest) -> Vec<&ItemAction> {
 /// with exactly those keys in that order and no whitespace, plus
 /// `"itemActions":[…sorted by id]` after `views` when the source offers
 /// any, then `"ownerUpdates":"<path>"` when it asks to be sent owner rows,
-/// then `"issueKeys":{"pattern":…,"url":…}` when it links issue keys
+/// then `"issueKeys":{"pattern":…,"url":…}` when it links issue keys,
+/// then `"notices"` and `"writes"` (see [`super::writes::canonical_writes`])
 /// (each left out otherwise, so a source without them keeps the hash it was
 /// trusted under). Built by hand rather than through a map so the key order
 /// cannot depend on how `serde_json` was compiled.
@@ -1043,8 +1049,12 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         Some(path) => format!(",\"notices\":{}", Value::String(path.path().to_owned())),
         None => String::new(),
     };
+    // Writing to a forge in the person's name: declaring a write, moving
+    // it, or sending it through another broker service asks again. Left out
+    // when it declares none, so every hash trusted before keeps its form.
+    let writes = super::writes::canonical_writes(&manifest.writes);
     format!(
-        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}{}}}",
+        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}{}{}}}",
         Value::String(manifest.id.clone()),
         list(&hosts),
         list(&roots),
@@ -1052,7 +1062,8 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         item_actions,
         owner_updates,
         issue_keys,
-        notices
+        notices,
+        writes
     )
 }
 
@@ -1138,6 +1149,7 @@ pub fn trust_summary(manifest: &Manifest) -> TrustSummary {
                     }
                 })
             })
+            .chain(super::writes::summaries(&manifest.writes))
             .collect(),
         files: Vec::new(),
         hold: None,

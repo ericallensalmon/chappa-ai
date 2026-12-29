@@ -134,6 +134,97 @@ carries nothing there. The services list says `networkHost` and
 certificate authority of your own per service (rather than the system's)
 is not offered.
 
+### Writing to a forge
+
+A source that reads a forge can also open a pull request (draft or
+ready), post review comments and reply in a thread. These are the only
+writes the app knows: there is no merge, and a review is always a
+comment, never an approval. Each is a fixed endpoint in the manifest,
+under `writes`, naming the credential broker service its forge call goes
+through:
+
+```json
+"writes": [
+  { "op": "open-pr", "path": "/api/writes/open-pr", "mutates": true, "service": "forge" },
+  { "op": "review-comments", "path": "/api/writes/review-comments", "mutates": true, "service": "forge" },
+  { "op": "reply", "path": "/api/writes/reply", "mutates": true, "service": "forge" }
+]
+```
+
+The writes are part of what the person trusts: the prompt lists each one
+and its service, and declaring a write, moving it or naming another
+service asks again. An entry with an `op` the app does not know, or not
+marked `mutates: true`, is never callable; one that names no service, or
+a service the source does not declare under its `needs`, is refused at
+every call. An attached source has no link to the broker, so its writes
+are refused too.
+
+What the app holds a write to, before anything is sent:
+
+- only the person at the app asks for one; an agent cannot, and holds no
+  forge credential;
+- it first asks the source for the preview (`preview: true`; the source
+  changes nothing for it) and shows its title, the forge call and the text
+  exactly as posted;
+- the call itself goes only with `confirmed: true`, and only when the
+  person confirmed that preview of exactly this write, shown just now;
+- the comment kind label and the addressee are added by the app, to every
+  comment (`[question] @alice ...`): the source posts the text it is given.
+
+The request is `POST <path>` with `X-Chappa-Actor` and
+`{op, write, preview | confirmed}` (`WriteRequest` in `types.ts`). A source
+refuses an actor other than `human:...` (403 `people-only`) and a call
+without `confirmed: true` (409 `not-confirmed`), checks the write again,
+and sends the forge call through the app's link to the named service
+(see [Calling a service through the broker](#calling-a-service-through-the-broker)),
+never with a login or token of its own. A source that reads through the
+person's command-line login does not write with it. The service's rules
+decide each call and the broker's audit log records it; while the forge
+limits requests the write waits for the source's hold to end, like a read
+(up to 15 s, then 429 `rate-limited`: nothing was posted). A 503 is "may or
+may not have been posted" and is never retried.
+
+The rules the service needs, allowing exactly these calls and denying any
+merge (a deny wins over any allow in its layer, so a broad rule cannot let
+a merge through). Adding allow rules to a service is a loosening, which
+asks for your security key. For a GitHub service (base
+`https://api.github.com`, or `https://<host>/api/v3`):
+
+```yaml
+      rules:
+        - allow: POST /repos/{owner}/{repo}/pulls
+        - allow: GET /repos/{owner}/{repo}/pulls/{id:number}
+        - allow: POST /repos/{owner}/{repo}/pulls/{id:number}/comments
+        - allow: POST /repos/{owner}/{repo}/pulls/{id:number}/comments/{comment:number}/replies
+        - allow: POST /repos/{owner}/{repo}/issues/{id:number}/comments
+        - deny: PUT /repos/{owner}/{repo}/pulls/{id:number}/merge
+        - deny: POST /repos/{owner}/{repo}/merges
+        - deny: POST /repos/{owner}/{repo}/pulls/{id:number}/reviews
+        - deny: POST /graphql
+```
+
+For a Forgejo or Gitea service (base the server's address):
+
+```yaml
+      rules:
+        - allow: GET /api/v1/*
+        - allow: POST /api/v1/repos/{owner}/{repo}/pulls
+        - allow: POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/reviews
+        - allow: POST /api/v1/repos/{owner}/{repo}/issues/{id:number}/comments
+        - deny: POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/merge
+        - deny: POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/reviews/{review:number}
+```
+
+On Forgejo and Gitea line comments, and replies in a line thread, are a
+review: the review call says in its body whether it approves, which a rule
+does not read. The shipped source only ever sends comment reviews, and each
+one is in the audit log. GitHub line comments and replies have calls of
+their own, so a GitHub service denies reviews outright.
+
+The one older write, the GitHub source's "Re-run failed jobs", is the
+exception: it runs with `gh`'s login, as a person's confirmed click only,
+never automatically.
+
 ### A smaller trust folder
 
 In a large repository the whole folder can be over the cap (20,000 files
@@ -1286,6 +1377,29 @@ processes:
       needs: [child_process]   # it runs `gh`
 ```
 
+To open pull requests, post review comments and reply from the app, give
+it a credential broker service for the GitHub API with its own token (set
+in **Settings ▸ Credentials**), the write rules of
+[Writing to a forge](#writing-to-a-forge), and name it: the writes never
+use `gh`'s login, and `gh` never sees the link.
+
+```yaml
+broker:
+  services:
+    github-writes:
+      http: { base: "https://api.github.com", auth: token }
+      rules:
+        - allow: POST /repos/{owner}/{repo}/pulls
+        # ... the rest of the GitHub write rules
+processes:
+  github-source:
+    command: [node, sources/github/index.mjs]
+    env:
+      CHAPPA_GITHUB_WRITE_SERVICE: github-writes
+    source:
+      needs: [child_process, "service:github-writes"]
+```
+
 What it serves:
 
 - `GET /api/prs`: open PRs you wrote (role `mine`) plus the ones merged
@@ -1323,7 +1437,8 @@ What it serves:
   jobs" (`mutates`, with a question): the source runs it only with
   `confirmed: true` and an `X-Chappa-Actor` of `human:…`, and only for a
   row it listed as failed in its last answer; the run id comes from that
-  row, never from the request. A repository or branch name is checked or
+  row, never from the request (it uses `gh`'s login, the one write that
+  does; see [Writing to a forge](#writing-to-a-forge)). A repository or branch name is checked or
   percent-encoded before it becomes part of a `gh api` path, so no name
   can point gh at another endpoint. The runs are asked for only once the
   Environment view is polled, on their own clock
@@ -1461,6 +1576,7 @@ of the service:
 | `CHAPPA_FORGEJO_CONFIG` | without a service: another settings file (name it in `fs_read:` too) |
 | `CHAPPA_FORGEJO_REFRESH_SECONDS` | the least time between two fetches (120) |
 | `CHAPPA_FORGEJO_TIMEOUT_SECONDS` | how long one answer may take (20) |
+| `CHAPPA_FORGEJO_WRITES` | `1`: declare the writes (open a pull request, review comments, replies) through the forge's broker service, whose rules must allow them (see [Writing to a forge](#writing-to-a-forge)); never from a settings file |
 
 What it serves:
 

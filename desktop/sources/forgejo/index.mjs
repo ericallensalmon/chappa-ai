@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // A chappa source for a self-hosted Forgejo or Gitea server: open issues
 // (the Work view) and open pull requests (the PRs view), read over the REST
-// API. It changes nothing on the server and starts no program.
+// API. It starts no program, and changes nothing on the server unless its
+// writes are turned on (CHAPPA_FORGEJO_WRITES), and then only through the
+// broker, for the person, confirmed after a preview.
 //
 // The access token stays in the app's keychain: the source declares the
 // credential broker service of the forge (`service:<name>` under its
@@ -37,6 +39,11 @@
 //   CHAPPA_FORGEJO_REFRESH_SECONDS  minimum seconds between fetches
 //                                   (default 120), however often the app polls
 //   CHAPPA_FORGEJO_TIMEOUT_SECONDS  how long one request may take (default 20)
+//   CHAPPA_FORGEJO_WRITES           `1`: declare the writes (open a pull
+//                                   request, review comments, replies), sent
+//                                   through the same broker service; its
+//                                   rules must allow them (see writes.mjs).
+//                                   Never without a service
 // No packages; one line per request on stderr.
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -46,6 +53,7 @@ import { ApiError, createClient } from "./api.mjs";
 import { clock, limitText } from "./limits.mjs";
 import { linkFromEnv, listServices, pickService, serviceBase } from "./link.mjs";
 import { closesIssues, issueKey, linkOf, toPr, toWorkItem } from "./map.mjs";
+import { serveWrite, writeEndpoints, writeOpOf } from "./writes.mjs";
 
 const VERSION = "0.1.0";
 const CAP_PER_LIST = 100;
@@ -109,6 +117,9 @@ let config = null;
 let configError = null;
 try { config = await setup(); } catch (e) { configError = e.message; }
 const client = config && createClient(config, { timeoutMs, onLimit: () => retryLater() });
+// Writes go only through the forge's broker service, never with a token
+// from the settings file.
+const writeService = process.env.CHAPPA_FORGEJO_WRITES === "1" && config?.link && client ? config.service : null;
 
 /** Through the broker this process never holds the access token. From the
  *  settings file the token never leaves it but in the one header api.mjs
@@ -150,6 +161,7 @@ const MANIFEST = {
   notices: "/api/notices",
   linkHosts: config ? [config.server.host] : [],
   roots: [],
+  ...(writeService ? { writes: writeEndpoints(writeService) } : {}),
 };
 
 const TOKEN_FILE = config?.token
@@ -470,6 +482,21 @@ async function handleAction(req, res) {
   return send(res, 200, { message: "Refreshing" });
 }
 
+/**
+ * Open a pull request, post review comments or reply in a thread through
+ * the forge's broker service (see writes.mjs): only for the person, only
+ * confirmed after its preview, waiting out a rate-limit hold as reads do.
+ */
+async function handleWrite(req, res, op) {
+  const body = await readJson(req);
+  const { status, body: answer } = await serveWrite({
+    op, headers: req.headers, body, forge: "forgejo", label: config.server.host,
+    link: { addr: link.addr, secret: link.secret }, service: writeService, hold: client.hold, timeoutMs, onLimit: retryLater,
+  });
+  if (status === 200 && body.preview !== true) maybeRefresh(true);
+  return send(res, status, answer);
+}
+
 async function route(req, res, url) {
   const p = url.pathname;
   const get = req.method === "GET";
@@ -484,6 +511,8 @@ async function route(req, res, url) {
   if (get && p === "/api/work") return send(res, 200, await served("work"));
   if (get && p === "/api/notices") return send(res, 200, { notices: notices() });
   if (req.method === "POST" && p === "/api/actions") return handleAction(req, res);
+  const op = req.method === "POST" ? writeOpOf(p) : null;
+  if (op && writeService) return handleWrite(req, res, op);
   return fail(res, 404, "not-found", `No route for ${req.method} ${p}`);
 }
 

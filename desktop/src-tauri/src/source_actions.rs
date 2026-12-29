@@ -1621,6 +1621,134 @@ pub fn set_source_prompt_policy(
     Ok(sources.listing())
 }
 
+// ---- forge writes --------------------------------------------------------
+
+/// The previews of forge writes the app asked for, waiting for their
+/// confirmation (see [`crate::sources::writes::Previews`]).
+fn write_previews() -> &'static crate::sources::writes::Previews {
+    static PREVIEWS: std::sync::OnceLock<crate::sources::writes::Previews> =
+        std::sync::OnceLock::new();
+    PREVIEWS.get_or_init(Default::default)
+}
+
+/// The source's `{kind, message}` refusal, or its status.
+fn refusal_text(reply: &crate::sources::client::PostReply) -> String {
+    reply.body["message"]
+        .as_str()
+        .map(|m| m.chars().take(500).collect())
+        .unwrap_or_else(|| format!("the source answered {}", reply.status))
+}
+
+/// Ask `source_id` for the preview of `write` (its declared write endpoint,
+/// `preview: true`, never `confirmed`): the title, the forge call and the
+/// text exactly as it would be posted, with the kind label and addressee
+/// the app added. The source changes nothing for it. The preview is kept
+/// for the one confirmed call [`run_write`] may make of exactly this write.
+pub fn preview_write(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    write: crate::sources::writes::ForgeWrite,
+    addressing: &crate::sources::writes::Addressing,
+) -> Result<crate::sources::writes::WritePreview, String> {
+    use crate::sources::writes::Confirmation;
+    use crate::sources::writes::{compose, digest, gate, parse_preview_reply, request_body};
+    let write = compose(write, addressing)?;
+    let expected = digest(source_id, &write);
+    let (writes, services) = deps.sources.write_target(source_id)?;
+    let endpoint = gate(
+        &writes,
+        write.op(),
+        caller,
+        &services,
+        Confirmation::Preview,
+        &expected,
+        false,
+    )?;
+    let reply = deps.sources.post_write(
+        source_id,
+        &endpoint.path,
+        &request_body(&write, false),
+        caller,
+    )?;
+    if reply.status != 200 {
+        return Err(refusal_text(&reply));
+    }
+    let shown = parse_preview_reply(&reply.body, expected.clone())?;
+    write_previews().keep(&expected, Instant::now());
+    Ok(shown)
+}
+
+/// Post `write` through `source_id`'s declared write endpoint, for the
+/// person who confirmed the preview whose digest is `confirmed`. Refused
+/// before anything is sent for an agent, for an operation the source does
+/// not declare (or declares without a broker service it also declares
+/// under its `needs`), without a confirmation, or with one of anything but
+/// exactly this write as the app previewed it. The source sends the forge
+/// call through that broker service, whose rules decide it and whose audit
+/// log records it, and holds it while the forge limits requests. `503` is
+/// "may or may not have happened" and is never retried.
+pub fn run_write(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    write: crate::sources::writes::ForgeWrite,
+    addressing: &crate::sources::writes::Addressing,
+    confirmed: Option<&str>,
+) -> Result<ActionOutcome, String> {
+    use crate::sources::writes::{compose, digest, gate, request_body, Confirmation};
+    let write = compose(write, addressing)?;
+    let expected = digest(source_id, &write);
+    let (writes, services) = deps.sources.write_target(source_id)?;
+    // A kept preview is used up only by a confirmation naming exactly this
+    // write; any other confirmation leaves it for the right one.
+    let shown =
+        confirmed == Some(expected.as_str()) && write_previews().take(&expected, Instant::now());
+    let endpoint = gate(
+        &writes,
+        write.op(),
+        caller,
+        &services,
+        Confirmation::Call(confirmed),
+        &expected,
+        shown,
+    )?;
+    let info = deps.sources.info(source_id)?;
+    if let Some(why) = untrusted_stack_refusal(&deps.projects, &info, true) {
+        return Err(why);
+    }
+    let reply = deps.sources.post_write(
+        source_id,
+        &endpoint.path,
+        &request_body(&write, true),
+        caller,
+    )?;
+    journal_endpoint(
+        deps,
+        &info,
+        &actor_for(&info),
+        &format!(
+            "write `{}` for {} through `{}` → {}",
+            write.op().as_str(),
+            caller.header_value(),
+            endpoint.service.as_deref().unwrap_or(""),
+            reply.status
+        ),
+    );
+    match reply.status {
+        200 => {
+            deps.sources.refresh_soon(source_id);
+            Ok(ActionOutcome::Done {
+                message: reply.body["message"].as_str().map(str::to_owned),
+            })
+        }
+        503 => Ok(ActionOutcome::Uncertain {
+            message: UNCERTAIN_MESSAGE.into(),
+        }),
+        _ => Err(refusal_text(&reply)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

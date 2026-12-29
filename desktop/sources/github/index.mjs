@@ -20,6 +20,14 @@
 //                                   Environment view shows (owner/repo, comma
 //                                   or space separated), before the ones of
 //                                   my open PRs and assigned issues
+//   CHAPPA_GITHUB_WRITE_SERVICE     the credential broker service (declared
+//                                   as `service:<name>` under the source's
+//                                   needs) that opening pull requests,
+//                                   review comments and replies go through;
+//                                   without it the source declares no writes.
+//                                   Writes never use gh's login: the token
+//                                   for them is the broker's (see
+//                                   ../lib/writes.mjs)
 // When GitHub refuses requests for its rate limits, nothing more is asked
 // until the time it names (see ../lib/limits.mjs), and the views say so.
 // No packages; one line per request on stderr.
@@ -31,6 +39,7 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isValidChallenge, proof } from "../lib/identity.mjs";
 import { clock, createHold, limitOf, limitText, splitIncluded } from "../lib/limits.mjs";
+import { serveWrite, writeEndpoints, writeLinkFromEnv, writeOpOf } from "../lib/writes.mjs";
 import { ISSUES_SEARCH, SEARCH_ISSUES, SEARCH_PRS, VIEWER, searches } from "./queries.mjs";
 import { RECENT_DAYS, toPr } from "./buckets.mjs";
 import { toWorkItem } from "./issues.mjs";
@@ -47,8 +56,18 @@ const addr = process.env.CHAPPA_SOURCE_ADDR;
 const token = process.env.CHAPPA_SOURCE_TOKEN;
 // Read once, then gone from the environment every child process inherits
 // (`gh` and anything else this source starts never sees the token).
+let writeLink = null;
+let writeLinkError = null;
+try { writeLink = writeLinkFromEnv(process.env); } catch (e) { writeLinkError = e.message; }
 delete process.env.CHAPPA_SOURCE_ADDR;
 delete process.env.CHAPPA_SOURCE_TOKEN;
+// The link's secret is this process's alone: gh never sees it.
+delete process.env.CHAPPA_BROKER_ADDR;
+delete process.env.CHAPPA_BROKER_SECRET;
+const writeServiceName = (process.env.CHAPPA_GITHUB_WRITE_SERVICE ?? "").trim();
+// Writes are declared only with a service to send them through and the
+// app's link to it; the app refuses any other write.
+const writeService = writeLink && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(writeServiceName) ? writeServiceName : null;
 // gh runs from this source's own folder and is found by an absolute path,
 // never by its bare name: the app starts a source in the project folder,
 // and on Windows a bare name is looked up in the working directory before
@@ -89,6 +108,7 @@ const MANIFEST = {
   notices: "/api/notices",
   linkHosts: ["github.com"],
   roots: [],
+  ...(writeService ? { writes: writeEndpoints(writeService) } : {}),
 };
 
 // ---- gh ----------------------------------------------------------------
@@ -664,6 +684,22 @@ async function handleAction(req, res) {
   return send(res, 200, { message: "Refreshing" });
 }
 
+/**
+ * Open a pull request, post review comments or reply in a thread, through
+ * the broker service named in the manifest (see ../lib/writes.mjs): only
+ * for the person, only confirmed after its preview, waiting out a
+ * rate-limit hold as reads do.
+ */
+async function handleWrite(req, res, op) {
+  const body = await readJson(req);
+  const { status, body: answer } = await serveWrite({
+    op, headers: req.headers, body, forge: "github", label: "GitHub",
+    link: writeLink, service: writeService, hold, onLimit: retryLater,
+  });
+  if (status === 200 && body.preview !== true) maybeRefresh(true);
+  return send(res, status, answer);
+}
+
 async function route(req, res, url) {
   const p = url.pathname;
   const get = req.method === "GET";
@@ -679,6 +715,8 @@ async function route(req, res, url) {
   if (get && p === "/api/env") return send(res, 200, await servedCi());
   if (get && p === "/api/notices") return send(res, 200, { notices: notices() });
   if (req.method === "POST" && p === "/api/actions") return handleAction(req, res);
+  const op = req.method === "POST" ? writeOpOf(p) : null;
+  if (op && writeService) return handleWrite(req, res, op);
   return fail(res, 404, "not-found", `No route for ${req.method} ${p}`);
 }
 
@@ -691,6 +729,7 @@ const server = createServer((req, res) => {
 });
 
 server.listen(Number(m[2]), host, () => {
+  if (writeLinkError) console.error(writeLinkError);
   console.error(`github source listening on ${addr}`);
   maybeRefresh(); // warm the cache so the first poll is quick
 });

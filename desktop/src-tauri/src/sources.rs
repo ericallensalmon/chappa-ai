@@ -64,6 +64,7 @@ pub mod shipped;
 pub mod start_exit;
 pub mod store;
 pub mod verdicts;
+pub mod writes;
 
 use issue_keys::IssueKeys;
 use start_exit::{exit_text, failed_start};
@@ -3953,6 +3954,42 @@ impl Sources {
             } => (addr.clone(), *proof_key),
             Origin::Attached { addr, .. } => (addr.clone(), None),
         })
+    }
+
+    /// What a forge write of `source_id` is judged against: its trusted
+    /// manifest's writes and the broker services its launch declares (none
+    /// for an attached source, which has no link to the broker, or for one
+    /// whose folder changed since it was trusted).
+    pub fn write_target(&self, source_id: &str) -> Result<(writes::Writes, Vec<String>), String> {
+        let inner = self.lock();
+        let state = Self::trusted_state(&inner, source_id)?;
+        let manifest = state.manifest.as_ref().expect("trusted implies a manifest");
+        let services = match (&state.origin, &state.launch_content) {
+            (Origin::Launched { .. }, Some(content)) if !state.folder_changed => content.services(),
+            _ => Vec::new(),
+        };
+        Ok((manifest.writes.clone(), services))
+    }
+
+    /// `POST <path>` of one of the trusted source's declared writes, with
+    /// who asked ([`ACTOR_HEADER`]). Only [`crate::source_actions`] calls
+    /// it, after the write's gate.
+    pub fn post_write(
+        &self,
+        source_id: &str,
+        path: &Endpoint,
+        body: &Value,
+        actor: &CallActor,
+    ) -> Result<PostReply, String> {
+        let (mut client, manifest) = self.client_for(source_id)?;
+        // The path must still be one the trusted manifest declares.
+        if !manifest.writes.endpoints.iter().any(|e| e.path == *path) {
+            return Err("that write is not one the source declares".into());
+        }
+        let who = actor.header_value();
+        client
+            .post(path, &[(ACTOR_HEADER, who.as_str())], body)
+            .map_err(|e| e.to_string())
     }
 
     pub fn call_endpoint(

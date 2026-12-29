@@ -72,6 +72,10 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../../../sources/forgejo/map.mjs"),
     ),
     (
+        "forgejo/writes.mjs",
+        include_str!("../../../sources/forgejo/writes.mjs"),
+    ),
+    (
         "github/buckets.mjs",
         include_str!("../../../sources/github/buckets.mjs"),
     ),
@@ -98,6 +102,10 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "lib/limits.mjs",
         include_str!("../../../sources/lib/limits.mjs"),
+    ),
+    (
+        "lib/writes.mjs",
+        include_str!("../../../sources/lib/writes.mjs"),
     ),
 ];
 

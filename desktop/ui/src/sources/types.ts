@@ -632,6 +632,74 @@ export interface Manifest {
    *  `url` holds `{key}` once, after a host from `linkHosts`. A bad entry
    *  makes the manifest unusable. */
   issueKeys?: { pattern: string; url: string };
+  /** Forge writes, each at its own path: only these three operations exist
+   *  (no merge). Each names the credential broker service (declared under
+   *  the source's `needs` as `service:<name>`) its forge call goes through;
+   *  the app refuses one that names none. Part of what the user trusts. */
+  writes?: WriteEndpoint[];
+}
+
+/** The forge writes the app knows. */
+export type WriteOp = "open-pr" | "review-comments" | "reply";
+
+/** One `writes` entry of a manifest. */
+export interface WriteEndpoint {
+  op: WriteOp;
+  path: string;
+  mutates: true;
+  service: string;
+}
+
+/** A line of a pull request's diff, on its old (`left`) or new (`right`) side. */
+export interface LineComment {
+  path: string;
+  line: number;
+  side: "left" | "right";
+  body: string;
+}
+
+/** What one write does. Comment text already carries the kind label and
+ *  the addressee the app added (`[question] @alice ...`). */
+export type ForgeWrite =
+  | { op: "open-pr"; repo: string; head: string; base: string; title: string; body: string; draft: boolean }
+  | { op: "review-comments"; repo: string; number: number; body: string | null; comments: LineComment[] }
+  | {
+      op: "reply";
+      repo: string;
+      number: number;
+      thread:
+        | { kind: "line"; commentId: number | null; path: string; line: number; side: "left" | "right" }
+        | { kind: "conversation" };
+      body: string;
+    };
+
+type WithoutOp<T> = T extends unknown ? Omit<T, "op"> : never;
+
+/** `POST {writes[].path}` (with `X-Chappa-Actor`): the preview first
+ *  (`preview: true`, which changes nothing), then the call the person
+ *  confirmed (`confirmed: true`). A source refuses any actor but
+ *  `human:...` (403 `people-only`) and an unconfirmed call (409
+ *  `not-confirmed`). */
+export interface WriteRequest {
+  op: WriteOp;
+  write: WithoutOp<ForgeWrite>;
+  preview?: true;
+  confirmed?: true;
+}
+
+/** The answer to a preview: one-line title, the forge call(s), the text posted. */
+export interface WritePreviewAnswer {
+  preview: { title: string; call: string; text: string };
+}
+
+/** The answer to a posted write (200). A refusal is `{kind, message}`:
+ *  `rate-limited` (429, nothing posted, with `retryUtc`), `broker-refused`
+ *  (403), `forge-refused` (502), `uncertain` (503, may or may not have
+ *  been posted; never retried). */
+export interface WriteDone {
+  message: string;
+  /** The number the forge gave a new pull request. */
+  number?: number;
 }
 
 /** One input of an endpoint action: a choice, several choices, one line of
