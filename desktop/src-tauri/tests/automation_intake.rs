@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use app_lib::automation_engine::intake::{
-    incoming, item_version, IntakeConfig, IntakeOutcome, Prefs, Rule, RunNow, Window, GAP_MS, LATE_DELAYED,
-    LATE_MISSED,
+    incoming, item_version, IntakeConfig, IntakeOutcome, Prefs, Rule, RunNow, Window, GAP_MS,
+    LATE_DELAYED, LATE_MISSED,
 };
 use app_lib::automation_engine::{
     builtin_outcome, Admission, Admit, AdmitRequest, AgentBinding, AgentLaunch, AgentLauncher,
@@ -194,10 +194,16 @@ fn the_same_item_version_never_starts_two_automation_runs_and_a_changed_version_
     let engine = w.engine(Prefs::default());
     let id = &started(&engine, "Fix the login");
     // The same version again, before and after its run finished.
-    assert_eq!(take(&engine, "Fix the login"), [IntakeOutcome::Same(id.clone())]);
+    assert_eq!(
+        take(&engine, "Fix the login"),
+        [IntakeOutcome::Same(id.clone())]
+    );
     engine.tick().unwrap();
     assert_eq!(run_of(&engine, id).state, "done");
-    assert_eq!(take(&engine, "Fix the login"), [IntakeOutcome::Same(id.clone())]);
+    assert_eq!(
+        take(&engine, "Fix the login"),
+        [IntakeOutcome::Same(id.clone())]
+    );
     assert_eq!(engine.runs().unwrap().runs.len(), 1);
     assert_eq!(w.ran(), 1);
     // A changed item is a new version: its own run.
@@ -280,7 +286,10 @@ fn a_window_holds_a_run_until_it_opens_and_then_releases_it() {
     assert_eq!(w.ran(), 0);
     let run = run_of(&engine, &id);
     assert_eq!(run.state, "queued");
-    assert_eq!(run.delay.as_ref().unwrap().window.as_deref(), Some(window.text().as_str()));
+    assert_eq!(
+        run.delay.as_ref().unwrap().window.as_deref(),
+        Some(window.text().as_str())
+    );
     // Inside the window it goes.
     engine.pin_clock(2 * HOUR + 2 * MIN, 0);
     engine.tick().unwrap();
@@ -309,7 +318,10 @@ fn a_run_whose_window_passed_while_it_was_held_waits_for_the_next_opening() {
     let until = run.delay.unwrap().until_utc.unwrap();
     let next = window.next_open(engine.now(), 0);
     assert_eq!(until, iso(next));
-    assert!(next > engine.now() + 18 * HOUR, "the next opening is tomorrow's");
+    assert!(
+        next > engine.now() + 18 * HOUR,
+        "the next opening is tomorrow's"
+    );
 }
 
 /// A run held for a window that opens and closes inside `[t0, t1]`.
@@ -337,8 +349,11 @@ fn a_heartbeat_gap_across_a_window_gives_a_missed_notice_with_its_times() {
     assert_eq!(notices.len(), 1, "{notices:?}");
     let n = &notices[0];
     assert_eq!((n.gap, n.cause.as_str()), (gap, "slept"));
-    assert_eq!((n.from_utc.as_str(), n.to_utc.as_str()), (iso(t0).as_str(), iso(t1).as_str()));
-    assert_eq!(n.missed, [id.clone()]);
+    assert_eq!(
+        (n.from_utc.as_str(), n.to_utc.as_str()),
+        (iso(t0).as_str(), iso(t1).as_str())
+    );
+    assert_eq!(n.missed, [id.as_str()]);
     assert!(n.delayed.is_empty());
     assert_eq!(n.missed_windows, 1);
     let (opens, closes) = window.occurrences(t0, t1, 0)[0];
@@ -418,8 +433,11 @@ fn a_clean_exit_reads_as_closed_and_an_ending_without_one_as_stopped() {
         let n = &notices[0];
         assert_eq!(n.cause, if clean { "closed" } else { "stopped" });
         assert_eq!(n.from_utc, iso(if clean { then + MIN } else { then }));
-        assert_eq!(n.delayed, [id.clone()]);
-        assert_eq!(run_of(&engine, &id).delay.unwrap().late.unwrap().kind, LATE_DELAYED);
+        assert_eq!(n.delayed, [id.as_str()]);
+        assert_eq!(
+            run_of(&engine, &id).delay.unwrap().late.unwrap().kind,
+            LATE_DELAYED
+        );
     }
 }
 
@@ -437,7 +455,10 @@ fn a_person_starts_an_automation_on_an_item_now_whatever_its_window() {
     let inc = incoming(SOURCE, MANIFEST, "work", &row, engine.now()).unwrap();
     let options = engine.start_options(&inc).unwrap();
     assert_eq!(options.len(), 1);
-    assert_eq!((options[0].id.as_str(), options[0].label.as_str()), (ID, "Triage"));
+    assert_eq!(
+        (options[0].id.as_str(), options[0].label.as_str()),
+        (ID, "Triage")
+    );
     let id = engine.start_item(&inc, ID).unwrap();
     // A second start while it is under way is refused.
     assert!(engine.start_item(&inc, ID).is_err());

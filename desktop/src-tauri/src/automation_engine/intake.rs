@@ -65,9 +65,7 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{
-    insert_new_run, iso, Core, Engine, StartRun, ENGINE_ACTOR, PERSON_ACTOR, RUNS_SHOWN,
-};
+use super::{insert_new_run, iso, Core, Engine, StartRun, ENGINE_ACTOR, PERSON_ACTOR, RUNS_SHOWN};
 use crate::automation_runs::{self as store, Audit, DraftRow, ItemRef, NewDraft, RunRow, RunState};
 use crate::coordination::{now_ms, CoordError, Result};
 
@@ -527,7 +525,9 @@ pub fn parse_intake(text: &str) -> std::result::Result<IntakeConfig, String> {
     let top = v.as_mapping().ok_or("the intake file must be a map")?;
     only_keys(top, &["intake", "automations"], "the intake file")?;
     if let Some(rules) = top.get("intake").filter(|r| !r.is_null()) {
-        let rules = rules.as_sequence().ok_or("intake: must be a list of rules")?;
+        let rules = rules
+            .as_sequence()
+            .ok_or("intake: must be a list of rules")?;
         if rules.len() > RULES_MAX {
             return Err(format!("intake: more than {RULES_MAX} rules"));
         }
@@ -583,21 +583,18 @@ pub fn parse_intake(text: &str) -> std::result::Result<IntakeConfig, String> {
         for (k, body) in all.iter() {
             let path = format!("automations.{}", k.as_str().unwrap_or("?"));
             let id = name_at(Some(k), &path)?;
-            let m = body
-                .as_mapping()
-                .ok_or(format!("{path}: must be a map"))?;
+            let m = body.as_mapping().ok_or(format!("{path}: must be a map"))?;
             only_keys(m, &["window", "rerun"], &path)?;
             let window = match m.get("window") {
                 None | Some(Y::Null) => None,
                 Some(w) => Some(Window::parse(
-                    w.as_str().ok_or(format!("{path}.window: write it as 22:00-06:00"))?,
+                    w.as_str()
+                        .ok_or(format!("{path}.window: write it as 22:00-06:00"))?,
                 )?),
             };
             let rerun = match m.get("rerun") {
                 None | Some(Y::Null) => false,
-                Some(b) => b
-                    .as_bool()
-                    .ok_or(format!("{path}.rerun: true or false"))?,
+                Some(b) => b.as_bool().ok_or(format!("{path}.rerun: true or false"))?,
             };
             out.prefs.insert(id, Prefs { window, rerun });
         }
@@ -940,7 +937,9 @@ pub fn origin_run(run: &RunRow) -> Option<OriginRun> {
     Some(OriginRun {
         run_id: run.id.clone(),
         delegate: run.executor.strip_prefix("delegate:")?.to_owned(),
-        branch: run.run_facts["run.branch"].as_str().map(|b| bare(b).to_owned()),
+        branch: run.run_facts["run.branch"]
+            .as_str()
+            .map(|b| bare(b).to_owned()),
         repo: run.item_facts["item.repo"].as_str().map(str::to_owned),
     })
 }
@@ -1328,7 +1327,11 @@ impl Core {
         Ok(true)
     }
 
-    pub(super) fn intake_start(&self, req: StartRun, policy: &StartPolicy) -> Result<IntakeOutcome> {
+    pub(super) fn intake_start(
+        &self,
+        req: StartRun,
+        policy: &StartPolicy,
+    ) -> Result<IntakeOutcome> {
         let now = self.clock.now();
         let (mut run, at, kind) = self.prepare_run(req, now)?;
         let offset = self.clock.offset(now);
@@ -1579,7 +1582,9 @@ impl Engine {
                 };
                 match core.intake_start(req, &policy) {
                     Ok(o) => out.push(o),
-                    Err(err) => log::debug!("[automation] {id} not started for {}: {err}", inc.item.key),
+                    Err(err) => {
+                        log::debug!("[automation] {id} not started for {}: {err}", inc.item.key)
+                    }
                 }
             }
         }
@@ -1627,8 +1632,8 @@ impl Engine {
             .approvals
             .approved(automation_id)
             .map_err(CoordError::Forbidden)?;
-        let trigger = manual_trigger(&approved.automation, inc.trigger, &inc.facts)
-            .ok_or_else(|| {
+        let trigger =
+            manual_trigger(&approved.automation, inc.trigger, &inc.facts).ok_or_else(|| {
                 CoordError::Invalid(format!("no entry of `{automation_id}` takes this item"))
             })?;
         let req = StartRun {
@@ -1699,7 +1704,13 @@ impl Engine {
     }
 
     /// Leave a draft on a run, made against the run's item version.
-    pub fn add_draft(&self, run_id: &str, kind: &str, title: Option<&str>, body: &str) -> Result<i64> {
+    pub fn add_draft(
+        &self,
+        run_id: &str,
+        kind: &str,
+        title: Option<&str>,
+        body: &str,
+    ) -> Result<i64> {
         let core = self.core()?;
         let now = self.clock.now();
         let _guard = core.lock();
@@ -1729,8 +1740,14 @@ impl Engine {
         core.tx(|tx| {
             let d = store::load_draft(tx, id)?
                 .ok_or_else(|| CoordError::NotFound(format!("no draft {id}")))?;
-            if matches!(d.status.as_str(), store::DRAFT_POSTED | store::DRAFT_DISCARDED) {
-                return Err(CoordError::Invalid(format!("that draft was already {}", d.status)));
+            if matches!(
+                d.status.as_str(),
+                store::DRAFT_POSTED | store::DRAFT_DISCARDED
+            ) {
+                return Err(CoordError::Invalid(format!(
+                    "that draft was already {}",
+                    d.status
+                )));
             }
             if d.status == store::DRAFT_STALE && !confirm_stale {
                 return Err(CoordError::Invalid(
@@ -1752,9 +1769,12 @@ pub fn install_app(app: &tauri::AppHandle, config_dir: &std::path::Path) {
     engine.set_intake_file(config_dir.join(INTAKE_DIR).join(INTAKE_FILE));
     let sources = app.state::<crate::sources::Sources>();
     sources.set_payload_listener(Arc::new(move |heard: &crate::sources::Heard| {
-        if let Err(err) =
-            engine.intake_payload(&heard.source_id, &heard.manifest_id, &heard.view, &heard.payload)
-        {
+        if let Err(err) = engine.intake_payload(
+            &heard.source_id,
+            &heard.manifest_id,
+            &heard.view,
+            &heard.payload,
+        ) {
             log::debug!("[automation] intake: {err}");
         }
     }));
@@ -1810,7 +1830,9 @@ pub async fn automation_start(
     let sources = sources.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let inc = item_of(&sources, &source_id, &view, &key, engine.now())?;
-        engine.start_item(&inc, &automation_id).map_err(String::from)
+        engine
+            .start_item(&inc, &automation_id)
+            .map_err(String::from)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1880,9 +1902,13 @@ mod tests {
     #[test]
     fn a_source_version_wins_and_a_fingerprint_follows_the_fields_that_say_it_changed() {
         let row = json!({"key": "W-1", "title": "a", "labels": ["x", "y"], "assignedToMe": true});
-        let same_labels_other_order = json!({"key": "W-1", "title": "a", "labels": ["y", "x"], "assignedToMe": false});
+        let same_labels_other_order =
+            json!({"key": "W-1", "title": "a", "labels": ["y", "x"], "assignedToMe": false});
         let retitled = json!({"key": "W-1", "title": "b", "labels": ["x", "y"]});
-        assert_eq!(item_version("work", &row), item_version("work", &same_labels_other_order));
+        assert_eq!(
+            item_version("work", &row),
+            item_version("work", &same_labels_other_order)
+        );
         assert_ne!(item_version("work", &row), item_version("work", &retitled));
         assert!(item_version("work", &row).starts_with("fp:"));
         let versioned = json!({"key": "W-1", "title": "a", "version": "abc123"});
@@ -1900,7 +1926,10 @@ mod tests {
         assert_eq!(inc.item.key, "github:o/r:#4");
         assert_eq!(inc.item.url, None);
         assert_eq!(inc.facts.get("pr.head"), Some(&FactValue::text("feat")));
-        assert_eq!(inc.facts.get("origin.delegated"), Some(&FactValue::Flag(false)));
+        assert_eq!(
+            inc.facts.get("origin.delegated"),
+            Some(&FactValue::Flag(false))
+        );
     }
 
     #[test]
@@ -1911,7 +1940,10 @@ mod tests {
             branch: Some("auto/r1".into()),
             repo: Some("o/r".into()),
         }];
-        assert_eq!(origin_of(Some("o/r"), Some("auto/r1"), &runs).map(|r| r.run_id.as_str()), Some("r1"));
+        assert_eq!(
+            origin_of(Some("o/r"), Some("auto/r1"), &runs).map(|r| r.run_id.as_str()),
+            Some("r1")
+        );
         // The same branch name on another repository is not that work.
         assert!(origin_of(Some("other/r"), Some("auto/r1"), &runs).is_none());
         assert!(origin_of(Some("o/r"), Some("auto/r2"), &runs).is_none());
@@ -1931,26 +1963,48 @@ mod tests {
     #[test]
     fn the_same_version_is_one_run_and_a_changed_one_starts_or_waits_for_the_person() {
         let done = [prior("a", "v1", RunState::Done)];
-        assert_eq!(decide(&done, "v1", false, false), Decision::Same("a".into()));
+        assert_eq!(
+            decide(&done, "v1", false, false),
+            Decision::Same("a".into())
+        );
         assert_eq!(
             decide(&done, "v2", false, false),
-            Decision::Start { supersede: vec![], stale: vec![], offer_after: None }
+            Decision::Start {
+                supersede: vec![],
+                stale: vec![],
+                offer_after: None
+            }
         );
         let live = [prior("a", "v1", RunState::Running)];
         assert_eq!(
             decide(&live, "v2", false, false),
-            Decision::Start { supersede: vec![], stale: vec![], offer_after: Some("a".into()) }
+            Decision::Start {
+                supersede: vec![],
+                stale: vec![],
+                offer_after: Some("a".into())
+            }
         );
         assert_eq!(
             decide(&live, "v2", true, false),
-            Decision::Start { supersede: vec!["a".into()], stale: vec![], offer_after: None }
+            Decision::Start {
+                supersede: vec!["a".into()],
+                stale: vec![],
+                offer_after: None
+            }
         );
-        assert!(matches!(decide(&live, "v2", false, true), Decision::Refuse(_)));
+        assert!(matches!(
+            decide(&live, "v2", false, true),
+            Decision::Refuse(_)
+        ));
         let mut drafted = prior("a", "v1", RunState::Done);
         drafted.open_drafts = 1;
         assert_eq!(
             decide(&[drafted], "v2", false, false),
-            Decision::Start { supersede: vec![], stale: vec!["a".into()], offer_after: Some("a".into()) }
+            Decision::Start {
+                supersede: vec![],
+                stale: vec!["a".into()],
+                offer_after: Some("a".into())
+            }
         );
     }
 
@@ -1961,10 +2015,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.rules.len(), 1);
-        assert_eq!(cfg.prefs_of("review").window, Some(Window { from: 22 * 60, to: 6 * 60 }));
+        assert_eq!(
+            cfg.prefs_of("review").window,
+            Some(Window {
+                from: 22 * 60,
+                to: 6 * 60
+            })
+        );
         assert!(cfg.prefs_of("review").rerun);
         assert!(parse_intake("intake:\n  - automation: a\n    on: manual\n").is_err());
-        assert!(parse_intake("intake:\n  - automation: a\n    on: pr\n    when: { visits: 1 }\n").is_err());
+        assert!(
+            parse_intake("intake:\n  - automation: a\n    on: pr\n    when: { visits: 1 }\n")
+                .is_err()
+        );
         assert!(parse_intake("intake:\n  - automation: a\n    on: pr\n    gate: none\n").is_err());
         assert!(parse_intake("").unwrap().rules.is_empty());
     }
