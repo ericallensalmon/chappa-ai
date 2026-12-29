@@ -38,10 +38,10 @@
 //! # Seams
 //!
 //! What the engine does not decide itself is behind a trait, so later
-//! features plug in without changing the loop: [`Activation`] (whether an
-//! automation is approved to run; this build approves none), [`Admission`]
-//! (limits: whether a visit may start now), [`Roles`] (role to agent tool),
-//! [`ScriptRunner`] (built-in actions and commands) and [`AgentLauncher`]
+//! features plug in without changing the loop: [`Approvals`] (whether an
+//! automation is approved to run, as which definition, and which agent tool
+//! plays each role; this build approves none), [`Admission`] (limits:
+//! whether a visit may start now), [`ScriptRunner`] (built-in actions and commands) and [`AgentLauncher`]
 //! (the app's one agent launch path, with every gate it applies).
 
 use std::collections::{BTreeMap, VecDeque};
@@ -97,10 +97,26 @@ const PERSON_ACTOR: &str = "person";
 
 // ---- seams --------------------------------------------------------------------
 
-/// Whether an automation, as exactly this definition, may run.
-pub trait Activation: Send + Sync {
-    /// `Ok` when automation `id` with content hash `hash` is approved.
-    fn check(&self, id: &str, hash: &str) -> std::result::Result<(), String>;
+/// An automation as the person approved it: the definition, its content
+/// hash, the bytes approved, and the agent tools its roles and named tools
+/// launch.
+#[derive(Debug, Clone)]
+pub struct Approved {
+    pub id: String,
+    pub automation: Automation,
+    pub hash: String,
+    pub bytes: Vec<u8>,
+    /// Role name to agent tool id.
+    pub roles: BTreeMap<String, u32>,
+    /// A `tool` value a step may name, to agent tool id.
+    pub tools: BTreeMap<String, u32>,
+}
+
+/// Whether an automation may run, asked again before every visit.
+pub trait Approvals: Send + Sync {
+    /// `Ok` only while what is stored now is what the person approved and
+    /// the approval still stands; `Err` says why not.
+    fn approved(&self, id: &str) -> std::result::Result<Approved, String>;
 }
 
 /// What the limits say about starting a visit now.
@@ -123,11 +139,6 @@ pub struct AdmitRequest<'a> {
 /// The limits on starting visits.
 pub trait Admission: Send + Sync {
     fn admit(&self, req: &AdmitRequest<'_>) -> Admit;
-}
-
-/// The person's mapping of roles to agent tools.
-pub trait Roles: Send + Sync {
-    fn tool_for(&self, role: &str) -> Option<u32>;
 }
 
 /// An agent to launch for a visit.
@@ -162,8 +173,6 @@ pub trait AgentLauncher: Send + Sync {
     fn running(&self, process_id: u32) -> bool;
     /// Stop that row's program, keeping its row and record.
     fn stop(&self, process_id: u32);
-    /// The enabled agent tool named `name`.
-    fn tool_named(&self, name: &str) -> Option<u32>;
 }
 
 /// A script step to run.
@@ -218,9 +227,8 @@ pub struct Parts {
     pub store: Coordination,
     pub launcher: Arc<dyn AgentLauncher>,
     pub scripts: Arc<dyn ScriptRunner>,
-    pub activation: Arc<dyn Activation>,
+    pub approvals: Arc<dyn Approvals>,
     pub admission: Arc<dyn Admission>,
-    pub roles: Arc<dyn Roles>,
     /// Called after any change a person would see.
     pub notify: Arc<dyn Fn() + Send + Sync>,
     pub retry_backoff_ms: i64,
@@ -231,8 +239,8 @@ pub struct Parts {
 /// A run to start.
 #[derive(Debug, Clone)]
 pub struct StartRun {
+    /// The automation; its definition is the approved one.
     pub automation_id: String,
-    pub definition: Automation,
     pub trigger: Trigger,
     pub item: ItemRef,
     /// The item's facts (item facts only).
@@ -395,9 +403,8 @@ struct Core {
     store: Coordination,
     launcher: Arc<dyn AgentLauncher>,
     scripts: Arc<dyn ScriptRunner>,
-    activation: Arc<dyn Activation>,
+    approvals: Arc<dyn Approvals>,
     admission: Arc<dyn Admission>,
-    roles: Arc<dyn Roles>,
     notify: Arc<dyn Fn() + Send + Sync>,
     retry_backoff_ms: i64,
     /// Every engine transition, report and action runs under this lock, so
@@ -426,9 +433,8 @@ impl Engine {
             store: parts.store,
             launcher: parts.launcher,
             scripts: parts.scripts,
-            activation: parts.activation,
+            approvals: parts.approvals,
             admission: parts.admission,
-            roles: parts.roles,
             notify: parts.notify,
             retry_backoff_ms: parts.retry_backoff_ms.max(0),
             lock: Mutex::new(()),
@@ -1229,12 +1235,10 @@ impl Core {
         let Some(step) = a.steps.get(&v.step) else {
             return self.fail(run, v, "the automation has no such step", false);
         };
-        if let Err(why) = self
-            .activation
-            .check(&run.automation_id, &run.automation_hash)
-        {
-            return self.park(run, &format!("not continued: {why}"));
-        }
+        let approved = match self.approval_of(&run) {
+            Ok(approved) => approved,
+            Err(why) => return self.park(run, &format!("not continued: {why}")),
+        };
         if visits.len() >= VISIT_LIMIT {
             return self.park(
                 run,
@@ -1307,18 +1311,21 @@ impl Core {
             StepKind::Agent => {
                 let named = values.get("tool");
                 let tool = match named {
-                    Some(name) => self.launcher.tool_named(name),
-                    None => step.role.as_deref().and_then(|r| run.roles.get(r).copied()),
+                    Some(name) => approved.tools.get(name).copied(),
+                    None => step
+                        .role
+                        .as_deref()
+                        .and_then(|r| approved.roles.get(r).copied()),
                 };
                 match (tool, named) {
                     (Some(t), _) => Some(t),
                     (None, Some(name)) => {
-                        let why = format!("there is no enabled agent tool named `{name}`");
+                        let why = format!("the approval maps no agent tool to `{name}`");
                         return self.fail(run, v, &why, false);
                     }
                     (None, None) => {
                         let why = format!(
-                            "the role `{}` is not mapped to an agent tool",
+                            "the approval maps no agent tool to the role `{}`",
                             step.role.as_deref().unwrap_or("")
                         );
                         return self.fail(run, v, &why, false);
@@ -1514,8 +1521,33 @@ impl Core {
         Ok(true)
     }
 
+    /// The approval a run goes on under: the automation must still be
+    /// approved, as the very definition the run started with.
+    fn approval_of(&self, run: &RunRow) -> std::result::Result<Approved, String> {
+        let approved = self.approvals.approved(&run.automation_id)?;
+        if approved.hash != run.automation_hash {
+            return Err(
+                "the automation was changed or approved again after this run started".into(),
+            );
+        }
+        Ok(approved)
+    }
+
     fn start_run(&self, req: StartRun) -> Result<String> {
-        let problems = automation::validate(&req.definition);
+        let approved = self
+            .approvals
+            .approved(&req.automation_id)
+            .map_err(CoordError::Forbidden)?;
+        let definition = &approved.automation;
+        // The hash recorded on the run is the approved one; it must be the
+        // definition's own, or the stored copy could not be checked later.
+        if automation::content_hash(definition) != approved.hash {
+            return Err(CoordError::Forbidden(format!(
+                "the approval of `{}` does not match its definition",
+                req.automation_id
+            )));
+        }
+        let problems = automation::validate(definition);
         if automation::validate::has_errors(&problems) {
             return Err(CoordError::Invalid(format!(
                 "the automation `{}` has problems; validate it first",
@@ -1535,26 +1567,16 @@ impl Core {
                 )));
             }
         }
-        let hash = automation::content_hash(&req.definition);
-        self.activation
-            .check(&req.automation_id, &hash)
-            .map_err(CoordError::Forbidden)?;
-        let Some((_, entry)) = entry_for(&req.definition, req.trigger, &req.facts) else {
+        let Some((_, entry)) = entry_for(definition, req.trigger, &req.facts) else {
             return Err(CoordError::Invalid(format!(
                 "no entry of `{}` takes this item",
                 req.automation_id
             )));
         };
         let at = entry.at.clone();
-        let mut roles = BTreeMap::new();
-        for step in req.definition.steps.values() {
-            if let Some(role) = &step.role {
-                if let Some(tool) = self.roles.tool_for(role) {
-                    roles.insert(role.clone(), tool);
-                }
-            }
-        }
-        let definition = String::from_utf8(automation::canonical_bytes(&req.definition))
+        let roles = approved.roles.clone();
+        let label = definition.label.clone();
+        let definition = String::from_utf8(automation::canonical_bytes(definition))
             .map_err(|e| CoordError::Internal(e.to_string()))?;
         let id = crate::control_http::random_hex(16)
             .map_err(|e| CoordError::Internal(format!("cannot name the run: {e}")))?;
@@ -1562,8 +1584,8 @@ impl Core {
         let run = RunRow {
             id: id.clone(),
             automation_id: req.automation_id.clone(),
-            automation_label: req.definition.label.clone(),
-            automation_hash: hash,
+            automation_label: label,
+            automation_hash: approved.hash.clone(),
             definition,
             roles,
             trigger: req.trigger.as_str().into(),
@@ -1594,7 +1616,7 @@ impl Core {
                     step: &at,
                     visit: 1,
                     attempt: 1,
-                    kind: kind_of(&req.definition, &at),
+                    kind: kind_of(&approved.automation, &at),
                     not_before: None,
                 },
                 now,
@@ -1915,10 +1937,10 @@ impl Core {
 
 /// Approves nothing: an automation runs only once the person approved it
 /// with the security key, and this build has no such approval yet.
-pub struct NoActivation;
+pub struct NoApprovals;
 
-impl Activation for NoActivation {
-    fn check(&self, _: &str, _: &str) -> std::result::Result<(), String> {
+impl Approvals for NoApprovals {
+    fn approved(&self, _: &str) -> std::result::Result<Approved, String> {
         Err("an automation runs only once the person has approved it with the security key, and this build cannot approve one yet".into())
     }
 }
@@ -1929,15 +1951,6 @@ pub struct NoLimits;
 impl Admission for NoLimits {
     fn admit(&self, _: &AdmitRequest<'_>) -> Admit {
         Admit::Go
-    }
-}
-
-/// No role is mapped yet; a step names its tool with the `tool` value.
-pub struct NoRoles;
-
-impl Roles for NoRoles {
-    fn tool_for(&self, _: &str) -> Option<u32> {
-        None
     }
 }
 
@@ -2046,14 +2059,6 @@ impl AgentLauncher for AppLauncher {
             .registry
             .stop_terminal(process_id, false, crate::registry::AfterStop::Keep);
     }
-
-    fn tool_named(&self, name: &str) -> Option<u32> {
-        self.tools
-            .list()
-            .into_iter()
-            .find(|t| t.enabled && t.name == name)
-            .map(|t| t.id)
-    }
 }
 
 /// Install the engine into the app and start its loop. Errors are logged:
@@ -2079,9 +2084,8 @@ pub fn install_app(app: &tauri::AppHandle) {
             app: Some(app.clone()),
         }),
         scripts: Arc::new(BuiltinScripts),
-        activation: Arc::new(NoActivation),
+        approvals: Arc::new(NoApprovals),
         admission: Arc::new(NoLimits),
-        roles: Arc::new(NoRoles),
         notify: Arc::new(move || {
             let _ = notify_app.emit(AUTOMATION_RUNS_EVENT, ());
         }),

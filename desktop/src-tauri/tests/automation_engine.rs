@@ -7,8 +7,8 @@ use std::io::Read as _;
 use std::sync::{Arc, Mutex};
 
 use app_lib::automation_engine::{
-    builtin_outcome, Activation, AgentBinding, AgentLaunch, AgentLauncher, BuiltinScripts, Engine,
-    NoLimits, Parts, Roles, RunAction, RunDto, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner,
+    builtin_outcome, AgentBinding, AgentLaunch, AgentLauncher, Approvals, Approved, BuiltinScripts,
+    Engine, NoLimits, Parts, RunAction, RunDto, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner,
     StartRun,
 };
 use app_lib::automation_runs::ItemRef;
@@ -54,6 +54,27 @@ steps:
     next: [{ otherwise: done }]
 "#;
 
+const PUBLISH: &str = r#"
+label: Publish
+entry: [{ on: work-item, at: publish }]
+steps:
+  publish:
+    kind: script
+    run: builtin:publish-pr
+    next: [{ otherwise: done }]
+"#;
+
+/// The fixtures by automation id.
+const FIXTURES: [(&str, &str); 3] = [
+    ("review-loop", REVIEW_LOOP),
+    ("gated", GATED),
+    ("publish", PUBLISH),
+];
+
+fn id_of(text: &str) -> &'static str {
+    FIXTURES.iter().find(|(_, t)| *t == text).unwrap().0
+}
+
 fn definition(text: &str) -> Automation {
     automation::parse_automation(text).unwrap()
 }
@@ -67,6 +88,8 @@ struct AgentsInner {
     rows: HashMap<u32, (String, bool)>,
     /// (pid, step) per launch, in order.
     launches: Vec<(u32, String)>,
+    /// The agent tool of each launch, in order.
+    tools: Vec<u32>,
     reported: Vec<u32>,
     stopped: Vec<u32>,
     refuse: Option<String>,
@@ -128,6 +151,7 @@ impl AgentLauncher for Agents {
         inner.rows.insert(pid, (uuid.clone(), true));
         let step = launch.name.rsplit(" · ").next().unwrap_or("").to_owned();
         inner.launches.push((pid, step));
+        inner.tools.push(launch.tool_id);
         Ok(AgentBinding {
             process_id: pid,
             uuid,
@@ -150,10 +174,6 @@ impl AgentLauncher for Agents {
         if let Some(row) = inner.rows.get_mut(&pid) {
             row.1 = false;
         }
-    }
-
-    fn tool_named(&self, name: &str) -> Option<u32> {
-        (name == "fake").then_some(1)
     }
 }
 
@@ -199,24 +219,58 @@ impl ScriptRunner for Scripts {
     }
 }
 
-/// Approves what its switch says.
-struct Approvals(Mutex<bool>);
+/// The reviewer and worker roles' agent tools in every approval here.
+const REVIEWER_TOOL: u32 = 7;
+const WORKER_TOOL: u32 = 8;
 
-impl Activation for Approvals {
-    fn check(&self, _: &str, _: &str) -> Result<(), String> {
-        if *self.0.lock().unwrap() {
-            Ok(())
-        } else {
-            Err("not approved".into())
+/// Approves the fixtures while its switch is on; an automation can be
+/// approved again as other text.
+struct FakeApprovals {
+    on: Mutex<bool>,
+    text: Mutex<HashMap<String, String>>,
+    roles: Mutex<BTreeMap<String, u32>>,
+}
+
+impl FakeApprovals {
+    fn new() -> FakeApprovals {
+        FakeApprovals {
+            on: Mutex::new(true),
+            text: Mutex::new(HashMap::new()),
+            roles: Mutex::new(BTreeMap::from([
+                ("reviewer".to_owned(), REVIEWER_TOOL),
+                ("worker".to_owned(), WORKER_TOOL),
+            ])),
         }
+    }
+
+    fn set(&self, on: bool) {
+        *self.on.lock().unwrap() = on;
     }
 }
 
-struct EveryRole;
-
-impl Roles for EveryRole {
-    fn tool_for(&self, _: &str) -> Option<u32> {
-        Some(1)
+impl Approvals for FakeApprovals {
+    fn approved(&self, id: &str) -> Result<Approved, String> {
+        if !*self.on.lock().unwrap() {
+            return Err("not approved".into());
+        }
+        let text = match self.text.lock().unwrap().get(id) {
+            Some(t) => t.clone(),
+            None => FIXTURES
+                .iter()
+                .find(|(i, _)| *i == id)
+                .ok_or("no such automation")?
+                .1
+                .to_owned(),
+        };
+        let a = definition(&text);
+        Ok(Approved {
+            id: id.to_owned(),
+            hash: automation::content_hash(&a),
+            bytes: text.into_bytes(),
+            automation: a,
+            roles: self.roles.lock().unwrap().clone(),
+            tools: BTreeMap::new(),
+        })
     }
 }
 
@@ -224,7 +278,7 @@ struct World {
     store: Coordination,
     agents: Arc<Agents>,
     scripts: Arc<Scripts>,
-    approved: Arc<Approvals>,
+    approved: Arc<FakeApprovals>,
 }
 
 impl World {
@@ -233,7 +287,7 @@ impl World {
             store: Coordination::in_memory().unwrap(),
             agents: Arc::new(Agents::default()),
             scripts: Arc::new(Scripts::default()),
-            approved: Arc::new(Approvals(Mutex::new(true))),
+            approved: Arc::new(FakeApprovals::new()),
         }
     }
 
@@ -256,9 +310,8 @@ impl World {
                 store: self.store.clone(),
                 launcher: self.agents.clone(),
                 scripts,
-                activation: self.approved.clone(),
+                approvals: self.approved.clone(),
                 admission: Arc::new(NoLimits),
-                roles: Arc::new(EveryRole),
                 notify: Arc::new(|| {}),
                 retry_backoff_ms: 0,
             })
@@ -283,8 +336,7 @@ fn start(engine: &Engine, text: &str) -> String {
     facts.set("item.repo", FactValue::text("acme/app")).unwrap();
     engine
         .start_run(StartRun {
-            automation_id: "review-loop".into(),
-            definition: definition(text),
+            automation_id: id_of(text).into(),
             trigger: Trigger::WorkItem,
             item: item(),
             facts,
@@ -718,11 +770,10 @@ fn an_automation_that_is_not_approved_starts_no_run_and_a_withdrawn_approval_sto
 {
     let w = World::new();
     let engine = w.engine();
-    *w.approved.0.lock().unwrap() = false;
+    w.approved.set(false);
     let err = engine
         .start_run(StartRun {
             automation_id: "review-loop".into(),
-            definition: definition(REVIEW_LOOP),
             trigger: Trigger::WorkItem,
             item: item(),
             facts: Facts::new(),
@@ -732,13 +783,63 @@ fn an_automation_that_is_not_approved_starts_no_run_and_a_withdrawn_approval_sto
     assert!(matches!(err, CoordError::Forbidden(_)), "{err:?}");
     assert!(engine.runs().unwrap().runs.is_empty());
     // Negative control: approved, it starts.
-    *w.approved.0.lock().unwrap() = true;
+    w.approved.set(true);
     let id = start(&engine, REVIEW_LOOP);
-    *w.approved.0.lock().unwrap() = false;
+    w.approved.set(false);
     assert!(engine.step_once().unwrap());
     let run = run_of(&engine, &id);
     assert_eq!(run.state, "parked");
+    assert!(run.reason.unwrap().contains("not approved"));
     assert_eq!(w.scripts.runs_of("intake"), 0);
+}
+
+#[test]
+fn a_run_does_not_go_on_once_its_automation_is_approved_again_as_other_text() {
+    for change in [true, false] {
+        let w = World::new();
+        let engine = w.engine();
+        let id = start(&engine, REVIEW_LOOP);
+        if change {
+            w.approved.text.lock().unwrap().insert(
+                "review-loop".into(),
+                REVIEW_LOOP.replace("Review loop", "Review loop, edited"),
+            );
+        }
+        drive(&engine, &w.agents, &review_then_pass, None);
+        let run = run_of(&engine, &id);
+        if change {
+            assert_eq!(run.state, "parked", "{run:?}");
+            assert!(run.reason.unwrap().contains("approved again"));
+            assert_eq!(w.scripts.runs_of("intake"), 0);
+        } else {
+            // Negative control: the same approval carries the run through.
+            assert_eq!(run.state, "done", "{run:?}");
+        }
+    }
+}
+
+#[test]
+fn agent_steps_launch_the_tools_the_approval_maps_their_roles_to() {
+    let w = World::new();
+    let engine = w.engine();
+    let id = start(&engine, REVIEW_LOOP);
+    drive(&engine, &w.agents, &review_then_pass, None);
+    assert_eq!(run_of(&engine, &id).state, "done");
+    // review, fix, review
+    assert_eq!(
+        w.agents.lock().tools,
+        [REVIEWER_TOOL, WORKER_TOOL, REVIEWER_TOOL]
+    );
+    // A role the approval does not map launches nothing and parks the run.
+    let w = World::new();
+    w.approved.roles.lock().unwrap().remove("reviewer");
+    let engine = w.engine();
+    let id = start(&engine, REVIEW_LOOP);
+    drive(&engine, &w.agents, &|_, _| unreachable!(), None);
+    let run = run_of(&engine, &id);
+    assert_eq!(run.state, "parked");
+    assert!(run.reason.unwrap().contains("role `reviewer`"));
+    assert_eq!(w.agents.launched(), 0);
 }
 
 #[test]
@@ -750,9 +851,8 @@ fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
             store,
             launcher: Arc::new(Agents::default()),
             scripts: Arc::new(BuiltinScripts),
-            activation: Arc::new(app_lib::automation_engine::NoActivation),
+            approvals: Arc::new(app_lib::automation_engine::NoApprovals),
             admission: Arc::new(NoLimits),
-            roles: Arc::new(app_lib::automation_engine::NoRoles),
             notify: Arc::new(|| {}),
             retry_backoff_ms: 0,
         })
@@ -760,7 +860,6 @@ fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
     let err = engine
         .start_run(StartRun {
             automation_id: "review-loop".into(),
-            definition: definition(REVIEW_LOOP),
             trigger: Trigger::WorkItem,
             item: item(),
             facts: Facts::new(),
@@ -967,18 +1066,7 @@ fn the_stop_switch_stops_every_live_run_and_starts_nothing() {
 fn built_in_actions_that_are_not_built_yet_park_the_run_without_trying_again() {
     let w = World::new();
     let engine = w.engine_with(Arc::new(BuiltinScripts));
-    let id = start(
-        &engine,
-        r#"
-label: Publish
-entry: [{ on: work-item, at: publish }]
-steps:
-  publish:
-    kind: script
-    run: builtin:publish-pr
-    next: [{ otherwise: done }]
-"#,
-    );
+    let id = start(&engine, PUBLISH);
     drive(&engine, &w.agents, &|_, _| unreachable!(), None);
     let run = run_of(&engine, &id);
     assert_eq!(run.state, "parked");
