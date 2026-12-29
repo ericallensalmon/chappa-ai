@@ -171,7 +171,7 @@ export class AutomationSetupSection {
         const v = select.value === "" ? null : Number(select.value);
         void this.act(() => this.api!.mapRole(r.role, v));
       });
-      const parts = [r.about ? visibleText(r.about) : null, r.usedBy.length ? `used by ${r.usedBy.map(visibleText).join(", ")}` : null];
+      const parts = [r.about ? visibleText(r.about) : null, r.usedBy.length ? `used by ${r.usedBy.map((x) => visibleText(x)).join(", ")}` : null];
       const line = parts.filter(Boolean).join(" · ");
       const row = settingsRow(visibleText(r.role), select, line ? { line } : undefined);
       row.dataset.roleRow = r.role;
@@ -215,7 +215,7 @@ export class AutomationSetupSection {
       line.dataset.role = "template-roles";
       box.appendChild(line);
     }
-    if (t.copies.length) box.appendChild(el("div", LINE_CSS, `In use as ${t.copies.map(visibleText).join(", ")}`));
+    if (t.copies.length) box.appendChild(el("div", LINE_CSS, `In use as ${t.copies.map((x) => visibleText(x)).join(", ")}`));
     if (t.problems.length) {
       const p = el("div", ERROR_CSS);
       p.dataset.role = "template-problems";
