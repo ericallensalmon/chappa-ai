@@ -55,7 +55,7 @@ function scalar(v: unknown): string {
 function linesOf(v: unknown, indent: string, lead: string, out: string[]): void {
   if (typeof v === "string" && v.includes("\n")) {
     out.push(`${lead}|`);
-    for (const l of v.split("\n")) out.push(`${indent}  ${l}`);
+    for (const l of v.split("\n")) out.push(`${indent}${l}`);
     return;
   }
   if (Array.isArray(v)) {
@@ -184,7 +184,6 @@ function button(text: string, role: string, onClick: () => void, primary = false
 }
 
 const DIAGRAM_BOX = "height:420px;min-height:260px;margin:0 0 12px;display:flex;flex-direction:column;";
-const DIFF_BOX = "margin:0 0 12px;max-height:360px;overflow:auto;padding:6px 8px;border-radius:6px;";
 
 /** The page. Built once and kept; each `open` shows one automation. */
 export class AutomationApprovalPage {
@@ -386,7 +385,7 @@ export class AutomationApprovalPage {
     box.dataset.role = "diff";
     const head = r.previous ? "What changed since you approved it" : "Everything this approval covers";
     box.appendChild(el("div", SECURE_TRUST.summaryTier, head));
-    const list = el("div", `${DIFF_BOX}background:rgba(127,127,127,0.08);`);
+    const list = el("div", `${SECURE_TRUST.textBlock}max-height:360px;`);
     for (const line of readableDiff(r.previous?.bytes ?? null, r.shown.bytes)) {
       const css = line.mark === "added" ? SECURE_TRUST.added : line.mark === "removed" ? SECURE_TRUST.removed : SECURE_TRUST.code;
       const sign = line.mark === "added" ? "+ " : line.mark === "removed" ? "- " : "  ";

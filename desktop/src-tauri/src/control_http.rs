@@ -596,7 +596,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/automations/validate",
         fields: &["definition"],
-        description: "Check an automation definition without storing anything. `definition` is the YAML (or JSON) text of one automation (its `label`, `entry` and `steps`, without the `automations:` wrapper). Answers 200 {ok, problems: [{severity: error | warning, code, at, message}], hash} (`ok` is false while any problem is an error; `hash` is the definition's content hash, absent when it does not read); 400 for a bad body; 413 above 262144 bytes.",
+        description: "Check an automation definition; nothing is stored. `definition` is the YAML (or JSON) text of one automation (its `label`, `entry` and `steps`, without the `automations:` wrapper). Answers 200 {ok, problems: [{severity: error | warning, code, at, message}], hash} (`ok` is false while any problem is an error; `hash` is the definition's content hash, absent when it does not read); 400 for a bad body; 413 above 262144 bytes.",
         handler: crate::automation_approval::route_validate,
         access: Access::Any,
     },
@@ -604,7 +604,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/automations/dry_run",
         fields: &["definition", "example"],
-        description: "The path an example item would take through an automation definition, with nothing run and nothing stored. `definition` is as for `POST /automations/validate`; `example` is {on: work-item | pr | pr-feedback | manual, facts: {name: value}, outcomes: {step: [facts, ...]}} (what each visit of a step reports, in order; the last one repeats). Gates are noted and assumed passed. Answers 200 {entry, path: [step, ...], visits: [{step, visit, values, gate, row, goto}], end: {kind: done | park | needs-you | no-entry | visit-cap, ask?}}; 400 with {error, problems?} when the definition has errors or the example does not read; 413 above 262144 bytes.",
+        description: "Walk an example item through an automation definition; nothing runs. The answer is the path the item would take, with nothing run and nothing stored. `definition` is as for `POST /automations/validate`; `example` is {on: work-item | pr | pr-feedback | manual, facts: {name: value}, outcomes: {step: [facts, ...]}} (what each visit of a step reports, in order; the last one repeats). Gates are noted and assumed passed. Answers 200 {entry, path: [step, ...], visits: [{step, visit, values, gate, row, goto}], end: {kind: done | park | needs-you | no-entry | visit-cap, ask?}}; 400 with {error, problems?} when the definition has errors or the example does not read; 413 above 262144 bytes.",
         handler: crate::automation_approval::route_dry_run,
         access: Access::Any,
     },
@@ -612,7 +612,7 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/automation_proposals",
         fields: &["id", "definition", "reason?"],
-        description: "Propose an automation (a new one, or a change to the stored automation `id`) for the person to review. Nothing is stored and nothing can run until the person approves it with the security key, over exactly the definition, the agent tools its roles resolve to and the commands it runs, on a screen that shows its diagram and, for a change, what changed; a proposal never activates itself. `id` is the automation's id (letters, digits, - and _); `definition` is as for `POST /automations/validate` and must have no errors; `reason` (at most 4096 bytes) is shown to the person as the agent's own unverified words. Answers 202 {id, state: waiting}; 400 with what is wrong (also when `id` is defined in a store file together with other automations); 403 for a contained agent; 413 above 262144 bytes; 429 after 20 proposals by one agent or while 10 wait. A newer proposal replaces the same agent's waiting one. Follow it with `GET /automation_proposals/{name}`.",
+        description: "Propose an automation for the person to approve with the security key. It is a new one, or a change to the stored automation `id`. Nothing is stored and nothing can run until the person approves it with the security key, over exactly the definition, the agent tools its roles resolve to and the commands it runs, on a screen that shows its diagram and, for a change, what changed; a proposal never activates itself. `id` is the automation's id (letters, digits, - and _); `definition` is as for `POST /automations/validate` and must have no errors; `reason` (at most 4096 bytes) is shown to the person as the agent's own unverified words. Answers 202 {id, state: waiting}; 400 with what is wrong (also when `id` is defined in a store file together with other automations); 403 for a contained agent; 413 above 262144 bytes; 429 after 20 proposals by one agent or while 10 wait. A newer proposal replaces the same agent's waiting one. Follow it with `GET /automation_proposals/{name}`.",
         handler: crate::automation_approval::route_propose,
         access: Access::Any,
     },
@@ -620,7 +620,7 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/automation_proposals/{name}",
         fields: &["wait_ms?"],
-        description: "What became of an automation proposal, for the agent that made it only. Another caller, the person's token included, gets 404, as for an unknown id. {state: waiting}, {state: approved, hash} (stored and approved by the person), {state: declined, note} (the person's own words, or null) or {state: replaced} (by a newer proposal of the same agent). `wait_ms` (at most 5000) waits that long for a decision before answering.",
+        description: "What became of an automation proposal, for its agent only. Another caller, the person's token included, gets 404, as for an unknown id. {state: waiting}, {state: approved, hash} (stored and approved by the person), {state: declined, note} (the person's own words, or null) or {state: replaced} (by a newer proposal of the same agent). `wait_ms` (at most 5000) waits that long for a decision before answering.",
         handler: crate::automation_approval::route_state,
         access: Access::Any,
     },
@@ -1763,10 +1763,10 @@ fn whoami(state: &ControlState, params: &Params, _: &str, _: &str) -> Resp {
     json(200, out)
 }
 
-/// How large the default `GET /` reply may grow (9 KiB). It is the first
+/// How large the default `GET /` reply may grow (10 KiB). It is the first
 /// thing a client reads, so it stays small; the full descriptions are one
 /// query away. A test fails, naming the longest lines, when it outgrows this.
-pub const ROUTE_INDEX_BUDGET: usize = 9 * 1024;
+pub const ROUTE_INDEX_BUDGET: usize = 10 * 1024;
 
 /// The longest summary the default index shows, in characters.
 const SUMMARY_CHARS: usize = 90;

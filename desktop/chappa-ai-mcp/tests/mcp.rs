@@ -2000,8 +2000,10 @@ fn tool_schema_snapshot_including_annotations() {
     // Annotation policy: reads are readOnlyHint (list_/get_ plus the
     // read tools), destructiveHint on close and on the confirm-gated
     // clear/delete tools, nothing else is destructive.
-    const READS: [&str; 11] = [
+    const READS: [&str; 13] = [
         "whoami",
+        "automation_validate",
+        "automation_dry_run",
         "scratchpad_read",
         "scratchpad_list",
         "scratchpad_find",
