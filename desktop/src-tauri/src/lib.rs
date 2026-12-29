@@ -18,6 +18,7 @@ pub mod automation_engine;
 pub mod automation_project;
 pub mod automation_review;
 pub mod automation_runs;
+pub mod automation_templates;
 pub mod boundary;
 #[cfg(test)]
 mod branding_build;
@@ -681,6 +682,10 @@ pub fn run() {
         automation_approval::automation_proposal_open,
         automation_approval::automation_proposal_approve,
         automation_approval::automation_proposal_decline,
+        automation_templates::automation_setup,
+        automation_templates::automation_template_use,
+        automation_templates::automation_template_update,
+        automation_templates::automation_template_keep,
         mcp_page::mcp_status,
         mcp_page::mcp_test,
         mcp_outside::mcp_outside,
@@ -897,6 +902,10 @@ pub fn run() {
         automation_approval::automation_proposal_open,
         automation_approval::automation_proposal_approve,
         automation_approval::automation_proposal_decline,
+        automation_templates::automation_setup,
+        automation_templates::automation_template_use,
+        automation_templates::automation_template_update,
+        automation_templates::automation_template_keep,
         mcp_page::mcp_status,
         mcp_page::mcp_test,
         mcp_outside::mcp_outside,
