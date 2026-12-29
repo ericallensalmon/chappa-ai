@@ -1252,6 +1252,7 @@ exports[`built-in Dark draws what the literal colours drew > settings, every tab
     "div.chappa-settings-note.chappa-job-mounts-note => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere; flex: 1 1 100%; min-width: 0px;",
     "button[saveJobRegistries] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",
     "div.chappa-settings-note.chappa-job-registries-note => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere; flex: 1 1 100%; min-width: 0px;",
+    "div[status] => font: 12px system-ui, sans-serif; color: rgb(248, 81, 73);",
     "span[mcpServer] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere;",
     "span[mcpSurface] => font: 12px system-ui, sans-serif; color: rgb(139, 148, 158); overflow-wrap: anywhere;",
     "button[mcpTest] => flex: 0 0 auto; border-radius: 4px; background: rgb(22, 24, 29); color: rgb(139, 148, 158); font: 11px system-ui, sans-serif; cursor: pointer; padding: 3px 8px; border: 1px solid rgb(38, 42, 49);",

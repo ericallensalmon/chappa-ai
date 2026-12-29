@@ -1,0 +1,116 @@
+# A work item becomes a draft pull request: the item's project and worktree
+# are prepared, a planner plans, a worker builds, a fresh reviewer on another
+# agent tool reviews in a bounded fix loop, an adversarial reviewer looks for
+# what that review missed, and the draft is opened once the person says yes.
+automation_templates:
+  item-to-pr:
+    version: 1
+    automation:
+      label: Take a work item to a pull request
+      description: "Plans, builds and reviews the change for a work item in its own worktree, then opens a draft pull request once you say yes."
+      entry:
+        - on: work-item
+          at: intake
+      steps:
+        intake:
+          kind: script
+          label: Sort the item
+          run: builtin:classify
+          next:
+            - when: { item.labels: { has: needs-design } }
+              goto: needs-you
+              ask: This item is labelled as needing a design first
+            - otherwise: project
+        project:
+          kind: script
+          label: Prepare the project and worktree
+          run: builtin:ensure-project-and-worktree
+          next: [{ otherwise: plan }]
+        plan:
+          kind: agent
+          label: Plan the change
+          role: planner
+          prompt: "Read the work item and plan the change: what to change, where, and how it will be tested. Do not change any file."
+          produces: plan
+          next: [{ otherwise: build }]
+        build:
+          kind: agent
+          label: Build it
+          role: worker
+          prompt: "Make the change the plan describes on this worktree's branch, with its tests, and commit it."
+          produces: branch
+          next: [{ otherwise: review }]
+        review:
+          kind: agent
+          label: Review it
+          role: reviewer
+          fresh: true
+          differs_from: build
+          compare: { head: run.branch, base: run.base }
+          prompt: "Review the change on this branch against its base. Report each problem as a finding; mark it blocking only when it must be fixed first."
+          produces: findings
+          next:
+            - when: { findings.blocking: { gt: 0 }, visits: { lt: 3 } }
+              goto: fix
+            - when: { findings.blocking: { gt: 0 } }
+              goto: needs-you
+              ask: Still blocking after three reviews
+            - otherwise: challenge
+        challenge:
+          kind: agent
+          label: Look for what the review missed
+          role: adversarial-reviewer
+          fresh: true
+          differs_from: review
+          compare: { head: run.branch, base: run.base }
+          prompt: "Try to show this change is wrong: inputs it mishandles, cases it breaks, claims its tests do not check. Report each as a finding; blocking only when it must be fixed first."
+          produces: findings
+          next:
+            - when: { findings.blocking: { gt: 0 }, visits: { lt: 2 } }
+              goto: fix
+            - when: { findings.blocking: { gt: 0 } }
+              goto: needs-you
+              ask: The adversarial review still finds blocking problems
+            - otherwise: publish
+        fix:
+          kind: agent
+          label: Fix the findings
+          role: worker
+          prompt: "Fix the open findings on this branch and commit. Change nothing they do not ask for."
+          next: [{ otherwise: review }]
+        publish:
+          kind: script
+          label: Open a draft pull request
+          run: builtin:publish-pr
+          values: [{ otherwise: { mode: draft } }]
+          gate: person
+          next: [{ otherwise: done }]
+    examples:
+      - name: an item goes through one fix round to a draft pull request
+        on: work-item
+        facts: { item.repo: acme/app, item.labels: [bug] }
+        outcomes:
+          review: [{ findings.blocking: 2 }, { findings.blocking: 0 }]
+          challenge: [{ findings.blocking: 0 }]
+        ends: done
+        path: [intake, project, plan, build, review, fix, review, challenge, publish]
+      - name: what the adversarial review finds is fixed and reviewed again
+        on: work-item
+        facts: { item.repo: acme/app, item.labels: [] }
+        outcomes:
+          review: [{ findings.blocking: 0 }]
+          challenge: [{ findings.blocking: 1 }, { findings.blocking: 0 }]
+        ends: done
+        path: [intake, project, plan, build, review, challenge, fix, review, challenge, publish]
+      - name: a review that keeps blocking stops at its limit and asks you
+        on: work-item
+        facts: { item.repo: acme/app, item.labels: [] }
+        outcomes:
+          review: [{ findings.blocking: 1 }]
+        ends: needs-you
+        path: [intake, project, plan, build, review, fix, review, fix, review]
+      - name: an item that needs a design asks you first
+        on: work-item
+        facts: { item.repo: acme/app, item.labels: [needs-design] }
+        ends: needs-you
+        path: [intake]

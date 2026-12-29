@@ -3941,6 +3941,81 @@ export function automationProposalDecline(id: string, note: string): Promise<voi
   return call("automation_proposal_decline", { id, note });
 }
 
+// --- automation setup: roles and templates -----------------------------------
+
+/** One role, as the setup screen maps it to an agent tool. */
+export interface AutomationRoleRowDto {
+  role: string;
+  /** What it does, for the roles templates name. */
+  about: string | null;
+  tool: number | null;
+  /** Why the mapping does not work now. */
+  problem: string | null;
+  /** The automations in the store that name it. */
+  usedBy: string[];
+}
+
+/** A template on offer: shipped with the app, or from a trusted project. */
+export interface AutomationTemplateDto {
+  /** Where it comes from, as the app keys it. */
+  from: string;
+  fromLabel: string;
+  id: string;
+  version: number;
+  label: string | null;
+  description: string | null;
+  roles: string[];
+  /** Roles not mapped yet: a copy cannot be approved until they are. */
+  unmapped: string[];
+  /** It cannot be used while any is here. */
+  problems: string[];
+  /** The automations copied from it. */
+  copies: string[];
+  suggestedId: string;
+}
+
+/** An automation copied from a template. */
+export interface AutomationCopyDto {
+  id: string;
+  label: string | null;
+  fromLabel: string;
+  template: string;
+  /** The version copied (or last taken). */
+  version: number;
+  /** The template's version on offer now, or null when it is gone. */
+  latest: number | null;
+  /** A version to review is on offer. */
+  update: boolean;
+}
+
+export interface AutomationSetupDto {
+  roles: AutomationRoleRowDto[];
+  toolChoices: { id: number; name: string }[];
+  templates: AutomationTemplateDto[];
+  /** Projects whose templates are not offered, and why. */
+  held: { project: string; reason: string }[];
+  copies: AutomationCopyDto[];
+}
+
+export function automationSetup(): Promise<AutomationSetupDto> {
+  return call("automation_setup");
+}
+
+/** Copy a template into the store as automation `id`; inert until approved. */
+export function automationTemplateUse(from: string, template: string, id: string): Promise<void> {
+  return call("automation_template_use", { from, template, id });
+}
+
+/** Offer a template's new version for `id` as a proposal; its id. */
+export function automationTemplateUpdate(id: string): Promise<string> {
+  return call("automation_template_update", { id });
+}
+
+/** Keep `id` over its template's current version. */
+export function automationTemplateKeep(id: string): Promise<void> {
+  return call("automation_template_keep", { id });
+}
+
 // --- the app's MCP server (Settings ▸ MCP) ------------------------------------
 
 export interface McpGroupDto {

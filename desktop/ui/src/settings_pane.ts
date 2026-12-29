@@ -60,6 +60,8 @@ import { NAV_BAR_POSITIONS, SIDEBAR_SIDES, resetLayoutPatch, type NavBarPosition
 import { TermPreview } from "./term/preview";
 import { DENSITIES, THEME_CHOICES } from "./theme";
 import { BrandingCard, ThemeSection } from "./theme_section";
+import { AutomationSetupSection, type AutomationSetupApi } from "./automation/setup_section";
+import type { ApprovalTarget } from "./automation/approval";
 import type { ThemeCatalogStore } from "./appearance";
 import { buildInfo, inTauri, openLogFolder, pickDirectory, type BuildInfo } from "./ipc";
 import {
@@ -255,6 +257,11 @@ export interface SettingsPaneOptions {
    *  the app's picker inside the app and to none outside it (the field is
    *  typed then); tests inject one. */
   pickDirectory?: ((title: string, start?: string) => Promise<string | null>) | null;
+  /** The automation roles and templates behind Agents ▸ Automation.
+   *  Defaults to the app's commands inside the app; tests inject a fake. */
+  automationSetup?: AutomationSetupApi;
+  /** Opens an automation's (or a proposed version's) approval page. */
+  openAutomationApproval?: (target: ApprovalTarget) => void;
 }
 
 interface ProfileRowRefs {
@@ -334,6 +341,8 @@ export class SettingsPane {
 
   /** The Agents tab: its own store, its own list/modal. */
   private readonly agents: AgentsSection;
+  /** Agents ▸ Automation roles and templates. */
+  private readonly automationSetup: AutomationSetupSection;
   /** The MCP tab: the app's MCP server, who gets it, its tool groups. */
   private readonly mcp: McpSection;
   /** The Sources tab: the source list, trust, hide switches, attach. */
@@ -979,6 +988,16 @@ export class SettingsPane {
       modalContainer: opts.container,
     });
     this.panels.get("agents")!.appendChild(this.agents.element);
+    this.automationSetup = new AutomationSetupSection({
+      api: opts.automationSetup,
+      openApproval: opts.openAutomationApproval
+        ? (target) => {
+            this.close();
+            opts.openAutomationApproval?.(target);
+          }
+        : undefined,
+    });
+    this.panels.get("agents")!.appendChild(this.automationSetup.element);
 
     // --- MCP tab ---------------------------------------------------------------
     this.mcp = new McpSection({ settings: this.store, tools: opts.agentTools ?? agentToolsStore, api: opts.mcp });
@@ -1188,6 +1207,7 @@ export class SettingsPane {
     void this.workspaceSection?.refresh();
     this.unsubscribe = this.store.subscribe((s) => this.sync(s));
     this.agents.activate();
+    this.automationSetup.activate();
     this.mcp.activate();
     this.sources.activate();
     this.security.activate();
@@ -1209,6 +1229,7 @@ export class SettingsPane {
     this.unsubscribe = null;
     this.syncPreview();
     this.agents.deactivate();
+    this.automationSetup.deactivate();
     this.mcp.deactivate();
     this.sources.deactivate();
     this.security.deactivate();
@@ -1260,6 +1281,7 @@ export class SettingsPane {
     this.textContrastPicker.dispose();
     this.minimumContrastPicker.dispose();
     this.agents.dispose();
+    this.automationSetup.dispose();
     this.mcp.dispose();
     this.sources.dispose();
     this.security.dispose();

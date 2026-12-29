@@ -5737,6 +5737,7 @@ export class App {
           if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
         },
         showTerminal: (id) => this.showTerminalSoon(id),
+        openAutomationApproval: (target) => void this.openAutomationApproval(target),
       });
     }
     return this.settingsPane;
