@@ -1,0 +1,49 @@
+# Pull requests that ask for the person's review get a review from an agent
+# that starts fresh; its comments wait in Needs you until the person posts
+# them.
+automation_templates:
+  review-requests:
+    version: 1
+    automation:
+      label: Review pull requests that ask for me
+      description: "A reviewer reads each pull request that asks for your review against its target branch and reports findings. Nothing is posted until you say yes."
+      entry:
+        - on: pr
+          when: { pr.role: reviewing }
+          at: review
+      steps:
+        review:
+          kind: agent
+          label: Review the change
+          role: reviewer
+          fresh: true
+          compare: { head: pr.head, base: pr.target }
+          prompt: "Review this pull request. Report each problem as a finding; mark a finding blocking only when it must be fixed before the change merges."
+          produces: findings
+          next: [{ otherwise: post }]
+        post:
+          kind: script
+          label: Post the review
+          run: builtin:post-review
+          gate: person
+          next: [{ otherwise: done }]
+    examples:
+      - name: a review request is reviewed and its comments wait for you
+        on: pr
+        facts: { pr.role: reviewing, pr.head: fix-login, pr.target: main }
+        outcomes:
+          review: [{ findings.blocking: 1, findings.total: 3 }]
+        ends: done
+        path: [review, post]
+      - name: a clean review still waits for you before anything is posted
+        on: pr
+        facts: { pr.role: reviewing, pr.head: docs, pr.target: main }
+        outcomes:
+          review: [{ findings.blocking: 0, findings.total: 0 }]
+        ends: done
+        path: [review, post]
+      - name: your own pull request is not reviewed here
+        on: pr
+        facts: { pr.role: mine }
+        ends: no-entry
+        path: []
