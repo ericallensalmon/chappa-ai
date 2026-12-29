@@ -62,8 +62,10 @@ export function appliesTo(entry, os) {
 export function parseCargo(text) {
   const out = new Map();
   for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^test (\S+) \.\.\. (ok|FAILED|ignored)\b/);
-    if (m) {
+    // Parallel tests can print onto the same line: a test that writes to
+    // the console without a newline leaves the next result after its own
+    // name (`test a ... test b ... ok`). Read every result on the line.
+    for (const m of line.matchAll(/(?:^|\s)test (\S+) \.\.\. (ok|FAILED|ignored)\b/g)) {
       const prev = out.get(m[1]);
       // The same path in two crates' binaries: any failure wins.
       if (prev !== "FAILED") out.set(m[1], m[2]);

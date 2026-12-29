@@ -66,3 +66,14 @@ test("the repository's list parses", () => {
   const names = list.rust.map((e) => e.name);
   assert.equal(new Set(names).size, names.length, "no duplicate entries");
 });
+
+test("a result printed after another test's unfinished line still counts", () => {
+  const out = parseCargo(
+    "test crash::tests::crash_probe_child ... test draft::tests::a_guard_holds ... ok\n" +
+      "child output test other::tests::b_guard_holds ... FAILED\n",
+  );
+  assert.equal(out.get("draft::tests::a_guard_holds"), "ok");
+  assert.equal(out.get("other::tests::b_guard_holds"), "FAILED");
+  // Only whole words count: a name inside another token is not a result.
+  assert.equal(parseCargo("xtest c::d ... ok\n").has("c::d"), false);
+});
