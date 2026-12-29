@@ -46,7 +46,9 @@ use serde_json::{json, Value};
 
 use crate::automation_approval::Gate;
 use crate::automation_autopost::{AutoPostStore, ForgeSource};
-use crate::automation_engine::{ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner};
+use crate::automation_engine::{
+    Checks, FailingCheck, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner,
+};
 use crate::automation_runs::{
     self as runs, DraftRow, NewDraft, RunRow, DRAFT_DISCARDED, DRAFT_KIND_PR, DRAFT_KIND_PUSH,
     DRAFT_KIND_REPLY, DRAFT_KIND_REVIEW, DRAFT_POSTED, DRAFT_STALE,
@@ -156,9 +158,9 @@ pub trait Forge: Send + Sync {
         addressing: &Addressing,
         who: Poster<'_>,
     ) -> Result<Posted, String>;
-    /// The checks state (`pending`, `passing`, `failing`) of pull request
-    /// `number` of `repo` as `source_id` lists it.
-    fn checks(&self, source_id: &str, repo: &str, number: u64) -> Option<String>;
+    /// The checks of pull request `number` of `repo` as `source_id` lists
+    /// it.
+    fn checks(&self, source_id: &str, repo: &str, number: u64) -> Option<Checks>;
 }
 
 // ---- reading what a draft posts -----------------------------------------------------
@@ -381,7 +383,7 @@ impl ScriptRunner for PublishStep {
         }
     }
 
-    fn checks(&self, pr: &str, source_id: Option<&str>) -> Option<String> {
+    fn checks(&self, pr: &str, source_id: Option<&str>) -> Option<Checks> {
         let (repo, number) = pr.rsplit_once('#')?;
         let number = number.parse().ok()?;
         self.forge.checks(source_id?, repo, number)
@@ -1447,18 +1449,45 @@ impl Forge for AppForge {
         })
     }
 
-    fn checks(&self, source_id: &str, repo: &str, number: u64) -> Option<String> {
+    fn checks(&self, source_id: &str, repo: &str, number: u64) -> Option<Checks> {
         let payload = self.deps.sources.view(source_id, "prs").ok()?.payload?;
-        payload["items"].as_array()?.iter().find_map(|row| {
+        let row = payload["items"].as_array()?.iter().find(|row| {
             let same_repo = row["repo"]
                 .as_str()
                 .is_some_and(|r| r.eq_ignore_ascii_case(repo));
             let same_number = row["number"].as_u64() == Some(number)
                 || row["number"].as_str() == Some(number.to_string().as_str());
-            (same_repo && same_number)
-                .then(|| row["checks"]["state"].as_str().map(str::to_owned))
-                .flatten()
+            same_repo && same_number
+        })?;
+        Some(checks_of_row(row))
+    }
+}
+
+/// The checks of a pull request row (`checks: {state, failing}`), each
+/// failing check a name or `{name, url}`. A check without a link of its
+/// own links to the pull request.
+pub fn checks_of_row(row: &Value) -> Checks {
+    let pr_url = row["url"].as_str().map(str::to_owned);
+    let failing = row["checks"]["failing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Value::String(name) => Some(FailingCheck {
+                name: bounded(name, TITLE_MAX),
+                url: pr_url.clone(),
+            }),
+            Value::Object(_) => Some(FailingCheck {
+                name: bounded(text(c, "name")?, TITLE_MAX),
+                url: text(c, "url").map(str::to_owned).or_else(|| pr_url.clone()),
+            }),
+            _ => None,
         })
+        .take(COMMENTS_MAX)
+        .collect();
+    Checks {
+        state: row["checks"]["state"].as_str().unwrap_or("").to_owned(),
+        failing,
     }
 }
 
@@ -1634,6 +1663,30 @@ mod tests {
         ] {
             assert_eq!(repo_of_url(url).as_deref(), repo, "{url}");
         }
+    }
+
+    #[test]
+    fn a_pull_request_rows_failing_checks_carry_their_names_and_links() {
+        let row = serde_json::json!({
+            "url": "https://forge.example/acme/app/pull/7",
+            "checks": {"state": "failing", "failing": ["lint", {"name": "build", "url": "https://ci.example/1"}, 3]},
+        });
+        let c = checks_of_row(&row);
+        assert_eq!(c.state, "failing");
+        assert_eq!(
+            c.failing,
+            vec![
+                FailingCheck {
+                    name: "lint".into(),
+                    url: Some("https://forge.example/acme/app/pull/7".into())
+                },
+                FailingCheck {
+                    name: "build".into(),
+                    url: Some("https://ci.example/1".into())
+                },
+            ]
+        );
+        assert_eq!(checks_of_row(&serde_json::json!({})).state, "");
     }
 
     #[test]

@@ -164,6 +164,18 @@ pub const FACTS: &[FactDef] = &[
         "how the previous step ended: ok, failed or stopped",
     ),
     f(
+        "checks.failed",
+        Number,
+        Run,
+        "how many checks failed on the run's pull request at its last `ci` gate",
+    ),
+    f(
+        "checks.failing",
+        List,
+        Run,
+        "the names of the checks that failed there",
+    ),
+    f(
         "visits",
         Number,
         Run,

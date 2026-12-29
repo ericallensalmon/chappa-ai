@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use app_lib::automation_approval::Gate;
 use app_lib::automation_autopost::{self as ap, AutoPostStore, ForgeSource};
 use app_lib::automation_engine::{
-    AgentBinding, AgentLaunch, AgentLauncher, Approvals, Approved, BuiltinScripts, Engine,
-    NoLimits, Parts, RunAction, RunDto, RunPlace, ScriptDone, ScriptJob, ScriptOutcome,
-    ScriptRunner, StartRun,
+    AgentBinding, AgentLaunch, AgentLauncher, Approvals, Approved, BuiltinScripts, Checks, Engine,
+    FailingCheck, NoLimits, Parts, RunAction, RunDto, RunPlace, ScriptDone, ScriptJob,
+    ScriptOutcome, ScriptRunner, StartRun, MAX_CI_ROUNDS,
 };
 use app_lib::automation_publish::{
     purge_drafts, DraftDto, Drafts, Forge, Posted, Poster, PublishStep, PushReview, PushTarget,
@@ -154,6 +154,8 @@ struct FakeForge {
     service: Mutex<String>,
     did: Mutex<Vec<Did>>,
     approvals: Mutex<usize>,
+    /// What the checks say, one answer per question; the last repeats.
+    checks: Mutex<Vec<Checks>>,
 }
 
 impl FakeForge {
@@ -164,6 +166,7 @@ impl FakeForge {
             service: Mutex::new("forge".into()),
             did: Mutex::new(Vec::new()),
             approvals: Mutex::new(0),
+            checks: Mutex::new(Vec::new()),
         }
     }
 
@@ -299,8 +302,18 @@ impl Forge for FakeForge {
         })
     }
 
-    fn checks(&self, _: &str, _: &str, _: u64) -> Option<String> {
-        None
+    fn checks(&self, _: &str, repo: &str, number: u64) -> Option<Checks> {
+        assert_eq!(
+            (repo, number),
+            ("acme/app", 7),
+            "the run's own pull request"
+        );
+        let mut answers = self.checks.lock().unwrap();
+        if answers.len() > 1 {
+            Some(answers.remove(0))
+        } else {
+            answers.first().cloned()
+        }
     }
 }
 
@@ -771,4 +784,113 @@ fn automatic_posting_is_turned_on_only_for_a_key_approved_automation() {
     *s.key_approved.lock().unwrap() = true;
     s.turn_on();
     assert!(s.store.was_on(ID));
+}
+
+/// Publish a draft pull request, then wait at a `ci` gate whose failure
+/// routes to a fix step (`fix_row`) and back.
+fn ci_definition(rows: &str) -> String {
+    SHIP.replacen(
+        "      - otherwise: { mode: draft }\n    next: [{ otherwise: done }]\n",
+        &format!(
+            "      - otherwise: {{ mode: draft }}\n    next: [{{ otherwise: ready }}]\n  ready:\n    kind: script\n    run: builtin:classify\n    gate: ci\n    next:\n{rows}  fix:\n    kind: script\n    run: builtin:classify\n    next: [{{ otherwise: ready }}]\n"
+        ),
+        1,
+    )
+}
+
+const FIX_ROUTE: &str =
+    "      - when: { result: fail, visits: { lt: 50 } }\n        goto: fix\n      - otherwise: done\n";
+
+fn failing() -> Checks {
+    Checks {
+        state: "failing".into(),
+        failing: vec![FailingCheck {
+            name: "build".into(),
+            url: Some("https://ci.example/build/1".into()),
+        }],
+    }
+}
+
+fn passing() -> Checks {
+    Checks {
+        state: "passing".into(),
+        failing: Vec::new(),
+    }
+}
+
+fn visits_of(run: &RunDto, step: &str) -> usize {
+    run.visits.iter().filter(|v| v.step == step).count()
+}
+
+fn ci_stage(rows: &str) -> Stage {
+    let s = stage();
+    let text = ci_definition(rows);
+    assert!(text.contains("gate: ci"), "{text}");
+    s.set_definition(&text);
+    s.turn_on();
+    s
+}
+
+/// Failing checks at a `ci` gate are a result the step's routing reads: the
+/// run goes to the fix step with the failing checks as findings (name and
+/// link) and facts, and once they pass it goes on.
+#[test]
+fn failing_checks_at_a_ci_gate_route_to_the_fix_step_with_the_failing_checks() {
+    let s = ci_stage(FIX_ROUTE);
+    *s.forge.checks.lock().unwrap() = vec![failing(), passing()];
+    let id = s.start("v:1");
+    let run = s.until(&id, |r| r.state == "done" || r.state == "parked");
+    assert_eq!(run.state, "done", "{run:?}");
+    assert_eq!(visits_of(&run, "fix"), 1);
+    let ready = run.visits.iter().find(|v| v.step == "ready").unwrap();
+    assert_eq!(ready.result.as_deref(), Some("fail"));
+    assert_eq!(ready.findings.len(), 1);
+    assert!(
+        ready.findings[0].claim.contains("`build`"),
+        "{:?}",
+        ready.findings
+    );
+    // Negative control: checks passing from the start never visit the fix
+    // step.
+    let s = ci_stage(FIX_ROUTE);
+    *s.forge.checks.lock().unwrap() = vec![passing()];
+    let id = s.start("v:1");
+    let run = s.until(&id, |r| r.state == "done" || r.state == "parked");
+    assert_eq!(run.state, "done", "{run:?}");
+    assert_eq!(visits_of(&run, "fix"), 0);
+}
+
+/// Without a row that takes the failure (only `otherwise`), failing checks
+/// fail the step as before: the run does not go on as if they passed.
+#[test]
+fn failing_checks_without_a_route_for_them_fail_the_step() {
+    let s = ci_stage("      - otherwise: done\n");
+    *s.forge.checks.lock().unwrap() = vec![failing()];
+    let id = s.start("v:1");
+    let run = s.until(&id, |r| r.state == "done" || r.state == "parked");
+    assert_eq!(run.state, "parked", "{run:?}");
+    assert!(
+        run.reason.as_deref().unwrap_or("").contains("failed"),
+        "{:?}",
+        run.reason
+    );
+    assert_eq!(visits_of(&run, "fix"), 0);
+}
+
+/// A fix that never makes the checks pass is stopped after a bounded
+/// number of rounds, even when the definition's own limit is higher.
+#[test]
+fn a_fix_and_recheck_loop_is_stopped_by_the_round_limit() {
+    let s = ci_stage(FIX_ROUTE);
+    *s.forge.checks.lock().unwrap() = vec![failing()];
+    let id = s.start("v:1");
+    let run = s.until(&id, |r| r.state == "done" || r.state == "parked");
+    assert_eq!(run.state, "parked", "{run:?}");
+    assert!(
+        run.reason.as_deref().unwrap_or("").contains("rounds"),
+        "{:?}",
+        run.reason
+    );
+    assert_eq!(visits_of(&run, "fix"), MAX_CI_ROUNDS);
+    assert_eq!(visits_of(&run, "ready"), MAX_CI_ROUNDS + 1);
 }
