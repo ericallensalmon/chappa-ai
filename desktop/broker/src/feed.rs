@@ -275,40 +275,38 @@ fn forward<C: Write + ?Sized>(
     feed_url: &str,
     conn: &mut C,
 ) -> Result<(u16, u64), String> {
-    let builder = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout_read(MIN_READ_TIMEOUT.max(Duration::from_secs(pass.timeout_secs)))
-        .user_agent("chappa-ai-feed");
-    let mut builder = crate::http::guard_builder(builder, &pass.url);
-    if let Some(p) = &pass.proxy {
-        builder = builder.proxy(ureq::Proxy::new(p).map_err(|e| e.to_string())?);
-    }
-    let agent = builder.build();
-    let mut req = agent.request(&pass.method, pass.url.as_str());
+    let proxy = match &pass.proxy {
+        Some(p) => Some(ureq::Proxy::new(p).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let agent = crate::http::agent_for(
+        &pass.url,
+        proxy,
+        "chappa-ai-feed",
+        crate::http::Waits {
+            connect: Some(CONNECT_TIMEOUT),
+            total: None,
+            per_read: Some(MIN_READ_TIMEOUT.max(Duration::from_secs(pass.timeout_secs))),
+        },
+    );
+    let mut headers: Vec<(&str, &str)> = Vec::new();
     if let Some(a) = accept {
-        req = req.set("Accept", a);
+        headers.push(("Accept", a));
     }
     if let Some((name, value)) = &pass.auth {
-        req = req.set(name, value);
+        headers.push((name.as_str(), value.as_str()));
     }
-    let resp = match req.call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => return Err(t.to_string()),
-    };
-    let status = resp.status();
-    let reason: String = resp
-        .status_text()
+    let resp = crate::http::run(&agent, &pass.method, pass.url.as_str(), &headers, None)
+        .map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let reason: String = crate::http::reason(&resp)
         .chars()
         .filter(|c| !c.is_control())
         .collect();
-    let content_type = resp
-        .header("Content-Type")
+    let content_type = crate::http::header(&resp, "Content-Type")
         .filter(|v| !v.chars().any(char::is_control))
         .map(str::to_owned);
-    let location = resp
-        .header("Location")
+    let location = crate::http::header(&resp, "Location")
         .filter(|v| !v.chars().any(char::is_control))
         .map(|l| rewrite_location(l, &pass.base, feed_url));
     let token = pass.token.as_deref().filter(|t| t.len() >= 4);
@@ -330,7 +328,7 @@ fn forward<C: Write + ?Sized>(
         conn.write_all(head.as_bytes()).map_err(io)?;
         return Ok((status, 0));
     }
-    let mut body = resp.into_reader();
+    let mut body = resp.into_body().into_reader();
     if is_text(content_type.as_deref()) {
         let mut buf = Vec::new();
         (&mut body)

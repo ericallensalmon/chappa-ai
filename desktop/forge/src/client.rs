@@ -57,32 +57,31 @@ pub struct NetTransport;
 impl Transport for NetTransport {
     fn get(&self, url: &Url, headers: &[(String, String)]) -> Result<Reply, String> {
         let proxy = broker::http::proxy_for(url, &|n| std::env::var(n).ok())?;
-        let mut builder = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(TIMEOUT)
-            .user_agent("chappa-ai");
-        if let Some(p) = &proxy {
-            let p = ureq::Proxy::new(p)
-                .map_err(|_| "the proxy in HTTPS_PROXY cannot be used".to_owned())?;
-            builder = builder.proxy(p);
-        }
-        let mut req = builder.build().get(url.as_str());
-        for (k, v) in headers {
-            req = req.set(k, v);
-        }
-        let resp = match req.call() {
-            Ok(r) => r,
-            Err(ureq::Error::Status(_, r)) => r,
-            Err(ureq::Error::Transport(t)) => {
-                return Err(format!(
-                    "{} could not be reached: {t}",
-                    url.host_str().unwrap_or("the host")
-                ))
-            }
+        let proxy = match &proxy {
+            Some(p) => Some(
+                ureq::Proxy::new(p)
+                    .map_err(|_| "the proxy in HTTPS_PROXY cannot be used".to_owned())?,
+            ),
+            None => None,
         };
-        let header = |n: &str| resp.header(n).map(str::to_owned);
+        let agent = broker::http::agent_for(
+            url,
+            proxy,
+            "chappa-ai",
+            broker::http::Waits {
+                total: Some(TIMEOUT),
+                ..broker::http::Waits::default()
+            },
+        );
+        let resp = broker::http::run(&agent, "GET", url.as_str(), headers, None).map_err(|e| {
+            format!(
+                "{} could not be reached: {e}",
+                url.host_str().unwrap_or("the host")
+            )
+        })?;
+        let header = |n: &str| broker::http::header(&resp, n).map(str::to_owned);
         let mut reply = Reply {
-            status: resp.status(),
+            status: resp.status().as_u16(),
             content_type: header("Content-Type"),
             location: header("Location"),
             link: header("Link"),
@@ -93,7 +92,8 @@ impl Transport for NetTransport {
             body: String::new(),
         };
         let mut buf = Vec::new();
-        resp.into_reader()
+        resp.into_body()
+            .into_reader()
             .take(REPLY_CAP as u64 + 1)
             .read_to_end(&mut buf)
             .map_err(|e| format!("reading the reply: {e}"))?;

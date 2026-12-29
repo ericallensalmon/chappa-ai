@@ -1427,6 +1427,16 @@ plain_http_to_your_network_goes_only_where_the_service_is_allowed_that_exact_hos
 a_public_address_is_never_a_plain_http_base_whatever_is_allowed
 a_network_key_is_the_exact_host_and_port_of_plain_http_off_this_machine
 plain_http_connects_only_to_private_addresses_whatever_a_name_says
+a_plain_http_agent_to_your_network_refuses_a_public_address_before_connecting
+# The HTTP agents of the broker, the forge client and the change reviewer:
+# TLS verified against the OS store's roots; a proxy only where the caller
+# passes one, never one named in the environment; a header set last (the
+# token's) is the one sent; the reviewer follows no redirect of any kind.
+requests_verify_tls_against_the_os_store
+the_header_given_last_is_the_one_sent
+an_agent_never_goes_through_a_proxy_named_in_the_environment
+a_review_never_goes_through_a_proxy_named_in_the_environment
+a_review_follows_no_redirect_of_any_kind
 
 # The app's MCP server in an app-started agent speaks with that agent's own
 # token or not at all, and no token is written or passed on a command line.

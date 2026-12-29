@@ -9,9 +9,11 @@
 
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use url::{Host, Url};
 
 use crate::prompt::Built;
@@ -263,21 +265,61 @@ fn snippet(text: &str) -> String {
     one.trim().to_owned()
 }
 
-fn is_timeout(err: &ureq::Transport) -> bool {
-    let mut src = std::error::Error::source(err);
-    while let Some(e) = src {
-        if let Some(io) = e.downcast_ref::<std::io::Error>() {
-            if matches!(
-                io.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) {
-                return true;
-            }
+fn is_timeout(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::Timeout(_) => true,
+        ureq::Error::Io(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        other => {
+            let s = other.to_string().to_ascii_lowercase();
+            s.contains("timed out") || s.contains("timeout")
         }
-        src = e.source();
     }
-    let s = err.to_string().to_ascii_lowercase();
-    s.contains("timed out") || s.contains("timeout")
+}
+
+/// The TLS of the request: rustls on ring, TLS 1.2 and 1.3, verified
+/// against the roots in the OS store (read once; a root it cannot parse is
+/// left out, never replaced by another set).
+fn tls_config() -> TlsConfig {
+    static ROOTS: OnceLock<Arc<Vec<Certificate<'static>>>> = OnceLock::new();
+    static CRYPTO: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        Arc::new(
+            rustls_native_certs::load_native_certs()
+                .certs
+                .iter()
+                .map(|c| Certificate::from_der(c.as_ref()).to_owned())
+                .collect(),
+        )
+    });
+    // ring, the provider these requests have always used. rustls marks it
+    // deprecated for lacking post-quantum key exchange, which today only
+    // its aws-lc-rs provider offers; moving to that is a change of its own.
+    #[allow(deprecated)]
+    let crypto = CRYPTO.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()));
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::Specific(roots.clone()))
+        .unversioned_rustls_crypto_provider(crypto.clone())
+        .build()
+}
+
+/// The agent of one review: no redirect followed (a 3xx comes back as it
+/// is), every status handed back as a reply, no proxy (none from the
+/// environment either: the diff goes straight to the approved address),
+/// and `timeout` for the whole exchange.
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(None)
+        .tls_config(tls_config())
+        .user_agent("change-reviewer")
+        .timeout_global(Some(timeout))
+        .build()
+        .new_agent()
 }
 
 /// Send the request and read the model's answer.
@@ -285,40 +327,21 @@ pub fn ask(endpoint: &Endpoint, built: &Built, api_key: Option<&str>) -> Result<
     let url = chat_url(&endpoint.base_url).map_err(|e| (NotReviewedReason::NotConfigured, e))?;
     let model = check_model(&endpoint.model).map_err(|e| (NotReviewedReason::NotConfigured, e))?;
     let key = api_key.map(str::trim).filter(|k| !k.is_empty());
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(endpoint.timeout)
-        .user_agent("change-reviewer")
-        .build();
+    let agent = agent(endpoint.timeout);
     let mut last = String::new();
     for structured in [true, false] {
         let body = serde_json::to_vec(&request_body(built, &model, structured))
             .map_err(|e| (NotReviewedReason::NotConfigured, e.to_string()))?;
         let mut req = agent
             .post(url.as_str())
-            .set("Content-Type", "application/json")
-            .set("Accept", "application/json");
+            .header_raw("Content-Type", b"application/json")
+            .header_raw("Accept", b"application/json");
         if let Some(k) = key {
-            req = req.set("Authorization", &format!("Bearer {k}"));
+            req = req.header_raw("Authorization", format!("Bearer {k}").as_bytes());
         }
-        match req.send_bytes(&body) {
-            Ok(resp) => return read_reply(resp, key),
-            // A server that does not take `response_format`: once more
-            // without it.
-            Err(ureq::Error::Status(code @ (400 | 422), resp)) if structured => {
-                last = format!(
-                    "the endpoint answered {code}: {}",
-                    snippet(&resp.into_string().unwrap_or_default())
-                );
-            }
-            Err(ureq::Error::Status(code, resp)) => {
-                let text = snippet(&read_some(resp));
-                return Err((
-                    NotReviewedReason::HttpError,
-                    redact(&format!("the endpoint answered {code}: {text}"), key),
-                ));
-            }
-            Err(ureq::Error::Transport(t)) => {
+        let resp = match req.send(&body[..]) {
+            Ok(resp) => resp,
+            Err(t) => {
                 let reason = if is_timeout(&t) {
                     NotReviewedReason::Timeout
                 } else {
@@ -326,28 +349,52 @@ pub fn ask(endpoint: &Endpoint, built: &Built, api_key: Option<&str>) -> Result<
                 };
                 return Err((reason, redact(&t.to_string(), key)));
             }
+        };
+        let code = resp.status().as_u16();
+        if code < 400 {
+            return read_reply(resp, key);
         }
+        // A server that does not take `response_format`: once more
+        // without it.
+        if structured && matches!(code, 400 | 422) {
+            last = format!("the endpoint answered {code}: {}", snippet(&read_all(resp)));
+            continue;
+        }
+        let text = snippet(&read_some(resp));
+        return Err((
+            NotReviewedReason::HttpError,
+            redact(&format!("the endpoint answered {code}: {text}"), key),
+        ));
     }
     Err((NotReviewedReason::HttpError, redact(&last, key)))
 }
 
-fn read_some(resp: ureq::Response) -> String {
+/// The body as text (at most 10 MB, the transport's own limit for text;
+/// nothing when it cannot be read).
+fn read_all(resp: ureq::http::Response<ureq::Body>) -> String {
+    resp.into_body().read_to_string().unwrap_or_default()
+}
+
+fn read_some(resp: ureq::http::Response<ureq::Body>) -> String {
     let mut buf = Vec::new();
-    let _ = resp.into_reader().take(4096).read_to_end(&mut buf);
+    let _ = resp
+        .into_body()
+        .into_reader()
+        .take(4096)
+        .read_to_end(&mut buf);
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-fn read_reply(resp: ureq::Response, key: Option<&str>) -> Result<Reply, Failure> {
+fn read_reply(resp: ureq::http::Response<ureq::Body>, key: Option<&str>) -> Result<Reply, Failure> {
     let mut buf = Vec::new();
     if let Err(e) = resp
+        .into_body()
         .into_reader()
         .take(MAX_REPLY_BYTES + 1)
         .read_to_end(&mut buf)
     {
-        let reason = if matches!(
-            e.kind(),
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-        ) {
+        let e = ureq::Error::from(e);
+        let reason = if is_timeout(&e) {
             NotReviewedReason::Timeout
         } else {
             NotReviewedReason::Unreachable

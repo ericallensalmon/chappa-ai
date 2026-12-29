@@ -27,8 +27,14 @@
 
 use std::io::Read as _;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use ureq::http::{Response, Uri};
+use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::Body;
 use url::Url;
 
 use crate::call::Call;
@@ -116,23 +122,167 @@ pub fn private_only(netloc: &str, addrs: Vec<SocketAddr>) -> std::io::Result<Vec
 }
 
 /// The resolver of a plain-http connection to the person's network: the
-/// system's lookup, every time, through [`private_only`].
+/// system's lookup, every time, through [`private_only`]. Every address
+/// the name has is judged, before any is kept.
+#[derive(Debug)]
 pub struct PrivateOnly;
 
-impl ureq::Resolver for PrivateOnly {
-    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
-        private_only(netloc, netloc.to_socket_addrs()?.collect())
+impl Resolver for PrivateOnly {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        _: &ureq::config::Config,
+        _: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let netloc = uri
+            .scheme()
+            .zip(uri.authority())
+            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
+            .ok_or_else(|| ureq::Error::BadUri(format!("{uri} names no host and port")))?;
+        let addrs = private_only(&netloc, netloc.to_socket_addrs()?.collect())?;
+        let mut kept = self.empty();
+        for a in addrs {
+            if kept.try_push(a).is_err() {
+                break;
+            }
+        }
+        Ok(kept)
     }
 }
 
-/// `builder` for a request to `url`: a plain-http one to the person's
-/// network connects only through [`PrivateOnly`].
-pub fn guard_builder(builder: ureq::AgentBuilder, url: &Url) -> ureq::AgentBuilder {
+/// The TLS of every request: rustls on ring, TLS 1.2 and 1.3, verified
+/// against the roots in the OS store (so a service behind a company's own
+/// certificate authority, installed there, still verifies). The store is
+/// read once; a root it cannot parse is left out, never replaced by
+/// another set.
+pub fn tls_config() -> TlsConfig {
+    static ROOTS: OnceLock<Arc<Vec<Certificate<'static>>>> = OnceLock::new();
+    static CRYPTO: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        Arc::new(
+            rustls_native_certs::load_native_certs()
+                .certs
+                .iter()
+                .map(|c| Certificate::from_der(c.as_ref()).to_owned())
+                .collect(),
+        )
+    });
+    // ring, the provider these requests have always used. rustls marks it
+    // deprecated for lacking post-quantum key exchange, which today only
+    // its aws-lc-rs provider offers; moving to that is a change of its own.
+    #[allow(deprecated)]
+    let crypto = CRYPTO.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()));
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::Specific(roots.clone()))
+        .unversioned_rustls_crypto_provider(crypto.clone())
+        .build()
+}
+
+/// How long a request may wait, at most: to connect (the lookup excluded,
+/// the TLS handshake included), in all (connecting, sending and reading
+/// the whole reply), and for each read. `None` sets no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Waits {
+    pub connect: Option<Duration>,
+    pub total: Option<Duration>,
+    pub per_read: Option<Duration>,
+}
+
+/// The agent for requests to `url`. It follows no redirect (a 3xx comes
+/// back as it is), hands every status back as a reply (4xx and 5xx too),
+/// verifies TLS as [`tls_config`] says, and goes through `proxy` or
+/// directly: never through a proxy named in the environment, which is
+/// read only where the caller decides ([`proxy_for`]). A plain-http
+/// request to the person's network connects only through
+/// [`PrivateOnly`].
+pub fn agent_for(
+    url: &Url,
+    proxy: Option<ureq::Proxy>,
+    user_agent: &str,
+    waits: Waits,
+) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(proxy)
+        .tls_config(tls_config())
+        .user_agent(user_agent)
+        .timeout_connect(waits.connect)
+        .timeout_global(waits.total)
+        .timeout_per_read(waits.per_read)
+        .build();
     if network_key(url).is_some() {
-        builder.resolver(PrivateOnly)
+        ureq::Agent::with_parts(config, DefaultConnector::new(), PrivateOnly)
     } else {
-        builder
+        ureq::Agent::new_with_config(config)
     }
+}
+
+/// Send one request on `agent`. Each of `headers` replaces one of the
+/// same name (in any case) given before it, so the last one given counts
+/// and nothing earlier stands in for it; a name goes out as written.
+/// The methods are the ones the broker's calls and the forge client use.
+pub fn run<N: AsRef<str>, V: AsRef<str>>(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    headers: &[(N, V)],
+    body: Option<&[u8]>,
+) -> Result<Response<Body>, ureq::Error> {
+    let mut kept: Vec<(&str, &str)> = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let name = name.as_ref();
+        kept.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        kept.push((name, value.as_ref()));
+    }
+    match method {
+        "GET" | "HEAD" | "DELETE" => {
+            let mut req = match method {
+                "GET" => agent.get(url),
+                "HEAD" => agent.head(url),
+                _ => agent.delete(url),
+            };
+            for (name, value) in &kept {
+                req = req.header_raw(name, value.as_bytes());
+            }
+            match body {
+                Some(b) => req.force_send_body().send(b),
+                None => req.call(),
+            }
+        }
+        "POST" | "PUT" | "PATCH" => {
+            let mut req = match method {
+                "POST" => agent.post(url),
+                "PUT" => agent.put(url),
+                _ => agent.patch(url),
+            };
+            for (name, value) in &kept {
+                req = req.header_raw(name, value.as_bytes());
+            }
+            match body {
+                Some(b) => req.send(b),
+                None => req.send_empty(),
+            }
+        }
+        other => Err(ureq::Error::Other(
+            format!("`{other}` is not a method this client sends").into(),
+        )),
+    }
+}
+
+/// A reply's header `name` as text (the first, when there are several).
+pub fn header<'r>(resp: &'r Response<Body>, name: &str) -> Option<&'r str> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+}
+
+/// The standard reason phrase of a reply's status (empty for a status
+/// without one): what a reply passed on carries, never the service's own
+/// words.
+pub fn reason(resp: &Response<Body>) -> &'static str {
+    resp.status().canonical_reason().unwrap_or("")
 }
 
 /// Check a base URL: `https://`, or plain `http://` only to this machine.
@@ -385,48 +535,46 @@ pub fn send(def: &HttpDef, call: &Call, token: Option<&str>) -> Result<HttpReply
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(1, MAX_TIMEOUT_SECS);
     let proxy = proxy_for(&url, &|n| std::env::var(n).ok())?;
-    let builder = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(timeout))
-        .user_agent("credential-broker");
-    let mut builder = guard_builder(builder, &url);
-    if let Some(p) = &proxy {
-        let p = ureq::Proxy::new(p).map_err(|e| {
+    let proxy_setting = match &proxy {
+        Some(p) => Some(ureq::Proxy::new(p).map_err(|e| {
             without_proxy_secret(&format!("the proxy in HTTPS_PROXY: {e}"), Some(p))
-        })?;
-        builder = builder.proxy(p);
-    }
-    let agent = builder.build();
-    let mut req = agent
-        .request(method, url.as_str())
-        .set("Accept", "application/json");
-    if let Some(t) = token {
-        let (name, value) = auth_header(def, t);
-        req = req.set(&name, &value);
-    }
-    let result = match body {
-        Some(b) => req.set("Content-Type", "application/json").send_bytes(b),
-        None => req.call(),
+        })?),
+        None => None,
     };
-    let resp = match result {
+    let agent = agent_for(
+        &url,
+        proxy_setting,
+        "credential-broker",
+        Waits {
+            total: Some(Duration::from_secs(timeout)),
+            ..Waits::default()
+        },
+    );
+    let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
+    if let Some(t) = token {
+        headers.push(auth_header(def, t));
+    }
+    if body.is_some() {
+        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    }
+    let resp = match run(&agent, method, url.as_str(), &headers, body.as_deref()) {
         Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => {
-            let why = without_proxy_secret(&t.to_string(), proxy.as_deref());
+        Err(e) => {
+            let why = without_proxy_secret(&e.to_string(), proxy.as_deref());
             return Err(match token {
                 Some(tok) => redact(&why, tok),
                 None => why,
             });
         }
     };
-    let status = resp.status();
-    let content_type = resp.header("Content-Type").map(str::to_owned);
+    let status = resp.status().as_u16();
+    let content_type = header(&resp, "Content-Type").map(str::to_owned);
     let location = (300..400)
         .contains(&status)
-        .then(|| resp.header("Location").map(str::to_owned))
+        .then(|| header(&resp, "Location").map(str::to_owned))
         .flatten();
     let mut buf = Vec::new();
-    let mut reader = resp.into_reader().take(RESPONSE_CAP as u64 + 1);
+    let mut reader = resp.into_body().into_reader().take(RESPONSE_CAP as u64 + 1);
     reader
         .read_to_end(&mut buf)
         .map_err(|e| format!("reading the reply: {e}"))?;
@@ -592,6 +740,86 @@ mod tests {
         assert_eq!(key("http://127.0.0.1:3000"), None);
         assert_eq!(key("http://localhost:3000"), None);
         assert_eq!(key("https://192.168.1.20:3000"), None);
+    }
+
+    /// The agent of a plain-http request to the person's network looks its
+    /// host up through [`PrivateOnly`]: a public address is refused before
+    /// any connection is opened.
+    #[test]
+    fn a_plain_http_agent_to_your_network_refuses_a_public_address_before_connecting() {
+        let url = Url::parse("http://192.0.2.7:9/api").unwrap();
+        assert!(network_key(&url).is_some());
+        let agent = agent_for(
+            &url,
+            None,
+            "credential-broker",
+            Waits {
+                connect: Some(Duration::from_secs(2)),
+                total: Some(Duration::from_secs(4)),
+                per_read: None,
+            },
+        );
+        let err = run::<&str, &str>(&agent, "GET", url.as_str(), &[], None).unwrap_err();
+        assert!(
+            matches!(&err, ureq::Error::Io(io)
+                if io.kind() == std::io::ErrorKind::PermissionDenied
+                    && io.to_string().contains("which is not on one")),
+            "{err}"
+        );
+    }
+
+    /// Every request verifies TLS against the OS store's roots, with ring.
+    #[test]
+    fn requests_verify_tls_against_the_os_store() {
+        let tls = tls_config();
+        assert!(matches!(tls.root_certs(), RootCerts::Specific(_)));
+        assert!(!tls.disable_verification());
+        assert!(tls.provider() == TlsProvider::Rustls);
+    }
+
+    /// A header given twice is sent once, with the value given last: what
+    /// is set after the caller's headers (the token's) always counts.
+    #[test]
+    fn the_header_given_last_is_the_one_sent() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/x",
+            server.server_addr().to_ip().unwrap()
+        ))
+        .unwrap();
+        let seen = std::thread::spawn(move || {
+            let r = server.recv().unwrap();
+            let values: Vec<String> = r
+                .headers()
+                .iter()
+                .filter(|h| h.field.equiv("Authorization"))
+                .map(|h| h.value.to_string())
+                .collect();
+            let _ = r.respond(tiny_http::Response::from_string("ok"));
+            values
+        });
+        let agent = agent_for(
+            &url,
+            None,
+            "credential-broker",
+            Waits {
+                total: Some(Duration::from_secs(5)),
+                ..Waits::default()
+            },
+        );
+        let reply = run(
+            &agent,
+            "GET",
+            url.as_str(),
+            &[
+                ("authorization", "from-the-caller"),
+                ("Authorization", "Bearer the-token"),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(reply.status().as_u16(), 200);
+        assert_eq!(seen.join().unwrap(), vec!["Bearer the-token".to_owned()]);
     }
 
     #[test]
