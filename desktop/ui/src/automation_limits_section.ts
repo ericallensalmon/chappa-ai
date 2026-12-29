@@ -91,9 +91,10 @@ export const AUTOMATION_LIMIT_FIELDS: readonly LimitField[] = [
 ];
 
 export const KEEP_AWAKE_HELP: Help = {
-  line: "While automation runs are running or queued in their run window, the machine does not fall asleep when idle.",
+  line: "While automation runs have work, the machine does not fall asleep when idle.",
   details:
-    "Released when no run is left, when you stop all automations, and when the app exits. The display may still turn off.\n\n" +
+    "Held while a run is running, or queued and due in its run window. Released when no run is left, " +
+    "when you stop all automations, and when the app exits. The display may still turn off.\n\n" +
     "It does not prevent sleep when you close the lid, choose Sleep yourself, or the battery runs low; nor on Linux " +
     "a desktop that suspends without asking the system. The Automation tab says so when the machine could not be kept awake.",
 };
