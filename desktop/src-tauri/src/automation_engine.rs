@@ -45,6 +45,7 @@
 //! (the app's one agent launch path, with every gate it applies).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -64,6 +65,8 @@ use crate::automation_runs::{
 };
 use crate::caller::Caller;
 use crate::coordination::{now_ms, CoordError, Coordination, Result};
+
+pub mod intake;
 
 /// The event the engine emits after any change to a run or the stop switch.
 pub const AUTOMATION_RUNS_EVENT: &str = "automation-runs-changed";
@@ -117,6 +120,12 @@ pub trait Approvals: Send + Sync {
     /// `Ok` only while what is stored now is what the person approved and
     /// the approval still stands; `Err` says why not.
     fn approved(&self, id: &str) -> std::result::Result<Approved, String>;
+
+    /// The automations it knows of, approved or not (what a person's
+    /// "Start automation" offers is the approved ones among them).
+    fn listed(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What the limits say about starting a visit now.
@@ -370,6 +379,8 @@ pub struct RunDto {
     pub ended_utc: Option<String>,
     pub visits: Vec<VisitDto>,
     pub gates: Vec<GateDto>,
+    /// What holds the run (its window, the person) or held it up.
+    pub delay: Option<intake::DelayDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -377,6 +388,10 @@ pub struct RunDto {
 pub struct RunsDto {
     pub stopped: bool,
     pub runs: Vec<RunDto>,
+    /// Periods automation could not run, and what they held up.
+    pub missed: Vec<intake::MissedNoticeDto>,
+    /// Why the intake rules are not in force, when they are not.
+    pub intake_problem: Option<String>,
 }
 
 // ---- the engine ----------------------------------------------------------------
@@ -432,6 +447,9 @@ struct Core {
     /// the journal is only ever moved by one of them at a time.
     lock: Mutex<()>,
     inbox: Arc<Inbox>,
+    clock: Arc<intake::Clock>,
+    /// When the loop last wrote the heartbeat.
+    last_beat: AtomicI64,
 }
 
 /// The automation engine. `Default` is inert: every call answers that the
@@ -439,6 +457,9 @@ struct Core {
 #[derive(Clone, Default)]
 pub struct Engine {
     core: Arc<OnceLock<Arc<Core>>>,
+    /// Which items start which automation.
+    intake: Arc<intake::IntakeState>,
+    clock: Arc<intake::Clock>,
 }
 
 fn not_running() -> CoordError {
@@ -460,8 +481,11 @@ impl Engine {
             retry_backoff_ms: parts.retry_backoff_ms.max(0),
             lock: Mutex::new(()),
             inbox: Arc::new(Inbox::default()),
+            clock: Arc::clone(&self.clock),
+            last_beat: AtomicI64::new(0),
         });
         core.recover()?;
+        core.note_start(core.clock.now())?;
         self.core
             .set(core)
             .map_err(|_| CoordError::Internal("the automation engine is already running".into()))
@@ -478,6 +502,7 @@ impl Engine {
         std::thread::Builder::new()
             .name("automation".into())
             .spawn(move || loop {
+                core.beat_if_due();
                 core.tick();
                 core.inbox.wait(TICK);
             })
@@ -525,7 +550,9 @@ impl Engine {
 
     /// Every run the tab shows, and the stop switch.
     pub fn runs(&self) -> Result<RunsDto> {
-        self.core()?.runs()
+        let mut dto = self.core()?.runs()?;
+        dto.intake_problem = self.intake.problem();
+        Ok(dto)
     }
 
     /// One run as the tab shows it.
@@ -1039,7 +1066,48 @@ fn run_dto(run: &RunRow, visits: &[VisitRow], gates: &[GateRow]) -> RunDto {
                 opened_utc: iso(g.opened_at),
             })
             .collect(),
+        delay: intake::delay_dto(run),
     }
+}
+
+/// Write a new run with its first visit, pending at `at`.
+fn insert_new_run(
+    tx: &Transaction<'_>,
+    run: &RunRow,
+    at: &str,
+    kind: &str,
+    now: i64,
+) -> Result<()> {
+    store::insert_run(tx, run)?;
+    store::insert_visit(
+        tx,
+        &NewVisit {
+            run_id: &run.id,
+            step: at,
+            visit: 1,
+            attempt: 1,
+            kind,
+            not_before: None,
+        },
+        now,
+    )?;
+    store::audit(
+        tx,
+        &Audit {
+            run_id: Some(&run.id),
+            step: Some(at),
+            action: "run-started",
+            actor: ENGINE_ACTOR,
+            detail: Some(json!({
+                "automation": run.automation_id,
+                "hash": run.automation_hash,
+                "item": run.item.key,
+                "version": run.item.version,
+            })),
+            ..Audit::default()
+        },
+        now,
+    )
 }
 
 fn refuse<T>(why: impl Into<String>) -> Result<T> {
@@ -1134,10 +1202,13 @@ impl Core {
         if stopped {
             return Ok(false);
         }
-        let now = now_ms();
+        let now = self.clock.now();
         for run in runs {
             if run.not_before.is_some_and(|t| t > now) {
                 continue;
+            }
+            if self.hold_for_window(&run, now)? {
+                return Ok(true);
             }
             if self.advance(run, now)? {
                 return Ok(true);
@@ -1604,6 +1675,18 @@ impl Core {
     }
 
     fn start_run(&self, req: StartRun) -> Result<String> {
+        let now = now_ms();
+        let (run, at, kind) = self.prepare_run(req, now)?;
+        let _guard = self.lock();
+        self.tx(|tx| insert_new_run(tx, &run, &at, kind, now))?;
+        Ok(run.id)
+    }
+
+    /// A run for `req`, checked and not yet written: its definition must be
+    /// valid and approved as exactly these bytes, and one of its entries
+    /// must take the item. Answers the run, its first step and that step's
+    /// kind.
+    fn prepare_run(&self, req: StartRun, now: i64) -> Result<(RunRow, String, &'static str)> {
         let approved = self
             .approvals
             .approved(&req.automation_id)
@@ -1650,9 +1733,9 @@ impl Core {
             .map_err(|e| CoordError::Internal(e.to_string()))?;
         let id = crate::control_http::random_hex(16)
             .map_err(|e| CoordError::Internal(format!("cannot name the run: {e}")))?;
-        let now = now_ms();
+        let kind = kind_of(&approved.automation, &at);
         let run = RunRow {
-            id: id.clone(),
+            id,
             automation_id: req.automation_id.clone(),
             automation_label: label,
             automation_hash: approved.hash.clone(),
@@ -1676,39 +1759,7 @@ impl Core {
             updated_at: now,
             ended_at: None,
         };
-        let _guard = self.lock();
-        self.tx(|tx| {
-            store::insert_run(tx, &run)?;
-            store::insert_visit(
-                tx,
-                &NewVisit {
-                    run_id: &run.id,
-                    step: &at,
-                    visit: 1,
-                    attempt: 1,
-                    kind: kind_of(&approved.automation, &at),
-                    not_before: None,
-                },
-                now,
-            )?;
-            store::audit(
-                tx,
-                &Audit {
-                    run_id: Some(&run.id),
-                    step: Some(&at),
-                    action: "run-started",
-                    actor: ENGINE_ACTOR,
-                    detail: Some(json!({
-                        "automation": run.automation_id,
-                        "hash": run.automation_hash,
-                        "item": run.item.key,
-                    })),
-                    ..Audit::default()
-                },
-                now,
-            )
-        })?;
-        Ok(id)
+        Ok((run, at, kind))
     }
 
     fn step_report(&self, caller: &Caller, body: &Value) -> Result<Value> {
@@ -1792,7 +1843,12 @@ impl Core {
                 let gates = store::gates_of(tx, &run.id)?;
                 runs.push(run_dto(&run, &visits, &gates));
             }
-            Ok(RunsDto { stopped, runs })
+            Ok(RunsDto {
+                stopped,
+                runs,
+                missed: intake::notices_of(tx)?,
+                intake_problem: None,
+            })
         })
     }
 

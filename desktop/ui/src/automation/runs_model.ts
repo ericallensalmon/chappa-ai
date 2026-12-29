@@ -9,6 +9,7 @@
 
 import type { Chip, Tone } from "../sources/prs_model";
 import { visibleText } from "../visible";
+import { delayChip } from "./missed";
 import type { AutomationExecutorDto, AutomationRunDto, AutomationRunState, AutomationRunsDto, GateDto, VisitDto, VisitState } from "./runs_types";
 
 /** What the tab knows about the engine. */
@@ -190,7 +191,9 @@ export function runRow(run: AutomationRunDto, now: number): RunRow {
     itemTitle: visibleText(run.item.title),
     strip: stepStrip(run),
     current: currentText(run),
-    chip: stateChip(run),
+    // A hold (its window, the person) or a period that held it up says
+    // more than "queued" does.
+    chip: delayChip(run) ?? stateChip(run),
     where: whereText(run.executor),
     elapsed: elapsedText(run, now),
     waiting: waitsOnMe(run),

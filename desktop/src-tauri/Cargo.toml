@@ -109,4 +109,4 @@ libc = "0.2"
 # access), the password in Credential Manager and its system prompt.
 # File links: a type's Edit action through the shell (`Win32_UI_Shell`;
 # its call takes `Win32_System_Registry` types).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Kernel", "Win32_System_Memory", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Credentials", "Win32_NetworkManagement_NetManagement", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Kernel", "Win32_System_Memory", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Credentials", "Win32_NetworkManagement_NetManagement", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Registry", "Win32_System_Time"] }

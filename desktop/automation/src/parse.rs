@@ -342,8 +342,10 @@ fn route_row(v: &Value, path: &str) -> Result<RouteRow, ParseError> {
 /// A `when`: either a map of fact to test (`{item.repo: a}` is `eq`;
 /// `{visits: {lt: 3}}` names the operator), or the stored form, a list of
 /// conditions each tagged by its kind (`[{compare: {field, op, value}}]`).
-/// The result is sorted with duplicates removed.
-fn conditions(v: &Value, path: &str) -> Result<Vec<Condition>, ParseError> {
+/// The result is sorted with duplicates removed. Public so a rule outside a
+/// definition (which items start which automation) reads its `when` the
+/// same way a definition does.
+pub fn conditions(v: &Value, path: &str) -> Result<Vec<Condition>, ParseError> {
     let mut out = Vec::new();
     match v {
         Value::Mapping(m) => {
