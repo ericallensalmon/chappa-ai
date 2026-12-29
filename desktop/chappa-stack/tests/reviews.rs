@@ -225,6 +225,15 @@ fn a_github_pr_is_checked_out_at_its_pull_head_and_shown_in_the_panel() {
     assert_eq!(rec["clone"], "api");
     assert_eq!(rec["head"], rv.pr12.as_str());
     assert_eq!(rec["fetched"], "refs/remotes/origin/pr/12");
+    // The target branch is fetched too: the review compares the head with it.
+    let main = test_git(
+        &rv.p.dir.parent().unwrap().join("origins").join("api.git"),
+        &["rev-parse", "main"],
+    )
+    .trim()
+    .to_string();
+    assert_eq!(rec["targetBranch"], "main");
+    assert_eq!(rec["base"], main.as_str());
     // The record sits beside the worktree, not in it.
     assert!(!wt.join("github-owner-api-12.json").exists());
     assert!(rv.reviews().join("github-owner-api-12.json").is_file());
@@ -255,6 +264,10 @@ fn a_github_pr_is_checked_out_at_its_pull_head_and_shown_in_the_panel() {
     let prompt = agent["prompt"].as_str().unwrap();
     assert!(
         prompt.starts_with("Review the pull request named below."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("`git diff {main}...{}`", rv.pr12)),
         "{prompt}"
     );
     assert!(

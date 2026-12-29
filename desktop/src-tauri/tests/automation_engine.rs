@@ -657,23 +657,26 @@ fn free_text_naming_a_step_does_not_change_routing() {
         assert_eq!(run.visits[1].routed.as_ref().unwrap().goto, want);
         assert_eq!(run.current_step.as_deref(), Some(want));
     }
-    // A report that tries to name its next step in a field is refused.
-    let w = World::new();
-    let engine = w.engine();
-    start(&engine, REVIEW_LOOP);
-    drive(&engine, &w.agents, &|_, _| unreachable!(), Some(4));
-    let (pid, _) = w.agents.waiting().unwrap();
+    // A report that tries to name its next step in a field is refused, and
+    // so is one with no findings from a step that produces them (a review
+    // step's refused report also fails its visit).
+    let mut refused = Vec::new();
     for field in ["next", "goto", "step"] {
         let mut report = blocking(0);
         report[field] = json!("publish");
-        let err = engine.step_report(&grant(pid), &report).unwrap_err();
-        assert!(matches!(err, CoordError::Invalid(_)), "{field}: {err:?}");
+        refused.push((field, report));
     }
-    // A step that produces findings must report them.
-    let err = engine
-        .step_report(&grant(pid), &json!({"summary": "no findings"}))
-        .unwrap_err();
-    assert!(matches!(err, CoordError::Invalid(_)), "{err:?}");
+    refused.push(("findings", json!({"summary": "no findings"})));
+    for (what, report) in refused {
+        let w = World::new();
+        let engine = w.engine();
+        let id = start(&engine, REVIEW_LOOP);
+        drive(&engine, &w.agents, &|_, _| unreachable!(), Some(4));
+        let (pid, _) = w.agents.waiting().unwrap();
+        let err = engine.step_report(&grant(pid), &report).unwrap_err();
+        assert!(matches!(err, CoordError::Invalid(_)), "{what}: {err:?}");
+        assert_eq!(run_of(&engine, &id).visits[1].routed, None, "{what}");
+    }
 }
 
 #[test]

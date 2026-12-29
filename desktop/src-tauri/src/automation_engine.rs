@@ -1399,6 +1399,14 @@ impl Core {
             },
             _ => None,
         };
+        // Review steps: the refs compared, a different agent tool, the
+        // findings carried (see `automation_review`).
+        let review =
+            match crate::automation_review::prepare(a, step, &facts, visits, &approved.roles, tool)
+            {
+                Ok(r) => r,
+                Err(why) => return self.fail(run, v, &why, false),
+            };
         // Written before anything is launched.
         v.state = VisitState::Started;
         v.values = values.clone();
@@ -1452,12 +1460,16 @@ impl Core {
                     .clone()
                     .unwrap_or_else(|| run.automation_id.clone());
                 let step_label = label_of(a, &v.step);
+                let instructions = crate::automation_review::with_instructions(
+                    step.prompt.as_deref(),
+                    review.as_deref(),
+                );
                 let prompt = agent_prompt(
                     &PromptParts {
                         automation: &label,
                         step_label: &step_label,
                         visit: v.visit,
-                        instructions: step.prompt.as_deref(),
+                        instructions: instructions.as_deref(),
                         values: &v.values,
                         produces: step.produces.as_deref(),
                         item: &run.item,
@@ -1722,10 +1734,23 @@ impl Core {
         }
         let a = parse_definition(&run).map_err(CoordError::Invalid)?;
         let produces = a.steps.get(&v.step).and_then(|s| s.produces.clone());
-        let report = StepReport::from_json(body).map_err(|e| CoordError::Invalid(e.0))?;
-        report
-            .check_produces(produces.as_deref())
-            .map_err(|e| CoordError::Invalid(e.0))?;
+        let report = match StepReport::from_json(body)
+            .and_then(|r| r.check_produces(produces.as_deref()).map(|()| r))
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // A review step's refused report fails its visit.
+                if crate::automation_review::refusal_fails_visit(produces.as_deref()) {
+                    let now = now_ms();
+                    let backoff = self.retry_backoff_ms;
+                    let why = format!("its report was refused: {e}");
+                    self.tx(|tx| fail_in(tx, &mut run, v, &why, true, backoff, now))?;
+                    self.launcher.stop(pid);
+                    (self.notify)();
+                }
+                return Err(CoordError::Invalid(e.0));
+            }
+        };
         let now = now_ms();
         v.state = VisitState::Reported;
         v.report = Some(report.to_json());

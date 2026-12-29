@@ -126,6 +126,25 @@ pub struct Finding {
     pub status: FindingStatus,
 }
 
+impl Finding {
+    /// Still to be dealt with: not fixed, answered or set aside. Only open
+    /// findings count toward routing, so a review that reports an earlier
+    /// finding again as fixed lets the loop end.
+    pub fn is_open(&self) -> bool {
+        self.status == FindingStatus::Open
+    }
+
+    /// Open and blocking.
+    pub fn blocks(&self) -> bool {
+        self.is_open() && self.blocking
+    }
+
+    /// The finding as stored and shown.
+    pub fn to_json(&self) -> Json {
+        finding_json(self)
+    }
+}
+
 /// A judgement of one feedback comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
@@ -368,10 +387,10 @@ impl StepReport {
             let _ = f.set("result", FactValue::text(r.as_str()));
         }
         if let Some(list) = &self.findings {
-            let blocking = list.iter().filter(|x| x.blocking).count();
+            let blocking = list.iter().filter(|x| x.blocks()).count();
             let questions = list
                 .iter()
-                .filter(|x| x.kind == FindingKind::Question)
+                .filter(|x| x.is_open() && x.kind == FindingKind::Question)
                 .count();
             let _ = f.set("findings.blocking", count(blocking));
             let _ = f.set("findings.questions", count(questions));
@@ -383,6 +402,16 @@ impl StepReport {
             let _ = f.set("verdicts.total", count(list.len()));
         }
         f
+    }
+
+    /// The findings still open, in the order reported: what a step that
+    /// acts on a review is given.
+    pub fn open_findings(&self) -> Vec<&Finding> {
+        self.findings
+            .iter()
+            .flatten()
+            .filter(|f| f.is_open())
+            .collect()
     }
 
     /// The facts the report sets for the rest of the run (the working
@@ -558,6 +587,37 @@ mod tests {
             found.outcome().get("findings.blocking"),
             Some(&FactValue::Number(0))
         );
+    }
+
+    #[test]
+    fn only_open_findings_count_toward_blocking_and_questions() {
+        let r = StepReport::from_json(&json!({
+            "findings": [
+                {"kind": "issue", "blocking": true, "claim": "still broken"},
+                {"kind": "issue", "blocking": true, "claim": "was broken", "status": "fixed"},
+                {"kind": "issue", "blocking": true, "claim": "left as is", "status": "wont-fix"},
+                {"kind": "question", "blocking": false, "claim": "why?", "status": "answered"},
+                {"kind": "question", "blocking": false, "claim": "and this?"},
+                {"kind": "nit", "blocking": false, "claim": "spacing"},
+            ],
+        }))
+        .unwrap();
+        let f = r.outcome();
+        assert_eq!(f.get("findings.blocking"), Some(&FactValue::Number(1)));
+        assert_eq!(f.get("findings.questions"), Some(&FactValue::Number(1)));
+        assert_eq!(f.get("findings.total"), Some(&FactValue::Number(6)));
+        let open: Vec<&str> = r.open_findings().iter().map(|x| x.claim.as_str()).collect();
+        assert_eq!(open, ["still broken", "and this?", "spacing"]);
+        // Every one fixed: nothing blocks, so a loop on it ends.
+        let fixed = StepReport::from_json(&json!({
+            "findings": [{"kind": "issue", "blocking": true, "claim": "x", "status": "fixed"}],
+        }))
+        .unwrap();
+        assert_eq!(
+            fixed.outcome().get("findings.blocking"),
+            Some(&FactValue::Number(0))
+        );
+        assert!(fixed.open_findings().is_empty());
     }
 
     #[test]
