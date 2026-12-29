@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as ipc from "../ipc";
 import {
   APPROVAL_DOMAIN,
+  AUTO_POST_DOMAIN,
   AutomationApprovalPage,
+  autoPostVerdict,
   documentHash,
   documentLines,
   hashProblem,
@@ -191,5 +193,77 @@ describe("the approval screen", () => {
     q<HTMLButtonElement>(page, '[data-role="decline"]')!.click();
     await vi.waitFor(() => expect(api.decline).toHaveBeenCalledWith("p1", "not now"));
     expect(api.approveProposal).not.toHaveBeenCalled();
+  });
+});
+
+/** What automatic posting would cover, as the app sends it. */
+function autoDoc(over: Record<string, unknown> = {}): ipc.AutomationShownDto {
+  const bytes = stableJson({
+    format: AUTO_POST_DOMAIN,
+    automation: "ship",
+    publish: { forge: "github", repos: "acme/*", branch_prefix: "automation/", writes: ["open-pr", "push"] },
+    steps: { build: { kind: "script", run: "builtin:publish-pr" } },
+    forge: { source: "github", writes: [{ op: "open-pr", path: "/api/writes/open-pr", service: "forge" }] },
+    ...over,
+  });
+  return { bytes, hash: documentHash(bytes, AUTO_POST_DOMAIN) };
+}
+
+function autoDto(over: Partial<ipc.AutomationAutoPostDto> = {}): ipc.AutomationAutoPostDto {
+  return { id: "ship", on: false, changed: false, shown: autoDoc(), problem: null, ...over };
+}
+
+async function openAuto(r: ipc.AutomationReviewDto, a: () => ipc.AutomationAutoPostDto) {
+  const api = {
+    ...fakeApi(() => r),
+    autoPost: vi.fn(async () => a()),
+    autoPostOn: vi.fn(async () => undefined),
+    autoPostOff: vi.fn(async () => undefined),
+  };
+  const page = new AutomationApprovalPage({ api, onClose: () => undefined });
+  document.body.appendChild(page.host);
+  await page.open({ kind: "stored", id: "ship" }, "Automation");
+  await vi.waitFor(() => expect(page.host.querySelector('[data-role="auto-post-state"]')).not.toBeNull());
+  return { api, page };
+}
+
+describe("automatic posting on the approval screen", () => {
+  it("automatic posting is off until turned on, and turning it on names exactly the hash of the document shown", async () => {
+    const a = autoDto();
+    const { api, page } = await openAuto(dto({ approved: true }), () => a);
+    expect(q(page, '[data-role="auto-post-state"]')!.textContent).toMatch(/^Off/);
+    expect(q(page, '[data-role="auto-post-document"]')!.textContent).toContain("acme/*");
+    expect(q(page, '[data-role="auto-post-off"]')).toBeNull();
+    q<HTMLButtonElement>(page, '[data-role="auto-post-on"]')!.click();
+    await vi.waitFor(() => expect(api.autoPostOn).toHaveBeenCalledWith("ship", a.shown!.hash));
+  });
+
+  it("an automatic-posting document whose bytes do not match its hash offers no Turn on", async () => {
+    // Negative control: the matching document offers it.
+    expect(autoPostVerdict(autoDto(), true).offerOn).toBe(true);
+    const shown = autoDoc();
+    const tampered = { ...shown, bytes: shown.bytes.replace("acme/*", "*/*") };
+    const { page } = await openAuto(dto({ approved: true }), () => autoDto({ shown: tampered }));
+    expect(q(page, '[data-role="auto-post-on"]')).toBeNull();
+    expect(q(page, '[data-role="auto-post-document"]')).toBeNull();
+    expect(q(page, '[data-role="auto-post-problem"]')!.textContent).toMatch(/does not match/);
+    // A document hashed under the approval tag is not an automatic-posting one.
+    const bytes = autoDoc().bytes;
+    expect(autoPostVerdict(autoDto({ shown: { bytes, hash: documentHash(bytes) } }), true).offerOn).toBe(false);
+  });
+
+  it("automatic posting cannot be turned on before the automation is approved, or while the app names a problem", async () => {
+    const { page } = await openAuto(dto({ approved: false }), () => autoDto());
+    expect(q(page, '[data-role="auto-post-on"]')).toBeNull();
+    expect(q(page, '[data-role="auto-post-problem"]')!.textContent).toMatch(/approve the automation first/);
+    expect(autoPostVerdict(autoDto({ shown: null, problem: "no trusted source is `github`" }), true).offerOn).toBe(false);
+  });
+
+  it("once a bound field changed it says so and offers Turn off and Turn on again", async () => {
+    const { api, page } = await openAuto(dto({ approved: true }), () => autoDto({ changed: true }));
+    expect(q(page, '[data-role="auto-post-changed"]')).not.toBeNull();
+    expect(q(page, '[data-role="auto-post-on"]')).not.toBeNull();
+    q<HTMLButtonElement>(page, '[data-role="auto-post-off"]')!.click();
+    await vi.waitFor(() => expect(api.autoPostOff).toHaveBeenCalledWith("ship"));
   });
 });

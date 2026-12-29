@@ -165,7 +165,7 @@ import { bindListKeys } from "./automation/list_keys";
 import type { AutomationRowLinks } from "./automation/row_chip";
 import { engineMissing, tauriAutomationApi, type AutomationApi, type RunNowTarget } from "./automation/runs_api";
 import { RunLinks, itemView, loadedRuns, openGates, type RunsLoad } from "./automation/runs_model";
-import type { AutomationRunDto, RunActionDto } from "./automation/runs_types";
+import type { AutomationRunDto, DraftDto, RunActionDto } from "./automation/runs_types";
 import { AutomationView } from "./automation/runs_view";
 import { CHANGED_AGAIN_TEXT, TrustSlots, errorText, isStaleTrust, type TrustAnswer, type TrustShow } from "./trust_slots";
 
@@ -3209,6 +3209,48 @@ export class App {
     }
   }
 
+  /** A person's action on a draft: a refusal is said, and the runs are read
+   *  again either way. */
+  private async automationDraft(what: string, go: () => Promise<unknown>): Promise<void> {
+    try {
+      await go();
+    } catch (e) {
+      const text = e instanceof Error ? e.message : String(e);
+      if (!text.includes("cancelled")) this.showToast(`Could not ${what} the draft: ${text}`, "error");
+      throw e;
+    } finally {
+      void this.loadAutomation();
+    }
+  }
+
+  /** Post a draft as the person: the app's preview of exactly what goes
+   *  (the forge call and text, or the branch and files a push commits),
+   *  their confirmation, a second one when the item changed since it was
+   *  made, then the post (a push asks for the security key). */
+  private async automationDraftPost(run: AutomationRunDto, d: DraftDto): Promise<void> {
+    await this.automationDraft("post", async () => {
+      const p = await ipc.automationDraftPreview(d.id);
+      let text: string;
+      let digest: string | null = null;
+      if (p.kind === "push") {
+        if (p.refused) throw new Error(p.refused);
+        const files = p.files.map((f) => `${f.status} ${visibleText(f.path)}`).join("\n");
+        text = `Commit and push to ${visibleText(p.branch)} on ${visibleText(p.remote)}?\n\n${visibleText(d.body)}\n\n${files || "(no changed files)"}\n\nThe push asks for your security key.`;
+      } else {
+        digest = p.preview.digest;
+        text = `${visibleText(p.preview.title)}\n\n${visibleText(p.preview.call)}\n\n${visibleText(p.preview.text)}`;
+      }
+      if (!(await confirmDialog(text, { okLabel: p.kind === "push" ? "Push" : "Post" }))) return;
+      let olderOk = false;
+      if (d.olderItem) {
+        olderOk = await confirmDialog(`${visibleText(run.item.key)} changed after this draft was made. Post it anyway?`, { okLabel: "Post anyway" });
+        if (!olderOk) return;
+      }
+      const ref = await ipc.automationDraftPost(d.id, digest, olderOk);
+      this.showToast(ref ? `Posted ${visibleText(ref)}` : "Posted", "info");
+    });
+  }
+
   /** "Run now" on a run or on a missed-time notice; what it did is said
    *  and the runs are read again. */
   private async automationRunNow(target: RunNowTarget): Promise<void> {
@@ -3350,6 +3392,12 @@ export class App {
         openItem: (run) => this.openViewAt(itemView(run), run.item.key, run.item.sourceId),
         openLink: (sourceId, url) => this.sourceActionsApi.openLink(sourceId, url),
         openRecord: (recordId) => this.openAutomationRecord(recordId),
+        drafts: {
+          edit: (d, title, body) => this.automationDraft("edit", () => ipc.automationDraftEdit(d.id, title, body)),
+          discard: (d) => this.automationDraft("discard", () => ipc.automationDraftDiscard(d.id)),
+          rerun: (d) => this.automationDraft("make again", () => ipc.automationDraftRerun(d.id)),
+          post: (run, d) => this.automationDraftPost(run, d),
+        },
       });
       this.stack.appendChild(this.automationView.host);
       this.automationView.update(this.automationLoad);

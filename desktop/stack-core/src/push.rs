@@ -699,14 +699,27 @@ pub fn push(
             )));
         }
     }
-    let message_file = s.dir.join("MESSAGE");
-    fs::write(&message_file, message).map_err(|e| bad(format!("the message: {e}")))?;
-    let commit = text(
-        s.git(t)
-            .args(["commit-tree", tree.as_str(), "-p", base.as_str(), "-F"])
-            .arg(message_file),
-        "making the commit",
+    // A worktree that holds nothing beyond its branch's commits (the work
+    // was committed there already) pushes that commit as it is: an empty
+    // commit on top would say nothing.
+    let base_tree = text(
+        in_clone(&t.common)
+            .args(["rev-parse", "--verify", "-q"])
+            .arg(format!("{base}^{{tree}}")),
+        "reading the branch's tree",
     )?;
+    let commit = if base_tree == tree {
+        base.clone()
+    } else {
+        let message_file = s.dir.join("MESSAGE");
+        fs::write(&message_file, message).map_err(|e| bad(format!("the message: {e}")))?;
+        text(
+            s.git(t)
+                .args(["commit-tree", tree.as_str(), "-p", base.as_str(), "-F"])
+                .arg(message_file),
+            "making the commit",
+        )?
+    };
     if !git::is_commit_shaped(&commit) {
         return Err(bad("the commit has no id"));
     }
@@ -725,6 +738,14 @@ pub fn push(
         "the push",
     )?;
     let mut notes = Vec::new();
+    if commit == base {
+        return Ok(Pushed {
+            commit,
+            branch: t.branch.clone(),
+            remote_url: t.remote_url.clone(),
+            notes,
+        });
+    }
     let moved = text(
         in_clone(&t.common).args([
             "update-ref",

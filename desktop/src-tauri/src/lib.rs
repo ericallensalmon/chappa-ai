@@ -14,9 +14,11 @@ pub mod app_log;
 pub mod app_menu;
 pub mod appearance;
 pub mod automation_approval;
+pub mod automation_autopost;
 pub mod automation_engine;
 pub mod automation_limits;
 pub mod automation_project;
+pub mod automation_publish;
 pub mod automation_review;
 pub mod automation_runs;
 pub mod automation_templates;
@@ -688,6 +690,14 @@ pub fn run() {
         automation_approval::automation_review,
         automation_approval::automation_approve,
         automation_approval::automation_revoke,
+        automation_autopost::automation_auto_post,
+        automation_autopost::automation_auto_post_on,
+        automation_autopost::automation_auto_post_off,
+        automation_publish::automation_draft_edit,
+        automation_publish::automation_draft_discard,
+        automation_publish::automation_draft_preview,
+        automation_publish::automation_draft_post,
+        automation_publish::automation_draft_rerun,
         automation_approval::automation_map_role,
         automation_approval::automation_proposals_waiting,
         automation_approval::automation_proposal_open,
@@ -919,6 +929,14 @@ pub fn run() {
         automation_approval::automation_review,
         automation_approval::automation_approve,
         automation_approval::automation_revoke,
+        automation_autopost::automation_auto_post,
+        automation_autopost::automation_auto_post_on,
+        automation_autopost::automation_auto_post_off,
+        automation_publish::automation_draft_edit,
+        automation_publish::automation_draft_discard,
+        automation_publish::automation_draft_preview,
+        automation_publish::automation_draft_post,
+        automation_publish::automation_draft_rerun,
         automation_approval::automation_map_role,
         automation_approval::automation_proposals_waiting,
         automation_approval::automation_proposal_open,

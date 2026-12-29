@@ -436,3 +436,25 @@ fn the_default_branch_and_a_forced_push_are_refused() {
         "the remote kept its commit"
     );
 }
+
+#[test]
+fn a_worktree_whose_work_is_committed_pushes_its_branch_without_an_empty_commit() {
+    if !git_available() {
+        return;
+    }
+    let f = fx();
+    fs::write(f.wt.join("a.txt"), "committed\n").unwrap();
+    git(&f.wt, &["commit", "-q", "-am", "the work"]);
+    let committed = tip(&f.clone, "feat").unwrap();
+    let t = push::read_target(&f.clone, &f.wt).unwrap();
+    let r = push::review(&t, "m", &f.scratch).unwrap();
+    assert!(
+        r.files.is_empty(),
+        "nothing beyond the branch: {:?}",
+        r.files
+    );
+    let pushed = push::push(&t, "m", &r.hash, &f.scratch).unwrap();
+    assert_eq!(pushed.commit, committed, "the branch's own commit");
+    assert_eq!(tip(&f.remote, "feat"), Some(committed));
+    assert_eq!(git(&f.remote, &["show", "feat:a.txt"]), "committed");
+}

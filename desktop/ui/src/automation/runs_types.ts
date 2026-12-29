@@ -143,6 +143,30 @@ export interface AutomationRunDto {
   /** What holds the run (its run window, the person) or held it up (a
    *  period automation could not run). Absent from older engines. */
   delay?: DelayDto | null;
+  /** What the run's publishing steps drafted, oldest first. Absent from
+   *  older engines. */
+  drafts?: DraftDto[];
+}
+
+/** One draft a publishing step left: a push, a pull request, a review or a
+ *  reply. It waits for the person (or the automation's automatic posting)
+ *  until it is posted or discarded. */
+export interface DraftDto {
+  id: number;
+  step: string | null;
+  visit: number | null;
+  kind: "push" | "pr" | "review" | "reply" | string;
+  status: "pending" | "edited" | "stale" | "posted" | "discarded" | string;
+  title: string | null;
+  body: string;
+  target: string | null;
+  /** Made against an older version of the item: posting asks first. */
+  olderItem: boolean;
+  postedRef: string | null;
+  /** `human:<name>` or `automation:<run>`. */
+  postedBy: string | null;
+  createdUtc: string;
+  payload: Record<string, unknown>;
 }
 
 /** A period automation could not run, as it touched one run. */

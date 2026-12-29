@@ -55,6 +55,70 @@ pub struct Automation {
     /// whose trigger is the item's and whose conditions hold.
     pub entry: Vec<Entry>,
     pub steps: BTreeMap<String, Step>,
+    /// Where and what its publishing steps may write. Without one, every
+    /// post and push waits for a person, who picks where it goes.
+    pub publish: Option<Publish>,
+}
+
+/// What an automation's publishing steps may write: one forge, the
+/// repositories it may write to, the prefix of every branch it pushes, and
+/// the write operations it may use. The automatic posting a person turns
+/// on with the security key is bound to exactly this, so it never reaches
+/// further than what was approved.
+///
+/// There is no field for a target branch, a merge or a protected branch:
+/// a push goes to the run's own branch, which must start with
+/// `branch_prefix`, a pull request merges into nothing on its own, and
+/// the validator refuses a prefix that could name a default or protected
+/// branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Publish {
+    /// The source that writes to the forge, by the id its manifest gives
+    /// itself (`github`, `forgejo`).
+    pub forge: String,
+    /// The repositories (`owner/name`, `*` and `?` allowed) it may write
+    /// to.
+    pub repos: String,
+    /// What every branch it pushes starts with; ends with `/`.
+    pub branch_prefix: String,
+    /// The write operations it may use, as written, sorted and without
+    /// duplicates (the validator says which it knows).
+    pub writes: Vec<String>,
+}
+
+/// The write operations a `publish` section may allow.
+pub const PUBLISH_WRITES: [&str; 4] = [
+    WRITE_OPEN_PR,
+    WRITE_REVIEW_COMMENTS,
+    WRITE_REPLY,
+    WRITE_PUSH,
+];
+pub const WRITE_OPEN_PR: &str = "open-pr";
+pub const WRITE_REVIEW_COMMENTS: &str = "review-comments";
+pub const WRITE_REPLY: &str = "reply";
+pub const WRITE_PUSH: &str = "push";
+
+/// How a publishing step publishes (its `mode` value). `branch-only`
+/// pushes the branch and opens nothing.
+pub const PUBLISH_MODES: [&str; 3] = [MODE_DRAFT, MODE_READY, MODE_BRANCH_ONLY];
+pub const MODE_DRAFT: &str = "draft";
+pub const MODE_READY: &str = "ready";
+pub const MODE_BRANCH_ONLY: &str = "branch-only";
+
+/// The built-in steps that post or push, after `builtin:`.
+pub const PUBLISH_PR: &str = "publish-pr";
+pub const PUSH_BRANCH: &str = "push-branch";
+pub const POST_REVIEW: &str = "post-review";
+pub const DRAFT_REPLIES: &str = "draft-replies";
+pub const PUBLISHING_BUILTINS: [&str; 4] = [PUBLISH_PR, PUSH_BRANCH, POST_REVIEW, DRAFT_REPLIES];
+
+/// The publishing built-in a step runs, if it runs one.
+pub fn publishing_builtin(step: &Step) -> Option<&'static str> {
+    let name = step.run.as_deref()?.strip_prefix("builtin:")?;
+    if step.kind != StepKind::Script {
+        return None;
+    }
+    PUBLISHING_BUILTINS.into_iter().find(|b| *b == name)
 }
 
 /// Where items of one trigger kind start.

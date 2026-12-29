@@ -3949,6 +3949,68 @@ export function automationRevoke(id: string): Promise<void> {
   return call("automation_revoke", { id });
 }
 
+/** Automatic posting of one automation: off by default; on, the app posts
+ *  and pushes what the automation's publishing steps drafted without
+ *  asking, as the automation run, for exactly the document shown. */
+export interface AutomationAutoPostDto {
+  id: string;
+  /** It stands for the document shown. */
+  on: boolean;
+  /** It was turned on for an earlier document, which no longer matches:
+   *  everything waits for the person again. */
+  changed: boolean;
+  /** What turning it on covers, and its hash; null with `problem`. */
+  shown: AutomationShownDto | null;
+  problem: string | null;
+}
+
+export function automationAutoPost(id: string): Promise<AutomationAutoPostDto> {
+  return call("automation_auto_post", { id });
+}
+
+/** Asks for the security key for exactly the document `hash` names. */
+export function automationAutoPostOn(id: string, hash: string): Promise<void> {
+  return gatedCall("automation_auto_post_on", { id, hash });
+}
+
+export function automationAutoPostOff(id: string): Promise<void> {
+  return call("automation_auto_post_off", { id });
+}
+
+/** What posting a draft would do. */
+export type AutomationDraftPreviewDto =
+  | { kind: "write"; preview: { title: string; call: string; text: string; digest: string } }
+  | {
+      kind: "push";
+      branch: string;
+      remote: string;
+      files: { path: string; status: string; added: number | null; deleted: number | null; binary: boolean }[];
+      /** Why it would be refused (the remote's default branch). */
+      refused: string | null;
+    };
+
+export function automationDraftEdit(id: number, title: string | null, body: string): Promise<void> {
+  return call("automation_draft_edit", { id, title, body });
+}
+
+export function automationDraftDiscard(id: number): Promise<void> {
+  return call("automation_draft_discard", { id });
+}
+
+export function automationDraftPreview(id: number): Promise<AutomationDraftPreviewDto> {
+  return call("automation_draft_preview", { id });
+}
+
+/** Post a draft as the person: a forge write names the digest of the
+ *  preview they confirmed; a push asks for the security key. */
+export function automationDraftPost(id: number, digest: string | null, olderOk: boolean): Promise<string | null> {
+  return gatedCall("automation_draft_post", { id, digest, olderOk });
+}
+
+export function automationDraftRerun(id: number): Promise<void> {
+  return call("automation_draft_rerun", { id });
+}
+
 export function automationMapRole(role: string, tool: number | null): Promise<void> {
   return call("automation_map_role", { role, tool });
 }

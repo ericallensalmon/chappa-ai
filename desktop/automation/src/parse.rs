@@ -16,7 +16,7 @@ use stack_core::yaml::{self, Mapping, Value};
 use crate::facts::{self, FactType};
 use crate::model::{
     Automation, AutomationFile, Compare, Comparison, Condition, Entry, Gate, Guard, Literal, Op,
-    RouteRow, Step, StepKind, Trigger, ValuesRow,
+    Publish, RouteRow, Step, StepKind, Trigger, ValuesRow,
 };
 
 /// Size caps on a definition. A definition may come from an agent or a
@@ -127,7 +127,11 @@ pub fn file_from_value(v: &Value) -> Result<AutomationFile, ParseError> {
 /// One automation from an untyped value; `path` prefixes error paths.
 pub fn automation_from_value(v: &Value, path: &str) -> Result<Automation, ParseError> {
     let m = mapping(v, path)?;
-    only_keys(m, &["label", "description", "entry", "steps"], path)?;
+    only_keys(
+        m,
+        &["label", "description", "entry", "steps", "publish"],
+        path,
+    )?;
     let label = opt_text(m, "label", path)?;
     let description = opt_text(m, "description", path)?;
 
@@ -157,11 +161,53 @@ pub fn automation_from_value(v: &Value, path: &str) -> Result<Automation, ParseE
         }
     }
 
+    let publish = m
+        .get("publish")
+        .map(|v| publish_from_value(v, &join(path, "publish")))
+        .transpose()?;
+
     Ok(Automation {
         label,
         description,
         entry,
         steps,
+        publish,
+    })
+}
+
+/// The keys a `publish` section takes. Nothing else is expressible: no
+/// target branch, no merge, no list of protected branches to skip.
+const PUBLISH_KEYS: [&str; 4] = ["forge", "repos", "branch_prefix", "writes"];
+
+fn publish_from_value(v: &Value, path: &str) -> Result<Publish, ParseError> {
+    let m = mapping(v, path)?;
+    only_keys(m, &PUBLISH_KEYS, path)?;
+    let forge = text(required(m, "forge", path)?, &join(path, "forge"))?;
+    let repos = text(required(m, "repos", path)?, &join(path, "repos"))?;
+    let branch_prefix = match m.get("branch_prefix") {
+        Some(b) => text(b, &join(path, "branch_prefix"))?,
+        None => String::new(),
+    };
+    let wp = join(path, "writes");
+    let mut writes = Vec::new();
+    for (i, w) in sequence(required(m, "writes", path)?, &wp, Limits::MAX_LIST)?
+        .iter()
+        .enumerate()
+    {
+        let p = index(&wp, i);
+        let t = text(w, &p)?;
+        if t.len() > Limits::MAX_NAME {
+            return Err(ParseError::at(&p, "not a write operation"));
+        }
+        writes.push(t);
+    }
+    writes.sort();
+    writes.dedup();
+    Ok(Publish {
+        forge,
+        repos,
+        branch_prefix,
+        writes,
     })
 }
 

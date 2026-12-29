@@ -1663,6 +1663,29 @@ an_overlay_holds_only_environments_and_its_hash_covers_its_files
 an_overlays_hooks_run_only_once_it_is_key_trusted_as_it_is
 a_credential_the_broker_cannot_serve_marks_the_environment_as_needing_you
 
+# Publishing and automatic posting: a merge, a target, a default or
+# protected branch cannot be written; the grant binds exactly the publish
+# configuration, forge, repositories, branch prefix and writes, and any
+# change asks again; without it every post and push waits for the person,
+# with it the app posts as the automation run and only what it covers; a
+# push to the default branch is refused either way; a draft made against an
+# older item version asks first; an automation run never writes without
+# its proof and an agent never writes at all.
+merging_and_default_or_protected_branches_are_not_expressible
+a_publishing_step_needs_the_writes_it_makes
+the_auto_post_document_changes_with_every_field_it_binds
+an_automation_run_is_refused_a_forge_write_without_its_auto_post_proof
+an_auto_post_proof_covers_only_its_own_run_and_writes
+an_auto_post_proof_covers_only_its_repositories_and_branch_prefix
+a_push_to_the_default_branch_is_refused
+with_automatic_posting_off_every_post_and_push_waits_for_the_person
+with_automatic_posting_on_only_the_bound_configuration_posts_as_the_run
+changing_any_bound_field_stops_automatic_posting
+a_forge_write_moved_to_another_service_stops_automatic_posting
+a_hand_written_record_or_a_stale_page_turns_nothing_on
+a_push_to_the_default_branch_is_refused_with_or_without_automatic_posting
+a_draft_against_an_older_item_version_asks_before_posting
+
 [ui]
 # The automation diagram (what a person reads before approving an
 # automation) shows definition text only as text, invisible characters made
@@ -2053,6 +2076,12 @@ runs nothing from an untrusted file and offers no verify there
 trusts the overlay with the hash that was shown, and never while it has a problem
 writes text from hooks as text, never as markup
 
+# Automatic posting is turned on only for bytes whose hash the screen
+# checked, only for an approved automation, and names exactly that hash.
+automatic posting is off until turned on, and turning it on names exactly the hash of the document shown
+an automatic-posting document whose bytes do not match its hash offers no Turn on
+automatic posting cannot be turned on before the automation is approved, or while the app names a problem
+
 [node]
 gh missing gives an empty list and one clear error
 a relative GH_BIN is refused, not looked up
@@ -2102,3 +2131,6 @@ a forge write during a rate-limit hold waits for it to end
 a write is never a merge or an approval, on either forge
 each posted comment is sent with the text the app composed, addressee included
 the GitHub source declares writes only through a broker service, and gh never sees the link
+# An automation run's write is told apart from an agent's by its actor and
+# still goes only confirmed.
+an automation run's write is made only confirmed, and is sent as the run

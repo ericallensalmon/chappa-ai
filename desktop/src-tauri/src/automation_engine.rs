@@ -407,6 +407,13 @@ impl ScriptDone {
 /// How script steps run.
 pub trait ScriptRunner: Send + Sync {
     fn run(&self, job: ScriptJob, done: ScriptDone);
+
+    /// The checks state (`pending`, `passing`, `failing`) of the pull
+    /// request `pr` (`owner/name#n`) as source `source_id` lists it, for a
+    /// step's `ci` gate; `None` when nothing says.
+    fn checks(&self, _pr: &str, _source_id: Option<&str>) -> Option<String> {
+        None
+    }
 }
 
 /// Everything the engine is built from.
@@ -544,6 +551,8 @@ pub struct RunDto {
     pub gates: Vec<GateDto>,
     /// What holds the run (its window, the person) or held it up.
     pub delay: Option<intake::DelayDto>,
+    /// What the run's publishing steps drafted, oldest first.
+    pub drafts: Vec<crate::automation_publish::DraftDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1221,7 +1230,12 @@ fn iso(ms: i64) -> String {
     crate::sources::iso_utc(u64::try_from(ms).unwrap_or(0))
 }
 
-fn run_dto(run: &RunRow, visits: &[VisitRow], gates: &[GateRow]) -> RunDto {
+fn run_dto(
+    run: &RunRow,
+    visits: &[VisitRow],
+    gates: &[GateRow],
+    drafts: Vec<crate::automation_publish::DraftDto>,
+) -> RunDto {
     let a = automation::parse_canonical(run.definition.as_bytes()).ok();
     let steps = match &a {
         Some(a) => step_order(a)
@@ -1319,7 +1333,26 @@ fn run_dto(run: &RunRow, visits: &[VisitRow], gates: &[GateRow]) -> RunDto {
             })
             .collect(),
         delay: intake::delay_dto(run),
+        drafts,
     }
+}
+
+/// The drafts of `run`, as its page shows them.
+fn drafts_dto(
+    tx: &Transaction<'_>,
+    run: &RunRow,
+    visits: &[VisitRow],
+) -> Result<Vec<crate::automation_publish::DraftDto>> {
+    let drafts = store::drafts_of(tx, &run.id)?;
+    if drafts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let latest = store::latest_item_version(tx, run)?;
+    Ok(crate::automation_publish::draft_dtos(
+        &drafts,
+        visits,
+        latest.as_deref(),
+    ))
 }
 
 /// Write a new run with its first visit, pending at `at`.
@@ -1491,8 +1524,30 @@ impl Core {
         if moved > 0 {
             (self.notify)();
         }
+        self.purge_drafts();
         self.sync_awake();
         moved
+    }
+
+    /// Delete the posted and discarded drafts kept their 30 days, at most
+    /// once an hour.
+    fn purge_drafts(&self) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static LAST: AtomicI64 = AtomicI64::new(0);
+        let now = self.clock.now();
+        let last = LAST.load(Ordering::Relaxed);
+        if now - last < DRAFT_PURGE_EVERY_MS
+            || LAST
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        match self.tx(|tx| store::purge_drafts(tx, now)) {
+            Ok(0) => {}
+            Ok(n) => log::info!("[automation] deleted {n} drafts kept their time"),
+            Err(err) => log::error!("[automation] purging drafts: {err}"),
+        }
     }
 
     /// Ask for the hold against idle sleep while the setting is on and
@@ -1923,7 +1978,40 @@ impl Core {
                     return Ok(true);
                 }
             }
-            Gate::Check | Gate::Ci => {
+            Gate::Ci => {
+                let pr = self.tx(|tx| store::posted_pr_of(tx, &run.id))?;
+                let Some((pr, source)) = pr else {
+                    return self.fail(
+                        run,
+                        v,
+                        "the `ci` gate waits on the pull request this run opened, and it opened none",
+                        false,
+                    );
+                };
+                match self.scripts.checks(&pr, source.as_deref()).as_deref() {
+                    Some("passing") => {}
+                    Some("failing") => {
+                        let why = format!("the checks of {pr} failed; nothing ran");
+                        return self.fail(run, v, &why, false);
+                    }
+                    other => {
+                        // Pending, or not listed yet: look again later.
+                        let why = match other {
+                            Some("pending") => format!("waits for the checks of {pr} to pass"),
+                            _ => format!("waits for the checks of {pr} to be listed"),
+                        };
+                        self.tx(|tx| {
+                            v.not_before = Some(now + CI_POLL_MS);
+                            store::save_visit(tx, &v)?;
+                            run.reason = Some(why.clone());
+                            run.current_step = Some(v.step.clone());
+                            store::save_run(tx, &mut run, now)
+                        })?;
+                        return Ok(true);
+                    }
+                }
+            }
+            Gate::Check => {
                 let why = format!(
                     "the `{}` gate is not available yet; nothing ran",
                     step.gate.as_str()
@@ -2493,7 +2581,8 @@ impl Core {
             for run in store::recent_runs(tx, RUNS_SHOWN)? {
                 let visits = store::visits_of(tx, &run.id)?;
                 let gates = store::gates_of(tx, &run.id)?;
-                runs.push(run_dto(&run, &visits, &gates));
+                let drafts = drafts_dto(tx, &run, &visits)?;
+                runs.push(run_dto(&run, &visits, &gates, drafts));
             }
             Ok(RunsDto {
                 stopped,
@@ -2511,7 +2600,8 @@ impl Core {
                 .ok_or_else(|| CoordError::NotFound(format!("no automation run `{id}`")))?;
             let visits = store::visits_of(tx, id)?;
             let gates = store::gates_of(tx, id)?;
-            Ok(run_dto(&run, &visits, &gates))
+            let drafts = drafts_dto(tx, &run, &visits)?;
+            Ok(run_dto(&run, &visits, &gates, drafts))
         })
     }
 
@@ -2745,7 +2835,14 @@ impl Admission for NoLimits {
     }
 }
 
-/// Built-in actions that later work fills in.
+/// How often drafts past their keeping time are deleted.
+const DRAFT_PURGE_EVERY_MS: i64 = 60 * 60 * 1000;
+
+/// How long a `ci` gate waits before it looks at the checks again.
+pub const CI_POLL_MS: i64 = 60_000;
+
+/// Built-in actions [`BuiltinScripts`] alone cannot do: the publishing ones
+/// run in the app ([`crate::automation_publish`]), the rest come later.
 pub const LATER_BUILTINS: [&str; 5] = [
     "publish-pr",
     "post-review",
@@ -2918,7 +3015,10 @@ pub fn install_app(app: &tauri::AppHandle) {
             records: app.state::<crate::records::Records>().inner().clone(),
             app: Some(app.clone()),
         }),
-        scripts: crate::automation_project::app_scripts(app, Arc::new(BuiltinScripts)),
+        scripts: crate::automation_project::app_scripts(
+            app,
+            crate::automation_publish::app_scripts(app, Arc::new(BuiltinScripts)),
+        ),
         approvals: app_approvals(
             app.state::<crate::agent_tools::AgentToolsState>()
                 .inner()

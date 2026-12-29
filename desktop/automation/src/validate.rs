@@ -30,8 +30,10 @@ use std::fmt;
 use crate::eval::glob_match;
 use crate::facts::{self, FactScope, FactType};
 use crate::model::{
-    is_value_name, Automation, Comparison, Condition, Guard, Literal, Op, StepKind,
-    RESERVED_TARGETS,
+    is_value_name, publishing_builtin, Automation, Comparison, Condition, Gate, Guard, Literal, Op,
+    Publish, StepKind, DRAFT_REPLIES, MODE_BRANCH_ONLY, MODE_DRAFT, POST_REVIEW, PUBLISH_MODES,
+    PUBLISH_PR, PUBLISH_WRITES, PUSH_BRANCH, RESERVED_TARGETS, WRITE_OPEN_PR, WRITE_PUSH,
+    WRITE_REPLY, WRITE_REVIEW_COMMENTS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,6 +61,14 @@ pub enum Code {
     MissingRole,
     NotForThisKind,
     Unreachable,
+    /// The `publish` section, or a publishing step, is not usable as
+    /// written.
+    Publish,
+    /// Something an automation can never do: merge, or push onto a
+    /// default or protected branch.
+    NotExpressible,
+    /// A gate this automation cannot use as written.
+    GateUnavailable,
 }
 
 impl Code {
@@ -80,6 +90,9 @@ impl Code {
             Code::MissingRole => "missing-role",
             Code::NotForThisKind => "not-for-this-kind",
             Code::Unreachable => "unreachable",
+            Code::Publish => "publish",
+            Code::NotExpressible => "not-expressible",
+            Code::GateUnavailable => "gate-unavailable",
         }
     }
 
@@ -341,9 +354,229 @@ pub fn validate(a: &Automation) -> Vec<Problem> {
         }
     }
 
+    publishing(a, &mut out);
     unbounded_cycles(a, &mut out);
     unreachable_steps(a, &mut out);
     out.0
+}
+
+/// First parts of branch names forges keep as a default or protect. A
+/// branch prefix starting with one could push onto such a branch's
+/// namespace, so it is not expressible; a push to the remote's actual
+/// default branch is refused again when it is made.
+pub const PROTECTED_BRANCH_NAMES: [&str; 17] = [
+    "main",
+    "master",
+    "trunk",
+    "default",
+    "develop",
+    "development",
+    "dev",
+    "release",
+    "releases",
+    "production",
+    "prod",
+    "stable",
+    "staging",
+    "hotfix",
+    "hotfixes",
+    "gh-pages",
+    "head",
+];
+
+/// The modes a publishing step's values can give it: every `mode` its
+/// values rows set, and the default (`draft`) when a fact could leave it
+/// unset (no `otherwise` row sets it).
+pub fn publish_modes(st: &crate::model::Step) -> BTreeSet<String> {
+    let mut modes: BTreeSet<String> = st
+        .values
+        .iter()
+        .filter_map(|r| r.set.get("mode").cloned())
+        .collect();
+    let always_set = st
+        .values
+        .iter()
+        .any(|r| r.guard.is_otherwise() && r.set.contains_key("mode"));
+    if !always_set {
+        modes.insert(MODE_DRAFT.to_owned());
+    }
+    modes
+}
+
+/// The write operations a publishing step needs, given the modes it can
+/// publish in.
+pub fn writes_needed(builtin: &str, modes: &BTreeSet<String>) -> Vec<&'static str> {
+    match builtin {
+        PUBLISH_PR => {
+            if modes.iter().all(|m| m == MODE_BRANCH_ONLY) {
+                vec![WRITE_PUSH]
+            } else {
+                vec![WRITE_PUSH, WRITE_OPEN_PR]
+            }
+        }
+        PUSH_BRANCH => vec![WRITE_PUSH],
+        POST_REVIEW => vec![WRITE_REVIEW_COMMENTS],
+        DRAFT_REPLIES => vec![WRITE_REPLY],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `p` is a repository pattern: `owner/name`, each part letters,
+/// digits, `-`, `_`, `.` and the wildcards `*` and `?`.
+pub fn valid_repo_pattern(p: &str) -> bool {
+    let part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '*' | '?'))
+    };
+    matches!(p.split_once('/'), Some((o, r)) if part(o) && part(r))
+}
+
+/// Why `prefix` cannot be a branch prefix, if it cannot.
+pub fn branch_prefix_refusal(prefix: &str) -> Option<(Code, String)> {
+    let shape = |why: &str| Some((Code::Publish, format!("`branch_prefix: {prefix}` {why}")));
+    if prefix.is_empty() {
+        return shape("is empty");
+    }
+    if !prefix.ends_with('/') {
+        return shape("must end with `/`, so the branches it allows are a namespace of their own");
+    }
+    if prefix.len() > 100
+        || prefix.starts_with(['/', '-', '.'])
+        || prefix.contains("..")
+        || prefix.contains("//")
+        || !prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    {
+        return shape("is not the start of a branch name (letters, digits, `-`, `_`, `.` and `/`)");
+    }
+    let first = prefix
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if first == "refs" || PROTECTED_BRANCH_NAMES.contains(&first.as_str()) {
+        return Some((
+            Code::NotExpressible,
+            format!(
+                "`branch_prefix: {prefix}` could name a default or protected branch; an automation pushes only to branches of its own"
+            ),
+        ));
+    }
+    None
+}
+
+fn check_publish_section(p: &Publish, out: &mut Out) {
+    let at = Location::Automation;
+    if !crate::parse::is_name(&p.forge) {
+        out.push(
+            Code::Publish,
+            at.clone(),
+            format!("`publish.forge: {}` must name a source by its id", p.forge),
+        );
+    }
+    if !valid_repo_pattern(&p.repos) {
+        out.push(
+            Code::Publish,
+            at.clone(),
+            format!(
+                "`publish.repos: {}` must be a repository pattern, owner/name (`*` and `?` allowed)",
+                p.repos
+            ),
+        );
+    }
+    if p.writes.is_empty() {
+        out.push(
+            Code::Publish,
+            at.clone(),
+            "`publish.writes` allows nothing; list the writes it may make",
+        );
+    }
+    for w in &p.writes {
+        if w.to_ascii_lowercase().contains("merge") {
+            out.push(
+                Code::NotExpressible,
+                at.clone(),
+                format!("`{w}`: an automation never merges; a person does"),
+            );
+        } else if !PUBLISH_WRITES.contains(&w.as_str()) {
+            out.push(
+                Code::Publish,
+                at.clone(),
+                format!(
+                    "`{w}` is not a write an automation can make (known: {})",
+                    PUBLISH_WRITES.join(", ")
+                ),
+            );
+        }
+    }
+    let pushes = p
+        .writes
+        .iter()
+        .any(|w| w == WRITE_PUSH || w == WRITE_OPEN_PR);
+    if pushes || !p.branch_prefix.is_empty() {
+        if let Some((code, why)) = branch_prefix_refusal(&p.branch_prefix) {
+            out.push(code, at, why);
+        }
+    }
+}
+
+/// The `publish` section, the publishing steps, and the gates that need a
+/// published draft.
+fn publishing(a: &Automation, out: &mut Out) {
+    if let Some(p) = &a.publish {
+        check_publish_section(p, out);
+    }
+    let mut draft_publishers = BTreeSet::new();
+    for (id, st) in &a.steps {
+        let Some(builtin) = publishing_builtin(st) else {
+            continue;
+        };
+        let at = Location::Step(id.clone());
+        let modes = publish_modes(st);
+        if builtin == PUBLISH_PR {
+            for m in &modes {
+                if !PUBLISH_MODES.contains(&m.as_str()) {
+                    out.push(
+                        Code::Publish,
+                        at.clone(),
+                        format!(
+                            "`mode: {m}` is not a way to publish (known: {})",
+                            PUBLISH_MODES.join(", ")
+                        ),
+                    );
+                }
+            }
+            if modes.contains(MODE_DRAFT) {
+                draft_publishers.insert(id.clone());
+            }
+        }
+        if let Some(p) = &a.publish {
+            for need in writes_needed(builtin, &modes) {
+                if !p.writes.iter().any(|w| w == need) {
+                    out.push(
+                        Code::Publish,
+                        at.clone(),
+                        format!("`publish.writes` does not allow `{need}`, which this step needs"),
+                    );
+                }
+            }
+        }
+    }
+    for (id, st) in &a.steps {
+        if st.gate != Gate::Ci {
+            continue;
+        }
+        if !draft_publishers.iter().any(|d| d != id) {
+            out.push(
+                Code::GateUnavailable,
+                Location::Step(id.clone()),
+                "the `ci` gate needs another step that publishes a draft pull request (`builtin:publish-pr` with `mode: draft`)",
+            );
+        }
+    }
 }
 
 /// Check every comparison's fact, scope and types; whether all were fine

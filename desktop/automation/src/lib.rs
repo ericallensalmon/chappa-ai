@@ -60,6 +60,12 @@
 //!   each name, the first matching row that sets it decides it, so a row
 //!   for one case and an `otherwise` row for the rest combine.
 //! - **Gates** say what must hold before a step's effect happens.
+//! - **Publishing** (`publish`) names the one forge, the repositories, the
+//!   branch prefix and the write operations the publishing steps
+//!   (`builtin:publish-pr`, `push-branch`, `post-review`, `draft-replies`)
+//!   may use. Without it every post waits for a person; with it a person
+//!   may let the automation post on its own over exactly that ([`publish`]).
+//!   A merge, a target branch or a protected branch cannot be written.
 
 pub mod approval;
 pub mod canonical;
@@ -68,6 +74,7 @@ pub mod eval;
 pub mod facts;
 pub mod model;
 pub mod parse;
+pub mod publish;
 pub mod report;
 pub mod template;
 pub mod validate;
@@ -77,7 +84,7 @@ pub use canonical::{canonical_bytes, content_hash, to_yaml};
 pub use dry_run::{dry_run, DryRun, End, Example};
 pub use eval::{resolve, Resolution, Route};
 pub use facts::{FactValue, Facts};
-pub use model::{Automation, AutomationFile};
+pub use model::{Automation, AutomationFile, Publish};
 pub use parse::{parse_automation, parse_canonical, parse_file, ParseError};
 pub use report::{ReportError, StepReport};
 pub use template::{check as check_template, shipped as shipped_templates, Template};
