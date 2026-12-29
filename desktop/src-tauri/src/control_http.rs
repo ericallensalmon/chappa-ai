@@ -3043,7 +3043,9 @@ fn stack_actions_route(state: &ControlState, params: &Params, _: &str, body: &st
     // The person confirms with the call; an agent's run is approved by the
     // person at the gate instead (the runner asks for it).
     let confirmed = match &actor {
-        crate::sources::CallActor::Human(_) => req.confirmed,
+        crate::sources::CallActor::Human(_) | crate::sources::CallActor::Automation(_) => {
+            req.confirmed
+        }
         crate::sources::CallActor::Agent(_) => true,
     };
     if !confirmed {

@@ -794,6 +794,37 @@ impl Projects {
         })
     }
 
+    /// Why something the person did not start must not work in project
+    /// `id` now: its folder's content (the project file, the stack
+    /// definitions it serves, the commands' files) is not what the person
+    /// trusted, as it hashes on disk at this moment, or nothing in it was
+    /// ever trusted. `None` once it is the trusted content. The check is
+    /// the trust prompt's own record and grant, so answering the prompt
+    /// with Run is what lifts it; nothing here can trust a folder.
+    pub fn content_trust_refusal(&self, id: u32) -> Option<String> {
+        let (name, root) = match self.project_root(id) {
+            Some(p) => p,
+            None => return Some(format!("there is no project {id}")),
+        };
+        let shown = format!("{name} ({})", root.display());
+        let Some(hash) = crate::stack_trust::trust_hash_on_disk(&root) else {
+            return Some(format!(
+                "{shown} has no project file that loads, so nothing in it is trusted"
+            ));
+        };
+        let trusted = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|i| i.store.as_ref().map(|s| trusted_content(s, id, &hash)))
+            .unwrap_or(false);
+        (!trusted).then(|| {
+            format!(
+                "{shown} is not trusted as it is now: open the project and answer its trust prompt with Run"
+            )
+        })
+    }
+
     /// The stack definitions a job of project `id` may run from, with
     /// the hash each was trusted at: the folders its stack runner commands
     /// serve (so the definition is part of the project's trust hash), and

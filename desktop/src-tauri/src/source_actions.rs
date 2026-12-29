@@ -245,6 +245,29 @@ pub fn run_action_with(
     action_id: &str,
     answers: Answers<'_>,
 ) -> Result<ActionOutcome, String> {
+    run_action_with_as(
+        deps,
+        &CallActor::human(),
+        source_id,
+        view,
+        key,
+        action_id,
+        answers,
+    )
+}
+
+/// [`run_action_with`] on behalf of `caller` (its `X-Chappa-Actor`): the
+/// same lookup, the same shown-question rule and every check of
+/// [`run_action`], only who the source is told asked differs.
+pub fn run_action_with_as(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    view: &str,
+    key: Option<&str>,
+    action_id: &str,
+    answers: Answers<'_>,
+) -> Result<ActionOutcome, String> {
     let (action, info, target) = deps
         .sources
         .action_for_call(source_id, view, key, action_id)?;
@@ -254,21 +277,39 @@ pub fn run_action_with(
         &crate::sources::preview_slot(source_id, view, key, None, action_id),
     )?;
     run_found(
-        deps,
-        &CallActor::human(),
-        source_id,
-        view,
-        key,
-        action,
-        info,
-        target,
-        answers,
+        deps, caller, source_id, view, key, action, info, target, answers,
     )
 }
 
 /// [`run_item_action`] with the dialog's input values.
 pub fn run_item_action_with(
     deps: &ActionDeps,
+    source_id: &str,
+    view: &str,
+    owner: &str,
+    key: &str,
+    action_id: &str,
+    answers: Answers<'_>,
+) -> Result<ActionOutcome, String> {
+    run_item_action_with_as(
+        deps,
+        &CallActor::human(),
+        source_id,
+        view,
+        owner,
+        key,
+        action_id,
+        answers,
+    )
+}
+
+/// [`run_item_action_with`] on behalf of `caller` (its `X-Chappa-Actor`):
+/// the same lookup in the declaring source's trusted manifest and every
+/// check, only who the source is told asked differs.
+#[allow(clippy::too_many_arguments)]
+pub fn run_item_action_with_as(
+    deps: &ActionDeps,
+    caller: &CallActor,
     source_id: &str,
     view: &str,
     owner: &str,
@@ -286,7 +327,7 @@ pub fn run_item_action_with(
     )?;
     run_found(
         deps,
-        &CallActor::human(),
+        caller,
         source_id,
         view,
         Some(key),
@@ -308,6 +349,27 @@ pub type PreviewDto = crate::sources::actions::Preview;
 /// nothing for a preview; the app sends nothing that would let it.
 pub fn preview_action(
     deps: &ActionDeps,
+    source_id: &str,
+    view: &str,
+    key: Option<&str>,
+    owner: Option<&str>,
+    action_id: &str,
+) -> Result<PreviewDto, String> {
+    preview_action_as(
+        deps,
+        &CallActor::human(),
+        source_id,
+        view,
+        key,
+        owner,
+        action_id,
+    )
+}
+
+/// [`preview_action`] on behalf of `caller` (its `X-Chappa-Actor`).
+pub fn preview_action_as(
+    deps: &ActionDeps,
+    caller: &CallActor,
     source_id: &str,
     view: &str,
     key: Option<&str>,
@@ -346,9 +408,7 @@ pub fn preview_action(
     if let Some(params) = params {
         body["params"] = params;
     }
-    let reply = deps
-        .sources
-        .call_endpoint(source_id, &body, &CallActor::human())?;
+    let reply = deps.sources.call_endpoint(source_id, &body, caller)?;
     if reply.status != 200 {
         let why = reply.body["message"]
             .as_str()
@@ -822,6 +882,9 @@ fn attach_person_proof(
         CallActor::Human(_) => crate::touch_gate::Requester::Window,
         CallActor::Agent(who) => crate::touch_gate::Requester::Other {
             who: format!("agent {who}"),
+        },
+        CallActor::Automation(run) => crate::touch_gate::Requester::Other {
+            who: format!("automation run {run}"),
         },
     };
     let hash = proof::call_hash(body);

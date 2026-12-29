@@ -106,7 +106,8 @@ use crate::roots::Root;
 /// block, so a source may hand the job's CLI back instead of running it.
 pub const RUNS_JOBS_HEADER: (&str, &str) = ("X-Chappa-Runs-Jobs", "1");
 /// Sent on every actions call: who asked for it. `human:<name>` for a call
-/// the person made in the app, `agent:<actor id>` for one an agent caused.
+/// the person made in the app, `agent:<actor id>` for one an agent caused,
+/// `automation:<run id>` for one an automation run's step made.
 /// A source may let only people make some moves (a workflow gate), and it
 /// records who acknowledged a finding.
 pub const ACTOR_HEADER: &str = "X-Chappa-Actor";
@@ -120,6 +121,9 @@ pub enum CallActor {
     Human(String),
     /// An agent, by its actor id.
     Agent(String),
+    /// An automation run, by its id: a step the person approved acting on
+    /// its own, never in the person's name.
+    Automation(String),
 }
 
 impl CallActor {
@@ -143,6 +147,7 @@ impl CallActor {
         let raw = match self {
             CallActor::Human(name) => format!("human:{name}"),
             CallActor::Agent(id) => format!("agent:{id}"),
+            CallActor::Automation(run) => format!("automation:{run}"),
         };
         raw.chars()
             .map(|c| if (' '..='~').contains(&c) { c } else { '_' })
@@ -5654,6 +5659,10 @@ mod tests {
     fn the_actor_header_names_a_person_or_an_agent_in_printable_ascii() {
         assert_eq!(CallActor::Human("Alex".into()).header_value(), "human:Alex");
         assert_eq!(CallActor::Agent("12".into()).header_value(), "agent:12");
+        assert_eq!(
+            CallActor::Automation("run-1".into()).header_value(),
+            "automation:run-1"
+        );
         assert_eq!(
             CallActor::Human("Jos\u{e9}\r\nX-Evil: 1".into()).header_value(),
             "human:Jos___X-Evil: 1"

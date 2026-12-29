@@ -202,7 +202,28 @@ pub enum ScriptOutcome {
     Unavailable(String),
     /// It broke; tried again once.
     Failed(String),
+    /// It passed and prepared where the run works from now on: later
+    /// steps' agents launch in that project and folder.
+    WorksIn(RunPlace),
+    /// It cannot go on until the person does something (the reason says
+    /// what). The run waits in Needs you; once they continue, the same
+    /// visit runs again from the start, so the action must be safe to
+    /// repeat.
+    NeedsPerson(String),
 }
+
+/// Where an automation run works: a project, a folder in it, and the
+/// branch checked out there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlace {
+    pub project_id: u32,
+    pub work_dir: String,
+    pub branch: Option<String>,
+}
+
+/// The kind of gate a step's own request to the person opens (see
+/// [`ScriptOutcome::NeedsPerson`]).
+pub const GATE_REQUEST: &str = "request";
 
 /// Where a script's outcome goes. Call [`ScriptDone::finish`] once, from
 /// any thread.
@@ -1144,33 +1165,70 @@ impl Core {
             let Some(mut run) = store::load_run(tx, &v.run_id)? else {
                 return Ok(());
             };
-            match outcome {
-                ScriptOutcome::Done(result) => {
-                    v.state = VisitState::Reported;
-                    v.result = Some(result.as_str().into());
-                    v.report = Some(json!({ "result": result.as_str() }));
-                    v.reported_at = Some(now);
+            let (result, place) = match outcome {
+                ScriptOutcome::Done(result) => (result, None),
+                ScriptOutcome::WorksIn(place) => (Outcome::Pass, Some(place)),
+                ScriptOutcome::Unavailable(why) => {
+                    return fail_in(tx, &mut run, v, &why, false, backoff, now)
+                }
+                ScriptOutcome::Failed(why) => {
+                    return fail_in(tx, &mut run, v, &why, true, backoff, now)
+                }
+                ScriptOutcome::NeedsPerson(ask) => {
+                    // Not a result: the visit goes back to waiting, and runs
+                    // again once the person continues.
+                    v.state = VisitState::Pending;
+                    v.started_at = None;
                     store::save_visit(tx, &v)?;
+                    store::open_gate(tx, &v, GATE_REQUEST, false, &ask, now)?;
+                    run.state = RunState::WaitingPerson;
+                    run.reason = Some(ask.clone());
                     store::save_run(tx, &mut run, now)?;
-                    store::audit(
+                    return store::audit(
                         tx,
                         &Audit {
                             run_id: Some(&run.id),
                             visit_id: Some(v.id),
                             step: Some(&v.step),
-                            action: "script-finished",
+                            action: "gate-opened",
                             actor: ENGINE_ACTOR,
-                            detail: Some(json!({ "result": result.as_str() })),
+                            detail: Some(json!({ "ask": ask })),
                             ..Audit::default()
                         },
                         now,
-                    )
+                    );
                 }
-                ScriptOutcome::Unavailable(why) => {
-                    fail_in(tx, &mut run, v, &why, false, backoff, now)
+            };
+            let mut detail = json!({ "result": result.as_str() });
+            if let Some(place) = place {
+                run.project_id = Some(place.project_id);
+                run.work_dir = Some(place.work_dir.clone());
+                if let Some(branch) = &place.branch {
+                    set_fact(&mut run.run_facts, "run.branch", json!(branch));
                 }
-                ScriptOutcome::Failed(why) => fail_in(tx, &mut run, v, &why, true, backoff, now),
+                detail["project"] = json!(place.project_id);
+                detail["workDir"] = json!(place.work_dir);
+                detail["branch"] = json!(place.branch);
             }
+            v.state = VisitState::Reported;
+            v.result = Some(result.as_str().into());
+            v.report = Some(json!({ "result": result.as_str() }));
+            v.reported_at = Some(now);
+            store::save_visit(tx, &v)?;
+            store::save_run(tx, &mut run, now)?;
+            store::audit(
+                tx,
+                &Audit {
+                    run_id: Some(&run.id),
+                    visit_id: Some(v.id),
+                    step: Some(&v.step),
+                    action: "script-finished",
+                    actor: ENGINE_ACTOR,
+                    detail: Some(detail),
+                    ..Audit::default()
+                },
+                now,
+            )
         })?;
         Ok(true)
     }
@@ -1860,7 +1918,9 @@ impl Core {
                         );
                     }
                     store::resolve_gate(tx, g.id, "continued", PERSON_ACTOR, now)?;
-                    if g.kind == GATE_STEP {
+                    // A step's own gate and a step's request both hold a
+                    // pending visit: the run goes on with it.
+                    if g.kind == GATE_STEP || g.kind == GATE_REQUEST {
                         run.state = RunState::Running;
                         run.reason = None;
                     } else {
@@ -1960,8 +2020,7 @@ impl Admission for NoLimits {
 }
 
 /// Built-in actions that later work fills in.
-pub const LATER_BUILTINS: [&str; 6] = [
-    "ensure-project-and-worktree",
+pub const LATER_BUILTINS: [&str; 5] = [
     "publish-pr",
     "post-review",
     "push-branch",
@@ -1975,6 +2034,11 @@ pub fn builtin_outcome(run: &str) -> ScriptOutcome {
         // Classifying an item is done by the step's routing table over the
         // item's facts: the action itself has nothing to do.
         Some("classify") => ScriptOutcome::Done(Outcome::Pass),
+        Some(name) if name == crate::automation_project::BUILTIN => {
+            ScriptOutcome::Unavailable(format!(
+                "the built-in action `{name}` needs the app's projects and sources; nothing ran"
+            ))
+        }
         Some(name) if LATER_BUILTINS.contains(&name) => ScriptOutcome::Unavailable(format!(
             "the built-in action `{name}` is not available yet; nothing ran"
         )),
@@ -2088,7 +2152,7 @@ pub fn install_app(app: &tauri::AppHandle) {
             records: app.state::<crate::records::Records>().inner().clone(),
             app: Some(app.clone()),
         }),
-        scripts: Arc::new(BuiltinScripts),
+        scripts: crate::automation_project::app_scripts(app, Arc::new(BuiltinScripts)),
         approvals: app_approvals(),
         admission: Arc::new(NoLimits),
         notify: Arc::new(move || {
