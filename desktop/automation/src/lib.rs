@@ -60,6 +60,7 @@
 //!   for one case and an `otherwise` row for the rest combine.
 //! - **Gates** say what must hold before a step's effect happens.
 
+pub mod approval;
 pub mod canonical;
 pub mod dry_run;
 pub mod eval;
@@ -69,6 +70,7 @@ pub mod parse;
 pub mod report;
 pub mod validate;
 
+pub use approval::{document as approval_document, document_hash, Document};
 pub use canonical::{canonical_bytes, content_hash, to_yaml};
 pub use dry_run::{dry_run, DryRun, End, Example};
 pub use eval::{resolve, Resolution, Route};

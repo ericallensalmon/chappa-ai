@@ -173,6 +173,8 @@ export interface NeedsYouInput {
   pushReviews?: readonly PushReviewRow[];
   /** Agent tools agents proposed. */
   toolProposals?: readonly ToolProposalRow[];
+  /** Automations waiting for the person's approval, and agents' proposals. */
+  automationApprovals?: readonly AutomationApprovalRow[];
   /** Folders whose agent settings refused an agent's spawn. */
   agentFiles?: readonly AgentFilesRow[];
   /** The active notices (only those asking the person to act are listed). */
@@ -307,6 +309,59 @@ export function toolProposalSection(rows: readonly ToolProposalRow[]): NeedsYouS
       opens: null,
       local: { label: "Review", run: r.open },
     })),
+  };
+}
+
+/** One automation waiting for approval: a stored one that is new, changed
+ *  or not approvable as it is, or an agent's proposal. */
+export type AutomationApprovalRow =
+  | { stored: ipc.AutomationListedDto; open: () => void }
+  | { proposal: ipc.AutomationProposalAskDto; open: () => void };
+
+/** The section for automations to approve: one counted row each. Nothing in
+ *  it runs until the person approves it with the key on its page. */
+export function automationApprovalSection(rows: readonly AutomationApprovalRow[]): NeedsYouSection | null {
+  if (!rows.length) return null;
+  return {
+    id: "automation-approvals",
+    title: "Automations to approve",
+    rows: rows.map((r): NeedsYouRow => {
+      let id: string;
+      let title: string;
+      let detail: string;
+      if ("proposal" in r) {
+        const p = r.proposal;
+        id = `automation-proposal:${p.id}`;
+        title = `${visibleText(p.agent)} proposes the automation ${visibleText(p.label ?? p.automationId)}`;
+        detail = [p.reason ? `"${visibleText(firstLine(p.reason))}"` : null, `waiting ${waitedText(p.ageSecs)}`].filter(Boolean).join(" · ");
+      } else {
+        const a = r.stored;
+        id = `automation:${a.id}`;
+        const name = visibleText(a.label ?? a.id);
+        title =
+          a.standing === "changed"
+            ? `${name} changed since you approved it`
+            : a.standing === "problem"
+              ? `${name} cannot be approved as it is`
+              : `${name} is new and inert until you approve it`;
+        detail = [visibleText(a.file), a.problems[0] ? visibleText(a.problems[0]) : null].filter(Boolean).join(" · ");
+      }
+      return {
+        id,
+        kind: "tools" as const,
+        title,
+        detail,
+        badge: { text: "review", tone: "warn" as const },
+        tone: "warn" as const,
+        folded: false,
+        counted: true,
+        sourceId: null,
+        sourceLabel: null,
+        actions: [],
+        opens: null,
+        local: { label: "Review", run: r.open },
+      };
+    }),
   };
 }
 
@@ -538,6 +593,8 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
   const proposals = toolProposalSection(input.toolProposals ?? []);
   if (proposals) sections.push(proposals);
   for (const gate of input.automationGates ?? []) if (gate.rows.length) sections.push(gate);
+  const automations = automationApprovalSection(input.automationApprovals ?? []);
+  if (automations) sections.push(automations);
   const agentFiles = agentFilesSection(input.agentFiles ?? []);
   if (agentFiles) sections.push(agentFiles);
   const notices = noticesSection(input.notices ?? [], input.openSettings);

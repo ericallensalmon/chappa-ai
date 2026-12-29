@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::sync::{Arc, Mutex};
 
+use app_lib::agent_tools::{AgentTool, ToolType};
 use app_lib::automation_engine::{
     builtin_outcome, AgentBinding, AgentLaunch, AgentLauncher, Approvals, Approved, BuiltinScripts,
     Engine, NoLimits, Parts, RunAction, RunDto, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner,
@@ -847,35 +848,68 @@ fn agent_steps_launch_the_tools_the_approval_maps_their_roles_to() {
 
 #[test]
 fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
-    // The approvals the app installs, not a stand-in: nothing is approved,
-    // whatever the id.
-    let approvals = app_lib::automation_engine::app_approvals();
-    for id in ["review-loop", "gated", "publish", ""] {
-        assert!(approvals.approved(id).is_err(), "{id}");
+    // The approvals the app installs, not a stand-in, over the app's store:
+    // empty first, then holding a definition the person never approved
+    // with the key. Neither approves anything, whatever the id.
+    let dir = tempfile::tempdir().unwrap();
+    app_lib::automation_approval::install(dir.path(), None);
+    let tools = app_lib::agent_tools::AgentToolsState::with_path(dir.path().join("tools.json"));
+    let approvals = app_lib::automation_engine::app_approvals(tools.clone());
+    let store_dir = dir.path().join(app_lib::automation_approval::DIR);
+    for written in [false, true] {
+        if written {
+            std::fs::create_dir_all(&store_dir).unwrap();
+            let file = format!(
+                "automations:\n  review-loop:\n{}",
+                REVIEW_LOOP
+                    .lines()
+                    .map(|l| format!("    {l}\n"))
+                    .collect::<String>()
+            );
+            std::fs::write(store_dir.join("review-loop.yml"), file).unwrap();
+            // Its roles resolve to saved tools, so the one thing it lacks
+            // is the person's approval.
+            let store = app_lib::automation_approval::Store::new(store_dir.clone());
+            for role in ["reviewer", "worker"] {
+                let mut tool = AgentTool::template(ToolType::Custom);
+                tool.name = role.into();
+                tool.program = "agent".into();
+                let tool = tools.upsert(tool).unwrap();
+                store.set_role(role, Some(tool.id)).unwrap();
+            }
+        }
+        for id in ["review-loop", "gated", "publish", ""] {
+            assert!(approvals.approved(id).is_err(), "{id} (written: {written})");
+        }
+        if written {
+            let err = approvals.approved("review-loop").unwrap_err();
+            assert!(err.contains("is not approved"), "{err}");
+        }
+        let store = Coordination::in_memory().unwrap();
+        let engine = Engine::default();
+        engine
+            .install(Parts {
+                store,
+                launcher: Arc::new(Agents::default()),
+                scripts: Arc::new(BuiltinScripts),
+                approvals: app_lib::automation_engine::app_approvals(tools.clone()),
+                admission: Arc::new(NoLimits),
+                notify: Arc::new(|| {}),
+                retry_backoff_ms: 0,
+            })
+            .unwrap();
+        let err = engine
+            .start_run(StartRun {
+                automation_id: "review-loop".into(),
+                trigger: Trigger::WorkItem,
+                item: item(),
+                facts: Facts::new(),
+                linked_run: None,
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoordError::Forbidden(_)), "{err:?}");
+        assert!(engine.runs().unwrap().runs.is_empty());
     }
-    let store = Coordination::in_memory().unwrap();
-    let engine = Engine::default();
-    engine
-        .install(Parts {
-            store,
-            launcher: Arc::new(Agents::default()),
-            scripts: Arc::new(BuiltinScripts),
-            approvals: app_lib::automation_engine::app_approvals(),
-            admission: Arc::new(NoLimits),
-            notify: Arc::new(|| {}),
-            retry_backoff_ms: 0,
-        })
-        .unwrap();
-    let err = engine
-        .start_run(StartRun {
-            automation_id: "review-loop".into(),
-            trigger: Trigger::WorkItem,
-            item: item(),
-            facts: Facts::new(),
-            linked_run: None,
-        })
-        .unwrap_err();
-    assert!(matches!(err, CoordError::Forbidden(_)), "{err:?}");
 }
 
 const GATED: &str = r#"

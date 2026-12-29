@@ -282,6 +282,9 @@ pub fn is_kept(kind: ActionKind) -> bool {
             | ActionKind::ReviewerPolicy
             | ActionKind::LanLinks
             | ActionKind::BrokerPlainHttp
+            | ActionKind::AutomationActivate
+            | ActionKind::AutomationAutoPost
+            | ActionKind::DelegateRegister
     )
 }
 

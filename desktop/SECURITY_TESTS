@@ -1521,6 +1521,21 @@ a_dry_run_refuses_a_definition_with_errors_or_an_example_it_cannot_take
 # The diagram's fixtures are the bytes this crate writes, so the picture an
 # approval shows is tested against the canonical form itself.
 the_ui_fixtures_are_the_canonical_bytes_of_the_samples
+# An automation starts nothing until the person approves, with the key,
+# exactly the document the screen was drawn from: the definition, the agent
+# tool each role resolves to and the commands it runs. Any change asks
+# again, a hand-written record counts for nothing, a change made after the
+# screen was drawn refuses, and an agent's proposal never activates itself.
+one_prompt_character_changes_the_approval_hash_and_a_reformat_does_not
+the_resolved_tools_and_the_id_are_covered_and_unused_mappings_are_not
+an_unapproved_automation_starts_no_automation_run
+a_store_entry_edited_by_hand_does_not_count_as_approved
+with_the_gate_off_an_edited_definition_still_asks_again
+changing_one_prompt_character_invalidates_the_approval
+a_role_mapped_to_another_tool_or_to_none_asks_again
+a_change_after_the_screen_was_rendered_makes_the_approval_refuse
+a_proposal_never_activates_itself_and_is_stored_only_by_the_key
+an_approved_automation_runs_and_one_edited_mid_run_is_parked_at_the_next_visit
 
 # An automation run routes only on typed reports and facts the app
 # computed: a report reaches the engine only from the agent launched for
@@ -1572,6 +1587,12 @@ the_review_prompt_compares_the_head_with_its_fetched_base
 draws definition text only as text, with invisible and control characters made visible
 shows a step's command and prompt whole in the side panel where the drawing cuts them short
 lists every problem with the bytes and keeps exactly the bytes it drew
+# The approval screen draws and approves only bytes whose hash it checked,
+# and offers no enabled Approve while the diagram or the app reports a
+# problem.
+a screen fed bytes whose hash does not match renders no Approve action
+draws the diagram, the diff and the approval from the same bytes the hash covers
+offers no enabled Approve while the diagram or the app reports problems
 
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.

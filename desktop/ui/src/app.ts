@@ -106,6 +106,7 @@ import {
 import { firstLine } from "./markdown";
 import { PushReviewPage } from "./push_review";
 import { ToolProposalPage } from "./tool_proposals";
+import { AutomationApprovalPage, type ApprovalTarget } from "./automation/approval";
 import { PrPage } from "./pr_page";
 import { onForgeHost } from "./pr_page_model";
 import { forgeHosts } from "./forge_ipc";
@@ -123,7 +124,7 @@ import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleV
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
-import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type ToolProposalRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
+import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type ToolProposalRow, type AutomationApprovalRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
 import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
@@ -1871,6 +1872,10 @@ export class App {
   private toolProposalPage: ToolProposalPage | null = null;
   /** The agent tool proposals waiting for the person. */
   private toolAsks: ipc.ToolProposalAskDto[] = [];
+  private automationApprovalPage: AutomationApprovalPage | null = null;
+  /** Stored automations that wait for approval, and agents' proposals. */
+  private automationsWaiting: ipc.AutomationListedDto[] = [];
+  private automationAsks: ipc.AutomationProposalAskDto[] = [];
   /** Folders whose agent settings refused an agent's spawn. */
   private agentFilesAsks: ipc.AgentFilesAskDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
@@ -4529,6 +4534,12 @@ export class App {
     // An agent proposed agent tools, or a proposal was settled.
     on<unknown>("tool-proposals-changed", () => void this.refreshToolAsks());
     void this.refreshToolAsks();
+    // An automation was approved, a role mapped, or an agent proposed one.
+    // The store is a folder the person may edit by hand, so it is read
+    // again now and then as well.
+    on<unknown>(ipc.AUTOMATIONS_CHANGED_EVENT, () => void this.refreshAutomationAsks());
+    void this.refreshAutomationAsks();
+    window.setInterval(() => void this.refreshAutomationAsks(), 30_000);
     // A folder's agent settings refused an agent's spawn, or were trusted.
     on<unknown>("agent-files-changed", () => void this.refreshAgentFilesAsks());
     // A check of a start folder's agent files that takes a while shows its
@@ -8204,6 +8215,42 @@ export class App {
     await this.toolProposalPage.open(id, this.needsYouView?.active ? VIEW_LABELS.attention : "the workspace");
   }
 
+  /** Read the automations waiting for approval again and repaint Needs you. */
+  private async refreshAutomationAsks(): Promise<void> {
+    if (!ipc.inTauri()) return;
+    void this.automationApprovalPage?.refresh();
+    try {
+      const [listed, asks] = await Promise.all([ipc.automationsList(), ipc.automationProposalsWaiting()]);
+      this.automationsWaiting = (listed ?? []).filter((a) => a.standing !== "approved");
+      this.automationAsks = asks ?? [];
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private automationApprovalRows(): AutomationApprovalRow[] {
+    return [
+      ...this.automationAsks.map((proposal) => ({ proposal, open: () => void this.openAutomationApproval({ kind: "proposal", id: proposal.id }) })),
+      ...this.automationsWaiting.map((stored) => ({ stored, open: () => void this.openAutomationApproval({ kind: "stored", id: stored.id }) })),
+    ];
+  }
+
+  /** Open the approval page of a stored automation or a proposal. */
+  private async openAutomationApproval(target: ApprovalTarget): Promise<void> {
+    if (!this.automationApprovalPage) {
+      this.automationApprovalPage = new AutomationApprovalPage({
+        onClose: () => {
+          if (this.activeId !== null) this.entries.get(this.activeId)?.panel.focusInput();
+          void this.refreshAutomationAsks();
+        },
+        onDone: (text) => this.showToast(text),
+      });
+      this.root.appendChild(this.automationApprovalPage.host);
+    }
+    await this.automationApprovalPage.open(target, this.needsYouView?.active ? VIEW_LABELS.attention : "the workspace");
+  }
+
   /** Read the forge host list again (it changes in Settings). */
   private refreshForgeHosts(): void {
     if (!ipc.inTauri()) return;
@@ -9826,6 +9873,7 @@ export class App {
       fileProblems: this.fileProblemRows(),
       pushReviews: this.pushReviewRows(),
       toolProposals: this.toolProposalRows(),
+      automationApprovals: this.automationApprovalRows(),
       agentFiles: this.agentFilesRows(),
       notices: this.activeNotices(),
       openSettings: (page) => this.openSettings(page),

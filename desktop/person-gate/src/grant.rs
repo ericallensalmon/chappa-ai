@@ -95,10 +95,21 @@ pub enum ActionKind {
     /// outside the app, over exactly the commands that do it: its sessions
     /// then act as the person.
     McpRegistration,
+    /// Let an automation start automation runs, over exactly its
+    /// definition, the agent tools its roles resolve to and the commands it
+    /// runs: any change asks again.
+    AutomationActivate,
+    /// Let an automation post without asking, over exactly its publishing
+    /// configuration, forge, repository pattern, branch prefix and the
+    /// write operations it may use.
+    AutomationAutoPost,
+    /// Register a delegate (another runner that automation steps can be
+    /// handed to), over exactly its commands and status mapping.
+    DelegateRegister,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 26] = [
+    pub const ALL: [ActionKind; 29] = [
         ActionKind::TrustProject,
         ActionKind::TrustSource,
         ActionKind::AckSecretScan,
@@ -125,6 +136,9 @@ impl ActionKind {
         ActionKind::LanLinks,
         ActionKind::BrokerPlainHttp,
         ActionKind::McpRegistration,
+        ActionKind::AutomationActivate,
+        ActionKind::AutomationAutoPost,
+        ActionKind::DelegateRegister,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -155,6 +169,9 @@ impl ActionKind {
             ActionKind::LanLinks => "lan-links",
             ActionKind::BrokerPlainHttp => "broker-plain-http",
             ActionKind::McpRegistration => "mcp-registration",
+            ActionKind::AutomationActivate => "automation-activate",
+            ActionKind::AutomationAutoPost => "automation-auto-post",
+            ActionKind::DelegateRegister => "delegate-register",
         }
     }
 
@@ -164,7 +181,8 @@ impl ActionKind {
     /// the person's changes somewhere new (a reviewer endpoint), replaces
     /// what the change reviewer looks for (its policy), opens unencrypted
     /// links to a server on the person's network, sends a service's token
-    /// unencrypted to one, or changes the gate itself (keys, settings, off). These need the key's
+    /// unencrypted to one, lets an automation run, post on its own or hand
+    /// steps to a delegate, or changes the gate itself (keys, settings, off). These need the key's
     /// PIN or fingerprint as well as a touch. Everything else is an
     /// everyday approval of one thing the person is looking at (trusting
     /// content they reviewed, acknowledging a finding, one call, one job,
@@ -199,7 +217,10 @@ impl ActionKind {
             | ActionKind::AgentToolProposal
             | ActionKind::LanLinks
             | ActionKind::BrokerPlainHttp
-            | ActionKind::McpRegistration => true,
+            | ActionKind::McpRegistration
+            | ActionKind::AutomationActivate
+            | ActionKind::AutomationAutoPost
+            | ActionKind::DelegateRegister => true,
         }
     }
 
@@ -238,6 +259,9 @@ impl ActionKind {
                 "Send a service's token unencrypted to a server on your network"
             }
             ActionKind::McpRegistration => "Let sessions outside the app act as you in it",
+            ActionKind::AutomationActivate => "Let this automation start automation runs",
+            ActionKind::AutomationAutoPost => "Let this automation post without asking you",
+            ActionKind::DelegateRegister => "Register this delegate and the commands it runs",
         }
     }
 }

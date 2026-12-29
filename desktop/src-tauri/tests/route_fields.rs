@@ -297,6 +297,26 @@ const TOOL_ROUTES: &[ToolRoute] = &[
         &["id"],
     ),
     (
+        "automation_validate",
+        &[("POST", "/automations/validate")],
+        &[],
+    ),
+    (
+        "automation_dry_run",
+        &[("POST", "/automations/dry_run")],
+        &[],
+    ),
+    (
+        "automation_propose",
+        &[("POST", "/automation_proposals")],
+        &[],
+    ),
+    (
+        "get_automation_proposal",
+        &[("GET", "/automation_proposals/{name}")],
+        &["id"],
+    ),
+    (
         "get_agent_events",
         &[("GET", "/processes/{id}/agent_events")],
         &["id"],

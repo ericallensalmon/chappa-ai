@@ -244,6 +244,10 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
             200,
             json!({"state": "saved", "tools": [{"id": 7, "name": "reviewer"}]}),
         ),
+        ("POST", "/automations/validate") => (200, json!({"ok": false, "problems": []})),
+        ("POST", "/automations/dry_run") => (200, json!({"path": ["a"], "end": {"kind": "done"}})),
+        ("POST", "/automation_proposals") => (202, json!({"id": "cd34", "state": "waiting"})),
+        ("GET", "/automation_proposals/cd34") => (200, json!({"state": "approved", "hash": "h"})),
         ("POST", "/agents/reap") => (
             200,
             json!({"results": [{"container": "dev-worker", "user": "dev", "pid": 42, "uuid": "orphan-uuid", "verdict": "gone"}]}),
@@ -663,6 +667,39 @@ fn every_tool_round_trips_with_the_token_attached() {
             Value::Null,
             json!({"state": "saved", "tools": [{"id": 7, "name": "reviewer"}]}),
         ),
+        // An automation checked, walked, proposed, and what became of it.
+        (
+            "automation_validate",
+            json!({"definition": "steps: {}"}),
+            "POST",
+            "/automations/validate",
+            json!({"definition": "steps: {}"}),
+            json!({"ok": false, "problems": []}),
+        ),
+        (
+            "automation_dry_run",
+            json!({"definition": "steps: {}", "example": {"on": "manual"}}),
+            "POST",
+            "/automations/dry_run",
+            json!({"definition": "steps: {}", "example": {"on": "manual"}}),
+            json!({"path": ["a"], "end": {"kind": "done"}}),
+        ),
+        (
+            "automation_propose",
+            json!({"id": "review-queue", "definition": "steps: {}", "reason": "reviews"}),
+            "POST",
+            "/automation_proposals",
+            json!({"id": "review-queue", "definition": "steps: {}", "reason": "reviews"}),
+            json!({"id": "cd34", "state": "waiting"}),
+        ),
+        (
+            "get_automation_proposal",
+            json!({"id": "cd34", "wait_ms": 1000}),
+            "GET",
+            "/automation_proposals/cd34?wait_ms=1000",
+            Value::Null,
+            json!({"state": "approved", "hash": "h"}),
+        ),
         // The event ring since a cursor.
         (
             "get_agent_events",
@@ -888,6 +925,10 @@ fn every_tool_round_trips_with_the_token_attached() {
         "spawn_agent",
         "propose_agent_tools",
         "get_agent_tool_proposal",
+        "automation_validate",
+        "automation_dry_run",
+        "automation_propose",
+        "get_automation_proposal",
         "get_agent_events",
         "reap_orphans",
         "get_record_runs",
@@ -1959,8 +2000,10 @@ fn tool_schema_snapshot_including_annotations() {
     // Annotation policy: reads are readOnlyHint (list_/get_ plus the
     // read tools), destructiveHint on close and on the confirm-gated
     // clear/delete tools, nothing else is destructive.
-    const READS: [&str; 11] = [
+    const READS: [&str; 13] = [
         "whoami",
+        "automation_validate",
+        "automation_dry_run",
         "scratchpad_read",
         "scratchpad_list",
         "scratchpad_find",
