@@ -1,0 +1,88 @@
+# Review feedback on the person's own pull request: a triager sorts it, a
+# worker fixes what is valid, a fresh reviewer on another agent tool checks
+# the fix in a bounded loop, the push waits for the security key and the
+# replies wait for the person.
+automation_templates:
+  my-pr-feedback:
+    version: 1
+    automation:
+      label: Respond to feedback on my pull requests
+      description: "Sorts new review comments on your pull requests, fixes the valid ones and drafts a reply to each thread. The push asks for your security key; the replies wait for you."
+      entry:
+        - on: pr-feedback
+          when: { pr.role: mine }
+          at: triage
+      steps:
+        triage:
+          kind: agent
+          label: Sort the feedback
+          role: triager
+          prompt: "Judge each new review comment: valid (the change should follow it), a question to answer, or not valid (say why)."
+          produces: verdicts
+          values: [{ otherwise: { batching: review-round } }]
+          next:
+            - when: { verdicts.valid: { gt: 0 } }
+              goto: fix
+            - otherwise: reply
+        fix:
+          kind: agent
+          label: Fix what is valid
+          role: worker
+          prompt: "Change the branch so it follows each comment judged valid. Change nothing else."
+          next: [{ otherwise: recheck }]
+        recheck:
+          kind: agent
+          label: Check the fix
+          role: reviewer
+          fresh: true
+          differs_from: fix
+          compare: { head: pr.head, base: pr.target }
+          prompt: "Review the change again, with the feedback it answers in mind. Report what still blocks as blocking findings."
+          produces: findings
+          next:
+            - when: { findings.blocking: { gt: 0 }, visits: { lt: 3 } }
+              goto: fix
+            - when: { findings.blocking: { gt: 0 } }
+              goto: needs-you
+              ask: Still blocking after three fixes
+            - otherwise: push
+        push:
+          kind: script
+          label: Push the fix
+          run: builtin:push-branch
+          gate: person-key
+          next: [{ otherwise: reply }]
+        reply:
+          kind: script
+          label: Reply to each thread
+          run: builtin:draft-replies
+          gate: person
+          next: [{ otherwise: done }]
+    examples:
+      - name: valid feedback is fixed, checked once more, pushed and answered
+        on: pr-feedback
+        facts: { pr.role: mine, pr.head: fix-login, pr.target: main }
+        outcomes:
+          triage: [{ verdicts.valid: 2, verdicts.total: 3 }]
+          recheck: [{ findings.blocking: 1 }, { findings.blocking: 0 }]
+        ends: done
+        path: [triage, fix, recheck, fix, recheck, push, reply]
+      - name: questions alone are answered without a change
+        on: pr-feedback
+        facts: { pr.role: mine, pr.head: fix-login, pr.target: main }
+        outcomes:
+          triage: [{ verdicts.valid: 0, verdicts.total: 1 }]
+        ends: done
+        path: [triage, reply]
+      - name: a fix that keeps blocking stops at its limit and asks you
+        on: pr-feedback
+        facts: { pr.role: mine, pr.head: fix-login, pr.target: main }
+        outcomes:
+          triage: [{ verdicts.valid: 1, verdicts.total: 1 }]
+          recheck: [{ findings.blocking: 2 }]
+        ends: needs-you
+        path: [triage, fix, recheck, fix, recheck, fix, recheck]
+      - name: feedback on someone else's pull request is not taken
+        on: pr-feedback
+        facts: { pr.role: reviewing }
+        ends: no-entry
