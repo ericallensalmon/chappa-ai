@@ -682,6 +682,7 @@ dependencies = [
 name = "chappa-ai-desktop"
 version = "0.1.0"
 dependencies = [
+ "automation",
  "broker",
  "chappa-ai-mcp",
  "contain",
@@ -1564,8 +1565,6 @@ name = "forge"
 version = "0.1.0"
 dependencies = [
  "broker",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -43,8 +43,10 @@ pub const DB_FILE: &str = "coordination.db";
 /// 1 = scratchpads + todos; 2 = timers (`timers`,
 /// `timer_firings`); 3 = timer hardening (uuid-pinned timer targets, the
 /// `timer_firings(process_id, at)` index); 4 = the `runs` ledger behind
-/// durable row records. Every bump is additive.
-pub const SCHEMA_VERSION: i64 = 4;
+/// durable row records; 5 = every automation table (runs, visits, gates,
+/// drafts, audit, the engine's one row and its gaps). Every bump is
+/// additive.
+pub const SCHEMA_VERSION: i64 = 5;
 /// Default todo lock lease (the MCP default is 300 s).
 pub const DEFAULT_LEASE_MS: u64 = 300_000;
 pub const MAX_LEASE_MS: u64 = 24 * 3_600_000;
@@ -439,6 +441,153 @@ fn migrate(conn: &Connection) -> Result<()> {
                 session TEXT NULL
             );
             CREATE INDEX IF NOT EXISTS runs_record ON runs(record_id, started_at_ms);",
+        )?;
+    }
+    // Automation: every table the automation engine and the features built
+    // on it use, created at once so none of them needs another bump. See
+    // `automation_runs.rs` for what each column holds. An automation run
+    // keeps the canonical definition it started with (`definition`, hashed
+    // as `automation_hash`), so editing an automation never changes a run
+    // already under way. A visit is written before anything is launched and
+    // carries what routing read and decided. ADDITIVE: new tables only.
+    if version < 5 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS automation_runs (
+                id TEXT PRIMARY KEY,
+                automation_id TEXT NOT NULL,
+                automation_label TEXT NULL,
+                automation_hash TEXT NOT NULL,
+                definition TEXT NOT NULL,
+                roles TEXT NOT NULL DEFAULT '{}',
+                trigger_kind TEXT NOT NULL,
+                item_kind TEXT NOT NULL,
+                item_source TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                item_title TEXT NOT NULL DEFAULT '',
+                item_url TEXT NULL,
+                item_version TEXT NULL,
+                item_facts TEXT NOT NULL DEFAULT '{}',
+                run_facts TEXT NOT NULL DEFAULT '{}',
+                project_id INTEGER NULL,
+                work_dir TEXT NULL,
+                state TEXT NOT NULL,
+                reason TEXT NULL,
+                current_step TEXT NULL,
+                linked_run TEXT NULL,
+                executor TEXT NOT NULL DEFAULT 'local',
+                revision INTEGER NOT NULL DEFAULT 1,
+                not_before INTEGER NULL,
+                delayed TEXT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                ended_at INTEGER NULL
+            );
+            CREATE INDEX IF NOT EXISTS automation_runs_item
+                ON automation_runs(automation_id, item_source, item_key, item_version);
+            CREATE INDEX IF NOT EXISTS automation_runs_state ON automation_runs(state, updated_at);
+            CREATE TABLE IF NOT EXISTS automation_visits (
+                id INTEGER PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                step TEXT NOT NULL,
+                visit INTEGER NOT NULL,
+                attempt INTEGER NOT NULL DEFAULT 1,
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                step_values TEXT NOT NULL DEFAULT '{}',
+                facts TEXT NULL,
+                report TEXT NULL,
+                result TEXT NULL,
+                routed_row INTEGER NULL,
+                routed_goto TEXT NULL,
+                routed_why TEXT NULL,
+                agent_tool INTEGER NULL,
+                agent_tool_name TEXT NULL,
+                agent_process_id INTEGER NULL,
+                agent_uuid TEXT NULL,
+                record_id TEXT NULL,
+                model TEXT NULL,
+                usage TEXT NULL,
+                cost_micros INTEGER NULL,
+                error TEXT NULL,
+                not_before INTEGER NULL,
+                created_at INTEGER NOT NULL,
+                started_at INTEGER NULL,
+                reported_at INTEGER NULL,
+                ended_at INTEGER NULL,
+                UNIQUE (run_id, step, visit, attempt)
+            );
+            CREATE INDEX IF NOT EXISTS automation_visits_run ON automation_visits(run_id, id);
+            CREATE INDEX IF NOT EXISTS automation_visits_agent
+                ON automation_visits(agent_process_id, state);
+            CREATE TABLE IF NOT EXISTS automation_gates (
+                id INTEGER PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                visit_id INTEGER NOT NULL,
+                step TEXT NOT NULL,
+                visit INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                needs_key INTEGER NOT NULL DEFAULT 0,
+                ask TEXT NOT NULL,
+                opened_at INTEGER NOT NULL,
+                resolved_at INTEGER NULL,
+                resolution TEXT NULL,
+                resolved_by TEXT NULL
+            );
+            CREATE INDEX IF NOT EXISTS automation_gates_run ON automation_gates(run_id, resolved_at);
+            CREATE TABLE IF NOT EXISTS automation_drafts (
+                id INTEGER PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                visit_id INTEGER NULL,
+                kind TEXT NOT NULL,
+                item_version TEXT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                target TEXT NULL,
+                title TEXT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                payload TEXT NOT NULL DEFAULT '{}',
+                posted_ref TEXT NULL,
+                posted_by TEXT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                posted_at INTEGER NULL,
+                closed_at INTEGER NULL,
+                keep_until INTEGER NULL
+            );
+            CREATE INDEX IF NOT EXISTS automation_drafts_run ON automation_drafts(run_id, status);
+            CREATE TABLE IF NOT EXISTS automation_audit (
+                id INTEGER PRIMARY KEY,
+                at INTEGER NOT NULL,
+                run_id TEXT NULL,
+                visit_id INTEGER NULL,
+                step TEXT NULL,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                matched_row INTEGER NULL,
+                agent_tool TEXT NULL,
+                model TEXT NULL,
+                usage TEXT NULL,
+                cost_micros INTEGER NULL,
+                output_ref TEXT NULL,
+                detail TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS automation_audit_run ON automation_audit(run_id, at);
+            CREATE INDEX IF NOT EXISTS automation_audit_at ON automation_audit(at);
+            CREATE TABLE IF NOT EXISTS automation_engine (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                stopped INTEGER NOT NULL DEFAULT 0,
+                stopped_at INTEGER NULL,
+                started_at INTEGER NULL,
+                heartbeat_at INTEGER NULL,
+                clean_exit_at INTEGER NULL
+            );
+            CREATE TABLE IF NOT EXISTS automation_gaps (
+                id INTEGER PRIMARY KEY,
+                start_at INTEGER NOT NULL,
+                end_at INTEGER NOT NULL,
+                cause TEXT NOT NULL,
+                recorded_at INTEGER NOT NULL,
+                noticed_at INTEGER NULL
+            );",
         )?;
     }
     if version < SCHEMA_VERSION {

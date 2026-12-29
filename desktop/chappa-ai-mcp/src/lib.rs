@@ -978,11 +978,62 @@ pub fn tools() -> Vec<Value> {
             }), &["id"]),
             "annotations": annotations(false, false, true),
         }),
+        step_report_tool(),
     ]
     .into_iter()
     .chain(coordination_tools())
     .chain(timer_tools())
     .collect()
+}
+
+/// How an agent an automation run launched for a step reports that step.
+/// Only that agent's own token is accepted, once; routing reads only these
+/// typed fields, so they are all there is.
+fn step_report_tool() -> Value {
+    let text = |what: &str| json!({"type": "string", "description": what});
+    json!({
+        "name": "step_report",
+        "description": "Report the result of the automation step you were launched for, once, when you have finished it. Only the agent an automation run launched for a step can report it; anyone else is refused. What happens next is decided from these typed fields only (the result, how many findings block, how many verdicts are valid), never from your text, so say plainly what you found. A step that produces findings, verdicts, a plan or a branch must report that field. Answers {accepted, run_id, step, visit}.",
+        "inputSchema": schema(json!({
+            "result": {"type": "string", "enum": ["pass", "fail"], "description": "Whether the step succeeded."},
+            "findings": {
+                "type": "array",
+                "description": "Review findings, one per point.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["question", "nit", "issue", "suggestion"]},
+                        "blocking": {"type": "boolean", "description": "Whether it must be fixed before the change goes on."},
+                        "file": {"type": "string"},
+                        "line": {"type": "integer", "minimum": 0},
+                        "claim": {"type": "string", "description": "What is wrong, or what is asked."},
+                        "suggestion": {"type": "string", "description": "The change you suggest."},
+                        "status": {"type": "string", "enum": ["open", "fixed", "answered", "wont-fix"]},
+                    },
+                    "required": ["kind", "blocking", "claim"],
+                    "additionalProperties": false,
+                },
+            },
+            "verdicts": {
+                "type": "array",
+                "description": "One judgement per feedback comment.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "thread": {"type": "string", "description": "The thread or comment judged."},
+                        "valid": {"type": "boolean", "description": "Whether the comment asks for a real change."},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["thread", "valid"],
+                    "additionalProperties": false,
+                },
+            },
+            "plan": text("The plan, when the step plans."),
+            "branch": text("The branch you worked on, when the step makes one."),
+            "summary": text("A short account for the person."),
+        }), &[]),
+        "annotations": annotations(false, false, false),
+    })
 }
 
 /// Timers. Everything but
@@ -1508,6 +1559,16 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
     }
     match name {
         "whoami" => client.request("GET", "/whoami", None),
+        "step_report" => client.request(
+            "POST",
+            "/automation/step_report",
+            Some(&pick(
+                args,
+                &[
+                    "result", "findings", "verdicts", "plan", "branch", "summary",
+                ],
+            )),
+        ),
         "list_processes" => client.request("GET", "/processes", None),
         "get_process_status" => {
             let id = req_u64(args, "id")?;

@@ -163,6 +163,9 @@ pub struct ControlState {
     /// What session hooks report, recorded off the request path. [`serve`]
     /// starts its worker unless the caller already started one.
     pub hook_reports: HookReports,
+    /// The automation engine, which takes agents' step reports. The default
+    /// is inert: the route answers that the engine is not running.
+    pub automation: crate::automation_engine::Engine,
 }
 
 /// This run's identity: the address actually bound, a fresh random nonce,
@@ -1024,6 +1027,14 @@ pub const ROUTES: &[Route] = &[
         fields: &[],
         description: "timer_resume: continue from the captured remaining delay.",
         handler: timers::timer_resume,
+        access: Access::Any,
+    },
+    Route {
+        method: "POST",
+        path: "/automation/step_report",
+        fields: &["result?", "findings?", "verdicts?", "plan?", "branch?", "summary?"],
+        description: "step_report: report the typed result of this agent's automation step. Only the agent row an automation run launched for a step can report it, once, while the step waits on it (the person's token and every other agent are refused, 403). Fields: result (pass | fail), findings [{kind: question | nit | issue | suggestion, blocking, file?, line?, claim, suggestion?, status?: open | fixed | answered | wont-fix}], verdicts [{thread, valid, reason?}], plan, branch, summary; a step that produces findings, verdicts, a plan or a branch must report it. Routing reads only these typed fields (counts, the result) and facts the app computes, never the text. Answers {accepted, run_id, step, visit}.",
+        handler: crate::automation_engine::step_report_route,
         access: Access::Any,
     },
 ];

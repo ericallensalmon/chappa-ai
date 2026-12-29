@@ -1173,6 +1173,120 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
+    "description": "Report the result of the automation step you were launched for, once, when you have finished it. Only the agent an automation run launched for a step can report it; anyone else is refused. What happens next is decided from these typed fields only (the result, how many findings block, how many verdicts are valid), never from your text, so say plainly what you found. A step that produces findings, verdicts, a plan or a branch must report that field. Answers {accepted, run_id, step, visit}.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "description": "The branch you worked on, when the step makes one.",
+          "type": "string"
+        },
+        "findings": {
+          "description": "Review findings, one per point.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "blocking": {
+                "description": "Whether it must be fixed before the change goes on.",
+                "type": "boolean"
+              },
+              "claim": {
+                "description": "What is wrong, or what is asked.",
+                "type": "string"
+              },
+              "file": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "question",
+                  "nit",
+                  "issue",
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              "line": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "open",
+                  "fixed",
+                  "answered",
+                  "wont-fix"
+                ],
+                "type": "string"
+              },
+              "suggestion": {
+                "description": "The change you suggest.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "blocking",
+              "claim"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "plan": {
+          "description": "The plan, when the step plans.",
+          "type": "string"
+        },
+        "result": {
+          "description": "Whether the step succeeded.",
+          "enum": [
+            "pass",
+            "fail"
+          ],
+          "type": "string"
+        },
+        "summary": {
+          "description": "A short account for the person.",
+          "type": "string"
+        },
+        "verdicts": {
+          "description": "One judgement per feedback comment.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread or comment judged.",
+                "type": "string"
+              },
+              "valid": {
+                "description": "Whether the comment asks for a real change.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "thread",
+              "valid"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "step_report"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Create a scratchpad (no scratchpad_id) or replace one's full content at expected_revision (REQUIRED when scratchpad_id is given). A leading `# Title` line overrides name on create and full overwrite ONLY (edit never renames). Prefer scratchpad_append / scratchpad_append_section / scratchpad_edit for targeted changes. project_id: an explicit null = a global (cross-project) pad; omitted = CHAPPA_AI_PROJECT_ID (global when that is unset too).",
     "inputSchema": {
       "additionalProperties": false,

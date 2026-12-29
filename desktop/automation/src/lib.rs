@@ -7,7 +7,8 @@
 //! answers "given these facts, which values does this step get and where
 //! does the item go next" ([`eval`]), walks an example item through it
 //! ([`dry_run`]), and writes the one canonical form and content hash every
-//! later consumer shares ([`canonical`]). It runs nothing.
+//! later consumer shares ([`canonical`]), and reads what an agent step
+//! reports into the facts routing reads ([`report`]). It runs nothing.
 //!
 //! # The format
 //!
@@ -65,6 +66,7 @@ pub mod eval;
 pub mod facts;
 pub mod model;
 pub mod parse;
+pub mod report;
 pub mod validate;
 
 pub use canonical::{canonical_bytes, content_hash, to_yaml};
@@ -73,4 +75,5 @@ pub use eval::{resolve, Resolution, Route};
 pub use facts::{FactValue, Facts};
 pub use model::{Automation, AutomationFile};
 pub use parse::{parse_automation, parse_canonical, parse_file, ParseError};
+pub use report::{ReportError, StepReport};
 pub use validate::{validate, Problem};
