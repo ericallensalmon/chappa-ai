@@ -319,3 +319,28 @@ fn an_injected_instruction_to_report_no_issues_cannot_clear_a_fixed_finding() {
     assert!(user.find(&begin_marker(NONCE)).unwrap() < at);
     assert!(at < user.find(&end_marker(NONCE)).unwrap());
 }
+
+/// No redirect of any kind is followed, also not one that turns the request
+/// into a GET without the diff: nothing reaches the address it names.
+#[test]
+fn a_review_follows_no_redirect_of_any_kind() {
+    for code in [301, 302, 303, 307, 308] {
+        let other = mock(vec![(Some(200), completion(CLEAN))]);
+        let s = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", s.server_addr().to_ip().unwrap());
+        let to = format!("{}/v1/chat/completions", other.base);
+        std::thread::spawn(move || {
+            if let Ok(r) = s.recv() {
+                let _ = r.respond(
+                    tiny_http::Response::from_string("")
+                        .with_status_code(code)
+                        .with_header(
+                            tiny_http::Header::from_bytes("Location", to.as_bytes()).unwrap(),
+                        ),
+                );
+            }
+        });
+        assert!(!run(&base, Some("sk-redirect-key")).is_reviewed(), "{code}");
+        assert!(other.seen.lock().unwrap().is_empty(), "{code}");
+    }
+}
