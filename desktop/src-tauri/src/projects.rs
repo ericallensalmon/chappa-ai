@@ -411,7 +411,7 @@ fn content_trusted(inner: &Inner, id: u32) -> bool {
 /// grant for exactly that content still verifies. The record alone is a
 /// line in a file anything running as the person can write; the grant is
 /// signed by a key it does not hold.
-fn trusted_content(store: &ProjectStore, id: u32, hash: &str) -> bool {
+pub(crate) fn trusted_content(store: &ProjectStore, id: u32, hash: &str) -> bool {
     store.is_trusted(id, hash)
         && store.get(id).is_some_and(|p| {
             crate::touch_gate::granted(

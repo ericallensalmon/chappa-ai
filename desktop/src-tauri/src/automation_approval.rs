@@ -723,6 +723,41 @@ impl Store {
         let text = automation::canonical::to_yaml(&f).map_err(|e| e.to_string())?;
         project_model::atomic::write_private_text_atomic(&self.dir.join(file), &text, "yml.tmp")
     }
+
+    /// Every automation the store's files define that reads, by id.
+    pub fn automations(&self) -> Vec<(String, Automation)> {
+        self.found()
+            .into_iter()
+            .filter_map(|f| f.automation.ok().map(|a| (f.id, a)))
+            .collect()
+    }
+
+    /// Whether a file of the store defines `id`, whether or not it reads.
+    pub fn contains(&self, id: &str) -> bool {
+        self.found().iter().any(|f| f.id == id)
+    }
+
+    /// Write `a` as the new automation `id`, in `<id>.yml`. Refused when
+    /// `id` is defined already or that file exists: a new definition never
+    /// replaces one. It approves nothing: the automation is new and inert
+    /// until the person approves it. An approval left behind for the same
+    /// id (its file was deleted, the record and the grant were not) is
+    /// taken back first, so the same text written again asks again.
+    pub fn create(&self, id: &str, a: &Automation, gate: &dyn Gate) -> Result<(), String> {
+        if !automation::parse::is_name(id) {
+            return Err(format!(
+                "`{id}` is not an automation id (letters, digits, - and _)"
+            ));
+        }
+        if self.contains(id) || self.dir.join(format!("{id}.yml")).exists() {
+            return Err(format!(
+                "there is an automation `{id}` already; choose another id"
+            ));
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        self.revoke(id, gate)?;
+        self.write_definition(id, a)
+    }
 }
 
 /// What the key is asked to approve, in words. Text from the definition is
@@ -777,6 +812,12 @@ fn changed() {
     if let Some(l) = LISTENER.get() {
         l();
     }
+}
+
+/// Tell the window that what waits for approval changed (an automation was
+/// added to the store from outside this module).
+pub fn notify_changed() {
+    changed();
 }
 
 /// Whether automation `id` may start automation runs now, and exactly what
@@ -877,6 +918,9 @@ struct Proposal {
     reason: String,
     created: Instant,
     state: State,
+    /// Offered by a template the automation was copied from, not by an
+    /// agent: it neither counts against nor replaces an agent's proposals.
+    from_template: bool,
 }
 
 /// One waiting proposal, as Needs you lists it.
@@ -990,11 +1034,9 @@ impl Proposals {
                 )));
             }
             inner.made.insert(by.process_id, made + 1);
-            for older in inner
-                .proposals
-                .iter_mut()
-                .filter(|p| p.state == State::Waiting && p.by.process_id == by.process_id)
-            {
+            for older in inner.proposals.iter_mut().filter(|p| {
+                p.state == State::Waiting && p.by.process_id == by.process_id && !p.from_template
+            }) {
                 settle(older, State::Replaced);
             }
             inner.proposals.push(Proposal {
@@ -1005,6 +1047,7 @@ impl Proposals {
                 reason: reason.to_owned(),
                 created: Instant::now(),
                 state: State::Waiting,
+                from_template: false,
             });
             let settled = |p: &Proposal| p.state != State::Waiting;
             if inner.proposals.iter().filter(|p| settled(p)).count() > MAX_SETTLED {
@@ -1022,8 +1065,66 @@ impl Proposals {
         self.inner()
             .proposals
             .iter()
-            .find(|p| p.id == id && p.by.process_id == caller)
+            .find(|p| p.id == id && p.by.process_id == caller && !p.from_template)
             .map(|p| p.state.clone())
+    }
+
+    /// Offer `a` as a new version of stored automation `id`, from the
+    /// template `by` names, for the person to review like a proposal:
+    /// nothing is written, and only their approval with the key stores it
+    /// (and with it, activates it). Until then the automation in the store,
+    /// approved or not, is exactly as it was. A waiting offer for the same
+    /// automation is replaced. The new proposal's id.
+    pub fn offer(
+        &self,
+        by: &str,
+        id: &str,
+        a: Automation,
+        reason: &str,
+        store: &Store,
+    ) -> Result<String, String> {
+        let problems = validate(&a);
+        if has_errors(&problems) {
+            let list: Vec<String> = problems
+                .iter()
+                .filter(|p| p.severity == Severity::Error)
+                .map(problem_text)
+                .collect();
+            return Err(format!("the automation has problems: {}", list.join("; ")));
+        }
+        store.proposal_file(id)?;
+        let pid = crate::control_http::random_hex(12).map_err(|e| e.to_string())?;
+        {
+            let mut inner = self.inner();
+            for older in inner
+                .proposals
+                .iter_mut()
+                .filter(|p| p.state == State::Waiting && p.from_template && p.automation_id == id)
+            {
+                settle(older, State::Replaced);
+            }
+            inner.proposals.push(Proposal {
+                id: pid.clone(),
+                by: Proposer {
+                    process_id: None,
+                    name: by.to_owned(),
+                },
+                automation_id: id.to_owned(),
+                automation: Some(a),
+                reason: reason.to_owned(),
+                created: Instant::now(),
+                state: State::Waiting,
+                from_template: true,
+            });
+            let settled = |p: &Proposal| p.state != State::Waiting;
+            if inner.proposals.iter().filter(|p| settled(p)).count() > MAX_SETTLED {
+                if let Some(i) = inner.proposals.iter().position(settled) {
+                    inner.proposals.remove(i);
+                }
+            }
+        }
+        changed();
+        Ok(pid)
     }
 
     /// The proposals waiting for the person, oldest first.
