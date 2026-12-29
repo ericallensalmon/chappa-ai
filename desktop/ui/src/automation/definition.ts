@@ -1,8 +1,9 @@
 // An automation definition as the diagram reads it: steps, each step's
 // values table and its one ordered routing table, and the entry points.
 //
-// The input is the canonical definition bytes the backend hands over (UTF-8
-// JSON), never a separately loaded copy, so an approval screen draws exactly
+// The input is the canonical definition bytes the backend hands over (sorted
+// JSON without whitespace: defaults left out, conditions in their tagged
+// stored form `[{compare: {field, op, value}}]`, fact names in full), never a separately loaded copy, so an approval screen draws exactly
 // what is being approved. Reading is strict about shape and lenient about
 // extra fields: anything that cannot be read is named in `problems`, and a
 // caller that approves something must not offer approval while there are
@@ -33,7 +34,7 @@ export const OPS: Readonly<Record<string, string>> = {
   ne: "≠",
   in: "in",
   has: "has",
-  glob: "matches",
+  glob: "glob",
   gt: ">",
   lt: "<",
   ge: "≥",
@@ -115,6 +116,7 @@ const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? 
 /** A value as compact JSON, for display. */
 export function valueText(v: unknown): string {
   if (typeof v === "string") return v;
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object" || x === null)) return `[${v.map(valueText).join(", ")}]`;
   try {
     return JSON.stringify(v) ?? String(v);
   } catch {
@@ -142,10 +144,17 @@ export function readConditions(v: unknown, where: string, problems: string[]): C
   if (Array.isArray(v)) {
     return v.map((c): Condition => {
       const o = obj(c);
-      if (o && typeof o.field === "string" && typeof o.op === "string" && "value" in o) {
-        if (!(o.op in OPS)) problems.push(`${where}: unknown operator "${o.op}"`);
-        return { kind: "compare", field: o.field, op: o.op, value: o.value };
+      // The stored form: one condition per entry, tagged by its kind.
+      const keys = o ? Object.keys(o) : [];
+      const tagged = keys.length === 1 ? obj(o![keys[0]]) : null;
+      const cmp = keys.length === 1 && keys[0] === "compare" ? tagged : o;
+      if (cmp && typeof cmp.field === "string" && typeof cmp.op === "string" && "value" in cmp) {
+        if (!(cmp.op in OPS)) problems.push(`${where}: unknown operator "${cmp.op}"`);
+        return { kind: "compare", field: cmp.field, op: cmp.op, value: cmp.value };
       }
+      // A kind this reader does not know is shown as text, and said: the
+      // picture would otherwise read as if it understood the condition.
+      problems.push(`${where}: a condition of a kind the diagram does not know (${keys.length === 1 ? keys[0] : "untagged"})`);
       return { kind: "other", text: valueText(c) };
     });
   }
@@ -312,8 +321,9 @@ function parseBytes(bytes: Uint8Array | string, problems: string[]): unknown {
 
 /**
  * Read one automation from its canonical bytes. The bytes hold either the
- * automation itself (with an `id`) or `{automations: {<id>: …}}`; with the
- * wrapper, `id` picks one (it may be left out when there is exactly one).
+ * automation itself (its canonical bytes carry no id: `id` names it) or a
+ * file's `{automations: {<id>: …}}`, where `id` picks one (it may be left
+ * out when there is exactly one).
  */
 export function readAutomation(bytes: Uint8Array | string, id?: string): ReadResult {
   const problems: string[] = [];

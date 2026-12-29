@@ -73,7 +73,7 @@ describe("automation layout", () => {
     const l = laid(ITEM_TO_PR);
     const last = Math.max(...l.nodes.map((n) => n.layer));
     expect(l.nodes.find((n) => n.id === "end:done")!.layer).toBe(last);
-    expect(l.nodes.filter((n) => n.kind === "ask").map((n) => n.id)).toEqual(["ask:intake", "ask:review"]);
+    expect(l.nodes.filter((n) => n.kind === "ask").map((n) => n.id)).toEqual(["ask:intake", "ask:review", "ask:validate"]);
   });
 
   it("gives every step with routing a junction marker", () => {

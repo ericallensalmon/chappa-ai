@@ -65,10 +65,10 @@ describe("change review", () => {
     after.steps.recheck.next[2].otherwise = "reply";
     after.steps.notify = { kind: "script", run: "builtin:notify", next: [{ otherwise: "done" }] };
     after.steps.reply.next = [{ otherwise: "notify" }];
-    after.entry = [after.entry[0]];
+    after.entry.push({ on: "manual", at: "fix" });
     const r = reviewChange(read(MY_PR_FEEDBACK), read(after));
     expect(differing(r)).toEqual([
-      "entry 1: removed",
+      "entry 1: added",
       "row notify#0: added",
       "row push#0: removed",
       `row ${rowKey("recheck", 2)}: changed`,
@@ -77,7 +77,7 @@ describe("change review", () => {
       "step push: removed",
     ]);
     // A whole step counts once, not once per row.
-    expect(r.counts).toEqual({ added: 1, changed: 2, removed: 2 });
+    expect(r.counts).toEqual({ added: 2, changed: 2, removed: 1 });
     expect(r.union.steps.map((s) => s.name)).toContain("push");
   });
 

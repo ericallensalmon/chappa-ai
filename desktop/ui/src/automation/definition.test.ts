@@ -1,8 +1,43 @@
 import { describe, expect, it } from "vitest";
 import { conditionText, readAutomation, readConditions, stableJson, whenText } from "./definition";
-import { bytesOf, clone, ITEM_TO_PR, MY_PR_FEEDBACK, SAMPLES } from "./test-utils";
+import { bytesOf, clone, fixtureBytes, ITEM_TO_PR, MY_PR_FEEDBACK, SAMPLES, type FixtureName } from "./test-utils";
+
+const FIXTURES: FixtureName[] = ["item-to-pr", "review-queue", "my-pr-feedback"];
 
 describe("reading an automation from its canonical bytes", () => {
+  it("reads the automation crate's canonical bytes exactly as it wrote them", () => {
+    for (const name of FIXTURES) {
+      const bytes = fixtureBytes(name);
+      const r = readAutomation(bytes, name);
+      expect(r.problems).toEqual([]);
+      expect(r.automation!.id).toBe(name);
+      // The fixtures are sorted JSON without whitespace: writing what was
+      // read the same way gives the same bytes.
+      expect(new TextDecoder().decode(bytesOf(JSON.parse(new TextDecoder().decode(bytes))))).toBe(new TextDecoder().decode(bytes));
+    }
+    const a = readAutomation(fixtureBytes("item-to-pr"), "item-to-pr").automation!;
+    const plan = a.steps.find((s) => s.name === "plan")!;
+    expect(whenText(plan.values[0])).toBe("item.repo glob */frontend");
+    expect(plan.values[1]).toMatchObject({ otherwise: true, set: { skill: "/planner" } });
+    const review = a.steps.find((s) => s.name === "review")!;
+    expect(review.rows[0].conditions).toEqual([
+      { kind: "compare", field: "findings.blocking", op: "gt", value: 0 },
+      { kind: "compare", field: "visits", op: "lt", value: 3 },
+    ]);
+    expect(whenText(review.rows[0])).toBe("findings.blocking > 0 and visits < 3");
+    expect(a.entries).toEqual([{ index: 0, on: "work-item", at: "intake", conditions: [] }]);
+    const q = readAutomation(fixtureBytes("review-queue"), "review-queue").automation!;
+    expect(q.entries[0].conditions.map(conditionText)).toEqual(["pr.role = reviewing"]);
+    expect(whenText(q.steps.find((s) => s.name === "review")!.values[0])).toBe("origin.delegated = true");
+  });
+
+  it("shows a condition of a kind it does not know as text, and says so", () => {
+    const p: string[] = [];
+    const c = readConditions([{ regex: { field: "item.title", pattern: "^fix" } }], "row 1", p);
+    expect(c).toEqual([{ kind: "other", text: '{"regex":{"field":"item.title","pattern":"^fix"}}' }]);
+    expect(p).toEqual(["row 1: a condition of a kind the diagram does not know (regex)"]);
+  });
+
   it("reads every sample without a problem", () => {
     for (const def of Object.values(SAMPLES)) {
       const r = readAutomation(bytesOf(def));
@@ -12,8 +47,8 @@ describe("reading an automation from its canonical bytes", () => {
   });
 
   it("keeps the step order the bytes give and every routing row in order", () => {
-    const a = readAutomation(bytesOf(ITEM_TO_PR)).automation!;
-    expect(a.steps.map((s) => s.name)).toEqual(Object.keys(JSON.parse(stableJson(ITEM_TO_PR)).steps));
+    const a = readAutomation(fixtureBytes("item-to-pr")).automation!;
+    expect(a.steps.map((s) => s.name)).toEqual(Object.keys(ITEM_TO_PR.steps));
     const review = a.steps.find((s) => s.name === "review")!;
     expect(review.rows.map((r) => [r.index, r.target, r.otherwise])).toEqual([
       [0, "fix", false],
@@ -30,9 +65,9 @@ describe("reading an automation from its canonical bytes", () => {
     const short = readConditions({ labels: { has: "x" }, visits: { lt: 3 }, "origin.delegated": true }, "t", p);
     const tagged = readConditions(
       [
-        { field: "labels", op: "has", value: "x" },
-        { field: "visits", op: "lt", value: 3 },
-        { field: "origin.delegated", op: "eq", value: true },
+        { compare: { field: "labels", op: "has", value: "x" } },
+        { compare: { field: "visits", op: "lt", value: 3 } },
+        { compare: { field: "origin.delegated", op: "eq", value: true } },
       ],
       "t",
       p,
