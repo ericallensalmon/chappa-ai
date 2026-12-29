@@ -14,6 +14,7 @@ pub mod app_log;
 pub mod app_menu;
 pub mod appearance;
 pub mod automation_engine;
+pub mod automation_project;
 pub mod automation_runs;
 pub mod boundary;
 #[cfg(test)]
