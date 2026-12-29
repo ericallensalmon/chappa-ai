@@ -914,6 +914,11 @@ pub struct Settings {
     /// FRONTEND-ONLY consumer.
     #[serde(deserialize_with = "deserialize_section_order")]
     pub sidebar_section_order: Vec<String>,
+    /// The automation limits and keep-awake (see
+    /// [`crate::automation_limits`]). A field the file lacks, or a value it
+    /// cannot mean, loads as its default.
+    #[serde(deserialize_with = "crate::automation_limits::deserialize_lenient")]
+    pub automation: crate::automation_limits::AutomationLimits,
 }
 
 /// Longest config path kept; a longer one is dropped rather than cut short
@@ -979,6 +984,7 @@ impl Default for Settings {
             sidebar_side: SidebarSide::default(),
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             sidebar_section_order: Vec::new(),
+            automation: crate::automation_limits::AutomationLimits::default(),
         }
     }
 }
@@ -1104,6 +1110,7 @@ impl Settings {
         if !is_theme_name(&self.theme_name) {
             self.theme_name.clear();
         }
+        self.automation.normalize();
     }
 
     /// The profile named `name`, only when it is ENABLED (the spawn paths

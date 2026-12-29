@@ -13,6 +13,7 @@
 //! inferences are called out in doc comments.
 
 pub mod atomic;
+pub mod automation_limits;
 pub mod backoff;
 pub mod file_problem;
 pub mod hash;

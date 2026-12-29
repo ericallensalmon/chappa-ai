@@ -148,6 +148,46 @@ export const ACTIVE_ROWS_MAX = 20;
 /** The row counts the Appearance picker offers. */
 export const ACTIVE_ROW_CHOICES = [3, 5, 8, 12] as const;
 
+/** The automation limits: ranges and defaults mirror
+ *  `project_model::automation_limits`. Rust clamps; these keep the pane and
+ *  the store honest outside Tauri. */
+export const AUTOMATION_LIMIT_RANGES: Readonly<Record<Exclude<keyof ipc.AutomationLimitsDto, "keepAwake">, readonly [number, number]>> = Object.freeze({
+  maxAgents: [1, 16],
+  minFreeMemoryMb: [0, 262144],
+  visitMinutes: [1, 1440],
+  runMinutes: [1, 10080],
+  runSpendCents: [1, 10000000],
+  daySpendCents: [1, 10000000],
+  requestsPerHour: [1, 10000],
+});
+
+export function defaultAutomationLimits(): ipc.AutomationLimitsDto {
+  return {
+    maxAgents: 2,
+    minFreeMemoryMb: 1024,
+    visitMinutes: 60,
+    runMinutes: 240,
+    runSpendCents: 500,
+    daySpendCents: 2000,
+    requestsPerHour: 60,
+    keepAwake: false,
+  };
+}
+
+/** Each limit inside its range, each on its own: one bad value falls back
+ *  to its default without touching the others. Keep-awake is on only when
+ *  it is exactly `true`. */
+export function clampAutomationLimits(v: unknown): ipc.AutomationLimitsDto {
+  const d = defaultAutomationLimits();
+  const raw = (v && typeof v === "object" ? v : {}) as Partial<Record<keyof ipc.AutomationLimitsDto, unknown>>;
+  const out = { ...d, keepAwake: raw.keepAwake === true };
+  for (const key of Object.keys(AUTOMATION_LIMIT_RANGES) as (keyof typeof AUTOMATION_LIMIT_RANGES)[]) {
+    const [lo, hi] = AUTOMATION_LIMIT_RANGES[key];
+    out[key] = clampInt(raw[key], lo, hi, d[key]);
+  }
+  return out;
+}
+
 /** The two command activity notices, in picker order. */
 export const ACTIVITY_NOTICES = ["prompts", "output"] as const;
 
@@ -234,6 +274,10 @@ export function defaultSettings(): Settings {
     sidebarSide: "left",
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     sidebarSectionOrder: [],
+    // Two agents at once, a 1 GB memory floor, an hour a step, four hours
+    // a run, $5 a run and $20 a day; keep-awake off (matches
+    // `project_model`).
+    automation: defaultAutomationLimits(),
   };
 }
 
@@ -438,6 +482,7 @@ export function clampSettings(raw: Partial<Settings> | null | undefined): Settin
     sidebarSide: clampSidebarSide(s.sidebarSide),
     sidebarWidth: clampSidebarWidth(s.sidebarWidth),
     sidebarSectionOrder: clampSectionOrder(s.sidebarSectionOrder),
+    automation: clampAutomationLimits(s.automation),
   };
 }
 
@@ -505,6 +550,7 @@ export class SettingsStore {
       ...this.current,
       shellProfiles: this.current.shellProfiles.map((p) => ({ ...p })),
       sidebarSectionOrder: [...this.current.sidebarSectionOrder],
+      automation: { ...this.current.automation },
     };
   }
 

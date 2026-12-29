@@ -156,6 +156,16 @@ impl CallActor {
     }
 }
 
+/// A call an automation run's step makes counts against the request
+/// budget for its service, and is refused once that is used; a person's or
+/// an agent's call does not.
+fn automation_request(source_id: &str, actor: &CallActor) -> Result<(), String> {
+    match actor {
+        CallActor::Automation(_) => crate::automation_limits::take_request(source_id),
+        _ => Ok(()),
+    }
+}
+
 /// How many finished jobs a source keeps in its log.
 pub const JOB_LOG_CAP: usize = 50;
 /// The view name a panel page's own actions are addressed by:
@@ -4053,6 +4063,7 @@ impl Sources {
         if !manifest.writes.endpoints.iter().any(|e| e.path == *path) {
             return Err("that write is not one the source declares".into());
         }
+        automation_request(source_id, actor)?;
         let who = actor.header_value();
         client
             .post(path, &[(ACTOR_HEADER, who.as_str())], body)
@@ -4069,6 +4080,7 @@ impl Sources {
         let endpoint = manifest
             .actions
             .ok_or_else(|| "this source declares no `actions` endpoint".to_owned())?;
+        automation_request(source_id, actor)?;
         let who = actor.header_value();
         client
             .post(

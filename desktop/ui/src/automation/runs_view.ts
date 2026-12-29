@@ -13,7 +13,7 @@ import { ViewFrame, chipEl, columnsHead, groupHead, placeAt, readFold, rowClickO
 import { bindListKeys } from "./list_keys";
 import { missedText } from "./missed";
 import { RunPage, type RunPageDeps } from "./run_page";
-import { buildRunsModel, loadedRuns, loadedStopped, type RunRow, type RunsLoad } from "./runs_model";
+import { buildRunsModel, keepAwakeText, loadedRuns, loadedStopped, type RunRow, type RunsLoad } from "./runs_model";
 import type { MissedNoticeDto } from "./runs_types";
 import { visibleText } from "../visible";
 
@@ -47,6 +47,8 @@ const CSS = `
 .chappa-auto-head{display:flex;align-items:center;gap:8px;min-width:0;}
 .chappa-auto-counts{font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);white-space:nowrap;}
 .chappa-auto-stop[data-on="true"]{color:var(--ui-danger);border-color:var(--ui-danger);}
+.chappa-auto-awake{font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.chappa-auto-awake[data-warn="true"]{color:var(--ui-warn-text, var(--ui-danger));}
 .chappa-auto-filter{border:1px solid var(--ui-border-control);border-radius:var(--ui-radius-md);background:var(--ui-bg-control);color:var(--ui-text-muted);font:var(--ui-size-small) var(--ui-font-sans);cursor:pointer;padding:3px 10px;}
 .chappa-auto-filter[aria-pressed="true"]{background:var(--ui-bg-selected);color:var(--ui-text-strong);border-color:var(--ui-border-strong);}
 .chappa-auto-strip{display:flex;align-items:center;gap:2px;padding-top:4px;}
@@ -116,6 +118,8 @@ export class AutomationView {
   private readonly stopBtn: HTMLButtonElement;
   private readonly filterBtn: HTMLButtonElement;
   private readonly counts: HTMLElement;
+  /** "Keeping the machine awake", or why it could not be. */
+  private readonly awake: HTMLElement;
   /** The missed-time notices, above the list. */
   private readonly missed: HTMLElement;
   private missedSig = "";
@@ -144,7 +148,10 @@ export class AutomationView {
       writeFold(WAITING_FILTER_KEY, false, !this.waitingOnly);
       this.paint();
     });
-    head.append(this.stopBtn, this.counts, this.filterBtn);
+    this.awake = document.createElement("span");
+    this.awake.className = "chappa-auto-awake";
+    this.awake.setAttribute("role", "status");
+    head.append(this.stopBtn, this.counts, this.awake, this.filterBtn);
     this.frame.headerSlot.appendChild(head);
     this.missed = div("chappa-auto-missed");
     this.missed.setAttribute("role", "status");
@@ -267,6 +274,13 @@ export class AutomationView {
     this.stopBtn.textContent = stopped ? "Allow runs again" : "Stop all";
     this.stopBtn.title = stopped ? "Let automation runs start steps again" : "Stop every automation run: no new step starts";
     this.counts.textContent = engine ? model.counts : "";
+    const awake = engine && !stopped ? keepAwakeText(loaded?.keepAwake) : null;
+    this.awake.hidden = awake === null;
+    this.awake.textContent = awake?.text ?? "";
+    this.awake.dataset.warn = String(awake?.warn ?? false);
+    this.awake.title = awake?.warn
+      ? "The keep-awake setting is on, but the system did not grant the hold: the machine may sleep while automation runs are waiting"
+      : "The keep-awake setting holds the machine from idle sleep while automation runs are waiting; a closed lid, Sleep or a low battery still put it to sleep";
     this.filterBtn.setAttribute("aria-pressed", String(this.waitingOnly));
     this.filterBtn.hidden = !engine;
 

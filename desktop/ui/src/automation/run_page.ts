@@ -260,6 +260,7 @@ export class RunPage implements Subpage {
       if (v.values.length) lines.append(el("div", "chappa-dt-mono chappa-auto-values", v.values.map((x) => `${x.name} = ${x.value}`).join(" · ")));
       if (v.result !== null) lines.append(el("div", "chappa-dt-mono", `result ${v.result}`));
       if (v.routed) lines.append(el("div", "chappa-dt-sub chappa-auto-routed", v.routed));
+      if (v.usage) lines.append(el("div", "chappa-dt-mono chappa-auto-usage", v.usage));
       if (v.error) lines.append(el("div", "chappa-sv-error", v.error));
       if (v.findings.length) {
         const list = el("ul", "chappa-auto-findings");

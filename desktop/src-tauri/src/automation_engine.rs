@@ -43,6 +43,22 @@
 //! plays each role: the person's approval with the security key), [`Admission`] (limits:
 //! whether a visit may start now), [`ScriptRunner`] (built-in actions and commands) and [`AgentLauncher`]
 //! (the app's one agent launch path, with every gate it applies).
+//!
+//! # Limits
+//!
+//! The limits ([`Admission`]) are asked before every visit starts, whatever
+//! started the run (a person, the intake rules): a visit that may not start
+//! yet stays pending with the reason on its run. While a visit runs, the
+//! engine holds it to the time budget of a visit, and its run to the time
+//! and spend budgets of a run; one that goes over is stopped and its run
+//! parked with the reason. What the agent's CLI reports it used (tokens,
+//! cost, model) is written onto the visit as it arrives, so spend survives
+//! the agent's row, and onto the audit record of what the agent did.
+//!
+//! Keep-awake: when the setting is on, the engine asks for the hold while a
+//! run is running or queued inside its run window, and lets it go when that
+//! work is gone, when the stop switch is used, and on exit
+//! ([`crate::keep_awake`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicI64;
@@ -143,11 +159,38 @@ pub struct AdmitRequest<'a> {
     pub automation_id: &'a str,
     pub step: &'a str,
     pub kind: StepKind,
+    /// Automation agents running now, across every run.
+    pub running_agents: usize,
+    /// What automation runs' visits started today (local time) cost, in
+    /// millionths of a US dollar.
+    pub spent_today_micros: i64,
+}
+
+/// What one visit and one automation run may use. `None`: no budget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Budgets {
+    /// How long one visit may run.
+    pub visit_ms: Option<i64>,
+    /// How long the visits of one run may run in all.
+    pub run_ms: Option<i64>,
+    /// What one run's agents may cost in all, in millionths of a US dollar.
+    pub run_spend_micros: Option<i64>,
 }
 
 /// The limits on starting visits.
 pub trait Admission: Send + Sync {
     fn admit(&self, req: &AdmitRequest<'_>) -> Admit;
+
+    /// The time and spend budgets of a visit and a run.
+    fn budgets(&self) -> Budgets {
+        Budgets::default()
+    }
+
+    /// Whether the machine is to be kept from idle sleep while there is
+    /// work.
+    fn keep_awake(&self) -> bool {
+        false
+    }
 }
 
 /// An agent to launch for a visit.
@@ -161,6 +204,35 @@ pub struct AgentLaunch {
     pub prompt: String,
     pub project_id: Option<u32>,
     pub working_dir: Option<String>,
+    /// The model the step's values ask for, when they name one.
+    pub model: Option<String>,
+}
+
+/// What an agent's CLI reported it used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    /// Millionths of a US dollar, when the CLI reports cost.
+    pub cost_micros: Option<i64>,
+    /// The model the CLI named.
+    pub model: Option<String>,
+}
+
+impl Usage {
+    /// The token counts as stored on a visit.
+    pub fn tokens_json(&self) -> Value {
+        json!({
+            "inputTokens": self.input_tokens,
+            "outputTokens": self.output_tokens,
+            "cacheReadTokens": self.cache_read_tokens,
+            "cacheWriteTokens": self.cache_write_tokens,
+            "reasoningTokens": self.reasoning_tokens,
+        })
+    }
 }
 
 /// The agent row a visit launched.
@@ -182,6 +254,17 @@ pub trait AgentLauncher: Send + Sync {
     fn running(&self, process_id: u32) -> bool;
     /// Stop that row's program, keeping its row and record.
     fn stop(&self, process_id: u32);
+
+    /// What that row's agent reported it used so far, when its tool
+    /// reports usage.
+    fn usage(&self, _process_id: u32) -> Option<Usage> {
+        None
+    }
+
+    /// Why agent tool `tool_id` cannot be asked for `model`, if it cannot.
+    fn model_refusal(&self, _tool_id: u32, _model: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A script step to run.
@@ -348,6 +431,12 @@ pub struct VisitDto {
     pub record_id: Option<String>,
     pub agent_tool: Option<String>,
     pub error: Option<String>,
+    /// The model the step asked for, or the one its agent named.
+    pub model: Option<String>,
+    /// Tokens its agent reported.
+    pub usage: Option<Value>,
+    /// What its agent reported it cost, in millionths of a US dollar.
+    pub cost_micros: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -392,6 +481,22 @@ pub struct RunsDto {
     pub missed: Vec<intake::MissedNoticeDto>,
     /// Why the intake rules are not in force, when they are not.
     pub intake_problem: Option<String>,
+    /// The keep-awake setting and the hold.
+    pub keep_awake: KeepAwakeDto,
+}
+
+/// Keep-awake as the tab header shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeDto {
+    /// The setting is on.
+    pub on: bool,
+    /// There is work, so the hold is wanted.
+    pub wanted: bool,
+    /// The system holds it.
+    pub held: bool,
+    /// Why it could not be taken, while it is wanted.
+    pub problem: Option<String>,
 }
 
 // ---- the engine ----------------------------------------------------------------
@@ -450,6 +555,8 @@ struct Core {
     clock: Arc<intake::Clock>,
     /// When the loop last wrote the heartbeat.
     last_beat: AtomicI64,
+    /// The hold against idle sleep, once one is installed.
+    awake: OnceLock<Arc<crate::keep_awake::KeepAwake>>,
 }
 
 /// The automation engine. `Default` is inert: every call answers that the
@@ -483,6 +590,7 @@ impl Engine {
             inbox: Arc::new(Inbox::default()),
             clock: Arc::clone(&self.clock),
             last_beat: AtomicI64::new(0),
+            awake: OnceLock::new(),
         });
         core.recover()?;
         core.note_start(core.clock.now())?;
@@ -583,6 +691,31 @@ impl Engine {
     pub fn audit_of(&self, run_id: &str) -> Result<Vec<(String, String, Option<String>)>> {
         self.core()?.store.with_tx(|tx| store::audit_of(tx, run_id))
     }
+
+    /// Every audit record of a run, as stored.
+    pub fn audit_records(&self, run_id: &str) -> Result<Vec<store::AuditRow>> {
+        self.core()?
+            .store
+            .with_tx(|tx| store::audit_rows_of(tx, run_id))
+    }
+
+    /// Hold the machine from idle sleep through `hold` while the setting is
+    /// on and there is work. Installed once.
+    pub fn set_keep_awake(&self, hold: Arc<crate::keep_awake::KeepAwake>) -> Result<()> {
+        let core = self.core()?;
+        core.awake
+            .set(hold)
+            .map_err(|_| CoordError::Internal("keep-awake is already installed".into()))?;
+        core.sync_awake();
+        Ok(())
+    }
+
+    /// The app is exiting: release the hold, and take it never again.
+    pub fn release_keep_awake(&self) {
+        if let Some(hold) = self.core.get().and_then(|c| c.awake.get()) {
+            hold.shutdown();
+        }
+    }
 }
 
 fn parse_definition(run: &RunRow) -> std::result::Result<Automation, String> {
@@ -677,6 +810,11 @@ fn fail_in(
             step: Some(&v.step),
             action: if retry { "visit-failed" } else { "run-parked" },
             actor: ENGINE_ACTOR,
+            agent_tool: v.agent_tool_name.as_deref(),
+            model: v.model.as_deref(),
+            usage: v.usage.clone(),
+            cost_micros: v.cost_micros,
+            output_ref: v.record_id.as_deref(),
             detail: Some(json!({"error": reason, "attempt": v.attempt, "retry": retry})),
             ..Audit::default()
         },
@@ -1024,6 +1162,9 @@ fn run_dto(run: &RunRow, visits: &[VisitRow], gates: &[GateRow]) -> RunDto {
                 record_id: v.record_id.clone(),
                 agent_tool: v.agent_tool_name.clone(),
                 error: v.error.clone(),
+                model: v.model.clone(),
+                usage: v.usage.clone(),
+                cost_micros: v.cost_micros,
             }
         })
         .collect();
@@ -1110,6 +1251,60 @@ fn insert_new_run(
     )
 }
 
+/// How long the visits of a run have run in all, as of `now`.
+pub fn run_active_ms(visits: &[VisitRow], now: i64) -> i64 {
+    visits
+        .iter()
+        .filter_map(|v| {
+            let start = v.started_at?;
+            let end = match v.state {
+                VisitState::Started => now,
+                _ => v.reported_at.or(v.ended_at).unwrap_or(start),
+            };
+            Some((end - start).max(0))
+        })
+        .sum()
+}
+
+/// What a run's agents cost so far, in millionths of a US dollar.
+pub fn run_spent(visits: &[VisitRow]) -> i64 {
+    visits.iter().filter_map(|v| v.cost_micros).sum()
+}
+
+/// The start of the local day `now` is in, `offset_min` minutes east of
+/// UTC.
+pub fn day_start(now: i64, offset_min: i32) -> i64 {
+    const DAY_MS: i64 = 86_400_000;
+    let off = i64::from(offset_min) * 60_000;
+    (now + off).div_euclid(DAY_MS) * DAY_MS - off
+}
+
+/// Why a run may not start another visit under `b`, if it may not.
+fn over_run_budget(b: &Budgets, visits: &[VisitRow], now: i64) -> Option<String> {
+    use crate::automation_limits::{dollars, minutes};
+    if let Some(cap) = b.run_ms {
+        let used = run_active_ms(visits, now);
+        if used >= cap {
+            return Some(format!(
+                "the run used its time budget: its steps ran {} of {}",
+                minutes(used),
+                minutes(cap)
+            ));
+        }
+    }
+    if let Some(cap) = b.run_spend_micros {
+        let spent = run_spent(visits);
+        if spent >= cap {
+            return Some(format!(
+                "the run used its spend budget: its agents cost {} of {}",
+                dollars(spent),
+                dollars(cap)
+            ));
+        }
+    }
+    None
+}
+
 fn refuse<T>(why: impl Into<String>) -> Result<T> {
     Err(CoordError::Invalid(why.into()))
 }
@@ -1185,7 +1380,80 @@ impl Core {
         if moved > 0 {
             (self.notify)();
         }
+        self.sync_awake();
         moved
+    }
+
+    /// Ask for the hold against idle sleep while the setting is on and
+    /// there is work, and let it go otherwise.
+    fn sync_awake(&self) {
+        let Some(hold) = self.awake.get() else {
+            return;
+        };
+        let wanted = self.admission.keep_awake()
+            && match self.has_work() {
+                Ok(w) => w,
+                Err(err) => {
+                    log::error!("[automation] keep-awake: {err}");
+                    false
+                }
+            };
+        hold.want(wanted);
+    }
+
+    /// Whether a run is running, or queued with nothing holding it (its run
+    /// window is open), while the stop switch is off.
+    fn has_work(&self) -> Result<bool> {
+        let now = self.clock.now();
+        self.tx(|tx| {
+            if store::stopped(tx)? {
+                return Ok(false);
+            }
+            Ok(store::runs_in(tx, &[RunState::Queued, RunState::Running])?
+                .iter()
+                .any(|r| r.state == RunState::Running || r.not_before.is_none_or(|t| t <= now)))
+        })
+    }
+
+    fn keep_awake_dto(&self) -> KeepAwakeDto {
+        let on = self.admission.keep_awake();
+        match self.awake.get() {
+            Some(hold) => {
+                let s = hold.status();
+                KeepAwakeDto {
+                    on,
+                    wanted: s.wanted,
+                    held: s.held,
+                    problem: s.problem,
+                }
+            }
+            None => KeepAwakeDto {
+                on,
+                problem: on.then(|| "the machine cannot be kept awake in this build".to_owned()),
+                ..KeepAwakeDto::default()
+            },
+        }
+    }
+
+    /// Write what the agent of `v` reported it used, when it changed.
+    /// Answers whether anything was written.
+    fn record_usage(&self, v: &mut VisitRow, pid: u32, uuid: &str) -> Result<bool> {
+        if self.launcher.row_uuid(pid).as_deref() != Some(uuid) {
+            return Ok(false);
+        }
+        let Some(u) = self.launcher.usage(pid) else {
+            return Ok(false);
+        };
+        let usage = Some(u.tokens_json());
+        let model = v.model.clone().or(u.model.clone());
+        if v.usage == usage && v.cost_micros == u.cost_micros && v.model == model {
+            return Ok(false);
+        }
+        v.usage = usage;
+        v.cost_micros = u.cost_micros;
+        v.model = model;
+        self.tx(|tx| store::save_visit(tx, v))?;
+        Ok(true)
     }
 
     fn step_once(&self) -> Result<bool> {
@@ -1340,7 +1608,7 @@ impl Core {
         };
         match latest.state {
             VisitState::Pending => self.begin(run, &a, &visits, latest, now),
-            VisitState::Started => self.check_started(run, latest),
+            VisitState::Started => self.check_started(run, &visits, latest, now),
             VisitState::Reported => self.route(run, &a, &visits, latest),
             VisitState::Routed | VisitState::Failed => {
                 self.park(run, "the run has no next step written")
@@ -1373,6 +1641,9 @@ impl Core {
                 run,
                 &format!("the run made {VISIT_LIMIT} visits without finishing"),
             );
+        }
+        if let Some(why) = over_run_budget(&self.admission.budgets(), visits, now) {
+            return self.park(run, &why);
         }
         match step.gate {
             Gate::Person | Gate::PersonKey => {
@@ -1421,11 +1692,20 @@ impl Core {
             }
             Gate::None => {}
         }
+        let offset = self.clock.offset(now);
+        let (running_agents, spent_today_micros) = self.tx(|tx| {
+            Ok((
+                store::running_agent_visits(tx)?,
+                store::spent_since(tx, day_start(now, offset))?,
+            ))
+        })?;
         if let Admit::Wait(why) = self.admission.admit(&AdmitRequest {
             run_id: &run.id,
             automation_id: &run.automation_id,
             step: &v.step,
             kind: step.kind,
+            running_agents,
+            spent_today_micros,
         }) {
             if run.reason.as_deref() != Some(why.as_str()) {
                 run.reason = Some(why);
@@ -1463,6 +1743,22 @@ impl Core {
             }
             _ => None,
         };
+        // The model a values table picked is passed to the agent tool only
+        // as one plain word, and only to a tool that can choose one.
+        let model = match step.kind {
+            StepKind::Agent => values
+                .get("model")
+                .map(|m| m.trim().to_owned())
+                .filter(|m| !m.is_empty()),
+            _ => None,
+        };
+        if let Some(m) = &model {
+            let refusal = crate::automation_limits::model_word_refusal(m)
+                .or_else(|| self.launcher.model_refusal(tool.unwrap_or_default(), m));
+            if let Some(why) = refusal {
+                return self.fail(run, v, &format!("not started: {why}"), false);
+            }
+        }
         let script = match step.kind {
             StepKind::Script => match step.run.clone() {
                 Some(cmd) => Some(cmd),
@@ -1483,6 +1779,7 @@ impl Core {
         v.values = values.clone();
         v.started_at = Some(now);
         v.agent_tool = tool;
+        v.model = model.clone();
         run.state = RunState::Running;
         run.reason = None;
         run.current_step = Some(v.step.clone());
@@ -1497,6 +1794,7 @@ impl Core {
                     step: Some(&v.step),
                     action: "visit-started",
                     actor: ENGINE_ACTOR,
+                    model: v.model.as_deref(),
                     detail: Some(json!({ "values": values, "attempt": v.attempt })),
                     ..Audit::default()
                 },
@@ -1559,6 +1857,7 @@ impl Core {
                     prompt,
                     project_id: run.project_id,
                     working_dir: run.work_dir.clone(),
+                    model: model.clone(),
                 };
                 match self.launcher.launch(&launch) {
                     Ok(bound) => {
@@ -1577,6 +1876,7 @@ impl Core {
                                     action: "agent-launched",
                                     actor: ENGINE_ACTOR,
                                     agent_tool: Some(&bound.tool_name),
+                                    model: v.model.as_deref(),
                                     output_ref: bound.record_id.as_deref(),
                                     ..Audit::default()
                                 },
@@ -1598,21 +1898,70 @@ impl Core {
         }
     }
 
-    fn check_started(&self, run: RunRow, v: VisitRow) -> Result<bool> {
+    fn check_started(
+        &self,
+        run: RunRow,
+        visits: &[VisitRow],
+        mut v: VisitRow,
+        now: i64,
+    ) -> Result<bool> {
+        use crate::automation_limits::{dollars, minutes};
+        let budgets = self.admission.budgets();
+        let over_time = budgets
+            .visit_ms
+            .filter(|cap| v.started_at.is_some_and(|s| now - s >= *cap))
+            .map(|cap| {
+                format!(
+                    "{} ran longer than its time budget of {}",
+                    v.step,
+                    minutes(cap)
+                )
+            });
         if v.kind != StepKind::Agent.as_str() {
-            // A script's outcome arrives through the inbox.
-            return Ok(false);
+            // A script's outcome arrives through the inbox; one that never
+            // comes is given up at the visit's time budget.
+            return match over_time {
+                Some(why) => self.fail(run, v, &why, false),
+                None => Ok(false),
+            };
         }
-        match (v.agent_process_id, v.agent_uuid.clone()) {
-            (Some(pid), Some(uuid)) => {
-                if self.agent_live(pid, &uuid) {
-                    Ok(false)
-                } else {
-                    self.fail(run, v, "the agent ended without reporting its result", true)
-                }
-            }
-            _ => self.fail(run, v, "the step stopped before its agent started", true),
+        let (Some(pid), Some(uuid)) = (v.agent_process_id, v.agent_uuid.clone()) else {
+            return self.fail(run, v, "the step stopped before its agent started", true);
+        };
+        let recorded = self.record_usage(&mut v, pid, &uuid)?;
+        if !self.agent_live(pid, &uuid) {
+            return self.fail(run, v, "the agent ended without reporting its result", true);
         }
+        let spent = visits
+            .iter()
+            .filter(|o| o.id != v.id)
+            .filter_map(|o| o.cost_micros)
+            .sum::<i64>()
+            + v.cost_micros.unwrap_or(0);
+        let over_spend = budgets
+            .run_spend_micros
+            .filter(|cap| spent >= *cap)
+            .map(|cap| {
+                format!(
+                    "the run went over its spend budget: its agents cost {} of {}",
+                    dollars(spent),
+                    dollars(cap)
+                )
+            });
+        let used = run_active_ms(visits, now);
+        let over_run = budgets.run_ms.filter(|cap| used >= *cap).map(|cap| {
+            format!(
+                "the run went over its time budget: its steps ran {} of {}",
+                minutes(used),
+                minutes(cap)
+            )
+        });
+        if let Some(why) = over_time.or(over_spend).or(over_run) {
+            // Stopped first, so nothing it reports afterwards is taken.
+            self.launcher.stop(pid);
+            return self.fail(run, v, &why, false);
+        }
+        Ok(recorded)
     }
 
     /// Route a reported visit.
@@ -1621,9 +1970,12 @@ impl Core {
         mut run: RunRow,
         a: &Automation,
         visits: &[VisitRow],
-        v: VisitRow,
+        mut v: VisitRow,
     ) -> Result<bool> {
         let now = now_ms();
+        if let (Some(pid), Some(uuid)) = (v.agent_process_id, v.agent_uuid.clone()) {
+            self.record_usage(&mut v, pid, &uuid)?;
+        }
         let report = match v.report.as_ref().map(StepReport::from_json).transpose() {
             Ok(r) => r.unwrap_or_default(),
             Err(e) => {
@@ -1807,6 +2159,15 @@ impl Core {
         v.report = Some(report.to_json());
         v.result = report.result.map(|r| r.as_str().to_owned());
         v.reported_at = Some(now);
+        // What the agent used, as of its report: the row is the visit's own
+        // (checked above).
+        if let Some(u) = self.launcher.usage(pid) {
+            v.usage = Some(u.tokens_json());
+            v.cost_micros = u.cost_micros;
+            if v.model.is_none() {
+                v.model = u.model.clone();
+            }
+        }
         let actor = format!("agent:{pid}");
         self.tx(|tx| {
             store::save_visit(tx, &v)?;
@@ -1820,6 +2181,9 @@ impl Core {
                     action: "report-accepted",
                     actor: &actor,
                     agent_tool: v.agent_tool_name.as_deref(),
+                    model: v.model.as_deref(),
+                    usage: v.usage.clone(),
+                    cost_micros: v.cost_micros,
                     output_ref: v.record_id.as_deref(),
                     ..Audit::default()
                 },
@@ -1848,6 +2212,7 @@ impl Core {
                 runs,
                 missed: intake::notices_of(tx)?,
                 intake_problem: None,
+                keep_awake: self.keep_awake_dto(),
             })
         })
     }
@@ -2070,6 +2435,7 @@ impl Core {
                 self.launcher.stop(pid);
             }
         }
+        self.sync_awake();
         Ok(())
     }
 }
@@ -2144,10 +2510,23 @@ pub struct AppLauncher {
 
 impl AgentLauncher for AppLauncher {
     fn launch(&self, launch: &AgentLaunch) -> std::result::Result<AgentBinding, String> {
+        // The model the step asks for, as the tool's own switch: checked
+        // again here, since this is what reaches the command line.
+        let extra_args = match &launch.model {
+            Some(model) => {
+                let tool = self
+                    .tools
+                    .get(launch.tool_id)
+                    .ok_or("the step's agent tool no longer exists")?;
+                crate::automation_limits::model_args(&tool, model)?
+            }
+            None => Vec::new(),
+        };
         let req = crate::agents::SpawnAgentRequest {
             agent_tool_id: launch.tool_id,
             project_id: launch.project_id,
             name: Some(launch.name.clone()),
+            extra_args,
             prompt: Some(launch.prompt.clone()),
             working_dir: launch.working_dir.clone(),
             journal_actor: Some(format!("automation:{}", launch.run_id)),
@@ -2200,6 +2579,33 @@ impl AgentLauncher for AppLauncher {
             .registry
             .stop_terminal(process_id, false, crate::registry::AfterStop::Keep);
     }
+
+    fn usage(&self, process_id: u32) -> Option<Usage> {
+        let total = self.registry.json_agent(process_id)?.usage_total();
+        (total.events > 0).then(|| usage_of(&total))
+    }
+
+    fn model_refusal(&self, tool_id: u32, model: &str) -> Option<String> {
+        match self.tools.get(tool_id) {
+            Some(tool) => crate::automation_limits::model_args(&tool, model).err(),
+            None => Some("the step's agent tool no longer exists".into()),
+        }
+    }
+}
+
+/// An agent's usage as a visit stores it: cost in millionths of a dollar.
+pub fn usage_of(total: &crate::agent_json::UsageTotal) -> Usage {
+    Usage {
+        input_tokens: total.input_tokens,
+        output_tokens: total.output_tokens,
+        cache_read_tokens: total.cache_read_tokens,
+        cache_write_tokens: total.cache_write_tokens,
+        reasoning_tokens: total.reasoning_tokens,
+        cost_micros: total
+            .cost_usd
+            .map(|usd| (usd * 1_000_000.0).round().clamp(0.0, i64::MAX as f64) as i64),
+        model: total.model.clone(),
+    }
 }
 
 /// Install the engine into the app and start its loop. Errors are logged:
@@ -2230,7 +2636,11 @@ pub fn install_app(app: &tauri::AppHandle) {
                 .inner()
                 .clone(),
         ),
-        admission: Arc::new(NoLimits),
+        admission: Arc::new(crate::automation_limits::AppLimits::from_settings(
+            app.state::<crate::settings::SettingsState>()
+                .inner()
+                .clone(),
+        )),
         notify: Arc::new(move || {
             let _ = notify_app.emit(AUTOMATION_RUNS_EVENT, ());
         }),
@@ -2238,6 +2648,23 @@ pub fn install_app(app: &tauri::AppHandle) {
     };
     if let Err(err) = engine.install(parts).and_then(|()| engine.spawn_loop()) {
         log::error!("[automation] {err}");
+        return;
+    }
+    crate::automation_limits::install_requests(
+        app.state::<crate::settings::SettingsState>()
+            .inner()
+            .clone(),
+    );
+    // The hold against idle sleep has a thread of its own, started whether
+    // or not the setting is on (it takes nothing until there is work and
+    // the setting asks), so turning the setting on needs no restart.
+    match crate::keep_awake::KeepAwake::system() {
+        Ok(hold) => {
+            if let Err(err) = engine.set_keep_awake(Arc::new(hold)) {
+                log::error!("[automation] keep-awake: {err}");
+            }
+        }
+        Err(err) => log::error!("[automation] keep-awake: cannot start its thread: {err}"),
     }
 }
 

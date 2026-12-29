@@ -39,6 +39,7 @@ import { CredentialsSection } from "./credentials_section";
 import { ForgesSection, type ForgesApi } from "./forges_section";
 import type { BrokerApi } from "./broker_api";
 import { TimersSection } from "./timers_section";
+import { AutomationLimitsSection } from "./automation_limits_section";
 import { McpSection, type McpApi } from "./mcp_section";
 import { ProjectsSection, type ProjectsSettingsApi } from "./projects_section";
 import { WorkspaceSection, type WorkspaceSettingsApi } from "./workspace_section";
@@ -355,6 +356,8 @@ export class SettingsPane {
   private readonly forges: ForgesSection;
   /** The Timers tab. */
   private readonly timers: TimersSection;
+  /** Agents ▸ Automation: the automation limits and keep-awake. */
+  private readonly automationLimits: AutomationLimitsSection;
   /** The Projects tab, when the app lent its adapter. */
   private readonly projectsSection: ProjectsSection | null;
   /** The Workspace tab, when the app lent its adapter. */
@@ -998,6 +1001,8 @@ export class SettingsPane {
         : undefined,
     });
     this.panels.get("agents")!.appendChild(this.automationSetup.element);
+    this.automationLimits = new AutomationLimitsSection({ settings: this.store });
+    this.panels.get("agents")!.appendChild(this.automationLimits.element);
 
     // --- MCP tab ---------------------------------------------------------------
     this.mcp = new McpSection({ settings: this.store, tools: opts.agentTools ?? agentToolsStore, api: opts.mcp });
@@ -1214,6 +1219,7 @@ export class SettingsPane {
     this.credentials.activate();
     this.forges.activate();
     this.timers.activate();
+    this.automationLimits.activate();
     this.themeSection.activate();
     this.syncPreview();
     this.wrap.style.display = "flex";
@@ -1235,6 +1241,7 @@ export class SettingsPane {
     this.security.deactivate();
     this.credentials.deactivate();
     this.timers.deactivate();
+    this.automationLimits.deactivate();
     this.themeSection.deactivate();
     this.opts.onClose?.();
   }
@@ -1286,6 +1293,7 @@ export class SettingsPane {
     this.sources.dispose();
     this.security.dispose();
     this.timers.dispose();
+    this.automationLimits.dispose();
     this.themeSection.dispose();
     this.brandingCard.dispose();
     this.projectsSection?.dispose();

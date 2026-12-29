@@ -211,6 +211,12 @@ pub struct VisitRow {
     pub agent_process_id: Option<u32>,
     pub agent_uuid: Option<String>,
     pub record_id: Option<String>,
+    /// The model the step asked for, or the one the agent's CLI named.
+    pub model: Option<String>,
+    /// Tokens the agent's CLI reported (input, output, cache, reasoning).
+    pub usage: Option<Value>,
+    /// What the agent's CLI reported it cost, in millionths of a US dollar.
+    pub cost_micros: Option<i64>,
     pub error: Option<String>,
     pub not_before: Option<i64>,
     pub created_at: i64,
@@ -417,7 +423,8 @@ pub fn recent_runs(tx: &Transaction<'_>, limit: usize) -> Result<Vec<RunRow>> {
 const VISIT_COLS: &str =
     "id, run_id, step, visit, attempt, kind, state, step_values, facts, report, \
     result, routed_row, routed_goto, routed_why, agent_tool, agent_tool_name, agent_process_id, \
-    agent_uuid, record_id, error, not_before, created_at, started_at, reported_at, ended_at";
+    agent_uuid, record_id, error, not_before, created_at, started_at, reported_at, ended_at, \
+    model, usage, cost_micros";
 
 fn visit_from(r: &Row<'_>) -> rusqlite::Result<VisitRow> {
     let state: String = r.get(6)?;
@@ -448,6 +455,9 @@ fn visit_from(r: &Row<'_>) -> rusqlite::Result<VisitRow> {
         started_at: r.get(22)?,
         reported_at: r.get(23)?,
         ended_at: r.get(24)?,
+        model: r.get(25)?,
+        usage: json_col(r.get(26)?),
+        cost_micros: r.get(27)?,
     })
 }
 
@@ -487,8 +497,8 @@ pub fn save_visit(tx: &Transaction<'_>, v: &VisitRow) -> Result<()> {
         "UPDATE automation_visits SET state = ?2, step_values = ?3, facts = ?4, report = ?5, \
          result = ?6, routed_row = ?7, routed_goto = ?8, routed_why = ?9, agent_tool = ?10, \
          agent_tool_name = ?11, agent_process_id = ?12, agent_uuid = ?13, record_id = ?14, \
-         error = ?15, not_before = ?16, started_at = ?17, reported_at = ?18, ended_at = ?19 \
-         WHERE id = ?1",
+         error = ?15, not_before = ?16, started_at = ?17, reported_at = ?18, ended_at = ?19, \
+         model = ?20, usage = ?21, cost_micros = ?22 WHERE id = ?1",
         params![
             v.id,
             v.state.as_str(),
@@ -509,6 +519,9 @@ pub fn save_visit(tx: &Transaction<'_>, v: &VisitRow) -> Result<()> {
             v.started_at,
             v.reported_at,
             v.ended_at,
+            v.model,
+            v.usage.as_ref().map(to_text),
+            v.cost_micros,
         ],
     )?;
     Ok(())
@@ -658,6 +671,9 @@ pub struct Audit<'a> {
     pub actor: &'a str,
     pub matched_row: Option<i64>,
     pub agent_tool: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub usage: Option<Value>,
+    pub cost_micros: Option<i64>,
     pub output_ref: Option<&'a str>,
     pub detail: Option<Value>,
 }
@@ -665,7 +681,8 @@ pub struct Audit<'a> {
 pub fn audit(tx: &Transaction<'_>, a: &Audit<'_>, now: i64) -> Result<()> {
     tx.execute(
         "INSERT INTO automation_audit (at, run_id, visit_id, step, action, actor, matched_row, \
-         agent_tool, output_ref, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         agent_tool, output_ref, detail, model, usage, cost_micros) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             now,
             a.run_id,
@@ -680,6 +697,9 @@ pub fn audit(tx: &Transaction<'_>, a: &Audit<'_>, now: i64) -> Result<()> {
                 .as_ref()
                 .map(to_text)
                 .unwrap_or_else(|| "{}".into()),
+            a.model,
+            a.usage.as_ref().map(to_text),
+            a.cost_micros,
         ],
     )?;
     Ok(())
@@ -697,6 +717,73 @@ pub fn audit_of(
         .query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// One audit record as stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditRow {
+    pub at: i64,
+    pub run_id: Option<String>,
+    pub visit_id: Option<i64>,
+    pub step: Option<String>,
+    pub action: String,
+    pub actor: String,
+    pub matched_row: Option<i64>,
+    pub agent_tool: Option<String>,
+    pub model: Option<String>,
+    pub usage: Option<Value>,
+    pub cost_micros: Option<i64>,
+    pub output_ref: Option<String>,
+    pub detail: Value,
+}
+
+/// Every audit record of a run, oldest first.
+pub fn audit_rows_of(tx: &Transaction<'_>, run_id: &str) -> Result<Vec<AuditRow>> {
+    let mut stmt = tx.prepare(
+        "SELECT at, run_id, visit_id, step, action, actor, matched_row, agent_tool, model, usage, \
+         cost_micros, output_ref, detail FROM automation_audit WHERE run_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map(params![run_id], |r| {
+            Ok(AuditRow {
+                at: r.get(0)?,
+                run_id: r.get(1)?,
+                visit_id: r.get(2)?,
+                step: r.get(3)?,
+                action: r.get(4)?,
+                actor: r.get(5)?,
+                matched_row: r.get(6)?,
+                agent_tool: r.get(7)?,
+                model: r.get(8)?,
+                usage: json_col(r.get(9)?),
+                cost_micros: r.get(10)?,
+                output_ref: r.get(11)?,
+                detail: json_col(r.get(12)?).unwrap_or(Value::Null),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// How many agent visits are running now, across every automation run.
+pub fn running_agent_visits(tx: &Transaction<'_>) -> Result<usize> {
+    let n: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM automation_visits WHERE state = ?1 AND kind = 'agent'",
+        params![VisitState::Started.as_str()],
+        |r| r.get(0),
+    )?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
+/// What the visits started at or after `since` cost, in millionths of a US
+/// dollar.
+pub fn spent_since(tx: &Transaction<'_>, since: i64) -> Result<i64> {
+    let n: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(cost_micros), 0) FROM automation_visits WHERE started_at >= ?1",
+        params![since],
+        |r| r.get(0),
+    )?;
+    Ok(n)
 }
 
 fn ensure_engine_row(tx: &Transaction<'_>) -> Result<()> {

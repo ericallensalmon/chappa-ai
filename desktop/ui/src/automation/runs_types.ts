@@ -89,6 +89,22 @@ export interface VisitDto {
   agentTool: string | null;
   /** Why the visit failed. */
   error: string | null;
+  /** The model the step asked for, or the one its agent named. Absent from
+   *  older engines. */
+  model?: string | null;
+  /** The tokens its agent reported. */
+  usage?: VisitUsageDto | null;
+  /** What its agent reported it cost, in millionths of a US dollar. */
+  costMicros?: number | null;
+}
+
+/** The tokens an agent reported for one visit. */
+export interface VisitUsageDto {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
 }
 
 /** A person gate the run waits on. */
@@ -179,6 +195,21 @@ export interface AutomationRunsDto {
   missed?: MissedNoticeDto[];
   /** Why the intake rules are not in force, when they are not. */
   intakeProblem?: string | null;
+  /** The keep-awake setting and whether the machine is held awake. Absent
+   *  from older engines. */
+  keepAwake?: KeepAwakeDto;
+}
+
+/** Keep-awake as the engine reports it. */
+export interface KeepAwakeDto {
+  /** The setting is on. */
+  on: boolean;
+  /** There is work, so the hold is wanted. */
+  wanted: boolean;
+  /** The system holds the machine awake. */
+  held: boolean;
+  /** Why it could not be held, while it is wanted. */
+  problem: string | null;
 }
 
 /** An automation a person can start on a Work or PR row. */
