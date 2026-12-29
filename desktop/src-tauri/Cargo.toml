@@ -48,6 +48,9 @@ stack-core = { path = "../stack-core" }
 person-gate = { path = "../person-gate" }
 # The credential broker: policy, decisions, transports, the audit log.
 broker = { path = "../broker" }
+# Automation definitions: parse, validate, dry run, and the canonical
+# document an approval binds to.
+automation = { path = "../automation" }
 forge = { path = "../forge" }
 # Contained agents: the container plan, the gateway's app side, the
 # stand-ins.

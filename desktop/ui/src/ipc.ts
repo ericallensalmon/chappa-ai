@@ -3852,6 +3852,95 @@ export function toolProposalDecline(id: string, note: string): Promise<void> {
   return call("tool_proposal_decline", { id, note });
 }
 
+// --- automations: approval with the security key, agents' proposals ------------
+
+/** How an automation in the person's store stands. */
+export type AutomationStanding = "approved" | "changed" | "new" | "problem";
+
+export interface AutomationListedDto {
+  id: string;
+  label: string | null;
+  /** The store file it is defined in. */
+  file: string;
+  standing: AutomationStanding;
+  problems: string[];
+}
+
+/** A document the approval screen draws: canonical bytes and their hash. */
+export interface AutomationShownDto {
+  bytes: string;
+  hash: string;
+}
+
+export interface AutomationReviewDto {
+  id: string;
+  label: string | null;
+  file: string;
+  /** Exactly what Approve approves. */
+  shown: AutomationShownDto;
+  /** The previously approved version, for a change. */
+  previous: AutomationShownDto | null;
+  /** `shown` is the approved version already. */
+  approved: boolean;
+  /** Blocking: Approve is refused while any is here. */
+  problems: string[];
+  warnings: string[];
+  roles: { role: string; tool: number | null }[];
+  toolChoices: { id: number; name: string }[];
+  proposal: { id: string; agent: string; reason: string; replacesUnapproved: boolean } | null;
+}
+
+export interface AutomationProposalAskDto {
+  id: string;
+  agent: string;
+  automationId: string;
+  label: string | null;
+  /** The agent's own words, unverified. */
+  reason: string;
+  ageSecs: number;
+}
+
+/** The event the app emits when what waits for approval changes. */
+export const AUTOMATIONS_CHANGED_EVENT = "automations-changed";
+
+export function automationsList(): Promise<AutomationListedDto[]> {
+  return call("automations_list");
+}
+
+export function automationReview(id: string): Promise<AutomationReviewDto> {
+  return call("automation_review", { id });
+}
+
+/** Asks for the security key for exactly the document `hash` names. */
+export function automationApprove(id: string, hash: string): Promise<void> {
+  return gatedCall("automation_approve", { id, hash });
+}
+
+export function automationRevoke(id: string): Promise<void> {
+  return call("automation_revoke", { id });
+}
+
+export function automationMapRole(role: string, tool: number | null): Promise<void> {
+  return call("automation_map_role", { role, tool });
+}
+
+export function automationProposalsWaiting(): Promise<AutomationProposalAskDto[]> {
+  return call("automation_proposals_waiting");
+}
+
+export function automationProposalOpen(id: string): Promise<AutomationReviewDto> {
+  return call("automation_proposal_open", { id });
+}
+
+/** Asks for the security key for exactly the document `hash` names. */
+export function automationProposalApprove(id: string, hash: string): Promise<void> {
+  return gatedCall("automation_proposal_approve", { id, hash });
+}
+
+export function automationProposalDecline(id: string, note: string): Promise<void> {
+  return call("automation_proposal_decline", { id, note });
+}
+
 // --- the app's MCP server (Settings ▸ MCP) ------------------------------------
 
 export interface McpGroupDto {

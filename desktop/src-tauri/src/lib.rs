@@ -13,6 +13,7 @@ pub mod agents;
 pub mod app_log;
 pub mod app_menu;
 pub mod appearance;
+pub mod automation_approval;
 pub mod automation_engine;
 pub mod automation_project;
 pub mod automation_review;
@@ -346,6 +347,9 @@ pub fn run() {
             // folder; the window refreshes Needs you when an ask arrives.
             push_review::install(&config_dir, app.handle().clone());
             tool_proposals::install(app.handle().clone());
+            // Automations: the person's store under the config folder; the
+            // window refreshes what waits for approval when it changes.
+            automation_approval::install(&config_dir, Some(app.handle().clone()));
             // Folders whose agent settings refused an agent's spawn: the
             // window refreshes Needs you when one arrives or is trusted.
             agent_files::install(app.handle().clone());
@@ -668,6 +672,15 @@ pub fn run() {
         tool_proposals::tool_proposal_include,
         tool_proposals::tool_proposal_save,
         tool_proposals::tool_proposal_decline,
+        automation_approval::automations_list,
+        automation_approval::automation_review,
+        automation_approval::automation_approve,
+        automation_approval::automation_revoke,
+        automation_approval::automation_map_role,
+        automation_approval::automation_proposals_waiting,
+        automation_approval::automation_proposal_open,
+        automation_approval::automation_proposal_approve,
+        automation_approval::automation_proposal_decline,
         mcp_page::mcp_status,
         mcp_page::mcp_test,
         mcp_outside::mcp_outside,
@@ -875,6 +888,15 @@ pub fn run() {
         tool_proposals::tool_proposal_include,
         tool_proposals::tool_proposal_save,
         tool_proposals::tool_proposal_decline,
+        automation_approval::automations_list,
+        automation_approval::automation_review,
+        automation_approval::automation_approve,
+        automation_approval::automation_revoke,
+        automation_approval::automation_map_role,
+        automation_approval::automation_proposals_waiting,
+        automation_approval::automation_proposal_open,
+        automation_approval::automation_proposal_approve,
+        automation_approval::automation_proposal_decline,
         mcp_page::mcp_status,
         mcp_page::mcp_test,
         mcp_outside::mcp_outside,

@@ -749,6 +749,42 @@ pub fn tools() -> Vec<Value> {
             "annotations": annotations(true, false, true),
         }),
         json!({
+            "name": "automation_validate",
+            "description": "Check an automation definition: what is wrong with it, nothing stored. definition is the YAML (or JSON) text of one automation (label, entry, steps), without the automations: wrapper. Answers {ok, problems: [{severity, code, at, message}], hash}.",
+            "inputSchema": schema(json!({
+                "definition": {"type": "string", "description": "One automation's definition, as YAML or JSON text."},
+            }), &["definition"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "automation_dry_run",
+            "description": "Which path an example item would take through an automation definition, with which values: nothing runs, nothing is stored, gates are assumed passed. example is {on: work-item | pr | pr-feedback | manual, facts: {name: value}, outcomes: {step: [facts per visit]}}. Answers {entry, path, visits: [{step, visit, values, gate, row, goto}], end: {kind, ask?}}.",
+            "inputSchema": schema(json!({
+                "definition": {"type": "string", "description": "One automation's definition, as YAML or JSON text."},
+                "example": {"type": "object", "description": "The example item: on, facts, outcomes."},
+            }), &["definition", "example"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
+            "name": "automation_propose",
+            "description": "Propose an automation (new, or a change to the stored one with this id) for the person to review. It is shown with its diagram and, for a change, what changed; nothing is stored and nothing runs until the person approves it with their security key. A proposal never activates itself. Validate it first: one with errors is refused. Answers {id, state: waiting}; follow it with get_automation_proposal. A newer proposal replaces your waiting one. Not for contained agents.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "The automation's id (letters, digits, - and _)."},
+                "definition": {"type": "string", "description": "One automation's definition, as YAML or JSON text."},
+                "reason": {"type": "string", "description": "Why, in your words; the person sees them as yours, unverified."},
+            }), &["id", "definition"]),
+            "annotations": annotations(false, false, false),
+        }),
+        json!({
+            "name": "get_automation_proposal",
+            "description": "What became of your automation proposal: {state: waiting | approved | declined | replaced}; an approved one carries the approved hash, a declined one the person's note (or null). Only your own proposals are found.",
+            "inputSchema": schema(json!({
+                "id": {"type": "string", "description": "The id automation_propose answered."},
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "description": "How long to wait for a decision before answering (default 0)."},
+            }), &["id"]),
+            "annotations": annotations(true, false, true),
+        }),
+        json!({
             "name": "get_agent_events",
             "description": "A json-transport agent's typed events since a cursor — {id, since, events: [{id, seq, ts, kind, payload}]}, kind = turn_started | turn_ended | tool_call | text | usage | awaiting_input | compaction | error | raw (raw = the unclassified native object, nothing is lost). Ring of the last 1000 per agent; poll with since = the last seq you saw. awaiting_input means the agent is idle and wants a message (send_input). Fails for tty agents and plain terminals — read those with get_process_output.",
             "inputSchema": schema(json!({
@@ -1650,6 +1686,30 @@ pub fn call_tool(client: &Client, name: &str, args: &Value) -> Result<Value, Too
             client.request(
                 "GET",
                 &format!("/agent_tool_proposals/{id}?wait_ms={wait}"),
+                None,
+            )
+        }
+        "automation_validate" => client.request(
+            "POST",
+            "/automations/validate",
+            Some(&pick(args, &["definition"])),
+        ),
+        "automation_dry_run" => client.request(
+            "POST",
+            "/automations/dry_run",
+            Some(&pick(args, &["definition", "example"])),
+        ),
+        "automation_propose" => client.request(
+            "POST",
+            "/automation_proposals",
+            Some(&pick(args, &["id", "definition", "reason"])),
+        ),
+        "get_automation_proposal" => {
+            let id = encode_segment(&arg_str(args, "id")?);
+            let wait = opt_u64(args, "wait_ms")?.unwrap_or(0);
+            client.request(
+                "GET",
+                &format!("/automation_proposals/{id}?wait_ms={wait}"),
                 None,
             )
         }
