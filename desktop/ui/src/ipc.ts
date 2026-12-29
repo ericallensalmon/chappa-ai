@@ -1253,6 +1253,32 @@ export interface ShellProfileDto {
  * Units/ranges are the contract — Rust clamps, so the value a `set_settings`
  * RETURNS is the canonical one, never the optimistic patch.
  */
+/** The automation limits (ranges mirror `project_model::automation_limits`). */
+export interface AutomationLimitsDto {
+  /** Automation agents running at once, 1..=16 (default 2). */
+  maxAgents: number;
+  /** Free memory in MB below which nothing new starts, 0..=262144; 0 = off
+   *  (default 1024). */
+  minFreeMemoryMb: number;
+  /** How long one visit may run, in minutes (default 60). */
+  visitMinutes: number;
+  /** How long one automation run's steps may run in all, in minutes
+   *  (default 240). */
+  runMinutes: number;
+  /** What one run may spend where its tools report cost, in US cents
+   *  (default 500). */
+  runSpendCents: number;
+  /** What every run together may spend in a day, in US cents (default
+   *  2000). */
+  daySpendCents: number;
+  /** The app's own outbound calls automation makes to one service in an
+   *  hour (default 60). */
+  requestsPerHour: number;
+  /** Keep the machine from idle sleep while automation has work (default
+   *  off). */
+  keepAwake: boolean;
+}
+
 export interface SettingsDto {
   /** Selection-finished → clipboard. Default false. */
   copyOnSelect: boolean;
@@ -1306,6 +1332,9 @@ export interface SettingsDto {
   /** The sidebar's sections in the order they were dragged into, as
    *  section ids; empty = the built-in order. FRONTEND-ONLY consumer. */
   sidebarSectionOrder: string[];
+  /** The automation limits and keep-awake. Plain settings: they bound how
+   *  much time, memory and money approved automations use. */
+  automation: AutomationLimitsDto;
   /** TUI wheel multiplier, 1..=6 (default 3). Applied Rust-side (term-core
    *  `keys.rs::alt_screen_wheel`); normal scrollback stays at system speed. */
   scrollWheelSpeed: number;

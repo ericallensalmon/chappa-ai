@@ -10,7 +10,7 @@
 import type { Chip, Tone } from "../sources/prs_model";
 import { visibleText } from "../visible";
 import { delayChip } from "./missed";
-import type { AutomationExecutorDto, AutomationRunDto, AutomationRunState, AutomationRunsDto, GateDto, VisitDto, VisitState } from "./runs_types";
+import type { AutomationExecutorDto, AutomationRunDto, AutomationRunState, AutomationRunsDto, GateDto, KeepAwakeDto, VisitDto, VisitState } from "./runs_types";
 
 /** What the tab knows about the engine. */
 export type RunsLoad =
@@ -261,6 +261,40 @@ export interface VisitEntry {
   recordId: string | null;
   agentTool: string | null;
   error: string | null;
+  /** "model m · 1,200 in · 300 out · $0.12", when the agent reported any. */
+  usage: string | null;
+}
+
+/** Dollars from millionths of a dollar: two decimals, or "<$0.01" for a
+ *  cost too small to show. */
+export function costText(micros: number): string {
+  if (micros > 0 && micros < 10_000) return "<$0.01";
+  return `$${(Math.max(0, micros) / 1_000_000).toFixed(2)}`;
+}
+
+/** What a visit's agent used: its model, tokens and cost, as far as its
+ *  tool reported them. */
+export function usageText(v: Pick<VisitDto, "model" | "usage" | "costMicros">): string | null {
+  const parts: string[] = [];
+  if (v.model) parts.push(`model ${visibleText(v.model)}`);
+  const u = v.usage;
+  if (u) {
+    const n = (x: unknown): number => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+    parts.push(`${n(u.inputTokens).toLocaleString("en-US")} in`, `${n(u.outputTokens).toLocaleString("en-US")} out`);
+    const cached = n(u.cacheReadTokens) + n(u.cacheWriteTokens);
+    if (cached > 0) parts.push(`${cached.toLocaleString("en-US")} cached`);
+  }
+  if (typeof v.costMicros === "number" && Number.isFinite(v.costMicros)) parts.push(costText(v.costMicros));
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** The header's keep-awake line: shown only while the setting is on and
+ *  there is work, saying whether the machine is held awake or why not. */
+export function keepAwakeText(k: KeepAwakeDto | null | undefined): { text: string; warn: boolean } | null {
+  if (!k || !k.on || !k.wanted) return null;
+  if (k.held) return { text: "Keeping the machine awake", warn: false };
+  const why = k.problem ? `: ${visibleText(k.problem)}` : "";
+  return { text: `Could not keep the machine awake${why}`, warn: true };
 }
 
 const VISIT_CHIP: Record<VisitState, Chip> = {
@@ -306,6 +340,7 @@ export function visitTimeline(run: AutomationRunDto, now: number): VisitEntry[] 
       recordId: v.recordId,
       agentTool: v.agentTool === null ? null : visibleText(v.agentTool),
       error: v.error === null ? null : visibleText(v.error),
+      usage: usageText(v),
     };
   });
 }

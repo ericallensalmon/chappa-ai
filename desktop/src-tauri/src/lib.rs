@@ -15,6 +15,7 @@ pub mod app_menu;
 pub mod appearance;
 pub mod automation_approval;
 pub mod automation_engine;
+pub mod automation_limits;
 pub mod automation_project;
 pub mod automation_review;
 pub mod automation_runs;
@@ -48,6 +49,7 @@ pub mod event_ring;
 pub mod forges;
 pub mod hook_reports;
 pub mod item_project;
+pub mod keep_awake;
 pub mod lan_links;
 pub mod launch_deny;
 pub mod login_path;
@@ -981,9 +983,10 @@ pub fn run() {
             app_handle.state::<Records>().stop_open_runs(&registry);
             // A clean exit, so the time until the next start reads as the
             // app closed rather than stopped.
-            app_handle
-                .state::<automation_engine::Engine>()
-                .mark_clean_exit();
+            let engine = app_handle.state::<automation_engine::Engine>();
+            engine.mark_clean_exit();
+            // The machine may sleep again once the app is gone.
+            engine.release_keep_awake();
             // Pollers end before their processes are killed, so the exit does
             // not read as a crash of every source.
             app_handle.state::<Sources>().shutdown();

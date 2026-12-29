@@ -675,6 +675,62 @@ struct JsonInner {
     /// continuation could not be spawned. Never "waiting" again.
     exited: bool,
     closed: bool,
+    /// Every `usage` event of the agent's life added up, kept apart from
+    /// the bounded ring so a long run's early usage is not lost to it.
+    usage: UsageTotal,
+}
+
+/// What an agent's CLI reported it used over the agent's life: the
+/// `usage` events added up, and the model it last named. Cost is the sum
+/// of the reported costs, so a CLI that reports a running total per turn is
+/// counted high rather than low: what reads it is a spend cap.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageTotal {
+    /// How many usage events were added (0: the CLI reported none).
+    pub events: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    /// US dollars, when any event carried a cost.
+    pub cost_usd: Option<f64>,
+    pub model: Option<String>,
+}
+
+impl UsageTotal {
+    /// Add one `usage` event's payload.
+    pub fn add(&mut self, payload: &Value) {
+        let n = |k: &str| payload.get(k).and_then(Value::as_u64).unwrap_or(0);
+        self.events = self.events.saturating_add(1);
+        self.input_tokens = self.input_tokens.saturating_add(n("input_tokens"));
+        self.output_tokens = self.output_tokens.saturating_add(n("output_tokens"));
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(n("cache_read_input_tokens"));
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(n("cache_creation_input_tokens"));
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(n("reasoning_tokens"));
+        if let Some(cost) = payload
+            .get("total_cost_usd")
+            .and_then(Value::as_f64)
+            .filter(|c| c.is_finite() && *c >= 0.0)
+        {
+            self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + cost);
+        }
+    }
+
+    /// Note the model a `turn_started` event names.
+    pub fn note_model(&mut self, payload: &Value) {
+        if let Some(m) = payload
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !m.trim().is_empty())
+        {
+            self.model = Some(m.chars().take(128).collect());
+        }
+    }
 }
 
 /// One json-transport agent: the piped child (or, per turn, the current
@@ -734,6 +790,7 @@ impl JsonAgent {
                 exit_reported: false,
                 exited: false,
                 closed: false,
+                usage: UsageTotal::default(),
             }),
             turn_lock: Mutex::new(()),
             turn_signal: Condvar::new(),
@@ -792,6 +849,11 @@ impl JsonAgent {
     /// `awaiting_input`, not a turn. Call BEFORE `spawn_child`.
     pub fn expect_ready_as_awaiting(&self) {
         self.lock().adapter.ready_as_awaiting = true;
+    }
+
+    /// What the agent's CLI reported it used so far.
+    pub fn usage_total(&self) -> UsageTotal {
+        self.lock().usage.clone()
     }
 
     pub fn events_since(&self, since: u64) -> Vec<AgentEvent> {
@@ -1029,7 +1091,9 @@ impl JsonAgent {
                     AgentEventKind::TurnStarted => {
                         inner.turns_started += 1;
                         inner.awaiting_input = false;
+                        inner.usage.note_model(&payload);
                     }
+                    AgentEventKind::Usage => inner.usage.add(&payload),
                     _ => {}
                 }
                 let event = AgentEvent {
@@ -2171,5 +2235,32 @@ mod tests {
         }
         assert!(saw_exit, "TermEvent::Exited from the no-pty actor");
         drop(agent);
+    }
+
+    #[test]
+    fn an_agents_usage_is_added_up_over_its_life_whatever_the_ring_keeps() {
+        let h = harness(machine_mode(ToolType::Claude).unwrap());
+        h.agent
+            .on_line(r#"{"type":"system","subtype":"init","session_id":"s","model":"opus-x"}"#);
+        h.agent.on_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.25,"usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100}}"#,
+        );
+        h.agent
+            .on_line(r#"{"type":"system","subtype":"init","session_id":"s","model":"opus-x"}"#);
+        h.agent.on_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        );
+        let u = h.agent.usage_total();
+        assert_eq!(u.events, 2);
+        assert_eq!(u.input_tokens, 11);
+        assert_eq!(u.output_tokens, 5);
+        assert_eq!(u.cache_read_tokens, 100);
+        assert_eq!(u.cost_usd, Some(0.75));
+        assert_eq!(u.model.as_deref(), Some("opus-x"));
+        // A CLI that reports no cost leaves it unknown, not zero.
+        let o = harness(machine_mode(ToolType::Opencode).unwrap());
+        o.agent.on_line(r#"{"type":"step_finish","sessionID":"ses_1","part":{"reason":"stop","tokens":{"input":3,"output":2}}}"#);
+        let u = o.agent.usage_total();
+        assert_eq!((u.events, u.input_tokens, u.cost_usd), (1, 3, None));
     }
 }

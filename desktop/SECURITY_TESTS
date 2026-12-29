@@ -1610,6 +1610,27 @@ a_heartbeat_gap_across_a_window_gives_a_missed_notice_with_its_times
 run_now_starts_a_missed_run_under_the_limits
 a_pull_request_is_delegated_only_by_its_own_branch_in_the_runs_repository
 intake_rules_read_and_refuse_what_they_cannot_mean
+# Automation limits: the agent cap holds under a burst and for runs the
+# intake rules start (which cannot name a limit); below the memory floor
+# nothing starts; a step or run over its time or spend budget is stopped
+# and parked; the day's spend holds new agent steps; the stop switch halts
+# within one visit; a step's model reaches the command line only as one
+# plain word; automation's own calls stop at the request budget; a hand
+# edit cannot switch a cap off; keep-awake is released on stop and exit;
+# every automatic action is audited.
+the_automation_agent_cap_holds_under_a_burst
+intake_started_runs_go_under_the_same_agent_cap
+the_intake_rules_cannot_name_a_limit
+below_the_memory_floor_nothing_starts
+a_visit_over_its_time_budget_is_stopped_and_its_run_parked
+a_run_over_its_spend_budget_is_stopped_and_parked_and_its_usage_kept
+todays_spend_holds_new_agent_steps_until_tomorrow
+the_stop_switch_halts_within_one_visit_and_resume_continues_from_the_journal
+a_model_that_is_not_one_plain_word_never_reaches_the_command_line
+automation_calls_to_a_service_stop_at_its_hourly_request_budget
+a_hand_edit_cannot_switch_a_cap_off_and_a_bad_value_resets_only_itself
+the_keep_awake_hold_is_released_on_stop_and_on_exit_and_off_by_default
+every_automatic_action_in_a_sample_run_has_an_audit_record
 
 [ui]
 # The automation diagram (what a person reads before approving an
@@ -1988,6 +2009,10 @@ plain http to the network is warned about and goes only through the key-approved
 declining an Add source confirmation sends nothing
 a public plain-http address is refused in the form, and nothing is made
 a supported source cannot be pointed at a public plain-http address, and a private one needs the allowance
+# Automation limits in the settings: a hand edit cannot switch a cap off,
+# and a write of another setting keeps them.
+a hand edit cannot switch a cap off, and a bad value resets only itself
+survive a whole-settings write of another setting
 
 [node]
 gh missing gives an empty list and one clear error
