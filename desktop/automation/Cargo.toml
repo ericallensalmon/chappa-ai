@@ -1,0 +1,19 @@
+[package]
+name = "automation"
+version = "0.1.0"
+description = "Automation definitions: steps, match tables, a validator, a dry run and the content hash every consumer shares"
+edition = "2021"
+rust-version = "1.90"
+
+# Pure core: no I/O, no clock, no process, no network. It reads a definition,
+# says what is wrong with it, and answers "given these facts, which values
+# does this step get and where does the item go next". The engine, the
+# approval and the diagram are built on these answers elsewhere.
+
+[dependencies]
+serde_json = "1.0"
+# The content hash an approval binds to.
+sha2 = "0.10"
+# YAML goes through the app's one strict reader (core schema, duplicate keys
+# refused, resource caps), so a definition reads like every other file.
+stack-core = { path = "../stack-core" }

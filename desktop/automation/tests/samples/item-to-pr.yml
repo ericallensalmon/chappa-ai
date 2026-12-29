@@ -1,0 +1,69 @@
+# A work item becomes a pull request: plan, build, review and fix in a
+# bounded loop, validate, then publish a draft once a person says yes.
+automations:
+  item-to-pr:
+    label: Work item to pull request
+    entry:
+      - on: work-item
+        at: intake
+    steps:
+      intake:
+        kind: script
+        run: builtin:classify
+        next:
+          - when: { item.labels: { has: needs-design } }
+            goto: needs-you
+            ask: Needs design before planning
+          - otherwise: project
+      project:
+        kind: script
+        run: builtin:ensure-project-and-worktree
+        next: [{ otherwise: plan }]
+      plan:
+        kind: agent
+        role: planner
+        values:
+          - when: { item.repo: { glob: "*/frontend" } }
+            set: { skill: /frontend-planner }
+          - otherwise: { skill: /planner }
+        produces: plan
+        next: [{ otherwise: build }]
+      build:
+        kind: agent
+        role: worker
+        produces: branch
+        next: [{ otherwise: review }]
+      review:
+        kind: agent
+        role: reviewer
+        fresh: true
+        differs_from: build
+        compare: { head: run.branch, base: run.base }
+        produces: findings
+        next:
+          - when: { findings.blocking: { gt: 0 }, visits: { lt: 3 } }
+            goto: fix
+          - when: { findings.blocking: { gt: 0 } }
+            goto: needs-you
+            ask: Still blocking after 3 rounds
+          - otherwise: validate
+      fix:
+        kind: agent
+        role: worker
+        next: [{ otherwise: review }]
+      validate:
+        kind: script
+        run: env:check
+        next:
+          - when: { result: fail, visits: { lt: 3 } }
+            goto: fix
+          - when: { result: fail }
+            goto: needs-you
+            ask: Checks still fail after 3 fixes
+          - otherwise: publish
+      publish:
+        kind: script
+        run: builtin:publish-pr
+        values: [{ otherwise: { mode: draft } }]
+        gate: person
+        next: [{ otherwise: done }]
