@@ -155,7 +155,14 @@ import {
   resumeOfferMessage,
   sessionChoiceLabel,
 } from "./resume_offer";
-import { ActivityBar, NAV_BAR_CSS, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
+import { ActivityBar, NAV_BAR_CSS, NAV_LABELS, NAV_PAGE_TABS, isNavPageTab, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavPageTab, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
+import { gateSections } from "./automation/gates";
+import { bindListKeys } from "./automation/list_keys";
+import type { AutomationRowLinks } from "./automation/row_chip";
+import { engineMissing, tauriAutomationApi, type AutomationApi } from "./automation/runs_api";
+import { RunLinks, itemView, loadedRuns, openGates, type RunsLoad } from "./automation/runs_model";
+import type { AutomationRunDto, RunActionDto } from "./automation/runs_types";
+import { AutomationView } from "./automation/runs_view";
 import { CHANGED_AGAIN_TEXT, TrustSlots, errorText, isStaleTrust, type TrustAnswer, type TrustShow } from "./trust_slots";
 
 /** The trust-prompt slot of the workspace file. */
@@ -762,7 +769,11 @@ export type PaneTarget =
 /** What a page drilled into (the dashboard, a source view) covered, so its
  *  back arrow returns there: a terminal, a run card, or the view it was
  *  opened from (which returns to what IT covered). */
-type PagePrev = { termId: number } | { pane: PaneTarget } | { view: RailView; prev: PagePrev } | null;
+type PagePrev = { termId: number } | { pane: PaneTarget } | { view: PageView; prev: PagePrev } | null;
+
+/** A page a tab of the activity bar fronts: a source view, or a page no
+ *  source feeds (Automation). Both keep their place and drill the same way. */
+type PageView = RailView | NavPageTab;
 
 /** The pane a scope last had on screen: a terminal, or a card. */
 type PaneMemo = { termId: number } | { pane: PaneTarget };
@@ -1108,6 +1119,9 @@ export interface AppOptions {
   sourceActions?: Pick<SourceViewDeps, "actions" | "run" | "openLink" | "panel">;
   /** The stack-job commands; tests pass a fake. */
   stackJobs?: StackJobsApi;
+  /** The automation engine (runs, actions, the stop switch). Defaults to
+   *  the Tauri commands; a build without them shows no runs. */
+  automation?: AutomationApi;
   /** What data safety holds back (blocks in force, agents inside them,
    *  held deliveries). Defaults to the Tauri command and its broadcast. */
   dataSafety?: DataSafetyApi;
@@ -1166,6 +1180,17 @@ const tauriDataSafety: DataSafetyApi = {
 /** The source views this build renders, in rail order. A later view joins
  *  by adding its name here and its page to `ensureSourceView`. */
 const BUILT_VIEWS: readonly RailView[] = ["work", "prs", "attention", "environment"];
+
+/** Whether this build has a page for `view` (a built source view, or a page
+ *  tab, which is always built). */
+function isBuiltView(view: PageView): boolean {
+  return isNavPageTab(view) || BUILT_VIEWS.includes(view);
+}
+
+/** A page's name as its tab and its back arrow say it. */
+function pageLabel(view: PageView): string {
+  return isNavPageTab(view) ? NAV_LABELS[view] : VIEW_LABELS[view];
+}
 
 const tauriSourceActions: Pick<SourceViewDeps, "actions" | "run" | "preview" | "openLink" | "panel"> = {
   actions: (sourceId, view, key, owner) => ipc.sourceActions(sourceId, view, key, owner),
@@ -1888,12 +1913,21 @@ export class App {
   /** The open "Start work from text" dialog. */
   private workTextDialog: WorkTextDialog | null = null;
   private environmentView: EnvironmentView | null = null;
+  /** The Automation tab's page, built on first open. */
+  private automationView: AutomationView | null = null;
+  private readonly automationApi: AutomationApi;
+  /** What the automation engine last answered. */
+  private automationLoad: RunsLoad = { status: "loading" };
+  /** The run each Work and PR row links to, rebuilt with every answer. */
+  private automationLinks = new RunLinks([]);
+  /** Bumped per read, so a slow answer never replaces a newer one. */
+  private automationSeq = 0;
   /** Which view is on screen, and where its arrow returns. */
-  private openViewName: RailView | null = null;
+  private openViewName: PageView | null = null;
   private viewPrev: PagePrev = null;
   /** Each view off screen: where its arrow returned when it was left, so
    *  its tab comes back to the same place (session only). */
-  private readonly viewPlaces = new Map<RailView, PagePrev>();
+  private readonly viewPlaces = new Map<PageView, PagePrev>();
   /** What the Projects tab showed when a view was opened over it: the
    *  terminal or card it returns to. */
   private projectsPlace: PagePrev = null;
@@ -2056,6 +2090,7 @@ export class App {
     this.sources = opts.sources ?? sourcesStore;
     this.sourceActionsApi = opts.sourceActions ?? tauriSourceActions;
     this.stackJobsApi = opts.stackJobs ?? tauriStackJobs;
+    this.automationApi = opts.automation ?? tauriAutomationApi;
     this.dataSafetyApi = opts.dataSafety ?? tauriDataSafety;
     this.viewsData = new SourceViewsData(this.sources, (change) => this.onSourceData(change));
     this.jobPanes = new JobPaneCloser({
@@ -3010,6 +3045,7 @@ export class App {
     void this.sources.listen();
     void this.notices.refresh();
     void this.startDataSafety();
+    void this.startAutomation();
     this.restoreNav();
     void this.offerResumeAll();
   }
@@ -3102,6 +3138,140 @@ export class App {
 
   /** Follow what data safety holds back: the state now, then every change.
    *  Without a backend (a test with no seam) it stays empty. */
+  /** Follow the automation engine: every change it announces is read
+   *  afresh. Without one (a build or test with no engine) the tab shows no
+   *  runs and nothing else changes. */
+  private async startAutomation(): Promise<void> {
+    try {
+      await this.automationApi.listen(() => void this.loadAutomation());
+    } catch {
+      // No change events: the first read, Refresh and each action still read.
+    }
+    await this.loadAutomation();
+  }
+
+  /** Read the runs, then repaint what shows them: the tab, its page, the
+   *  gates in Needs you and the chips on Work and PR rows. A failed read
+   *  keeps the last answer on screen beside the error. */
+  private async loadAutomation(): Promise<void> {
+    const seq = ++this.automationSeq;
+    let next: RunsLoad;
+    try {
+      const data = await this.automationApi.runs();
+      next = { status: "ready", data: { stopped: data?.stopped === true, runs: Array.isArray(data?.runs) ? data.runs : [] }, asOf: this.now() };
+    } catch (e) {
+      const prev = this.automationLoad;
+      next = engineMissing(e)
+        ? { status: "missing" }
+        : {
+            status: "error",
+            message: e instanceof Error ? e.message : String(e),
+            data: prev.status === "ready" || prev.status === "error" ? prev.data : null,
+            asOf: prev.status === "ready" || prev.status === "error" ? prev.asOf : null,
+          };
+    }
+    if (seq !== this.automationSeq) return;
+    this.automationLoad = next;
+    this.automationLinks = new RunLinks(loadedRuns(next));
+    this.automationView?.update(next);
+    this.renderSourceViews();
+  }
+
+  /** An action on a run, as of the revision its page showed; a refusal is
+   *  said and the runs are read again either way. */
+  private async automationAct(run: AutomationRunDto, action: RunActionDto): Promise<void> {
+    try {
+      await this.automationApi.act(run.id, run.revision, action);
+    } catch (e) {
+      this.showToast(`The automation run did not take that: ${e instanceof Error ? e.message : String(e)}`, "error");
+      throw e;
+    } finally {
+      void this.loadAutomation();
+    }
+  }
+
+  private async automationSetStopped(stopped: boolean): Promise<void> {
+    try {
+      await this.automationApi.setStopped(stopped);
+    } catch (e) {
+      this.showToast(`Could not ${stopped ? "stop" : "allow"} the automation runs: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    await this.loadAutomation();
+  }
+
+  /** The Automation tab's bar state: the gates waiting on the person as its
+   *  count, a warning dot for a parked run when nothing waits, quieter
+   *  while there is no run at all. */
+  private automationTabState(): NavTabState {
+    const runs = loadedRuns(this.automationLoad);
+    const waiting = runs.reduce((n, r) => n + openGates(r).length, 0);
+    const parked = runs.some((r) => r.state === "parked");
+    return {
+      visible: true,
+      idle: runs.length === 0,
+      count: waiting,
+      dot: waiting === 0 && parked ? "warn" : null,
+      title:
+        waiting > 0
+          ? `Automation: ${waiting} waiting on you`
+          : parked
+            ? "Automation: a run is parked"
+            : runs.length > 0
+              ? `Automation: ${runs.length} ${runs.length === 1 ? "run" : "runs"}`
+              : "Automation: no runs yet",
+    };
+  }
+
+  /** What the Work and PRs views draw a row's automation chip from. */
+  private automationRowLinks(): AutomationRowLinks {
+    return {
+      find: (view, refs) => this.automationLinks.find(view, refs),
+      open: (runId) => void this.openAutomationRun(runId),
+    };
+  }
+
+  /** Drill into an automation run's page (from a gate in Needs you, a chip
+   *  on a Work or PR row): the Automation tab opens over what is on screen
+   *  and its arrow comes back. A run no longer listed is said instead. */
+  openAutomationRun(runId: string): boolean {
+    if (!loadedRuns(this.automationLoad).some((r) => r.id === runId)) {
+      this.showToast("That automation run is no longer listed.", "error");
+      return true;
+    }
+    this.openSourceView("automation", { drill: true });
+    return this.ensureAutomationView().openRun(runId);
+  }
+
+  /** An agent record a visit launched, in the record pane (the Projects
+   *  tab's), by id: the record the app keeps, never an address a run named. */
+  private openAutomationRecord(recordId: string): void {
+    if (!this.records.has(recordId)) {
+      this.showToast("That agent record is not here any more.", "error");
+      return;
+    }
+    this.showRecordPane({ kind: "record", recordId });
+  }
+
+  /** Build the Automation tab's page on first open and mount it. */
+  private ensureAutomationView(): AutomationView {
+    if (!this.automationView) {
+      this.automationView = new AutomationView({
+        now: this.now,
+        onClose: () => this.closeSourceView(),
+        refresh: () => this.loadAutomation(),
+        setStopped: (stopped) => this.automationSetStopped(stopped),
+        act: (run, action) => this.automationAct(run, action),
+        confirm: (text, okLabel) => confirmDialog(text, { okLabel }),
+        openItem: (run) => this.openViewAt(itemView(run), run.item.key, run.item.sourceId),
+        openLink: (sourceId, url) => this.sourceActionsApi.openLink(sourceId, url),
+        openRecord: (recordId) => this.openAutomationRecord(recordId),
+      });
+      this.stack.appendChild(this.automationView.host);
+      this.automationView.update(this.automationLoad);
+    }
+    return this.automationView;
+  }
+
   private async startDataSafety(): Promise<void> {
     try {
       await this.dataSafetyApi.listen((s) => this.onDataSafety(s));
@@ -4144,6 +4314,8 @@ export class App {
     this.viewsData.dispose();
     this.prsView?.dispose();
     this.prsView = null;
+    this.automationView?.dispose();
+    this.automationView = null;
     this.needsYouView?.dispose();
     this.needsYouView = null;
     this.openViewName = null;
@@ -7489,7 +7661,7 @@ export class App {
       this.showRecordPane(prev.pane);
       return;
     }
-    if (!BUILT_VIEWS.includes(prev.view) || !this.tabViews().includes(prev.view)) {
+    if (!isBuiltView(prev.view) || !this.tabViews().includes(prev.view)) {
       this.returnTo(prev.prev);
       return;
     }
@@ -7499,7 +7671,7 @@ export class App {
   /** How a back arrow names what it returns to ("Back to …"). */
   private backToText(prev: PagePrev): string {
     if (!prev) return "the workspace";
-    if ("view" in prev) return VIEW_LABELS[prev.view];
+    if ("view" in prev) return pageLabel(prev.view);
     if ("termId" in prev) {
       const entry = this.entries.get(prev.termId);
       return entry ? `“${this.entryLabel(entry)}”` : "the workspace";
@@ -9106,10 +9278,11 @@ export class App {
 
   /** The views the activity bar lists: every built view not switched off
    *  in Settings, served or not (an unserved one says how to add a source),
-   *  so the bar keeps its shape as sources come and go. */
-  private tabViews(): RailView[] {
+   *  so the bar keeps its shape as sources come and go; then the pages no
+   *  source feeds, always. */
+  private tabViews(): PageView[] {
     const hidden = new Set(this.viewsData.current.hiddenViews);
-    return RAIL_VIEWS.filter((v) => BUILT_VIEWS.includes(v) && !hidden.has(v));
+    return [...RAIL_VIEWS.filter((v) => BUILT_VIEWS.includes(v) && !hidden.has(v)), ...NAV_PAGE_TABS];
   }
 
   /** The tab on screen: the open view's, else Projects. */
@@ -9147,6 +9320,7 @@ export class App {
         dot: envLevel,
         ...(envLevel ? { title: `${from("environment")}: ${envLevel === "bad" ? "something is broken" : "a warning"}` } : {}),
       }),
+      automation: this.automationTabState(),
       projects: { visible: true, title: "Projects: commands, terminals, agents and scratchpads" },
     });
     this.rail.hidden = this.openViewName !== null;
@@ -9246,8 +9420,8 @@ export class App {
    * that view. `prev`: where Back returns, when the caller knows (a step
    * back through a chain of views).
    */
-  openSourceView(view: RailView, opts: { drill?: boolean; prev?: PagePrev } = {}): void {
-    if (!BUILT_VIEWS.includes(view) || this.openViewName === view) return;
+  openSourceView(view: PageView, opts: { drill?: boolean; prev?: PagePrev } = {}): void {
+    if (!isBuiltView(view) || this.openViewName === view) return;
     const from: PagePrev = this.openViewName !== null ? { view: this.openViewName, prev: this.viewPrev } : null;
     if (this.openViewName !== null) {
       this.hideSourceView();
@@ -9267,7 +9441,7 @@ export class App {
           : kept && "view" in kept
             ? kept
             : this.projectsPlace;
-    const page = this.ensureSourceView(view);
+    const page = isNavPageTab(view) ? this.ensureAutomationView() : this.ensureSourceView(view);
     this.stepBackForPage();
     this.viewPrev = prev;
     this.openViewName = view;
@@ -9315,7 +9489,7 @@ export class App {
   }
 
   /** Forget where a view was left (it was switched off): its top next time. */
-  private resetViewPlace(view: RailView): void {
+  private resetViewPlace(view: PageView): void {
     this.viewPlaces.delete(view);
     this.sourcePage(view)?.resetPlace();
   }
@@ -9334,7 +9508,7 @@ export class App {
 
   /** The open source view, when the focus is in it (on its page or a page
    *  drilled into from it). */
-  private focusedSourcePage(): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
+  private focusedSourcePage(): PrsView | NeedsYouView | WorkView | EnvironmentView | AutomationView | null {
     if (this.openViewName === null) return null;
     const page = this.sourcePage(this.openViewName);
     const focus = document.activeElement;
@@ -9359,7 +9533,8 @@ export class App {
     }
   }
 
-  private sourcePage(view: RailView): PrsView | NeedsYouView | WorkView | EnvironmentView | null {
+  private sourcePage(view: PageView): PrsView | NeedsYouView | WorkView | EnvironmentView | AutomationView | null {
+    if (view === "automation") return this.automationView;
     if (view === "work") return this.workView;
     if (view === "prs") return this.prsView;
     if (view === "attention") return this.needsYouView;
@@ -9397,6 +9572,7 @@ export class App {
             state: (key) => this.workItemProjects.state(key),
             run: (key) => void this.ask("workItemProject", () => this.workItemProjectFlow(key)),
           },
+          automation: this.automationRowLinks(),
         });
         mount(this.workView);
       }
@@ -9409,6 +9585,7 @@ export class App {
           openView: (target, key) => this.openViewAt(target, key),
           openPullRequest: (url) => this.openPullRequest(url, "PRs"),
           readsPullRequest: (url) => onForgeHost(url, this.forgeHostNames),
+          automation: this.automationRowLinks(),
         });
         this.refreshForgeHosts();
         mount(this.prsView);
@@ -9447,6 +9624,13 @@ export class App {
         openBrokerAsk: (id) => void this.brokerAsks.open(id),
       });
       mount(this.needsYouView);
+      // The gates walk with the keyboard: Down / j and Up / k from one to
+      // the next, Enter opening the run.
+      const host = this.needsYouView.host;
+      bindListKeys(host, {
+        entries: () => [...host.querySelectorAll<HTMLElement>('.chappa-needs-row[data-kind="gate"] .chappa-sv-title')],
+        fromHost: true,
+      });
     }
     return this.needsYouView;
   }
@@ -9483,6 +9667,7 @@ export class App {
    *  into view; on Environment the row's source picks between stacks
    *  sharing a component id. False when the view is not in the rail. */
   private openViewAt(target: string, key: string, sourceId?: string | null): boolean {
+    if (target === "automation") return this.openAutomationRun(key);
     const v = target as RailView;
     if (!BUILT_VIEWS.includes(v) || !this.railViews().includes(v)) return false;
     // The item may sit outside the source the view is narrowed to: Work and
@@ -9581,7 +9766,7 @@ export class App {
   /** Repaint the open view and the Needs you badge. */
   private renderSourceViews(): void {
     this.renderNeedsYou();
-    if (this.openViewName !== null) this.paintPicker(this.openViewName);
+    if (this.openViewName !== null && !isNavPageTab(this.openViewName)) this.paintPicker(this.openViewName);
     if (this.workView?.active) {
       const data = this.viewsData;
       // PR chips open in the PRs view only while it is in the rail and lists them.
@@ -9644,6 +9829,7 @@ export class App {
       agentFiles: this.agentFilesRows(),
       notices: this.activeNotices(),
       openSettings: (page) => this.openSettings(page),
+      automationGates: gateSections(loadedRuns(this.automationLoad), this.now()),
     });
     this.needsYouModel = model;
     this.renderRailViews();
@@ -9663,6 +9849,7 @@ export class App {
           needsUpdate: data.needsUpdate().filter((n) => n.sourceId === pick),
           notices: this.activeNotices().filter((n) => n.sourceId === pick),
           openSettings: (page) => this.openSettings(page),
+          automationGates: gateSections(loadedRuns(this.automationLoad).filter((r) => r.item.sourceId === pick), this.now()),
         });
     this.needsYouView.update({ model: shown, versions: data.versions() });
   }

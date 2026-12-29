@@ -5,7 +5,9 @@ import { isAppChord } from "./term/input";
 import {
   ActivityBar,
   NAV_BAR_CSS,
+  NAV_PAGE_TABS,
   NAV_TABS,
+  isNavPageTab,
   navTabFor,
   readNavProject,
   readNavTab,
@@ -29,8 +31,8 @@ describe("ActivityBar", () => {
   it("lists the tabs in bar order with an icon and a short label, and the footer last", () => {
     const bar = new ActivityBar(() => {});
     const tabs = [...bar.el.querySelectorAll<HTMLButtonElement>(".chappa-nav-tab")];
-    expect(tabs.map((t) => t.dataset.tab)).toEqual(["work", "attention", "prs", "environment", "projects"]);
-    expect(tabs.map((t) => t.querySelector(".chappa-nav-label")?.textContent)).toEqual(["Work", "Needs you", "PRs", "Environment", "Projects"]);
+    expect(tabs.map((t) => t.dataset.tab)).toEqual(["work", "attention", "prs", "environment", "automation", "projects"]);
+    expect(tabs.map((t) => t.querySelector(".chappa-nav-label")?.textContent)).toEqual(["Work", "Needs you", "PRs", "Environment", "Automation", "Projects"]);
     expect(tabs.every((t) => t.querySelector("svg") !== null)).toBe(true);
     expect(tabs.every((t) => t.getAttribute("role") === "tab")).toBe(true);
     expect(bar.el.lastElementChild).toBe(bar.footer);
@@ -43,8 +45,24 @@ describe("ActivityBar", () => {
     expect(bar.button("prs").classList.contains("selected")).toBe(true);
     expect(bar.button("prs").getAttribute("aria-selected")).toBe("true");
     expect(bar.button("work").getAttribute("aria-selected")).toBe("false");
-    expect(NAV_TABS.map((t) => bar.button(t).tabIndex)).toEqual([-1, -1, 0, -1, -1]);
+    expect(NAV_TABS.map((t) => bar.button(t).tabIndex)).toEqual([-1, -1, 0, -1, -1, -1]);
     expect(bar.button("prs").title).toBe("PRs from fx (Ctrl+Shift+3)");
+  });
+
+  it("a page tab no source feeds sits before Projects, has no digit chord, and Projects keeps its own", () => {
+    setPlatform("other");
+    const bar = new ActivityBar(() => {});
+    bar.update("automation", states({ automation: { title: "Automation: 1 waiting on you", count: 1 }, projects: { title: "Projects" } }));
+    expect(isNavPageTab("automation")).toBe(true);
+    expect(isNavPageTab("work")).toBe(false);
+    expect(NAV_PAGE_TABS).toEqual(["automation"]);
+    expect(bar.button("automation").classList.contains("selected")).toBe(true);
+    expect(bar.button("automation").title).toBe("Automation: 1 waiting on you");
+    expect(bar.button("automation").getAttribute("aria-label")).toBe("Automation, 1");
+    expect(bar.button("projects").title).toBe("Projects (Ctrl+Shift+5)");
+    expect(navTabFor(key({ key: "%", code: "Digit5", ctrlKey: true, shiftKey: true }))).toBe("projects");
+    expect(navTabFor(key({ key: "^", code: "Digit6", ctrlKey: true, shiftKey: true }))).toBeNull();
+    setPlatform(null);
   });
 
   it("shows a count (capped at 99+), a dot by level, the quieter idle look, and hides a tab that is not visible", () => {
