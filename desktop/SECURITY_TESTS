@@ -1578,6 +1578,18 @@ the_different_tool_option_is_enforced
 a_pull_request_review_compares_its_head_with_its_target_and_refuses_a_ref_that_is_not_plain
 a_ref_that_could_be_read_as_an_option_or_shell_text_is_refused
 the_review_prompt_compares_the_head_with_its_fetched_base
+# An automation made from a template is a copy, new and inert until the
+# person approves it with the key: a role not mapped to an agent tool keeps
+# it from being approved, a copy never takes over an approval left behind
+# for its id, a template's later version changes nothing until the key
+# approves it, a project's templates are offered only while the project is
+# trusted as it is on disk, and every shipped template passes the validator
+# and dry-runs each of its examples to the end it names.
+a_template_with_an_unmapped_role_cannot_be_activated
+a_template_copy_never_inherits_an_old_approval_of_its_id
+a_template_update_never_changes_an_active_automation_without_approval
+a_project_template_is_offered_only_while_the_project_is_trusted_as_it_is_on_disk
+every_shipped_template_passes_validation_and_its_dry_runs
 
 # Automation intake starts runs with nobody watching, so it starts each one
 # once: one run per automation, item and item version; a changed item under

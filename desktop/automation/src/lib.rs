@@ -8,7 +8,8 @@
 //! does the item go next" ([`eval`]), walks an example item through it
 //! ([`dry_run`]), and writes the one canonical form and content hash every
 //! later consumer shares ([`canonical`]), and reads what an agent step
-//! reports into the facts routing reads ([`report`]). It runs nothing.
+//! reports into the facts routing reads ([`report`]), and reads and checks
+//! the templates automations start from ([`template`]). It runs nothing.
 //!
 //! # The format
 //!
@@ -68,6 +69,7 @@ pub mod facts;
 pub mod model;
 pub mod parse;
 pub mod report;
+pub mod template;
 pub mod validate;
 
 pub use approval::{document as approval_document, document_hash, Document};
@@ -78,4 +80,5 @@ pub use facts::{FactValue, Facts};
 pub use model::{Automation, AutomationFile};
 pub use parse::{parse_automation, parse_canonical, parse_file, ParseError};
 pub use report::{ReportError, StepReport};
+pub use template::{check as check_template, shipped as shipped_templates, Template};
 pub use validate::{validate, Problem};
