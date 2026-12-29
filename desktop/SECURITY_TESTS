@@ -1486,6 +1486,25 @@ yaml::tests::an_application_tag_is_refused_in_the_apps_own_files
 yaml::tests::scalars_resolve_by_the_core_schema
 yaml::tests::from_value_does_not_guess_types_from_text
 
+# An automation is approved by its content hash and runs unattended, so the
+# definition must mean exactly what was approved: a misspelt key or an
+# unknown condition kind is refused rather than dropped, the hash moves with
+# any changed value and with nothing else, every loop has a visit limit, a
+# routing table always has a fallback row, and a condition on a fact that is
+# missing or of another type never holds.
+a_cycle_without_a_visit_limit_is_rejected_and_the_same_cycle_with_one_passes
+a_step_that_goes_to_itself_needs_a_visit_limit
+a_visit_bound_off_the_cycle_or_not_an_upper_bound_does_not_count
+a_sample_loses_its_validity_when_its_visit_limit_is_removed
+a_routing_table_without_otherwise_is_rejected
+a_changed_value_anywhere_changes_the_content_hash
+the_canonical_bytes_and_hash_ignore_key_order_whitespace_and_shorthand
+the_canonical_bytes_are_sorted_json_without_whitespace
+an_unknown_condition_kind_is_refused_not_ignored
+an_unknown_key_is_refused_so_a_misspelt_gate_cannot_drop_the_gate
+a_condition_on_a_missing_or_mistyped_fact_is_false
+a_dry_run_refuses_a_definition_with_errors_or_an_example_it_cannot_take
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.

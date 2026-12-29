@@ -1,0 +1,29 @@
+# Pull requests asking for the person's review, including delegated work
+# coming back, get a review whose comments a person posts.
+automations:
+  review-queue:
+    label: Review pull requests asking for me
+    entry:
+      - on: pr
+        when: { pr.role: reviewing }
+        at: review
+    steps:
+      review:
+        kind: agent
+        role: reviewer
+        compare: { head: pr.head, base: pr.target }
+        values:
+          - when: { origin.delegated: true }
+            set:
+              address_to: delegate-user
+              prompt_add: Write each comment as an instruction that can be acted on.
+          - when: { item.repo: { glob: "*/frontend" } }
+            set: { skill: /frontend-reviewer }
+          - otherwise: { skill: /reviewer }
+        produces: findings
+        next: [{ otherwise: post }]
+      post:
+        kind: script
+        run: builtin:post-review
+        gate: person
+        next: [{ otherwise: done }]

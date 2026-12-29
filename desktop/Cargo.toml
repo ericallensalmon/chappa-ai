@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["term-core", "project-model", "stack-core", "chappa-stack", "src-tauri", "chappa-ai-mcp", "person-gate", "broker", "contain", "forge", "reviewer"]
+members = ["term-core", "project-model", "stack-core", "chappa-stack", "src-tauri", "chappa-ai-mcp", "person-gate", "broker", "contain", "forge", "reviewer", "automation"]
 
 # Local copy of portable-pty 0.9.0 with one addition: a pty child can be
 # made to inherit exactly one named handle (Windows) or descriptor (Unix).

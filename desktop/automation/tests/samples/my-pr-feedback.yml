@@ -1,0 +1,45 @@
+# Review feedback on the person's own pull request: triage it, fix what is
+# valid with a bounded re-check, push with the key, reply per thread.
+automations:
+  my-pr-feedback:
+    label: Feedback on my pull request
+    entry:
+      - on: pr-feedback
+        when: { pr.role: mine }
+        at: triage
+    steps:
+      triage:
+        kind: agent
+        role: triager
+        produces: verdicts
+        values: [{ otherwise: { batching: review-round } }]
+        next:
+          - when: { verdicts.valid: { gt: 0 } }
+            goto: fix
+          - otherwise: reply
+      fix:
+        kind: agent
+        role: worker
+        next: [{ otherwise: recheck }]
+      recheck:
+        kind: agent
+        role: reviewer
+        fresh: true
+        differs_from: fix
+        produces: findings
+        next:
+          - when: { findings.blocking: { gt: 0 }, visits: { lt: 3 } }
+            goto: fix
+          - when: { findings.blocking: { gt: 0 } }
+            goto: needs-you
+          - otherwise: push
+      push:
+        kind: script
+        run: builtin:push-branch
+        gate: person-key
+        next: [{ otherwise: reply }]
+      reply:
+        kind: script
+        run: builtin:draft-replies
+        gate: person
+        next: [{ otherwise: done }]

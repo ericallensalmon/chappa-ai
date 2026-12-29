@@ -1,0 +1,360 @@
+//! The parsed shape of an automation definition.
+//!
+//! Values here are already normalised: the conditions of a row are sorted
+//! and duplicates removed (a row ANDs them, so their order means nothing),
+//! and defaults are not stored apart from their absence. Two definitions
+//! that mean the same thing compare equal and serialise to the same bytes.
+
+use std::collections::BTreeMap;
+
+/// Targets a routing row may name besides a step. `needs-you` is a person
+/// gate: the automation run waits for a person. `done` ends the run; `park`
+/// sets it aside without finishing it.
+pub const RESERVED_TARGETS: [&str; 3] = [NEEDS_YOU, DONE, PARK];
+pub const NEEDS_YOU: &str = "needs-you";
+pub const DONE: &str = "done";
+pub const PARK: &str = "park";
+
+/// The names a values table may set, with what each one picks. A step's
+/// effective values are these and nothing else, so a misspelt name is an
+/// error rather than a value nobody reads.
+pub const VALUE_NAMES: [(&str, &str); 7] = [
+    (
+        "skill",
+        "text placed at the head of an agent step's prompt, for example a slash command the tool understands",
+    ),
+    ("tool", "the agent tool to launch instead of the role's tool"),
+    ("model", "the model the agent tool is asked to use"),
+    ("mode", "how a publishing step publishes, for example draft"),
+    ("batching", "how incoming feedback is grouped into one round"),
+    ("address_to", "who posted comments are addressed to"),
+    ("prompt_add", "text added to the end of an agent step's prompt"),
+];
+
+/// Whether `name` is one of [`VALUE_NAMES`].
+pub fn is_value_name(name: &str) -> bool {
+    VALUE_NAMES.iter().any(|(n, _)| *n == name)
+}
+
+/// A file's `automations:` section: automations by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AutomationFile {
+    pub automations: BTreeMap<String, Automation>,
+}
+
+/// One automation: where items come in, and the steps they move through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Automation {
+    pub label: Option<String>,
+    pub description: Option<String>,
+    /// Entry points, in order: an arriving item starts at the first entry
+    /// whose trigger is the item's and whose conditions hold.
+    pub entry: Vec<Entry>,
+    pub steps: BTreeMap<String, Step>,
+}
+
+/// Where items of one trigger kind start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub on: Trigger,
+    /// Empty: every item of this trigger kind.
+    pub when: Vec<Condition>,
+    pub at: String,
+}
+
+/// What brings an item to an automation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Trigger {
+    /// A work item from a source.
+    WorkItem,
+    /// A pull request from a source.
+    Pr,
+    /// New review feedback on a pull request.
+    PrFeedback,
+    /// A person starting it by hand.
+    Manual,
+}
+
+impl Trigger {
+    pub const ALL: [Trigger; 4] = [
+        Trigger::WorkItem,
+        Trigger::Pr,
+        Trigger::PrFeedback,
+        Trigger::Manual,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Trigger::WorkItem => "work-item",
+            Trigger::Pr => "pr",
+            Trigger::PrFeedback => "pr-feedback",
+            Trigger::Manual => "manual",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Trigger> {
+        Trigger::ALL.into_iter().find(|t| t.as_str() == text)
+    }
+}
+
+/// What a step is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StepKind {
+    /// A built-in action or a trusted command.
+    Script,
+    /// An agent launched for a role, reporting typed output.
+    Agent,
+    /// Waiting on something outside: checks, a delegate, a run window.
+    Wait,
+}
+
+impl StepKind {
+    pub const ALL: [StepKind; 3] = [StepKind::Script, StepKind::Agent, StepKind::Wait];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepKind::Script => "script",
+            StepKind::Agent => "agent",
+            StepKind::Wait => "wait",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<StepKind> {
+        StepKind::ALL.into_iter().find(|k| k.as_str() == text)
+    }
+}
+
+/// What must hold before a step's effect happens (for a publishing step:
+/// before anything is posted).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Gate {
+    #[default]
+    None,
+    /// A person says yes in Needs you.
+    Person,
+    /// A person says yes with the security key.
+    PersonKey,
+    /// The environment's check command passes.
+    Check,
+    /// The change's CI passes.
+    Ci,
+}
+
+impl Gate {
+    pub const ALL: [Gate; 5] = [
+        Gate::None,
+        Gate::Person,
+        Gate::PersonKey,
+        Gate::Check,
+        Gate::Ci,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Gate::None => "none",
+            Gate::Person => "person",
+            Gate::PersonKey => "person-key",
+            Gate::Check => "check",
+            Gate::Ci => "ci",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Gate> {
+        Gate::ALL.into_iter().find(|g| g.as_str() == text)
+    }
+}
+
+/// One node of an automation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub kind: StepKind,
+    pub label: Option<String>,
+    /// For a script step: `builtin:<name>` or a trusted command. For a wait
+    /// step: what it waits on.
+    pub run: Option<String>,
+    /// For an agent step: the role, mapped to an agent tool in settings.
+    pub role: Option<String>,
+    /// For an agent step: prompt text.
+    pub prompt: Option<String>,
+    /// What the step reports, for example `plan`, `branch` or `findings`.
+    pub produces: Option<String>,
+    /// For an agent step: a new session with no carried context.
+    pub fresh: bool,
+    /// For an agent step: must use a different agent tool than that step.
+    pub differs_from: Option<String>,
+    /// For a reviewing step: which two refs it compares, as fact names.
+    pub compare: Option<Compare>,
+    pub gate: Gate,
+    /// Per-step values: for each name, the first row that matches and sets
+    /// it decides it.
+    pub values: Vec<ValuesRow>,
+    /// Where the item goes next: the first row that matches decides. The
+    /// last row is `otherwise`.
+    pub next: Vec<RouteRow>,
+}
+
+impl Step {
+    /// A step of `kind` with nothing else set.
+    pub fn new(kind: StepKind) -> Step {
+        Step {
+            kind,
+            label: None,
+            run: None,
+            role: None,
+            prompt: None,
+            produces: None,
+            fresh: false,
+            differs_from: None,
+            compare: None,
+            gate: Gate::None,
+            values: Vec::new(),
+            next: Vec::new(),
+        }
+    }
+}
+
+/// The two refs a reviewing step compares, each named by a fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compare {
+    pub head: String,
+    pub base: String,
+}
+
+/// When a row applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guard {
+    /// When every condition holds. Never empty.
+    When(Vec<Condition>),
+    /// Always: the fallback row.
+    Otherwise,
+}
+
+impl Guard {
+    /// The conditions, none for `otherwise`.
+    pub fn conditions(&self) -> &[Condition] {
+        match self {
+            Guard::When(c) => c,
+            Guard::Otherwise => &[],
+        }
+    }
+
+    pub fn is_otherwise(&self) -> bool {
+        matches!(self, Guard::Otherwise)
+    }
+}
+
+/// A row of a routing table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteRow {
+    pub guard: Guard,
+    /// A step id or one of [`RESERVED_TARGETS`].
+    pub goto: String,
+    /// What a person is asked, when the target is `needs-you`.
+    pub ask: Option<String>,
+}
+
+/// A row of a values table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValuesRow {
+    pub guard: Guard,
+    pub set: BTreeMap<String, String>,
+}
+
+/// A condition on the facts. Stored tagged by its kind, so a further kind
+/// can join this one without changing the stored form of existing ones.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Condition {
+    /// A named fact compared with a literal.
+    Compare(Comparison),
+}
+
+impl Condition {
+    /// The kind tag the stored form carries.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Condition::Compare(_) => "compare",
+        }
+    }
+}
+
+/// `field op value`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Comparison {
+    pub field: String,
+    pub op: Op,
+    pub value: Literal,
+}
+
+/// A comparison operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Op {
+    Eq,
+    Ne,
+    /// The fact is one of the listed values.
+    In,
+    /// The fact (a list) contains the value.
+    Has,
+    /// The fact (or, for a list, any element of it) matches the pattern.
+    Glob,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+impl Op {
+    pub const ALL: [Op; 9] = [
+        Op::Eq,
+        Op::Ne,
+        Op::In,
+        Op::Has,
+        Op::Glob,
+        Op::Gt,
+        Op::Lt,
+        Op::Ge,
+        Op::Le,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Op::Eq => "eq",
+            Op::Ne => "ne",
+            Op::In => "in",
+            Op::Has => "has",
+            Op::Glob => "glob",
+            Op::Gt => "gt",
+            Op::Lt => "lt",
+            Op::Ge => "ge",
+            Op::Le => "le",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Op> {
+        Op::ALL.into_iter().find(|o| o.as_str() == text)
+    }
+}
+
+/// A literal in a condition. Numbers are whole.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Literal {
+    Text(String),
+    Number(i64),
+    Flag(bool),
+    /// Only as the value of `in`; its elements are never lists.
+    List(Vec<Literal>),
+}
+
+impl Literal {
+    pub fn text(s: &str) -> Literal {
+        Literal::Text(s.to_owned())
+    }
+}
+
+/// A comparison condition, for building definitions in code.
+pub fn compare(field: &str, op: Op, value: Literal) -> Condition {
+    Condition::Compare(Comparison {
+        field: field.to_owned(),
+        op,
+        value,
+    })
+}
