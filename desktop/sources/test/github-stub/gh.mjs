@@ -14,7 +14,7 @@
 //   GH_STUB_DELAY_MS=n        wait before answering
 //   GH_STUB_LOG=<file>        append the fixture name of every call
 //   GH_STUB_TOTAL=name:n      report n matches for that search (a capped search)
-//   GH_STUB_ENV_LOG=<file>    append which CHAPPA_SOURCE_* variables it was given
+//   GH_STUB_ENV_LOG=<file>    append which CHAPPA_SOURCE_* / CHAPPA_BROKER_* variables it was given
 //   GH_STUB_LIMIT=<file>      a JSON file read at every call: while it holds
 //                             {"kind":"primary","reset":<epoch s>} every call
 //                             is refused like GitHub's primary rate limit
@@ -171,7 +171,7 @@ const name =
 
 if (process.env.GH_STUB_LOG) appendFileSync(process.env.GH_STUB_LOG, `${name}\n`);
 if (process.env.GH_STUB_ENV_LOG) {
-  const seen = Object.keys(process.env).filter((k) => k.toUpperCase().startsWith("CHAPPA_SOURCE_"));
+  const seen = Object.keys(process.env).filter((k) => /^CHAPPA_(SOURCE|BROKER)_/i.test(k));
   appendFileSync(process.env.GH_STUB_ENV_LOG, `seen:${seen.join(",")}\n`);
 }
 

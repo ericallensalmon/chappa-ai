@@ -267,9 +267,29 @@ const FORGE: &[Entry] = &[
         "Comment on #{id} in {owner}/{repo}",
         Change,
     ),
+    e(
+        "POST /repos/{owner}/{repo}/pulls/{id:number}/comments",
+        "Comment on a line of pull request #{id} in {owner}/{repo}",
+        Change,
+    ),
+    e(
+        "POST /repos/{owner}/{repo}/pulls/{id:number}/comments/{comment:number}/replies",
+        "Reply in a thread of pull request #{id} in {owner}/{repo}",
+        Change,
+    ),
+    warn(
+        "POST /repos/{owner}/{repo}/pulls/{id:number}/reviews",
+        "Submit a review of pull request #{id} in {owner}/{repo} (this can approve it)",
+        Change,
+    ),
     warn(
         "PUT /repos/{owner}/{repo}/pulls/{id:number}/merge",
         "Merge pull request #{id} in {owner}/{repo}",
+        Change,
+    ),
+    warn(
+        "POST /repos/{owner}/{repo}/merges",
+        "Merge a branch in {owner}/{repo}",
         Change,
     ),
     warn(
@@ -302,6 +322,42 @@ const METRICS: &[Entry] = &[
         Delete,
     ),
 ];
+
+/// The rules a forge service gets so a source can post through it, for a
+/// service whose base is the GitHub REST API (`https://api.github.com`, or
+/// `https://<host>/api/v3` for Enterprise Server): exactly the calls of
+/// opening a pull request, a comment on a line or on the conversation, and
+/// a reply in a thread (with the one read that finds the commit a line
+/// comment is on), and none that merges or approves. A deny wins over any
+/// allow in its layer, so a merge stays refused even beside a broad rule.
+pub const GITHUB_WRITE_RULES: &str = r#"- allow: POST /repos/{owner}/{repo}/pulls
+- allow: GET /repos/{owner}/{repo}/pulls/{id:number}
+- allow: POST /repos/{owner}/{repo}/pulls/{id:number}/comments
+- allow: POST /repos/{owner}/{repo}/pulls/{id:number}/comments/{comment:number}/replies
+- allow: POST /repos/{owner}/{repo}/issues/{id:number}/comments
+- deny: PUT /repos/{owner}/{repo}/pulls/{id:number}/merge
+  say: Merge a pull request (never from the app)
+- deny: POST /repos/{owner}/{repo}/merges
+  say: Merge a branch (never from the app)
+- deny: POST /repos/{owner}/{repo}/pulls/{id:number}/reviews
+  say: Submit a review, which can approve (never from the app)
+- deny: POST /graphql
+  say: GraphQL, which can merge or turn on auto-merge (never from the app)
+"#;
+
+/// [`GITHUB_WRITE_RULES`] for a Forgejo or Gitea service (its base the
+/// server's address, the API under `/api/v1`). Line comments and line
+/// replies go in a review there: the review call carries its kind in its
+/// body, which a rule does not read, so the source sends only comment
+/// reviews and the broker's audit log shows each one.
+pub const FORGEJO_WRITE_RULES: &str = r#"- allow: POST /api/v1/repos/{owner}/{repo}/pulls
+- allow: POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/reviews
+- allow: POST /api/v1/repos/{owner}/{repo}/issues/{id:number}/comments
+- deny: POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/merge
+  say: Merge a pull request (never from the app)
+- deny: POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/reviews/{review:number}
+  say: Submit a pending review, which can approve (never from the app)
+"#;
 
 /// Every pack the app ships.
 pub const PACKS: &[Pack] = &[
@@ -505,6 +561,44 @@ mod tests {
                     .unwrap_or_else(|| panic!("{}: `{}` is not in its pack", s.name, r.text));
                 assert_eq!(entry.kind, Kind::Read, "{}", r.text);
             }
+        }
+    }
+
+    fn write_rules(text: &str) -> Vec<crate::policy::Rule> {
+        let yaml = format!(
+            "services:\n  s:\n    http: {{ base: 'https://forge.example.test' }}\n    rules:\n{}",
+            text.lines()
+                .map(|l| format!("      {l}\n"))
+                .collect::<String>()
+        );
+        let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
+        parse_section(&v).unwrap().remove(0).rules
+    }
+
+    /// The write rules allow only the calls a source posts with and deny
+    /// every merge; the GitHub ones are each described by the forge pack.
+    #[test]
+    fn the_forge_write_rules_allow_the_posts_and_deny_every_merge() {
+        let gh = write_rules(GITHUB_WRITE_RULES);
+        for r in gh.iter().filter(|r| r.effect == Effect::Allow) {
+            let entry = pack_entry_for("forge", &r.text)
+                .unwrap_or_else(|| panic!("`{}` is not in the forge pack", r.text));
+            assert!(!entry.highlight, "{}", r.text);
+        }
+        for (rules, merge) in [
+            (&gh, "PUT /repos/{owner}/{repo}/pulls/{id:number}/merge"),
+            (
+                &write_rules(FORGEJO_WRITE_RULES),
+                "POST /api/v1/repos/{owner}/{repo}/pulls/{id:number}/merge",
+            ),
+        ] {
+            assert!(rules
+                .iter()
+                .any(|r| r.effect == Effect::Deny && r.text == merge));
+            assert!(rules
+                .iter()
+                .filter(|r| r.effect == Effect::Allow)
+                .all(|r| !r.text.contains("merge")));
         }
     }
 
