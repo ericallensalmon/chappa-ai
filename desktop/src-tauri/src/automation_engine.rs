@@ -40,7 +40,7 @@
 //! What the engine does not decide itself is behind a trait, so later
 //! features plug in without changing the loop: [`Approvals`] (whether an
 //! automation is approved to run, as which definition, and which agent tool
-//! plays each role; this build approves none), [`Admission`] (limits:
+//! plays each role: the person's approval with the security key), [`Admission`] (limits:
 //! whether a visit may start now), [`ScriptRunner`] (built-in actions and commands) and [`AgentLauncher`]
 //! (the app's one agent launch path, with every gate it applies).
 
@@ -2020,19 +2020,10 @@ impl Core {
 
 // ---- the app's parts -------------------------------------------------------------
 
-/// Approves nothing: an automation runs only once the person approved it
-/// with the security key, and this build has no such approval yet.
-pub struct NoApprovals;
-
-impl Approvals for NoApprovals {
-    fn approved(&self, _: &str) -> std::result::Result<Approved, String> {
-        Err("an automation runs only once the person has approved it with the security key, and this build cannot approve one yet".into())
-    }
-}
-
-/// The approvals the app runs with.
-pub fn app_approvals() -> Arc<dyn Approvals> {
-    Arc::new(NoApprovals)
+/// The approvals the app runs with: an automation runs only while what
+/// is stored now is what the person approved with the security key.
+pub fn app_approvals(tools: crate::agent_tools::AgentToolsState) -> Arc<dyn Approvals> {
+    Arc::new(crate::automation_approval::EngineApprovals::app(tools))
 }
 
 /// No limits yet: every visit may start.
@@ -2178,7 +2169,11 @@ pub fn install_app(app: &tauri::AppHandle) {
             app: Some(app.clone()),
         }),
         scripts: crate::automation_project::app_scripts(app, Arc::new(BuiltinScripts)),
-        approvals: app_approvals(),
+        approvals: app_approvals(
+            app.state::<crate::agent_tools::AgentToolsState>()
+                .inner()
+                .clone(),
+        ),
         admission: Arc::new(NoLimits),
         notify: Arc::new(move || {
             let _ = notify_app.emit(AUTOMATION_RUNS_EVENT, ());

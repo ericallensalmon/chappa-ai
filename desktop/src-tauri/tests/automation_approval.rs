@@ -498,3 +498,131 @@ fn agents_validate_dry_run_and_propose_through_the_control_surface() {
         .iter()
         .any(|w| w.id == pid && w.automation_id == "reviews"));
 }
+
+// ---- through the engine ----------------------------------------------------------------
+
+/// Agents that start and keep running until they report.
+#[derive(Default)]
+struct Launched(std::sync::Mutex<Vec<(u32, u32)>>);
+
+impl app_lib::automation_engine::AgentLauncher for Launched {
+    fn launch(
+        &self,
+        launch: &app_lib::automation_engine::AgentLaunch,
+    ) -> Result<app_lib::automation_engine::AgentBinding, String> {
+        let mut rows = self.0.lock().unwrap();
+        let pid = rows.len() as u32 + 1;
+        rows.push((pid, launch.tool_id));
+        Ok(app_lib::automation_engine::AgentBinding {
+            process_id: pid,
+            uuid: format!("row-{pid}"),
+            record_id: None,
+            tool_name: "planner".into(),
+        })
+    }
+    fn row_uuid(&self, pid: u32) -> Option<String> {
+        Some(format!("row-{pid}"))
+    }
+    fn running(&self, _: u32) -> bool {
+        true
+    }
+    fn stop(&self, _: u32) {}
+}
+
+/// Scripts that pass, counted.
+#[derive(Default)]
+struct Ran(std::sync::Mutex<usize>);
+
+impl app_lib::automation_engine::ScriptRunner for Ran {
+    fn run(
+        &self,
+        _: app_lib::automation_engine::ScriptJob,
+        done: app_lib::automation_engine::ScriptDone,
+    ) {
+        *self.0.lock().unwrap() += 1;
+        done.finish(app_lib::automation_engine::ScriptOutcome::Done(
+            automation::report::Outcome::Pass,
+        ));
+    }
+}
+
+/// The engine asks the store and the key's grants before every visit: an
+/// automation approved with the key runs, and one edited after its run
+/// started is parked at the next visit, before that visit does anything.
+#[test]
+fn an_approved_automation_runs_and_one_edited_mid_run_is_parked_at_the_next_visit() {
+    use app_lib::automation_approval::EngineApprovals;
+    use app_lib::automation_engine::{Approvals, Engine, NoLimits, Parts, StartRun};
+    for edited in [false, true] {
+        let f = fx();
+        let approvals = Arc::new(EngineApprovals::new(
+            f.store.clone(),
+            f.tools.clone(),
+            f.gate.clone(),
+        ));
+        let err = approvals.approved("ship").unwrap_err();
+        assert!(err.contains("not approved"), "{err}");
+        f.approve("ship", &f.shown("ship")).unwrap();
+
+        let agents = Arc::new(Launched::default());
+        let scripts = Arc::new(Ran::default());
+        let engine = Engine::default();
+        engine
+            .install(Parts {
+                store: app_lib::coordination::Coordination::in_memory().unwrap(),
+                launcher: agents.clone(),
+                scripts: scripts.clone(),
+                approvals,
+                admission: Arc::new(NoLimits),
+                notify: Arc::new(|| {}),
+                retry_backoff_ms: 0,
+            })
+            .unwrap();
+        let run = engine
+            .start_run(StartRun {
+                automation_id: "ship".into(),
+                trigger: automation::model::Trigger::Manual,
+                item: app_lib::automation_runs::ItemRef {
+                    kind: "work-item".into(),
+                    source_id: "tracker".into(),
+                    key: "W-1".into(),
+                    title: "Fix the login".into(),
+                    url: None,
+                    version: None,
+                },
+                facts: automation::facts::Facts::new(),
+                linked_run: None,
+            })
+            .unwrap();
+        while engine.step_once().unwrap() {}
+        let planner = f.saved()[0].id;
+        assert_eq!(*agents.0.lock().unwrap(), vec![(1, planner)]);
+
+        if edited {
+            f.edit("Plan the change.", "Plan the change, then push it.");
+        }
+        let caller = app_lib::caller::Caller::Agent(app_lib::caller::AgentGrant {
+            process_id: 1,
+            project_id: None,
+            parent_process_id: None,
+            tool: Some(planner),
+            created_ms: 0,
+            boundary: Default::default(),
+        });
+        engine
+            .step_report(&caller, &json!({"summary": "planned"}))
+            .unwrap();
+        while engine.step_once().unwrap() {}
+        let run = engine.run(&run).unwrap();
+        if edited {
+            assert_eq!(run.state, "parked", "{run:?}");
+            let reason = run.reason.unwrap();
+            assert!(reason.contains("changed since it was approved"), "{reason}");
+            assert_eq!(*scripts.0.lock().unwrap(), 0, "the build step never ran");
+        } else {
+            // Negative control: unedited, the approval carries it through.
+            assert_eq!(run.state, "done", "{run:?}");
+            assert_eq!(*scripts.0.lock().unwrap(), 1);
+        }
+    }
+}

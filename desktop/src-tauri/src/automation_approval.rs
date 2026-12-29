@@ -785,6 +785,63 @@ pub fn approved(id: &str, tools: &AgentToolsState) -> Result<Approved, String> {
     store()?.approved(id, &tools.list(), &InstalledGate)
 }
 
+/// What the automation engine asks before it starts a run and before every
+/// visit: [`Store::approved`], over the store and the agent tools as they
+/// are at that moment, so an edit, a role mapped elsewhere or a revoked
+/// approval stops the run at its next visit.
+pub struct EngineApprovals {
+    /// `None`: the store [`install`] set up, looked up on every question.
+    store: Option<Store>,
+    tools: AgentToolsState,
+    gate: std::sync::Arc<dyn Gate + Send + Sync>,
+}
+
+impl EngineApprovals {
+    /// The app's: the installed store and the installed gate.
+    pub fn app(tools: AgentToolsState) -> EngineApprovals {
+        EngineApprovals {
+            store: None,
+            tools,
+            gate: std::sync::Arc::new(InstalledGate),
+        }
+    }
+
+    /// Over a given store and gate.
+    pub fn new(
+        store: Store,
+        tools: AgentToolsState,
+        gate: std::sync::Arc<dyn Gate + Send + Sync>,
+    ) -> EngineApprovals {
+        EngineApprovals {
+            store: Some(store),
+            tools,
+            gate,
+        }
+    }
+}
+
+impl crate::automation_engine::Approvals for EngineApprovals {
+    fn approved(&self, id: &str) -> Result<crate::automation_engine::Approved, String> {
+        let store = match &self.store {
+            Some(s) => s,
+            None => store()?,
+        };
+        let a = store.approved(id, &self.tools.list(), &*self.gate)?;
+        Ok(crate::automation_engine::Approved {
+            // The engine records the definition's own hash on a run and
+            // compares it at every visit; the approved document (the
+            // definition with its agent tools and commands) was checked
+            // against the record and the kept grant just now.
+            hash: automation::content_hash(&a.automation),
+            id: a.id,
+            automation: a.automation,
+            bytes: a.bytes.into_bytes(),
+            roles: a.roles,
+            tools: a.tools,
+        })
+    }
+}
+
 // ---- proposals ------------------------------------------------------------------------
 
 /// Who proposes.

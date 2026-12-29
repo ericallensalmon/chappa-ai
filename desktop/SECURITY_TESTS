@@ -1535,6 +1535,7 @@ changing_one_prompt_character_invalidates_the_approval
 a_role_mapped_to_another_tool_or_to_none_asks_again
 a_change_after_the_screen_was_rendered_makes_the_approval_refuse
 a_proposal_never_activates_itself_and_is_stored_only_by_the_key
+an_approved_automation_runs_and_one_edited_mid_run_is_parked_at_the_next_visit
 
 # An automation run routes only on typed reports and facts the app
 # computed: a report reaches the engine only from the agent launched for
