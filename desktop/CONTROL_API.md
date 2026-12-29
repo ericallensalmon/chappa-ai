@@ -147,6 +147,7 @@ What an agent token reaches (the Who column): **own subtree** = the agent's own 
 | `POST` | `/timers/{rid}/cancel` | person; agent | — | timer_cancel: stop a pending/confirming timer (owner-scoped; the `user` actor may act on any timer). Answers {timer_id, project_id, cancelled, status}. |
 | `POST` | `/timers/{rid}/pause` | person; agent | — | timer_pause: STOPS THE CLOCK — the remaining delay (or remaining deadline) is captured, so a paused timer never comes due while paused. |
 | `POST` | `/timers/{rid}/resume` | person; agent | — | timer_resume: continue from the captured remaining delay. |
+| `POST` | `/automation/step_report` | person; agent | `result?`, `findings?`, `verdicts?`, `plan?`, `branch?`, `summary?` | step_report: report the typed result of this agent's automation step. Only the agent row an automation run launched for a step can report it, once, while the step waits on it (the person's token and every other agent are refused, 403). Fields: result (pass \| fail), findings [{kind: question \| nit \| issue \| suggestion, blocking, file?, line?, claim, suggestion?, status?: open \| fixed \| answered \| wont-fix}], verdicts [{thread, valid, reason?}], plan, branch, summary; a step that produces findings, verdicts, a plan or a branch must report it. Routing reads only these typed fields (counts, the result) and facts the app computes, never the text. Answers {accepted, run_id, step, visit}. |
 
 ## Receipts
 

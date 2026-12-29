@@ -558,6 +558,7 @@ const TOOL_ROUTES: &[ToolRoute] = &[
         &[("POST", "/stack/jobs/{name}/cancel")],
         &["id"],
     ),
+    ("step_report", &[("POST", "/automation/step_report")], &[]),
 ];
 
 /// Route fields a tool leaves out on purpose because the route refuses

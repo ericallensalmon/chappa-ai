@@ -13,6 +13,8 @@ pub mod agents;
 pub mod app_log;
 pub mod app_menu;
 pub mod appearance;
+pub mod automation_engine;
+pub mod automation_runs;
 pub mod boundary;
 #[cfg(test)]
 mod branding_build;
@@ -152,6 +154,7 @@ pub fn run() {
         .manage(Workspace::default())
         .manage(Records::default())
         .manage(Sources::default())
+        .manage(automation_engine::Engine::default())
         .manage(quit_guard::QuitGate::default())
         // Closing the main window while a job runs in one of its panes
         // asks first (see quit_guard).
@@ -361,6 +364,11 @@ pub fn run() {
                 settings.inner().clone(),
                 app.state::<Coordination>().inner().clone(),
             );
+            // The automation engine: reloads open automation runs from the
+            // journal (an interrupted visit is tried again once) and starts
+            // its loop. After the coordination store and the records, before
+            // the control surface that carries agents' step reports.
+            automation_engine::install_app(app.handle());
             // Data safety: what MCP, the control surface and timers deliver
             // to an agent next to data that may be real waits until the
             // stack's block clears; the watcher releases it and tells the
@@ -393,6 +401,7 @@ pub fn run() {
                     sources: app.state::<Sources>().inner().clone(),
                     stack_jobs: stack_jobs::StackJobs::installed(&config_dir),
                     timers,
+                    automation: app.state::<automation_engine::Engine>().inner().clone(),
                     // The webview adoption broadcast rides this.
                     app: Some(app.handle().clone()),
                     // Filled in by `start` from the argument below (it is the
@@ -677,6 +686,10 @@ pub fn run() {
         add_source::add_source_test,
         add_source::add_source_node_check,
         agent_files::agent_files_cancel_walk,
+        // Automation runs: the Automation tab's reads and actions.
+        automation_engine::automation_runs,
+        automation_engine::automation_run_action,
+        automation_engine::automation_set_stopped,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -893,6 +906,10 @@ pub fn run() {
         workspace::trust_workspace_file,
         workspace::project_stack_choice,
         workspace::pick_workspace_file,
+        // Automation runs: the Automation tab's reads and actions.
+        automation_engine::automation_runs,
+        automation_engine::automation_run_action,
+        automation_engine::automation_set_stopped,
     ]);
 
     let app = builder

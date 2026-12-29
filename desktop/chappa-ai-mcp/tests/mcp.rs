@@ -223,6 +223,10 @@ fn canned(method: &str, path: &str) -> (u16, Value) {
             (200, json!({"path": "test/r.trx", "bytes": 1, "text": "x"}))
         }
         ("POST", "/stack/jobs/j1/cancel") => (200, json!({"id": "j1", "status": "cancelled"})),
+        ("POST", "/automation/step_report") => (
+            200,
+            json!({"accepted": true, "run_id": "r1", "step": "review", "visit": 1}),
+        ),
         ("GET", "/whoami") => (
             200,
             json!({"kind": "agent", "process_id": 4, "project_id": 1, "parent": null, "routes": []}),
@@ -826,6 +830,15 @@ fn every_tool_round_trips_with_the_token_attached() {
             json!({}),
             json!({"id": "j1", "status": "cancelled"}),
         ),
+        // Only the typed fields travel; the app decides who may report.
+        (
+            "step_report",
+            json!({"result": "pass", "findings": [{"kind": "nit", "blocking": false, "claim": "x"}], "summary": "done"}),
+            "POST",
+            "/automation/step_report",
+            json!({"result": "pass", "findings": [{"kind": "nit", "blocking": false, "claim": "x"}], "summary": "done"}),
+            json!({"accepted": true, "run_id": "r1", "step": "review", "visit": 1}),
+        ),
     ];
     let tool_names: Vec<String> = tools()
         .iter()
@@ -892,6 +905,7 @@ fn every_tool_round_trips_with_the_token_attached() {
         "get_stack_job_log",
         "get_stack_job_file",
         "cancel_stack_job",
+        "step_report",
     ]
     .into_iter()
     .collect();

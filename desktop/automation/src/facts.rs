@@ -313,6 +313,68 @@ impl Facts {
         self.0.is_empty()
     }
 
+    /// The facts as a JSON object of fact name to value, as an automation
+    /// run stores them.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, v) in &self.0 {
+            let v = match v {
+                FactValue::Text(s) => serde_json::Value::String(s.clone()),
+                FactValue::Number(n) => serde_json::Value::from(*n),
+                FactValue::Flag(b) => serde_json::Value::Bool(*b),
+                FactValue::List(items) => serde_json::Value::Array(
+                    items
+                        .iter()
+                        .map(|s| serde_json::Value::String(s.clone()))
+                        .collect(),
+                ),
+            };
+            m.insert(k.clone(), v);
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Read facts back from [`Facts::to_json`]'s form: listed facts only,
+    /// each of its listed type.
+    pub fn from_json(v: &serde_json::Value) -> Result<Facts, FactError> {
+        let mut out = Facts::new();
+        let Some(map) = v.as_object() else {
+            return Err(FactError(
+                "facts must be a map of fact name to value".into(),
+            ));
+        };
+        for (name, v) in map {
+            let value = match v {
+                serde_json::Value::String(s) => FactValue::Text(s.clone()),
+                serde_json::Value::Bool(b) => FactValue::Flag(*b),
+                serde_json::Value::Number(n) => match n.as_i64() {
+                    Some(i) => FactValue::Number(i),
+                    None => return Err(FactError(format!("`{name}` must be a whole number"))),
+                },
+                serde_json::Value::Array(items) => FactValue::List(
+                    items
+                        .iter()
+                        .map(|i| {
+                            i.as_str().map(str::to_owned).ok_or_else(|| {
+                                FactError(format!("`{name}` must be a list of text"))
+                            })
+                        })
+                        .collect::<Result<_, _>>()?,
+                ),
+                _ => return Err(FactError(format!("`{name}` has no value"))),
+            };
+            out.set(name, value)?;
+        }
+        Ok(out)
+    }
+
+    /// Every fact of `other` set over these.
+    pub fn merge(&mut self, other: &Facts) {
+        for (k, v) in &other.0 {
+            self.0.insert(k.clone(), v.clone());
+        }
+    }
+
     /// Read facts from a map of fact name to value (text, whole number,
     /// true/false, or a list of text). A text fact given a number or
     /// true/false reads it as its text, the way a typed field does.
