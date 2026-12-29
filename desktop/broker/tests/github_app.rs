@@ -303,7 +303,7 @@ fn fx_with(gate: Gate, app_extra: &str, transport: impl Fn(&Stub) -> String) -> 
         stub.host,
         transport(&stub)
     );
-    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
     projects.0.lock().unwrap().push(ProjectBaseline {
         id: 1,
         name: "one".into(),
@@ -571,8 +571,10 @@ fn importing_replacing_or_removing_an_app_key_needs_the_persons_key_and_it_is_ne
             id: 1,
             name: "one".into(),
             services: parse_section(
-                &serde_yaml::from_str("services: { gh: { githubApp: {}, cli: { program: gh } } }")
-                    .unwrap(),
+                &stack_core::yaml::from_str(
+                    "services: { gh: { githubApp: {}, cli: { program: gh } } }",
+                )
+                .unwrap(),
             )
             .unwrap(),
             problem: None,

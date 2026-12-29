@@ -6,8 +6,8 @@
 //! 1. Round-trip through the model with the unknown-key passthrough
 //!    (`yml.rs`) — keys chappa-ai does not model survive byte-equivalent in
 //!    value and relative order.
-//! 2. Comments are lost (serde_yaml). Before chappa-ai's FIRST write to a given
-//!    project file the file is copied to `chappa.yml.chappa-bak` next to it —
+//! 2. Comments are lost (the YAML writer does not keep them). Before
+//!    chappa-ai's FIRST write to a given project file the file is copied to `chappa.yml.chappa-bak` next to it —
 //!    once per file, tracked in projects.json (`yml_backed_up`), never
 //!    refreshed: the backup is the pre-chappa original with its comments, and
 //!    a later copy would overwrite exactly the thing worth keeping.
@@ -226,10 +226,10 @@ processes:
         // Re-serialize ONLY the unknown subtrees (top-level + per process, in
         // order) so the comparison is byte-level on exactly what the
         // passthrough promises.
-        let mut out = serde_yaml::to_string(&yml.unknown).unwrap();
+        let mut out = stack_core::yaml::to_string(&yml.unknown).unwrap();
         for (name, p) in &yml.processes {
             out.push_str(&format!("--- {name}\n"));
-            out.push_str(&serde_yaml::to_string(&p.unknown).unwrap());
+            out.push_str(&stack_core::yaml::to_string(&p.unknown).unwrap());
         }
         out
     }
@@ -302,7 +302,7 @@ processes:
         );
         assert_eq!(
             reloaded.processes["beta renamed"].unknown["tags"],
-            serde_yaml::from_str::<serde_yaml::Value>("[x, y]").unwrap()
+            stack_core::yaml::from_str::<stack_core::yaml::Value>("[x, y]").unwrap()
         );
         // Renaming onto an existing name is refused, and nothing is written.
         let before = fs::read_to_string(root.join(CHAPPA_YML_NAME)).unwrap();
@@ -423,7 +423,7 @@ processes:
         assert_eq!(written.processes["alpha"].command, "py already.py");
         assert_eq!(
             written.processes["alpha copy"].unknown["priority"],
-            serde_yaml::Value::from(7)
+            stack_core::yaml::Value::from(7)
         );
         // Source untouched, byte for byte; no backup appeared beside it.
         assert_eq!(

@@ -120,7 +120,7 @@ fn hint_for(kind: FileKind, key: Option<&str>, file_name: &str, message: &str) -
     }
 }
 
-/// The line a parser message names (`… at line 3 column 5`).
+/// The line a parser message names (`… at line 3, column 5`).
 fn line_in_message(message: &str) -> Option<u32> {
     let rest = &message[message.rfind("at line ")? + "at line ".len()..];
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();

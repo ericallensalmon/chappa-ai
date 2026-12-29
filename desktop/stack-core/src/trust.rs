@@ -36,10 +36,10 @@
 //! says so, and the job records the hashes it ran with. Compose files,
 //! Dockerfiles and terraform folders are reviewed like any other file.
 
+use crate::yaml::Value as YamlValue;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use serde_yaml::Value as YamlValue;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -339,7 +339,7 @@ fn processes_of(path: &Path) -> Result<IndexMap<String, YamlValue>, LoadError> {
     let Some(text) = crate::definition::read_capped(path)? else {
         return Ok(IndexMap::new());
     };
-    let value: YamlValue = serde_yaml::from_str(&text).map_err(|e| LoadError::Parse {
+    let value: YamlValue = crate::yaml::from_str(&text).map_err(|e| LoadError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;

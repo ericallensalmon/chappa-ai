@@ -82,9 +82,9 @@ use super::{
     Policy, SafetyError, SampleRow, Severity, Tally, SAMPLE_BYTE_CAP, SAMPLE_VALUE_CAP,
 };
 use crate::definition::DataSafetyDef;
+use crate::yaml::Value;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -342,8 +342,8 @@ impl DataRules {
             return Err(top_err(RulesErrorKind::TooLarge { bytes: text.len() }));
         }
         let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-        let doc: Value =
-            serde_yaml::from_str(text).map_err(|e| top_err(RulesErrorKind::Yaml(e.to_string())))?;
+        let doc: Value = crate::yaml::from_str(text)
+            .map_err(|e| top_err(RulesErrorKind::Yaml(e.to_string())))?;
         let Value::Mapping(top) = doc else {
             return Err(top_err(RulesErrorKind::Shape(
                 "expected a mapping with a `rules:` list".into(),

@@ -1458,6 +1458,24 @@ a_shipped_source_cannot_be_pointed_at_another_script_or_name
 # Add source's Test asks only fixed read paths, never one the window names.
 a_test_reads_only_fixed_paths_and_plain_repository_names
 
+# YAML from a project, a compose file or a lockfile is untrusted: every
+# parse runs under caps on nesting, alias and merge expansion, alias count,
+# scalar bytes, nodes and documents, so a small file cannot expand into a
+# large one. The app's own files refuse duplicate keys and application tags,
+# and scalars resolve by the core schema (`yes` is not a boolean).
+yaml::tests::nesting_deeper_than_the_cap_is_refused
+yaml::tests::a_document_at_the_depth_cap_reads_on_a_small_stack
+yaml::tests::an_alias_expansion_bomb_is_refused_quickly
+yaml::tests::a_merge_key_chain_bomb_is_refused
+yaml::tests::too_many_aliases_are_refused
+yaml::tests::scalar_text_past_the_cap_is_refused
+yaml::tests::a_document_past_the_node_cap_is_refused_and_a_lockfile_gets_more
+yaml::tests::more_than_one_document_is_refused
+yaml::tests::a_duplicate_key_is_refused_at_every_level
+yaml::tests::an_application_tag_is_refused_in_the_apps_own_files
+yaml::tests::scalars_resolve_by_the_core_schema
+yaml::tests::from_value_does_not_guess_types_from_text
+
 [ui]
 # Review and push shows the whole change, and the agent's words and the
 # patch only ever as text: what the person approves is what they read.

@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn the_starter_baseline_parses_and_only_allows_reads() {
-        let v: serde_yaml::Value = serde_yaml::from_str(STARTER).unwrap();
+        let v: stack_core::yaml::Value = stack_core::yaml::from_str(STARTER).unwrap();
         let services = parse_section(&v["broker"]).unwrap();
         assert_eq!(services.len(), 4);
         for s in &services {
@@ -516,7 +516,7 @@ mod tests {
     /// its own, only generic verbs.
     #[test]
     fn the_metrics_starter_names_no_login_and_reads_generic_verbs() {
-        let v: serde_yaml::Value = serde_yaml::from_str(STARTER).unwrap();
+        let v: stack_core::yaml::Value = stack_core::yaml::from_str(STARTER).unwrap();
         let services = parse_section(&v["broker"]).unwrap();
         let m = services.iter().find(|s| s.name == "metrics").unwrap();
         let cli = m.def.cli.as_ref().unwrap();

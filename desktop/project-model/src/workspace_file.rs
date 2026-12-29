@@ -200,7 +200,7 @@ impl LinkedFile {
         if stacks.is_some() && std::fs::symlink_metadata(&stack_path).is_ok() {
             let defines = std::fs::read_to_string(&stack_path)
                 .ok()
-                .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+                .and_then(|t| stack_core::yaml::from_str::<stack_core::yaml::Value>(&t).ok())
                 .is_some_and(|v| v.get("stacks").is_some());
             return Err(if defines {
                 format!(
@@ -217,9 +217,9 @@ impl LinkedFile {
         let ws_text = yml.to_yaml_string().map_err(|e| e.to_string())?;
         let stack_text = match &stacks {
             Some(value) => {
-                let mut doc = serde_yaml::Mapping::new();
+                let mut doc = stack_core::yaml::Mapping::new();
                 doc.insert("stacks".into(), value.clone());
-                Some(serde_yaml::to_string(&doc).map_err(|e| e.to_string())?)
+                Some(stack_core::yaml::to_string(&doc).map_err(|e| e.to_string())?)
             }
             None => None,
         };

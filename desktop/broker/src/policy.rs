@@ -438,9 +438,9 @@ fn check_github_app(name: &str, def: &ServiceDef, app: &GithubAppDef) -> Result<
 /// A project's baseline, parsed from the value of its `broker:` key. A
 /// section that does not parse yields its error; the caller treats that
 /// as no baseline at all (nothing is allowed by a broken file).
-pub fn parse_section(value: &serde_yaml::Value) -> Result<Vec<Service>, String> {
+pub fn parse_section(value: &stack_core::yaml::Value) -> Result<Vec<Service>, String> {
     let section: BrokerSection =
-        serde_yaml::from_value(value.clone()).map_err(|e| format!("broker: {e}"))?;
+        stack_core::yaml::from_value(value.clone()).map_err(|e| format!("broker: {e}"))?;
     section
         .services
         .iter()
@@ -451,13 +451,13 @@ pub fn parse_section(value: &serde_yaml::Value) -> Result<Vec<Service>, String> 
 /// The lines a trust prompt shows for a `broker:` section: each service
 /// with where it reaches, then each rule as written. Shown exactly as
 /// written, control characters as glyphs.
-pub fn trust_lines(value: &serde_yaml::Value) -> Vec<String> {
+pub fn trust_lines(value: &stack_core::yaml::Value) -> Vec<String> {
     let vis = |s: &str| -> String {
         s.chars()
             .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
             .collect()
     };
-    let section: BrokerSection = match serde_yaml::from_value(value.clone()) {
+    let section: BrokerSection = match stack_core::yaml::from_value(value.clone()) {
         Ok(s) => s,
         Err(e) => return vec![format!("broker: does not parse, so it allows nothing: {e}")],
     };
@@ -498,8 +498,8 @@ pub fn trust_lines(value: &serde_yaml::Value) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn yaml(s: &str) -> serde_yaml::Value {
-        serde_yaml::from_str(s).unwrap()
+    fn yaml(s: &str) -> stack_core::yaml::Value {
+        stack_core::yaml::from_str(s).unwrap()
     }
 
     #[test]

@@ -73,7 +73,7 @@ pub fn fx() -> Fx {
            {{ gate: 'issue close {{id:number}}', say: 'Close issue #{{id}}' }} ] }} }}",
         cli.display()
     );
-    let v: serde_yaml::Value = serde_yaml::from_str(&yml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yml).unwrap();
     let projects = Arc::new(Projects::default());
     projects.0.lock().unwrap().push(ProjectBaseline {
         id: 1,

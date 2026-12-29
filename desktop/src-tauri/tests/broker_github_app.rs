@@ -92,8 +92,8 @@ fn fx(policy_unprotected: bool) -> Fx {
     if !policy_unprotected {
         gate.setup("test key", Attachment::Any).unwrap();
     }
-    let v: serde_yaml::Value =
-        serde_yaml::from_str("services: { github: { githubApp: {}, cli: { program: gh } } }")
+    let v: stack_core::yaml::Value =
+        stack_core::yaml::from_str("services: { github: { githubApp: {}, cli: { program: gh } } }")
             .unwrap();
     let projects = Arc::new(Projects(Mutex::new(vec![ProjectBaseline {
         id: 1,

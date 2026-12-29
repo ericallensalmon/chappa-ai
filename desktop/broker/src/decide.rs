@@ -259,7 +259,7 @@ mod tests {
     use crate::policy::{parse_section, Service};
 
     fn service(rules: &str) -> Service {
-        let v: serde_yaml::Value = serde_yaml::from_str(&format!(
+        let v: stack_core::yaml::Value = stack_core::yaml::from_str(&format!(
             "services: {{ s: {{ pack: forge, http: {{ base: 'https://h.example.com' }}, cli: {{ program: tool }}, rules: {rules} }} }}"
         ))
         .unwrap();

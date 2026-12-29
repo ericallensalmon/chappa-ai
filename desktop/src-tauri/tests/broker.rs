@@ -71,7 +71,7 @@ fn fx_with(policy_unprotected: bool, set_up: bool) -> Fx {
     }
     let (base, seen) = service();
     let projects = Arc::new(Projects::default());
-    let v: serde_yaml::Value = serde_yaml::from_str(&format!(
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&format!(
         "services: {{ svc: {{ http: {{ base: '{base}' }}, rules: [ {{ gate: 'GET /pulls/{{id:number}}' }}, {{ allow: 'GET /ok' }} ] }} }}"
     ))
     .unwrap();

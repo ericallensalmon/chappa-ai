@@ -56,7 +56,6 @@ contain = { path = "../contain" }
 reviewer = { path = "../reviewer" }
 # A project's `broker:` section is kept as written until the broker parses
 # it. Already in the dependency tree.
-serde_yaml = "0.9"
 # Reading whether Codex has the app's MCP server registered. Already in the
 # dependency tree.
 toml = "0.9"

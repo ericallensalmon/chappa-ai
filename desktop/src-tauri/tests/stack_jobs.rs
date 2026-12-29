@@ -655,7 +655,7 @@ fn a_feeds_job_gets_the_credential_added_app_side_and_the_container_never_sees_i
     let yaml = format!(
         "services: {{ corp: {{ http: {{ base: '{base}' }}, rules: [ {{ allow: 'GET /*' }} ] }} }}"
     );
-    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
     let secrets = Arc::new(broker::secrets::MemoryStore::default());
     broker::secrets::SecretStore::set(
         secrets.as_ref(),

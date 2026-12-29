@@ -100,7 +100,7 @@ fn fx(rules: &str) -> Fx {
     let (base, seen) = upstream();
     let dir = tempfile::tempdir().unwrap();
     let yaml = format!("services: {{ corp: {{ http: {{ base: '{base}' }}, rules: {rules} }} }}");
-    let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let v: stack_core::yaml::Value = stack_core::yaml::from_str(&yaml).unwrap();
     let secrets = Arc::new(MemoryStore::default());
     secrets
         .set(

@@ -77,7 +77,7 @@ fn example() -> Example {
 /// hands them over (`command:` here is a list, so no shell).
 fn commands_of(dir: &Path) -> CommandTable {
     let text = fs::read_to_string(dir.join("chappa.yml")).unwrap();
-    let value: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let value: stack_core::yaml::Value = stack_core::yaml::from_str(&text).unwrap();
     let mut table = CommandTable::default();
     for (name, def) in value["processes"].as_mapping().unwrap() {
         let argv: Vec<String> = def["command"]
@@ -307,7 +307,7 @@ fn the_example_loads_and_validates_without_findings() {
 fn the_compose_files_publish_no_ports_themselves() {
     for f in ["stack/core.compose.yml", "stack/apis.compose.yml"] {
         let text = fs::read_to_string(example_source().join(f)).unwrap();
-        let yaml: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let yaml: stack_core::yaml::Value = stack_core::yaml::from_str(&text).unwrap();
         for (name, svc) in yaml["services"].as_mapping().unwrap() {
             assert!(
                 svc.get("ports").is_none(),

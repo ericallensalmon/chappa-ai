@@ -1047,16 +1047,16 @@ fn parse_npm_lock(text: &str) -> DepIndex {
     idx
 }
 
-fn yaml_str(v: &serde_yaml::Value) -> Option<String> {
+fn yaml_str(v: &crate::yaml::Value) -> Option<String> {
     match v {
-        serde_yaml::Value::String(s) => Some(s.clone()),
-        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        crate::yaml::Value::String(s) => Some(s.clone()),
+        crate::yaml::Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
 }
 
-fn yaml_keys(v: Option<&serde_yaml::Value>) -> Vec<String> {
-    v.and_then(serde_yaml::Value::as_mapping)
+fn yaml_keys(v: Option<&crate::yaml::Value>) -> Vec<String> {
+    v.and_then(crate::yaml::Value::as_mapping)
         .map(|m| m.keys().filter_map(yaml_str).collect())
         .unwrap_or_default()
 }
@@ -1076,7 +1076,7 @@ fn pnpm_key(key: &str, v5: bool) -> Option<(String, String)> {
 }
 
 fn parse_pnpm_lock(text: &str) -> DepIndex {
-    let v: serde_yaml::Value = match serde_yaml::from_str(text) {
+    let v: crate::yaml::Value = match crate::yaml::from_lockfile_str(text) {
         Ok(v) => v,
         Err(e) => return DepIndex::not_understood(format!("it is not valid YAML: {e}")),
     };
@@ -1099,7 +1099,7 @@ fn parse_pnpm_lock(text: &str) -> DepIndex {
     }
     let mut direct: BTreeSet<String> = BTreeSet::new();
     let fields = ["dependencies", "devDependencies", "optionalDependencies"];
-    match v.get("importers").and_then(serde_yaml::Value::as_mapping) {
+    match v.get("importers").and_then(crate::yaml::Value::as_mapping) {
         Some(importers) => {
             for (_, imp) in importers {
                 for f in fields {
@@ -1117,7 +1117,7 @@ fn parse_pnpm_lock(text: &str) -> DepIndex {
     if major >= 9 {
         idx.notes.push(NO_INSTALL_SCRIPTS_RECORDED.to_owned());
     }
-    let Some(pkgs) = v.get("packages").and_then(serde_yaml::Value::as_mapping) else {
+    let Some(pkgs) = v.get("packages").and_then(crate::yaml::Value::as_mapping) else {
         return idx;
     };
     for (k, e) in pkgs {
@@ -1146,7 +1146,7 @@ fn parse_pnpm_lock(text: &str) -> DepIndex {
         idx.packages.push(Pkg {
             direct: direct.contains(&name),
             no_integrity: get("integrity").is_none() && !git_or_local,
-            install_script: e.get("requiresBuild").and_then(serde_yaml::Value::as_bool)
+            install_script: e.get("requiresBuild").and_then(crate::yaml::Value::as_bool)
                 == Some(true),
             source,
             name,
@@ -1239,7 +1239,7 @@ fn parse_yarn_classic(text: &str) -> DepIndex {
 }
 
 fn parse_yarn_berry(text: &str) -> DepIndex {
-    let v: serde_yaml::Value = match serde_yaml::from_str(text) {
+    let v: crate::yaml::Value = match crate::yaml::from_lockfile_str(text) {
         Ok(v) => v,
         Err(e) => return DepIndex::not_understood(format!("it is not valid YAML: {e}")),
     };
