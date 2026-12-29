@@ -30,7 +30,6 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use ureq::http::header::{HeaderName, HeaderValue};
 use ureq::http::{Response, Uri};
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
@@ -168,6 +167,10 @@ pub fn tls_config() -> TlsConfig {
                 .collect(),
         )
     });
+    // ring, the provider these requests have always used. rustls marks it
+    // deprecated for lacking post-quantum key exchange, which today only
+    // its aws-lc-rs provider offers; moving to that is a change of its own.
+    #[allow(deprecated)]
     let crypto = CRYPTO.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()));
     TlsConfig::builder()
         .provider(TlsProvider::Rustls)
@@ -217,8 +220,9 @@ pub fn agent_for(
 }
 
 /// Send one request on `agent`. Each of `headers` replaces one of the
-/// same name set before it, so the last one given counts and nothing
-/// earlier stands in for it.
+/// same name (in any case) given before it, so the last one given counts
+/// and nothing earlier stands in for it; a name goes out as written.
+/// The methods are the ones the broker's calls and the forge client use.
 pub fn run<N: AsRef<str>, V: AsRef<str>>(
     agent: &ureq::Agent,
     method: &str,
@@ -226,22 +230,44 @@ pub fn run<N: AsRef<str>, V: AsRef<str>>(
     headers: &[(N, V)],
     body: Option<&[u8]>,
 ) -> Result<Response<Body>, ureq::Error> {
-    let mut head = ureq::http::Request::builder()
-        .method(method)
-        .uri(url)
-        .body(())?;
+    let mut kept: Vec<(&str, &str)> = Vec::with_capacity(headers.len());
     for (name, value) in headers {
-        head.headers_mut().insert(
-            HeaderName::from_bytes(name.as_ref().as_bytes()).map_err(ureq::http::Error::from)?,
-            HeaderValue::from_str(value.as_ref()).map_err(ureq::http::Error::from)?,
-        );
+        let name = name.as_ref();
+        kept.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        kept.push((name, value.as_ref()));
     }
-    match body {
-        Some(b) => {
-            let (parts, ()) = head.into_parts();
-            agent.run(ureq::http::Request::from_parts(parts, b))
+    match method {
+        "GET" | "HEAD" | "DELETE" => {
+            let mut req = match method {
+                "GET" => agent.get(url),
+                "HEAD" => agent.head(url),
+                _ => agent.delete(url),
+            };
+            for (name, value) in &kept {
+                req = req.header_raw(name, value.as_bytes());
+            }
+            match body {
+                Some(b) => req.force_send_body().send(b),
+                None => req.call(),
+            }
         }
-        None => agent.run(head),
+        "POST" | "PUT" | "PATCH" => {
+            let mut req = match method {
+                "POST" => agent.post(url),
+                "PUT" => agent.put(url),
+                _ => agent.patch(url),
+            };
+            for (name, value) in &kept {
+                req = req.header_raw(name, value.as_bytes());
+            }
+            match body {
+                Some(b) => req.send(b),
+                None => req.send_empty(),
+            }
+        }
+        other => Err(ureq::Error::Other(
+            format!("`{other}` is not a method this client sends").into(),
+        )),
     }
 }
 

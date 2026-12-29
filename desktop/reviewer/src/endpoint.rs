@@ -294,6 +294,10 @@ fn tls_config() -> TlsConfig {
                 .collect(),
         )
     });
+    // ring, the provider these requests have always used. rustls marks it
+    // deprecated for lacking post-quantum key exchange, which today only
+    // its aws-lc-rs provider offers; moving to that is a change of its own.
+    #[allow(deprecated)]
     let crypto = CRYPTO.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()));
     TlsConfig::builder()
         .provider(TlsProvider::Rustls)
@@ -330,10 +334,10 @@ pub fn ask(endpoint: &Endpoint, built: &Built, api_key: Option<&str>) -> Result<
             .map_err(|e| (NotReviewedReason::NotConfigured, e.to_string()))?;
         let mut req = agent
             .post(url.as_str())
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json");
+            .header_raw("Content-Type", b"application/json")
+            .header_raw("Accept", b"application/json");
         if let Some(k) = key {
-            req = req.header("Authorization", &format!("Bearer {k}"));
+            req = req.header_raw("Authorization", format!("Bearer {k}").as_bytes());
         }
         let resp = match req.send(&body[..]) {
             Ok(resp) => resp,
