@@ -253,43 +253,43 @@ impl ProjectEnvs {
     }
 }
 
+/// Whether the overlay `info` describes is trusted as it is now: it reads,
+/// its hash is the one kept when the person trusted it, and the key's grant
+/// for exactly that hash holds (`granted`).
+pub fn overlay_trusted(
+    info: &OverlayInfo,
+    kept: Option<&str>,
+    granted: impl Fn(&str) -> bool,
+) -> bool {
+    info.problem.is_none()
+        && info
+            .hash
+            .as_deref()
+            .is_some_and(|h| kept == Some(h) && granted(h))
+}
+
+/// Why the overlay's hooks may not run, `None` when they may. The overlay
+/// never widens trust: in a project whose file is not trusted (`untrusted`),
+/// its hooks do not run either.
+pub fn overlay_hooks_refusal(untrusted: Option<&str>, info: &OverlayInfo) -> Option<String> {
+    if let Some(why) = untrusted {
+        return Some(why.to_owned());
+    }
+    if let Some(why) = &info.problem {
+        return Some(why.clone());
+    }
+    (!info.trusted).then(|| {
+        "the personal overlay is not trusted as it is now: trust it in the project's settings"
+            .to_owned()
+    })
+}
+
 /// Where environments are read and kept. The app's own is [`AppSource`].
 pub trait EnvSource: Send + Sync {
     fn project_ids(&self) -> Vec<u32>;
     fn project(&self, id: u32) -> Result<ProjectEnvs, String>;
     fn state(&self, id: u32, name: &str) -> Option<EnvState>;
     fn save_state(&self, id: u32, name: &str, state: EnvState) -> Result<(), String>;
-    /// Whether the overlay `info` describes is trusted as it is now: it reads,
-    /// its hash is the one kept when the person trusted it, and the key's grant
-    /// for exactly that hash holds (`granted`).
-    pub fn overlay_trusted(
-        info: &OverlayInfo,
-        kept: Option<&str>,
-        granted: impl Fn(&str) -> bool,
-    ) -> bool {
-        info.problem.is_none()
-            && info
-                .hash
-                .as_deref()
-                .is_some_and(|h| kept == Some(h) && granted(h))
-    }
-
-    /// Why the overlay's hooks may not run, `None` when they may. The overlay
-    /// never widens trust: in a project whose file is not trusted (`untrusted`),
-    /// its hooks do not run either.
-    pub fn overlay_hooks_refusal(untrusted: Option<&str>, info: &OverlayInfo) -> Option<String> {
-        if let Some(why) = untrusted {
-            return Some(why.to_owned());
-        }
-        if let Some(why) = &info.problem {
-            return Some(why.clone());
-        }
-        (!info.trusted).then(|| {
-            "the personal overlay is not trusted as it is now: trust it in the project's settings"
-                .to_owned()
-        })
-    }
-
     /// Why credential `name` cannot be served, `None` when it can.
     fn credential(&self, name: &str) -> Option<String>;
     /// Write a confirmed update of environment `name` where it is described.
