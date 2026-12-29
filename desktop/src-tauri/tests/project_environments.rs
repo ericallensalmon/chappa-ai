@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use app_lib::automation_engine::{EnvReady, EnvRequest};
 use app_lib::coordination::Coordination;
 use app_lib::project_environments::{
-    environment_scripts, overlay_hash, proposal_of, read_overlay, scripts_refusal, trust_lines,
-    EnvService, EnvSource, HookOutput, HookRunner, OverlayInfo, ProjectEnvs,
+    environment_scripts, overlay_hash, overlay_hooks_refusal, overlay_trusted, proposal_of,
+    read_overlay, scripts_refusal, trust_lines, EnvService, EnvSource, HookOutput, HookRunner,
+    OverlayInfo, ProjectEnvs,
 };
 use project_model::environments::{self as envs, EnvState, Environments, Origin};
 use project_model::yml::CommandLine;
@@ -56,6 +57,12 @@ struct SourceInner {
     /// (environment, value, trust carried) per confirmed write.
     writes: Vec<(String, YamlValue, bool)>,
     missing_credentials: Vec<String>,
+    overlay: Environments,
+    overlay_info: OverlayInfo,
+    /// The overlay hash kept when the person trusted it.
+    overlay_kept: Option<String>,
+    /// Whether the key's grant for that hash holds.
+    overlay_granted: bool,
 }
 
 struct Source(Mutex<SourceInner>);
@@ -70,6 +77,10 @@ impl Source {
             states: HashMap::new(),
             writes: Vec::new(),
             missing_credentials: Vec::new(),
+            overlay: Environments::default(),
+            overlay_info: OverlayInfo::default(),
+            overlay_kept: None,
+            overlay_granted: false,
         })))
     }
 
@@ -86,15 +97,18 @@ impl EnvSource for Source {
     fn project(&self, id: u32) -> Result<ProjectEnvs, String> {
         assert_eq!(id, ID);
         let s = self.lock();
+        let mut info = s.overlay_info.clone();
+        let granted = s.overlay_granted;
+        info.trusted = overlay_trusted(&info, s.overlay_kept.as_deref(), |_| granted);
         Ok(ProjectEnvs {
             id,
             name: "app".into(),
             root: s.root.clone(),
-            envs: envs::merged(&s.file, &Environments::default()),
+            envs: envs::merged(&s.file, &s.overlay),
             untrusted: s.untrusted.clone(),
             file_hooks: s.untrusted.clone().or_else(|| s.file_hooks.clone()),
-            overlay_hooks: Some("no overlay".into()),
-            overlay: OverlayInfo::default(),
+            overlay_hooks: overlay_hooks_refusal(s.untrusted.as_deref(), &info),
+            overlay: info,
         })
     }
 
@@ -587,4 +601,55 @@ fn a_proposal_reads_as_the_environment_or_under_its_name_and_must_be_valid() {
     assert_eq!(env.ports, [2]);
     assert!(proposal_of("local", "kind: lab\n").is_err());
     assert!(proposal_of("local", "local: { needs: [secret-value] }\n").is_err());
+}
+
+#[test]
+fn an_overlays_hooks_run_only_once_it_is_key_trusted_as_it_is() {
+    let w = world();
+    {
+        let mut s = w.source.lock();
+        s.overlay = section("mine:\n  kind: local\n  verify: { run: ./mine.sh }\n");
+        s.overlay_info = OverlayInfo {
+            exists: true,
+            hash: Some("h1".into()),
+            ..OverlayInfo::default()
+        };
+    }
+    let refused = |w: &World| {
+        let r = w.ask("r1", "mine", false);
+        assert!(!is_go(&r), "{r:?}");
+        assert!(w.svc.start_verify(ID, "mine", None).is_err());
+        assert_eq!(w.hooks.runs_of("./mine.sh"), 0);
+    };
+    // Never trusted.
+    refused(&w);
+    // Its hash kept, but the key's grant does not hold.
+    w.source.lock().overlay_kept = Some("h1".into());
+    refused(&w);
+    // The key's grant holds, but for another content than the overlay's now.
+    {
+        let mut s = w.source.lock();
+        s.overlay_granted = true;
+        s.overlay_kept = Some("h0".into());
+    }
+    refused(&w);
+    // Trusted as it is, but the project's own file is not.
+    {
+        let mut s = w.source.lock();
+        s.overlay_kept = Some("h1".into());
+        s.untrusted = Some("app's chappa.yml is not trusted as it is now".into());
+    }
+    refused(&w);
+    // Trusted as it is, but it does not read.
+    {
+        let mut s = w.source.lock();
+        s.untrusted = None;
+        s.overlay_info.problem = Some("the overlay: processes: is not allowed".into());
+    }
+    refused(&w);
+    // The negative control: key-trusted as it is, in a trusted project, the
+    // same ask runs its hook.
+    w.source.lock().overlay_info.problem = None;
+    assert!(is_go(&w.settle("r1", "mine")));
+    assert_eq!(w.hooks.runs_of("./mine.sh"), 1);
 }

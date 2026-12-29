@@ -259,6 +259,37 @@ pub trait EnvSource: Send + Sync {
     fn project(&self, id: u32) -> Result<ProjectEnvs, String>;
     fn state(&self, id: u32, name: &str) -> Option<EnvState>;
     fn save_state(&self, id: u32, name: &str, state: EnvState) -> Result<(), String>;
+    /// Whether the overlay `info` describes is trusted as it is now: it reads,
+    /// its hash is the one kept when the person trusted it, and the key's grant
+    /// for exactly that hash holds (`granted`).
+    pub fn overlay_trusted(
+        info: &OverlayInfo,
+        kept: Option<&str>,
+        granted: impl Fn(&str) -> bool,
+    ) -> bool {
+        info.problem.is_none()
+            && info
+                .hash
+                .as_deref()
+                .is_some_and(|h| kept == Some(h) && granted(h))
+    }
+
+    /// Why the overlay's hooks may not run, `None` when they may. The overlay
+    /// never widens trust: in a project whose file is not trusted (`untrusted`),
+    /// its hooks do not run either.
+    pub fn overlay_hooks_refusal(untrusted: Option<&str>, info: &OverlayInfo) -> Option<String> {
+        if let Some(why) = untrusted {
+            return Some(why.to_owned());
+        }
+        if let Some(why) = &info.problem {
+            return Some(why.clone());
+        }
+        (!info.trusted).then(|| {
+            "the personal overlay is not trusted as it is now: trust it in the project's settings"
+                .to_owned()
+        })
+    }
+
     /// Why credential `name` cannot be served, `None` when it can.
     fn credential(&self, name: &str) -> Option<String>;
     /// Write a confirmed update of environment `name` where it is described.
@@ -1279,28 +1310,19 @@ impl EnvSource for AppSource {
             None => Environments::default(),
         };
         let (overlay, mut info) = read_overlay(&overlay_path(&self.config_dir, id), &disk.root);
-        info.trusted = info.problem.is_none()
-            && info.hash.as_deref().is_some_and(|h| {
-                disk.trusted_overlay.as_deref() == Some(h)
-                    && crate::touch_gate::granted(
-                        person_gate::grant::ActionKind::TrustProject,
-                        &overlay_target(&disk.root),
-                        h,
-                    )
-            });
+        info.trusted = overlay_trusted(&info, disk.trusted_overlay.as_deref(), |h| {
+            crate::touch_gate::granted(
+                person_gate::grant::ActionKind::TrustProject,
+                &overlay_target(&disk.root),
+                h,
+            )
+        });
         let file_scripts = environment_scripts(&disk.root, file.envs.values());
         let file_hooks = disk
             .untrusted
             .clone()
             .or_else(|| scripts_refusal(&file_scripts, disk.trusted_scripts.as_deref()));
-        // The overlay never widens trust: in a project whose file is not
-        // trusted, its hooks do not run either.
-        let overlay_hooks = disk.untrusted.clone().or_else(|| info.problem.clone()).or_else(|| {
-            (!info.trusted).then(|| {
-                "the personal overlay is not trusted as it is now: trust it in the project's settings"
-                    .to_owned()
-            })
-        });
+        let overlay_hooks = overlay_hooks_refusal(disk.untrusted.as_deref(), &info);
         Ok(ProjectEnvs {
             id,
             name: disk.name,
