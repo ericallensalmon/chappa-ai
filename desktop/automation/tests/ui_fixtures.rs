@@ -30,7 +30,10 @@ fn the_ui_fixtures_are_the_canonical_bytes_of_the_samples() {
             continue;
         }
         if std::fs::read(&path).ok().as_deref() != Some(&bytes[..]) {
-            stale.push(format!("{name}.json should be:\n{}", String::from_utf8_lossy(&bytes)));
+            stale.push(format!(
+                "{name}.json should be:\n{}",
+                String::from_utf8_lossy(&bytes)
+            ));
         }
     }
     assert!(
