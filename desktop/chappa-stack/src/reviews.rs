@@ -10,7 +10,7 @@
 //!
 //! | action | where | does |
 //! |---|---|---|
-//! | `review-env` | manifest `itemActions`, on PR rows (`view: "prs"`) | a job: fetch the PR's head (`refs/pull/<n>/head` on github, the PR's `sourceBranch` elsewhere) and check it out into the review worktree (again: move it to the new head when clean); with the input `then: "up"`, then bring slot N up from it: every component whose repo is that clone builds (source) or runs (dev) from the review worktree |
+//! | `review-env` | manifest `itemActions`, on PR rows (`view: "prs"`) | a job: fetch the PR's head (`refs/pull/<n>/head` on github, the PR's `sourceBranch` elsewhere) and its `targetBranch` (the base the review compares the head with), and check the head out into the review worktree (again: move it to the new head when clean); with the input `then: "up"`, then bring slot N up from it: every component whose repo is that clone builds (source) or runs (dev) from the review worktree |
 //! | `review-env-up` | not offered; still accepted | `review-env` with `then: "up"` (the id the second entry had before the choice moved into one action's confirm) |
 //! | `review-up:<name>` | the Review workspaces panel and Environment section | bring the slot up from an existing review worktree (planned, so the confirm is the plan) |
 //! | `review-terminal:<name>` / `review-agent:<name>` | the same | a terminal, or an agent, with the review worktree as cwd |
@@ -96,6 +96,13 @@ pub struct ReviewRecord {
     pub head: String,
     /// The local ref the head was fetched into.
     pub fetched: String,
+    /// The branch the PR merges into, as the forge sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+    /// The commit of that branch fetched with the head: what the review
+    /// compares the head against (empty while unknown).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base: String,
     pub created_utc: String,
     pub updated_utc: String,
     /// `role` and `state` of the PR as last sent.
@@ -199,6 +206,7 @@ pub struct TargetPrRow {
     pub title: Option<String>,
     pub url: Option<String>,
     pub source_branch: Option<String>,
+    pub target_branch: Option<String>,
     pub state: Option<String>,
     pub role: Option<String>,
 }
@@ -238,13 +246,17 @@ pub fn parse_pr(target: &Value) -> Result<TargetPrRow, String> {
         let l = u.to_ascii_lowercase();
         l.starts_with("https://") || l.starts_with("http://")
     });
-    let source_branch = text(item, "sourceBranch")
-        .map(|b| {
-            b.strip_prefix("refs/heads/")
-                .map(str::to_string)
-                .unwrap_or(b)
-        })
-        .filter(|b| is_valid_branch(b));
+    let branch = |name: &str| {
+        text(item, name)
+            .map(|b| {
+                b.strip_prefix("refs/heads/")
+                    .map(str::to_string)
+                    .unwrap_or(b)
+            })
+            .filter(|b| is_valid_branch(b))
+    };
+    let source_branch = branch("sourceBranch");
+    let target_branch = branch("targetBranch");
     Ok(TargetPrRow {
         forge,
         repo,
@@ -252,6 +264,7 @@ pub fn parse_pr(target: &Value) -> Result<TargetPrRow, String> {
         title: text(item, "title"),
         url,
         source_branch,
+        target_branch,
         state: text(item, "state"),
         role: text(item, "role"),
     })
@@ -352,6 +365,24 @@ pub fn run_op(
             say(&format!("▶ {}: fetch {}", record.clone, record.label()));
             git.fetch_spec(&clone, fetch).map_err(|e| (1, e))?;
             let head = git.rev_parse(&clone, &record.fetched).map_err(|e| (1, e))?;
+            // The base the head is compared with. Without it the review
+            // still reads the head, so a failed fetch is said, not fatal.
+            let base = match &record.target_branch {
+                Some(t) => {
+                    let local = format!("refs/remotes/origin/{t}");
+                    match git
+                        .fetch_spec(&clone, &format!("+refs/heads/{t}:{local}"))
+                        .and_then(|()| git.rev_parse(&clone, &local))
+                    {
+                        Ok(b) => b,
+                        Err(e) => {
+                            say(&format!("· the target branch was not fetched: {e}"));
+                            String::new()
+                        }
+                    }
+                }
+                None => String::new(),
+            };
             let mut rec =
                 ReviewRecord::load(&work_dir, &record.name).unwrap_or_else(|| (**record).clone());
             if wt.exists() {
@@ -383,6 +414,8 @@ pub fn run_op(
             rec.role = record.role.clone().or(rec.role);
             rec.state = record.state.clone().or(rec.state);
             rec.source_branch = record.source_branch.clone().or(rec.source_branch);
+            rec.target_branch = record.target_branch.clone().or(rec.target_branch);
+            rec.base = base;
             rec.head = head.clone();
             rec.updated_utc = now;
             rec.save(&work_dir).map_err(|e| (1, e))?;
@@ -530,10 +563,26 @@ pub fn review_prompt(rec: &ReviewRecord) -> String {
         pr.push_str(" — ");
         pr.extend(title.chars().take(PR_TITLE_MAX));
     }
+    // Only commit ids go in the sentence: branch names are the author's.
+    let compare = if is_commit(&rec.base) && is_commit(&rec.head) {
+        format!(
+            " Compare it with its base, the target branch as fetched at {}: the change is `git diff {}...{}`.",
+            c8(&rec.base),
+            rec.base,
+            rec.head
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "Review the pull request named below. Its head ({}) is checked out in this folder; read the change and report what you find.\n\n{PR_TEXT_OPEN}\n{pr}\n{PR_TEXT_CLOSE}",
+        "Review the pull request named below. Its head ({}) is checked out in this folder; read the change and report what you find.{compare}\n\n{PR_TEXT_OPEN}\n{pr}\n{PR_TEXT_CLOSE}",
         c8(&rec.head)
     )
+}
+
+/// A full commit id (40 or 64 hex digits).
+fn is_commit(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn actions_of(
@@ -785,6 +834,8 @@ pub fn accept(
             clone: clone.clone(),
             head: String::new(),
             fetched,
+            target_branch: pr.target_branch.clone(),
+            base: String::new(),
             created_utc: now_utc.to_string(),
             updated_utc: now_utc.to_string(),
             role: pr.role.clone(),
@@ -793,6 +844,7 @@ pub fn accept(
         if let Some(e) = &existing {
             record.created_utc = e.created_utc.clone();
             record.head = e.head.clone();
+            record.base = e.base.clone();
         }
         if up && bring_up_change(loaded, &record).is_none() {
             return refused(
@@ -959,6 +1011,44 @@ mod tests {
         assert!(!prompt.chars().any(|c| c.is_control() && c != '\n'));
         let title_part = lines[3].split_once(" — ").unwrap().1;
         assert_eq!(title_part.chars().count(), PR_TITLE_MAX);
+    }
+
+    /// With the base fetched, the prompt names the two commits to compare,
+    /// and only commit ids: a target branch name is the author's text.
+    #[test]
+    fn the_review_prompt_compares_the_head_with_its_fetched_base() {
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let rec = |base: &str| -> ReviewRecord {
+            serde_json::from_value(json!({
+                "name": "github-owner-repo-12", "forge": "github", "repo": "owner/repo", "number": "12",
+                "clone": "c", "head": head, "fetched": "refs/x", "targetBranch": "main",
+                "base": base, "createdUtc": "t", "updatedUtc": "t"
+            }))
+            .unwrap()
+        };
+        let prompt = review_prompt(&rec(&base));
+        assert!(
+            prompt.contains(&format!("`git diff {base}...{head}`")),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("main"), "{prompt}");
+        // Negative control: no fetched base, no comparison; a base that is
+        // not a commit id never reaches the sentence.
+        for other in ["", "main; rm -rf /", "bbbb"] {
+            let prompt = review_prompt(&rec(other));
+            assert!(!prompt.contains("git diff"), "{prompt}");
+            assert!(other.is_empty() || !prompt.contains(other), "{prompt}");
+        }
+        let ok = json!({ "item": { "forge": "github", "repo": "owner/repo", "number": 1,
+                                   "targetBranch": "refs/heads/release/2" } });
+        assert_eq!(
+            parse_pr(&ok).unwrap().target_branch.as_deref(),
+            Some("release/2")
+        );
+        let bad = json!({ "item": { "forge": "github", "repo": "owner/repo", "number": 1,
+                                    "targetBranch": "-x" } });
+        assert_eq!(parse_pr(&bad).unwrap().target_branch, None);
     }
 
     #[test]

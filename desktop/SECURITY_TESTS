@@ -1553,6 +1553,17 @@ a_trusted_project_folder_goes_on_to_its_workspace_without_asking
 # person's name, and each is in the run's audit.
 the_stack_is_asked_as_the_automation_run_never_as_the_person
 
+# A review step reports a typed findings list or its visit fails (no
+# second try at another shape from the same agent); a review that must use
+# another agent tool than a named step never launches with the same one;
+# the refs a review compares reach its prompt only as plain ref names or
+# commit ids, never as text an agent's git or shell could read as more.
+a_malformed_findings_report_fails_the_visit_and_a_well_formed_one_is_accepted
+the_different_tool_option_is_enforced
+a_pull_request_review_compares_its_head_with_its_target_and_refuses_a_ref_that_is_not_plain
+a_ref_that_could_be_read_as_an_option_or_shell_text_is_refused
+the_review_prompt_compares_the_head_with_its_fetched_base
+
 [ui]
 # The automation diagram (what a person reads before approving an
 # automation) shows definition text only as text, invisible characters made

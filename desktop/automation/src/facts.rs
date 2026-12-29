@@ -176,12 +176,17 @@ pub const FACTS: &[FactDef] = &[
         Outcome,
         "a script or wait step's result: pass or fail",
     ),
-    f("findings.blocking", Number, Outcome, "findings that block"),
+    f(
+        "findings.blocking",
+        Number,
+        Outcome,
+        "open findings that block",
+    ),
     f(
         "findings.questions",
         Number,
         Outcome,
-        "findings that are questions",
+        "open findings that are questions",
     ),
     f("findings.total", Number, Outcome, "all findings"),
     f(
