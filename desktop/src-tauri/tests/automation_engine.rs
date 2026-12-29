@@ -844,6 +844,12 @@ fn agent_steps_launch_the_tools_the_approval_maps_their_roles_to() {
 
 #[test]
 fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
+    // The approvals the app installs, not a stand-in: nothing is approved,
+    // whatever the id.
+    let approvals = app_lib::automation_engine::app_approvals();
+    for id in ["review-loop", "gated", "publish", ""] {
+        assert!(approvals.approved(id).is_err(), "{id}");
+    }
     let store = Coordination::in_memory().unwrap();
     let engine = Engine::default();
     engine
@@ -851,7 +857,7 @@ fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
             store,
             launcher: Arc::new(Agents::default()),
             scripts: Arc::new(BuiltinScripts),
-            approvals: Arc::new(app_lib::automation_engine::NoApprovals),
+            approvals: app_lib::automation_engine::app_approvals(),
             admission: Arc::new(NoLimits),
             notify: Arc::new(|| {}),
             retry_backoff_ms: 0,

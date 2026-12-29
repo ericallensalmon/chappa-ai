@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_or_oversized_report_is_refused() {
+    fn a_malformed_report_is_refused() {
         for v in [
             json!("pass"),
             json!({"result": "maybe"}),
@@ -504,14 +504,45 @@ mod tests {
             json!({"findings": [{"kind": "nit", "blocking": true}]}),
             json!({"verdicts": [{"valid": true}]}),
             json!({"branch": "a\nb"}),
-            json!({"summary": "x".repeat(TEXT_MAX_CHARS + 1)}),
         ] {
             assert!(StepReport::from_json(&v).is_err(), "{v}");
         }
-        let many: Vec<Json> = (0..=ITEMS_MAX)
-            .map(|_| json!({"kind": "nit", "blocking": false, "claim": "x"}))
-            .collect();
-        assert!(StepReport::from_json(&json!({ "findings": many })).is_err());
+    }
+
+    /// The caps as numbers, not as the constants: loosening a cap must
+    /// fail here. Each over-the-cap case has an at-the-cap twin that passes.
+    #[test]
+    fn a_report_over_its_size_caps_is_refused() {
+        let nit = |claim: String| json!({"kind": "nit", "blocking": false, "claim": claim});
+        let findings = |n: usize| -> Vec<Json> { (0..n).map(|_| nit("x".into())).collect() };
+        for (over, at) in [
+            (
+                json!({"summary": "x".repeat(16_001)}),
+                json!({"summary": "x".repeat(16_000)}),
+            ),
+            (
+                json!({"findings": [nit("x".repeat(16_001))]}),
+                json!({"findings": [nit("x".repeat(16_000))]}),
+            ),
+            (
+                json!({"branch": "b".repeat(1_025)}),
+                json!({"branch": "b".repeat(1_024)}),
+            ),
+            (
+                json!({ "findings": findings(501) }),
+                json!({ "findings": findings(500) }),
+            ),
+            // 300 findings of 1000 characters: every field and the count
+            // within their caps, the whole report over 256 KiB.
+            (
+                json!({ "findings": (0..300).map(|_| nit("x".repeat(1_000))).collect::<Vec<_>>() }),
+                json!({ "findings": (0..200).map(|_| nit("x".repeat(1_000))).collect::<Vec<_>>() }),
+            ),
+        ] {
+            let err = StepReport::from_json(&over).err();
+            assert!(err.is_some(), "accepted over a cap");
+            assert!(StepReport::from_json(&at).is_ok(), "refused at a cap");
+        }
     }
 
     #[test]

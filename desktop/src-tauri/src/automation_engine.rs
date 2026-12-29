@@ -1945,6 +1945,11 @@ impl Approvals for NoApprovals {
     }
 }
 
+/// The approvals the app runs with.
+pub fn app_approvals() -> Arc<dyn Approvals> {
+    Arc::new(NoApprovals)
+}
+
 /// No limits yet: every visit may start.
 pub struct NoLimits;
 
@@ -2084,7 +2089,7 @@ pub fn install_app(app: &tauri::AppHandle) {
             app: Some(app.clone()),
         }),
         scripts: Arc::new(BuiltinScripts),
-        approvals: Arc::new(NoApprovals),
+        approvals: app_approvals(),
         admission: Arc::new(NoLimits),
         notify: Arc::new(move || {
             let _ = notify_app.emit(AUTOMATION_RUNS_EVENT, ());

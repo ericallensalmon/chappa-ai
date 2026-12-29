@@ -1512,7 +1512,8 @@ a_dry_run_refuses_a_definition_with_errors_or_an_example_it_cannot_take
 # its start is not followed, nothing runs without approval, a person gate
 # holds the step's effect, and a crash never repeats a finished effect.
 a_report_with_a_field_routing_does_not_know_is_refused
-a_malformed_or_oversized_report_is_refused
+a_malformed_report_is_refused
+a_report_over_its_size_caps_is_refused
 a_step_that_produces_something_needs_it_in_the_report
 a_report_from_another_agent_is_refused_and_the_bound_agents_is_accepted
 a_report_reaches_the_engine_only_with_the_bound_agents_own_token
