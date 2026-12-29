@@ -124,7 +124,7 @@ import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleV
 import { buildPrsModel, prsNeedingYou, type PrRow, type PrsModel } from "./sources/prs_model";
 import { buildWorkModel, type WorkModel } from "./sources/work_model";
 import { keyMatchOf } from "./sources/work_view";
-import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type ToolProposalRow, type AutomationApprovalRow, type NeedsYouModel, type TerminalAttention } from "./sources/needs_you";
+import { SeenBaselines, buildNeedsYou, pollResult, standingAgentSettings, type AgentSettingsWarning, type FileProblemRow, type PushReviewRow, type ToolProposalRow, type AutomationApprovalRow, type NeedsYouModel, type NeedsYouSection, type TerminalAttention } from "./sources/needs_you";
 import { SourceViewsData, type DataView } from "./sources/views_data";
 import { PrsView } from "./sources/prs_view";
 import { NeedsYouView } from "./sources/needs_you_view";
@@ -143,7 +143,7 @@ import {
   DRAFT_WAIT_TEXT,
   waitsOnDraft,
 } from "./sources/data_safety";
-import type { SourceViewDeps } from "./sources/view_common";
+import type { MenuEntry, SourceViewDeps } from "./sources/view_common";
 import { brokerAsks as appBrokerAsks, type BrokerAsks } from "./broker_asks";
 import { exactText } from "./broker_window";
 import { SOURCE_PICKER_CSS, SourcePicker, filterPayloads, isAll, resolvePick, ALL_SOURCES, type PickerOption } from "./sources/source_picker";
@@ -158,9 +158,11 @@ import {
 } from "./resume_offer";
 import { ActivityBar, NAV_BAR_CSS, NAV_LABELS, NAV_PAGE_TABS, isNavPageTab, navTabFor, readNavProject, readNavTab, readViewSource, writeNavProject, writeNavTab, writeViewSource, type NavPageTab, type NavTab, type NavTabState, type NavViewTab } from "./nav_bar";
 import { gateSections } from "./automation/gates";
+import { missedSection } from "./automation/missed";
+import { visibleText } from "./visible";
 import { bindListKeys } from "./automation/list_keys";
 import type { AutomationRowLinks } from "./automation/row_chip";
-import { engineMissing, tauriAutomationApi, type AutomationApi } from "./automation/runs_api";
+import { engineMissing, tauriAutomationApi, type AutomationApi, type RunNowTarget } from "./automation/runs_api";
 import { RunLinks, itemView, loadedRuns, openGates, type RunsLoad } from "./automation/runs_model";
 import type { AutomationRunDto, RunActionDto } from "./automation/runs_types";
 import { AutomationView } from "./automation/runs_view";
@@ -3163,7 +3165,16 @@ export class App {
     let next: RunsLoad;
     try {
       const data = await this.automationApi.runs();
-      next = { status: "ready", data: { stopped: data?.stopped === true, runs: Array.isArray(data?.runs) ? data.runs : [] }, asOf: this.now() };
+      next = {
+        status: "ready",
+        data: {
+          stopped: data?.stopped === true,
+          runs: Array.isArray(data?.runs) ? data.runs : [],
+          missed: Array.isArray(data?.missed) ? data.missed : [],
+          intakeProblem: typeof data?.intakeProblem === "string" ? data.intakeProblem : null,
+        },
+        asOf: this.now(),
+      };
     } catch (e) {
       const prev = this.automationLoad;
       next = engineMissing(e)
@@ -3193,6 +3204,68 @@ export class App {
     } finally {
       void this.loadAutomation();
     }
+  }
+
+  /** "Run now" on a run or on a missed-time notice; what it did is said
+   *  and the runs are read again. */
+  private async automationRunNow(target: RunNowTarget): Promise<void> {
+    const runNow = this.automationApi.runNow;
+    if (!runNow) return;
+    try {
+      const n = await runNow(target);
+      this.showToast(n > 0 ? `Started ${n === 1 ? "the run" : `${n} runs`} now; the limits still decide when each step runs.` : "Nothing was held: those runs go on their own.", "info");
+    } catch (e) {
+      this.showToast(`Could not run it now: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    await this.loadAutomation();
+  }
+
+  private async automationDismissMissed(gap: number): Promise<void> {
+    try {
+      await this.automationApi.dismissMissed?.(gap);
+    } catch (e) {
+      this.showToast(`Could not dismiss the notice: ${e instanceof Error ? e.message : String(e)}`, "error");
+    }
+    await this.loadAutomation();
+  }
+
+  /** The missed-time notices as the first Needs you section. */
+  private automationMissedSection(): NeedsYouSection | null {
+    const load = this.automationLoad;
+    const missed = load.status === "ready" ? load.data.missed : load.status === "error" ? load.data?.missed : undefined;
+    return missedSection(missed ?? [], {
+      runNow: (gap) => void this.automationRunNow({ gap }),
+      dismiss: (gap) => void this.automationDismissMissed(gap),
+    });
+  }
+
+  /** The row menu's "Start automation" entries: what the engine says can
+   *  start on the row, each confirmed before it starts. */
+  private async automationStarts(view: "work" | "prs", sourceId: string, key: string): Promise<MenuEntry[]> {
+    const api = this.automationApi;
+    const options = api.startOptions;
+    const start = api.start;
+    if (!options || !start) return [];
+    const list = await options(sourceId, view, key);
+    return list.map((o) => {
+      const label = visibleText(o.label);
+      return {
+        label: `Start automation: ${label}`,
+        title: `Start "${label}" on ${visibleText(key)} now`,
+        run: () =>
+          void (async () => {
+            const ok = await confirmDialog(`Start the automation "${label}" on ${visibleText(key)}?\n\nIt starts now, outside any run window; the limits still apply.`, { okLabel: "Start" });
+            if (!ok) return;
+            try {
+              await start(sourceId, view, key, o.id);
+              await this.loadAutomation();
+              this.showToast(`Started "${label}".`, "info");
+            } catch (e) {
+              this.showToast(`Could not start "${label}": ${e instanceof Error ? e.message : String(e)}`, "error");
+            }
+          })(),
+      };
+    });
   }
 
   private async automationSetStopped(stopped: boolean): Promise<void> {
@@ -3232,6 +3305,7 @@ export class App {
     return {
       find: (view, refs) => this.automationLinks.find(view, refs),
       open: (runId) => void this.openAutomationRun(runId),
+      starts: (view, sourceId, key) => this.automationStarts(view, sourceId, key),
     };
   }
 
@@ -3265,6 +3339,9 @@ export class App {
         onClose: () => this.closeSourceView(),
         refresh: () => this.loadAutomation(),
         setStopped: (stopped) => this.automationSetStopped(stopped),
+        runNowMissed: (gap) => this.automationRunNow({ gap }),
+        dismissMissed: (gap) => this.automationDismissMissed(gap),
+        runNow: (run) => this.automationRunNow({ runId: run.id }),
         act: (run, action) => this.automationAct(run, action),
         confirm: (text, okLabel) => confirmDialog(text, { okLabel }),
         openItem: (run) => this.openViewAt(itemView(run), run.item.key, run.item.sourceId),
@@ -9878,6 +9955,7 @@ export class App {
       notices: this.activeNotices(),
       openSettings: (page) => this.openSettings(page),
       automationGates: gateSections(loadedRuns(this.automationLoad), this.now()),
+      automationMissed: this.automationMissedSection(),
     });
     this.needsYouModel = model;
     this.renderRailViews();

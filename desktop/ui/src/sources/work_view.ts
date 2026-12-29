@@ -949,17 +949,25 @@ export class WorkView {
       this.menu.toggle(row.id, btn, entries, targets, versionOf(targets.flatMap(asked), input.versions));
     };
     const project = this.deps.itemProject;
+    const starts = this.deps.automation?.starts;
     // A second click closes the open menu at once; without the project
-    // entry there is nothing to ask first.
-    if (!project || this.menu.key === row.id) {
+    // entry or automations to offer there is nothing to ask first.
+    if ((!project && !starts) || this.menu.key === row.id) {
       open([]);
       return;
     }
     const key = row.key;
-    void project.state(key).then(
-      (state) => state,
-      () => null,
-    ).then((state) => open([{ label: itemProjectLabel(state), title: itemProjectTitle(state), run: () => project.run(key) }]));
+    const asks: Promise<MenuEntry[]>[] = [];
+    if (project) {
+      asks.push(
+        project.state(key).then(
+          (state) => [{ label: itemProjectLabel(state), title: itemProjectTitle(state), run: () => project.run(key) }],
+          () => [{ label: itemProjectLabel(null), title: itemProjectTitle(null), run: () => project.run(key) }],
+        ),
+      );
+    }
+    if (starts) asks.push(starts("work", row.sourceId, key).catch(() => []));
+    void Promise.all(asks).then((lists) => open(lists.flat()));
   }
 
   private paintRow(r: RowRefs, row: WorkRow, input: WorkViewInput): void {

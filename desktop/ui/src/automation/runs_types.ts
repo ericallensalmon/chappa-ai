@@ -124,6 +124,50 @@ export interface AutomationRunDto {
   visits: VisitDto[];
   /** The person gates open now. */
   gates: GateDto[];
+  /** What holds the run (its run window, the person) or held it up (a
+   *  period automation could not run). Absent from older engines. */
+  delay?: DelayDto | null;
+}
+
+/** A period automation could not run, as it touched one run. */
+export interface LateDto {
+  /** `delayed` (it could have moved and did not) or `missed-window` (its
+   *  run window opened and closed inside the period). */
+  kind: "delayed" | "missed-window";
+  fromUtc: string;
+  toUtc: string;
+  cause: MissedCause;
+  windowOpenedUtc: string | null;
+  windowClosedUtc: string | null;
+}
+
+export interface DelayDto {
+  /** The run window it waits for (`22:00-06:00`, local time). */
+  window: string | null;
+  /** When it may start: the window's next opening. */
+  untilUtc: string | null;
+  /** It waits for the person: its item changed while an earlier run of it
+   *  was under way or waited on them. */
+  offer: boolean;
+  late: LateDto | null;
+}
+
+/** Why automation could not run: the app was closed, it stopped without
+ *  closing (a crash, a power loss), or the machine slept while it was open. */
+export type MissedCause = "closed" | "stopped" | "slept";
+
+/** One period automation could not run, and the runs it held up. */
+export interface MissedNoticeDto {
+  gap: number;
+  fromUtc: string;
+  toUtc: string;
+  cause: MissedCause;
+  delayed: string[];
+  missed: string[];
+  /** Run windows missed (one per automation and day). */
+  missedWindows: number;
+  /** The runs "Run now" would start (still held). */
+  held: string[];
 }
 
 /** The engine's answer: every run it keeps, and whether the stop switch is
@@ -131,6 +175,16 @@ export interface AutomationRunDto {
 export interface AutomationRunsDto {
   stopped: boolean;
   runs: AutomationRunDto[];
+  /** Periods automation could not run, newest first. */
+  missed?: MissedNoticeDto[];
+  /** Why the intake rules are not in force, when they are not. */
+  intakeProblem?: string | null;
+}
+
+/** An automation a person can start on a Work or PR row. */
+export interface StartOptionDto {
+  id: string;
+  label: string;
 }
 
 /** What a person can ask of a run. */

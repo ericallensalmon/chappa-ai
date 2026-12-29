@@ -59,6 +59,10 @@ export interface SourceError {
 export interface WorkItem {
   /** Stable and unique within the source (ABC-123, owner/repo#12). */
   key: string;
+  /** Changes whenever the item does (an updated stamp, a revision). An
+   *  automation runs once per item version; without one, the app
+   *  fingerprints the title, type, status, labels and last-touched time. */
+  version?: string | null;
   title: string | null;
   type?: string | null;
   status: { label: string; category?: "todo" | "doing" | "done" | null } | null;
@@ -154,6 +158,10 @@ export interface Pr {
   project?: string | null;
   /** As shown to the user (#12, !345). */
   number: string;
+  /** Changes whenever the PR does: its head commit is the natural one. An
+   *  automation runs once per PR version; without one, the app
+   *  fingerprints the title, state, branches and last-touched time. */
+  version?: string | null;
   url: string;
   title: string;
   author: Person;

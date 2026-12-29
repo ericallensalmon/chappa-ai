@@ -182,6 +182,9 @@ export interface NeedsYouInput {
   /** The automation gates, one section per automation run that waits
    *  (`gateSections`). */
   automationGates?: readonly NeedsYouSection[];
+  /** The periods automation could not run, with "Run now" (`missedSection`):
+   *  listed first. */
+  automationMissed?: NeedsYouSection | null;
   /** Opens a settings page a notice points to. */
   openSettings?: (page: NoticeSettingsPage) => void;
 }
@@ -584,6 +587,7 @@ export function buildNeedsYou(input: NeedsYouInput): NeedsYouModel {
     return true;
   };
 
+  if (input.automationMissed?.rows.length) sections.push(input.automationMissed);
   const unloaded = fileProblemsSection(input.fileProblems ?? []);
   if (unloaded) sections.push(unloaded);
   const broker = brokerSection(input.brokerAsks ?? []);

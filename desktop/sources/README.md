@@ -721,6 +721,17 @@ that do not show as themselves are left out of a copied ID or title (the
 confirmation says how many); a link carrying them, or spaces, is not
 copied, and the app says why.
 
+## Item versions
+
+A work item or PR may carry `version`: a short string that changes
+whenever the item does (an updated stamp, a revision number, a PR's head
+commit). Automations start once per item version, so a new version is
+what lets a changed item start a fresh automation run. Without it the app
+uses a fingerprint of the fields that say an item changed: a work item's
+`title`, `type`, `status`, `labels` and `lastTouchedUtc`; a PR's `title`,
+`state`, `sourceBranch`, `targetBranch` and `lastTouchedUtc`. A `version`
+over 200 characters is ignored in favour of the fingerprint.
+
 ## One item, several sources
 
 A work item lives in a tracker, its pull requests on a forge, and its

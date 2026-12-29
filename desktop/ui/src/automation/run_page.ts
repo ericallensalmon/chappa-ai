@@ -16,6 +16,7 @@ import { chipEl, type Subpage } from "../sources/view_common";
 import { visibleText } from "../visible";
 import { elapsedText, openGates, runActions, sendBackTargets, stateChip, visitCount, visitLabel, visitTimeline, whereText } from "./runs_model";
 import type { AutomationRunDto, RunActionDto } from "./runs_types";
+import { canRunNow, delayChip } from "./missed";
 
 export interface RunPageDeps {
   now(): number;
@@ -31,6 +32,9 @@ export interface RunPageDeps {
   openLink(sourceId: string, url: string): Promise<void>;
   /** Open an agent run record in the app's record pane. */
   openRecord(recordId: string): void;
+  /** "Run now" on a run held for its run window or for the person: it
+   *  starts now, still under the limits. */
+  runNow?(run: AutomationRunDto): Promise<void>;
 }
 
 const el = (tag: string, cls: string, text?: string): HTMLElement => {
@@ -159,6 +163,8 @@ export class RunPage implements Subpage {
     add("Item", ...itemBits);
     const chip = stateChip(run);
     add("State", chipEl(chip), ...(run.reason ? [visibleText(run.reason)] : []));
+    const held = delayChip(run);
+    if (held) add("Timing", chipEl(held), ...(held.title ? [held.title] : []));
     if (run.currentStep) add("Step", visitLabel(run, run.currentStep, Math.max(1, visitCount(run, run.currentStep))));
     add("Runs", whereText(run.executor));
     const started = Date.parse(run.startedUtc);
@@ -223,6 +229,10 @@ export class RunPage implements Subpage {
         void this.askConfirmed(`Send the run back to ${stepName(run, to)}?`, "Send back", { kind: "send-back", step: to });
       });
       this.actions.appendChild(pick);
+    }
+    const runNow = this.deps.runNow;
+    if (runNow && canRunNow(run)) {
+      add("run-now", "Run now", "Start this run now, outside its run window; the limits still apply", () => void runNow(run));
     }
     if (can.stop) {
       add("stop", "Stop", "Stop this run (it can be resumed)", () => {

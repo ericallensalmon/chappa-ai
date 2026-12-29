@@ -75,6 +75,7 @@ import {
   shortAge,
   truncate,
   writeFold,
+  type MenuEntry,
   type SourceViewDeps,
   type Subpage,
 } from "./view_common";
@@ -349,6 +350,8 @@ export class PrsView {
   private sort: SortState | null | undefined = undefined;
   private readonly body: HTMLElement;
   private readonly menu: RowMenu;
+  /** The menu opening asked last (an older answer opens nothing). */
+  private menuAsk = 0;
   private readonly copy: CopyMenu;
   private input: PrsViewInput | null = null;
   /** The deps every part of the page uses: panels stack over this view. */
@@ -758,9 +761,23 @@ export class PrsView {
     const input = this.input;
     if (!row || !input) return;
     const targets = prAllTargets(row, input.sources, false);
-    const entries = [{ label: "Open details", run: () => this.openDetails(row.id) }];
+    const entries: MenuEntry[] = [{ label: "Open details", run: () => this.openDetails(row.id) }];
     if (this.canOpenPr(row)) entries.unshift({ label: "Open", run: () => this.deps.openPullRequest!(row.url) });
-    this.menu.toggle(row.id, btn, entries, targets, versionOf(targets, input.versions));
+    const starts = this.deps.automation?.starts;
+    const origin = row.origins[0];
+    // A second click closes the open menu at once.
+    if (!starts || !origin || this.menu.key === row.id) {
+      this.menu.toggle(row.id, btn, entries, targets, versionOf(targets, input.versions));
+      return;
+    }
+    const ask = ++this.menuAsk;
+    void starts("prs", origin.sourceId, origin.key)
+      .catch(() => [])
+      .then((more) => {
+        const now = this.input;
+        if (!now || ask !== this.menuAsk) return;
+        this.menu.toggle(row.id, btn, [...entries, ...more], targets, versionOf(targets, now.versions));
+      });
   }
 
   private paintRow(r: RowRefs, row: PrRow, input: PrsViewInput): void {

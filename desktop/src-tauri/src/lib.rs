@@ -375,6 +375,10 @@ pub fn run() {
             // its loop. After the coordination store and the records, before
             // the control surface that carries agents' step reports.
             automation_engine::install_app(app.handle());
+            // Automation intake: which source items start which automation
+            // (`<config>/automation/intake.yml`), heard from every fresh
+            // Work and PRs payload of a trusted source.
+            automation_engine::intake::install_app(app.handle(), &config_dir);
             // Data safety: what MCP, the control surface and timers deliver
             // to an agent next to data that may be real waits until the
             // stack's block clears; the watcher releases it and tells the
@@ -705,6 +709,10 @@ pub fn run() {
         automation_engine::automation_runs,
         automation_engine::automation_run_action,
         automation_engine::automation_set_stopped,
+        automation_engine::intake::automation_start_options,
+        automation_engine::intake::automation_start,
+        automation_engine::intake::automation_run_now,
+        automation_engine::intake::automation_dismiss_missed,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -934,6 +942,10 @@ pub fn run() {
         automation_engine::automation_runs,
         automation_engine::automation_run_action,
         automation_engine::automation_set_stopped,
+        automation_engine::intake::automation_start_options,
+        automation_engine::intake::automation_start,
+        automation_engine::intake::automation_run_now,
+        automation_engine::intake::automation_dismiss_missed,
     ]);
 
     let app = builder
@@ -958,6 +970,11 @@ pub fn run() {
             // Every open run is `stopped` NOW, before the actors go: a clean
             // quit must not read as a crash at the next launch.
             app_handle.state::<Records>().stop_open_runs(&registry);
+            // A clean exit, so the time until the next start reads as the
+            // app closed rather than stopped.
+            app_handle
+                .state::<automation_engine::Engine>()
+                .mark_clean_exit();
             // Pollers end before their processes are killed, so the exit does
             // not read as a crash of every source.
             app_handle.state::<Sources>().shutdown();

@@ -9,6 +9,10 @@ import type { RunLink } from "./runs_model";
 export interface AutomationRowLinks {
   find(view: "work" | "prs", refs: readonly { sourceId: string; key: string }[]): RunLink | null;
   open(runId: string): void;
+  /** The row menu's "Start automation" entries for the row `key` of the
+   *  source `sourceId`: one per automation that can start on it (none
+   *  while the engine offers none). */
+  starts?(view: "work" | "prs", sourceId: string, key: string): Promise<{ label: string; title?: string; run(): void }[]>;
 }
 
 export const AUTOMATION_CHIP_CLASS = "chappa-auto-chip";

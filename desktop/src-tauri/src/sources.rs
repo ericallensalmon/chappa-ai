@@ -1347,7 +1347,22 @@ struct Inner {
     served: BTreeMap<PathBuf, (String, String)>,
     /// The app's own notices (no source, no view of their own).
     app_notices: NoticeSet,
+    /// Who hears each fresh Work or PRs payload of a trusted source.
+    payload_listener: Option<PayloadListener>,
 }
+
+/// A fresh Work or PRs payload of a trusted source, as a listener hears it.
+#[derive(Debug, Clone)]
+pub struct Heard {
+    pub source_id: String,
+    /// The id the source's manifest gives itself.
+    pub manifest_id: String,
+    pub view: String,
+    pub payload: Value,
+}
+
+/// Called outside every lock of the sources, on the source's poll thread.
+pub type PayloadListener = Arc<dyn Fn(&Heard) + Send + Sync>;
 
 /// The managed state. Cheap to clone (an `Arc`); worker threads hold one.
 #[derive(Clone)]
@@ -1370,6 +1385,7 @@ impl Default for Sources {
                     previews: BTreeMap::new(),
                     served: BTreeMap::new(),
                     app_notices: NoticeSet::default(),
+                    payload_listener: None,
                 }),
                 Condvar::new(),
             )),
@@ -1507,6 +1523,35 @@ impl Sources {
                 log::warn!("[sources] attached source not started: {e}");
             }
         }
+    }
+
+    /// Hear every fresh Work and PRs payload of a trusted source from now
+    /// on.
+    pub fn set_payload_listener(&self, listener: PayloadListener) {
+        self.lock().payload_listener = Some(listener);
+    }
+
+    /// The `view` row `key` that the trusted source `source_id` itself
+    /// lists (a work item that adds to no other source's, or a pull
+    /// request by `forge:repo:number`), as last received, with the id its
+    /// manifest gives itself.
+    pub fn owned_item(
+        &self,
+        source_id: &str,
+        view: &str,
+        key: &str,
+    ) -> Result<(String, Value), String> {
+        let inner = self.lock();
+        let state = Self::trusted_state(&inner, source_id)?;
+        let manifest = state.manifest.as_ref().expect("trusted implies a manifest");
+        let payload = state
+            .views
+            .get(view)
+            .and_then(|v| v.payload.as_ref())
+            .ok_or_else(|| format!("source {} has no `{view}` view yet", state.id))?;
+        let row = actions::owned_row(payload, view, key)
+            .ok_or_else(|| format!("source {} lists no `{key}` of its own", state.id))?;
+        Ok((manifest.id.clone(), row.clone()))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -2884,6 +2929,7 @@ impl Sources {
         let mut notices_changed = false;
         let source_id = {
             let mut inner = self.lock();
+            let listener = inner.payload_listener.clone();
             let Some(state) = inner.sources.get_mut(key) else {
                 return true;
             };
@@ -2958,6 +3004,19 @@ impl Sources {
                     }
                 }
             }
+            // A trusted source's own items, fresh: what automation intake
+            // reads. Heard after the lock is let go.
+            let heard = listener
+                .filter(|_| fresh && state.trusted && (view == "work" || view == "prs"))
+                .and_then(|l| {
+                    let heard = Heard {
+                        source_id: state.id.clone(),
+                        manifest_id: state.manifest.as_ref()?.id.clone(),
+                        view: view.to_owned(),
+                        payload: state.views.get(view)?.payload.clone()?,
+                    };
+                    Some((l, heard))
+                });
             let id = state.id.clone();
             if let (Some(verdict), Some(store)) = (verdict, inner.verdicts.as_mut()) {
                 if let Err(e) = store.put(&id, verdict) {
@@ -2966,11 +3025,14 @@ impl Sources {
             }
             let start_sender =
                 fresh && view == "work" && Self::queue_owner_updates(&mut inner, key);
-            (id, start_sender)
+            (id, start_sender, heard)
         };
-        let (source_id, start_sender) = source_id;
+        let (source_id, start_sender, heard) = source_id;
         if start_sender {
             self.spawn_owner_sender();
+        }
+        if let Some((listener, heard)) = heard {
+            listener(&heard);
         }
         self.emit(json!({"event": "view", "source_id": source_id, "view": view}));
         if notices_changed {

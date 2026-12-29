@@ -11,8 +11,11 @@
 
 import { ViewFrame, chipEl, columnsHead, groupHead, placeAt, readFold, rowClickOpens, truncate, writeFold } from "../sources/view_common";
 import { bindListKeys } from "./list_keys";
+import { missedText } from "./missed";
 import { RunPage, type RunPageDeps } from "./run_page";
 import { buildRunsModel, loadedRuns, loadedStopped, type RunRow, type RunsLoad } from "./runs_model";
+import type { MissedNoticeDto } from "./runs_types";
+import { visibleText } from "../visible";
 
 export interface AutomationViewDeps extends RunPageDeps {
   /** The page's back arrow or Escape, with no run page open. */
@@ -21,6 +24,11 @@ export interface AutomationViewDeps extends RunPageDeps {
   refresh(): Promise<void>;
   /** The stop switch, after the person confirmed turning it on. */
   setStopped(stopped: boolean): Promise<void>;
+  /** "Run now" on a missed-time notice: every run it lists that is still
+   *  held starts now, under the limits. */
+  runNowMissed?(gap: number): Promise<void>;
+  /** Dismiss a missed-time notice. */
+  dismissMissed?(gap: number): Promise<void>;
 }
 
 export const AUTOMATION_COLUMNS = ["ITEM", "STEPS", "STEP", "STATE", "RUNS", "TIME"];
@@ -60,6 +68,10 @@ const CSS = `
 .chappa-auto-visit-lines{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere;}
 .chappa-auto-findings{margin:2px 0 0;padding:0 0 0 16px;font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text);}
 .chappa-auto-finding{margin:1px 0;}
+.chappa-auto-missed{display:flex;flex-direction:column;gap:6px;margin:0 0 10px;}
+.chappa-auto-missed:empty{display:none;}
+.chappa-auto-missed-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border:1px solid var(--ui-warn-border);border-radius:var(--ui-radius-md);background:var(--ui-warn-bg);font:var(--ui-size-small) var(--ui-font-sans);color:var(--ui-text-strong);}
+.chappa-auto-missed-text{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;}
 `;
 
 let stylesInjected = false;
@@ -104,6 +116,9 @@ export class AutomationView {
   private readonly stopBtn: HTMLButtonElement;
   private readonly filterBtn: HTMLButtonElement;
   private readonly counts: HTMLElement;
+  /** The missed-time notices, above the list. */
+  private readonly missed: HTMLElement;
+  private missedSig = "";
   private load: RunsLoad = { status: "loading" };
   private readonly unbindKeys: () => void;
 
@@ -131,6 +146,9 @@ export class AutomationView {
     });
     head.append(this.stopBtn, this.counts, this.filterBtn);
     this.frame.headerSlot.appendChild(head);
+    this.missed = div("chappa-auto-missed");
+    this.missed.setAttribute("role", "status");
+    this.frame.content.appendChild(this.missed);
     this.list = div("chappa-dt");
     this.list.setAttribute("role", "table");
     this.list.appendChild(columnsHead(AUTOMATION_COLUMNS));
@@ -229,12 +247,16 @@ export class AutomationView {
     const data = { stopped, runs };
     const model = buildRunsModel(data, { waitingOnly: this.waitingOnly, now });
     const asOf = load.status === "ready" ? load.asOf : load.status === "error" ? load.asOf : null;
+    const loaded = load.status === "ready" ? load.data : load.status === "error" ? load.data : null;
+    const errors = load.status === "error" ? [`Could not read the automation runs: ${load.message}`] : [];
+    if (loaded?.intakeProblem) errors.push(visibleText(loaded.intakeProblem));
+    this.paintMissed(loaded?.missed ?? []);
     this.frame.paintStatus(
       {
         asOf: asOf === null ? null : new Date(asOf).toISOString(),
         refreshing: false,
         notices: stopped ? ["Automations are stopped: no new step starts until you allow runs again."] : [],
-        errors: load.status === "error" ? [`Could not read the automation runs: ${load.message}`] : [],
+        errors,
       },
       [],
       now,
@@ -272,6 +294,45 @@ export class AutomationView {
 
     // The page on top follows its run (or says it is gone).
     for (const p of this.frame.subpages) if (p instanceof RunPage) p.update(runs.find((r) => r.id === p.runId) ?? null);
+  }
+
+  /** One line per missed-time notice, with "Run now" while it still holds
+   *  runs and a dismissal either way. */
+  private paintMissed(notices: readonly MissedNoticeDto[]): void {
+    const sig = JSON.stringify(notices);
+    if (sig === this.missedSig) return;
+    this.missedSig = sig;
+    this.missed.textContent = "";
+    for (const n of notices) {
+      const row = div("chappa-auto-missed-row");
+      row.dataset.gap = String(n.gap);
+      const text = document.createElement("span");
+      text.className = "chappa-auto-missed-text";
+      text.textContent = missedText(n);
+      row.appendChild(text);
+      const runNow = this.deps.runNowMissed;
+      if (n.held.length > 0 && runNow) {
+        row.appendChild(this.missedButton("Run now", `Start the ${n.held.length === 1 ? "run" : `${n.held.length} runs`} it held now, outside their run windows; the limits still apply`, () => runNow(n.gap)));
+      }
+      const dismiss = this.deps.dismissMissed;
+      if (dismiss) row.appendChild(this.missedButton("Dismiss", "Hide this notice", () => dismiss(n.gap)));
+      this.missed.appendChild(row);
+    }
+  }
+
+  private missedButton(label: string, title: string, run: () => Promise<void>): HTMLButtonElement {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chappa-sv-action";
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener("click", () => {
+      b.disabled = true;
+      void run().finally(() => {
+        b.disabled = false;
+      });
+    });
+    return b;
   }
 
   private groupRefs(id: string): GroupRefs {

@@ -736,3 +736,246 @@ pub fn mark_started(tx: &Transaction<'_>, now: i64) -> Result<()> {
     )?;
     Ok(())
 }
+
+// ---- intake, heartbeat, gaps, drafts -----------------------------------------------
+
+/// Every run of `automation_id` for the item `item`, oldest first. A pull
+/// request is the same item whichever source listed it, so it is matched
+/// by its key alone; a work item by its source and key.
+pub fn runs_of_item(
+    tx: &Transaction<'_>,
+    automation_id: &str,
+    item: &ItemRef,
+) -> Result<Vec<RunRow>> {
+    let rows = if item.kind == "pr" {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {RUN_COLS} FROM automation_runs WHERE automation_id = ?1 \
+             AND item_kind = 'pr' AND item_key = ?2 ORDER BY created_at, id"
+        ))?;
+        let found = stmt
+            .query_map(params![automation_id, item.key], run_from)?
+            .collect::<rusqlite::Result<Vec<_>>>();
+        found?
+    } else {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {RUN_COLS} FROM automation_runs WHERE automation_id = ?1 \
+             AND item_kind = ?2 AND item_key = ?3 AND item_source = ?4 ORDER BY created_at, id"
+        ))?;
+        let found = stmt
+            .query_map(
+                params![automation_id, item.kind, item.key, item.source_id],
+                run_from,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>();
+        found?
+    };
+    Ok(rows)
+}
+
+/// The most recent runs whose steps were handed to a delegate, newest
+/// first, at most `limit`.
+pub fn delegated_runs(tx: &Transaction<'_>, limit: usize) -> Result<Vec<RunRow>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {RUN_COLS} FROM automation_runs WHERE executor LIKE 'delegate:%' \
+         ORDER BY created_at DESC, id DESC LIMIT ?1"
+    ))?;
+    let rows = stmt
+        .query_map(params![limit as i64], run_from)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The engine's last heartbeat and its last clean exit.
+pub fn heartbeat(tx: &Transaction<'_>) -> Result<(Option<i64>, Option<i64>)> {
+    ensure_engine_row(tx)?;
+    Ok(tx.query_row(
+        "SELECT heartbeat_at, clean_exit_at FROM automation_engine WHERE id = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+pub fn set_heartbeat(tx: &Transaction<'_>, now: i64) -> Result<()> {
+    ensure_engine_row(tx)?;
+    tx.execute(
+        "UPDATE automation_engine SET heartbeat_at = ?1 WHERE id = 1",
+        params![now],
+    )?;
+    Ok(())
+}
+
+/// Note a clean exit now (and beat with it).
+pub fn set_clean_exit(tx: &Transaction<'_>, now: i64) -> Result<()> {
+    ensure_engine_row(tx)?;
+    tx.execute(
+        "UPDATE automation_engine SET clean_exit_at = ?1, heartbeat_at = ?1 WHERE id = 1",
+        params![now],
+    )?;
+    Ok(())
+}
+
+/// A period the engine could not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapRow {
+    pub id: i64,
+    pub start_at: i64,
+    pub end_at: i64,
+    /// `closed` (the app exited cleanly), `stopped` (it ended without
+    /// exiting: a crash, a power loss), `slept` (the app was open and the
+    /// machine slept).
+    pub cause: String,
+    pub recorded_at: i64,
+    /// When the person dismissed its notice (or ran what it held).
+    pub noticed_at: Option<i64>,
+}
+
+pub fn insert_gap(
+    tx: &Transaction<'_>,
+    start: i64,
+    end: i64,
+    cause: &str,
+    now: i64,
+) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO automation_gaps (start_at, end_at, cause, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+        params![start, end, cause, now],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// The gaps whose notice is not dismissed, newest first, at most `limit`.
+pub fn open_gaps(tx: &Transaction<'_>, limit: usize) -> Result<Vec<GapRow>> {
+    let mut stmt = tx.prepare(
+        "SELECT id, start_at, end_at, cause, recorded_at, noticed_at FROM automation_gaps \
+         WHERE noticed_at IS NULL ORDER BY start_at DESC, id DESC LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![limit as i64], |r| {
+            Ok(GapRow {
+                id: r.get(0)?,
+                start_at: r.get(1)?,
+                end_at: r.get(2)?,
+                cause: r.get(3)?,
+                recorded_at: r.get(4)?,
+                noticed_at: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Dismiss gap `id`'s notice.
+pub fn notice_gap(tx: &Transaction<'_>, id: i64, now: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE automation_gaps SET noticed_at = ?2 WHERE id = ?1 AND noticed_at IS NULL",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+/// Draft statuses.
+pub const DRAFT_PENDING: &str = "pending";
+pub const DRAFT_EDITED: &str = "edited";
+pub const DRAFT_POSTED: &str = "posted";
+pub const DRAFT_DISCARDED: &str = "discarded";
+pub const DRAFT_STALE: &str = "stale";
+
+/// One draft a run left for a person.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftRow {
+    pub id: i64,
+    pub run_id: String,
+    pub visit_id: Option<i64>,
+    pub kind: String,
+    /// The item version the draft was made against.
+    pub item_version: Option<String>,
+    pub status: String,
+    pub target: Option<String>,
+    pub title: Option<String>,
+    pub body: String,
+    pub payload: Value,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A draft about to be written.
+#[derive(Debug, Clone, Default)]
+pub struct NewDraft<'a> {
+    pub run_id: &'a str,
+    pub visit_id: Option<i64>,
+    pub kind: &'a str,
+    pub item_version: Option<&'a str>,
+    pub target: Option<&'a str>,
+    pub title: Option<&'a str>,
+    pub body: &'a str,
+}
+
+pub fn insert_draft(tx: &Transaction<'_>, d: &NewDraft<'_>, now: i64) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO automation_drafts (run_id, visit_id, kind, item_version, status, target, title, \
+         body, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            d.run_id,
+            d.visit_id,
+            d.kind,
+            d.item_version,
+            DRAFT_PENDING,
+            d.target,
+            d.title,
+            d.body,
+            now
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+const DRAFT_COLS: &str = "id, run_id, visit_id, kind, item_version, status, target, title, body, \
+    payload, created_at, updated_at";
+
+fn draft_from(r: &Row<'_>) -> rusqlite::Result<DraftRow> {
+    Ok(DraftRow {
+        id: r.get(0)?,
+        run_id: r.get(1)?,
+        visit_id: r.get(2)?,
+        kind: r.get(3)?,
+        item_version: r.get(4)?,
+        status: r.get(5)?,
+        target: r.get(6)?,
+        title: r.get(7)?,
+        body: r.get(8)?,
+        payload: json_col(r.get(9)?).unwrap_or_else(|| Value::Object(Default::default())),
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
+}
+
+pub fn load_draft(tx: &Transaction<'_>, id: i64) -> Result<Option<DraftRow>> {
+    Ok(tx
+        .query_row(
+            &format!("SELECT {DRAFT_COLS} FROM automation_drafts WHERE id = ?1"),
+            params![id],
+            draft_from,
+        )
+        .optional()?)
+}
+
+/// Mark every draft of `run_id` still waiting to be posted (`pending` or
+/// `edited`) stale; answers how many.
+pub fn stale_drafts_of(tx: &Transaction<'_>, run_id: &str, now: i64) -> Result<usize> {
+    Ok(tx.execute(
+        "UPDATE automation_drafts SET status = ?2, updated_at = ?3 \
+         WHERE run_id = ?1 AND status IN (?4, ?5)",
+        params![run_id, DRAFT_STALE, now, DRAFT_PENDING, DRAFT_EDITED],
+    )?)
+}
+
+/// How many drafts of `run_id` still wait for a person (pending, edited or
+/// stale).
+pub fn open_drafts_of(tx: &Transaction<'_>, run_id: &str) -> Result<usize> {
+    let n: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM automation_drafts WHERE run_id = ?1 AND status IN (?2, ?3, ?4)",
+        params![run_id, DRAFT_PENDING, DRAFT_EDITED, DRAFT_STALE],
+        |r| r.get(0),
+    )?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
