@@ -1549,6 +1549,9 @@ agent_steps_launch_the_tools_the_approval_maps_their_roles_to
 an_untrusted_project_folder_holds_the_step_in_needs_you_and_asks_nothing_of_its_stack
 a_project_folder_changed_after_it_was_trusted_holds_the_step_again
 a_trusted_project_folder_goes_on_to_its_workspace_without_asking
+# Its calls to the stack are made as the automation run, never in the
+# person's name, and each is in the run's audit.
+the_stack_is_asked_as_the_automation_run_never_as_the_person
 
 [ui]
 # The automation diagram (what a person reads before approving an

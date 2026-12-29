@@ -8,9 +8,11 @@
 //! Start work and Add buttons on a Work row send, with every check those
 //! apply: the action must be one the stack's trusted manifest offers on
 //! that row, a mutating call goes only to a stack whose definition is the
-//! trusted one, and the runner checks again. The calls are made as the
-//! person (who approved the automation with its steps), confirmed, exactly
-//! as their click would be.
+//! trusted one, and the runner checks again. The calls are confirmed, as a
+//! click on those buttons is, but made as the automation run
+//! (`automation:<run id>`), never as the person: approving an automation
+//! lets it run, it does not let it act in the person's name. Each call is
+//! written to the automation audit with its run, step and visit.
 //!
 //! Before anything is asked, the project's folder must be trusted as it is
 //! on disk now ([`crate::projects::Projects::content_trust_refusal`]). An
@@ -31,7 +33,8 @@ use serde_json::Value;
 
 use crate::automation_engine::{RunPlace, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner};
 use crate::automation_runs::{self as runs, ItemRef};
-use crate::coordination::Coordination;
+use crate::coordination::{now_ms, Coordination};
+use crate::sources::CallActor;
 
 /// The step's `run`, after `builtin:`.
 pub const BUILTIN: &str = "ensure-project-and-worktree";
@@ -101,10 +104,19 @@ pub trait ItemWorkspaces: Send + Sync {
     fn trust_refusal(&self, stack: &StackRef) -> Option<String>;
     /// The item's workspace there, `None` when it has none.
     fn workspace(&self, stack: &StackRef, item: &ItemRef) -> Result<Option<Workspace>, String>;
-    /// Create the item's workspace; returns once it shows or failed.
-    fn start_work(&self, stack: &StackRef, item: &ItemRef) -> Result<(), String>;
-    /// Add the worktree of `repo`; returns once it shows or failed.
-    fn add_repo(&self, stack: &StackRef, item: &ItemRef, repo: &str) -> Result<Added, String>;
+    /// Create the item's workspace, telling the stack `actor` asked;
+    /// returns once it shows or failed.
+    fn start_work(&self, stack: &StackRef, item: &ItemRef, actor: &CallActor)
+        -> Result<(), String>;
+    /// Add the worktree of `repo`, telling the stack `actor` asked;
+    /// returns once it shows or failed.
+    fn add_repo(
+        &self,
+        stack: &StackRef,
+        item: &ItemRef,
+        repo: &str,
+        actor: &CallActor,
+    ) -> Result<Added, String>;
 }
 
 /// The repository the step works on, or why it cannot tell.
@@ -189,6 +201,7 @@ fn place(stack: &StackRef, w: &Worktree) -> ScriptOutcome {
 /// forge's `owner/name`); `item_repo` is the item's `item.repo` fact.
 pub fn prepare(
     w: &dyn ItemWorkspaces,
+    actor: &CallActor,
     item: &ItemRef,
     item_repo: Option<&str>,
     values: &BTreeMap<String, String>,
@@ -236,7 +249,7 @@ pub fn prepare(
     let ws = match w.workspace(&stack, item) {
         Ok(Some(ws)) => ws,
         Ok(None) => {
-            if let Err(why) = w.start_work(&stack, item) {
+            if let Err(why) = w.start_work(&stack, item, actor) {
                 return ScriptOutcome::Failed(format!("Start work on {key} did not finish: {why}"));
             }
             match w.workspace(&stack, item) {
@@ -261,7 +274,7 @@ pub fn prepare(
     if let Some(wt) = ws.worktree(&repo) {
         return place(&stack, wt);
     }
-    match w.add_repo(&stack, item, &repo) {
+    match w.add_repo(&stack, item, &repo, actor) {
         Ok(Added::Done) => {}
         Ok(Added::NeedsChoice(ask)) => return ScriptOutcome::NeedsPerson(ask),
         Err(why) => {
@@ -532,28 +545,43 @@ impl ItemWorkspaces for AppWorkspaces {
         Ok(workspace_in(&payload, &owner.manifest_id, &item.key))
     }
 
-    fn start_work(&self, stack: &StackRef, item: &ItemRef) -> Result<(), String> {
+    fn start_work(
+        &self,
+        stack: &StackRef,
+        item: &ItemRef,
+        actor: &CallActor,
+    ) -> Result<(), String> {
         let owner = self.owner(item)?;
-        let outcome = crate::source_actions::run_item_action(
+        let outcome = crate::source_actions::run_item_action_with_as(
             &self.deps,
+            actor,
             &stack.source_id,
             "work",
             &owner.id,
             &item.key,
             START_WORK,
-            true,
-            None,
+            crate::source_actions::Answers {
+                confirmed: true,
+                ..crate::source_actions::Answers::default()
+            },
         )?;
         self.finish(&stack.source_id, outcome)?;
         self.wait_until(stack, item, |_| true)
     }
 
-    fn add_repo(&self, stack: &StackRef, item: &ItemRef, repo: &str) -> Result<Added, String> {
+    fn add_repo(
+        &self,
+        stack: &StackRef,
+        item: &ItemRef,
+        repo: &str,
+        actor: &CallActor,
+    ) -> Result<Added, String> {
         let id = format!("{ADD_REPO_PREFIX}{repo}");
         // The question the person's Add shows first, asked the same way; a
         // run only goes through after it, as theirs does.
-        let shown = crate::source_actions::preview_action(
+        let shown = crate::source_actions::preview_action_as(
             &self.deps,
+            actor,
             &stack.source_id,
             "work",
             Some(&item.key),
@@ -566,8 +594,9 @@ impl ItemWorkspaces for AppWorkspaces {
                 item.key, stack.project
             )));
         }
-        let outcome = crate::source_actions::run_action_with(
+        let outcome = crate::source_actions::run_action_with_as(
             &self.deps,
+            actor,
             &stack.source_id,
             "work",
             Some(&item.key),
@@ -631,7 +660,117 @@ fn visit(store: &Coordination, w: &dyn ItemWorkspaces, job: &ScriptJob) -> Scrip
         .get("item.repo")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    prepare(w, &run.item, item_repo.as_deref(), &job.values)
+    // The step acts as itself: the stack and its records see the
+    // automation run, never the person who approved the automation.
+    let actor = CallActor::Automation(job.run_id.clone());
+    let audited = Audited {
+        inner: w,
+        store,
+        job,
+    };
+    prepare(
+        &audited,
+        &actor,
+        &run.item,
+        item_repo.as_deref(),
+        &job.values,
+    )
+}
+
+/// The step's calls that change something in a stack, each written to the
+/// automation audit with its run, step and visit before it is sent and
+/// again with how it ended.
+struct Audited<'a> {
+    inner: &'a dyn ItemWorkspaces,
+    store: &'a Coordination,
+    job: &'a ScriptJob,
+}
+
+impl Audited<'_> {
+    fn record(&self, action: &str, actor: &CallActor, detail: Value) {
+        let who = actor.header_value();
+        let written = self.store.with_tx(|tx| {
+            runs::audit(
+                tx,
+                &runs::Audit {
+                    run_id: Some(&self.job.run_id),
+                    visit_id: Some(self.job.visit_id),
+                    step: Some(&self.job.step),
+                    action,
+                    actor: &who,
+                    detail: Some(detail),
+                    ..runs::Audit::default()
+                },
+                now_ms(),
+            )
+        });
+        if let Err(e) = written {
+            log::error!("[automation] could not write the audit of a stack call: {e}");
+        }
+    }
+
+    fn call<T>(
+        &self,
+        stack: &StackRef,
+        what: &str,
+        actor: &CallActor,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let asked = serde_json::json!({
+            "call": what,
+            "source": stack.source_id,
+            "project": stack.project_id,
+        });
+        self.record("stack-call", actor, asked.clone());
+        let result = f();
+        let mut ended = asked;
+        match &result {
+            Ok(_) => ended["outcome"] = Value::from("done"),
+            Err(why) => {
+                ended["outcome"] = Value::from("failed");
+                ended["error"] = Value::from(why.as_str());
+            }
+        }
+        self.record("stack-call-ended", actor, ended);
+        result
+    }
+}
+
+impl ItemWorkspaces for Audited<'_> {
+    fn stacks_for(&self, item: &ItemRef) -> Result<Vec<StackRef>, String> {
+        self.inner.stacks_for(item)
+    }
+
+    fn trust_refusal(&self, stack: &StackRef) -> Option<String> {
+        self.inner.trust_refusal(stack)
+    }
+
+    fn workspace(&self, stack: &StackRef, item: &ItemRef) -> Result<Option<Workspace>, String> {
+        self.inner.workspace(stack, item)
+    }
+
+    fn start_work(
+        &self,
+        stack: &StackRef,
+        item: &ItemRef,
+        actor: &CallActor,
+    ) -> Result<(), String> {
+        self.call(stack, START_WORK, actor, || {
+            self.inner.start_work(stack, item, actor)
+        })
+    }
+
+    fn add_repo(
+        &self,
+        stack: &StackRef,
+        item: &ItemRef,
+        repo: &str,
+        actor: &CallActor,
+    ) -> Result<Added, String> {
+        self.call(stack, &format!("{ADD_REPO_PREFIX}{repo}"), actor, || {
+            self.inner.add_repo(stack, item, repo, actor)
+        })
+    }
 }
 
 /// The app's script runner: this step over the app's sources and

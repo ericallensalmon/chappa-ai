@@ -19,6 +19,7 @@ use app_lib::automation_project::{
 use app_lib::automation_runs::ItemRef;
 use app_lib::coordination::Coordination;
 use app_lib::projects::Projects;
+use app_lib::sources::CallActor;
 use app_lib::stack_trust::trust_hash_on_disk;
 use automation::facts::{FactValue, Facts};
 use automation::model::Trigger;
@@ -108,6 +109,8 @@ impl AgentLauncher for Agents {
 struct StackState {
     workspace: Option<Workspace>,
     starts: usize,
+    /// Who each Start work and Add said it was, in order.
+    actors: Vec<CallActor>,
     adds: usize,
 }
 
@@ -147,9 +150,10 @@ impl ItemWorkspaces for Stack {
         Ok(self.state.lock().unwrap().workspace.clone())
     }
 
-    fn start_work(&self, _: &StackRef, _: &ItemRef) -> Result<(), String> {
+    fn start_work(&self, _: &StackRef, _: &ItemRef, actor: &CallActor) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
         s.starts += 1;
+        s.actors.push(actor.clone());
         s.workspace.get_or_insert_with(|| Workspace {
             worktrees: Vec::new(),
             addable: vec!["api".into()],
@@ -157,10 +161,17 @@ impl ItemWorkspaces for Stack {
         Ok(())
     }
 
-    fn add_repo(&self, _: &StackRef, _: &ItemRef, repo: &str) -> Result<Added, String> {
+    fn add_repo(
+        &self,
+        _: &StackRef,
+        _: &ItemRef,
+        repo: &str,
+        actor: &CallActor,
+    ) -> Result<Added, String> {
         let path = self.worktree();
         let mut s = self.state.lock().unwrap();
         s.adds += 1;
+        s.actors.push(actor.clone());
         let ws = s.workspace.as_mut().ok_or("no workspace")?;
         ws.addable.retain(|r| r != repo);
         ws.worktrees.push(Worktree {
@@ -328,7 +339,13 @@ fn preparing_an_item_again_creates_nothing_and_lands_in_the_same_worktree() {
     assert_eq!(s.launches()[1], first[0], "the same project and worktree");
 
     // And the step on its own, straight over the prepared item.
-    let again = prepare(&*s.stack, &item(), Some("acme/api"), &BTreeMap::new());
+    let again = prepare(
+        &*s.stack,
+        &CallActor::Automation("direct".into()),
+        &item(),
+        Some("acme/api"),
+        &BTreeMap::new(),
+    );
     assert_eq!(
         again,
         ScriptOutcome::WorksIn(RunPlace {
@@ -418,12 +435,16 @@ impl ItemWorkspaces for Fixed {
     fn workspace(&self, _: &StackRef, _: &ItemRef) -> Result<Option<Workspace>, String> {
         Ok(self.workspace.clone())
     }
-    fn start_work(&self, _: &StackRef, _: &ItemRef) -> Result<(), String> {
+    fn start_work(&self, _: &StackRef, _: &ItemRef, _: &CallActor) -> Result<(), String> {
         Err("not here".into())
     }
-    fn add_repo(&self, _: &StackRef, _: &ItemRef, _: &str) -> Result<Added, String> {
+    fn add_repo(&self, _: &StackRef, _: &ItemRef, _: &str, _: &CallActor) -> Result<Added, String> {
         Ok(self.add.clone())
     }
+}
+
+fn bot() -> CallActor {
+    CallActor::Automation("run".into())
 }
 
 fn stack(name: &str, id: u32) -> StackRef {
@@ -441,8 +462,13 @@ fn the_step_asks_the_person_when_it_cannot_tell_where_to_work() {
         worktrees: Vec::new(),
         addable: vec!["api".into(), "web".into()],
     };
-    let ask = |f: &Fixed, values: &BTreeMap<String, String>| match prepare(f, &item(), None, values)
-    {
+    let ask = |f: &Fixed, values: &BTreeMap<String, String>| match prepare(
+        f,
+        &bot(),
+        &item(),
+        None,
+        values,
+    ) {
         ScriptOutcome::NeedsPerson(a) => a,
         other => panic!("{other:?}"),
     };
@@ -475,7 +501,32 @@ fn the_step_asks_the_person_when_it_cannot_tell_where_to_work() {
         ("repo".to_owned(), "nope".to_owned()),
     ]);
     assert!(matches!(
-        prepare(&f, &item(), None, &pick_nope),
+        prepare(&f, &bot(), &item(), None, &pick_nope),
         ScriptOutcome::Unavailable(_)
     ));
+}
+
+#[test]
+fn the_stack_is_asked_as_the_automation_run_never_as_the_person() {
+    let s = stage(true);
+    let id = s.start();
+    s.until(&id, |r| planning(r) && !s.launches().is_empty());
+    // Start work and Add, each told it was this run.
+    let seen = s.stack.state.lock().unwrap().actors.clone();
+    let me = CallActor::Automation(id.clone());
+    assert_eq!(seen, vec![me.clone(), me.clone()]);
+    assert!(seen.iter().all(|a| !matches!(a, CallActor::Human(_))));
+    assert_eq!(me.header_value(), format!("automation:{id}"));
+    // And the run's audit holds each call, before and after, as the run,
+    // on the step that made it.
+    let audit = s.engine.audit_of(&id).unwrap();
+    let calls: Vec<_> = audit
+        .iter()
+        .filter(|(action, _, _)| action.starts_with("stack-call"))
+        .collect();
+    assert_eq!(calls.len(), 4, "{audit:?}");
+    for (_, actor, step) in calls {
+        assert_eq!(actor, &format!("automation:{id}"));
+        assert_eq!(step.as_deref(), Some("project"));
+    }
 }
