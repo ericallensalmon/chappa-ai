@@ -807,9 +807,9 @@ fn automation_calls_to_a_service_stop_at_its_hourly_request_budget() {
     assert!(err.contains("request budget"), "{err}");
     // Another service has its own.
     budget.take("forgejo", t0 + 10).unwrap();
-    // An hour after the first call, one more is allowed.
+    // An hour after the first call, one more is allowed, and then no more.
     budget.take("github", t0 + 3_600_000).unwrap();
-    assert!(budget.take("github", t0 + 3_600_001).is_err());
+    assert!(budget.take("github", t0 + 3_600_000).is_err());
 }
 
 // ---- the audit trail --------------------------------------------------------------------
