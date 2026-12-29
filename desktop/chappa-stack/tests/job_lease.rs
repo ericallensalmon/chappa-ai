@@ -236,9 +236,14 @@ fn a_cancel_stops_the_running_step_ends_the_job_cancelled_and_frees_the_instance
         .as_str()
         .unwrap()
         .starts_with("Cancelling local: bring up"));
+    // The step stops as soon as it sees the cancel, so the job may already
+    // have ended by the time the environment is read. While it is still
+    // active it must show as cancelling, with Cancel disabled.
     let (_, env) = get(&src, "/api/environment");
-    assert_eq!(env["job"]["active"]["cancelling"], true);
-    assert!(action(&env, "cancel-job")["disabled"].is_string());
+    if !env["job"]["active"].is_null() {
+        assert_eq!(env["job"]["active"]["cancelling"], true, "{env}");
+        assert!(action(&env, "cancel-job")["disabled"].is_string());
+    }
 
     assert_eq!(runner.join().unwrap(), EXIT_CANCELLED);
     let rec = JobRecord::load(&p.work(), &id).unwrap().unwrap();
