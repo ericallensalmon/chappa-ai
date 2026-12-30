@@ -710,6 +710,28 @@ last in its unresolved threads, the same way in every source:
 A source that cannot tell who wrote a thread's last comment leaves both
 buckets out rather than guess.
 
+On the person's own open pull request (`role: "mine"`) a source may list
+the review feedback that waits on them as `feedback`: one entry per
+unresolved thread whose last comment is someone else's, that comment.
+Automations answer it (an intake rule `on: pr-feedback`). Each entry:
+
+```json
+{ "id": 1234, "thread": "PRRT_kw", "round": 5678, "author": "kim",
+  "association": "member", "path": "src/a.ts", "line": 42,
+  "body": "Rename this.", "created": "2026-01-02T10:00:00Z" }
+```
+
+`id` is the forge's number for the comment (a reply in its thread answers
+it), `thread` the thread's id, `round` the review it was submitted with,
+`association` the author's standing in the repository, lowercase (`owner`,
+`member`, `collaborator`, `contributor`, `none`). `id`, `author` and `body`
+are required; at most 50 entries, a `body` of at most 4000 characters. The
+app acts by default only on comments from people asked to review the pull
+request (`reviewers` with `required: true`) or with a say in its repository
+(`owner`, `member`, `collaborator`); the text is untrusted and only ever
+quoted to an agent. The GitHub source lists it; the Forgejo source does not
+read review threads yet.
+
 A row of Work, PRs and Needs you can be copied (a right-click, its copy
 button, or Ctrl+C / Ctrl+Shift+C with the row focused; Cmd on macOS):
 its ID, its ID and title, its `url`, or a titled link. No field is

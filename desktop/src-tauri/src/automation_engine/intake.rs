@@ -12,7 +12,7 @@
 //! ```yaml
 //! intake:                      # first rule per automation that takes the item wins
 //!   - automation: review-queue
-//!     on: pr                   # work-item | pr
+//!     on: pr                   # work-item | pr | pr-feedback
 //!     source: github           # optional: a source's id
 //!     when: { pr.role: reviewing }
 //! automations:                 # optional, per automation
@@ -23,7 +23,10 @@
 //!
 //! An item that no rule takes starts nothing. An automation still runs only
 //! once it is approved, and only from an entry of its own that takes the
-//! item.
+//! item. An automation that posts a review (`builtin:post-review`) never
+//! starts on the person's own pull request (`pr.role: mine`): reviewing
+//! others is not answering one's own. New review comments on the person's
+//! own pull requests come in as `pr-feedback` ([`super::feedback`]).
 //!
 //! **One automation run per automation, item and item version.** The
 //! version is the item's own `version` when its source sends one (a head
@@ -536,13 +539,16 @@ pub fn parse_intake(text: &str) -> std::result::Result<IntakeConfig, String> {
             let m = r.as_mapping().ok_or(format!("{path}: a rule is a map"))?;
             only_keys(m, &["automation", "on", "source", "when"], &path)?;
             let automation = name_at(m.get("automation"), &format!("{path}.automation"))?;
-            let on_text = m
-                .get("on")
-                .and_then(|v| v.as_str())
-                .ok_or(format!("{path}.on: work-item or pr is required"))?;
+            let on_text = m.get("on").and_then(|v| v.as_str()).ok_or(format!(
+                "{path}.on: work-item, pr or pr-feedback is required"
+            ))?;
             let on = match Trigger::parse(on_text) {
-                Some(t @ (Trigger::WorkItem | Trigger::Pr)) => t,
-                _ => return Err(format!("{path}.on: `{on_text}` is not work-item or pr")),
+                Some(t @ (Trigger::WorkItem | Trigger::Pr | Trigger::PrFeedback)) => t,
+                _ => {
+                    return Err(format!(
+                        "{path}.on: `{on_text}` is not work-item, pr or pr-feedback"
+                    ))
+                }
             };
             let source = match m.get("source") {
                 None | Some(Y::Null) => None,
@@ -1339,6 +1345,11 @@ impl Core {
         let (outcome, agents) = self.tx(|tx| {
             let mut prior = Vec::new();
             for p in store::runs_of_item(tx, &run.automation_id, &run.item)? {
+                // Feedback runs are batches of comments, not versions of
+                // the pull request.
+                if p.trigger == super::feedback::TRIGGER {
+                    continue;
+                }
                 prior.push(Prior {
                     version: p.item.version.clone(),
                     state: p.state,
@@ -1557,14 +1568,21 @@ impl Engine {
                 apply_origin(inc, &origins);
             }
         }
-        let mut approved: HashMap<String, bool> = HashMap::new();
+        let mut approved: HashMap<String, Option<bool>> = HashMap::new();
         let mut out = Vec::new();
         for inc in incoming {
             for id in cfg.automations_for(&inc) {
-                let ok = *approved
-                    .entry(id.clone())
-                    .or_insert_with(|| core.approvals.approved(&id).is_ok());
-                if !ok {
+                // `Some(reviews others)` for an approved automation.
+                let ok = *approved.entry(id.clone()).or_insert_with(|| {
+                    core.approvals
+                        .approved(&id)
+                        .ok()
+                        .map(|a| super::feedback::reviews_others(&a.automation))
+                });
+                let Some(reviews_others) = ok else {
+                    continue;
+                };
+                if reviews_others && super::feedback::is_own(&inc.facts) {
                     continue;
                 }
                 let prefs = cfg.prefs_of(&id);
@@ -1588,9 +1606,57 @@ impl Engine {
                 }
             }
         }
+        if view == "prs" {
+            out.extend(self.feedback_payload(core, &cfg, source_id, manifest_id, payload, now)?);
+        }
         if out.iter().any(|o| !matches!(o, IntakeOutcome::Same(_))) {
             core.inbox.wake();
             (core.notify)();
+        }
+        Ok(out)
+    }
+
+    /// The review comments a PRs payload lists on the person's own pull
+    /// requests, to every approved automation an `on: pr-feedback` rule
+    /// names for them.
+    fn feedback_payload(
+        &self,
+        core: &Core,
+        cfg: &IntakeConfig,
+        source_id: &str,
+        manifest_id: &str,
+        payload: &Value,
+        now: i64,
+    ) -> Result<Vec<IntakeOutcome>> {
+        use super::feedback::{comments_of_row, standing_of_row};
+        if !cfg.rules.iter().any(|r| r.on == Trigger::PrFeedback) {
+            return Ok(Vec::new());
+        }
+        let origins = self.origins()?;
+        let mut out = Vec::new();
+        for row in items(payload).iter().take(ITEMS_MAX) {
+            let Some(mut inc) = incoming(source_id, manifest_id, "prs", row, now) else {
+                continue;
+            };
+            if !super::feedback::is_own(&inc.facts) {
+                continue;
+            }
+            let comments = comments_of_row(row);
+            if comments.is_empty() {
+                continue;
+            }
+            apply_origin(&mut inc, &origins);
+            inc.trigger = Trigger::PrFeedback;
+            let standing = standing_of_row(row);
+            for id in cfg.automations_for(&inc) {
+                match core.feedback_intake(&id, &inc, &comments, &standing) {
+                    Ok(o) => out.extend(o),
+                    Err(err) => log::debug!(
+                        "[automation] {id} took no feedback on {}: {err}",
+                        inc.item.key
+                    ),
+                }
+            }
         }
         Ok(out)
     }
@@ -1610,6 +1676,10 @@ impl Engine {
             let Ok(a) = core.approvals.approved(&id) else {
                 continue;
             };
+            if super::feedback::reviews_others(&a.automation) && super::feedback::is_own(&inc.facts)
+            {
+                continue;
+            }
             if manual_trigger(&a.automation, inc.trigger, &inc.facts).is_some() {
                 out.push(StartOptionDto {
                     label: a.automation.label.clone().unwrap_or_else(|| id.clone()),
@@ -1632,6 +1702,13 @@ impl Engine {
             .approvals
             .approved(automation_id)
             .map_err(CoordError::Forbidden)?;
+        if super::feedback::reviews_others(&approved.automation)
+            && super::feedback::is_own(&inc.facts)
+        {
+            return Err(CoordError::Invalid(format!(
+                "`{automation_id}` reviews other people's pull requests, and this one is yours"
+            )));
+        }
         let trigger =
             manual_trigger(&approved.automation, inc.trigger, &inc.facts).ok_or_else(|| {
                 CoordError::Invalid(format!("no entry of `{automation_id}` takes this item"))

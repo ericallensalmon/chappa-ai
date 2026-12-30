@@ -68,12 +68,23 @@ query ($q: String!) {
         }
         reviewThreads(first: 100) {
           nodes {
+            id            # feedback: the thread a reply goes to
             isResolved    # threads.active vs threads.resolved
             first: comments(first: 1) {
               nodes { author { login } }   # who started the thread
             }
             last: comments(last: 1) {
-              nodes { author { login } createdAt }   # who spoke last: a reply waiting on me?
+              nodes {
+                author { login }     # who spoke last: a reply waiting on me?
+                createdAt
+                databaseId           # feedback: the comment a reply answers
+                body                 # feedback: what the reviewer asked, on my own PRs
+                path                 # feedback: the file it is about
+                line                 # feedback: the line, while it is not outdated
+                originalLine         # feedback: the line it was written on
+                authorAssociation    # feedback: whether the author has a say in the repository
+                pullRequestReview { databaseId }   # feedback: the review round it came with
+              }
             }
           }
         }

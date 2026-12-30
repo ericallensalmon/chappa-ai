@@ -1232,8 +1232,15 @@ pub fn purge_drafts(tx: &Transaction<'_>, now: i64) -> Result<usize> {
 /// The newest version of `run`'s item any run of the same automation has
 /// seen.
 pub fn latest_item_version(tx: &Transaction<'_>, run: &RunRow) -> Result<Option<String>> {
+    // A review feedback run's version names its batch of comments: a later
+    // batch answers other threads and leaves this one's drafts as they are.
+    const FEEDBACK: &str = "pr-feedback";
+    if run.trigger == FEEDBACK {
+        return Ok(run.item.version.clone());
+    }
     Ok(runs_of_item(tx, &run.automation_id, &run.item)?
         .into_iter()
+        .filter(|r| r.trigger != FEEDBACK)
         .filter_map(|r| r.item.version.map(|v| (r.created_at, v)))
         .max_by_key(|(at, _)| *at)
         .map(|(_, v)| v))

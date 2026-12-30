@@ -18,7 +18,7 @@ pub const PARK: &str = "park";
 /// The names a values table may set, with what each one picks. A step's
 /// effective values are these and nothing else, so a misspelt name is an
 /// error rather than a value nobody reads.
-pub const VALUE_NAMES: [(&str, &str); 8] = [
+pub const VALUE_NAMES: [(&str, &str); 9] = [
     (
         "skill",
         "text placed at the head of an agent step's prompt, for example a slash command the tool understands",
@@ -26,7 +26,14 @@ pub const VALUE_NAMES: [(&str, &str); 8] = [
     ("tool", "the agent tool to launch instead of the role's tool"),
     ("model", "the model the agent tool is asked to use"),
     ("mode", "how a publishing step publishes, for example draft"),
-    ("batching", "how incoming feedback is grouped into one round"),
+    (
+        "batching",
+        "how incoming review feedback is grouped into one automation run: review-round, comment, or window:<time> (for example window:30m); read at the step a pr-feedback entry starts at",
+    ),
+    (
+        "feedback_from",
+        "whose review comments a pr-feedback automation acts on: reviewers (the default: people asked to review, or with a say in the repository) or anyone",
+    ),
     ("address_to", "who posted comments are addressed to"),
     ("prompt_add", "text added to the end of an agent step's prompt"),
     (
@@ -39,6 +46,70 @@ pub const VALUE_NAMES: [(&str, &str); 8] = [
 pub fn is_value_name(name: &str) -> bool {
     VALUE_NAMES.iter().any(|(n, _)| *n == name)
 }
+
+/// How review feedback on a pull request is grouped into automation runs
+/// (the `batching` value of the step a `pr-feedback` entry starts at).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Batching {
+    /// One run per review round: the comments one review submitted.
+    ReviewRound,
+    /// One run per comment.
+    Comment,
+    /// One run for every comment that arrives within this many
+    /// milliseconds of the first.
+    Window(i64),
+}
+
+pub const BATCHING_REVIEW_ROUND: &str = "review-round";
+pub const BATCHING_COMMENT: &str = "comment";
+pub const BATCHING_WINDOW_PREFIX: &str = "window:";
+/// The shortest and longest collecting window.
+pub const WINDOW_MIN_MS: i64 = 60_000;
+pub const WINDOW_MAX_MS: i64 = 24 * 3_600_000;
+
+impl Batching {
+    /// `review-round`, `comment`, or `window:<n><s|m|h>` between one minute
+    /// and a day.
+    pub fn parse(text: &str) -> Result<Batching, String> {
+        let t = text.trim();
+        match t {
+            BATCHING_REVIEW_ROUND => return Ok(Batching::ReviewRound),
+            BATCHING_COMMENT => return Ok(Batching::Comment),
+            _ => {}
+        }
+        let bad = || {
+            format!(
+                "`batching: {t}` is not a way to group feedback (review-round, comment, or window:<time> such as window:30m)"
+            )
+        };
+        let span = t.strip_prefix(BATCHING_WINDOW_PREFIX).ok_or_else(bad)?;
+        let unit = match span.chars().last() {
+            Some('s') => 1_000,
+            Some('m') => 60_000,
+            Some('h') => 3_600_000,
+            _ => return Err(bad()),
+        };
+        let digits = &span[..span.len() - 1];
+        if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let ms = digits.parse::<i64>().map_err(|_| bad())? * unit;
+        if !(WINDOW_MIN_MS..=WINDOW_MAX_MS).contains(&ms) {
+            return Err(format!(
+                "`batching: {t}`: a collecting window is between one minute and a day"
+            ));
+        }
+        Ok(Batching::Window(ms))
+    }
+}
+
+/// Whose review comments a `pr-feedback` automation acts on (the
+/// `feedback_from` value of the step its entry starts at). Anything wider
+/// than the default is part of the definition, so it is approved with the
+/// security key like the rest of it.
+pub const FEEDBACK_FROM_REVIEWERS: &str = "reviewers";
+pub const FEEDBACK_FROM_ANYONE: &str = "anyone";
+pub const FEEDBACK_FROM: [&str; 2] = [FEEDBACK_FROM_REVIEWERS, FEEDBACK_FROM_ANYONE];
 
 /// A file's `automations:` section: automations by id.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

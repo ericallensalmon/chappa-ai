@@ -30,10 +30,10 @@ use std::fmt;
 use crate::eval::glob_match;
 use crate::facts::{self, FactScope, FactType};
 use crate::model::{
-    is_value_name, publishing_builtin, Automation, Comparison, Condition, Gate, Guard, Literal, Op,
-    Publish, StepKind, DRAFT_REPLIES, MODE_BRANCH_ONLY, MODE_DRAFT, POST_REVIEW, PUBLISH_MODES,
-    PUBLISH_PR, PUBLISH_WRITES, PUSH_BRANCH, RESERVED_TARGETS, WRITE_OPEN_PR, WRITE_PUSH,
-    WRITE_REPLY, WRITE_REVIEW_COMMENTS,
+    is_value_name, publishing_builtin, Automation, Batching, Comparison, Condition, Gate, Guard,
+    Literal, Op, Publish, StepKind, DRAFT_REPLIES, FEEDBACK_FROM, MODE_BRANCH_ONLY, MODE_DRAFT,
+    POST_REVIEW, PUBLISH_MODES, PUBLISH_PR, PUBLISH_WRITES, PUSH_BRANCH, RESERVED_TARGETS,
+    WRITE_OPEN_PR, WRITE_PUSH, WRITE_REPLY, WRITE_REVIEW_COMMENTS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,6 +69,8 @@ pub enum Code {
     NotExpressible,
     /// A gate this automation cannot use as written.
     GateUnavailable,
+    /// A value a values row sets that its name does not take.
+    BadValue,
 }
 
 impl Code {
@@ -93,6 +95,7 @@ impl Code {
             Code::Publish => "publish",
             Code::NotExpressible => "not-expressible",
             Code::GateUnavailable => "gate-unavailable",
+            Code::BadValue => "bad-value",
         }
     }
 
@@ -275,13 +278,16 @@ pub fn validate(a: &Automation) -> Vec<Problem> {
                 out.push(Code::EmptyRow, at.clone(), "the row sets nothing");
                 continue;
             }
-            for k in row.set.keys() {
+            for (k, v) in &row.set {
                 if !is_value_name(k) {
                     out.push(
                         Code::UnknownValueName,
                         at.clone(),
                         format!("`{k}` is not a value a step takes"),
                     );
+                }
+                if let Some(why) = value_refusal(k, v) {
+                    out.push(Code::BadValue, at.clone(), why);
                 }
             }
             let conds = row.guard.conditions();
@@ -383,6 +389,19 @@ pub const PROTECTED_BRANCH_NAMES: [&str; 17] = [
     "gh-pages",
     "head",
 ];
+
+/// Why `value` is not one `name` takes, for the names whose values are a
+/// fixed set: how feedback is grouped, and whose feedback is acted on.
+fn value_refusal(name: &str, value: &str) -> Option<String> {
+    match name {
+        "batching" => Batching::parse(value).err(),
+        "feedback_from" if !FEEDBACK_FROM.contains(&value.trim()) => Some(format!(
+            "`feedback_from: {value}` is not whose feedback to act on (known: {})",
+            FEEDBACK_FROM.join(", ")
+        )),
+        _ => None,
+    }
+}
 
 /// The modes a publishing step's values can give it: every `mode` its
 /// values rows set, and the default (`draft`) when a fact could leave it

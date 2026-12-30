@@ -353,3 +353,28 @@ test("bucketFor takes plain facts as well", () => {
   assert.deepEqual(bucketFor({ role: "reviewing", state: "open", now: NOW, threads: { needsMe: 0 }, me: { viaTeams: ["o/t"] } }).bucket, "group");
   assert.equal(bucketFor({ role: "mine", state: "closed", now: NOW, closedUtc: "not a date" }), null);
 });
+
+test("mine: the latest comment of each thread waiting on me is listed as feedback", () => {
+  const said = (login, id, extra = {}) => ({
+    author: { login }, databaseId: id, body: `comment ${id}`, path: "src/a.js", line: null, originalLine: 7,
+    authorAssociation: "MEMBER", pullRequestReview: { databaseId: 90 }, createdAt: "2026-01-02T00:00:00Z", ...extra,
+  });
+  const t = (id, resolved, last) => ({ id, isResolved: resolved, first: { nodes: [{ author: { login: "kim" } }] }, last: { nodes: [last] } });
+  const pr = mine({ threads: [
+    t("T1", false, said("kim", 11)),
+    t("T2", true, said("kim", 12)),
+    t("T3", false, said("alex", 13)),
+    t("T4", false, said("lee", 14, { body: "x".repeat(5000), authorAssociation: "NONE", pullRequestReview: null, line: 3 })),
+  ] });
+  assert.deepEqual(pr.feedback.map((f) => f.id), [11, 14]);
+  assert.deepEqual(pr.feedback[0], {
+    id: 11, thread: "T1", round: 90, author: "kim", association: "member", path: "src/a.js", line: 7,
+    body: "comment 11", created: "2026-01-02T00:00:00Z",
+  });
+  assert.equal(pr.feedback[1].round, null);
+  assert.equal(pr.feedback[1].line, 3);
+  assert.equal(pr.feedback[1].association, "none");
+  assert.equal(pr.feedback[1].body.length, 4000);
+  // Someone else's pull request carries no feedback.
+  assert.equal(reviewing({ threads: [t("T1", false, said("sam", 15))] }).feedback, undefined);
+});
