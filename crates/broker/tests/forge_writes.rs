@@ -235,7 +235,7 @@ fn a_merge_call_is_denied_by_rule_even_when_the_source_attempts_it() {
 #[test]
 fn the_guides_write_rules_are_the_shipped_ones() {
     let guide = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sources/README.md"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/sources/README.md"),
     )
     .unwrap()
     .replace("\r\n", "\n");

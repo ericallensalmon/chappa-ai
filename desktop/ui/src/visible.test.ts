@@ -4,7 +4,7 @@ import { INVISIBLE_RANGES, isInvisible, mixedScripts, visibleText } from "./visi
 
 describe("visible text", () => {
   it("the invisible-character table is the one the Rust side uses", () => {
-    const shared = JSON.parse(readFileSync(new URL("../../stack-core/invisible_chars.json", import.meta.url), "utf8")) as string[];
+    const shared = JSON.parse(readFileSync(new URL("../../../crates/stack-core/invisible_chars.json", import.meta.url), "utf8")) as string[];
     const parsed = shared.map((r) => r.split("-").map((h) => parseInt(h, 16)));
     expect(INVISIBLE_RANGES.map(([lo, hi]) => [lo, hi])).toEqual(parsed);
   });

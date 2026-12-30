@@ -17,7 +17,7 @@ name: chappa-ai
 processes:
   chappa-ai dev:
     command: npx tauri dev
-    working_dir: desktop          # the app's workspace root, NOT desktop/ui
+    working_dir: desktop          # the Tauri CLI's folder, NOT desktop/ui
     auto_start: false
     auto_restart: false
     restart_when_changed: []
@@ -32,7 +32,7 @@ processes:
     restart_when_changed: []
     env: {}
   stack:
-    command: [cargo, run, -q, --manifest-path, desktop/Cargo.toml, -p, chappa-stack, --, serve]
+    command: [cargo, run, -q, --manifest-path, Cargo.toml, -p, chappa-stack, --, serve]
     # Trusted by the stack runner's own crate folder: the whole checkout holds
     # the build output and is over the cap for trusting by content.
     source:
@@ -139,7 +139,7 @@ stacks:
               - shell: /bin/bash
                 run: >-
                   set -eo pipefail;
-                  cp -r /src /tmp/w && cd /tmp/w/desktop;
+                  cp -r /src /tmp/w && cd /tmp/w;
                   cargo test --locked -p term-core -p stack-core -p project-model --no-fail-fast
                   2>&1 | tee /out/cargo-test.txt
             artifacts: ["cargo-test.txt"]

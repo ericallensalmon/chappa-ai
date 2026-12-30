@@ -53,8 +53,8 @@ them as `APP_API_URL` / `APP_WEB_URL`.
 
 ## Running it in the app
 
-1. Build the stack runner once (`cargo build -p chappa-stack` from
-   `desktop/`): the source command uses `cargo run -q`, and a cold build
+1. Build the stack runner once (`cargo build -p chappa-stack` from the
+   repository root): the source command uses `cargo run -q`, and a cold build
    takes longer than the app waits for a source to come up.
 2. Open this folder as a project and trust its `chappa.yml`. The `stack`
    process starts and the app offers its source; trust it in Settings ▸

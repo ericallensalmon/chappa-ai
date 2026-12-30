@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The one file allowed to spawn git directly.
-const HELPER: &str = "stack-core/src/git.rs";
+const HELPER: &str = "crates/stack-core/src/git.rs";
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -96,12 +96,19 @@ fn direct_spawns(code: &str) -> Vec<String> {
 
 #[test]
 fn no_crate_spawns_git_outside_the_helper() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    // The repository root, two levels above this crate; the workspace's
+    // crates sit one level below it, in `crates/` and `desktop/`.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap();
     let mut files = Vec::new();
-    for crate_dir in fs::read_dir(workspace).unwrap().flatten() {
-        let src = crate_dir.path().join("src");
-        if crate_dir.path().join("Cargo.toml").is_file() && src.is_dir() {
-            rust_files(&src, &mut files);
+    for group in ["crates", "desktop"] {
+        for crate_dir in fs::read_dir(workspace.join(group)).unwrap().flatten() {
+            let src = crate_dir.path().join("src");
+            if crate_dir.path().join("Cargo.toml").is_file() && src.is_dir() {
+                rust_files(&src, &mut files);
+            }
         }
     }
     assert!(files.len() > 50, "found only {} source files", files.len());

@@ -125,7 +125,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop
+          workspaces: ". -> target"
 
       # The contained-agent test runs real rootless podman containers with
       # the gateway and the broker stand-in mounted in: they must be static
@@ -133,7 +133,6 @@ jobs:
       # target folder of their own, outside the cache.
       - name: Build the contained agents' static programs
         if: runner.os == 'Linux'
-        working-directory: desktop
         env:
           RUSTFLAGS: -C target-feature=+crt-static
           CARGO_TARGET_DIR: ${{ runner.temp }}/static-target
@@ -141,7 +140,6 @@ jobs:
 
       - name: cargo test
         id: test
-        working-directory: desktop
         # The real-docker round trips need a daemon running Linux containers;
         # the Windows runner's daemon runs Windows containers and the macOS
         # runners have none.
@@ -161,7 +159,6 @@ jobs:
       # joins the test log, so the security-test check sees these runs.
       - name: cargo test (keychain, Secret Service)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.test.outcome != 'skipped' }}
-        working-directory: desktop
         env:
           CHAPPA_TEST_KEYCHAIN: "1"
         run: |
@@ -175,12 +172,11 @@ jobs:
         if: ${{ always() && runner.os == 'Linux' }}
         run: podman system prune -af --volumes || true
 
-      # The security negative controls in desktop/SECURITY_TESTS must have
+      # The security negative controls in SECURITY_TESTS must have
       # run and passed: a test deleted, renamed or skipped fails here even
       # when everything else is green.
       - name: Check the required security tests ran
         if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
-        working-directory: desktop
         run: |
           case "$RUNNER_OS" in
             Windows) os=windows ;;
@@ -195,7 +191,6 @@ jobs:
       # both.
       - name: cargo clippy
         if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
-        working-directory: desktop
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The static Linux programs contained agents mount into their containers
@@ -219,7 +214,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
       - name: Build the helpers
-        working-directory: desktop
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/helpers-target
         run: cargo build --release --target x86_64-unknown-linux-musl -p contain --bin chappa-gateway -p chappa-ai-mcp --bin broker --bin chappa-ai-mcp
@@ -273,7 +267,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop
+          workspaces: ". -> target"
 
       - name: Install the build tools and the webview's dependencies
         run: |
@@ -292,7 +286,7 @@ jobs:
       # Agents reach the app through chappa-ai-mcp, found beside the app's
       # executable: a bundle without it has no MCP server for them.
       - name: Check the MCP server and the contained-agent helpers are in the app
-        working-directory: desktop/target/release/bundle/macos
+        working-directory: target/release/bundle/macos
         run: |
           mcp=chappa-ai.app/Contents/MacOS/chappa-ai-mcp
           test -x "$mcp"
@@ -304,7 +298,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chappa-ai-macos-unsigned
-          path: desktop/target/release/bundle/dmg/*.dmg
+          path: target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -342,7 +336,7 @@ jobs:
           node-version: 22
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop
+          workspaces: ". -> target"
       - run: |
           npm ci --prefix desktop
           npm ci --prefix desktop/ui
@@ -363,7 +357,7 @@ jobs:
             npm run build -- --bundles deb
           fi
       - name: List the bundle contents
-        working-directory: desktop/target/release/bundle
+        working-directory: target/release/bundle
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             7z l nsis/*.exe | tee contents.txt
@@ -391,7 +385,6 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
-        working-directory: desktop
 
   ui:
     if: ${{ github.event_name != 'schedule' }}
@@ -414,13 +407,11 @@ jobs:
       # The bundled sources use only the Node standard library: no install.
       - run: |
           set -o pipefail
-          npm run test:sources 2>&1 | tee "$RUNNER_TEMP/node-test.log"
+          npm --prefix desktop run test:sources 2>&1 | tee "$RUNNER_TEMP/node-test.log"
           node --test --test-reporter=tap scripts/check-security-tests.test.mjs scripts/audit.test.mjs 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
-        working-directory: desktop
       # As in the rust job: the listed security tests must have run.
       - name: Check the required security tests ran
         if: ${{ !cancelled() }}
-        working-directory: desktop
         run: |
           node scripts/check-security-tests.mjs --suite ui "$RUNNER_TEMP/vitest.json"
           node scripts/check-security-tests.mjs --suite node "$RUNNER_TEMP/node-test.log"
@@ -432,7 +423,7 @@ jobs:
   # it, and the ignore path is an empty directory.
   # Known advisories in the Rust lockfile and in the webview's production npm
   # dependencies. A yanked release fails the job, and so does a vulnerability
-  # unless desktop/AUDIT_IGNORE waives it with a reason; unmaintained and
+  # unless AUDIT_IGNORE waives it with a reason; unmaintained and
   # unsound crates go to the job summary (policy: scripts/audit.mjs).
   # cargo-audit is a pinned release checked by its SHA-256, like gitleaks; the
   # advisory database, the crates index (for yanked releases) and the npm
@@ -460,9 +451,8 @@ jobs:
           mv "$name/cargo-audit" "$dir/"
           echo "$dir" >> "$GITHUB_PATH"
 
-      - name: Rust advisories (desktop/Cargo.lock)
+      - name: Rust advisories (Cargo.lock)
         if: ${{ !cancelled() }}
-        working-directory: desktop
         run: |
           # cargo-audit exits non-zero on a finding; the script decides.
           cargo-audit audit --file Cargo.lock --json > "$RUNNER_TEMP/cargo-audit.json" || true
@@ -473,7 +463,7 @@ jobs:
         working-directory: desktop/ui
         run: |
           npm audit --omit=dev --json > "$RUNNER_TEMP/npm-audit.json" || true
-          node ../scripts/audit.mjs npm "$RUNNER_TEMP/npm-audit.json"
+          node ../../scripts/audit.mjs npm "$RUNNER_TEMP/npm-audit.json"
 
   gitleaks:
     if: ${{ github.event_name != 'schedule' }}

@@ -6,7 +6,7 @@
 crates.io (SHA-256 of the `.crate`
 `b4a596a2b3d2752d94f51fac2d4a96737b8705dddd311a32b9af47211f08671e`, the
 checksum in `Cargo.lock`), patched in by `[patch.crates-io]` in
-`desktop/Cargo.toml`. Every changed spot carries a `Chappa'Ai change`
+the root `Cargo.toml`. Every changed spot carries a `Chappa'Ai change`
 comment.
 
 ### The change
@@ -65,6 +65,6 @@ The crate's files as published, minus `.cargo_vcs_info.json`, `.cargo-ok`,
    listed under Layout.
 3. Re-apply the hunks marked `Chappa'Ai change` (a diff of the old copy
    against the old upstream release shows exactly those).
-4. Update the version named here and in `desktop/Cargo.toml`, run
+4. Update the version named here and in the root `Cargo.toml`, run
    `cargo update -p portable-pty`, and build: cargo warns if the patch was
    not used.

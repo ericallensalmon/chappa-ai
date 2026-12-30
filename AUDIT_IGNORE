@@ -1,5 +1,5 @@
 # Advisories the dependency audit lets pass, reviewed one by one.
-# `scripts/audit.mjs` reads this list against `cargo audit` (desktop/Cargo.lock)
+# `scripts/audit.mjs` reads this list against `cargo audit` (Cargo.lock)
 # and `npm audit --omit=dev` (desktop/ui) and fails the build on any
 # vulnerability that is not listed here, and on any yanked release (those are
 # never waived: `cargo update -p NAME` moves off them). Adding an entry is a

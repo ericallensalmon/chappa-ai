@@ -33,30 +33,30 @@ tauri-plugin-dialog = "2"
 # `system` feature — the disk/network/component/user collectors are dead weight
 # here and the poller must never do a full system scan (see stats.rs).
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
-term-core = { path = "../term-core" }
-project-model = { path = "../project-model" }
+term-core = { path = "../../crates/term-core" }
+project-model = { path = "../../crates/project-model" }
 # The control surface's identity proof and the client that checks it are
 # defined once, in the MCP crate; the app computes the same proof and reuses
 # the checker to tell a live sibling instance from a stale endpoint file.
 chappa-ai-mcp = { path = "../chappa-ai-mcp" }
 # The secret-scan runner (gitleaks over a working tree, redacted findings,
 # the local baseline) that gates every agent launch.
-stack-core = { path = "../stack-core" }
+stack-core = { path = "../../crates/stack-core" }
 # The physical-confirmation gate: WebAuthn checks, the signed gate state and
 # grants, the platform authenticator. Never with its software authenticator
 # here: that feature is for tests only (see the dev-dependency below).
-person-gate = { path = "../person-gate" }
+person-gate = { path = "../../crates/person-gate" }
 # The credential broker: policy, decisions, transports, the audit log.
-broker = { path = "../broker" }
-forge = { path = "../forge" }
+broker = { path = "../../crates/broker" }
+forge = { path = "../../crates/forge" }
 # Contained agents: the container plan, the gateway's app side, the
 # stand-ins.
-contain = { path = "../contain" }
+contain = { path = "../../crates/contain" }
 # The optional change reviewer: its prompt, its verdict and its request.
-reviewer = { path = "../reviewer" }
+reviewer = { path = "../../crates/reviewer" }
 # Automation definitions: what the engine follows, routes by and hashes,
 # and the canonical document an approval binds to.
-automation = { path = "../automation" }
+automation = { path = "../../crates/automation" }
 # A project's `broker:` section is kept as written until the broker parses
 # it. Already in the dependency tree.
 # Reading whether Codex has the app's MCP server registered. Already in the
@@ -93,9 +93,9 @@ rusqlite = { version = "0.41.1", features = ["bundled"] }
 # Tempdir project roots + projects.json for the add-name tests.
 tempfile = "3"
 # Its `test_support` helpers (scripts the tests write and then run).
-stack-core = { path = "../stack-core", features = ["test-support"] }
+stack-core = { path = "../../crates/stack-core", features = ["test-support"] }
 # The software authenticator and its test root, for the gate's tests only.
-person-gate = { path = "../person-gate", features = ["soft-authenticator"] }
+person-gate = { path = "../../crates/person-gate", features = ["soft-authenticator"] }
 # A port held bound but not listening, so a "nothing listens here" test
 # cannot meet another program that took the port. Already in the
 # dependency tree.

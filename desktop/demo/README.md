@@ -33,12 +33,12 @@ this shape:
 
 ```sh
 # bash / zsh, from desktop/
-CHAPPA_PROFILE_DIR="<demo-folder>/profile" PATH="$PWD/target/debug:$PATH" npm run dev
+CHAPPA_PROFILE_DIR="<demo-folder>/profile" PATH="$PWD/../target/debug:$PATH" npm run dev
 ```
 
 ```powershell
 # PowerShell, from desktop\
-$env:CHAPPA_PROFILE_DIR = "<demo-folder>\profile"; $env:PATH = "$PWD\target\debug;$env:PATH"; npm run dev
+$env:CHAPPA_PROFILE_DIR = "<demo-folder>\profile"; $env:PATH = "$PWD\..\target\debug;$env:PATH"; npm run dev
 ```
 
 It can run beside your everyday copy of the app: under a profile the

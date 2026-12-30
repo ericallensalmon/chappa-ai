@@ -369,7 +369,7 @@ before opening the project, so the first start is quick enough for the
 app's readiness check:
 
 ```sh
-cargo build -p chappa-stack --manifest-path ../../../Cargo.toml
+cargo build -p chappa-stack --manifest-path ../../../../Cargo.toml
 ```
 
 Then open this folder as a project in the app:
@@ -403,7 +403,7 @@ To run the source outside the app (attached mode), start it with a token
 file and attach it in Settings ▸ Sources with the printed address:
 
 ```sh
-cargo run -p chappa-stack --manifest-path ../../../Cargo.toml -- \
+cargo run -p chappa-stack --manifest-path ../../../../Cargo.toml -- \
   serve --addr 127.0.0.1:0 --token-file .work/source-token
 ```
 
