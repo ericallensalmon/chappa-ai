@@ -1687,6 +1687,24 @@ a_push_to_the_default_branch_is_refused_with_or_without_automatic_posting
 a_draft_against_an_older_item_version_asks_before_posting
 automatic_posting_is_turned_on_only_for_a_key_approved_automation
 
+# Review feedback on the person's own pull request: only reviewers'
+# comments are acted on unless the approved definition says anyone (and
+# whose feedback takes only the known values); each comment starts at most
+# one run; comment text reaches agents only quoted as untrusted; a triage
+# report judges only its own threads, once each; a not-valid verdict never
+# pushes, whatever the routing; replies are one draft per thread. The
+# person's own pull requests stay out of an automation that reviews
+# others', and no review is posted on them.
+feedback_batching_and_whose_feedback_take_only_the_known_values
+review_comments_from_people_without_a_say_are_not_acted_on
+a_repeated_delivery_of_a_review_comment_starts_no_second_run
+review_comment_text_reaches_the_agent_only_quoted_as_untrusted
+a_triage_report_may_judge_only_the_runs_own_threads_each_once
+a_not_valid_verdict_never_pushes
+replies_are_one_draft_per_thread_in_that_thread
+own_pull_requests_are_left_out_of_the_review_others_entry_point
+a_review_is_never_posted_on_the_persons_own_pull_request
+
 [ui]
 # The automation diagram (what a person reads before approving an
 # automation) shows definition text only as text, invisible characters made

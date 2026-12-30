@@ -46,6 +46,7 @@ use serde_json::{json, Value};
 
 use crate::automation_approval::Gate;
 use crate::automation_autopost::{AutoPostStore, ForgeSource};
+use crate::automation_engine::feedback;
 use crate::automation_engine::{
     Checks, FailingCheck, ScriptDone, ScriptJob, ScriptOutcome, ScriptRunner,
 };
@@ -207,10 +208,12 @@ pub fn repo_of_url(url: &str) -> Option<String> {
     crate::sources::writes::valid_repo(&repo).then_some(repo)
 }
 
-/// A pull request item's key, `forge:owner/name:number`, read.
+/// A pull request item's key, `forge:owner/name:number`, read. The number
+/// may keep the mark its source shows it with (`#12`, `!12`).
 pub fn pr_of_key(key: &str) -> Option<(String, u64)> {
     let (rest, number) = key.rsplit_once(':')?;
     let (_, repo) = rest.split_once(':')?;
+    let number = number.strip_prefix(['#', '!']).unwrap_or(number);
     let number = number.parse::<u64>().ok().filter(|n| *n > 0)?;
     crate::sources::writes::valid_repo(repo).then(|| (repo.to_owned(), number))
 }
@@ -295,15 +298,31 @@ pub fn prepared(d: &DraftRow) -> Result<(ForgeWrite, Addressing), String> {
                 Addressing::default(),
             ))
         }
-        DRAFT_KIND_REPLY => Ok((
-            ForgeWrite::Reply(Reply {
-                repo,
-                number: p["number"].as_u64().ok_or("the draft names no pull request")?,
-                thread: Thread::Conversation,
-                body: d.body.clone(),
-            }),
-            addressing,
-        )),
+        DRAFT_KIND_REPLY => {
+            // A reply to a review comment goes into that comment's thread;
+            // one without a comment to answer goes on the conversation.
+            let line = p["line"].as_u64().and_then(|l| u32::try_from(l).ok());
+            let thread = match (p["commentId"].as_u64(), text(p, "path"), line) {
+                (Some(id), Some(path), Some(line)) => Thread::Line {
+                    comment_id: Some(id),
+                    path: path.to_owned(),
+                    line,
+                    side: Side::Right,
+                },
+                _ => Thread::Conversation,
+            };
+            Ok((
+                ForgeWrite::Reply(Reply {
+                    repo,
+                    number: p["number"]
+                        .as_u64()
+                        .ok_or("the draft names no pull request")?,
+                    thread,
+                    body: d.body.clone(),
+                }),
+                addressing,
+            ))
+        }
         other => Err(format!("a `{other}` draft is not a forge write")),
     }
 }
@@ -793,8 +812,32 @@ impl Worker {
             .get("address_to")
             .map(|s| s.trim().trim_start_matches('@').to_owned())
             .filter(|s| !s.is_empty());
+        let taken = if run.trigger == feedback::TRIGGER {
+            Some(
+                self.store
+                    .with_tx(|tx| feedback::received_of(tx, &run.id))
+                    .map_err(|e| ScriptOutcome::Failed(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         match builtin {
             PUBLISH_PR | PUSH_BRANCH => {
+                // Review feedback is pushed only when a comment of the
+                // run's batch was judged valid: a not-valid verdict, or
+                // none, never pushes, whatever the routing says.
+                if let Some(batch) = &taken {
+                    if let Some(why) = feedback::push_refusal(visits, batch) {
+                        self.audit(
+                            run,
+                            job,
+                            "push-skipped",
+                            "automation",
+                            json!({ "why": why }),
+                        );
+                        return Ok(Vec::new());
+                    }
+                }
                 let (project_id, work_dir) = place_of(run).map_err(ScriptOutcome::Unavailable)?;
                 let t = self
                     .forge
@@ -845,6 +888,12 @@ impl Worker {
                 Ok(made)
             }
             POST_REVIEW => {
+                if fact(run, "pr.role").as_deref() == Some("mine") {
+                    return Err(ScriptOutcome::Unavailable(
+                        "this pull request is the person's own: a review of it is not posted"
+                            .into(),
+                    ));
+                }
                 let (repo, number) = self.pr_of(run)?;
                 let Some(findings) = last_report(visits, |r| r.findings.clone()) else {
                     return Ok(Vec::new());
@@ -893,33 +942,55 @@ impl Worker {
                     return Ok(Vec::new());
                 };
                 let target = self.source_for(a, run, WriteOp::Reply);
-                Ok(verdicts
-                    .into_iter()
-                    .map(|v| {
-                        let body = if v.reason.trim().is_empty() {
-                            if v.valid {
-                                "Done.".to_owned()
-                            } else {
-                                "Not changed.".to_owned()
-                            }
+                let reply = |thread: &str,
+                             v: &automation::report::Verdict,
+                             c: Option<&feedback::Comment>| {
+                    let body = if v.reason.trim().is_empty() {
+                        if v.valid {
+                            "Done.".to_owned()
                         } else {
-                            bounded(&v.reason, TEXT_MAX)
-                        };
-                        Made {
-                            kind: DRAFT_KIND_REPLY,
-                            target: target.clone(),
-                            title: Some(bounded(&v.thread, TITLE_MAX)),
-                            body,
-                            payload: json!({
-                                "repo": repo,
-                                "number": number,
-                                "thread": v.thread,
-                                "valid": v.valid,
-                                "addressTo": address_to,
-                            }),
+                            "Not changed.".to_owned()
                         }
-                    })
-                    .collect())
+                    } else {
+                        bounded(&v.reason, TEXT_MAX)
+                    };
+                    Made {
+                        kind: DRAFT_KIND_REPLY,
+                        target: target.clone(),
+                        title: Some(bounded(thread, TITLE_MAX)),
+                        body,
+                        payload: json!({
+                            "repo": repo,
+                            "number": number,
+                            "thread": thread,
+                            "valid": v.valid,
+                            "addressTo": address_to,
+                            "commentId": c.map(|c| c.id),
+                            "path": c.and_then(|c| c.path.clone()),
+                            "line": c.and_then(|c| c.line),
+                        }),
+                    }
+                };
+                // One reply per thread: the latest verdict on it.
+                Ok(match &taken {
+                    Some(batch) => feedback::verdicts_by_thread(&verdicts, batch)
+                        .into_iter()
+                        .map(|(c, v)| reply(&c.thread, v, Some(c)))
+                        .collect(),
+                    None => {
+                        let mut seen = std::collections::BTreeSet::new();
+                        let mut latest: Vec<&automation::report::Verdict> = verdicts
+                            .iter()
+                            .rev()
+                            .filter(|v| seen.insert(v.thread.as_str()))
+                            .collect();
+                        latest.reverse();
+                        latest
+                            .into_iter()
+                            .map(|v| reply(&v.thread, v, None))
+                            .collect()
+                    }
+                })
             }
             other => Err(ScriptOutcome::Unavailable(format!(
                 "there is no publishing step `{other}`"
@@ -1695,6 +1766,12 @@ mod tests {
             pr_of_key("github:acme/app:42"),
             Some(("acme/app".into(), 42))
         );
+        assert_eq!(
+            pr_of_key("github:acme/app:#42"),
+            Some(("acme/app".into(), 42))
+        );
+        assert_eq!(pr_of_key("forge:acme/app:!3"), Some(("acme/app".into(), 3)));
+        assert_eq!(pr_of_key("github:acme/app:##4"), None);
         assert_eq!(pr_of_key("github:acme/app:0"), None);
         assert_eq!(pr_of_key("github:acme:42"), None);
         assert_eq!(pr_of_key("W-1"), None);

@@ -363,3 +363,67 @@ fn a_sample_loses_its_validity_when_its_visit_limit_is_removed() {
         .collect();
     assert!(got.contains(&Code::UnboundedCycle), "{got:?}");
 }
+
+#[test]
+fn feedback_batching_and_whose_feedback_take_only_the_known_values() {
+    for ok in [
+        "review-round",
+        "comment",
+        "window:30m",
+        "window:90s",
+        "window:2h",
+    ] {
+        assert_eq!(
+            codes(&valued(&format!(
+                "[{{ otherwise: {{ batching: \"{ok}\" }} }}]"
+            ))),
+            vec![],
+            "{ok}"
+        );
+    }
+    for bad in [
+        "round",
+        "window:",
+        "window:5",
+        "window:30s",
+        "window:25h",
+        "window:-1m",
+    ] {
+        assert_eq!(
+            codes(&valued(&format!(
+                "[{{ otherwise: {{ batching: \"{bad}\" }} }}]"
+            ))),
+            vec![(Code::BadValue, values("a", 0))],
+            "{bad}"
+        );
+    }
+    for ok in ["reviewers", "anyone"] {
+        assert_eq!(
+            codes(&valued(&format!(
+                "[{{ otherwise: {{ feedback_from: {ok} }} }}]"
+            ))),
+            vec![]
+        );
+    }
+    assert_eq!(
+        codes(&valued("[{ otherwise: { feedback_from: everyone } }]")),
+        vec![(Code::BadValue, values("a", 0))]
+    );
+}
+
+#[test]
+fn a_batching_value_reads_as_its_grouping() {
+    use automation::model::Batching;
+    assert_eq!(Batching::parse("review-round"), Ok(Batching::ReviewRound));
+    assert_eq!(Batching::parse(" comment "), Ok(Batching::Comment));
+    assert_eq!(
+        Batching::parse("window:30m"),
+        Ok(Batching::Window(1_800_000))
+    );
+    assert_eq!(
+        Batching::parse("window:1h"),
+        Ok(Batching::Window(3_600_000))
+    );
+    assert!(Batching::parse("window:24h").is_ok());
+    assert!(Batching::parse("window:59s").is_err());
+}

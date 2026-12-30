@@ -101,6 +101,45 @@ export function countThreads(threadConn, viewer, isMine, author) {
   return { active, resolved, needsMe, others };
 }
 
+/** The longest comment text a feedback entry carries. */
+export const FEEDBACK_BODY_MAX = 4000;
+/** The most feedback entries one pull request carries. */
+export const FEEDBACK_MAX = 50;
+
+/**
+ * Review feedback waiting on the author of their own pull request: the
+ * latest comment of every unresolved thread whose last word is someone
+ * else's. Each entry names the comment (`id`, what a reply answers), its
+ * thread, the review it came with (`round`), its author and their standing
+ * in the repository (`association`, lowercase), the file and line, and the
+ * text. The app decides whose feedback is acted on; this only reports it.
+ */
+export function feedbackOf(threadConn, viewer) {
+  const me = lower(viewer);
+  const out = [];
+  for (const t of nodes(threadConn)) {
+    if (t.isResolved) continue;
+    const c = nodes(t.last)[0];
+    const who = c?.author?.login;
+    if (!c || !who || lower(who) === me) continue;
+    if (!Number.isSafeInteger(c.databaseId) || typeof c.body !== "string" || !c.body.trim()) continue;
+    const line = c.line ?? c.originalLine ?? null;
+    out.push({
+      id: c.databaseId,
+      thread: typeof t.id === "string" ? t.id : null,
+      round: Number.isSafeInteger(c.pullRequestReview?.databaseId) ? c.pullRequestReview.databaseId : null,
+      author: who,
+      association: typeof c.authorAssociation === "string" ? c.authorAssociation.toLowerCase() : null,
+      path: typeof c.path === "string" ? c.path : null,
+      line: Number.isSafeInteger(line) && line > 0 ? line : null,
+      body: c.body.length > FEEDBACK_BODY_MAX ? c.body.slice(0, FEEDBACK_BODY_MAX) : c.body,
+      created: c.createdAt ?? null,
+    });
+    if (out.length >= FEEDBACK_MAX) break;
+  }
+  return out;
+}
+
 /** Did the viewer write any comment in any review thread? */
 function viewerInThreads(threadConn, viewer) {
   const me = lower(viewer);
@@ -312,6 +351,7 @@ export function toPr(node, ctx) {
     threads,
     mergeable,
     workKeys: extractWorkKeys({ repo, number: node.number, body: node.body, branch: node.headRefName }),
+    ...(isMine && open ? { feedback: feedbackOf(node.reviewThreads, viewer) } : {}),
     actions: [
       { kind: "link", id: "open", label: "Open on GitHub", url },
       { kind: "link", id: "files", label: "Files changed", url: `${url}/files` },
