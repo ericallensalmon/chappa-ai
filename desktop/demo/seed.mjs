@@ -408,7 +408,8 @@ write(
 
 // ---- how to start it -------------------------------------------------------------------
 
-const debugBin = join(desktop, "target", "debug");
+// The Cargo workspace, and so its target folder, is at the repository root.
+const debugBin = join(desktop, "..", "target", "debug");
 console.log(`Demo written to ${demo}
 
 Projects: ${projectNames.map((n) => join("projects", n)).join(", ")}

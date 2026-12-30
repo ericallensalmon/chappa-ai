@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fails unless every test named in desktop/SECURITY_TESTS ran and passed.
+// Fails unless every test named in SECURITY_TESTS ran and passed.
 //
 // The list holds the negative controls of the app's security boundaries: a
 // test that was deleted, renamed, skipped or filtered out would otherwise

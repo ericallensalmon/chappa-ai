@@ -16,18 +16,18 @@ path = "src/main.rs"
 # background refresher, the relay listeners, and the job runner's pipe
 # readers. Engines stay CLIs run argv-only through stack-core.
 [dependencies]
-stack-core = { path = "../stack-core" }
-project-model = { path = "../project-model" }
+stack-core = { path = "../../crates/stack-core" }
+project-model = { path = "../../crates/project-model" }
 # Where the app keeps its state (the platform folder or a profile): the
 # runner reads and writes the gate records in the app's own storage there.
 chappa-ai-mcp = { path = "../chappa-ai-mcp" }
 # The batch-file argument rule panes use, so a job and a pane refuse the same
 # characters (already built for project-model).
-term-core = { path = "../term-core" }
+term-core = { path = "../../crates/term-core" }
 tiny_http = "0.12"
 # The person's proof on gated calls: the signed grant checked against the
 # gate's own signed state, and the launch MAC.
-person-gate = { path = "../person-gate" }
+person-gate = { path = "../../crates/person-gate" }
 # The identity proof the app checks before it sends the token.
 hmac = "0.12"
 sha2 = "0.10"
@@ -51,7 +51,7 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 # Its `test_support` helpers: the shared gate storage the tests install.
-stack-core = { path = "../stack-core", features = ["test-support"] }
+stack-core = { path = "../../crates/stack-core", features = ["test-support"] }
 # The software authenticator and its test root: the tests make real signed
 # grants and gate states.
-person-gate = { path = "../person-gate", features = ["soft-authenticator"] }
+person-gate = { path = "../../crates/person-gate", features = ["soft-authenticator"] }

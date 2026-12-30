@@ -14,7 +14,7 @@ import {
 
 // Fixtures live in the Rust crate; both sides consume the exact same files.
 const FIXTURES_DIR = fileURLToPath(
-  new URL("../../../term-core/tests/fixtures/frames", import.meta.url),
+  new URL("../../../../crates/term-core/tests/fixtures/frames", import.meta.url),
 );
 
 interface RangeJson {

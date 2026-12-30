@@ -56,8 +56,9 @@ fn base64(data: &[u8]) -> String {
 /// A test key as GitHub's `.pem` download holds it (the label is put
 /// together here so this file never holds a key-shaped block).
 fn pem(which: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../broker/tests/fixtures/test-app-{which}.der.hex"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../crates/broker/tests/fixtures/test-app-{which}.der.hex"
+    ));
     let der = hex(&std::fs::read_to_string(path).unwrap());
     let label = concat!("RSA PRIVATE", " KEY");
     let b64 = base64(&der);

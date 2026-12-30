@@ -1145,20 +1145,30 @@ and a profile that lists them.
 ```
 .github/workflows/   CI: tests and clippy on Linux, Windows and macOS; fmt; the UI; secret scans
 chappa.yml           this repository's own project file (the app in dev mode)
-desktop/
-  Cargo.toml         Rust workspace
+Cargo.toml           Rust workspace
+AUDIT_IGNORE         the dependency audit's reviewed waivers
+SECURITY_TESTS       the security tests every CI run must run and pass
+scripts/             the dependency audit and the security-test check
+vendor/              a patched copy of portable-pty (see vendor/README.md)
+crates/              the shared libraries
   term-core/         engine: pty, actor, VT parsing, key encoding, frame protocol (no Tauri deps)
   project-model/     chappa.yml, the projects store and records, process lifecycle, file watcher
   stack-core/        stacks: definition, planning, ports, secrets, data-safety and secret-scan engines
-  chappa-stack/      the stack runner: serves the Environment view, runs stack jobs
-  chappa-ai-mcp/     stdio MCP server over the control surface
   broker/            the credential broker: policy, matcher, transports, waiting list, audit log
+  person-gate/       physical confirmation: WebAuthn checks, attestation, signed gate state and grants
+  contain/           contained agents: rootless containers and the gateway they reach the app through
+  forge/             read-only pull request pages: forge adapters and diffs from a git cache
+  reviewer/          the optional change reviewer
+  automation/        automation definitions: steps, match tables, validator, dry run, content hash
+desktop/             the desktop app (run the Tauri CLI from here)
   src-tauri/         Tauri v2 shell (package chappa-ai-desktop): commands, registry, sources, trust
   ui/                Vite and vanilla TypeScript webview, no framework
+  chappa-stack/      the stack runner: serves the Environment view, runs stack jobs
+  chappa-ai-mcp/     stdio MCP server over the control surface
   sources/           the source contract, the GitHub source, a fixture source, their tests
   stack/             the starter data-safety rules and two example stacks (compose, script)
   demo/              builds a demo folder and profile
-  vendor/            a patched copy of portable-pty (see desktop/vendor/README.md)
+  scripts/           `npm run build`: the bundles, with chappa-ai-mcp inside
   CONTROL_API.md     the control surface's routes, generated from the route table
 ```
 
@@ -1178,13 +1188,14 @@ npm install && npm install --prefix ui
 npm run dev
 ```
 
-The checks CI runs, all from `desktop/`; the Rust ones on Linux, Windows
-and macOS:
+The checks CI runs; the Rust ones on Linux, Windows and macOS:
 
 ```sh
+# from the repository root
 cargo test --workspace --no-fail-fast
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+# from desktop/
 npm run test:sources                              # the bundled sources, Node only
 cd ui && npm ci && npx tsc --noEmit && npm test   # vitest
 ```

@@ -12,18 +12,21 @@ use std::path::{Path, PathBuf};
 
 /// The crates whose code runs in the app's own process.
 const IN_APP: [&str; 5] = [
-    "src-tauri/src",
-    "stack-core/src",
-    "project-model/src",
-    "person-gate/src",
-    "forge/src",
+    "desktop/src-tauri/src",
+    "crates/stack-core/src",
+    "crates/project-model/src",
+    "crates/person-gate/src",
+    "crates/forge/src",
 ];
 
 /// Files whose programs never start on Windows, or only in tests.
 const EXEMPT: [(&str, &str); 3] = [
-    ("src-tauri/src/run_as.rs", "Unix accounts only"),
-    ("src-tauri/src/login_path.rs", "the Unix login shell only"),
-    ("stack-core/src/test_support.rs", "tests only"),
+    ("desktop/src-tauri/src/run_as.rs", "Unix accounts only"),
+    (
+        "desktop/src-tauri/src/login_path.rs",
+        "the Unix login shell only",
+    ),
+    ("crates/stack-core/src/test_support.rs", "tests only"),
 ];
 
 /// How many lines after `Command::new(` the helper may come.
@@ -84,7 +87,11 @@ fn unguarded(text: &str) -> Vec<(usize, String)> {
 
 #[test]
 fn every_program_the_app_starts_in_the_background_has_no_console_window() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    // The repository root, two levels above this crate.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap();
     let mut files = Vec::new();
     for dir in IN_APP {
         rust_files(&root.join(dir), &mut files);

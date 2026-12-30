@@ -7,7 +7,7 @@ processes:
   # and shows its Environment view; the stack's verbs are its actions.
   # Built from this repository (build it once first, see the README).
   stack:
-    command: [cargo, run, -q, --manifest-path, ../../../Cargo.toml, -p, chappa-stack, --, serve]
+    command: [cargo, run, -q, --manifest-path, ../../../../Cargo.toml, -p, chappa-stack, --, serve]
     source: {}
     auto_start: true
     auto_restart: false

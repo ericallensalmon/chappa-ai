@@ -42,7 +42,7 @@ fn s(rule: &str, place: &str, count: u32) -> (String, String, u32) {
     (rule.into(), place.into(), count)
 }
 
-const STARTER: &str = include_str!("../../../../stack/data-safety.starter.yml");
+const STARTER: &str = include_str!("../../../../../desktop/stack/data-safety.starter.yml");
 
 /// The starter file with every rule switched on: the leading `#` removed
 /// from each commented line after `rules:` (rule lines are written `#  `).

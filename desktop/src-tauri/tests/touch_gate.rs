@@ -325,7 +325,7 @@ fn the_test_authenticator_is_absent_from_the_release_feature_set() {
     );
     assert!(!section("features").contains("soft-authenticator"));
     assert!(section("dev-dependencies").contains("soft-authenticator"));
-    let gate_lib = include_str!("../../person-gate/src/lib.rs");
+    let gate_lib = include_str!("../../../crates/person-gate/src/lib.rs");
     assert!(gate_lib.contains(
         "#[cfg(all(feature = \"soft-authenticator\", not(debug_assertions)))]\ncompile_error!"
     ));

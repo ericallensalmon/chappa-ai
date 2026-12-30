@@ -31,7 +31,7 @@ const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 // ------------------------------------------------------------------ fixture
 
 fn example_source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../stack/examples/local")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/stack/examples/local")
 }
 
 fn copy_dir(from: &Path, to: &Path) {

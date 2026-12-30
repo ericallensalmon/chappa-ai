@@ -1,6 +1,8 @@
-# Build artifacts
+# Build artifacts (the Cargo workspace's target folder is at the root)
+/target/
+crates/**/target/
 desktop/**/target/
-desktop/target/
+vendor/**/target/
 desktop/node_modules/
 desktop/ui/node_modules/
 desktop/ui/dist/

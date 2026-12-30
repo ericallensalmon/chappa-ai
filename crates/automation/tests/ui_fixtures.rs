@@ -24,7 +24,7 @@ fn the_ui_fixtures_are_the_canonical_bytes_of_the_samples() {
             .get(name)
             .unwrap_or_else(|| panic!("sample {name} must define the automation `{name}`"));
         let bytes = canonical_bytes(a);
-        let path = format!("{root}/../ui/src/automation/fixtures/{name}.json");
+        let path = format!("{root}/../../desktop/ui/src/automation/fixtures/{name}.json");
         if write {
             std::fs::write(&path, &bytes).unwrap();
             continue;
