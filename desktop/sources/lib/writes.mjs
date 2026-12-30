@@ -198,13 +198,16 @@ export function previewOf(op, w, calls, forge) {
 }
 
 /**
- * Who may write, and whether it was confirmed: only the person at the app
- * (`X-Chappa-Actor: human:...`), and, unless it is the preview, only with
- * `confirmed: true`. Throws a WriteError otherwise.
+ * Who may write, and whether it was confirmed: the person at the app
+ * (`X-Chappa-Actor: human:...`), or an automation run the app lets post on
+ * its own under the person's key-approved grant (`automation:...`; the app
+ * checks the grant, this only tells the two apart from an agent), and,
+ * unless it is the preview, only with `confirmed: true`. An agent never
+ * writes. Throws a WriteError otherwise.
  */
 export function checkAsk(headers, body) {
   const actor = String(headers?.["x-chappa-actor"] ?? "");
-  if (!actor.startsWith("human:")) throw new WriteError(403, "people-only", "Only a person posts to the forge from here");
+  if (!actor.startsWith("human:") && !actor.startsWith("automation:")) throw new WriteError(403, "people-only", "Only a person posts to the forge from here");
   if (body?.preview === true) return "preview";
   if (body?.confirmed !== true) throw new WriteError(409, "not-confirmed", "Posting changes something on the forge: preview it and confirm it first");
   return "post";

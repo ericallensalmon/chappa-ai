@@ -79,7 +79,7 @@ test("a forge write without confirmation is refused by the source and with it is
 }));
 
 test("an agent actor is refused a forge write by the source", () => withLink(undefined, async (l) => {
-  for (const headers of [{ "x-chappa-actor": "agent:a-1" }, {}, { "x-chappa-actor": "automation:7" }]) {
+  for (const headers of [{ "x-chappa-actor": "agent:a-1" }, {}, { "x-chappa-actor": "automated:7" }, { "x-chappa-actor": "agent:automation:7" }]) {
     for (const body of [reply({ confirmed: true }), reply({ preview: true })]) {
       const r = await serve(l, { body, headers });
       assert.equal(r.status, 403, JSON.stringify(headers));
@@ -89,6 +89,20 @@ test("an agent actor is refused a forge write by the source", () => withLink(und
   assert.deepEqual(l.seen, []);
   // Negative control: the person.
   assert.equal((await serve(l, { body: reply({ confirmed: true }) })).status, 200);
+}));
+
+test("an automation run's write is made only confirmed, and is sent as the run", () => withLink(undefined, async (l) => {
+  // The app confirms an automation run's write only under the person's
+  // key-approved automatic posting; the source still refuses one that is
+  // not confirmed, and tells it apart from an agent by its actor.
+  const headers = { "x-chappa-actor": "automation:run-7" };
+  const refused = await serve(l, { body: reply(), headers });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.kind, "not-confirmed");
+  assert.deepEqual(l.seen, []);
+  const done = await serve(l, { body: reply({ confirmed: true }), headers });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.equal(l.seen.length, 1);
 }));
 
 test("a preview changes nothing and shows the call and the text exactly", () => withLink(undefined, async (l) => {

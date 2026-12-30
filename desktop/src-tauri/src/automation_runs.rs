@@ -981,8 +981,26 @@ pub struct DraftRow {
     pub title: Option<String>,
     pub body: String,
     pub payload: Value,
+    /// What posting it made (a pull request `owner/repo#n`, a commit).
+    pub posted_ref: Option<String>,
+    /// Who posted it: `human:<name>` or `automation:<run>`.
+    pub posted_by: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub posted_at: Option<i64>,
+    pub closed_at: Option<i64>,
+    /// When a posted or discarded draft is deleted; `None` while it waits.
+    pub keep_until: Option<i64>,
+}
+
+impl DraftRow {
+    /// Still waiting for a post: pending, edited or stale.
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            DRAFT_PENDING | DRAFT_EDITED | DRAFT_STALE
+        )
+    }
 }
 
 /// A draft about to be written.
@@ -995,12 +1013,18 @@ pub struct NewDraft<'a> {
     pub target: Option<&'a str>,
     pub title: Option<&'a str>,
     pub body: &'a str,
+    /// What the draft posts, beyond its title and body.
+    pub payload: Option<&'a Value>,
 }
 
 pub fn insert_draft(tx: &Transaction<'_>, d: &NewDraft<'_>, now: i64) -> Result<i64> {
+    let payload = d
+        .payload
+        .map(Value::to_string)
+        .unwrap_or_else(|| "{}".to_owned());
     tx.execute(
         "INSERT INTO automation_drafts (run_id, visit_id, kind, item_version, status, target, title, \
-         body, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+         body, payload, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
         params![
             d.run_id,
             d.visit_id,
@@ -1010,6 +1034,7 @@ pub fn insert_draft(tx: &Transaction<'_>, d: &NewDraft<'_>, now: i64) -> Result<
             d.target,
             d.title,
             d.body,
+            payload,
             now
         ],
     )?;
@@ -1017,7 +1042,7 @@ pub fn insert_draft(tx: &Transaction<'_>, d: &NewDraft<'_>, now: i64) -> Result<
 }
 
 const DRAFT_COLS: &str = "id, run_id, visit_id, kind, item_version, status, target, title, body, \
-    payload, created_at, updated_at";
+    payload, created_at, updated_at, posted_ref, posted_by, posted_at, closed_at, keep_until";
 
 fn draft_from(r: &Row<'_>) -> rusqlite::Result<DraftRow> {
     Ok(DraftRow {
@@ -1033,6 +1058,11 @@ fn draft_from(r: &Row<'_>) -> rusqlite::Result<DraftRow> {
         payload: json_col(r.get(9)?).unwrap_or_else(|| Value::Object(Default::default())),
         created_at: r.get(10)?,
         updated_at: r.get(11)?,
+        posted_ref: r.get(12)?,
+        posted_by: r.get(13)?,
+        posted_at: r.get(14)?,
+        closed_at: r.get(15)?,
+        keep_until: r.get(16)?,
     })
 }
 
@@ -1096,3 +1126,134 @@ pub fn environment_holders(
     }
     Ok(out)
 }
+
+/// How long a posted or discarded draft is kept: 30 days.
+pub const DRAFT_KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+fn drafts_where(
+    tx: &Transaction<'_>,
+    cond: &str,
+    arg: &dyn rusqlite::ToSql,
+) -> Result<Vec<DraftRow>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {DRAFT_COLS} FROM automation_drafts WHERE {cond} ORDER BY id"
+    ))?;
+    let rows = stmt
+        .query_map(params![arg], draft_from)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Every draft of `run_id`, oldest first.
+pub fn drafts_of(tx: &Transaction<'_>, run_id: &str) -> Result<Vec<DraftRow>> {
+    drafts_where(tx, "run_id = ?1", &run_id)
+}
+
+/// The drafts visit `visit_id` made, oldest first.
+pub fn drafts_of_visit(tx: &Transaction<'_>, visit_id: i64) -> Result<Vec<DraftRow>> {
+    drafts_where(tx, "visit_id = ?1", &visit_id)
+}
+
+/// A person's edit of an open draft's text. A stale draft stays stale (it
+/// still asks before it is posted); any other becomes `edited`.
+pub fn edit_draft(
+    tx: &Transaction<'_>,
+    id: i64,
+    title: Option<&str>,
+    body: &str,
+    now: i64,
+) -> Result<usize> {
+    Ok(tx.execute(
+        "UPDATE automation_drafts SET title = ?2, body = ?3, updated_at = ?4, \
+         status = CASE WHEN status = ?5 THEN ?5 ELSE ?6 END \
+         WHERE id = ?1 AND status IN (?7, ?6, ?5)",
+        params![
+            id,
+            title,
+            body,
+            now,
+            DRAFT_STALE,
+            DRAFT_EDITED,
+            DRAFT_PENDING
+        ],
+    )?)
+}
+
+/// Replace what an open draft posts beyond its text.
+pub fn set_draft_payload(tx: &Transaction<'_>, id: i64, payload: &Value, now: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE automation_drafts SET payload = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, payload.to_string(), now],
+    )?;
+    Ok(())
+}
+
+/// Close an open draft as `posted` (with what posting made, and who) or
+/// `discarded`; it is kept [`DRAFT_KEEP_MS`] from now. Answers whether it
+/// was open.
+pub fn close_draft(
+    tx: &Transaction<'_>,
+    id: i64,
+    status: &str,
+    posted_ref: Option<&str>,
+    posted_by: Option<&str>,
+    now: i64,
+) -> Result<bool> {
+    let posted_at = (status == DRAFT_POSTED).then_some(now);
+    let n = tx.execute(
+        "UPDATE automation_drafts SET status = ?2, posted_ref = ?3, posted_by = ?4, posted_at = ?5, \
+         closed_at = ?6, keep_until = ?7, updated_at = ?6 WHERE id = ?1 AND status IN (?8, ?9, ?10)",
+        params![
+            id,
+            status,
+            posted_ref,
+            posted_by,
+            posted_at,
+            now,
+            now.saturating_add(DRAFT_KEEP_MS),
+            DRAFT_PENDING,
+            DRAFT_EDITED,
+            DRAFT_STALE
+        ],
+    )?;
+    Ok(n > 0)
+}
+
+/// Delete the posted and discarded drafts whose time is up; answers how
+/// many. A draft still waiting is never deleted.
+pub fn purge_drafts(tx: &Transaction<'_>, now: i64) -> Result<usize> {
+    Ok(tx.execute(
+        "DELETE FROM automation_drafts WHERE keep_until IS NOT NULL AND keep_until < ?1 \
+         AND status IN (?2, ?3)",
+        params![now, DRAFT_POSTED, DRAFT_DISCARDED],
+    )?)
+}
+
+/// The newest version of `run`'s item any run of the same automation has
+/// seen.
+pub fn latest_item_version(tx: &Transaction<'_>, run: &RunRow) -> Result<Option<String>> {
+    Ok(runs_of_item(tx, &run.automation_id, &run.item)?
+        .into_iter()
+        .filter_map(|r| r.item.version.map(|v| (r.created_at, v)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, v)| v))
+}
+
+/// What the run's posted pull request draft made (`owner/repo#n`), newest
+/// first, with the source it went through.
+pub fn posted_pr_of(
+    tx: &Transaction<'_>,
+    run_id: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    Ok(drafts_of(tx, run_id)?
+        .into_iter()
+        .rev()
+        .find(|d| d.kind == DRAFT_KIND_PR && d.status == DRAFT_POSTED)
+        .and_then(|d| d.posted_ref.map(|r| (r, d.target))))
+}
+
+/// Draft kinds the publishing steps leave.
+pub const DRAFT_KIND_PR: &str = "pr";
+pub const DRAFT_KIND_PUSH: &str = "push";
+pub const DRAFT_KIND_REVIEW: &str = "review";
+pub const DRAFT_KIND_REPLY: &str = "reply";

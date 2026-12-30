@@ -622,6 +622,14 @@ pub struct ProjectStep {
 }
 
 impl ScriptRunner for ProjectStep {
+    fn checks(
+        &self,
+        pr: &str,
+        source_id: Option<&str>,
+    ) -> Option<crate::automation_engine::Checks> {
+        self.other.checks(pr, source_id)
+    }
+
     fn run(&self, job: ScriptJob, done: ScriptDone) {
         if job.run.strip_prefix("builtin:") != Some(BUILTIN) {
             return self.other.run(job, done);

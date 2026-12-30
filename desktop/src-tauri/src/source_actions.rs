@@ -1759,7 +1759,27 @@ pub fn run_write(
     addressing: &crate::sources::writes::Addressing,
     confirmed: Option<&str>,
 ) -> Result<ActionOutcome, String> {
-    use crate::sources::writes::{compose, digest, gate, request_body, Confirmation};
+    run_write_numbered(deps, caller, source_id, write, addressing, confirmed).map(|w| w.outcome)
+}
+
+/// How a write went, and the number of what it opened when the source
+/// says (a pull request's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteDone {
+    pub outcome: ActionOutcome,
+    pub number: Option<u64>,
+}
+
+/// [`run_write`], with the number of what the write opened.
+pub fn run_write_numbered(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    write: crate::sources::writes::ForgeWrite,
+    addressing: &crate::sources::writes::Addressing,
+    confirmed: Option<&str>,
+) -> Result<WriteDone, String> {
+    use crate::sources::writes::{compose, digest, gate, Confirmation};
     let write = compose(write, addressing)?;
     let expected = digest(source_id, &write);
     let (writes, services) = deps.sources.write_target(source_id)?;
@@ -1776,6 +1796,61 @@ pub fn run_write(
         &expected,
         shown,
     )?;
+    send_write(deps, caller, source_id, &write, endpoint)
+}
+
+/// Post `write` for automation run `proof.run()` without asking anyone:
+/// the app supplies the confirmation because a kept grant, approved with
+/// the security key, covers the automation's publishing configuration as it
+/// is now (`proof`). Refused before anything is sent for a write outside
+/// it (another operation, a repository the pattern does not cover, a head
+/// branch outside the prefix), for a source other than the grant's forge,
+/// and by every rule a person's write passes too: declared, through a
+/// broker service the source declares, a trusted stack. The source is told
+/// the automation run asked (`automation:<run>`), never the person.
+pub fn run_write_auto(
+    deps: &ActionDeps,
+    proof: &crate::sources::writes::AutoPostProof,
+    source_id: &str,
+    write: crate::sources::writes::ForgeWrite,
+    addressing: &crate::sources::writes::Addressing,
+) -> Result<WriteDone, String> {
+    use crate::sources::writes::{compose, gate, Confirmation};
+    let write = compose(write, addressing)?;
+    if let Some(why) = proof.refusal(&write) {
+        return Err(why);
+    }
+    let info = deps.sources.info(source_id)?;
+    if info.manifest_id != proof.forge() {
+        return Err(format!(
+            "this source is `{}`, not the forge `{}` the automatic posting covers",
+            info.manifest_id,
+            proof.forge()
+        ));
+    }
+    let caller = CallActor::Automation(proof.run().to_owned());
+    let (writes, services) = deps.sources.write_target(source_id)?;
+    let endpoint = gate(
+        &writes,
+        write.op(),
+        &caller,
+        &services,
+        Confirmation::AutoPost(proof),
+        "",
+        false,
+    )?;
+    send_write(deps, &caller, source_id, &write, endpoint)
+}
+
+/// The confirmed call of a write that passed its gate.
+fn send_write(
+    deps: &ActionDeps,
+    caller: &CallActor,
+    source_id: &str,
+    write: &crate::sources::writes::ForgeWrite,
+    endpoint: &crate::sources::writes::WriteEndpoint,
+) -> Result<WriteDone, String> {
+    use crate::sources::writes::request_body;
     let info = deps.sources.info(source_id)?;
     if let Some(why) = untrusted_stack_refusal(&deps.projects, &info, true) {
         return Err(why);
@@ -1783,7 +1858,7 @@ pub fn run_write(
     let reply = deps.sources.post_write(
         source_id,
         &endpoint.path,
-        &request_body(&write, true),
+        &request_body(write, true),
         caller,
     )?;
     journal_endpoint(
@@ -1801,12 +1876,18 @@ pub fn run_write(
     match reply.status {
         200 => {
             deps.sources.refresh_soon(source_id);
-            Ok(ActionOutcome::Done {
-                message: reply.body["message"].as_str().map(str::to_owned),
+            Ok(WriteDone {
+                outcome: ActionOutcome::Done {
+                    message: reply.body["message"].as_str().map(str::to_owned),
+                },
+                number: reply.body["number"].as_u64().filter(|n| *n > 0),
             })
         }
-        503 => Ok(ActionOutcome::Uncertain {
-            message: UNCERTAIN_MESSAGE.into(),
+        503 => Ok(WriteDone {
+            outcome: ActionOutcome::Uncertain {
+                message: UNCERTAIN_MESSAGE.into(),
+            },
+            number: None,
         }),
         _ => Err(refusal_text(&reply)),
     }

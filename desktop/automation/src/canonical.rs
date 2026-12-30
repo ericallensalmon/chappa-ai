@@ -12,7 +12,8 @@ use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
 use crate::model::{
-    Automation, AutomationFile, Condition, Entry, Gate, Guard, Literal, RouteRow, Step, ValuesRow,
+    Automation, AutomationFile, Condition, Entry, Gate, Guard, Literal, Publish, RouteRow, Step,
+    ValuesRow,
 };
 
 /// The format tag the hash is taken under. A change to what the canonical
@@ -93,6 +94,27 @@ fn opt(m: &mut Map<String, Json>, key: &str, v: &Option<String>) {
     }
 }
 
+/// A step as the canonical form holds it.
+pub fn step_json(st: &Step) -> Json {
+    step(st)
+}
+
+/// A `publish` section as the canonical form holds it. An empty
+/// `branch_prefix` is left out, as every default is.
+pub fn publish_json(p: &Publish) -> Json {
+    let mut m = Map::new();
+    m.insert("forge".into(), s(&p.forge));
+    m.insert("repos".into(), s(&p.repos));
+    if !p.branch_prefix.is_empty() {
+        m.insert("branch_prefix".into(), s(&p.branch_prefix));
+    }
+    m.insert(
+        "writes".into(),
+        Json::Array(p.writes.iter().map(|w| s(w)).collect()),
+    );
+    Json::Object(m)
+}
+
 fn step(st: &Step) -> Json {
     let mut m = Map::new();
     m.insert("kind".into(), s(st.kind.as_str()));
@@ -155,6 +177,11 @@ pub fn automation_json(a: &Automation) -> Json {
             "steps".into(),
             Json::Object(a.steps.iter().map(|(k, v)| (k.clone(), step(v))).collect()),
         );
+    }
+    // Left out when absent, so every definition without one keeps its
+    // bytes and its hash.
+    if let Some(p) = &a.publish {
+        m.insert("publish".into(), publish_json(p));
     }
     Json::Object(m)
 }

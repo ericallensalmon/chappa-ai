@@ -407,7 +407,33 @@ impl ScriptDone {
 /// How script steps run.
 pub trait ScriptRunner: Send + Sync {
     fn run(&self, job: ScriptJob, done: ScriptDone);
+
+    /// The checks of the pull request `pr` (`owner/name#n`) as source
+    /// `source_id` lists it, for a step's `ci` gate; `None` when nothing
+    /// says.
+    fn checks(&self, _pr: &str, _source_id: Option<&str>) -> Option<Checks> {
+        None
+    }
 }
+
+/// A pull request's checks, as its source lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Checks {
+    /// `pending`, `passing`, `failing` (or `none`: it runs no checks).
+    pub state: String,
+    pub failing: Vec<FailingCheck>,
+}
+
+/// One failing check: its name and, when the source gives one, a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailingCheck {
+    pub name: String,
+    pub url: Option<String>,
+}
+
+/// How many times one step's `ci` gate may send the run to fix failing
+/// checks before it stops, whatever the definition's own visit limits say.
+pub const MAX_CI_ROUNDS: usize = 10;
 
 /// Everything the engine is built from.
 pub struct Parts {
@@ -544,6 +570,8 @@ pub struct RunDto {
     pub gates: Vec<GateDto>,
     /// What holds the run (its window, the person) or held it up.
     pub delay: Option<intake::DelayDto>,
+    /// What the run's publishing steps drafted, oldest first.
+    pub drafts: Vec<crate::automation_publish::DraftDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1221,7 +1249,12 @@ fn iso(ms: i64) -> String {
     crate::sources::iso_utc(u64::try_from(ms).unwrap_or(0))
 }
 
-fn run_dto(run: &RunRow, visits: &[VisitRow], gates: &[GateRow]) -> RunDto {
+fn run_dto(
+    run: &RunRow,
+    visits: &[VisitRow],
+    gates: &[GateRow],
+    drafts: Vec<crate::automation_publish::DraftDto>,
+) -> RunDto {
     let a = automation::parse_canonical(run.definition.as_bytes()).ok();
     let steps = match &a {
         Some(a) => step_order(a)
@@ -1319,7 +1352,26 @@ fn run_dto(run: &RunRow, visits: &[VisitRow], gates: &[GateRow]) -> RunDto {
             })
             .collect(),
         delay: intake::delay_dto(run),
+        drafts,
     }
+}
+
+/// The drafts of `run`, as its page shows them.
+fn drafts_dto(
+    tx: &Transaction<'_>,
+    run: &RunRow,
+    visits: &[VisitRow],
+) -> Result<Vec<crate::automation_publish::DraftDto>> {
+    let drafts = store::drafts_of(tx, &run.id)?;
+    if drafts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let latest = store::latest_item_version(tx, run)?;
+    Ok(crate::automation_publish::draft_dtos(
+        &drafts,
+        visits,
+        latest.as_deref(),
+    ))
 }
 
 /// Write a new run with its first visit, pending at `at`.
@@ -1491,8 +1543,30 @@ impl Core {
         if moved > 0 {
             (self.notify)();
         }
+        self.purge_drafts();
         self.sync_awake();
         moved
+    }
+
+    /// Delete the posted and discarded drafts kept their 30 days, at most
+    /// once an hour.
+    fn purge_drafts(&self) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static LAST: AtomicI64 = AtomicI64::new(0);
+        let now = self.clock.now();
+        let last = LAST.load(Ordering::Relaxed);
+        if now - last < DRAFT_PURGE_EVERY_MS
+            || LAST
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        match self.tx(|tx| store::purge_drafts(tx, now)) {
+            Ok(0) => {}
+            Ok(n) => log::info!("[automation] deleted {n} drafts kept their time"),
+            Err(err) => log::error!("[automation] purging drafts: {err}"),
+        }
     }
 
     /// Ask for the hold against idle sleep while the setting is on and
@@ -1923,7 +1997,44 @@ impl Core {
                     return Ok(true);
                 }
             }
-            Gate::Check | Gate::Ci => {
+            Gate::Ci => {
+                let pr = self.tx(|tx| store::posted_pr_of(tx, &run.id))?;
+                let Some((pr, source)) = pr else {
+                    return self.fail(
+                        run,
+                        v,
+                        "the `ci` gate waits on the pull request this run opened, and it opened none",
+                        false,
+                    );
+                };
+                let checks = self.scripts.checks(&pr, source.as_deref());
+                match checks.as_ref().map(|c| c.state.as_str()) {
+                    Some("passing") | Some("none") => {
+                        set_fact(&mut run.run_facts, "checks.failed", json!(0));
+                        set_fact(&mut run.run_facts, "checks.failing", json!([]));
+                    }
+                    Some("failing") => {
+                        let checks = checks.unwrap_or_default();
+                        return self.checks_failed(run, a, visits, v, &pr, &checks, now);
+                    }
+                    other => {
+                        // Pending, or not listed yet: look again later.
+                        let why = match other {
+                            Some("pending") => format!("waits for the checks of {pr} to pass"),
+                            _ => format!("waits for the checks of {pr} to be listed"),
+                        };
+                        self.tx(|tx| {
+                            v.not_before = Some(now + CI_POLL_MS);
+                            store::save_visit(tx, &v)?;
+                            run.reason = Some(why.clone());
+                            run.current_step = Some(v.step.clone());
+                            store::save_run(tx, &mut run, now)
+                        })?;
+                        return Ok(true);
+                    }
+                }
+            }
+            Gate::Check => {
                 let why = format!(
                     "the `{}` gate is not available yet; nothing ran",
                     step.gate.as_str()
@@ -2120,6 +2231,11 @@ impl Core {
                     review.as_deref(),
                 );
                 let env_context = self.env_summary(&run).map(|s| s.context);
+                let checks_note = ci_failure_note(visits, &v);
+                let instructions = crate::automation_review::with_instructions(
+                    instructions.as_deref(),
+                    checks_note.as_deref(),
+                );
                 let prompt = agent_prompt(
                     &PromptParts {
                         automation: &label,
@@ -2184,6 +2300,106 @@ impl Core {
                 self.fail(run, v, &why, false)
             }
         }
+    }
+
+    /// The checks failed at `v`'s `ci` gate: the step does not run. When a
+    /// routing row of the step other than `otherwise` takes the failure
+    /// (`result: fail`, `checks.failed`, `checks.failing`), the visit is
+    /// reported as failed with one finding per failing check (its name and
+    /// link) and routed there, so a fix step can follow. Without such a
+    /// row, or after [`MAX_CI_ROUNDS`] such rounds of this step, the visit
+    /// fails as any refused gate does.
+    #[allow(clippy::too_many_arguments)]
+    fn checks_failed(
+        &self,
+        mut run: RunRow,
+        a: &Automation,
+        visits: &[VisitRow],
+        mut v: VisitRow,
+        pr: &str,
+        checks: &Checks,
+        now: i64,
+    ) -> Result<bool> {
+        use automation::report::{Finding, FindingKind, FindingStatus};
+        let names: Vec<String> = checks.failing.iter().map(|c| c.name.clone()).collect();
+        let shown = if names.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", names.join(", "))
+        };
+        let rounds = visits
+            .iter()
+            .filter(|x| x.id != v.id && x.step == v.step && is_ci_failure(x))
+            .count();
+        if rounds >= MAX_CI_ROUNDS {
+            let why = format!(
+                "the checks of {pr} still fail{shown} after {MAX_CI_ROUNDS} rounds of fixing; nothing ran"
+            );
+            return self.fail(run, v, &why, false);
+        }
+        set_fact(
+            &mut run.run_facts,
+            "checks.failed",
+            json!(names.len().max(1)),
+        );
+        set_fact(&mut run.run_facts, "checks.failing", json!(names));
+        let report = StepReport {
+            result: Some(Outcome::Fail),
+            findings: Some(
+                checks
+                    .failing
+                    .iter()
+                    .map(|c| Finding {
+                        kind: FindingKind::Issue,
+                        blocking: true,
+                        file: None,
+                        line: None,
+                        claim: format!("The check `{}` fails on {pr}", c.name),
+                        suggestion: c.url.clone(),
+                        status: FindingStatus::Open,
+                    })
+                    .collect(),
+            ),
+            summary: Some(format!("The checks of {pr} failed{shown}.")),
+            ..StepReport::default()
+        };
+        let mut facts = self.facts_before(&run, &v)?;
+        facts.merge(&report.outcome());
+        let routed = a.steps.get(&v.step).is_some_and(|s| {
+            s.next.iter().any(|r| {
+                matches!(r.guard, automation::model::Guard::When(_))
+                    && automation::eval::guard_holds(&r.guard, &facts)
+            })
+        });
+        if !routed {
+            let why = format!("the checks of {pr} failed{shown}; nothing ran");
+            return self.fail(run, v, &why, false);
+        }
+        self.tx(|tx| {
+            v.state = VisitState::Reported;
+            v.report = Some(report.to_json());
+            v.result = Some(Outcome::Fail.as_str().to_owned());
+            v.reported_at = Some(now);
+            store::save_visit(tx, &v)?;
+            run.reason = Some(format!("the checks of {pr} failed{shown}"));
+            run.current_step = Some(v.step.clone());
+            store::save_run(tx, &mut run, now)?;
+            store::audit(
+                tx,
+                &Audit {
+                    run_id: Some(&run.id),
+                    visit_id: Some(v.id),
+                    step: Some(&v.step),
+                    action: "checks-failed",
+                    actor: ENGINE_ACTOR,
+                    output_ref: Some(pr),
+                    detail: Some(json!({ "failing": names })),
+                    ..Audit::default()
+                },
+                now,
+            )
+        })?;
+        Ok(true)
     }
 
     fn check_started(
@@ -2493,7 +2709,8 @@ impl Core {
             for run in store::recent_runs(tx, RUNS_SHOWN)? {
                 let visits = store::visits_of(tx, &run.id)?;
                 let gates = store::gates_of(tx, &run.id)?;
-                runs.push(run_dto(&run, &visits, &gates));
+                let drafts = drafts_dto(tx, &run, &visits)?;
+                runs.push(run_dto(&run, &visits, &gates, drafts));
             }
             Ok(RunsDto {
                 stopped,
@@ -2511,7 +2728,8 @@ impl Core {
                 .ok_or_else(|| CoordError::NotFound(format!("no automation run `{id}`")))?;
             let visits = store::visits_of(tx, id)?;
             let gates = store::gates_of(tx, id)?;
-            Ok(run_dto(&run, &visits, &gates))
+            let drafts = drafts_dto(tx, &run, &visits)?;
+            Ok(run_dto(&run, &visits, &gates, drafts))
         })
     }
 
@@ -2745,7 +2963,45 @@ impl Admission for NoLimits {
     }
 }
 
-/// Built-in actions that later work fills in.
+/// How often drafts past their keeping time are deleted.
+const DRAFT_PURGE_EVERY_MS: i64 = 60 * 60 * 1000;
+
+/// A visit its `ci` gate sent on as failed checks: reported as a fail
+/// without the step ever starting.
+fn is_ci_failure(v: &VisitRow) -> bool {
+    v.started_at.is_none() && v.result.as_deref() == Some("fail") && v.report.is_some()
+}
+
+/// What the visit before `v` says about failing checks, when its `ci`
+/// gate routed the run here: the checks and their links, for an agent
+/// sent to fix them.
+fn ci_failure_note(visits: &[VisitRow], v: &VisitRow) -> Option<String> {
+    let before = visits.iter().rev().find(|x| x.id != v.id)?;
+    if !is_ci_failure(before) {
+        return None;
+    }
+    let report = StepReport::from_json(before.report.as_ref()?).ok()?;
+    let lines: Vec<String> = report
+        .findings
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| match f.suggestion {
+            Some(link) => format!("- {} ({link})", f.claim),
+            None => format!("- {}", f.claim),
+        })
+        .collect();
+    let head = report.summary.unwrap_or_default();
+    Some(format!(
+        "{head} Make them pass; the run checks them again afterwards.\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// How long a `ci` gate waits before it looks at the checks again.
+pub const CI_POLL_MS: i64 = 60_000;
+
+/// Built-in actions [`BuiltinScripts`] alone cannot do: the publishing ones
+/// run in the app ([`crate::automation_publish`]), the rest come later.
 pub const LATER_BUILTINS: [&str; 5] = [
     "publish-pr",
     "post-review",
@@ -2918,7 +3174,10 @@ pub fn install_app(app: &tauri::AppHandle) {
             records: app.state::<crate::records::Records>().inner().clone(),
             app: Some(app.clone()),
         }),
-        scripts: crate::automation_project::app_scripts(app, Arc::new(BuiltinScripts)),
+        scripts: crate::automation_project::app_scripts(
+            app,
+            crate::automation_publish::app_scripts(app, Arc::new(BuiltinScripts)),
+        ),
         approvals: app_approvals(
             app.state::<crate::agent_tools::AgentToolsState>()
                 .inner()

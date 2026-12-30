@@ -27,13 +27,15 @@ import { sha256Hex } from "./sha256";
 
 /** The tag the app's document hash is taken under. */
 export const APPROVAL_DOMAIN = "chappa automation approval v1";
+/** The tag automatic posting's document hash is taken under. */
+export const AUTO_POST_DOMAIN = "chappa automation auto-post v1";
 /** Lines of a document beyond which the diff shows both versions whole. */
 export const DIFF_LINES_MAX = 4000;
 
 /** sha256 of the domain, a NUL and `bytes` (UTF-8), as the app takes it. */
-export function documentHash(bytes: string): string {
+export function documentHash(bytes: string, tag: string = APPROVAL_DOMAIN): string {
   const enc = new TextEncoder();
-  const domain = enc.encode(APPROVAL_DOMAIN);
+  const domain = enc.encode(tag);
   const body = enc.encode(bytes);
   const all = new Uint8Array(domain.length + 1 + body.length);
   all.set(domain);
@@ -43,9 +45,9 @@ export function documentHash(bytes: string): string {
 
 /** Why `doc` must not be drawn or approved, or null when its bytes are the
  *  ones its hash names. */
-export function hashProblem(doc: ipc.AutomationShownDto): string | null {
+export function hashProblem(doc: ipc.AutomationShownDto, tag: string = APPROVAL_DOMAIN): string | null {
   if (typeof doc.bytes !== "string" || typeof doc.hash !== "string") return "the app sent no document";
-  return documentHash(doc.bytes) === doc.hash ? null : "the definition the app sent does not match its hash";
+  return documentHash(doc.bytes, tag) === doc.hash ? null : "the definition the app sent does not match its hash";
 }
 
 function scalar(v: unknown): string {
@@ -146,6 +148,11 @@ export interface AutomationApprovalApi {
   approveProposal(id: string, hash: string): Promise<void>;
   decline(id: string, note: string): Promise<void>;
   mapRole(role: string, tool: number | null): Promise<void>;
+  /** Automatic posting of a stored automation; absent: not offered. */
+  autoPost?(id: string): Promise<ipc.AutomationAutoPostDto>;
+  /** Turn it on for exactly the document `hash` names (asks for the key). */
+  autoPostOn?(id: string, hash: string): Promise<void>;
+  autoPostOff?(id: string): Promise<void>;
 }
 
 export const tauriAutomationApproval: AutomationApprovalApi = {
@@ -155,6 +162,9 @@ export const tauriAutomationApproval: AutomationApprovalApi = {
   approveProposal: ipc.automationProposalApprove,
   decline: ipc.automationProposalDecline,
   mapRole: ipc.automationMapRole,
+  autoPost: ipc.automationAutoPost,
+  autoPostOn: ipc.automationAutoPostOn,
+  autoPostOff: ipc.automationAutoPostOff,
 };
 
 /** What the page shows: a stored automation, or an agent's proposal. */
@@ -198,6 +208,9 @@ export class AutomationApprovalPage {
   private busy = false;
   private note = "";
   private status: HTMLDivElement | null = null;
+  /** Automatic posting of the stored automation shown, once read. */
+  private autoPost: ipc.AutomationAutoPostDto | null = null;
+  private readonly autoBox: HTMLDivElement;
 
   constructor(opts: AutomationApprovalPageOptions) {
     this.opts = opts;
@@ -224,6 +237,8 @@ export class AutomationApprovalPage {
     this.header.arrow.style.cssText = SECURE_PROPOSAL.arrow;
     this.body = el("div", SECURE_PROPOSAL.body);
     this.body.dataset.role = "body";
+    this.autoBox = el("div", "");
+    this.autoBox.dataset.role = "auto-post";
     this.host.append(header, this.body);
   }
 
@@ -241,6 +256,8 @@ export class AutomationApprovalPage {
     this.target = target;
     this.note = "";
     this.review = null;
+    this.autoPost = null;
+    this.autoBox.replaceChildren();
     this.header.setTitle(target.kind === "proposal" ? "Proposed automation" : "Approve automation");
     this.header.setBackTo(backTo);
     this.host.style.display = "flex";
@@ -267,6 +284,7 @@ export class AutomationApprovalPage {
     try {
       const r = t.kind === "proposal" ? await this.api.proposal(t.id) : await this.api.review(t.id);
       if (this.target === t) this.show(r);
+      if (this.target === t) await this.loadAutoPost(t, r);
     } catch (err) {
       if (this.target !== t) return;
       this.review = null;
@@ -331,6 +349,7 @@ export class AutomationApprovalPage {
     if (r.roles.length > 0) parts.push(this.roles(r));
     parts.push(this.diff(r));
     parts.push(...this.actions(r, verdict));
+    parts.push(this.autoBox);
     const at = this.body.scrollTop;
     this.body.replaceChildren(...parts);
     this.body.scrollTop = at;
@@ -434,6 +453,102 @@ export class AutomationApprovalPage {
     return out;
   }
 
+  private async loadAutoPost(t: ApprovalTarget, r: ipc.AutomationReviewDto): Promise<void> {
+    const read = this.api.autoPost;
+    if (t.kind !== "stored" || !read) return;
+    try {
+      const a = await read(t.id);
+      if (this.target !== t) return;
+      this.autoPost = a;
+      this.paintAutoPost(a, r);
+    } catch (err) {
+      if (this.target !== t) return;
+      this.autoPost = null;
+      this.autoBox.replaceChildren(el("div", SECURE_BROKER.error, String(err)));
+    }
+  }
+
+  private paintAutoPost(a: ipc.AutomationAutoPostDto, r: ipc.AutomationReviewDto): void {
+    const v = autoPostVerdict(a, r.approved);
+    const parts: HTMLElement[] = [el("div", SECURE_TRUST.summaryTier, "Automatic posting")];
+    const state = el(
+      "div",
+      a.on ? SECURE_BROKER.warning : SECURE_TRUST.muted,
+      a.on
+        ? "On: what this automation's publishing steps draft is posted and pushed without asking, as the automation run, within exactly what is listed below."
+        : "Off: every post and push this automation drafts waits for you.",
+    );
+    state.dataset.role = "auto-post-state";
+    parts.push(state);
+    if (a.changed && !a.on) {
+      const w = el("div", SECURE_BROKER.warning, "It was on for an earlier version of what it covers. Something it binds changed, so everything waits for you until it is turned on again.");
+      w.dataset.role = "auto-post-changed";
+      parts.push(w);
+    }
+    if (v.problem && !a.on) {
+      const p = el("div", SECURE_TRUST.detail, `It cannot be turned on: ${visibleText(v.problem)}`);
+      p.dataset.role = "auto-post-problem";
+      parts.push(p);
+    }
+    if (v.drawable && a.shown) {
+      const list = el("div", `${SECURE_TRUST.textBlock}max-height:240px;`);
+      list.dataset.role = "auto-post-document";
+      for (const line of documentLines(a.shown.bytes)) list.appendChild(el("div", `${SECURE_TRUST.code}white-space:pre-wrap;`, visibleText(line)));
+      parts.push(list);
+    }
+    const row = el("div", SECURE_PROPOSAL.actions);
+    if (v.offerOn) row.appendChild(button("Turn on with security key", "auto-post-on", () => void this.autoPostOn(), true));
+    if (v.offerOff) row.appendChild(button("Turn off", "auto-post-off", () => void this.autoPostOff()));
+    parts.push(row);
+    parts.push(
+      el(
+        "div",
+        SECURE_BROKER.hint,
+        "Turning it on asks for your security key for exactly this: the forge, the repositories, the branch prefix, the writes allowed and each publishing step as defined. Any change to them asks again. It never merges, and never pushes to the default branch.",
+      ),
+    );
+    this.autoBox.replaceChildren(...parts);
+  }
+
+  private async autoPostOn(): Promise<void> {
+    const a = this.autoPost;
+    const r = this.review;
+    const t = this.target;
+    const on = this.api.autoPostOn;
+    if (!a || !r || !t || t.kind !== "stored" || !on || this.busy) return;
+    // Checked again at the moment of turning it on: only these bytes.
+    if (!autoPostVerdict(a, r.approved).offerOn || !a.shown) return;
+    this.busy = true;
+    this.say("");
+    try {
+      await on(t.id, a.shown.hash);
+      this.opts.onDone?.(`Automatic posting is on for ${visibleText(r.label ?? r.id)}`);
+    } catch (err) {
+      const text = String(err);
+      if (!text.includes("cancelled")) this.say(text);
+    } finally {
+      this.busy = false;
+    }
+    if (this.target === t) await this.loadAutoPost(t, r);
+  }
+
+  private async autoPostOff(): Promise<void> {
+    const r = this.review;
+    const t = this.target;
+    const off = this.api.autoPostOff;
+    if (!r || !t || t.kind !== "stored" || !off || this.busy) return;
+    this.busy = true;
+    try {
+      await off(t.id);
+      this.opts.onDone?.(`Automatic posting is off for ${visibleText(r.label ?? r.id)}`);
+    } catch (err) {
+      this.say(String(err));
+    } finally {
+      this.busy = false;
+    }
+    if (this.target === t) await this.loadAutoPost(t, r);
+  }
+
   private say(text: string): void {
     if (this.status) this.status.textContent = text;
   }
@@ -496,6 +611,26 @@ export class AutomationApprovalPage {
       this.busy = false;
     }
   }
+}
+
+/** What the automatic-posting part offers, from what the app sent. */
+export interface AutoPostVerdict {
+  /** The document may be drawn and turned on (its bytes are its hash's). */
+  drawable: boolean;
+  offerOn: boolean;
+  offerOff: boolean;
+  /** Why it cannot be turned on, when it cannot. */
+  problem: string | null;
+}
+
+export function autoPostVerdict(a: ipc.AutomationAutoPostDto, approved: boolean): AutoPostVerdict {
+  if (a.on) return { drawable: a.shown !== null && hashProblem(a.shown, AUTO_POST_DOMAIN) === null, offerOn: false, offerOff: true, problem: null };
+  const offerOff = a.changed;
+  if (!a.shown) return { drawable: false, offerOn: false, offerOff, problem: a.problem ?? "there is nothing to turn on" };
+  const bad = hashProblem(a.shown, AUTO_POST_DOMAIN);
+  if (bad) return { drawable: false, offerOn: false, offerOff, problem: bad };
+  if (!approved) return { drawable: true, offerOn: false, offerOff, problem: "approve the automation first" };
+  return { drawable: true, offerOn: true, offerOff, problem: null };
 }
 
 function sameMeta(a: ipc.AutomationReviewDto, b: ipc.AutomationReviewDto): boolean {

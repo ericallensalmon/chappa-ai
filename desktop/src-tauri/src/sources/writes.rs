@@ -604,6 +604,124 @@ pub enum Confirmation<'a> {
     /// The call itself, with the digest the dialog confirmed (`None`: the
     /// person did not confirm).
     Call(Option<&'a str>),
+    /// The call itself, confirmed by the app for an automation run under
+    /// the automation's key-approved automatic posting.
+    AutoPost(&'a AutoPostProof),
+}
+
+/// That an automation's automatic posting stands for one automation run,
+/// right now: a kept grant signed with the security key covers exactly the
+/// automation's publishing configuration, forge, repository pattern, branch
+/// prefix and allowed writes as they are. Made only after that check
+/// (`crate::automation_autopost`), never from anything stored or sent, and
+/// good for this run's writes within those bounds only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoPostProof {
+    run: String,
+    automation: String,
+    forge: String,
+    repos: String,
+    branch_prefix: String,
+    ops: Vec<WriteOp>,
+    push: bool,
+    hash: String,
+}
+
+impl AutoPostProof {
+    /// Only the check of a kept grant makes one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn checked(
+        run: &str,
+        automation: &str,
+        forge: &str,
+        repos: &str,
+        branch_prefix: &str,
+        ops: Vec<WriteOp>,
+        push: bool,
+        hash: &str,
+    ) -> AutoPostProof {
+        AutoPostProof {
+            run: run.to_owned(),
+            automation: automation.to_owned(),
+            forge: forge.to_owned(),
+            repos: repos.to_owned(),
+            branch_prefix: branch_prefix.to_owned(),
+            ops,
+            push,
+            hash: hash.to_owned(),
+        }
+    }
+
+    /// The automation run it stands for.
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
+    pub fn automation(&self) -> &str {
+        &self.automation
+    }
+
+    /// The source, by its manifest's id, that posts.
+    pub fn forge(&self) -> &str {
+        &self.forge
+    }
+
+    /// The hash of the document the grant covers.
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    pub fn allows_op(&self, op: WriteOp) -> bool {
+        self.ops.contains(&op)
+    }
+
+    pub fn allows_push(&self) -> bool {
+        self.push
+    }
+
+    /// Whether `repo` matches the repository pattern (forges name
+    /// repositories without regard to case).
+    pub fn allows_repo(&self, repo: &str) -> bool {
+        automation::eval::glob_match(&self.repos.to_ascii_lowercase(), &repo.to_ascii_lowercase())
+    }
+
+    /// Whether `branch` is one of the automation's own: under the prefix,
+    /// and more than the prefix.
+    pub fn allows_branch(&self, branch: &str) -> bool {
+        !self.branch_prefix.is_empty()
+            && branch.len() > self.branch_prefix.len()
+            && branch.starts_with(&self.branch_prefix)
+    }
+
+    /// Why `write` is outside what the grant covers, if it is.
+    pub fn refusal(&self, write: &ForgeWrite) -> Option<String> {
+        if !self.allows_op(write.op()) {
+            return Some(format!(
+                "the automatic posting does not allow `{}`",
+                write.op().as_str()
+            ));
+        }
+        let repo = match write {
+            ForgeWrite::OpenPr(w) => &w.repo,
+            ForgeWrite::ReviewComments(w) => &w.repo,
+            ForgeWrite::Reply(w) => &w.repo,
+        };
+        if !self.allows_repo(repo) {
+            return Some(format!(
+                "`{repo}` is not a repository the automatic posting covers (`{}`)",
+                self.repos
+            ));
+        }
+        if let ForgeWrite::OpenPr(w) = write {
+            if !self.allows_branch(&w.head) {
+                return Some(format!(
+                    "`{}` is not under the branch prefix the automatic posting covers (`{}`)",
+                    w.head, self.branch_prefix
+                ));
+            }
+        }
+        None
+    }
 }
 
 /// Whether `caller` may make write `op` of a source whose manifest offers
@@ -620,8 +738,36 @@ pub fn gate<'w>(
     expected: &str,
     shown: bool,
 ) -> Result<&'w WriteEndpoint, String> {
-    if !matches!(caller, CallActor::Human(_)) {
-        return Err("only a person posts to a forge; agents cannot ask for a write".into());
+    match (caller, confirmation) {
+        (CallActor::Agent(_), _) => {
+            return Err("only a person posts to a forge; agents cannot ask for a write".into())
+        }
+        (CallActor::Human(_), Confirmation::AutoPost(_)) => {
+            return Err(
+                "a person's write is confirmed by the person, never by an automatic-posting grant"
+                    .into(),
+            )
+        }
+        (CallActor::Human(_), _) => {}
+        (CallActor::Automation(run), Confirmation::AutoPost(proof)) => {
+            if proof.run() != run {
+                return Err(
+                    "that automatic posting was checked for another automation run".into(),
+                );
+            }
+            if !proof.allows_op(op) {
+                return Err(format!(
+                    "the automation's automatic posting does not allow `{}`; this waits for the person",
+                    op.as_str()
+                ));
+            }
+        }
+        (CallActor::Automation(_), _) => {
+            return Err(
+                "an automation run posts on its own only under the automatic posting approved with the security key; this waits for the person"
+                    .into(),
+            )
+        }
     }
     let endpoint = writes
         .find(op)
@@ -1049,5 +1195,129 @@ mod tests {
         let two_lines = json!({"preview": {"title": "a\nb", "call": "c", "text": "t"}});
         assert!(parse_preview_reply(&two_lines, "d".into()).is_err());
         assert!(parse_preview_reply(&json!({}), "d".into()).is_err());
+    }
+
+    fn proof(run: &str, ops: Vec<WriteOp>) -> AutoPostProof {
+        AutoPostProof::checked(
+            run,
+            "ship",
+            "github",
+            "acme/*",
+            "automation/",
+            ops,
+            true,
+            "h",
+        )
+    }
+
+    /// An automation run's write goes only under the automation's
+    /// key-approved automatic posting: without the proof of it (a preview,
+    /// a digest like a person's) it is refused before anything is sent.
+    #[test]
+    fn an_automation_run_is_refused_a_forge_write_without_its_auto_post_proof() {
+        let w = shipped_like(Some("forge"));
+        let d = digest("s", &reply());
+        let run = CallActor::Automation("run-1".into());
+        for c in [Confirmation::Preview, Confirmation::Call(Some(&d))] {
+            let e = gate(&w, WriteOp::Reply, &run, &services(), c, &d, true).unwrap_err();
+            assert!(e.contains("waits for the person"), "{e}");
+        }
+        // Negative control: the same call under its proof goes.
+        let p = proof("run-1", vec![WriteOp::Reply]);
+        let ok = gate(
+            &w,
+            WriteOp::Reply,
+            &run,
+            &services(),
+            Confirmation::AutoPost(&p),
+            "",
+            false,
+        );
+        assert_eq!(ok.unwrap().path.path(), "/api/writes/reply");
+    }
+
+    /// A proof stands for one run and the writes its grant allows; a person
+    /// never posts under one, and an agent is refused whatever it holds.
+    #[test]
+    fn an_auto_post_proof_covers_only_its_own_run_and_writes() {
+        let w = shipped_like(Some("forge"));
+        let p = proof("run-1", vec![WriteOp::Reply]);
+        let asked = |caller: &CallActor, op: WriteOp| {
+            gate(
+                &w,
+                op,
+                caller,
+                &services(),
+                Confirmation::AutoPost(&p),
+                "",
+                false,
+            )
+        };
+        let other = CallActor::Automation("run-2".into());
+        assert!(asked(&other, WriteOp::Reply)
+            .unwrap_err()
+            .contains("another automation run"));
+        let mine = CallActor::Automation("run-1".into());
+        assert!(asked(&mine, WriteOp::OpenPr)
+            .unwrap_err()
+            .contains("does not allow `open-pr`"));
+        assert!(asked(&human(), WriteOp::Reply)
+            .unwrap_err()
+            .contains("never by an automatic-posting grant"));
+        assert!(asked(&CallActor::Agent("7".into()), WriteOp::Reply)
+            .unwrap_err()
+            .contains("only a person"));
+        assert!(asked(&mine, WriteOp::Reply).is_ok());
+        // The broker service rule still holds under a proof.
+        let unbrokered = shipped_like(None);
+        assert!(gate(
+            &unbrokered,
+            WriteOp::Reply,
+            &mine,
+            &services(),
+            Confirmation::AutoPost(&p),
+            "",
+            false
+        )
+        .unwrap_err()
+        .contains("names no credential broker service"));
+    }
+
+    /// What a proof covers: its repositories (any case) and, for a pull
+    /// request, a head branch under its prefix and longer than it.
+    #[test]
+    fn an_auto_post_proof_covers_only_its_repositories_and_branch_prefix() {
+        let p = proof("run-1", vec![WriteOp::OpenPr, WriteOp::Reply]);
+        let pr = |repo: &str, head: &str| {
+            ForgeWrite::OpenPr(OpenPr {
+                repo: repo.into(),
+                head: head.into(),
+                base: "main".into(),
+                title: "t".into(),
+                body: String::new(),
+                draft: true,
+            })
+        };
+        assert_eq!(p.refusal(&pr("acme/app", "automation/w-1")), None);
+        assert_eq!(p.refusal(&pr("Acme/App", "automation/w-1")), None);
+        assert!(p
+            .refusal(&pr("other/app", "automation/w-1"))
+            .unwrap()
+            .contains("not a repository"));
+        for head in ["feature/w-1", "automation/", "automationx/w-1", "main"] {
+            assert!(
+                p.refusal(&pr("acme/app", head))
+                    .unwrap()
+                    .contains("branch prefix"),
+                "{head}"
+            );
+        }
+        let review = ForgeWrite::ReviewComments(ReviewComments {
+            repo: "acme/app".into(),
+            number: 3,
+            body: Some("x".into()),
+            comments: vec![],
+        });
+        assert!(p.refusal(&review).unwrap().contains("does not allow"));
     }
 }
