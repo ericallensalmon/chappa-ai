@@ -548,7 +548,7 @@ impl Core {
             return Ok(vec![IntakeOutcome::Held(run_id.clone())]);
         }
         let mut out = Vec::new();
-        for batch in group(&new, batching, now) {
+        for (i, batch) in group(&new, batching, now).into_iter().enumerate() {
             let mut item = inc.item.clone();
             // A version some run already has (a round that came back with
             // a comment it did not have) is told apart by its first comment.
@@ -566,7 +566,10 @@ impl Core {
                 facts: inc.facts.clone(),
                 linked_run: inc.linked_run.clone(),
             };
-            let (mut run, at, kind) = self.prepare_run(req, now)?;
+            // Batches go one at a time in the order they came, which their
+            // start times say: one payload's batches are a millisecond apart.
+            let started = now.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+            let (mut run, at, kind) = self.prepare_run(req, started)?;
             if let Some(closes) = batch.closes_at {
                 run.not_before = Some(closes);
                 run.reason = Some(format!(
