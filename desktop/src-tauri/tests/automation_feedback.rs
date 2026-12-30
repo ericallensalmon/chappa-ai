@@ -478,7 +478,10 @@ fn window_batching_collects_until_the_window_closes_and_a_later_comment_starts_t
     // payload here lists only new comments; that one listed again is not
     // taken twice is its own test.)
     w.engine.pin_clock(10 * MIN, 0);
-    assert_eq!(ids(&w.take(mine(vec![said(2, "kim", None)]))), [a.clone()]);
+    assert_eq!(
+        ids(&w.take(mine(vec![said(2, "kim", None)]))),
+        std::slice::from_ref(&a)
+    );
     assert_eq!(w.took(&a), [1, 2]);
     // Nothing starts while the window is open.
     while w.engine.step_once().unwrap() {}
