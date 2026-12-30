@@ -812,7 +812,7 @@ impl Worker {
             .get("address_to")
             .map(|s| s.trim().trim_start_matches('@').to_owned())
             .filter(|s| !s.is_empty());
-        let feedback = if run.trigger == feedback::TRIGGER {
+        let taken = if run.trigger == feedback::TRIGGER {
             Some(
                 self.store
                     .with_tx(|tx| feedback::received_of(tx, &run.id))
@@ -826,7 +826,7 @@ impl Worker {
                 // Review feedback is pushed only when a comment of the
                 // run's batch was judged valid: a not-valid verdict, or
                 // none, never pushes, whatever the routing says.
-                if let Some(batch) = &feedback {
+                if let Some(batch) = &taken {
                     if let Some(why) = feedback::push_refusal(visits, batch) {
                         self.audit(
                             run,
@@ -972,7 +972,7 @@ impl Worker {
                     }
                 };
                 // One reply per thread: the latest verdict on it.
-                Ok(match &feedback {
+                Ok(match &taken {
                     Some(batch) => feedback::verdicts_by_thread(&verdicts, batch)
                         .into_iter()
                         .map(|(c, v)| reply(&c.thread, v, Some(c)))
