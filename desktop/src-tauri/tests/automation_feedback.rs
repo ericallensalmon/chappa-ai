@@ -41,6 +41,15 @@ const TRIAGER: u32 = 5;
 /// reply: the routing sends every run to the push step, so only the push
 /// step's own guard can keep a not-valid verdict from pushing.
 fn answer(batching: &str, from: &str) -> String {
+    answering(batching, from, "push")
+}
+
+/// The same, going from the worktree straight to the replies.
+fn answer_without_push(batching: &str) -> String {
+    answering(batching, "reviewers", "reply")
+}
+
+fn answering(batching: &str, from: &str, after_project: &str) -> String {
     format!(
         r#"
 label: Answer feedback
@@ -55,7 +64,7 @@ steps:
   project:
     kind: script
     run: builtin:ensure-project-and-worktree
-    next: [{{ otherwise: push }}]
+    next: [{{ otherwise: {after_project} }}]
   push:
     kind: script
     run: builtin:push-branch
@@ -465,16 +474,11 @@ fn window_batching_collects_until_the_window_closes_and_a_later_comment_starts_t
     let first = ids(&w.take(mine(vec![said(1, "kim", None)])));
     assert_eq!(first.len(), 1);
     let a = first[0].clone();
-    assert!(matches!(
-        w.take(mine(vec![said(1, "kim", None)])).as_slice(),
-        []
-    ));
-    // Inside the window: the comment joins the collecting run.
+    // Inside the window: a new comment joins the collecting run. (Each
+    // payload here lists only new comments; that one listed again is not
+    // taken twice is its own test.)
     w.engine.pin_clock(10 * MIN, 0);
-    assert_eq!(
-        ids(&w.take(mine(vec![said(1, "kim", None), said(2, "kim", None)]))),
-        [a.clone()]
-    );
+    assert_eq!(ids(&w.take(mine(vec![said(2, "kim", None)]))), [a.clone()]);
     assert_eq!(w.took(&a), [1, 2]);
     // Nothing starts while the window is open.
     while w.engine.step_once().unwrap() {}
@@ -487,11 +491,7 @@ fn window_batching_collects_until_the_window_closes_and_a_later_comment_starts_t
     assert!(prompt.contains("Thread `T1`") && prompt.contains("Thread `T2`"));
     // A comment after the window closed starts the next batch.
     w.engine.pin_clock(32 * MIN, 0);
-    let next = ids(&w.take(mine(vec![
-        said(1, "kim", None),
-        said(2, "kim", None),
-        said(3, "kim", None),
-    ])));
+    let next = ids(&w.take(mine(vec![said(3, "kim", None)])));
     assert_eq!(next.len(), 1);
     assert_ne!(next[0], a);
     assert_eq!(w.took(&next[0]), [3]);
@@ -655,7 +655,7 @@ fn a_not_valid_verdict_never_pushes() {
 
 #[test]
 fn replies_are_one_draft_per_thread_in_that_thread() {
-    let w = World::new(&[("answer", answer("window:5m", "reviewers"))]);
+    let w = World::new(&[("answer", answer_without_push("window:5m"))]);
     let mut again = said(3, "kim", None);
     again["thread"] = json!("T1");
     let a = ids(&w.take(mine(vec![
