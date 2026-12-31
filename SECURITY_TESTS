@@ -1716,6 +1716,18 @@ every_scenario_replays_on_the_in_memory_engine
 every_scenario_replays_on_the_app_engine
 the_world_is_asked_in_order_and_not_after_the_first_settling_answer
 a_definition_needing_a_higher_level_is_refused
+# An engine that stops as a crash would at any point and starts again
+# leaves no agent running that no visit waits on, runs every attempt of a
+# script step under one effect key, and decides each restart as the
+# library's engine does. An agent launched and never bound to its visit is
+# found by the identity written before the launch and stopped before the
+# visit is tried again. A retry waits its backoff on the one clock every
+# decision reads, and a dry run stops at the engine's own visit limit.
+every_scenario_holds_its_invariants_across_restarts_on_the_in_memory_engine
+every_scenario_holds_its_invariants_across_restarts_on_the_app_engine
+an_agent_launched_but_never_bound_is_stopped_before_its_visit_is_tried_again
+the_app_engine_stamps_every_write_at_the_suites_times
+the_dry_run_stops_where_the_engine_parks_a_long_loop
 
 [ui]
 # The automation diagram (what a person reads before approving an
