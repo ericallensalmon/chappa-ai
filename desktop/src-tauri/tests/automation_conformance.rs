@@ -774,6 +774,34 @@ fn the_limits_hold_across_restarts_at_their_boundary_on_both_engines() {
     assert_eq!(scenarios_run, 2, "the visit and round limits");
 }
 
+/// `seen` as text, with the names the app draws at random put aside: the
+/// run's id (in the run and in every script's effect key) and the identity
+/// each agent is launched under, each replaced by its place in order of
+/// first use. Two engines started apart draw different names; a copy keeps
+/// the names of the engine it was taken from.
+fn names_aside(seen: &Seen) -> String {
+    let mut text = format!("{seen:?}");
+    text = text.replace(seen.journal.run.id.as_str(), "run");
+    let uuids = seen
+        .journal
+        .visits
+        .iter()
+        .flat_map(|v| {
+            v.launched_as
+                .iter()
+                .chain(v.binding.iter().map(|b| &b.uuid))
+        })
+        .chain(seen.agents.iter().map(|a| &a.uuid));
+    let mut n = 0;
+    for uuid in uuids {
+        if !uuid.is_empty() && text.contains(uuid.as_str()) {
+            n += 1;
+            text = text.replace(uuid.as_str(), &format!("agent-{n}"));
+        }
+    }
+    text
+}
+
 /// Each restart case started from a copy of the app's engine taken before
 /// its step (or before the nearest earlier step it can be copied at) is the
 /// case replayed from the start: the same cases, each with the same
@@ -785,11 +813,22 @@ fn the_limits_hold_across_restarts_at_their_boundary_on_both_engines() {
 fn restart_cases_from_a_copy_are_the_cases_from_the_start_on_the_app_engine() {
     let mut failed = Vec::new();
     let mut cases = 0;
+    // How long each way takes, for every scenario and for the long ones.
+    let mut took: BTreeMap<(&str, &str), std::time::Duration> = BTreeMap::new();
     for s in &scenarios() {
         for which in [Cases::Every, Cases::Limits] {
             let mut make = || Box::new(AppEngine::new()) as Box<dyn SuiteEngine>;
+            let kind = if which == Cases::Every {
+                "every"
+            } else {
+                "limits"
+            };
+            let t = std::time::Instant::now();
             let from_start = restart_cases(s, &mut make, which, Origin::Start);
+            *took.entry((kind, "from the start")).or_default() += t.elapsed();
+            let t = std::time::Instant::now();
             let from_copy = restart_cases(s, &mut make, which, Origin::Snapshot);
+            *took.entry((kind, "from a copy")).or_default() += t.elapsed();
             match (from_start, from_copy) {
                 (Ok(a), Ok(b)) => {
                     cases += a.len();
@@ -804,7 +843,7 @@ fn restart_cases_from_a_copy_are_the_cases_from_the_start_on_the_app_engine() {
                                 .push(format!("{name}: against step {} point {}", y.step, y.point));
                         } else if x.fed != y.fed {
                             failed.push(format!("{name}: decided otherwise from a copy"));
-                        } else if xs != ys {
+                        } else if names_aside(xs) != names_aside(ys) {
                             failed.push(format!("{name}: ended otherwise from a copy"));
                         }
                     }
@@ -817,6 +856,9 @@ fn restart_cases_from_a_copy_are_the_cases_from_the_start_on_the_app_engine() {
                 )),
             }
         }
+    }
+    for ((kind, origin), d) in &took {
+        eprintln!("{kind} cases {origin}: {:.1} s", d.as_secs_f64());
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert!(cases >= 100, "{cases} restarts");
