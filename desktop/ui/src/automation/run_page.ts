@@ -5,7 +5,9 @@
 // timeline with each visit's values, routing, findings and the agent record
 // it launched, and the drafts its publishing steps left (a push, a pull
 // request, a review, replies): each read, edited, posted, discarded or made
-// again by the person while it waits.
+// again by the person while it waits. Agent instruction files that an
+// install put in the dependency folders of the run's folder are listed too:
+// what each was, where it came from and where it went.
 //
 // Every action is a request: the engine judges it against the run's
 // revision the page showed and refuses one asked from an older revision.
@@ -18,7 +20,7 @@ import type { Chip } from "../sources/prs_model";
 import { chipEl, type Subpage } from "../sources/view_common";
 import { visibleText } from "../visible";
 import { elapsedText, openGates, runActions, sendBackTargets, stateChip, visitCount, visitLabel, visitTimeline, whereText } from "./runs_model";
-import type { AutomationRunDto, DraftDto, RunActionDto } from "./runs_types";
+import type { AutomationRunDto, DraftDto, QuarantinedDto, RunActionDto } from "./runs_types";
 import { canRunNow, delayChip } from "./missed";
 
 export interface RunPageDeps {
@@ -112,12 +114,36 @@ function button(label: string, title: string, run: () => void, cls = "chappa-sv-
   return b;
 }
 
+/** What became of one file, in words. */
+export function quarantinedFate(f: QuarantinedDto): string {
+  if (f.kept) return "kept (this project keeps them)";
+  if (f.link !== null && f.movedTo === null) return `link removed (it pointed to ${visibleText(f.link)})`;
+  return f.movedTo ? `moved to ${visibleText(f.movedTo)}` : "moved";
+}
+
+function quarantinedRow(f: QuarantinedDto): HTMLElement {
+  const li = el("li", "chappa-auto-quarantined-file");
+  li.dataset.path = f.path;
+  li.append(el("span", "chappa-dt-num", visibleText(f.path)));
+  const bits = [
+    `from ${visibleText(f.package)}`,
+    `${f.size} bytes`,
+    `sha256 ${f.sha256.slice(0, 12)}`,
+    quarantinedFate(f),
+  ];
+  if (f.step) bits.push(`${f.when} ${visibleText(f.step)}`);
+  li.append(el("div", "chappa-dt-sub", bits.join(" · ")));
+  li.title = `sha256 ${f.sha256}`;
+  return li;
+}
+
 export class RunPage implements Subpage {
   readonly el: HTMLElement;
   private readonly header: PageHeader;
   private readonly info: HTMLElement;
   private readonly gates: HTMLElement;
   private readonly drafts: HTMLElement;
+  private readonly quarantined: HTMLElement;
   private readonly actions: HTMLElement;
   private readonly timeline: HTMLElement;
   private run: AutomationRunDto | null;
@@ -142,10 +168,11 @@ export class RunPage implements Subpage {
     this.info = el("div", "chappa-auto-run-info");
     this.gates = el("div", "chappa-auto-gates");
     this.drafts = el("div", "chappa-auto-drafts");
+    this.quarantined = el("div", "chappa-auto-quarantined");
     this.actions = el("div", "chappa-sv-actions chappa-auto-run-actions");
     const timelineHead = el("div", "chappa-dt-group-head chappa-auto-timeline-head", "Visits");
     this.timeline = el("ol", "chappa-auto-timeline");
-    body.append(this.info, this.gates, this.drafts, this.actions, timelineHead, this.timeline);
+    body.append(this.info, this.gates, this.drafts, this.quarantined, this.actions, timelineHead, this.timeline);
     this.el.append(head, body);
     this.paint();
   }
@@ -181,6 +208,7 @@ export class RunPage implements Subpage {
       this.info.appendChild(el("div", "chappa-dt-page-gone", "This automation run is no longer listed."));
       this.gates.textContent = "";
       this.drafts.textContent = "";
+      this.quarantined.textContent = "";
       this.actions.textContent = "";
       return;
     }
@@ -200,6 +228,7 @@ export class RunPage implements Subpage {
     this.paintInfo(run, now);
     this.paintGates(run);
     this.paintDrafts(run);
+    this.paintQuarantined(run);
     this.paintActions(run);
     this.paintTimeline(run, now);
   }
@@ -248,6 +277,25 @@ export class RunPage implements Subpage {
       box.append(meta, acts);
       this.gates.appendChild(box);
     }
+  }
+
+  private paintQuarantined(run: AutomationRunDto): void {
+    this.quarantined.textContent = "";
+    const files = run.quarantined ?? [];
+    if (files.length === 0) return;
+    const kept = files.filter((f) => f.kept).length;
+    const head = kept === files.length ? "Agent files kept in dependencies" : "Agent files moved out of dependencies";
+    this.quarantined.appendChild(el("div", "chappa-dt-group-head", head));
+    this.quarantined.appendChild(
+      el(
+        "div",
+        "chappa-dt-sub",
+        "Installed packages brought these instruction files into the run's folder. Packages do not need them, and an agent there would follow them.",
+      ),
+    );
+    const list = el("ul", "chappa-auto-quarantined-list");
+    for (const f of files) list.appendChild(quarantinedRow(f));
+    this.quarantined.appendChild(list);
   }
 
   private paintDrafts(run: AutomationRunDto): void {

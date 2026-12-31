@@ -702,6 +702,18 @@ fn walk_top(folders: &[PathBuf]) -> Option<&PathBuf> {
 pub fn is_autorun_path(path: &str) -> bool {
     let p = path.replace('\\', "/").to_lowercase();
     let p = p.trim_start_matches("./");
+    let under = |dir: &str| p.starts_with(&format!("{dir}/")) || p.contains(&format!("/{dir}/"));
+    is_agent_file_path(p) || under(".github/workflows") || under(".github/actions")
+}
+
+/// Whether a path (relative, either separator) is a file an agent or editor
+/// loads on its own in the folder it sits in: a settings or server file of
+/// [`config_files`], an instruction file of [`instruction_files`] or
+/// [`NESTED_INSTRUCTION_NAMES`], or a file under a folder of
+/// [`agent_dirs`]. Compared without case.
+pub fn is_agent_file_path(path: &str) -> bool {
+    let p = path.replace('\\', "/").to_lowercase();
+    let p = p.trim_start_matches("./");
     let ends_with = |name: &str| p == name || p.ends_with(&format!("/{name}"));
     let under = |dir: &str| p.starts_with(&format!("{dir}/")) || p.contains(&format!("/{dir}/"));
     let lower = |s: &str| s.to_lowercase();
@@ -715,8 +727,6 @@ pub fn is_autorun_path(path: &str) -> bool {
             .iter()
             .any(|name| ends_with(&lower(name)))
         || agent_dirs().iter().any(|(dir, _)| under(&lower(dir)))
-        || under(".github/workflows")
-        || under(".github/actions")
 }
 
 /// The flags a script's prompt row carries: large, a very long line, or
@@ -1552,6 +1562,13 @@ pub fn tracked_in_index(top: &Path, rel: &str, recorded: &[RecordedWorktree]) ->
     let gitdir = index_git_dir(top, recorded)?;
     let bytes = std::fs::read(gitdir.join("index")).ok()?;
     index_has(&bytes, rel)
+}
+
+/// The bytes of the git index [`tracked_in_index`] reads for `top`, read
+/// once for many [`index_has`] questions; `None` as it answers `None`.
+pub fn index_of(top: &Path, recorded: &[RecordedWorktree]) -> Option<Vec<u8>> {
+    let gitdir = index_git_dir(top, recorded)?;
+    std::fs::read(gitdir.join("index")).ok()
 }
 
 /// The git folder whose index [`tracked_in_index`] reads for `top`.

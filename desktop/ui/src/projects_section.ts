@@ -51,6 +51,12 @@ export interface ProjectsSettingsApi {
   /** Which stacks the project uses: its own, or the workspace file's (the
    *  line shown under its path). Absent = no line. */
   stackLine?(id: number): Promise<string>;
+  /** Whether the project keeps the agent instruction files installed
+   *  packages bring into its worktrees (what counts now). Absent = no box. */
+  dependencyAgentFiles?(id: number): Promise<boolean>;
+  /** Keep them or not; answers what counts after. On asks for the security
+   *  key, off does not. */
+  setDependencyAgentFiles?(id: number, keep: boolean): Promise<boolean>;
 }
 
 const ROW_CSS = "display:flex;align-items:center;gap:12px;flex-wrap:wrap;";
@@ -185,20 +191,58 @@ export class ProjectsSection {
       })
       .catch(() => {});
 
-    line.append(
+    const fields: HTMLElement[] = [
       badgeCell,
       this.field("Name", identity.nameInput),
       this.field("Initials", identity.initialsInput),
       this.field("Color", identity.colorField),
       this.field("Secrets", scan),
-      remove,
-      path,
-      stacks,
-    );
+    ];
+    const keep = this.keepBox(row);
+    if (keep) fields.push(this.field("Dependency agent files", keep));
+    line.append(...fields, remove, path, stacks);
     const block = settingsBlock(line);
     block.className += " chappa-projects-row";
     block.dataset.projectId = String(row.id);
     return block;
+  }
+
+  /** "Keep the instruction files dependencies ship": off unless the person
+   *  turned it on with the key. What the box shows is what counts; a refused
+   *  or failed change snaps it back. */
+  private keepBox(row: ProjectRowInfo): HTMLInputElement | null {
+    const read = this.api.dependencyAgentFiles;
+    const set = this.api.setDependencyAgentFiles;
+    if (!read || !set) return null;
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.dataset.field = "keepDependencyAgentFiles";
+    box.id = `chappa-projects-keep-deps-${row.id}`;
+    box.checked = false;
+    box.title =
+      "Keep the agent instruction files (AGENTS.md, skills, rules) that installed packages bring into this project's worktrees. " +
+      "Off: they are moved out before an agent starts. Turning it on needs your security key.";
+    let shown = false;
+    void read
+      .call(this.api, row.id)
+      .then((on) => {
+        shown = on;
+        box.checked = on;
+      })
+      .catch(() => {});
+    box.addEventListener("change", () => {
+      const want = box.checked;
+      void set
+        .call(this.api, row.id, want)
+        .then((on) => {
+          shown = on;
+          box.checked = on;
+        })
+        .catch(() => {
+          box.checked = shown;
+        });
+    });
+    return box;
   }
 
   private field(label: string, control: HTMLElement): HTMLDivElement {

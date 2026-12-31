@@ -468,6 +468,9 @@ pub struct RunDto {
     pub delay: Option<intake::DelayDto>,
     /// What the run's publishing steps drafted, oldest first.
     pub drafts: Vec<crate::automation_publish::DraftDto>,
+    /// Agent instruction files found in the dependency folders of the
+    /// run's folder: moved out of it, or kept where the project keeps them.
+    pub quarantined: Vec<crate::dependency_quarantine::QuarantinedDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -558,6 +561,9 @@ struct Core {
     /// The projects' environments, once installed. Without them a step
     /// that names an environment fails.
     environments: OnceLock<Arc<dyn Environments>>,
+    /// Where instruction files found in a run's dependency folders go, once
+    /// installed ([`crate::dependency_quarantine`]).
+    quarantine: OnceLock<Arc<crate::dependency_quarantine::Quarantine>>,
     /// Told of every decision, once installed.
     trace: OnceLock<DecisionTrace>,
     /// Asked at every point a crash can stop the engine.
@@ -627,6 +633,7 @@ impl Engine {
             last_beat: AtomicI64::new(0),
             awake: OnceLock::new(),
             environments: OnceLock::new(),
+            quarantine: OnceLock::new(),
             trace,
             crash: hooks.crash,
             crashed: AtomicBool::new(false),
@@ -764,6 +771,16 @@ impl Engine {
             .environments
             .set(envs)
             .map_err(|_| CoordError::Internal("the environments are already installed".into()))
+    }
+
+    /// Install the quarantine: from then on a run's folder is swept for
+    /// instruction files in its dependency folders before each agent step
+    /// launches, after each script step and after each agent step reports.
+    pub fn set_quarantine(&self, q: Arc<crate::dependency_quarantine::Quarantine>) -> Result<()> {
+        self.core()?
+            .quarantine
+            .set(q)
+            .map_err(|_| CoordError::Internal("the quarantine is already installed".into()))
     }
 
     /// Be told of every decision the engine makes from now on, with the
@@ -1319,6 +1336,7 @@ fn run_dto(
     visits: &[VisitRow],
     gates: &[GateRow],
     drafts: Vec<crate::automation_publish::DraftDto>,
+    quarantined: Vec<crate::dependency_quarantine::QuarantinedDto>,
 ) -> RunDto {
     let a = automation::parse_canonical(run.definition.as_bytes()).ok();
     let steps = match &a {
@@ -1418,6 +1436,7 @@ fn run_dto(
             .collect(),
         delay: intake::delay_dto(run),
         drafts,
+        quarantined,
     }
 }
 
@@ -1748,11 +1767,11 @@ impl Core {
             return Ok(false);
         };
         let now = self.clock.now();
-        let run = self.tx(|tx| match store::load_visit(tx, visit_id)? {
-            Some(v) => store::load_run(tx, &v.run_id),
+        let found = self.tx(|tx| match store::load_visit(tx, visit_id)? {
+            Some(v) => Ok(store::load_run(tx, &v.run_id)?.map(|r| (r, v.step))),
             None => Ok(None),
         })?;
-        if let Some(run) = run {
+        if let Some((run, step)) = found {
             self.decide(
                 &run,
                 &Event::ScriptFinished {
@@ -1762,8 +1781,40 @@ impl Core {
                 },
                 now,
             )?;
+            // A script step may have installed dependencies (or prepared the
+            // folder the run works in from now on).
+            if let Some(run) = self.tx(|tx| store::load_run(tx, &run.id))? {
+                self.sweep_work_dir(&run, visit_id, &step, "after-script");
+            }
         }
         Ok(true)
+    }
+
+    /// Sweep the folder `run` works in for instruction files in its
+    /// dependency folders, for visit `visit_id` of `step` at `when`. `Some`
+    /// with the reason when the folder could not be swept clean.
+    fn sweep_work_dir(
+        &self,
+        run: &RunRow,
+        visit_id: i64,
+        step: &str,
+        when: &str,
+    ) -> Option<String> {
+        let q = self.quarantine.get()?;
+        let dir = run.work_dir.as_deref()?;
+        let swept = q.sweep(
+            &crate::dependency_quarantine::Owner::Run(run.id.clone()),
+            run.project_id,
+            std::path::Path::new(dir),
+            Some((visit_id, step)),
+            when,
+        );
+        (!swept.is_clean()).then(|| {
+            format!(
+                "the dependency folders of {dir} could not be cleared of agent instruction files: {}",
+                swept.problems.join("; ")
+            )
+        })
     }
 
     fn env_summary(&self, run: &RunRow) -> Option<EnvSummary> {
@@ -1979,6 +2030,12 @@ impl Core {
             model: spec.model.clone(),
             uuid: spec.uuid.clone(),
         };
+        // Nothing an install left in its dependency folders reaches the
+        // agent: a folder that cannot be swept clean does not start it.
+        if let Some(why) = self.sweep_work_dir(&run, v.id, &v.step, "before-agent") {
+            self.decide(&run, &not_launched(why), now)?;
+            return Ok(());
+        }
         let launched = self.launcher.launch(&launch);
         self.point()?;
         let event = match launched {
@@ -2111,6 +2168,10 @@ impl Core {
             now,
         };
         let t = self.decide(&run, &event, now)?;
+        if matches!(t.answer, Answer::Accepted { .. }) {
+            // The agent may have run an install while it worked.
+            self.sweep_work_dir(&run, v.id, &v.step, "after-agent");
+        }
         match t.answer {
             Answer::Accepted { step, visit } => Ok(json!({
                 "accepted": true,
@@ -2131,7 +2192,8 @@ impl Core {
                 let visits = store::visits_of(tx, &run.id)?;
                 let gates = store::gates_of(tx, &run.id)?;
                 let drafts = drafts_dto(tx, &run, &visits)?;
-                runs.push(run_dto(&run, &visits, &gates, drafts));
+                let quarantined = crate::dependency_quarantine::quarantined_of(tx, &run.id)?;
+                runs.push(run_dto(&run, &visits, &gates, drafts, quarantined));
             }
             Ok(RunsDto {
                 stopped,
@@ -2150,7 +2212,8 @@ impl Core {
             let visits = store::visits_of(tx, id)?;
             let gates = store::gates_of(tx, id)?;
             let drafts = drafts_dto(tx, &run, &visits)?;
-            Ok(run_dto(&run, &visits, &gates, drafts))
+            let quarantined = crate::dependency_quarantine::quarantined_of(tx, id)?;
+            Ok(run_dto(&run, &visits, &gates, drafts, quarantined))
         })
     }
 
@@ -2454,7 +2517,17 @@ pub fn install_app(app: &tauri::AppHandle) {
         }),
         retry_backoff_ms: RETRY_BACKOFF_MS,
     };
-    if let Err(err) = engine.install(parts).and_then(|()| engine.spawn_loop()) {
+    if let Err(err) = engine.install(parts) {
+        log::error!("[automation] {err}");
+        return;
+    }
+    // Installed before the loop starts, so no visit launches unswept.
+    if let Some(q) = crate::dependency_quarantine::installed() {
+        if let Err(err) = engine.set_quarantine(q) {
+            log::error!("[automation] {err}");
+        }
+    }
+    if let Err(err) = engine.spawn_loop() {
         log::error!("[automation] {err}");
         return;
     }

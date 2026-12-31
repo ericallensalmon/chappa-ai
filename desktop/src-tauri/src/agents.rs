@@ -2732,6 +2732,7 @@ pub fn spawn_agent_with(
             env_names: plan.env.iter().map(|(k, _)| k.clone()).collect(),
             instructions: mounted_instructions.then_some(tool.instructions.as_str()),
             mcp_config: mounted_mcp,
+            journal_actor: req.journal_actor.as_deref(),
         })?;
         plan.command = command;
         plan.args = args;

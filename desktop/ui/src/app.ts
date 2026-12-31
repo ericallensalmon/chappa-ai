@@ -5929,6 +5929,8 @@ export class App {
       remove: (id) => this.removeProjectFlow(id),
       add: () => this.addProjectFlow(),
       stackLine: async (id) => ipc.stackChoiceLine(await ipc.projectStackChoice(id)),
+      dependencyAgentFiles: async (id) => (await ipc.dependencyInstructionsKeep(id)).effective,
+      setDependencyAgentFiles: async (id, keep) => (await ipc.setDependencyInstructionsKeep(id, keep)).effective,
     };
   }
 

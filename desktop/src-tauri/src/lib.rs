@@ -45,6 +45,7 @@ pub mod coordination_http;
 pub mod crash;
 pub mod data_safety;
 pub mod delivery_hold;
+pub mod dependency_quarantine;
 pub mod draft_reply;
 pub mod error_ref;
 pub mod event_ring;
@@ -380,6 +381,23 @@ pub fn run() {
             // journal (an interrupted visit is tried again once) and starts
             // its loop. After the coordination store and the records, before
             // the control surface that carries agents' step reports.
+            // Where instruction files that installs put in a worktree's
+            // dependency folders go: the app's data folder, which launched
+            // agents are told to refuse. Before the engine, which sweeps
+            // its runs' folders, and before any contained agent starts.
+            let quarantine = std::sync::Arc::new(dependency_quarantine::Quarantine::new(
+                dirs.data.join(dependency_quarantine::QUARANTINE_SUBDIR),
+                app.state::<Coordination>().inner().clone(),
+                Some(app.state::<Projects>().inner().clone()),
+            ));
+            // Old quarantine folders go at start, off the setup thread.
+            {
+                let q = quarantine.clone();
+                std::thread::spawn(move || q.prune(std::time::SystemTime::now()));
+            }
+            if let Err(err) = dependency_quarantine::install(quarantine) {
+                log::error!("[quarantine] {err}");
+            }
             automation_engine::install_app(app.handle());
             // Project environments: what each project describes, whether it
             // is still right, and what automation runs may use; handed to
@@ -717,6 +735,8 @@ pub fn run() {
         agent_files::agent_files_dismiss,
         agent_files::agent_files_exemptions,
         agent_files::set_agent_files_exemptions,
+        dependency_quarantine::dependency_instructions_keep,
+        dependency_quarantine::set_dependency_instructions_keep,
         agent_files::agent_files_walk_settings,
         agent_files::set_agent_files_walk_settings,
         lan_links::lan_links,
@@ -956,6 +976,8 @@ pub fn run() {
         agent_files::agent_files_dismiss,
         agent_files::agent_files_exemptions,
         agent_files::set_agent_files_exemptions,
+        dependency_quarantine::dependency_instructions_keep,
+        dependency_quarantine::set_dependency_instructions_keep,
         agent_files::agent_files_walk_settings,
         agent_files::set_agent_files_walk_settings,
         lan_links::lan_links,
