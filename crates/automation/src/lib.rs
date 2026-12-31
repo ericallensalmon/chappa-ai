@@ -9,7 +9,11 @@
 //! ([`dry_run`]), and writes the one canonical form and content hash every
 //! later consumer shares ([`canonical`]), and reads what an agent step
 //! reports into the facts routing reads ([`report`]), and reads and checks
-//! the templates automations start from ([`template`]). It runs nothing.
+//! the templates automations start from ([`template`]). It runs nothing,
+//! but it decides: the run loop's decisions are a pure state machine
+//! ([`machine`]: a run's journal, one event and read-only answers of the
+//! world in, the journal writes and the actions to take out), with the
+//! feature level an engine declares ([`level`]).
 //!
 //! # The format
 //!
@@ -72,6 +76,8 @@ pub mod canonical;
 pub mod dry_run;
 pub mod eval;
 pub mod facts;
+pub mod level;
+pub mod machine;
 pub mod model;
 pub mod parse;
 pub mod publish;
