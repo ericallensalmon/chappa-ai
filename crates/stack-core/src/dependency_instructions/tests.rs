@@ -20,7 +20,8 @@ fn paths(s: &Sweep) -> Vec<&str> {
 
 /// A plain git in `repo`, reading no config of the machine's.
 fn git(repo: &Path, args: &[&str]) -> bool {
-    std::process::Command::new("git")
+    let mut cmd = std::process::Command::new("git");
+    crate::child_env::no_window(&mut cmd)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
             "GIT_CONFIG_GLOBAL",
