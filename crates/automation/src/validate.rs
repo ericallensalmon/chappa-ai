@@ -71,6 +71,8 @@ pub enum Code {
     GateUnavailable,
     /// A value a values row sets that its name does not take.
     BadValue,
+    /// The definition needs a higher feature level than the engine runs.
+    EngineLevel,
 }
 
 impl Code {
@@ -96,6 +98,7 @@ impl Code {
             Code::NotExpressible => "not-expressible",
             Code::GateUnavailable => "gate-unavailable",
             Code::BadValue => "bad-value",
+            Code::EngineLevel => "engine-level",
         }
     }
 
@@ -162,6 +165,17 @@ impl Out {
             message: message.into(),
         });
     }
+}
+
+/// Every problem with `a` for an engine running feature level `engine`:
+/// what [`validate`] finds, and a refusal when the definition needs a
+/// higher level ([`crate::level`]).
+pub fn for_engine(a: &Automation, engine: crate::level::Level) -> Vec<Problem> {
+    let mut out = Out(validate(a));
+    if let Some(why) = crate::level::refusal(crate::level::needed(a), engine) {
+        out.push(Code::EngineLevel, Location::Automation, why);
+    }
+    out.0
 }
 
 /// Every problem with `a`, errors and warnings, in definition order.

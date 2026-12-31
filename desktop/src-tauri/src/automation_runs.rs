@@ -53,97 +53,9 @@ use serde_json::Value;
 
 use crate::coordination::{CoordError, Result};
 
-/// Where an automation run is in its life.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunState {
-    Queued,
-    Running,
-    WaitingPerson,
-    WaitingExternal,
-    Done,
-    Parked,
-    Stopped,
-    Superseded,
-}
-
-impl RunState {
-    pub const ALL: [RunState; 8] = [
-        RunState::Queued,
-        RunState::Running,
-        RunState::WaitingPerson,
-        RunState::WaitingExternal,
-        RunState::Done,
-        RunState::Parked,
-        RunState::Stopped,
-        RunState::Superseded,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RunState::Queued => "queued",
-            RunState::Running => "running",
-            RunState::WaitingPerson => "waiting-person",
-            RunState::WaitingExternal => "waiting-external",
-            RunState::Done => "done",
-            RunState::Parked => "parked",
-            RunState::Stopped => "stopped",
-            RunState::Superseded => "superseded",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<RunState> {
-        RunState::ALL.into_iter().find(|r| r.as_str() == s)
-    }
-
-    /// Still under way: the engine advances it or it waits on something.
-    pub fn is_live(self) -> bool {
-        matches!(
-            self,
-            RunState::Queued
-                | RunState::Running
-                | RunState::WaitingPerson
-                | RunState::WaitingExternal
-        )
-    }
-}
-
-/// Where one visit is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VisitState {
-    /// Written, nothing launched yet.
-    Pending,
-    /// Written as started before anything was launched.
-    Started,
-    /// Its typed result is recorded.
-    Reported,
-    /// Routing chose where the run goes next.
-    Routed,
-    Failed,
-}
-
-impl VisitState {
-    pub const ALL: [VisitState; 5] = [
-        VisitState::Pending,
-        VisitState::Started,
-        VisitState::Reported,
-        VisitState::Routed,
-        VisitState::Failed,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            VisitState::Pending => "pending",
-            VisitState::Started => "started",
-            VisitState::Reported => "reported",
-            VisitState::Routed => "routed",
-            VisitState::Failed => "failed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<VisitState> {
-        VisitState::ALL.into_iter().find(|v| v.as_str() == s)
-    }
-}
+/// Where a run and a visit are: the states the decisions write
+/// ([`automation::machine`]), stored by name.
+pub use automation::machine::{RunState, VisitState};
 
 /// The item an automation run is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,8 +155,7 @@ pub struct GateRow {
 }
 
 /// Gate kinds.
-pub const GATE_STEP: &str = "step";
-pub const GATE_ROUTE: &str = "route";
+pub use automation::machine::{GATE_ROUTE, GATE_STEP};
 
 fn json_col(text: Option<String>) -> Option<Value> {
     text.and_then(|t| serde_json::from_str(&t).ok())
