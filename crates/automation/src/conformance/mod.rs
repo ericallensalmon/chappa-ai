@@ -23,7 +23,10 @@
 //! effect list and after each post-commit action in turn, starts again,
 //! settles, and must then hold the suite's [`invariants`]: no agent runs
 //! that no started visit waits on, and a script step's every attempt
-//! carries one effect key.
+//! carries one effect key. A case does not replay the steps before its own:
+//! it starts from a copy of the engine taken before its step
+//! ([`Engine::snapshot`]), which gives every case exactly as a replay from
+//! the start does ([`restart_cases`] runs either way).
 
 mod scenarios;
 
@@ -288,6 +291,14 @@ pub trait Engine {
     fn crash_at(&mut self, point: Option<usize>);
     /// The run and the world as they are now.
     fn seen(&self) -> Result<Seen, String>;
+    /// A copy of the engine as it stands between two feeds: its journal,
+    /// its world and what it holds in memory, sharing nothing with this
+    /// one, so that feeding either leaves the other as it was. A restart
+    /// case starts from a copy taken before its step instead of replaying
+    /// every step before it ([`Origin::Snapshot`]). `None` when the engine
+    /// cannot be copied as it stands now: the case starts from an earlier
+    /// copy, or from the start.
+    fn snapshot(&self) -> Result<Option<Box<dyn Engine>>, String>;
 }
 
 /// How a replay ended.
@@ -482,29 +493,41 @@ pub struct RestartCase {
     pub fed: Vec<Fed>,
 }
 
+/// Where a replay's restart cases start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Each case starts a new engine and replays every step before its own.
+    Start,
+    /// The scenario is replayed once; each case starts from a copy of that
+    /// replay's engine taken before its step ([`Engine::snapshot`]), or
+    /// before the nearest earlier step it could be copied at, and replays
+    /// only the steps in between.
+    Snapshot,
+}
+
+/// Which restart cases a replay goes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cases {
+    /// Every point of every step, each case given a few ticks to settle:
+    /// scenarios of at most [`RESTART_STEPS`] steps.
+    Every,
+    /// Every point of the last [`LIMIT_WINDOW`] steps, each case driven to
+    /// the run's end: the longer scenarios.
+    Limits,
+}
+
 /// Replay `s` once for every point at which an engine can stop: at each
-/// step in turn, the engine `make` builds replays the steps before it as
-/// the scenario says, stops as a crash would at that point of the step,
-/// starts again, gets a few ticks to settle, and must hold the
+/// step in turn, an engine that has gone through the steps before it as
+/// the scenario says (one `make` built, or a copy of one) stops as a crash
+/// would at that point of the step, starts again, gets a few ticks to
+/// settle, and must hold the
 /// [`invariants`]. A step whose own feed is a restart, a clock or a crash
 /// is not restarted in. Answers every case, for comparing engines.
 pub fn replay_with_restarts(
     s: &Scenario,
     make: &mut dyn FnMut() -> Box<dyn Engine>,
 ) -> Result<Vec<RestartCase>, String> {
-    let mut cases = Vec::new();
-    if s.steps.len() > RESTART_STEPS || level_refusal(s, &*make())?.is_some() {
-        return Ok(cases);
-    }
-    for i in 0..s.steps.len() {
-        for point in 1.. {
-            match restart_case(s, make, i, point, false)? {
-                Some((case, _)) => cases.push(case),
-                None => break,
-            }
-        }
-    }
-    Ok(cases)
+    restart_cases(s, make, Cases::Every, Origin::Snapshot).map(cases_only)
 }
 
 /// The end of every scenario too long for [`replay_with_restarts`], with a
@@ -518,22 +541,81 @@ pub fn replay_limits_with_restarts(
     s: &Scenario,
     make: &mut dyn FnMut() -> Box<dyn Engine>,
 ) -> Result<Vec<RestartCase>, String> {
-    let mut cases = Vec::new();
-    if s.steps.len() <= RESTART_STEPS || level_refusal(s, &*make())?.is_some() {
-        return Ok(cases);
+    restart_cases(s, make, Cases::Limits, Origin::Snapshot).map(cases_only)
+}
+
+fn cases_only(cases: Vec<(RestartCase, Seen)>) -> Vec<RestartCase> {
+    cases.into_iter().map(|(case, _)| case).collect()
+}
+
+/// The restart cases of `s` that `cases` names (see
+/// [`replay_with_restarts`] and [`replay_limits_with_restarts`]), each with
+/// the run and the world as the case left them, every case started as
+/// `origin` says. Either origin gives the same cases with the same ends:
+/// a copy taken before a step is the engine a replay from the start has
+/// there.
+pub fn restart_cases(
+    s: &Scenario,
+    make: &mut dyn FnMut() -> Box<dyn Engine>,
+    cases: Cases,
+    origin: Origin,
+) -> Result<Vec<(RestartCase, Seen)>, String> {
+    let limits = cases == Cases::Limits;
+    let mut out = Vec::new();
+    if (s.steps.len() > RESTART_STEPS) != limits || level_refusal(s, &*make())?.is_some() {
+        return Ok(out);
     }
+    let first = if limits {
+        s.steps.len() - LIMIT_WINDOW
+    } else {
+        0
+    };
+    // The replay without a restart, which every case branches off.
     let mut plain = make();
-    replay(s, &mut *plain)?;
-    let want = plain.seen()?.journal.run;
-    if want.state != RunState::Parked {
-        return Err(format!("{}: ends {:?}, not parked", s.name, want.state));
+    plain.start(s)?;
+    let mut answers = s.answers.clone();
+    // Its latest copy: the step it was taken before, the copy, and the
+    // answers as they stood there.
+    let mut copy: Option<(usize, Box<dyn Engine>, Answers)> = None;
+    for (i, step) in s.steps.iter().enumerate() {
+        if i >= first && restartable(step) {
+            if origin == Origin::Snapshot {
+                if let Some(e) = plain.snapshot()? {
+                    copy = Some((i, e, answers.clone()));
+                }
+            }
+            for point in 1.. {
+                let (from, mut engine, mut ans) = match &copy {
+                    Some((k, e, a)) => {
+                        let e = e.snapshot()?.ok_or_else(|| {
+                            format!("{} step {}: the copy cannot be copied", s.name, k + 1)
+                        })?;
+                        (*k, e, a.clone())
+                    }
+                    None => {
+                        let mut e = make();
+                        e.start(s)?;
+                        (0, e, s.answers.clone())
+                    }
+                };
+                for (k, before) in s.steps.iter().enumerate().take(i).skip(from) {
+                    run_step(s, k, before, &mut *engine, &mut ans)?;
+                }
+                match restart_case(s, &mut *engine, ans, i, point, limits)? {
+                    Some(case) => out.push(case),
+                    None => break,
+                }
+            }
+        }
+        run_step(s, i, step, &mut *plain, &mut answers)?;
     }
-    for i in s.steps.len() - LIMIT_WINDOW..s.steps.len() {
-        for point in 1.. {
-            let Some((case, seen)) = restart_case(s, make, i, point, true)? else {
-                break;
-            };
-            let at = format!("{} step {} crash at {point}", s.name, i + 1);
+    if limits {
+        let want = plain.seen()?.journal.run;
+        if want.state != RunState::Parked {
+            return Err(format!("{}: ends {:?}, not parked", s.name, want.state));
+        }
+        for (case, seen) in &out {
+            let at = format!("{} step {} crash at {}", s.name, case.step, case.point);
             let run = &seen.journal.run;
             if (run.state, &run.reason) != (want.state, &want.reason) {
                 return Err(format!(
@@ -542,10 +624,15 @@ pub fn replay_limits_with_restarts(
                 ));
             }
             within_limits(&seen.journal).map_err(|e| format!("{at}: {e}"))?;
-            cases.push(case);
         }
     }
-    Ok(cases)
+    Ok(out)
+}
+
+/// Whether a case restarts in this step: not in one whose own feed is a
+/// restart, a clock or a crash.
+fn restartable(step: &Step) -> bool {
+    !matches!(step.feed, Feed::Restart | Feed::Clock(_)) && step.crash.is_none()
 }
 
 /// No more visits than the visit limit, and no more failed rounds of
@@ -573,27 +660,21 @@ fn within_limits(j: &Journal) -> Result<(), String> {
     Ok(())
 }
 
-/// Step `i` of `s` with the engine stopping at its `point`th point and
-/// starting again; `None` when the step went by without reaching it. Then
-/// a few ticks to settle, or, with `drive`, feeds until the run is at
-/// rest. The engine must hold the [`invariants`] afterwards.
+/// Step `i` of `s` on `engine`, which has gone through the steps before
+/// it, with `answers` as they stood before it: the engine stops at the
+/// step's `point`th point and starts again; `None` when the step went by
+/// without reaching it. Then a few ticks to settle, or, with `drive`, feeds
+/// until the run is at rest. The engine must hold the [`invariants`]
+/// afterwards.
 fn restart_case(
     s: &Scenario,
-    make: &mut dyn FnMut() -> Box<dyn Engine>,
+    engine: &mut dyn Engine,
+    mut answers: Answers,
     i: usize,
     point: usize,
     drive: bool,
 ) -> Result<Option<(RestartCase, Seen)>, String> {
     let step = &s.steps[i];
-    if matches!(step.feed, Feed::Restart | Feed::Clock(_)) || step.crash.is_some() {
-        return Ok(None);
-    }
-    let mut engine = make();
-    engine.start(s)?;
-    let mut answers = s.answers.clone();
-    for (k, before) in s.steps[..i].iter().enumerate() {
-        run_step(s, k, before, &mut *engine, &mut answers)?;
-    }
     if let Some(f) = step.set {
         f(&mut answers);
     }
@@ -986,7 +1067,7 @@ pub fn start_journal(s: &Scenario) -> Result<Journal, String> {
 const CRASHED: &str = "the engine stopped as a crash would";
 
 /// The engine made of [`machine::decide`] and [`journal::apply`].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct InMemory {
     journal: Option<Journal>,
     now: i64,
@@ -1294,5 +1375,11 @@ impl Engine for InMemory {
                 .collect(),
             scripts: self.scripts.clone(),
         })
+    }
+
+    /// Everything it holds is its own (no shared cells), so a clone is a
+    /// copy; between feeds its crash count is at rest.
+    fn snapshot(&self) -> Result<Option<Box<dyn Engine>>, String> {
+        Ok(Some(Box::new(self.clone())))
     }
 }

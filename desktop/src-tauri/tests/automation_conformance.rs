@@ -5,7 +5,7 @@
 //! point a crash can stop the engine.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app_lib::automation_engine::{
@@ -18,11 +18,12 @@ use app_lib::caller::{AgentGrant, Caller};
 use app_lib::coordination::{Coordination, DB_FILE};
 use automation::conformance::{
     agent_handle, agent_record, render, replay, replay_limits_with_restarts, replay_recorded,
-    replay_with_restarts, same_as, scenarios, times_of, Answers, Decided, Engine as SuiteEngine,
-    Fed, Feed, InMemory, LiveAgent, Replay, Scenario, Seen, AGENT_TOOL_NAME, START,
+    replay_with_restarts, restart_cases, same_as, scenarios, times_of, Answers, Cases, Decided,
+    Engine as SuiteEngine, Fed, Feed, InMemory, LiveAgent, Origin, Replay, Scenario, Seen,
+    AGENT_TOOL_NAME, START,
 };
 use automation::level::Level;
-use automation::machine::{EnvAnswer, PersonAction, Transition};
+use automation::machine::{EnvAnswer, PersonAction, Transition, VisitState};
 use serde_json::Value;
 
 type Shared = Arc<Mutex<Answers>>;
@@ -60,6 +61,22 @@ impl World {
 
     fn uuid_of(&self, pid: u32) -> Option<String> {
         self.rows.lock().unwrap().get(&pid).cloned()
+    }
+
+    /// A world of its own with the same agents, scripts and answers. A
+    /// script outcome on its way is not copied: its sender belongs to the
+    /// engine it was started by.
+    fn copy(&self) -> World {
+        World {
+            answers: Arc::new(Mutex::new(self.answers())),
+            launched: Mutex::new(*self.launched.lock().unwrap()),
+            reused: Mutex::new(*self.reused.lock().unwrap()),
+            script: Mutex::new(None),
+            rows: Mutex::new(self.rows.lock().unwrap().clone()),
+            live: Mutex::new(self.live.lock().unwrap().clone()),
+            scripts: Mutex::new(self.scripts.lock().unwrap().clone()),
+            crash: Mutex::new(Crash::default()),
+        }
     }
 }
 
@@ -200,30 +217,37 @@ impl Environments for Envs {
 /// The app's engine, over a journal of its own per scenario.
 struct AppEngine {
     level: Option<Level>,
-    dir: Option<tempfile::TempDir>,
     world: Option<Arc<World>>,
     engine: Option<Engine>,
     run_id: String,
     decided: Arc<Mutex<Vec<Decided>>>,
     shift: i64,
+    /// Where the clock stood when the engine last started.
+    started: i64,
+    /// It stopped as a crash would since it last started.
+    crashed: bool,
     name: &'static str,
     definition: &'static str,
     backoff_ms: i64,
+    /// Last, so the engine closes its journal before the folder goes.
+    dir: Option<tempfile::TempDir>,
 }
 
 impl AppEngine {
     fn new() -> AppEngine {
         AppEngine {
             level: None,
-            dir: None,
             world: None,
             engine: None,
             run_id: String::new(),
             decided: Arc::new(Mutex::new(Vec::new())),
             shift: 0,
+            started: 0,
+            crashed: false,
             name: "",
             definition: "",
             backoff_ms: 0,
+            dir: None,
         }
     }
 
@@ -240,14 +264,15 @@ impl AppEngine {
     }
 
     /// An engine over the scenario's journal, as the app builds one when it
-    /// starts: it recovers what it finds there, traced.
-    fn install(&self) -> Result<Engine, String> {
+    /// starts: it recovers what it finds there, traced. It starts with the
+    /// clock at `started`, then the clock stands where the scenario's does.
+    fn install(&self, started: i64) -> Result<Engine, String> {
         let world = Arc::clone(self.world()?);
         let store = Coordination::default();
         store.open(self.db()?).map_err(|e| e.to_string())?;
         let engine = Engine::default();
         engine.hold_clock(START);
-        engine.pin_clock(self.shift, 0);
+        engine.pin_clock(started, 0);
         let decided = Arc::clone(&self.decided);
         let crash = Arc::clone(&world);
         engine
@@ -284,6 +309,7 @@ impl AppEngine {
                 },
             )
             .map_err(|e| e.to_string())?;
+        engine.pin_clock(self.shift, 0);
         engine
             .set_environments(Arc::new(Envs(Arc::clone(&world))))
             .map_err(|e| e.to_string())?;
@@ -321,6 +347,51 @@ impl AppEngine {
         let got = self.engine()?.step_report(&grant(pid), body);
         *world.reused.lock().unwrap() = false;
         Ok(got.err().map(|e| e.to_string()))
+    }
+
+    /// A copy of the journal file, a copy of the world, and a new engine
+    /// over them: what the app builds when it starts again. That is the
+    /// same engine only when starting again changes nothing, so there is
+    /// no copy while a visit is started (recovery would fail it), an agent
+    /// runs (recovery would stop it), a script outcome is on its way (its
+    /// sender belongs to this engine), or the engine stopped as a crash
+    /// would (a copy would run on). The copy starts at the time this engine
+    /// started, so it writes the same start and heartbeat and records no
+    /// gap; then its clock stands where this one's does.
+    fn copy(&self) -> Result<Option<AppEngine>, String> {
+        let world = self.world()?;
+        let journal = self
+            .engine()?
+            .journal(&self.run_id)
+            .map_err(|e| e.to_string())?;
+        if self.crashed
+            || world.script.lock().unwrap().is_some()
+            || !world.live.lock().unwrap().is_empty()
+            || journal
+                .visits
+                .iter()
+                .any(|v| v.state == VisitState::Started)
+        {
+            return Ok(None);
+        }
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        copy_db(&self.db()?, &dir.path().join(DB_FILE))?;
+        let mut copy = AppEngine {
+            level: self.level,
+            world: Some(Arc::new(world.copy())),
+            engine: None,
+            run_id: self.run_id.clone(),
+            decided: Arc::new(Mutex::new(Vec::new())),
+            shift: self.shift,
+            started: self.started,
+            crashed: false,
+            name: self.name,
+            definition: self.definition,
+            backoff_ms: self.backoff_ms,
+            dir: Some(dir),
+        };
+        copy.engine = Some(copy.install(copy.started)?);
+        Ok(Some(copy))
     }
 
     fn fired(&self) -> bool {
@@ -373,7 +444,9 @@ impl AppEngine {
                 // script's outcome on its way); its agents run on.
                 *self.world()?.script.lock().unwrap() = None;
                 self.engine = None;
-                self.engine = Some(self.install()?);
+                self.started = self.shift;
+                self.crashed = false;
+                self.engine = Some(self.install(self.started)?);
             }
             Feed::StopSwitch(on) => {
                 if let Err(e) = self.engine()?.set_stopped(*on) {
@@ -444,7 +517,8 @@ impl SuiteEngine for AppEngine {
         self.name = s.name;
         self.definition = s.definition;
         self.backoff_ms = s.backoff_ms;
-        let engine = self.install()?;
+        self.started = self.shift;
+        let engine = self.install(self.started)?;
         self.decided.lock().unwrap().clear();
         self.run_id = engine
             .start_run(StartRun {
@@ -468,6 +542,7 @@ impl SuiteEngine for AppEngine {
         let mut fed = Fed::default();
         self.feed_into(feed, &mut fed)?;
         if self.fired() {
+            self.crashed = true;
             fed.crashed = true;
             fed.moved = None;
             fed.refused = None;
@@ -509,6 +584,48 @@ impl SuiteEngine for AppEngine {
             scripts: world.scripts.lock().unwrap().clone(),
         })
     }
+
+    fn snapshot(&self) -> Result<Option<Box<dyn SuiteEngine>>, String> {
+        Ok(self.copy()?.map(|c| Box::new(c) as Box<dyn SuiteEngine>))
+    }
+}
+
+/// A consistent copy of the database at `from`, written to `to`.
+fn copy_db(from: &Path, to: &Path) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(from).map_err(|e| e.to_string())?;
+    let to = to.to_str().ok_or("the copy's path is not text")?;
+    conn.execute("VACUUM INTO ?1", [to])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Every row of every table of the database at `db`, as text, sorted.
+fn dump(db: &Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let mut out = Vec::new();
+    for t in tables {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+        let n = stmt.column_count();
+        let mut rows: Vec<String> = stmt
+            .query_map([], |r| {
+                (0..n)
+                    .map(|i| r.get_ref(i).map(|v| format!("{v:?}")))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .map(|row| format!("{t}: {}", row.unwrap().join(" | ")))
+            .collect();
+        rows.sort();
+        out.extend(rows);
+    }
+    out
 }
 
 #[test]
@@ -655,4 +772,133 @@ fn the_limits_hold_across_restarts_at_their_boundary_on_both_engines() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
     assert_eq!(scenarios_run, 2, "the visit and round limits");
+}
+
+/// `seen` as text, with the names the app draws at random put aside: the
+/// run's id (in the run and in every script's effect key) and the identity
+/// each agent is launched under, each replaced by its place in order of
+/// first use. Two engines started apart draw different names; a copy keeps
+/// the names of the engine it was taken from.
+fn names_aside(seen: &Seen) -> String {
+    let mut text = format!("{seen:?}");
+    text = text.replace(seen.journal.run.id.as_str(), "run");
+    let uuids = seen
+        .journal
+        .visits
+        .iter()
+        .flat_map(|v| {
+            v.launched_as
+                .iter()
+                .chain(v.binding.iter().map(|b| &b.uuid))
+        })
+        .chain(seen.agents.iter().map(|a| &a.uuid));
+    let mut n = 0;
+    for uuid in uuids {
+        if !uuid.is_empty() && text.contains(uuid.as_str()) {
+            n += 1;
+            text = text.replace(uuid.as_str(), &format!("agent-{n}"));
+        }
+    }
+    text
+}
+
+/// Each restart case started from a copy of the app's engine taken before
+/// its step (or before the nearest earlier step it can be copied at) is the
+/// case replayed from the start: the same cases, each with the same
+/// decisions, lines, times and questions, ending with the same run and
+/// world. Replaying every case from the start takes minutes, so this runs
+/// on request: `cargo test --test automation_conformance -- --ignored`.
+#[test]
+#[ignore = "replays every restart case from the start too; run on request"]
+fn restart_cases_from_a_copy_are_the_cases_from_the_start_on_the_app_engine() {
+    let mut failed = Vec::new();
+    let mut cases = 0;
+    // How long each way takes, for every scenario and for the long ones.
+    let mut took: BTreeMap<(&str, &str), std::time::Duration> = BTreeMap::new();
+    for s in &scenarios() {
+        for which in [Cases::Every, Cases::Limits] {
+            let mut make = || Box::new(AppEngine::new()) as Box<dyn SuiteEngine>;
+            let kind = if which == Cases::Every {
+                "every"
+            } else {
+                "limits"
+            };
+            let t = std::time::Instant::now();
+            let from_start = restart_cases(s, &mut make, which, Origin::Start);
+            *took.entry((kind, "from the start")).or_default() += t.elapsed();
+            let t = std::time::Instant::now();
+            let from_copy = restart_cases(s, &mut make, which, Origin::Snapshot);
+            *took.entry((kind, "from a copy")).or_default() += t.elapsed();
+            match (from_start, from_copy) {
+                (Ok(a), Ok(b)) => {
+                    cases += a.len();
+                    if a.len() != b.len() {
+                        failed.push(format!("{}: {} cases against {}", s.name, b.len(), a.len()));
+                        continue;
+                    }
+                    for ((x, xs), (y, ys)) in a.iter().zip(&b) {
+                        let name = format!("{} step {} crash at {}", s.name, x.step, x.point);
+                        if (x.step, x.point) != (y.step, y.point) {
+                            failed
+                                .push(format!("{name}: against step {} point {}", y.step, y.point));
+                        } else if x.fed != y.fed {
+                            failed.push(format!("{name}: decided otherwise from a copy"));
+                        } else if names_aside(xs) != names_aside(ys) {
+                            failed.push(format!("{name}: ended otherwise from a copy"));
+                        }
+                    }
+                }
+                (a, b) => failed.push(format!(
+                    "{}: from the start {:?}, from a copy {:?}",
+                    s.name,
+                    a.err(),
+                    b.err()
+                )),
+            }
+        }
+    }
+    for ((kind, origin), d) in &took {
+        eprintln!("{kind} cases {origin}: {:.1} s", d.as_secs_f64());
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(cases >= 100, "{cases} restarts");
+    eprintln!("{cases} restart cases, the same from a copy");
+}
+
+/// A copy of the app's engine shares nothing with the engine it was taken
+/// from: the same rows in a journal of its own, and feeding the original
+/// leaves the copy's journal and world as they were, and the other way
+/// round.
+#[test]
+fn an_app_engine_copy_shares_nothing_with_the_original() {
+    let s = scenarios()
+        .into_iter()
+        .find(|s| s.name == "visit-limit-parks")
+        .unwrap();
+    let answers = s.answers.clone();
+    let mut original = AppEngine::new();
+    original.start(&s).unwrap();
+    // One turn of the loop: a visit started, its script passed, routed on.
+    for step in &s.steps[..3] {
+        original.feed(&step.feed, &answers).unwrap();
+    }
+    let mut copy = original.copy().unwrap().expect("a copy");
+    let then = original.seen().unwrap();
+    let rows = dump(&original.db().unwrap());
+    assert_eq!(dump(&copy.db().unwrap()), rows, "the same rows");
+    assert_eq!(copy.seen().unwrap(), then);
+    for step in &s.steps[3..9] {
+        original.feed(&step.feed, &answers).unwrap();
+    }
+    let moved = original.seen().unwrap();
+    let moved_rows = dump(&original.db().unwrap());
+    assert_ne!(moved, then, "the original went on");
+    assert_eq!(copy.seen().unwrap(), then, "the copy stayed");
+    assert_eq!(dump(&copy.db().unwrap()), rows, "the copy's rows stayed");
+    for step in &s.steps[3..6] {
+        copy.feed(&step.feed, &answers).unwrap();
+    }
+    assert_ne!(copy.seen().unwrap(), then, "the copy went on");
+    assert_eq!(original.seen().unwrap(), moved, "the original stayed");
+    assert_eq!(dump(&original.db().unwrap()), moved_rows, "its rows stayed");
 }
