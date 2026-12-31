@@ -725,6 +725,28 @@ pub fn set_stopped(tx: &Transaction<'_>, on: bool, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// When the engine last started, if it ever did.
+pub fn engine_started_at(tx: &Transaction<'_>) -> Result<Option<i64>> {
+    ensure_engine_row(tx)?;
+    Ok(tx.query_row(
+        "SELECT started_at FROM automation_engine WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Every run written at or after `since`, oldest change first.
+pub fn runs_updated_since(tx: &Transaction<'_>, since: i64) -> Result<Vec<RunRow>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {RUN_COLS} FROM automation_runs WHERE updated_at >= ?1 \
+         ORDER BY updated_at, created_at, id"
+    ))?;
+    let rows = stmt
+        .query_map(params![since], run_from)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// Note that the engine started now.
 pub fn mark_started(tx: &Transaction<'_>, now: i64) -> Result<()> {
     ensure_engine_row(tx)?;

@@ -62,7 +62,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -71,7 +71,7 @@ use automation::facts::{self as fact_list, FactScope, Facts};
 use automation::machine::{
     self, kind_of, label_of, Action, AdmitQuestion, Answer, ApprovalView, Binding, Ctx, Effect,
     EnvAnswer, EnvFacts, EnvQuestion, Event, GateView, Journal, LaunchSpec, Observe, PersonAction,
-    PostedPr, Refusal, RunView, Transition, VisitView, ENGINE_ACTOR, PERSON_ACTOR,
+    PostedPr, Refusal, RunView, Transition, VisitView, ENGINE_ACTOR,
 };
 use automation::model::{Automation, StepKind, Trigger};
 use automation::report::{Outcome, StepReport, Verdict};
@@ -83,7 +83,7 @@ use crate::automation_runs::{
     self as store, Audit, GateRow, ItemRef, NewVisit, RunRow, RunState, VisitRow, VisitState,
 };
 use crate::caller::Caller;
-use crate::coordination::{now_ms, CoordError, Coordination, Result};
+use crate::coordination::{CoordError, Coordination, Result};
 
 /// What the decisions read and write, kept under the names the app has
 /// always used for them.
@@ -187,6 +187,10 @@ pub struct AgentLaunch {
     pub working_dir: Option<String>,
     /// The model the step's values ask for, when they name one.
     pub model: Option<String>,
+    /// The identity to launch the agent under. It is written on the visit
+    /// before the launch, so an agent launched and never bound to its visit
+    /// (the app went away in between) is found again and stopped.
+    pub uuid: String,
 }
 
 /// The agent row a visit launched.
@@ -217,6 +221,12 @@ pub trait AgentLauncher: Send + Sync {
 
     /// Why agent tool `tool_id` cannot be asked for `model`, if it cannot.
     fn model_refusal(&self, _tool_id: u32, _model: &str) -> Option<String> {
+        None
+    }
+
+    /// The process id of a running row launched under identity `uuid`, if
+    /// one runs.
+    fn running_uuid(&self, _uuid: &str) -> Option<u32> {
         None
     }
 }
@@ -550,6 +560,29 @@ struct Core {
     environments: OnceLock<Arc<dyn Environments>>,
     /// Told of every decision, once installed.
     trace: OnceLock<DecisionTrace>,
+    /// Asked at every point a crash can stop the engine.
+    crash: Option<CrashPoint>,
+    /// It stopped as a crash would: it does nothing more.
+    crashed: AtomicBool,
+}
+
+/// What a test may watch in the engine and where it may stop it.
+#[derive(Clone, Default)]
+pub struct Hooks {
+    /// Told of every decision from the first one, recovery included.
+    pub trace: Option<DecisionTrace>,
+    /// Asked at every point a crash can stop the engine: after each effect
+    /// list is committed, and after each action that follows a commit is
+    /// done (an agent's launch once the launcher answered, before its
+    /// binding is decided). `true` stops it there as a crash would.
+    pub crash: Option<CrashPoint>,
+}
+
+/// See [`Hooks::crash`].
+pub type CrashPoint = Arc<dyn Fn() -> bool + Send + Sync>;
+
+fn crashed() -> CoordError {
+    CoordError::Internal("the automation engine stopped as a crash would".into())
 }
 
 /// The automation engine. `Default` is inert: every call answers that the
@@ -571,6 +604,15 @@ impl Engine {
     /// app left: every visit that was started and has no result was
     /// interrupted, and is failed (to be tried again once). Installed once.
     pub fn install(&self, parts: Parts) -> Result<()> {
+        self.install_with(parts, Hooks::default())
+    }
+
+    /// [`Engine::install`], with `hooks` in place from the start.
+    pub fn install_with(&self, parts: Parts, hooks: Hooks) -> Result<()> {
+        let trace = OnceLock::new();
+        if let Some(t) = hooks.trace {
+            let _ = trace.set(t);
+        }
         let core = Arc::new(Core {
             store: parts.store,
             launcher: parts.launcher,
@@ -585,7 +627,9 @@ impl Engine {
             last_beat: AtomicI64::new(0),
             awake: OnceLock::new(),
             environments: OnceLock::new(),
-            trace: OnceLock::new(),
+            trace,
+            crash: hooks.crash,
+            crashed: AtomicBool::new(false),
         });
         core.recover()?;
         core.note_start(core.clock.now())?;
@@ -680,6 +724,15 @@ impl Engine {
         core.inbox.wake();
         (core.notify)();
         Ok(())
+    }
+
+    /// One run's journal, as the decisions read it.
+    pub fn journal(&self, run_id: &str) -> Result<Journal> {
+        self.core()?.tx(|tx| {
+            let run = store::load_run(tx, run_id)?
+                .ok_or_else(|| CoordError::NotFound(format!("no automation run `{run_id}`")))?;
+            journal_of(tx, &run)
+        })
     }
 
     /// The audit records of a run: `(action, actor, step)`.
@@ -778,6 +831,7 @@ fn visit_view(v: &VisitRow) -> VisitView {
         routed_why: v.routed_why.clone(),
         agent_tool: v.agent_tool,
         agent_tool_name: v.agent_tool_name.clone(),
+        launched_as: v.agent_uuid.clone(),
         binding: match (v.agent_process_id, &v.agent_uuid) {
             (Some(process_id), Some(uuid)) => Some(Binding {
                 process_id,
@@ -852,6 +906,8 @@ fn put_visit(row: &mut VisitRow, v: &VisitView) {
     if let Some(b) = &v.binding {
         row.agent_process_id = Some(b.process_id);
         row.agent_uuid = Some(b.uuid.clone());
+    } else if let Some(uuid) = &v.launched_as {
+        row.agent_uuid = Some(uuid.clone());
     }
     row.record_id = v.record_id.clone();
     row.model = v.model.clone();
@@ -1129,6 +1185,16 @@ impl Observe for AppObserve<'_> {
             return None;
         }
         self.core.launcher.usage(b.process_id)
+    }
+
+    fn bound_alive(&self, b: &Binding) -> bool {
+        self.note("alive");
+        self.core.agent_live(b.process_id, &b.uuid)
+    }
+
+    fn running_agent(&self, uuid: &str) -> Option<u32> {
+        self.note("running-agent");
+        self.core.launcher.running_uuid(uuid)
     }
 
     fn verdict_refusal(&self, verdicts: &[Verdict]) -> Option<String> {
@@ -1444,12 +1510,25 @@ impl Core {
         }
     }
 
-    /// Tell the tracer, then do what the transition asks after its commit
-    /// that needs no more than its own lines: stop agents, notify.
-    fn after(&self, t: &Transition, asked: &[String]) {
+    /// One point at which a crash can stop the engine: once it stopped,
+    /// it does nothing more.
+    fn point(&self) -> Result<()> {
+        if self.crashed.load(Ordering::SeqCst) || self.crash.as_ref().is_some_and(|f| f()) {
+            self.crashed.store(true, Ordering::SeqCst);
+            return Err(crashed());
+        }
+        Ok(())
+    }
+
+    fn told(&self, t: &Transition, asked: &[String]) {
         if let Some(trace) = self.trace.get() {
             trace(t, asked);
         }
+    }
+
+    /// Do what the transition asks after its commit that needs no more
+    /// than its own lines: stop agents, notify.
+    fn after(&self, t: &Transition) -> Result<()> {
         for a in &t.after {
             match a {
                 Action::StopAgent { binding, if_live } => {
@@ -1458,9 +1537,11 @@ impl Core {
                     }
                 }
                 Action::Notify => (self.notify)(),
-                Action::RunScript(_) | Action::Launch(_) => {}
+                Action::RunScript(_) | Action::Launch(_) => continue,
             }
+            self.point()?;
         }
+        Ok(())
     }
 
     /// Write `t`'s effects in one transaction, then do what comes after.
@@ -1468,8 +1549,11 @@ impl Core {
         if !t.journal.is_empty() {
             self.tx(|tx| write(tx, run, &t.journal))?;
         }
-        self.after(t, asked);
-        Ok(())
+        self.told(t, asked);
+        if !t.journal.is_empty() {
+            self.point()?;
+        }
+        self.after(t)
     }
 
     /// Decide `event` for `run` and commit it.
@@ -1482,29 +1566,53 @@ impl Core {
         Ok(t)
     }
 
+    /// What a previous run of the app left: every live run, and every run
+    /// that changed since it started (an agent it was to stop afterwards
+    /// may still run), each decided as found after a restart. The writes
+    /// are one transaction.
     fn recover(&self) -> Result<()> {
-        let now = now_ms();
-        let ctx = self.ctx();
-        self.tx(|tx| {
+        let now = self.clock.now();
+        let found = self.tx(|tx| {
+            let since = store::engine_started_at(tx)?.unwrap_or(i64::MIN);
             store::mark_started(tx, now)?;
-            for run in store::runs_in(tx, &LIVE)? {
-                let Some(v) = store::visits_of(tx, &run.id)?.pop() else {
-                    continue;
-                };
-                if v.state == VisitState::Started {
-                    let t = machine::fail(
-                        &run_view(&run),
-                        &visit_view(&v),
-                        "interrupted: the app stopped while this step ran",
-                        true,
-                        &ctx,
-                        now,
-                    );
-                    write(tx, &run, &t.journal)?;
+            let mut runs = store::runs_in(tx, &LIVE)?;
+            for run in store::runs_updated_since(tx, since)? {
+                if !runs.iter().any(|r| r.id == run.id) {
+                    runs.push(run);
                 }
             }
-            Ok(())
-        })
+            runs.into_iter()
+                .map(|run| Ok((journal_of(tx, &run)?, run)))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        let ctx = self.ctx();
+        let mut decided = Vec::new();
+        for (j, run) in found {
+            let obs = AppObserve::new(self, &run, now);
+            let t = machine::decide(&j, &Event::Restart { now }, &obs, &ctx)
+                .map_err(CoordError::Internal)?;
+            let asked = obs.finish()?;
+            decided.push((run, t, asked));
+        }
+        let wrote = decided.iter().any(|(_, t, _)| !t.journal.is_empty());
+        if wrote {
+            self.tx(|tx| {
+                for (run, t, _) in &decided {
+                    write(tx, run, &t.journal)?;
+                }
+                Ok(())
+            })?;
+        }
+        for (_, t, asked) in &decided {
+            self.told(t, asked);
+        }
+        if wrote {
+            self.point()?;
+        }
+        for (_, t, _) in &decided {
+            self.after(t)?;
+        }
+        Ok(())
     }
 
     fn tick(&self) -> usize {
@@ -1599,27 +1707,6 @@ impl Core {
         }
     }
 
-    /// Write what the agent of `v` reported it used, when it changed.
-    /// Answers whether anything was written.
-    fn record_usage(&self, v: &mut VisitRow, pid: u32, uuid: &str) -> Result<bool> {
-        if self.launcher.row_uuid(pid).as_deref() != Some(uuid) {
-            return Ok(false);
-        }
-        let Some(u) = self.launcher.usage(pid) else {
-            return Ok(false);
-        };
-        let usage = Some(u.tokens_json());
-        let model = v.model.clone().or(u.model.clone());
-        if v.usage == usage && v.cost_micros == u.cost_micros && v.model == model {
-            return Ok(false);
-        }
-        v.usage = usage;
-        v.cost_micros = u.cost_micros;
-        v.model = model;
-        self.tx(|tx| store::save_visit(tx, v))?;
-        Ok(true)
-    }
-
     fn step_once(&self) -> Result<bool> {
         let _guard = self.lock();
         if self.drain_one()? {
@@ -1660,7 +1747,7 @@ impl Core {
         let Some((visit_id, outcome)) = self.inbox.pop() else {
             return Ok(false);
         };
-        let now = now_ms();
+        let now = self.clock.now();
         let run = self.tx(|tx| match store::load_visit(tx, visit_id)? {
             Some(v) => store::load_run(tx, &v.run_id),
             None => Ok(None),
@@ -1676,20 +1763,6 @@ impl Core {
                 now,
             )?;
         }
-        Ok(true)
-    }
-
-    fn fail(&self, run: RunRow, v: VisitRow, reason: &str, retryable: bool) -> Result<bool> {
-        let now = now_ms();
-        let t = machine::fail(
-            &run_view(&run),
-            &visit_view(&v),
-            reason,
-            retryable,
-            &self.ctx(),
-            now,
-        );
-        self.commit(&run, &t, &[])?;
         Ok(true)
     }
 
@@ -1746,22 +1819,17 @@ impl Core {
     }
 
     /// One look at `run`: its latest visit decides what happens (see
-    /// [`automation::machine`]). A started visit is watched here.
+    /// [`automation::machine`]).
     fn advance(&self, run: RunRow, now: i64) -> Result<bool> {
-        let wall = now_ms();
+        // The identity an agent this look launches is given, written with
+        // its visit before the launch.
+        let launch_as = crate::control_http::random_hex(16)
+            .map_err(|e| CoordError::Internal(format!("cannot name an agent: {e}")))?;
         let j = self.tx(|tx| journal_of(tx, &run))?;
         let obs = AppObserve::new(self, &run, now);
-        let t = machine::decide(&j, &Event::Tick { now, wall }, &obs, &self.ctx())
+        let t = machine::decide(&j, &Event::Tick { now, launch_as }, &obs, &self.ctx())
             .map_err(CoordError::Internal)?;
         let asked = obs.finish()?;
-        if let Some(visit_id) = t.watch {
-            self.after(&t, &asked);
-            let visits = self.tx(|tx| store::visits_of(tx, &run.id))?;
-            let Some(v) = visits.iter().find(|v| v.id == visit_id).cloned() else {
-                return Ok(false);
-            };
-            return self.check_started(run, &visits, v, now);
-        }
         // A review's part of the prompt is made before the visit is written
         // as started: what cannot be made fails the visit before it starts.
         let mut review = None;
@@ -1776,7 +1844,7 @@ impl Core {
                         let event = Event::NotPrepared {
                             visit_id: spec.visit_id,
                             why,
-                            now: wall,
+                            now,
                         };
                         let obs = AppObserve::new(self, &run, now);
                         let t = machine::decide(&j, &event, &obs, &self.ctx())
@@ -1791,21 +1859,24 @@ impl Core {
         self.commit(&run, &t, &asked)?;
         for a in &t.after {
             match a {
-                Action::RunScript(s) => self.scripts.run(
-                    ScriptJob {
-                        run_id: run.id.clone(),
-                        visit_id: s.visit_id,
-                        step: s.step.clone(),
-                        run: s.run.clone(),
-                        values: s.values.clone(),
-                        effect_key: s.effect_key.clone(),
-                        work_dir: s.work_dir.clone(),
-                    },
-                    ScriptDone {
-                        visit_id: s.visit_id,
-                        inbox: Arc::clone(&self.inbox),
-                    },
-                ),
+                Action::RunScript(s) => {
+                    self.scripts.run(
+                        ScriptJob {
+                            run_id: run.id.clone(),
+                            visit_id: s.visit_id,
+                            step: s.step.clone(),
+                            run: s.run.clone(),
+                            values: s.values.clone(),
+                            effect_key: s.effect_key.clone(),
+                            work_dir: s.work_dir.clone(),
+                        },
+                        ScriptDone {
+                            visit_id: s.visit_id,
+                            inbox: Arc::clone(&self.inbox),
+                        },
+                    );
+                    self.point()?;
+                }
                 Action::Launch(spec) => self.launch(&run.id, spec, review.as_deref(), now)?,
                 Action::StopAgent { .. } | Action::Notify => {}
             }
@@ -1847,7 +1918,7 @@ impl Core {
         let not_launched = |why: String| Event::NotLaunched {
             visit_id: spec.visit_id,
             why,
-            now: now_ms(),
+            now,
         };
         let marker = crate::control_http::random_hex(12)
             .map_err(|e| CoordError::Internal(format!("cannot make a marker: {e}")))?;
@@ -1906,8 +1977,11 @@ impl Core {
             project_id: run.project_id,
             working_dir: run.work_dir.clone(),
             model: spec.model.clone(),
+            uuid: spec.uuid.clone(),
         };
-        let event = match self.launcher.launch(&launch) {
+        let launched = self.launcher.launch(&launch);
+        self.point()?;
+        let event = match launched {
             Ok(bound) => Event::Launched {
                 visit_id: v.id,
                 binding: Binding {
@@ -1921,82 +1995,15 @@ impl Core {
             Err(why) => Event::LaunchFailed {
                 visit_id: v.id,
                 why,
-                now: now_ms(),
+                now,
             },
         };
         self.decide(&run, &event, now)?;
         Ok(())
     }
 
-    fn check_started(
-        &self,
-        run: RunRow,
-        visits: &[VisitRow],
-        mut v: VisitRow,
-        now: i64,
-    ) -> Result<bool> {
-        use crate::automation_limits::{dollars, minutes};
-        let budgets = self.admission.budgets();
-        let over_time = budgets
-            .visit_ms
-            .filter(|cap| v.started_at.is_some_and(|s| now - s >= *cap))
-            .map(|cap| {
-                format!(
-                    "{} ran longer than its time budget of {}",
-                    v.step,
-                    minutes(cap)
-                )
-            });
-        if v.kind != StepKind::Agent.as_str() {
-            // A script's outcome arrives through the inbox; one that never
-            // comes is given up at the visit's time budget.
-            return match over_time {
-                Some(why) => self.fail(run, v, &why, false),
-                None => Ok(false),
-            };
-        }
-        let (Some(pid), Some(uuid)) = (v.agent_process_id, v.agent_uuid.clone()) else {
-            return self.fail(run, v, "the step stopped before its agent started", true);
-        };
-        let recorded = self.record_usage(&mut v, pid, &uuid)?;
-        if !self.agent_live(pid, &uuid) {
-            return self.fail(run, v, "the agent ended without reporting its result", true);
-        }
-        let spent = visits
-            .iter()
-            .filter(|o| o.id != v.id)
-            .filter_map(|o| o.cost_micros)
-            .sum::<i64>()
-            + v.cost_micros.unwrap_or(0);
-        let over_spend = budgets
-            .run_spend_micros
-            .filter(|cap| spent >= *cap)
-            .map(|cap| {
-                format!(
-                    "the run went over its spend budget: its agents cost {} of {}",
-                    dollars(spent),
-                    dollars(cap)
-                )
-            });
-        let views: Vec<VisitView> = visits.iter().map(visit_view).collect();
-        let used = machine::run_active_ms(&views, now);
-        let over_run = budgets.run_ms.filter(|cap| used >= *cap).map(|cap| {
-            format!(
-                "the run went over its time budget: its steps ran {} of {}",
-                minutes(used),
-                minutes(cap)
-            )
-        });
-        if let Some(why) = over_time.or(over_spend).or(over_run) {
-            // Stopped first, so nothing it reports afterwards is taken.
-            self.launcher.stop(pid);
-            return self.fail(run, v, &why, false);
-        }
-        Ok(recorded)
-    }
-
     fn start_run(&self, req: StartRun) -> Result<String> {
-        let now = now_ms();
+        let now = self.clock.now();
         let (run, at, kind) = self.prepare_run(req, now)?;
         let _guard = self.lock();
         self.tx(|tx| insert_new_run(tx, &run, &at, kind, now))?;
@@ -2095,7 +2102,7 @@ impl Core {
         let Some(run) = self.tx(|tx| store::load_run(tx, &v.run_id))? else {
             return Err(forbidden_report());
         };
-        let now = now_ms();
+        let now = self.clock.now();
         let event = Event::Report {
             visit_id: v.id,
             from: pid,
@@ -2149,7 +2156,7 @@ impl Core {
 
     fn act(&self, run_id: &str, revision: i64, action: RunAction) -> Result<()> {
         let _guard = self.lock();
-        let now = now_ms();
+        let now = self.clock.now();
         let run = self
             .tx(|tx| store::load_run(tx, run_id))?
             .ok_or_else(|| CoordError::NotFound(format!("no automation run `{run_id}`")))?;
@@ -2165,24 +2172,37 @@ impl Core {
         }
     }
 
+    /// The stop switch: one sweep over every live run, its writes in one
+    /// transaction with the switch's own.
     fn set_stopped(&self, on: bool) -> Result<()> {
         let _guard = self.lock();
-        let now = now_ms();
-        let stopped = self.tx(|tx| {
+        let now = self.clock.now();
+        let sweep = self.tx(|tx| {
             store::set_stopped(tx, on, now)?;
-            let mut stopped = Vec::new();
-            if on {
-                for run in store::runs_in(tx, &LIVE)? {
-                    let j = journal_of(tx, &run)?;
-                    let t = machine::stop(&j, "stopped by the stop switch", PERSON_ACTOR, now);
-                    write(tx, &run, &t.journal)?;
-                    stopped.push(t);
+            if !on {
+                return Ok(machine::Sweep::default());
+            }
+            let runs = store::runs_in(tx, &LIVE)?;
+            let journals = runs
+                .iter()
+                .map(|run| journal_of(tx, run))
+                .collect::<Result<Vec<_>>>()?;
+            let sweep = machine::stop_switch(&journals, now);
+            for (id, t) in &sweep.runs {
+                if let Some(run) = runs.iter().find(|r| r.id == *id) {
+                    write(tx, run, &t.journal)?;
                 }
             }
-            Ok(stopped)
+            Ok(sweep)
         })?;
-        for t in &stopped {
-            self.after(t, &[]);
+        for (_, t) in &sweep.runs {
+            self.told(t, &[]);
+        }
+        if sweep.runs.iter().any(|(_, t)| !t.journal.is_empty()) {
+            self.point()?;
+        }
+        for (_, t) in &sweep.runs {
+            self.after(t)?;
         }
         self.sync_awake();
         Ok(())
@@ -2308,6 +2328,7 @@ impl AgentLauncher for AppLauncher {
             prompt: Some(launch.prompt.clone()),
             working_dir: launch.working_dir.clone(),
             journal_actor: Some(format!("automation:{}", launch.run_id)),
+            spawn_uuid: Some(launch.uuid.clone()),
             ..crate::agents::SpawnAgentRequest::default()
         };
         let started = crate::agents::spawn_agent_with(
@@ -2368,6 +2389,12 @@ impl AgentLauncher for AppLauncher {
             Some(tool) => crate::automation_limits::model_args(&tool, model).err(),
             None => Some("the step's agent tool no longer exists".into()),
         }
+    }
+
+    fn running_uuid(&self, uuid: &str) -> Option<u32> {
+        self.registry
+            .id_of_uuid(uuid)
+            .filter(|id| self.running(*id))
     }
 }
 

@@ -1,27 +1,40 @@
 //! The automation conformance suite on the app's engine: every scenario
 //! replayed over a real journal, with the world's answers scripted through
-//! the engine's seams and every decision watched through its trace.
+//! the engine's seams and every decision watched through its trace; with
+//! the same times as the suite's own engine; and with a restart at every
+//! point a crash can stop the engine.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use app_lib::automation_engine::{
     Admission, Admit, AdmitRequest, AgentBinding, AgentLaunch, AgentLauncher, Approvals, Approved,
-    Budgets, Checks, Engine, EnvReady, EnvRequest, EnvSummary, EnvUse, Environments, Parts,
+    Budgets, Checks, Engine, EnvReady, EnvRequest, EnvSummary, EnvUse, Environments, Hooks, Parts,
     RunAction, ScriptDone, ScriptJob, ScriptRunner, StartRun, Usage, LEVEL,
 };
 use app_lib::automation_runs::ItemRef;
 use app_lib::caller::{AgentGrant, Caller};
 use app_lib::coordination::{Coordination, DB_FILE};
 use automation::conformance::{
-    agent_handle, agent_record, agent_uuid, render, replay, scenarios, Answers, Decided, Fed, Feed,
-    Replay, Scenario, AGENT_TOOL_NAME,
+    agent_handle, agent_record, render, replay, replay_recorded, replay_with_restarts, same_as,
+    scenarios, times_of, Answers, Decided, Engine as SuiteEngine, Fed, Feed, InMemory, LiveAgent,
+    Replay, Scenario, Seen, AGENT_TOOL_NAME, START,
 };
 use automation::level::Level;
-use automation::machine::{EnvAnswer, PersonAction};
+use automation::machine::{EnvAnswer, PersonAction, Transition};
 use serde_json::Value;
 
 type Shared = Arc<Mutex<Answers>>;
+
+/// Where the next crash stops the engine: the point (from 1), how many
+/// points went by, and whether it stopped there.
+#[derive(Default)]
+struct Crash {
+    at: Option<usize>,
+    points: usize,
+    fired: bool,
+}
 
 struct World {
     answers: Shared,
@@ -31,42 +44,69 @@ struct World {
     reused: Mutex<bool>,
     /// The outcome sender of the script started last.
     script: Mutex<Option<ScriptDone>>,
+    /// Every agent launched: handle to the uuid it was launched under.
+    rows: Mutex<BTreeMap<u32, String>>,
+    /// The handles of the agents that run.
+    live: Mutex<BTreeSet<u32>>,
+    /// Every script started: its visit and effect key.
+    scripts: Mutex<Vec<(i64, String)>>,
+    crash: Mutex<Crash>,
 }
 
 impl World {
     fn answers(&self) -> Answers {
         self.answers.lock().unwrap().clone()
     }
+
+    fn uuid_of(&self, pid: u32) -> Option<String> {
+        self.rows.lock().unwrap().get(&pid).cloned()
+    }
 }
 
 struct Launcher(Arc<World>);
 
 impl AgentLauncher for Launcher {
-    fn launch(&self, _: &AgentLaunch) -> Result<AgentBinding, String> {
+    fn launch(&self, launch: &AgentLaunch) -> Result<AgentBinding, String> {
         self.0.answers().launch?;
         let mut n = self.0.launched.lock().unwrap();
         *n += 1;
         let pid = agent_handle(*n);
+        self.0.rows.lock().unwrap().insert(pid, launch.uuid.clone());
+        self.0.live.lock().unwrap().insert(pid);
         Ok(AgentBinding {
             process_id: pid,
-            uuid: agent_uuid(pid),
+            uuid: launch.uuid.clone(),
             record_id: Some(agent_record(pid)),
             tool_name: AGENT_TOOL_NAME.into(),
         })
     }
 
     fn row_uuid(&self, pid: u32) -> Option<String> {
+        let uuid = self.0.uuid_of(pid)?;
         if *self.0.reused.lock().unwrap() {
-            return Some(format!("{}-reused", agent_uuid(pid)));
+            return Some(format!("{uuid}-reused"));
         }
-        Some(agent_uuid(pid))
+        Some(uuid)
     }
 
-    fn running(&self, _: u32) -> bool {
-        true
+    fn running(&self, pid: u32) -> bool {
+        self.0.live.lock().unwrap().contains(&pid)
     }
 
-    fn stop(&self, _: u32) {}
+    fn stop(&self, pid: u32) {
+        self.0.live.lock().unwrap().remove(&pid);
+    }
+
+    fn running_uuid(&self, uuid: &str) -> Option<u32> {
+        let live = self.0.live.lock().unwrap();
+        self.0
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(pid, u)| u.as_str() == uuid && live.contains(pid))
+            .map(|(pid, _)| *pid)
+    }
 
     fn usage(&self, _: u32) -> Option<Usage> {
         self.0.answers().usage
@@ -80,7 +120,12 @@ impl AgentLauncher for Launcher {
 struct Scripts(Arc<World>);
 
 impl ScriptRunner for Scripts {
-    fn run(&self, _: ScriptJob, done: ScriptDone) {
+    fn run(&self, job: ScriptJob, done: ScriptDone) {
+        self.0
+            .scripts
+            .lock()
+            .unwrap()
+            .push((job.visit_id, job.effect_key));
         *self.0.script.lock().unwrap() = Some(done);
     }
 
@@ -161,6 +206,9 @@ struct AppEngine {
     run_id: String,
     decided: Arc<Mutex<Vec<Decided>>>,
     shift: i64,
+    name: &'static str,
+    definition: &'static str,
+    backoff_ms: i64,
 }
 
 impl AppEngine {
@@ -173,6 +221,9 @@ impl AppEngine {
             run_id: String::new(),
             decided: Arc::new(Mutex::new(Vec::new())),
             shift: 0,
+            name: "",
+            definition: "",
+            backoff_ms: 0,
         }
     }
 
@@ -186,6 +237,57 @@ impl AppEngine {
 
     fn db(&self) -> Result<PathBuf, String> {
         Ok(self.dir.as_ref().ok_or("not started")?.path().join(DB_FILE))
+    }
+
+    /// An engine over the scenario's journal, as the app builds one when it
+    /// starts: it recovers what it finds there, traced.
+    fn install(&self) -> Result<Engine, String> {
+        let world = Arc::clone(self.world()?);
+        let store = Coordination::default();
+        store.open(self.db()?).map_err(|e| e.to_string())?;
+        let engine = Engine::default();
+        engine.hold_clock(START);
+        engine.pin_clock(self.shift, 0);
+        let decided = Arc::clone(&self.decided);
+        let crash = Arc::clone(&world);
+        engine
+            .install_with(
+                Parts {
+                    store,
+                    launcher: Arc::new(Launcher(Arc::clone(&world))),
+                    scripts: Arc::new(Scripts(Arc::clone(&world))),
+                    approvals: Arc::new(Approving {
+                        world: Arc::clone(&world),
+                        id: self.name.into(),
+                        text: self.definition.into(),
+                    }),
+                    admission: Arc::new(Limits(Arc::clone(&world))),
+                    notify: Arc::new(|| {}),
+                    retry_backoff_ms: self.backoff_ms,
+                },
+                Hooks {
+                    trace: Some(Arc::new(move |t: &Transition, asked: &[String]| {
+                        decided.lock().unwrap().push(Decided {
+                            lines: render(t),
+                            observed: asked.to_vec(),
+                            times: times_of(t),
+                        });
+                    })),
+                    crash: Some(Arc::new(move || {
+                        let mut c = crash.crash.lock().unwrap();
+                        c.points += 1;
+                        if c.at == Some(c.points) {
+                            c.fired = true;
+                        }
+                        c.fired
+                    })),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        engine
+            .set_environments(Arc::new(Envs(Arc::clone(&world))))
+            .map_err(|e| e.to_string())?;
+        Ok(engine)
     }
 
     /// The run's pull request as posted: what a `ci` gate reads.
@@ -219,6 +321,74 @@ impl AppEngine {
         let got = self.engine()?.step_report(&grant(pid), body);
         *world.reused.lock().unwrap() = false;
         Ok(got.err().map(|e| e.to_string()))
+    }
+
+    fn fired(&self) -> bool {
+        self.world
+            .as_ref()
+            .is_some_and(|w| w.crash.lock().unwrap().fired)
+    }
+
+    /// Feed `feed`; an error the engine answers because it stopped as a
+    /// crash would is the crash, not a failure.
+    fn feed_into(&mut self, feed: &Feed, fed: &mut Fed) -> Result<(), String> {
+        match feed {
+            Feed::Tick => match self.engine()?.step_once() {
+                Ok(moved) => fed.moved = Some(moved),
+                Err(e) if !self.fired() => return Err(e.to_string()),
+                Err(_) => {}
+            },
+            Feed::Script(outcome) => {
+                let done = self
+                    .world()?
+                    .script
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or("no script was started")?;
+                done.finish(outcome.clone());
+                if let Err(e) = self.engine()?.step_once() {
+                    if !self.fired() {
+                        return Err(e.to_string());
+                    }
+                }
+            }
+            Feed::Report(body) => fed.refused = self.report(body, false)?,
+            Feed::ReportFromReusedHandle(body) => fed.refused = self.report(body, true)?,
+            Feed::Person(a) => fed.refused = self.act(action(a))?,
+            Feed::ContinueOpenGate => {
+                let run = self
+                    .engine()?
+                    .run(&self.run_id)
+                    .map_err(|e| e.to_string())?;
+                let gate = run.gates.first().map(|g| g.id.clone()).unwrap_or_default();
+                fed.refused = self.act(RunAction::Continue { gate })?;
+            }
+            Feed::Clock(ms) => {
+                self.shift += ms;
+                self.engine()?.pin_clock(self.shift, 0);
+            }
+            Feed::Restart => {
+                // The app goes away: what it held in memory with it (a
+                // script's outcome on its way); its agents run on.
+                *self.world()?.script.lock().unwrap() = None;
+                self.engine = None;
+                self.engine = Some(self.install()?);
+            }
+            Feed::StopSwitch(on) => {
+                if let Err(e) = self.engine()?.set_stopped(*on) {
+                    if !self.fired() {
+                        return Err(e.to_string());
+                    }
+                }
+            }
+            Feed::AgentExits => {
+                let world = self.world()?;
+                let pid = agent_handle(*world.launched.lock().unwrap());
+                world.live.lock().unwrap().remove(&pid);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -254,51 +424,28 @@ fn action(a: &PersonAction) -> RunAction {
     }
 }
 
-impl automation::conformance::Engine for AppEngine {
+impl SuiteEngine for AppEngine {
     fn level(&self) -> Level {
         self.level.unwrap_or(LEVEL)
     }
 
     fn start(&mut self, s: &Scenario) -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let store = Coordination::default();
-        store
-            .open(dir.path().join(DB_FILE))
-            .map_err(|e| e.to_string())?;
-        let world = Arc::new(World {
+        self.dir = Some(tempfile::tempdir().map_err(|e| e.to_string())?);
+        self.world = Some(Arc::new(World {
             answers: Arc::new(Mutex::new(s.answers.clone())),
             launched: Mutex::new(0),
             reused: Mutex::new(false),
             script: Mutex::new(None),
-        });
-        let engine = Engine::default();
-        engine
-            .install(Parts {
-                store,
-                launcher: Arc::new(Launcher(Arc::clone(&world))),
-                scripts: Arc::new(Scripts(Arc::clone(&world))),
-                approvals: Arc::new(Approving {
-                    world: Arc::clone(&world),
-                    id: s.name.into(),
-                    text: s.definition.into(),
-                }),
-                admission: Arc::new(Limits(Arc::clone(&world))),
-                notify: Arc::new(|| {}),
-                retry_backoff_ms: 0,
-            })
-            .map_err(|e| e.to_string())?;
-        engine
-            .set_environments(Arc::new(Envs(Arc::clone(&world))))
-            .map_err(|e| e.to_string())?;
-        let decided = Arc::clone(&self.decided);
-        engine
-            .trace(Arc::new(move |t, asked| {
-                decided.lock().unwrap().push(Decided {
-                    lines: render(t),
-                    observed: asked.to_vec(),
-                });
-            }))
-            .map_err(|e| e.to_string())?;
+            rows: Mutex::new(BTreeMap::new()),
+            live: Mutex::new(BTreeSet::new()),
+            scripts: Mutex::new(Vec::new()),
+            crash: Mutex::new(Crash::default()),
+        }));
+        self.name = s.name;
+        self.definition = s.definition;
+        self.backoff_ms = s.backoff_ms;
+        let engine = self.install()?;
+        self.decided.lock().unwrap().clear();
         self.run_id = engine
             .start_run(StartRun {
                 automation_id: s.name.into(),
@@ -308,8 +455,6 @@ impl automation::conformance::Engine for AppEngine {
                 linked_run: None,
             })
             .map_err(|e| e.to_string())?;
-        self.dir = Some(dir);
-        self.world = Some(world);
         self.engine = Some(engine);
         if let Some(pr) = &s.answers.posted_pr {
             self.post_pr(&pr.pr, pr.source.as_deref())?;
@@ -321,39 +466,48 @@ impl automation::conformance::Engine for AppEngine {
         *self.world()?.answers.lock().unwrap() = answers.clone();
         self.decided.lock().unwrap().clear();
         let mut fed = Fed::default();
-        match feed {
-            Feed::Tick => {
-                fed.moved = Some(self.engine()?.step_once().map_err(|e| e.to_string())?);
-            }
-            Feed::Script(outcome) => {
-                let done = self
-                    .world()?
-                    .script
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .ok_or("no script was started")?;
-                done.finish(outcome.clone());
-                self.engine()?.step_once().map_err(|e| e.to_string())?;
-            }
-            Feed::Report(body) => fed.refused = self.report(body, false)?,
-            Feed::ReportFromReusedHandle(body) => fed.refused = self.report(body, true)?,
-            Feed::Person(a) => fed.refused = self.act(action(a))?,
-            Feed::ContinueOpenGate => {
-                let run = self
-                    .engine()?
-                    .run(&self.run_id)
-                    .map_err(|e| e.to_string())?;
-                let gate = run.gates.first().map(|g| g.id.clone()).unwrap_or_default();
-                fed.refused = self.act(RunAction::Continue { gate })?;
-            }
-            Feed::Clock(ms) => {
-                self.shift += ms;
-                self.engine()?.pin_clock(self.shift, 0);
-            }
+        self.feed_into(feed, &mut fed)?;
+        if self.fired() {
+            fed.crashed = true;
+            fed.moved = None;
+            fed.refused = None;
+            *self.world()?.crash.lock().unwrap() = Crash::default();
         }
         fed.decided = std::mem::take(&mut *self.decided.lock().unwrap());
         Ok(fed)
+    }
+
+    fn crash_at(&mut self, point: Option<usize>) {
+        if let Some(w) = &self.world {
+            *w.crash.lock().unwrap() = Crash {
+                at: point,
+                ..Crash::default()
+            };
+        }
+    }
+
+    fn seen(&self) -> Result<Seen, String> {
+        let world = self.world()?;
+        let journal = self
+            .engine()?
+            .journal(&self.run_id)
+            .map_err(|e| e.to_string())?;
+        let rows = world.rows.lock().unwrap().clone();
+        let agents = world
+            .live
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|pid| LiveAgent {
+                process_id: *pid,
+                uuid: rows.get(pid).cloned().unwrap_or_default(),
+            })
+            .collect();
+        Ok(Seen {
+            journal,
+            agents,
+            scripts: world.scripts.lock().unwrap().clone(),
+        })
     }
 }
 
@@ -383,4 +537,71 @@ fn the_app_engine_refuses_a_scenario_above_its_level() {
     let mut low = AppEngine::new();
     low.level = Some(Level(0));
     assert!(matches!(replay(s, &mut low), Ok(Replay::Refused(_))));
+}
+
+/// Both engines stamp every write with the same time: one clock, read once
+/// per decision, from where the scenario's clock stands.
+#[test]
+fn the_app_engine_stamps_every_write_at_the_suites_times() {
+    let mut failed = Vec::new();
+    for s in &scenarios() {
+        let ours = replay_recorded(s, &mut InMemory::new());
+        let app = replay_recorded(s, &mut AppEngine::new());
+        match (ours, app) {
+            (Ok((_, a)), Ok((_, b))) => {
+                if let Err(e) = same_as(s.name, &a, &b) {
+                    failed.push(e);
+                }
+            }
+            (a, b) => failed.push(format!("{}: {a:?}\n{b:?}", s.name)),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
+
+/// Every scenario with the app stopping as a crash would at each point in
+/// turn and starting again: it holds the suite's invariants, and decides
+/// every restart as the suite's own engine does.
+#[test]
+fn every_scenario_holds_its_invariants_across_restarts_on_the_app_engine() {
+    let mut failed = Vec::new();
+    let mut cases = 0;
+    for s in &scenarios() {
+        let mut ours = || Box::new(InMemory::new()) as Box<dyn SuiteEngine>;
+        let mut app = || Box::new(AppEngine::new()) as Box<dyn SuiteEngine>;
+        let want = match replay_with_restarts(s, &mut ours) {
+            Ok(c) => c,
+            Err(e) => {
+                failed.push(format!("in memory: {e}"));
+                continue;
+            }
+        };
+        let got = match replay_with_restarts(s, &mut app) {
+            Ok(c) => c,
+            Err(e) => {
+                failed.push(e);
+                continue;
+            }
+        };
+        cases += got.len();
+        if want.len() != got.len() {
+            failed.push(format!(
+                "{}: {} restarts against {}",
+                s.name,
+                got.len(),
+                want.len()
+            ));
+            continue;
+        }
+        for (w, g) in want.iter().zip(&got) {
+            let name = format!("{} step {} crash at {}", s.name, g.step, g.point);
+            if (w.step, w.point) != (g.step, g.point) {
+                failed.push(format!("{name}: against step {} point {}", w.step, w.point));
+            } else if let Err(e) = same_as(&name, &w.fed, &g.fed) {
+                failed.push(e);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+    assert!(cases >= 100, "{cases} restarts");
 }
