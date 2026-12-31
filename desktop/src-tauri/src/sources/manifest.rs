@@ -1809,7 +1809,9 @@ mod tests {
     /// issue keys existed.
     #[test]
     fn issue_keys_are_part_of_what_trust_covers_and_a_source_without_them_keeps_its_hash() {
-        let m = fixture();
+        // The fixture's item fields are covered on their own.
+        let mut m = fixture();
+        m.fields = Default::default();
         let mut plain = m.clone();
         plain.issue_keys = None;
         assert_eq!(
@@ -1841,6 +1843,7 @@ mod tests {
         let with = |entry: Value| {
             let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
             v["issueKeys"] = entry;
+            v.as_object_mut().unwrap().remove("fields");
             trust_hash(&parse_manifest(&v).unwrap())
         };
         assert_eq!(
