@@ -50,6 +50,13 @@ pub const TRAPPED: &[(i64, &str)] = &[
     (42, "connect"),
 ];
 
+/// `rt_sigprocmask`, trapped too but neither recorded nor done. A trap
+/// raised while SIGSYS is blocked is not delivered: the kernel kills the
+/// whole process instead (and `posix_spawn` blocks every signal before it
+/// creates the child). So the trapped thread's signal mask never changes;
+/// changing it is not I/O, and the call reports success.
+const RT_SIGPROCMASK: i64 = 14;
+
 const SEEN_MAX: usize = 32;
 
 thread_local! {
@@ -68,6 +75,11 @@ extern "C" fn on_sigsys(_signal: c_int, info: *mut libc::siginfo_t, ctx: *mut c_
     unsafe {
         let nr = std::ptr::read_unaligned((info as *const u8).add(SI_SYSCALL_OFFSET) as *const i32)
             as i64;
+        let uc = &mut *(ctx as *mut libc::ucontext_t);
+        if nr == RT_SIGPROCMASK {
+            uc.uc_mcontext.gregs[libc::REG_RAX as usize] = 0;
+            return;
+        }
         let n = COUNT.with(Cell::get);
         if n < SEEN_MAX {
             SEEN.with(|s| {
@@ -77,7 +89,6 @@ extern "C" fn on_sigsys(_signal: c_int, info: *mut libc::siginfo_t, ctx: *mut c_
             });
         }
         COUNT.with(|c| c.set(n + 1));
-        let uc = &mut *(ctx as *mut libc::ucontext_t);
         uc.uc_mcontext.gregs[libc::REG_RAX as usize] = -(libc::EPERM as i64);
     }
 }
@@ -120,14 +131,19 @@ fn op(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
 
 /// Trap [`TRAPPED`] on the calling thread, for the rest of its life.
 fn install_filter() {
-    let n = TRAPPED.len();
     let mut prog = vec![
         op(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARCH),
         op(BPF_JMP_JEQ_K, 1, 0, AUDIT_ARCH_X86_64),
         op(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
         op(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_NR),
     ];
-    for (i, (nr, _)) in TRAPPED.iter().enumerate() {
+    let numbers: Vec<i64> = TRAPPED
+        .iter()
+        .map(|(nr, _)| *nr)
+        .chain([RT_SIGPROCMASK])
+        .collect();
+    let n = numbers.len();
+    for (i, nr) in numbers.iter().enumerate() {
         // A match jumps past the remaining tests and the allow to the trap.
         let jt = u8::try_from(n - i).expect("fewer than 256 trapped calls");
         prog.push(op(BPF_JMP_JEQ_K, jt, 0, *nr as u32));
