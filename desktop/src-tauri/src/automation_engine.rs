@@ -60,45 +60,50 @@
 //! work is gone, when the stop switch is used, and on exit
 //! ([`crate::keep_awake`]).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use automation::eval::{entry_for, route_for, values_for, Route};
-use automation::facts::{self as fact_list, FactScope, FactValue, Facts};
-use automation::model::{
-    Automation, Condition, Gate, Guard, Literal, RouteRow, StepKind, Trigger, DONE, NEEDS_YOU, PARK,
+use automation::eval::{entry_for, values_for};
+use automation::facts::{self as fact_list, FactScope, Facts};
+use automation::machine::{
+    self, kind_of, label_of, Action, AdmitQuestion, Answer, ApprovalView, Binding, Ctx, Effect,
+    EnvAnswer, EnvFacts, EnvQuestion, Event, GateView, Journal, LaunchSpec, Observe, PersonAction,
+    PostedPr, Refusal, RunView, Transition, VisitView, ENGINE_ACTOR, PERSON_ACTOR,
 };
-use automation::report::{Outcome, StepReport};
+use automation::model::{Automation, StepKind, Trigger};
+use automation::report::{Outcome, StepReport, Verdict};
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::automation_runs::{
     self as store, Audit, GateRow, ItemRef, NewVisit, RunRow, RunState, VisitRow, VisitState,
-    GATE_ROUTE, GATE_STEP,
 };
 use crate::caller::Caller;
 use crate::coordination::{now_ms, CoordError, Coordination, Result};
 
+/// What the decisions read and write, kept under the names the app has
+/// always used for them.
+pub use automation::machine::{
+    explain, Admit, Budgets, Checks, FailingCheck, RunPlace, ScriptOutcome, Usage, CI_POLL_MS,
+    GATE_ENV, GATE_REQUEST, MAX_ATTEMPTS, MAX_CI_ROUNDS, VISIT_LIMIT,
+};
+
 pub mod feedback;
 pub mod intake;
+
+/// The feature level this engine runs: a definition that needs more is
+/// refused when it is approved and when a run of it starts.
+pub const LEVEL: automation::level::Level = automation::level::BASE;
 
 /// The event the engine emits after any change to a run or the stop switch.
 pub const AUTOMATION_RUNS_EVENT: &str = "automation-runs-changed";
 
-/// Attempts one visit gets: a failed or interrupted visit is tried once
-/// more, then the run is parked.
-pub const MAX_ATTEMPTS: i64 = 2;
-
 /// How long a failed visit waits before its second attempt.
 pub const RETRY_BACKOFF_MS: i64 = 30_000;
-
-/// Visits one run may make before it is parked, whatever its loops say:
-/// every loop is bounded by its definition, and this bounds a definition
-/// that bounds them generously.
-pub const VISIT_LIMIT: usize = 200;
 
 /// How many runs the Automation tab is sent, newest first.
 pub const RUNS_SHOWN: usize = 500;
@@ -108,12 +113,6 @@ const TICK: Duration = Duration::from_secs(2);
 
 /// Transitions one tick makes at most before it lets the lock go.
 const TICK_BUDGET: usize = 64;
-
-/// Who the engine's own writes are attributed to.
-const ENGINE_ACTOR: &str = "automation";
-
-/// The person, for actions they ask for.
-const PERSON_ACTOR: &str = "person";
 
 // ---- seams --------------------------------------------------------------------
 
@@ -145,14 +144,6 @@ pub trait Approvals: Send + Sync {
     }
 }
 
-/// What the limits say about starting a visit now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Admit {
-    Go,
-    /// Not now, and why; the visit stays pending and is asked about again.
-    Wait(String),
-}
-
 /// A visit about to start, as the limits see it.
 #[derive(Debug, Clone)]
 pub struct AdmitRequest<'a> {
@@ -165,17 +156,6 @@ pub struct AdmitRequest<'a> {
     /// What automation runs' visits started today (local time) cost, in
     /// millionths of a US dollar.
     pub spent_today_micros: i64,
-}
-
-/// What one visit and one automation run may use. `None`: no budget.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Budgets {
-    /// How long one visit may run.
-    pub visit_ms: Option<i64>,
-    /// How long the visits of one run may run in all.
-    pub run_ms: Option<i64>,
-    /// What one run's agents may cost in all, in millionths of a US dollar.
-    pub run_spend_micros: Option<i64>,
 }
 
 /// The limits on starting visits.
@@ -207,33 +187,6 @@ pub struct AgentLaunch {
     pub working_dir: Option<String>,
     /// The model the step's values ask for, when they name one.
     pub model: Option<String>,
-}
-
-/// What an agent's CLI reported it used.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Usage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub reasoning_tokens: u64,
-    /// Millionths of a US dollar, when the CLI reports cost.
-    pub cost_micros: Option<i64>,
-    /// The model the CLI named.
-    pub model: Option<String>,
-}
-
-impl Usage {
-    /// The token counts as stored on a visit.
-    pub fn tokens_json(&self) -> Value {
-        json!({
-            "inputTokens": self.input_tokens,
-            "outputTokens": self.output_tokens,
-            "cacheReadTokens": self.cache_read_tokens,
-            "cacheWriteTokens": self.cache_write_tokens,
-            "reasoningTokens": self.reasoning_tokens,
-        })
-    }
 }
 
 /// The agent row a visit launched.
@@ -283,44 +236,6 @@ pub struct ScriptJob {
     pub effect_key: String,
     pub work_dir: Option<String>,
 }
-
-/// How a script step ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScriptOutcome {
-    /// It ran: pass or fail (a fail is a result routing reads, not an
-    /// error).
-    Done(Outcome),
-    /// It cannot run in this build, so trying again cannot help: the run
-    /// is parked with the reason.
-    Unavailable(String),
-    /// It broke; tried again once.
-    Failed(String),
-    /// It passed and prepared where the run works from now on: later
-    /// steps' agents launch in that project and folder.
-    WorksIn(RunPlace),
-    /// It cannot go on until the person does something (the reason says
-    /// what). The run waits in Needs you; once they continue, the same
-    /// visit runs again from the start, so the action must be safe to
-    /// repeat.
-    NeedsPerson(String),
-}
-
-/// Where an automation run works: a project, a folder in it, and the
-/// branch checked out there.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunPlace {
-    pub project_id: u32,
-    pub work_dir: String,
-    pub branch: Option<String>,
-}
-
-/// The kind of gate a step's own request to the person opens (see
-/// [`ScriptOutcome::NeedsPerson`]).
-pub const GATE_REQUEST: &str = "request";
-
-/// The kind of gate opened before a run first uses an environment whose
-/// use needs the person.
-pub const GATE_ENV: &str = "environment";
 
 /// A visit about to work in one of its project's environments (the step's
 /// `env` value).
@@ -381,17 +296,6 @@ const LIVE: [RunState; 4] = [
     RunState::WaitingExternal,
 ];
 
-/// What the environment check decided for a visit.
-enum EnvGate {
-    Go,
-    Wait(String),
-    Fail(String),
-    /// Open a gate asking the person this.
-    Ask(String),
-    /// A gate asking the person is open already.
-    Asked,
-}
-
 /// Where a script's outcome goes. Call [`ScriptDone::finish`] once, from
 /// any thread.
 pub struct ScriptDone {
@@ -416,25 +320,6 @@ pub trait ScriptRunner: Send + Sync {
         None
     }
 }
-
-/// A pull request's checks, as its source lists them.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Checks {
-    /// `pending`, `passing`, `failing` (or `none`: it runs no checks).
-    pub state: String,
-    pub failing: Vec<FailingCheck>,
-}
-
-/// One failing check: its name and, when the source gives one, a link.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailingCheck {
-    pub name: String,
-    pub url: Option<String>,
-}
-
-/// How many times one step's `ci` gate may send the run to fix failing
-/// checks before it stops, whatever the definition's own visit limits say.
-pub const MAX_CI_ROUNDS: usize = 10;
 
 /// Everything the engine is built from.
 pub struct Parts {
@@ -663,6 +548,8 @@ struct Core {
     /// The projects' environments, once installed. Without them a step
     /// that names an environment fails.
     environments: OnceLock<Arc<dyn Environments>>,
+    /// Told of every decision, once installed.
+    trace: OnceLock<DecisionTrace>,
 }
 
 /// The automation engine. `Default` is inert: every call answers that the
@@ -698,6 +585,7 @@ impl Engine {
             last_beat: AtomicI64::new(0),
             awake: OnceLock::new(),
             environments: OnceLock::new(),
+            trace: OnceLock::new(),
         });
         core.recover()?;
         core.note_start(core.clock.now())?;
@@ -825,6 +713,15 @@ impl Engine {
             .map_err(|_| CoordError::Internal("the environments are already installed".into()))
     }
 
+    /// Be told of every decision the engine makes from now on, with the
+    /// questions it asked the world in the order it asked them.
+    pub fn trace(&self, trace: DecisionTrace) -> Result<()> {
+        self.core()?
+            .trace
+            .set(trace)
+            .map_err(|_| CoordError::Internal("a decision trace is already installed".into()))
+    }
+
     /// Wake the loop: something it waits on (an environment's verify) may
     /// have changed.
     pub fn wake(&self) {
@@ -841,317 +738,409 @@ impl Engine {
     }
 }
 
-fn parse_definition(run: &RunRow) -> std::result::Result<Automation, String> {
-    let a = automation::parse_canonical(run.definition.as_bytes()).map_err(|e| e.to_string())?;
-    // The stored bytes are what was approved only while they still hash to
-    // what the run started with: a definition changed in the database
-    // after the start is not the one that was approved.
-    if automation::content_hash(&a) != run.automation_hash {
-        return Err("its stored definition no longer matches the one it started with".into());
-    }
-    Ok(a)
-}
+// ---- the journal as the decisions read it ----------------------------------------
 
-fn next_visit_no(visits: &[VisitRow], step: &str) -> i64 {
-    visits
-        .iter()
-        .filter(|v| v.step == step)
-        .map(|v| v.visit)
-        .max()
-        .unwrap_or(0)
-        + 1
-}
-
-fn kind_of(a: &Automation, step: &str) -> &'static str {
-    a.steps
-        .get(step)
-        .map(|s| s.kind.as_str())
-        .unwrap_or("script")
-}
-
-fn label_of(a: &Automation, step: &str) -> String {
-    a.steps
-        .get(step)
-        .and_then(|s| s.label.clone())
-        .unwrap_or_else(|| step.to_owned())
-}
-
-fn set_fact(facts: &mut Value, name: &str, value: Value) {
-    if let Some(m) = facts.as_object_mut() {
-        m.insert(name.to_owned(), value);
+fn run_view(r: &RunRow) -> RunView {
+    RunView {
+        id: r.id.clone(),
+        automation_id: r.automation_id.clone(),
+        automation_hash: r.automation_hash.clone(),
+        definition: r.definition.clone(),
+        trigger: r.trigger.clone(),
+        item_facts: r.item_facts.clone(),
+        run_facts: r.run_facts.clone(),
+        executor: r.executor.clone(),
+        project_id: r.project_id,
+        work_dir: r.work_dir.clone(),
+        state: r.state,
+        reason: r.reason.clone(),
+        current_step: r.current_step.clone(),
+        not_before: r.not_before,
+        revision: r.revision,
+        ended_at: r.ended_at,
     }
 }
 
-/// Fail `v`. A retryable failure of a first attempt writes a second one,
-/// waiting `backoff_ms`; any other failure parks the run with the reason.
-fn fail_in(
-    tx: &Transaction<'_>,
-    run: &mut RunRow,
-    mut v: VisitRow,
-    reason: &str,
-    retryable: bool,
-    backoff_ms: i64,
-    now: i64,
-) -> Result<()> {
-    v.state = VisitState::Failed;
-    v.error = Some(reason.to_owned());
-    v.ended_at = Some(now);
-    store::save_visit(tx, &v)?;
-    set_fact(&mut run.run_facts, "run.outcome", json!("failed"));
-    let retry = retryable && v.attempt < MAX_ATTEMPTS;
-    if retry {
-        store::insert_visit(
-            tx,
-            &NewVisit {
-                run_id: &run.id,
-                step: &v.step,
-                visit: v.visit,
-                attempt: v.attempt + 1,
-                kind: &v.kind,
-                not_before: Some(now + backoff_ms),
-            },
-            now,
-        )?;
-        run.state = RunState::Running;
-        run.reason = Some(format!("{} is tried again after: {reason}", v.step));
-    } else {
-        run.state = RunState::Parked;
-        run.reason = Some(if retryable {
-            format!("{} failed twice; the last time: {reason}", v.step)
-        } else {
-            reason.to_owned()
-        });
-        run.ended_at = Some(now);
-        store::resolve_open_gates(tx, &run.id, "parked", ENGINE_ACTOR, now)?;
-    }
-    store::save_run(tx, run, now)?;
-    store::audit(
-        tx,
-        &Audit {
-            run_id: Some(&run.id),
-            visit_id: Some(v.id),
-            step: Some(&v.step),
-            action: if retry { "visit-failed" } else { "run-parked" },
-            actor: ENGINE_ACTOR,
-            agent_tool: v.agent_tool_name.as_deref(),
-            model: v.model.as_deref(),
-            usage: v.usage.clone(),
-            cost_micros: v.cost_micros,
-            output_ref: v.record_id.as_deref(),
-            detail: Some(json!({"error": reason, "attempt": v.attempt, "retry": retry})),
-            ..Audit::default()
+fn visit_view(v: &VisitRow) -> VisitView {
+    VisitView {
+        id: v.id,
+        step: v.step.clone(),
+        visit: v.visit,
+        attempt: v.attempt,
+        kind: v.kind.clone(),
+        state: v.state,
+        values: v.values.clone(),
+        facts: v.facts.clone(),
+        report: v.report.clone(),
+        result: v.result.clone(),
+        routed_row: v.routed_row,
+        routed_goto: v.routed_goto.clone(),
+        routed_why: v.routed_why.clone(),
+        agent_tool: v.agent_tool,
+        agent_tool_name: v.agent_tool_name.clone(),
+        binding: match (v.agent_process_id, &v.agent_uuid) {
+            (Some(process_id), Some(uuid)) => Some(Binding {
+                process_id,
+                uuid: uuid.clone(),
+            }),
+            _ => None,
         },
-        now,
-    )
+        record_id: v.record_id.clone(),
+        model: v.model.clone(),
+        usage: v.usage.clone(),
+        cost_micros: v.cost_micros,
+        error: v.error.clone(),
+        not_before: v.not_before,
+        started_at: v.started_at,
+        reported_at: v.reported_at,
+        ended_at: v.ended_at,
+    }
 }
 
-fn park_in(tx: &Transaction<'_>, run: &mut RunRow, reason: &str, now: i64) -> Result<()> {
-    run.state = RunState::Parked;
-    run.reason = Some(reason.to_owned());
-    run.ended_at = Some(now);
-    store::resolve_open_gates(tx, &run.id, "parked", ENGINE_ACTOR, now)?;
-    store::save_run(tx, run, now)?;
-    store::audit(
-        tx,
-        &Audit {
-            run_id: Some(&run.id),
-            action: "run-parked",
-            actor: ENGINE_ACTOR,
-            detail: Some(json!({ "reason": reason })),
-            ..Audit::default()
-        },
-        now,
-    )
+fn gate_view(g: &GateRow) -> GateView {
+    GateView {
+        id: g.id,
+        visit_id: g.visit_id,
+        step: g.step.clone(),
+        kind: g.kind.clone(),
+        needs_key: g.needs_key,
+        open: g.resolved_at.is_none(),
+        resolution: g.resolution.clone(),
+    }
 }
 
-/// Stop `run`: a started visit fails as stopped (not a failure that counts
-/// toward parking), its gates close, and it waits to be resumed. Answers
-/// the agent row to stop, if its visit had one.
-fn stop_in(
-    tx: &Transaction<'_>,
-    run: &mut RunRow,
-    reason: &str,
-    by: &str,
-    now: i64,
-) -> Result<Option<(u32, String)>> {
-    let mut agent = None;
-    if let Some(mut v) = store::visits_of(tx, &run.id)?.pop() {
-        if v.state == VisitState::Started {
-            if let (Some(pid), Some(uuid)) = (v.agent_process_id, v.agent_uuid.clone()) {
-                agent = Some((pid, uuid));
+/// The journal of `run` as the decisions read it.
+fn journal_of(tx: &Transaction<'_>, run: &RunRow) -> Result<Journal> {
+    Ok(Journal {
+        run: run_view(run),
+        visits: store::visits_of(tx, &run.id)?
+            .iter()
+            .map(visit_view)
+            .collect(),
+        gates: store::gates_of(tx, &run.id)?
+            .iter()
+            .map(gate_view)
+            .collect(),
+    })
+}
+
+/// What a decision may change on a run row; the rest is never rewritten.
+fn put_run(row: &mut RunRow, v: &RunView) {
+    row.run_facts = v.run_facts.clone();
+    row.project_id = v.project_id;
+    row.work_dir = v.work_dir.clone();
+    row.state = v.state;
+    row.reason = v.reason.clone();
+    row.current_step = v.current_step.clone();
+    row.not_before = v.not_before;
+    row.ended_at = v.ended_at;
+}
+
+/// What a decision may change on a visit row. The agent row is written
+/// once, when it is launched, and never cleared.
+fn put_visit(row: &mut VisitRow, v: &VisitView) {
+    row.state = v.state;
+    row.values = v.values.clone();
+    row.facts = v.facts.clone();
+    row.report = v.report.clone();
+    row.result = v.result.clone();
+    row.routed_row = v.routed_row;
+    row.routed_goto = v.routed_goto.clone();
+    row.routed_why = v.routed_why.clone();
+    row.agent_tool = v.agent_tool;
+    row.agent_tool_name = v.agent_tool_name.clone();
+    if let Some(b) = &v.binding {
+        row.agent_process_id = Some(b.process_id);
+        row.agent_uuid = Some(b.uuid.clone());
+    }
+    row.record_id = v.record_id.clone();
+    row.model = v.model.clone();
+    row.usage = v.usage.clone();
+    row.cost_micros = v.cost_micros;
+    row.error = v.error.clone();
+    row.not_before = v.not_before;
+    row.started_at = v.started_at;
+    row.reported_at = v.reported_at;
+    row.ended_at = v.ended_at;
+}
+
+/// Write a decision's effects onto `run`'s journal, in order, in the open
+/// transaction: one event's writes are one transaction.
+fn write(tx: &Transaction<'_>, run: &RunRow, effects: &[Effect]) -> Result<()> {
+    let mut row = run.clone();
+    let mut visits = store::visits_of(tx, &run.id)?;
+    let no_visit = |id: i64| CoordError::Internal(format!("the run has no visit {id}"));
+    for e in effects {
+        match e {
+            Effect::SaveVisit(v) => {
+                let r = visits
+                    .iter_mut()
+                    .find(|r| r.id == v.id)
+                    .ok_or_else(|| no_visit(v.id))?;
+                put_visit(r, v);
+                store::save_visit(tx, r)?;
             }
-            v.state = VisitState::Failed;
-            v.error = Some(format!("stopped: {reason}"));
-            v.ended_at = Some(now);
-            store::save_visit(tx, &v)?;
-        }
-    }
-    set_fact(&mut run.run_facts, "run.outcome", json!("stopped"));
-    store::resolve_open_gates(tx, &run.id, "stopped", by, now)?;
-    run.state = RunState::Stopped;
-    run.reason = Some(reason.to_owned());
-    run.ended_at = Some(now);
-    store::save_run(tx, run, now)?;
-    store::audit(
-        tx,
-        &Audit {
-            run_id: Some(&run.id),
-            action: "run-stopped",
-            actor: by,
-            detail: Some(json!({ "reason": reason })),
-            ..Audit::default()
-        },
-        now,
-    )?;
-    Ok(agent)
-}
-
-/// Where the run goes after `v`, written with `v` routed.
-// One transition's worth of state, passed as it is used.
-#[allow(clippy::too_many_arguments)]
-fn apply_route(
-    tx: &Transaction<'_>,
-    run: &mut RunRow,
-    a: &Automation,
-    visits: &[VisitRow],
-    mut v: VisitRow,
-    route: &Route,
-    why: String,
-    facts: &Facts,
-    now: i64,
-) -> Result<()> {
-    let row = i64::try_from(route.row + 1).unwrap_or(i64::MAX);
-    v.state = VisitState::Routed;
-    v.routed_row = Some(row);
-    v.routed_goto = Some(route.goto.clone());
-    v.routed_why = Some(why.clone());
-    v.facts = Some(facts.to_json());
-    v.ended_at = Some(now);
-    store::save_visit(tx, &v)?;
-    match route.goto.as_str() {
-        DONE => {
-            run.state = RunState::Done;
-            run.reason = None;
-            run.current_step = None;
-            run.ended_at = Some(now);
-        }
-        PARK => {
-            run.state = RunState::Parked;
-            run.reason = Some(format!(
-                "routing row {row} of {} sets the run aside",
-                v.step
-            ));
-            run.ended_at = Some(now);
-        }
-        NEEDS_YOU => {
-            let ask = route
-                .ask
-                .clone()
-                .unwrap_or_else(|| format!("{} asks for a person", label_of(a, &v.step)));
-            store::open_gate(tx, &v, GATE_ROUTE, false, &ask, now)?;
-            run.state = RunState::WaitingPerson;
-            run.reason = Some(ask);
-            run.current_step = Some(v.step.clone());
-        }
-        next => {
-            store::insert_visit(
+            Effect::InsertVisit {
+                step,
+                visit,
+                attempt,
+                kind,
+                not_before,
+                at,
+            } => {
+                store::insert_visit(
+                    tx,
+                    &NewVisit {
+                        run_id: &row.id,
+                        step,
+                        visit: *visit,
+                        attempt: *attempt,
+                        kind,
+                        not_before: *not_before,
+                    },
+                    *at,
+                )?;
+            }
+            Effect::DropPendingVisit { id } => store::drop_pending_visit(tx, *id)?,
+            Effect::SaveRun { run: v, at } => {
+                put_run(&mut row, v);
+                store::save_run(tx, &mut row, *at)?;
+            }
+            Effect::OpenGate {
+                visit_id,
+                kind,
+                needs_key,
+                ask,
+                at,
+            } => {
+                let r = visits
+                    .iter()
+                    .find(|r| r.id == *visit_id)
+                    .ok_or_else(|| no_visit(*visit_id))?;
+                store::open_gate(tx, r, kind, *needs_key, ask, *at)?;
+            }
+            Effect::ResolveGate { id, how, by, at } => store::resolve_gate(tx, *id, how, by, *at)?,
+            Effect::ResolveOpenGates { how, by, at } => {
+                store::resolve_open_gates(tx, &row.id, how, by, *at)?
+            }
+            Effect::Audit { entry, at } => store::audit(
                 tx,
-                &NewVisit {
-                    run_id: &run.id,
-                    step: next,
-                    visit: next_visit_no(visits, next),
-                    attempt: 1,
-                    kind: kind_of(a, next),
-                    not_before: None,
+                &Audit {
+                    run_id: Some(&row.id),
+                    visit_id: entry.visit_id,
+                    step: entry.step.as_deref(),
+                    action: &entry.action,
+                    actor: &entry.actor,
+                    matched_row: entry.matched_row,
+                    agent_tool: entry.agent_tool.as_deref(),
+                    model: entry.model.as_deref(),
+                    usage: entry.usage.clone(),
+                    cost_micros: entry.cost_micros,
+                    output_ref: entry.output_ref.as_deref(),
+                    detail: entry.detail.clone(),
                 },
-                now,
-            )?;
-            run.state = RunState::Running;
-            run.reason = None;
-            run.current_step = Some(next.to_owned());
+                *at,
+            )?,
         }
     }
-    store::save_run(tx, run, now)?;
-    store::audit(
-        tx,
-        &Audit {
-            run_id: Some(&run.id),
-            visit_id: Some(v.id),
-            step: Some(&v.step),
-            action: "routed",
-            actor: ENGINE_ACTOR,
-            matched_row: Some(row),
-            detail: Some(json!({ "goto": route.goto, "why": why })),
-            ..Audit::default()
+    Ok(())
+}
+
+/// A refused event as the caller's error.
+fn refused(r: Refusal) -> CoordError {
+    match r {
+        Refusal::Invalid(why) => CoordError::Invalid(why),
+        Refusal::Forbidden(why) => CoordError::Forbidden(why),
+        Refusal::Conflict { revision } => CoordError::RevisionConflict {
+            current_revision: revision,
+            current_content: None,
+            current_content_truncated: false,
         },
-        now,
-    )
-}
-
-fn literal_text(l: &Literal) -> String {
-    match l {
-        Literal::Text(t) => format!("\"{t}\""),
-        Literal::Number(n) => n.to_string(),
-        Literal::Flag(b) => b.to_string(),
-        Literal::List(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(literal_text)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
     }
 }
 
-fn fact_text(v: &FactValue) -> String {
-    match v {
-        FactValue::Text(t) => format!("\"{t}\""),
-        FactValue::Number(n) => n.to_string(),
-        FactValue::Flag(b) => b.to_string(),
-        FactValue::List(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(|i| format!("\"{i}\""))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+fn person_action(a: RunAction) -> PersonAction {
+    match a {
+        RunAction::Rerun { step } => PersonAction::Rerun { step },
+        RunAction::Skip { step } => PersonAction::Skip { step },
+        RunAction::SendBack { step } => PersonAction::SendBack { step },
+        RunAction::Stop => PersonAction::Stop,
+        RunAction::Continue { gate } => PersonAction::Continue { gate },
     }
 }
 
-/// The engine's account of why routing row `row` (from 1) matched, with
-/// the value of each fact it tested.
-pub fn explain(row: usize, r: &RouteRow, facts: &Facts) -> String {
-    match &r.guard {
-        Guard::Otherwise => format!(
-            "row {row}: no earlier row matched, so `otherwise` goes to {}",
-            r.goto
-        ),
-        Guard::When(conds) => {
-            let tested: Vec<String> = conds
-                .iter()
-                .map(|c| match c {
-                    Condition::Compare(cmp) => format!(
-                        "{} {} {} (it is {})",
-                        cmp.field,
-                        cmp.op.as_str(),
-                        literal_text(&cmp.value),
-                        facts
-                            .get(&cmp.field)
-                            .map(fact_text)
-                            .unwrap_or_else(|| "not set".into())
-                    ),
-                })
-                .collect();
-            format!(
-                "row {row}: {}, so it goes to {}",
-                tested.join(" and "),
-                r.goto
-            )
+/// The app's answers to the decisions' questions, written down in the
+/// order they were asked. A store error while answering is kept and
+/// returned in place of the decision.
+struct AppObserve<'a> {
+    core: &'a Core,
+    run: &'a RunRow,
+    /// The loop's time the questions are asked at.
+    now: i64,
+    asked: RefCell<Vec<String>>,
+    error: RefCell<Option<CoordError>>,
+}
+
+impl<'a> AppObserve<'a> {
+    fn new(core: &'a Core, run: &'a RunRow, now: i64) -> AppObserve<'a> {
+        AppObserve {
+            core,
+            run,
+            now,
+            asked: RefCell::new(Vec::new()),
+            error: RefCell::new(None),
+        }
+    }
+
+    fn note(&self, what: &str) {
+        self.asked.borrow_mut().push(what.to_owned());
+    }
+
+    fn keep<T: Default>(&self, r: Result<T>) -> T {
+        match r {
+            Ok(v) => v,
+            Err(e) => {
+                self.error.borrow_mut().get_or_insert(e);
+                T::default()
+            }
+        }
+    }
+
+    /// The questions asked, or the store error met while answering one.
+    fn finish(self) -> Result<Vec<String>> {
+        match self.error.into_inner() {
+            Some(e) => Err(e),
+            None => Ok(self.asked.into_inner()),
         }
     }
 }
+
+impl Observe for AppObserve<'_> {
+    fn approval(&self) -> std::result::Result<ApprovalView, String> {
+        self.note("approval");
+        self.core
+            .approvals
+            .approved(&self.run.automation_id)
+            .map(|a| ApprovalView {
+                hash: a.hash,
+                roles: a.roles,
+                tools: a.tools,
+            })
+    }
+
+    fn budgets(&self) -> Budgets {
+        self.note("budgets");
+        self.core.admission.budgets()
+    }
+
+    fn posted_pr(&self) -> Option<PostedPr> {
+        self.note("posted-pr");
+        self.keep(self.core.tx(|tx| store::posted_pr_of(tx, &self.run.id)))
+            .map(|(pr, source)| PostedPr { pr, source })
+    }
+
+    fn checks(&self, pr: &PostedPr) -> Option<Checks> {
+        self.note("checks");
+        self.core.scripts.checks(&pr.pr, pr.source.as_deref())
+    }
+
+    fn env_summary(&self, project_id: u32) -> Option<EnvFacts> {
+        self.note("env-summary");
+        let s = self.core.environments.get()?.summary(project_id)?;
+        Some(EnvFacts {
+            stale: s.stale,
+            kinds: s.kinds,
+        })
+    }
+
+    /// Ready (described, trusted, verified), not used by another live run
+    /// when it is exclusive, nor wanted by one that asked first.
+    fn environment(&self, q: &EnvQuestion) -> EnvAnswer {
+        self.note("environment");
+        let name = q.name.as_str();
+        // Installed just after the loop starts: until then the visit waits
+        // rather than fails.
+        let Some(envs) = self.core.environments.get() else {
+            return EnvAnswer::Wait(format!(
+                "waits for the project environments to be read before it uses `{name}`"
+            ));
+        };
+        let using = match envs.ready(&EnvRequest {
+            run_id: &self.run.id,
+            project_id: q.project_id,
+            name,
+            held: q.held,
+        }) {
+            EnvReady::Go(using) => using,
+            EnvReady::Wait(why) => return EnvAnswer::Wait(why),
+            EnvReady::Refuse(why) => return EnvAnswer::Refuse(why),
+        };
+        if using.exclusive {
+            let holders = self.keep(
+                self.core
+                    .tx(|tx| store::environment_holders(tx, q.project_id, name, &self.run.id)),
+            );
+            if let Some(other) = holders.first() {
+                return EnvAnswer::Wait(format!(
+                    "waits for the environment `{name}`, which the automation run {other} uses"
+                ));
+            }
+            if !q.held {
+                let first = self.keep(self.core.env_wanted_before(self.run, q.project_id, name));
+                if let Some(other) = first {
+                    return EnvAnswer::Wait(format!(
+                        "waits for the environment `{name}`: the automation run {other} asked for it first"
+                    ));
+                }
+            }
+        }
+        EnvAnswer::Go {
+            ask_person: using.ask_person,
+        }
+    }
+
+    fn admit(&self, q: &AdmitQuestion) -> Admit {
+        self.note("admit");
+        let offset = self.core.clock.offset(self.now);
+        let (running_agents, spent_today_micros) = self.keep(self.core.tx(|tx| {
+            Ok((
+                store::running_agent_visits(tx)?,
+                store::spent_since(tx, machine::day_start(self.now, offset))?,
+            ))
+        }));
+        self.core.admission.admit(&AdmitRequest {
+            run_id: &self.run.id,
+            automation_id: &self.run.automation_id,
+            step: &q.step,
+            kind: q.kind,
+            running_agents,
+            spent_today_micros,
+        })
+    }
+
+    fn model_refusal(&self, tool: u32, model: &str) -> Option<String> {
+        self.note("model-refusal");
+        self.core.launcher.model_refusal(tool, model)
+    }
+
+    fn usage(&self, b: &Binding) -> Option<Usage> {
+        self.note("usage");
+        if self.core.launcher.row_uuid(b.process_id).as_deref() != Some(b.uuid.as_str()) {
+            return None;
+        }
+        self.core.launcher.usage(b.process_id)
+    }
+
+    fn verdict_refusal(&self, verdicts: &[Verdict]) -> Option<String> {
+        self.note("verdicts");
+        let batch = self.keep(self.core.tx(|tx| feedback::received_of(tx, &self.run.id)));
+        feedback::verdict_refusal(verdicts, &batch)
+    }
+}
+
+/// Watches every decision the engine makes: the transition, and the
+/// questions it asked of the world, in order.
+pub type DecisionTrace = Arc<dyn Fn(&Transition, &[String]) + Send + Sync>;
 
 /// What an agent step's prompt is made of.
 pub struct PromptParts<'a> {
@@ -1424,64 +1413,6 @@ fn insert_new_run(
     )
 }
 
-/// How long the visits of a run have run in all, as of `now`.
-pub fn run_active_ms(visits: &[VisitRow], now: i64) -> i64 {
-    visits
-        .iter()
-        .filter_map(|v| {
-            let start = v.started_at?;
-            let end = match v.state {
-                VisitState::Started => now,
-                _ => v.reported_at.or(v.ended_at).unwrap_or(start),
-            };
-            Some((end - start).max(0))
-        })
-        .sum()
-}
-
-/// What a run's agents cost so far, in millionths of a US dollar.
-pub fn run_spent(visits: &[VisitRow]) -> i64 {
-    visits.iter().filter_map(|v| v.cost_micros).sum()
-}
-
-/// The start of the local day `now` is in, `offset_min` minutes east of
-/// UTC.
-pub fn day_start(now: i64, offset_min: i32) -> i64 {
-    const DAY_MS: i64 = 86_400_000;
-    let off = i64::from(offset_min) * 60_000;
-    (now + off).div_euclid(DAY_MS) * DAY_MS - off
-}
-
-/// Why a run may not start another visit under `b`, if it may not.
-fn over_run_budget(b: &Budgets, visits: &[VisitRow], now: i64) -> Option<String> {
-    use crate::automation_limits::{dollars, minutes};
-    if let Some(cap) = b.run_ms {
-        let used = run_active_ms(visits, now);
-        if used >= cap {
-            return Some(format!(
-                "the run used its time budget: its steps ran {} of {}",
-                minutes(used),
-                minutes(cap)
-            ));
-        }
-    }
-    if let Some(cap) = b.run_spend_micros {
-        let spent = run_spent(visits);
-        if spent >= cap {
-            return Some(format!(
-                "the run used its spend budget: its agents cost {} of {}",
-                dollars(spent),
-                dollars(cap)
-            ));
-        }
-    }
-    None
-}
-
-fn refuse<T>(why: impl Into<String>) -> Result<T> {
-    Err(CoordError::Invalid(why.into()))
-}
-
 fn not_an_agent() -> CoordError {
     CoordError::Forbidden(
         "only the agent an automation run launched for a step can report that step".into(),
@@ -1507,31 +1438,69 @@ impl Core {
         self.launcher.row_uuid(pid).as_deref() == Some(uuid) && self.launcher.running(pid)
     }
 
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            retry_backoff_ms: self.retry_backoff_ms,
+        }
+    }
+
+    /// Tell the tracer, then do what the transition asks after its commit
+    /// that needs no more than its own lines: stop agents, notify.
+    fn after(&self, t: &Transition, asked: &[String]) {
+        if let Some(trace) = self.trace.get() {
+            trace(t, asked);
+        }
+        for a in &t.after {
+            match a {
+                Action::StopAgent { binding, if_live } => {
+                    if !*if_live || self.agent_live(binding.process_id, &binding.uuid) {
+                        self.launcher.stop(binding.process_id);
+                    }
+                }
+                Action::Notify => (self.notify)(),
+                Action::RunScript(_) | Action::Launch(_) => {}
+            }
+        }
+    }
+
+    /// Write `t`'s effects in one transaction, then do what comes after.
+    fn commit(&self, run: &RunRow, t: &Transition, asked: &[String]) -> Result<()> {
+        if !t.journal.is_empty() {
+            self.tx(|tx| write(tx, run, &t.journal))?;
+        }
+        self.after(t, asked);
+        Ok(())
+    }
+
+    /// Decide `event` for `run` and commit it.
+    fn decide(&self, run: &RunRow, event: &Event, now: i64) -> Result<Transition> {
+        let j = self.tx(|tx| journal_of(tx, run))?;
+        let obs = AppObserve::new(self, run, now);
+        let t = machine::decide(&j, event, &obs, &self.ctx()).map_err(CoordError::Internal)?;
+        let asked = obs.finish()?;
+        self.commit(run, &t, &asked)?;
+        Ok(t)
+    }
+
     fn recover(&self) -> Result<()> {
         let now = now_ms();
-        let backoff = self.retry_backoff_ms;
+        let ctx = self.ctx();
         self.tx(|tx| {
             store::mark_started(tx, now)?;
-            let live = [
-                RunState::Queued,
-                RunState::Running,
-                RunState::WaitingPerson,
-                RunState::WaitingExternal,
-            ];
-            for mut run in store::runs_in(tx, &live)? {
+            for run in store::runs_in(tx, &LIVE)? {
                 let Some(v) = store::visits_of(tx, &run.id)?.pop() else {
                     continue;
                 };
                 if v.state == VisitState::Started {
-                    fail_in(
-                        tx,
-                        &mut run,
-                        v,
+                    let t = machine::fail(
+                        &run_view(&run),
+                        &visit_view(&v),
                         "interrupted: the app stopped while this step ran",
                         true,
-                        backoff,
+                        &ctx,
                         now,
-                    )?;
+                    );
+                    write(tx, &run, &t.journal)?;
                 }
             }
             Ok(())
@@ -1685,124 +1654,43 @@ impl Core {
         Ok(false)
     }
 
-    /// Write one script outcome that arrived, if any.
+    /// Write one script outcome that arrived, if any. Taking one counts as
+    /// a transition even when its visit no longer waits on it.
     fn drain_one(&self) -> Result<bool> {
         let Some((visit_id, outcome)) = self.inbox.pop() else {
             return Ok(false);
         };
         let now = now_ms();
-        let backoff = self.retry_backoff_ms;
-        self.tx(|tx| {
-            let Some(mut v) = store::load_visit(tx, visit_id)? else {
-                return Ok(());
-            };
-            // An outcome for a visit that is no longer waiting (stopped,
-            // or failed as interrupted) changes nothing.
-            if v.state != VisitState::Started {
-                return Ok(());
-            }
-            let Some(mut run) = store::load_run(tx, &v.run_id)? else {
-                return Ok(());
-            };
-            let (result, place) = match outcome {
-                ScriptOutcome::Done(result) => (result, None),
-                ScriptOutcome::WorksIn(place) => (Outcome::Pass, Some(place)),
-                ScriptOutcome::Unavailable(why) => {
-                    return fail_in(tx, &mut run, v, &why, false, backoff, now)
-                }
-                ScriptOutcome::Failed(why) => {
-                    return fail_in(tx, &mut run, v, &why, true, backoff, now)
-                }
-                ScriptOutcome::NeedsPerson(ask) => {
-                    // Not a result: the visit goes back to waiting, and runs
-                    // again once the person continues.
-                    v.state = VisitState::Pending;
-                    v.started_at = None;
-                    store::save_visit(tx, &v)?;
-                    store::open_gate(tx, &v, GATE_REQUEST, false, &ask, now)?;
-                    run.state = RunState::WaitingPerson;
-                    run.reason = Some(ask.clone());
-                    store::save_run(tx, &mut run, now)?;
-                    return store::audit(
-                        tx,
-                        &Audit {
-                            run_id: Some(&run.id),
-                            visit_id: Some(v.id),
-                            step: Some(&v.step),
-                            action: "gate-opened",
-                            actor: ENGINE_ACTOR,
-                            detail: Some(json!({ "ask": ask })),
-                            ..Audit::default()
-                        },
-                        now,
-                    );
-                }
-            };
-            let mut detail = json!({ "result": result.as_str() });
-            if let Some(place) = place {
-                run.project_id = Some(place.project_id);
-                run.work_dir = Some(place.work_dir.clone());
-                if let Some(branch) = &place.branch {
-                    set_fact(&mut run.run_facts, "run.branch", json!(branch));
-                }
-                detail["project"] = json!(place.project_id);
-                detail["workDir"] = json!(place.work_dir);
-                detail["branch"] = json!(place.branch);
-            }
-            v.state = VisitState::Reported;
-            v.result = Some(result.as_str().into());
-            v.report = Some(json!({ "result": result.as_str() }));
-            v.reported_at = Some(now);
-            store::save_visit(tx, &v)?;
-            store::save_run(tx, &mut run, now)?;
-            store::audit(
-                tx,
-                &Audit {
-                    run_id: Some(&run.id),
-                    visit_id: Some(v.id),
-                    step: Some(&v.step),
-                    action: "script-finished",
-                    actor: ENGINE_ACTOR,
-                    detail: Some(detail),
-                    ..Audit::default()
+        let run = self.tx(|tx| match store::load_visit(tx, visit_id)? {
+            Some(v) => store::load_run(tx, &v.run_id),
+            None => Ok(None),
+        })?;
+        if let Some(run) = run {
+            self.decide(
+                &run,
+                &Event::ScriptFinished {
+                    visit_id,
+                    outcome,
+                    now,
                 },
                 now,
-            )
-        })?;
-        Ok(true)
-    }
-
-    fn fail(&self, mut run: RunRow, v: VisitRow, reason: &str, retryable: bool) -> Result<bool> {
-        let now = now_ms();
-        let backoff = self.retry_backoff_ms;
-        self.tx(|tx| fail_in(tx, &mut run, v, reason, retryable, backoff, now))?;
-        Ok(true)
-    }
-
-    fn park(&self, mut run: RunRow, reason: &str) -> Result<bool> {
-        let now = now_ms();
-        self.tx(|tx| park_in(tx, &mut run, reason, now))?;
-        Ok(true)
-    }
-
-    /// The facts before `v` runs: the item's, the run's, and its count.
-    fn facts_before(&self, run: &RunRow, v: &VisitRow) -> Result<Facts> {
-        let bad = |e: fact_list::FactError| CoordError::Internal(format!("stored facts: {e}"));
-        let mut f = Facts::from_json(&run.item_facts).map_err(bad)?;
-        f.merge(&Facts::from_json(&run.run_facts).map_err(bad)?);
-        f.set("visits", FactValue::Number(v.visit.max(1)))
-            .map_err(bad)?;
-        f.set("run.executor", FactValue::Text(run.executor.clone()))
-            .map_err(bad)?;
-        // What the app knows of the project's environments, never what an
-        // item or a report says about them.
-        if let Some(summary) = self.env_summary(run) {
-            f.set("env.stale", FactValue::Flag(summary.stale))
-                .map_err(bad)?;
-            f.set("env.kinds", FactValue::List(summary.kinds))
-                .map_err(bad)?;
+            )?;
         }
-        Ok(f)
+        Ok(true)
+    }
+
+    fn fail(&self, run: RunRow, v: VisitRow, reason: &str, retryable: bool) -> Result<bool> {
+        let now = now_ms();
+        let t = machine::fail(
+            &run_view(&run),
+            &visit_view(&v),
+            reason,
+            retryable,
+            &self.ctx(),
+            now,
+        );
+        self.commit(&run, &t, &[])?;
+        Ok(true)
     }
 
     fn env_summary(&self, run: &RunRow) -> Option<EnvSummary> {
@@ -1810,82 +1698,11 @@ impl Core {
         envs.summary(run.project_id?)
     }
 
-    /// Whether visit `v` may work in environment `name` now: it must be
-    /// ready (described, trusted, verified), not used by another live run
-    /// when it is exclusive (nor wanted by one that asked first), and, when
-    /// its use needs the person, they said yes before this run first used
-    /// it.
-    fn env_gate(
-        &self,
-        a: &Automation,
-        run: &RunRow,
-        visits: &[VisitRow],
-        v: &VisitRow,
-        name: &str,
-    ) -> Result<EnvGate> {
-        let Some(project_id) = run.project_id else {
-            return Ok(EnvGate::Fail(format!(
-                "the step works in the environment `{name}`, but the run works in no project yet"
-            )));
-        };
-        // Installed just after the loop starts: until then the visit waits
-        // rather than fails.
-        let Some(envs) = self.environments.get() else {
-            return Ok(EnvGate::Wait(format!(
-                "waits for the project environments to be read before it uses `{name}`"
-            )));
-        };
-        let held = visits.iter().any(|o| {
-            o.id != v.id
-                && o.state != VisitState::Pending
-                && o.values.get("env").map(|e| e.trim()) == Some(name)
-        });
-        let using = match envs.ready(&EnvRequest {
-            run_id: &run.id,
-            project_id,
-            name,
-            held,
-        }) {
-            EnvReady::Go(using) => using,
-            EnvReady::Wait(why) => return Ok(EnvGate::Wait(why)),
-            EnvReady::Refuse(why) => return Ok(EnvGate::Fail(why)),
-        };
-        if using.exclusive {
-            let holders =
-                self.tx(|tx| store::environment_holders(tx, project_id, name, &run.id))?;
-            if let Some(other) = holders.first() {
-                return Ok(EnvGate::Wait(format!(
-                    "waits for the environment `{name}`, which the automation run {other} uses"
-                )));
-            }
-            if !held {
-                if let Some(other) = self.env_wanted_before(run, project_id, name)? {
-                    return Ok(EnvGate::Wait(format!(
-                        "waits for the environment `{name}`: the automation run {other} asked for it first"
-                    )));
-                }
-            }
-        }
-        if using.ask_person && !held {
-            let gates = self.tx(|tx| store::gates_of(tx, &run.id))?;
-            let mine: Vec<&GateRow> = gates
-                .iter()
-                .filter(|g| g.visit_id == v.id && g.kind == GATE_ENV)
-                .collect();
-            if !mine
-                .iter()
-                .any(|g| g.resolution.as_deref() == Some("continued"))
-            {
-                if mine.iter().any(|g| g.resolved_at.is_none()) {
-                    return Ok(EnvGate::Asked);
-                }
-                return Ok(EnvGate::Ask(format!(
-                    "{} wants to use the environment `{name}`",
-                    label_of(a, &v.step)
-                )));
-            }
-        }
-        Ok(EnvGate::Go)
+    fn env_facts(&self, run: &RunRow) -> Option<EnvFacts> {
+        self.env_summary(run).map(|s| EnvFacts {
+            stale: s.stale,
+            kinds: s.kinds,
+        })
     }
 
     /// A live run of the same project, started before `run`, whose next
@@ -1905,7 +1722,8 @@ impl Core {
             {
                 continue;
             }
-            let Ok(oa) = parse_definition(&other) else {
+            let view = run_view(&other);
+            let Ok(oa) = machine::parse_definition(&view) else {
                 continue;
             };
             let visits = self.tx(|tx| store::visits_of(tx, &other.id))?;
@@ -1915,7 +1733,8 @@ impl Core {
             if latest.state != VisitState::Pending {
                 continue;
             }
-            let facts = self.facts_before(&other, latest)?;
+            let facts = machine::facts_before(&view, &visit_view(latest), self.env_facts(&other))
+                .map_err(CoordError::Internal)?;
             let wants = values_for(&oa, &latest.step, &facts)
                 .ok()
                 .and_then(|vals| vals.get("env").map(|e| e.trim().to_owned()));
@@ -1926,505 +1745,187 @@ impl Core {
         Ok(None)
     }
 
+    /// One look at `run`: its latest visit decides what happens (see
+    /// [`automation::machine`]). A started visit is watched here.
     fn advance(&self, run: RunRow, now: i64) -> Result<bool> {
-        let a = match parse_definition(&run) {
-            Ok(a) => a,
-            Err(why) => return self.park(run, &format!("not continued: {why}")),
-        };
-        let visits = self.tx(|tx| store::visits_of(tx, &run.id))?;
-        let Some(latest) = visits.last().cloned() else {
-            return self.park(run, "the run has no step to run");
-        };
-        match latest.state {
-            VisitState::Pending => self.begin(run, &a, &visits, latest, now),
-            VisitState::Started => self.check_started(run, &visits, latest, now),
-            VisitState::Reported => self.route(run, &a, &visits, latest),
-            VisitState::Routed | VisitState::Failed => {
-                self.park(run, "the run has no next step written")
-            }
-        }
-    }
-
-    /// Start a pending visit: its gate, the limits, its values, then the
-    /// `started` write, then the launch.
-    fn begin(
-        &self,
-        mut run: RunRow,
-        a: &Automation,
-        visits: &[VisitRow],
-        mut v: VisitRow,
-        now: i64,
-    ) -> Result<bool> {
-        if v.not_before.is_some_and(|t| t > now) {
-            return Ok(false);
-        }
-        let Some(step) = a.steps.get(&v.step) else {
-            return self.fail(run, v, "the automation has no such step", false);
-        };
-        let approved = match self.approval_of(&run) {
-            Ok(approved) => approved,
-            Err(why) => return self.park(run, &format!("not continued: {why}")),
-        };
-        if visits.len() >= VISIT_LIMIT {
-            return self.park(
-                run,
-                &format!("the run made {VISIT_LIMIT} visits without finishing"),
-            );
-        }
-        if let Some(why) = over_run_budget(&self.admission.budgets(), visits, now) {
-            return self.park(run, &why);
-        }
-        match step.gate {
-            Gate::Person | Gate::PersonKey => {
-                let gates = self.tx(|tx| store::gates_of(tx, &run.id))?;
-                let mine: Vec<&GateRow> = gates
-                    .iter()
-                    .filter(|g| g.visit_id == v.id && g.kind == GATE_STEP)
-                    .collect();
-                let continued = mine
-                    .iter()
-                    .any(|g| g.resolution.as_deref() == Some("continued"));
-                if !continued {
-                    if mine.iter().any(|g| g.resolved_at.is_none()) {
-                        return Ok(false);
-                    }
-                    let ask = format!("{} waits for your go-ahead", label_of(a, &v.step));
-                    let needs_key = step.gate == Gate::PersonKey;
-                    self.tx(|tx| {
-                        store::open_gate(tx, &v, GATE_STEP, needs_key, &ask, now)?;
-                        run.state = RunState::WaitingPerson;
-                        run.reason = Some(ask.clone());
-                        run.current_step = Some(v.step.clone());
-                        store::save_run(tx, &mut run, now)?;
-                        store::audit(
-                            tx,
-                            &Audit {
-                                run_id: Some(&run.id),
-                                visit_id: Some(v.id),
-                                step: Some(&v.step),
-                                action: "gate-opened",
-                                actor: ENGINE_ACTOR,
-                                ..Audit::default()
-                            },
-                            now,
-                        )
-                    })?;
-                    return Ok(true);
-                }
-            }
-            Gate::Ci => {
-                let pr = self.tx(|tx| store::posted_pr_of(tx, &run.id))?;
-                let Some((pr, source)) = pr else {
-                    return self.fail(
-                        run,
-                        v,
-                        "the `ci` gate waits on the pull request this run opened, and it opened none",
-                        false,
-                    );
-                };
-                let checks = self.scripts.checks(&pr, source.as_deref());
-                match checks.as_ref().map(|c| c.state.as_str()) {
-                    Some("passing") | Some("none") => {
-                        set_fact(&mut run.run_facts, "checks.failed", json!(0));
-                        set_fact(&mut run.run_facts, "checks.failing", json!([]));
-                    }
-                    Some("failing") => {
-                        let checks = checks.unwrap_or_default();
-                        return self.checks_failed(run, a, visits, v, &pr, &checks, now);
-                    }
-                    other => {
-                        // Pending, or not listed yet: look again later.
-                        let why = match other {
-                            Some("pending") => format!("waits for the checks of {pr} to pass"),
-                            _ => format!("waits for the checks of {pr} to be listed"),
-                        };
-                        self.tx(|tx| {
-                            v.not_before = Some(now + CI_POLL_MS);
-                            store::save_visit(tx, &v)?;
-                            run.reason = Some(why.clone());
-                            run.current_step = Some(v.step.clone());
-                            store::save_run(tx, &mut run, now)
-                        })?;
-                        return Ok(true);
-                    }
-                }
-            }
-            Gate::Check => {
-                let why = format!(
-                    "the `{}` gate is not available yet; nothing ran",
-                    step.gate.as_str()
-                );
-                return self.fail(run, v, &why, false);
-            }
-            Gate::None => {}
-        }
-        let env_name = {
-            let facts = self.facts_before(&run, &v)?;
-            values_for(a, &v.step, &facts)
-                .unwrap_or_default()
-                .get("env")
-                .map(|e| e.trim().to_owned())
-                .filter(|e| !e.is_empty())
-        };
-        if let Some(name) = env_name {
-            match self.env_gate(a, &run, visits, &v, &name)? {
-                EnvGate::Go => {}
-                EnvGate::Asked => return Ok(false),
-                EnvGate::Fail(why) => return self.fail(run, v, &why, false),
-                EnvGate::Wait(why) => {
-                    if run.reason.as_deref() != Some(why.as_str()) {
-                        run.reason = Some(why);
-                        self.tx(|tx| store::save_run(tx, &mut run, now))?;
-                        return Ok(true);
-                    }
-                    return Ok(false);
-                }
-                EnvGate::Ask(ask) => {
-                    self.tx(|tx| {
-                        store::open_gate(tx, &v, GATE_ENV, false, &ask, now)?;
-                        run.state = RunState::WaitingPerson;
-                        run.reason = Some(ask.clone());
-                        run.current_step = Some(v.step.clone());
-                        store::save_run(tx, &mut run, now)?;
-                        store::audit(
-                            tx,
-                            &Audit {
-                                run_id: Some(&run.id),
-                                visit_id: Some(v.id),
-                                step: Some(&v.step),
-                                action: "gate-opened",
-                                actor: ENGINE_ACTOR,
-                                detail: Some(json!({ "environment": name })),
-                                ..Audit::default()
-                            },
-                            now,
-                        )
-                    })?;
-                    return Ok(true);
-                }
-            }
-        }
-        let offset = self.clock.offset(now);
-        let (running_agents, spent_today_micros) = self.tx(|tx| {
-            Ok((
-                store::running_agent_visits(tx)?,
-                store::spent_since(tx, day_start(now, offset))?,
-            ))
-        })?;
-        if let Admit::Wait(why) = self.admission.admit(&AdmitRequest {
-            run_id: &run.id,
-            automation_id: &run.automation_id,
-            step: &v.step,
-            kind: step.kind,
-            running_agents,
-            spent_today_micros,
-        }) {
-            if run.reason.as_deref() != Some(why.as_str()) {
-                run.reason = Some(why);
-                self.tx(|tx| store::save_run(tx, &mut run, now))?;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        let facts = self.facts_before(&run, &v)?;
-        let values = values_for(a, &v.step, &facts).unwrap_or_default();
-        let tool = match step.kind {
-            StepKind::Agent => {
-                let named = values.get("tool");
-                let tool = match named {
-                    Some(name) => approved.tools.get(name).copied(),
-                    None => step
-                        .role
-                        .as_deref()
-                        .and_then(|r| approved.roles.get(r).copied()),
-                };
-                match (tool, named) {
-                    (Some(t), _) => Some(t),
-                    (None, Some(name)) => {
-                        let why = format!("the approval maps no agent tool to `{name}`");
-                        return self.fail(run, v, &why, false);
-                    }
-                    (None, None) => {
-                        let why = format!(
-                            "the approval maps no agent tool to the role `{}`",
-                            step.role.as_deref().unwrap_or("")
-                        );
-                        return self.fail(run, v, &why, false);
-                    }
-                }
-            }
-            _ => None,
-        };
-        // The model a values table picked is passed to the agent tool only
-        // as one plain word, and only to a tool that can choose one.
-        let model = match step.kind {
-            StepKind::Agent => values
-                .get("model")
-                .map(|m| m.trim().to_owned())
-                .filter(|m| !m.is_empty()),
-            _ => None,
-        };
-        if let Some(m) = &model {
-            let refusal = crate::automation_limits::model_word_refusal(m)
-                .or_else(|| self.launcher.model_refusal(tool.unwrap_or_default(), m));
-            if let Some(why) = refusal {
-                return self.fail(run, v, &format!("not started: {why}"), false);
-            }
-        }
-        let script = match step.kind {
-            StepKind::Script => match step.run.clone() {
-                Some(cmd) => Some(cmd),
-                None => return self.fail(run, v, "the step names nothing to run", false),
-            },
-            _ => None,
-        };
-        // Review steps: the refs compared, a different agent tool, the
-        // findings carried (see `automation_review`).
-        let review =
-            match crate::automation_review::prepare(a, step, &facts, visits, &approved.roles, tool)
-            {
-                Ok(r) => r,
-                Err(why) => return self.fail(run, v, &why, false),
+        let wall = now_ms();
+        let j = self.tx(|tx| journal_of(tx, &run))?;
+        let obs = AppObserve::new(self, &run, now);
+        let t = machine::decide(&j, &Event::Tick { now, wall }, &obs, &self.ctx())
+            .map_err(CoordError::Internal)?;
+        let asked = obs.finish()?;
+        if let Some(visit_id) = t.watch {
+            self.after(&t, &asked);
+            let visits = self.tx(|tx| store::visits_of(tx, &run.id))?;
+            let Some(v) = visits.iter().find(|v| v.id == visit_id).cloned() else {
+                return Ok(false);
             };
-        // Written before anything is launched.
-        v.state = VisitState::Started;
-        v.values = values.clone();
-        v.started_at = Some(now);
-        v.agent_tool = tool;
-        v.model = model.clone();
-        run.state = RunState::Running;
-        run.reason = None;
-        run.current_step = Some(v.step.clone());
-        self.tx(|tx| {
-            store::save_visit(tx, &v)?;
-            store::save_run(tx, &mut run, now)?;
-            store::audit(
-                tx,
-                &Audit {
-                    run_id: Some(&run.id),
-                    visit_id: Some(v.id),
-                    step: Some(&v.step),
-                    action: "visit-started",
-                    actor: ENGINE_ACTOR,
-                    model: v.model.as_deref(),
-                    detail: Some(json!({ "values": values, "attempt": v.attempt })),
-                    ..Audit::default()
-                },
-                now,
-            )
-        })?;
-        match step.kind {
-            StepKind::Script => {
-                let job = ScriptJob {
-                    run_id: run.id.clone(),
-                    visit_id: v.id,
-                    step: v.step.clone(),
-                    run: script.unwrap_or_default(),
-                    values,
-                    effect_key: format!("{}:{}:{}", run.id, v.step, v.visit),
-                    work_dir: run.work_dir.clone(),
-                };
-                self.scripts.run(
-                    job,
+            return self.check_started(run, &visits, v, now);
+        }
+        // A review's part of the prompt is made before the visit is written
+        // as started: what cannot be made fails the visit before it starts.
+        let mut review = None;
+        if let Some(spec) = t.after.iter().find_map(|a| match a {
+            Action::Launch(spec) => Some(spec),
+            _ => None,
+        }) {
+            if let Some(part) = &spec.review {
+                match self.review_section(&run, &spec.step, part) {
+                    Ok(text) => review = text,
+                    Err(why) => {
+                        let event = Event::NotPrepared {
+                            visit_id: spec.visit_id,
+                            why,
+                            now: wall,
+                        };
+                        let obs = AppObserve::new(self, &run, now);
+                        let t = machine::decide(&j, &event, &obs, &self.ctx())
+                            .map_err(CoordError::Internal)?;
+                        let asked = obs.finish()?;
+                        self.commit(&run, &t, &asked)?;
+                        return Ok(t.moved());
+                    }
+                }
+            }
+        }
+        self.commit(&run, &t, &asked)?;
+        for a in &t.after {
+            match a {
+                Action::RunScript(s) => self.scripts.run(
+                    ScriptJob {
+                        run_id: run.id.clone(),
+                        visit_id: s.visit_id,
+                        step: s.step.clone(),
+                        run: s.run.clone(),
+                        values: s.values.clone(),
+                        effect_key: s.effect_key.clone(),
+                        work_dir: s.work_dir.clone(),
+                    },
                     ScriptDone {
-                        visit_id: v.id,
+                        visit_id: s.visit_id,
                         inbox: Arc::clone(&self.inbox),
                     },
-                );
-                Ok(true)
-            }
-            StepKind::Agent => {
-                let marker = crate::control_http::random_hex(12)
-                    .map_err(|e| CoordError::Internal(format!("cannot make a marker: {e}")))?;
-                let label = run
-                    .automation_label
-                    .clone()
-                    .unwrap_or_else(|| run.automation_id.clone());
-                let step_label = label_of(a, &v.step);
-                let instructions = crate::automation_review::with_instructions(
-                    step.prompt.as_deref(),
-                    review.as_deref(),
-                );
-                let env_context = self.env_summary(&run).map(|s| s.context);
-                let feedback_text = if run.trigger == feedback::TRIGGER {
-                    let batch = self.tx(|tx| feedback::received_of(tx, &run.id))?;
-                    match feedback::prompt_text(&batch, &marker) {
-                        Ok(t) => Some(t),
-                        Err(why) => return self.fail(run, v, &why, false),
-                    }
-                } else {
-                    None
-                };
-                let checks_note = ci_failure_note(visits, &v);
-                let instructions = crate::automation_review::with_instructions(
-                    instructions.as_deref(),
-                    checks_note.as_deref(),
-                );
-                let prompt = agent_prompt(
-                    &PromptParts {
-                        automation: &label,
-                        step_label: &step_label,
-                        visit: v.visit,
-                        instructions: instructions.as_deref(),
-                        values: &v.values,
-                        produces: step.produces.as_deref(),
-                        item: &run.item,
-                        environments: env_context.as_deref(),
-                        feedback: feedback_text.as_deref(),
-                    },
-                    &marker,
-                );
-                let prompt = match prompt {
-                    Ok(p) => p,
-                    Err(why) => return self.fail(run, v, &why, false),
-                };
-                let launch = AgentLaunch {
-                    run_id: run.id.clone(),
-                    visit_id: v.id,
-                    tool_id: tool.unwrap_or_default(),
-                    name: format!("{label} · {step_label}"),
-                    prompt,
-                    project_id: run.project_id,
-                    working_dir: run.work_dir.clone(),
-                    model: model.clone(),
-                };
-                match self.launcher.launch(&launch) {
-                    Ok(bound) => {
-                        v.agent_process_id = Some(bound.process_id);
-                        v.agent_uuid = Some(bound.uuid.clone());
-                        v.record_id = bound.record_id.clone();
-                        v.agent_tool_name = Some(bound.tool_name.clone());
-                        self.tx(|tx| {
-                            store::save_visit(tx, &v)?;
-                            store::audit(
-                                tx,
-                                &Audit {
-                                    run_id: Some(&run.id),
-                                    visit_id: Some(v.id),
-                                    step: Some(&v.step),
-                                    action: "agent-launched",
-                                    actor: ENGINE_ACTOR,
-                                    agent_tool: Some(&bound.tool_name),
-                                    model: v.model.as_deref(),
-                                    output_ref: bound.record_id.as_deref(),
-                                    ..Audit::default()
-                                },
-                                now,
-                            )
-                        })?;
-                        Ok(true)
-                    }
-                    Err(why) => self.fail(run, v, &format!("the agent did not start: {why}"), true),
-                }
-            }
-            StepKind::Wait => {
-                let why = format!(
-                    "waiting on `{}` is not available yet; nothing ran",
-                    step.run.as_deref().unwrap_or("something outside")
-                );
-                self.fail(run, v, &why, false)
+                ),
+                Action::Launch(spec) => self.launch(&run.id, spec, review.as_deref(), now)?,
+                Action::StopAgent { .. } | Action::Notify => {}
             }
         }
+        Ok(t.moved())
     }
 
-    /// The checks failed at `v`'s `ci` gate: the step does not run. When a
-    /// routing row of the step other than `otherwise` takes the failure
-    /// (`result: fail`, `checks.failed`, `checks.failing`), the visit is
-    /// reported as failed with one finding per failing check (its name and
-    /// link) and routed there, so a fix step can follow. Without such a
-    /// row, or after [`MAX_CI_ROUNDS`] such rounds of this step, the visit
-    /// fails as any refused gate does.
-    #[allow(clippy::too_many_arguments)]
-    fn checks_failed(
+    fn review_section(
         &self,
-        mut run: RunRow,
-        a: &Automation,
-        visits: &[VisitRow],
-        mut v: VisitRow,
-        pr: &str,
-        checks: &Checks,
+        run: &RunRow,
+        step: &str,
+        part: &automation::machine::review::ReviewPart,
+    ) -> std::result::Result<Option<String>, String> {
+        let a = machine::parse_definition(&run_view(run))?;
+        let step = a.steps.get(step).ok_or("the automation has no such step")?;
+        crate::automation_review::section(step, part)
+    }
+
+    /// Launch the agent of a visit written as started: its prompt, then
+    /// the launch, then the agent's row written onto the visit.
+    fn launch(
+        &self,
+        run_id: &str,
+        spec: &LaunchSpec,
+        review: Option<&str>,
         now: i64,
-    ) -> Result<bool> {
-        use automation::report::{Finding, FindingKind, FindingStatus};
-        let names: Vec<String> = checks.failing.iter().map(|c| c.name.clone()).collect();
-        let shown = if names.is_empty() {
-            String::new()
+    ) -> Result<()> {
+        let Some(run) = self.tx(|tx| store::load_run(tx, run_id))? else {
+            return Ok(());
+        };
+        let j = self.tx(|tx| journal_of(tx, &run))?;
+        let a = machine::parse_definition(&j.run).map_err(CoordError::Internal)?;
+        let (Some(step), Some(v)) = (
+            a.steps.get(&spec.step),
+            j.visits.iter().find(|v| v.id == spec.visit_id),
+        ) else {
+            return Ok(());
+        };
+        let not_launched = |why: String| Event::NotLaunched {
+            visit_id: spec.visit_id,
+            why,
+            now: now_ms(),
+        };
+        let marker = crate::control_http::random_hex(12)
+            .map_err(|e| CoordError::Internal(format!("cannot make a marker: {e}")))?;
+        let label = run
+            .automation_label
+            .clone()
+            .unwrap_or_else(|| run.automation_id.clone());
+        let step_label = label_of(&a, &v.step);
+        let instructions =
+            crate::automation_review::with_instructions(step.prompt.as_deref(), review);
+        let env_context = self.env_summary(&run).map(|s| s.context);
+        let feedback_text = if run.trigger == feedback::TRIGGER {
+            let batch = self.tx(|tx| feedback::received_of(tx, &run.id))?;
+            match feedback::prompt_text(&batch, &marker) {
+                Ok(t) => Some(t),
+                Err(why) => {
+                    self.decide(&run, &not_launched(why), now)?;
+                    return Ok(());
+                }
+            }
         } else {
-            format!(" ({})", names.join(", "))
+            None
         };
-        let rounds = visits
-            .iter()
-            .filter(|x| x.id != v.id && x.step == v.step && is_ci_failure(x))
-            .count();
-        if rounds >= MAX_CI_ROUNDS {
-            let why = format!(
-                "the checks of {pr} still fail{shown} after {MAX_CI_ROUNDS} rounds of fixing; nothing ran"
-            );
-            return self.fail(run, v, &why, false);
-        }
-        set_fact(
-            &mut run.run_facts,
-            "checks.failed",
-            json!(names.len().max(1)),
+        let checks_note = ci_failure_note(&j.visits, v.id);
+        let instructions = crate::automation_review::with_instructions(
+            instructions.as_deref(),
+            checks_note.as_deref(),
         );
-        set_fact(&mut run.run_facts, "checks.failing", json!(names));
-        let report = StepReport {
-            result: Some(Outcome::Fail),
-            findings: Some(
-                checks
-                    .failing
-                    .iter()
-                    .map(|c| Finding {
-                        kind: FindingKind::Issue,
-                        blocking: true,
-                        file: None,
-                        line: None,
-                        claim: format!("The check `{}` fails on {pr}", c.name),
-                        suggestion: c.url.clone(),
-                        status: FindingStatus::Open,
-                    })
-                    .collect(),
-            ),
-            summary: Some(format!("The checks of {pr} failed{shown}.")),
-            ..StepReport::default()
+        let prompt = agent_prompt(
+            &PromptParts {
+                automation: &label,
+                step_label: &step_label,
+                visit: v.visit,
+                instructions: instructions.as_deref(),
+                values: &v.values,
+                produces: step.produces.as_deref(),
+                item: &run.item,
+                environments: env_context.as_deref(),
+                feedback: feedback_text.as_deref(),
+            },
+            &marker,
+        );
+        let prompt = match prompt {
+            Ok(p) => p,
+            Err(why) => {
+                self.decide(&run, &not_launched(why), now)?;
+                return Ok(());
+            }
         };
-        let mut facts = self.facts_before(&run, &v)?;
-        facts.merge(&report.outcome());
-        let routed = a.steps.get(&v.step).is_some_and(|s| {
-            s.next.iter().any(|r| {
-                matches!(r.guard, automation::model::Guard::When(_))
-                    && automation::eval::guard_holds(&r.guard, &facts)
-            })
-        });
-        if !routed {
-            let why = format!("the checks of {pr} failed{shown}; nothing ran");
-            return self.fail(run, v, &why, false);
-        }
-        self.tx(|tx| {
-            v.state = VisitState::Reported;
-            v.report = Some(report.to_json());
-            v.result = Some(Outcome::Fail.as_str().to_owned());
-            v.reported_at = Some(now);
-            store::save_visit(tx, &v)?;
-            run.reason = Some(format!("the checks of {pr} failed{shown}"));
-            run.current_step = Some(v.step.clone());
-            store::save_run(tx, &mut run, now)?;
-            store::audit(
-                tx,
-                &Audit {
-                    run_id: Some(&run.id),
-                    visit_id: Some(v.id),
-                    step: Some(&v.step),
-                    action: "checks-failed",
-                    actor: ENGINE_ACTOR,
-                    output_ref: Some(pr),
-                    detail: Some(json!({ "failing": names })),
-                    ..Audit::default()
+        let launch = AgentLaunch {
+            run_id: run.id.clone(),
+            visit_id: v.id,
+            tool_id: spec.tool,
+            name: format!("{label} · {step_label}"),
+            prompt,
+            project_id: run.project_id,
+            working_dir: run.work_dir.clone(),
+            model: spec.model.clone(),
+        };
+        let event = match self.launcher.launch(&launch) {
+            Ok(bound) => Event::Launched {
+                visit_id: v.id,
+                binding: Binding {
+                    process_id: bound.process_id,
+                    uuid: bound.uuid,
                 },
+                record_id: bound.record_id,
+                tool_name: bound.tool_name,
                 now,
-            )
-        })?;
-        Ok(true)
+            },
+            Err(why) => Event::LaunchFailed {
+                visit_id: v.id,
+                why,
+                now: now_ms(),
+            },
+        };
+        self.decide(&run, &event, now)?;
+        Ok(())
     }
 
     fn check_started(
@@ -2477,7 +1978,8 @@ impl Core {
                     dollars(cap)
                 )
             });
-        let used = run_active_ms(visits, now);
+        let views: Vec<VisitView> = visits.iter().map(visit_view).collect();
+        let used = machine::run_active_ms(&views, now);
         let over_run = budgets.run_ms.filter(|cap| used >= *cap).map(|cap| {
             format!(
                 "the run went over its time budget: its steps ran {} of {}",
@@ -2491,68 +1993,6 @@ impl Core {
             return self.fail(run, v, &why, false);
         }
         Ok(recorded)
-    }
-
-    /// Route a reported visit.
-    fn route(
-        &self,
-        mut run: RunRow,
-        a: &Automation,
-        visits: &[VisitRow],
-        mut v: VisitRow,
-    ) -> Result<bool> {
-        let now = now_ms();
-        if let (Some(pid), Some(uuid)) = (v.agent_process_id, v.agent_uuid.clone()) {
-            self.record_usage(&mut v, pid, &uuid)?;
-        }
-        let report = match v.report.as_ref().map(StepReport::from_json).transpose() {
-            Ok(r) => r.unwrap_or_default(),
-            Err(e) => {
-                return self.fail(
-                    run,
-                    v,
-                    &format!("its stored report cannot be read: {e}"),
-                    false,
-                )
-            }
-        };
-        let mut facts = self.facts_before(&run, &v)?;
-        facts.merge(&report.outcome());
-        let route = match route_for(a, &v.step, &facts) {
-            Ok(r) => r,
-            Err(e) => return self.park(run, &e.to_string()),
-        };
-        let why = explain(route.row + 1, &a.steps[&v.step].next[route.row], &facts);
-        if let Value::Object(lasting) = report.lasting().to_json() {
-            for (name, value) in lasting {
-                set_fact(&mut run.run_facts, &name, value);
-            }
-        }
-        set_fact(&mut run.run_facts, "run.outcome", json!("ok"));
-        let agent = match (v.agent_process_id, v.agent_uuid.clone()) {
-            (Some(pid), Some(uuid)) => Some((pid, uuid)),
-            _ => None,
-        };
-        self.tx(|tx| apply_route(tx, &mut run, a, visits, v, &route, why, &facts, now))?;
-        // A reporting agent has nothing left to do for this visit.
-        if let Some((pid, uuid)) = agent {
-            if self.agent_live(pid, &uuid) {
-                self.launcher.stop(pid);
-            }
-        }
-        Ok(true)
-    }
-
-    /// The approval a run goes on under: the automation must still be
-    /// approved, as the very definition the run started with.
-    fn approval_of(&self, run: &RunRow) -> std::result::Result<Approved, String> {
-        let approved = self.approvals.approved(&run.automation_id)?;
-        if approved.hash != run.automation_hash {
-            return Err(
-                "the automation was changed or approved again after this run started".into(),
-            );
-        }
-        Ok(approved)
     }
 
     fn start_run(&self, req: StartRun) -> Result<String> {
@@ -2581,7 +2021,7 @@ impl Core {
                 req.automation_id
             )));
         }
-        let problems = automation::validate(definition);
+        let problems = automation::validate::for_engine(definition, LEVEL);
         if automation::validate::has_errors(&problems) {
             return Err(CoordError::Invalid(format!(
                 "the automation `{}` has problems; validate it first",
@@ -2649,89 +2089,31 @@ impl Core {
         };
         let pid = grant.process_id;
         let _guard = self.lock();
-        let Some(mut v) = self.tx(|tx| store::started_visit_of_agent(tx, pid))? else {
+        let Some(v) = self.tx(|tx| store::started_visit_of_agent(tx, pid))? else {
             return Err(forbidden_report());
         };
-        // The process id names the visit's own row only while the row's
-        // uuid is the one written on the visit: ids are reused.
-        let bound = v.agent_uuid.as_deref();
-        if bound.is_none() || self.launcher.row_uuid(pid).as_deref() != bound {
-            return Err(forbidden_report());
-        }
-        let Some(mut run) = self.tx(|tx| store::load_run(tx, &v.run_id))? else {
+        let Some(run) = self.tx(|tx| store::load_run(tx, &v.run_id))? else {
             return Err(forbidden_report());
         };
-        if run.state != RunState::Running {
-            return Err(forbidden_report());
-        }
-        let a = parse_definition(&run).map_err(CoordError::Invalid)?;
-        let produces = a.steps.get(&v.step).and_then(|s| s.produces.clone());
-        let report = match StepReport::from_json(body)
-            .and_then(|r| r.check_produces(produces.as_deref()).map(|()| r))
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // A review step's refused report fails its visit.
-                if crate::automation_review::refusal_fails_visit(produces.as_deref()) {
-                    let now = now_ms();
-                    let backoff = self.retry_backoff_ms;
-                    let why = format!("its report was refused: {e}");
-                    self.tx(|tx| fail_in(tx, &mut run, v, &why, true, backoff, now))?;
-                    self.launcher.stop(pid);
-                    (self.notify)();
-                }
-                return Err(CoordError::Invalid(e.0));
-            }
-        };
-        // A feedback run's verdicts judge the threads it took, each once.
-        if let (true, Some(list)) = (run.trigger == feedback::TRIGGER, &report.verdicts) {
-            let batch = self.tx(|tx| feedback::received_of(tx, &run.id))?;
-            if let Some(why) = feedback::verdict_refusal(list, &batch) {
-                return Err(CoordError::Invalid(why));
-            }
-        }
         let now = now_ms();
-        v.state = VisitState::Reported;
-        v.report = Some(report.to_json());
-        v.result = report.result.map(|r| r.as_str().to_owned());
-        v.reported_at = Some(now);
-        // What the agent used, as of its report: the row is the visit's own
-        // (checked above).
-        if let Some(u) = self.launcher.usage(pid) {
-            v.usage = Some(u.tokens_json());
-            v.cost_micros = u.cost_micros;
-            if v.model.is_none() {
-                v.model = u.model.clone();
-            }
+        let event = Event::Report {
+            visit_id: v.id,
+            from: pid,
+            row_uuid: self.launcher.row_uuid(pid),
+            body: body.clone(),
+            now,
+        };
+        let t = self.decide(&run, &event, now)?;
+        match t.answer {
+            Answer::Accepted { step, visit } => Ok(json!({
+                "accepted": true,
+                "run_id": run.id,
+                "step": step,
+                "visit": visit,
+            })),
+            Answer::Refused(r) => Err(refused(r)),
+            Answer::None => Err(forbidden_report()),
         }
-        let actor = format!("agent:{pid}");
-        self.tx(|tx| {
-            store::save_visit(tx, &v)?;
-            store::save_run(tx, &mut run, now)?;
-            store::audit(
-                tx,
-                &Audit {
-                    run_id: Some(&run.id),
-                    visit_id: Some(v.id),
-                    step: Some(&v.step),
-                    action: "report-accepted",
-                    actor: &actor,
-                    agent_tool: v.agent_tool_name.as_deref(),
-                    model: v.model.as_deref(),
-                    usage: v.usage.clone(),
-                    cost_micros: v.cost_micros,
-                    output_ref: v.record_id.as_deref(),
-                    ..Audit::default()
-                },
-                now,
-            )
-        })?;
-        Ok(json!({
-            "accepted": true,
-            "run_id": run.id,
-            "step": v.step,
-            "visit": v.visit,
-        }))
     }
 
     fn runs(&self) -> Result<RunsDto> {
@@ -2768,210 +2150,39 @@ impl Core {
     fn act(&self, run_id: &str, revision: i64, action: RunAction) -> Result<()> {
         let _guard = self.lock();
         let now = now_ms();
-        let agent = self.tx(|tx| {
-            let mut run = store::load_run(tx, run_id)?
-                .ok_or_else(|| CoordError::NotFound(format!("no automation run `{run_id}`")))?;
-            if run.revision != revision {
-                return Err(CoordError::RevisionConflict {
-                    current_revision: run.revision,
-                    current_content: None,
-                    current_content_truncated: false,
-                });
-            }
-            let a = parse_definition(&run).map_err(CoordError::Invalid)?;
-            let visits = store::visits_of(tx, run_id)?;
-            let latest = visits.last().cloned();
-            let back = matches!(action, RunAction::SendBack { .. });
-            match action {
-                RunAction::Stop => {
-                    if !run.state.is_live() {
-                        return refuse("this automation run is not under way");
-                    }
-                    stop_in(tx, &mut run, "stopped by a person", PERSON_ACTOR, now)
-                }
-                RunAction::Rerun { step } | RunAction::SendBack { step } => {
-                    if !a.steps.contains_key(&step) {
-                        return refuse(format!("the automation has no step `{step}`"));
-                    }
-                    if back && !visits.iter().any(|v| v.step == step) {
-                        return refuse(format!("the run has not been at `{step}`"));
-                    }
-                    if matches!(run.state, RunState::Done | RunState::Superseded) {
-                        return refuse("a finished automation run cannot be resumed");
-                    }
-                    match latest.as_ref().map(|v| v.state) {
-                        Some(VisitState::Started) => {
-                            return refuse(format!(
-                                "`{}` is running; stop the run first",
-                                latest.as_ref().map(|v| v.step.as_str()).unwrap_or("")
-                            ))
-                        }
-                        Some(VisitState::Reported) if run.state.is_live() => {
-                            return refuse("the step's result is being routed; try again")
-                        }
-                        Some(VisitState::Pending) => {
-                            if let Some(v) = &latest {
-                                store::drop_pending_visit(tx, v.id)?;
-                            }
-                        }
-                        _ => {}
-                    }
-                    let how = if back { "sent-back" } else { "rerun" };
-                    store::resolve_open_gates(tx, &run.id, how, PERSON_ACTOR, now)?;
-                    let remaining: Vec<VisitRow> = visits
-                        .iter()
-                        .filter(|v| v.state != VisitState::Pending)
-                        .cloned()
-                        .collect();
-                    store::insert_visit(
-                        tx,
-                        &NewVisit {
-                            run_id: &run.id,
-                            step: &step,
-                            visit: next_visit_no(&remaining, &step),
-                            attempt: 1,
-                            kind: kind_of(&a, &step),
-                            not_before: None,
-                        },
-                        now,
-                    )?;
-                    run.state = RunState::Running;
-                    run.reason = None;
-                    run.ended_at = None;
-                    run.not_before = None;
-                    run.current_step = Some(step.clone());
-                    store::save_run(tx, &mut run, now)?;
-                    store::audit(
-                        tx,
-                        &Audit {
-                            run_id: Some(&run.id),
-                            step: Some(&step),
-                            action: how,
-                            actor: PERSON_ACTOR,
-                            ..Audit::default()
-                        },
-                        now,
-                    )?;
-                    Ok(None)
-                }
-                RunAction::Skip { step } => {
-                    let Some(v) = latest.filter(|v| {
-                        v.step == step && v.state == VisitState::Pending && run.state.is_live()
-                    }) else {
-                        return refuse(format!("the run is not about to run `{step}`"));
-                    };
-                    let facts = self.facts_before(&run, &v)?;
-                    let route = route_for(&a, &v.step, &facts)
-                        .map_err(|e| CoordError::Invalid(e.to_string()))?;
-                    let why = format!(
-                        "skipped by a person; {}",
-                        explain(route.row + 1, &a.steps[&v.step].next[route.row], &facts)
-                    );
-                    for g in store::gates_of(tx, &run.id)?
-                        .iter()
-                        .filter(|g| g.visit_id == v.id)
-                    {
-                        store::resolve_gate(tx, g.id, "skipped", PERSON_ACTOR, now)?;
-                    }
-                    store::audit(
-                        tx,
-                        &Audit {
-                            run_id: Some(&run.id),
-                            visit_id: Some(v.id),
-                            step: Some(&v.step),
-                            action: "skipped",
-                            actor: PERSON_ACTOR,
-                            ..Audit::default()
-                        },
-                        now,
-                    )?;
-                    apply_route(tx, &mut run, &a, &visits, v, &route, why, &facts, now)?;
-                    Ok(None)
-                }
-                RunAction::Continue { gate } => {
-                    let gates = store::gates_of(tx, &run.id)?;
-                    let Some(g) = gates
-                        .iter()
-                        .find(|g| g.id.to_string() == gate && g.resolved_at.is_none())
-                    else {
-                        return refuse("that question is no longer open");
-                    };
-                    if g.needs_key {
-                        return refuse(
-                            "answering this needs the security key, which automation runs cannot ask for yet",
-                        );
-                    }
-                    store::resolve_gate(tx, g.id, "continued", PERSON_ACTOR, now)?;
-                    // A step's own gate and a step's request both hold a
-                    // pending visit: the run goes on with it.
-                    if g.kind == GATE_STEP || g.kind == GATE_REQUEST || g.kind == GATE_ENV {
-                        run.state = RunState::Running;
-                        run.reason = None;
-                    } else {
-                        run.state = RunState::Done;
-                        run.reason = Some(format!(
-                            "a person continued past {}",
-                            label_of(&a, &g.step)
-                        ));
-                        run.current_step = None;
-                        run.ended_at = Some(now);
-                    }
-                    store::save_run(tx, &mut run, now)?;
-                    store::audit(
-                        tx,
-                        &Audit {
-                            run_id: Some(&run.id),
-                            visit_id: Some(g.visit_id),
-                            step: Some(&g.step),
-                            action: "continued",
-                            actor: PERSON_ACTOR,
-                            ..Audit::default()
-                        },
-                        now,
-                    )?;
-                    Ok(None)
-                }
-            }
-        })?;
-        if let Some((pid, uuid)) = agent {
-            if self.agent_live(pid, &uuid) {
-                self.launcher.stop(pid);
-            }
+        let run = self
+            .tx(|tx| store::load_run(tx, run_id))?
+            .ok_or_else(|| CoordError::NotFound(format!("no automation run `{run_id}`")))?;
+        let event = Event::Person {
+            action: person_action(action),
+            revision,
+            now,
+        };
+        let t = self.decide(&run, &event, now)?;
+        match t.answer {
+            Answer::Refused(r) => Err(refused(r)),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn set_stopped(&self, on: bool) -> Result<()> {
         let _guard = self.lock();
         let now = now_ms();
-        let agents = self.tx(|tx| {
+        let stopped = self.tx(|tx| {
             store::set_stopped(tx, on, now)?;
-            let mut agents = Vec::new();
+            let mut stopped = Vec::new();
             if on {
-                let live = [
-                    RunState::Queued,
-                    RunState::Running,
-                    RunState::WaitingPerson,
-                    RunState::WaitingExternal,
-                ];
-                for mut run in store::runs_in(tx, &live)? {
-                    if let Some(agent) = stop_in(
-                        tx,
-                        &mut run,
-                        "stopped by the stop switch",
-                        PERSON_ACTOR,
-                        now,
-                    )? {
-                        agents.push(agent);
-                    }
+                for run in store::runs_in(tx, &LIVE)? {
+                    let j = journal_of(tx, &run)?;
+                    let t = machine::stop(&j, "stopped by the stop switch", PERSON_ACTOR, now);
+                    write(tx, &run, &t.journal)?;
+                    stopped.push(t);
                 }
             }
-            Ok(agents)
+            Ok(stopped)
         })?;
-        for (pid, uuid) in agents {
-            if self.agent_live(pid, &uuid) {
-                self.launcher.stop(pid);
-            }
+        for t in &stopped {
+            self.after(t, &[]);
         }
         self.sync_awake();
         Ok(())
@@ -2998,18 +2209,12 @@ impl Admission for NoLimits {
 /// How often drafts past their keeping time are deleted.
 const DRAFT_PURGE_EVERY_MS: i64 = 60 * 60 * 1000;
 
-/// A visit its `ci` gate sent on as failed checks: reported as a fail
-/// without the step ever starting.
-fn is_ci_failure(v: &VisitRow) -> bool {
-    v.started_at.is_none() && v.result.as_deref() == Some("fail") && v.report.is_some()
-}
-
 /// What the visit before `v` says about failing checks, when its `ci`
 /// gate routed the run here: the checks and their links, for an agent
 /// sent to fix them.
-fn ci_failure_note(visits: &[VisitRow], v: &VisitRow) -> Option<String> {
-    let before = visits.iter().rev().find(|x| x.id != v.id)?;
-    if !is_ci_failure(before) {
+fn ci_failure_note(visits: &[VisitView], visit_id: i64) -> Option<String> {
+    let before = visits.iter().rev().find(|x| x.id != visit_id)?;
+    if !machine::is_ci_failure(before) {
         return None;
     }
     let report = StepReport::from_json(before.report.as_ref()?).ok()?;
@@ -3028,9 +2233,6 @@ fn ci_failure_note(visits: &[VisitRow], v: &VisitRow) -> Option<String> {
         lines.join("\n")
     ))
 }
-
-/// How long a `ci` gate waits before it looks at the checks again.
-pub const CI_POLL_MS: i64 = 60_000;
 
 /// Built-in actions [`BuiltinScripts`] alone cannot do: the publishing ones
 /// run in the app ([`crate::automation_publish`]), the rest come later.

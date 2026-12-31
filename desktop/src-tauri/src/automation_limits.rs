@@ -26,8 +26,7 @@ use crate::automation_engine::{Admission, Admit, AdmitRequest, Budgets};
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 
-/// A US cent in millionths of a dollar (how cost is stored).
-pub const CENT_MICROS: i64 = 10_000;
+pub use automation::machine::{dollars, minutes, model_word_refusal, CENT_MICROS, MODEL_MAX};
 
 /// The run-level budgets the limits set.
 pub fn budgets_of(l: &AutomationLimits) -> Budgets {
@@ -81,22 +80,6 @@ pub fn admit_under(
         }
     }
     Admit::Go
-}
-
-/// `$1.23` from millionths of a dollar.
-pub fn dollars(micros: i64) -> String {
-    let cents = micros.max(0) / CENT_MICROS;
-    format!("${}.{:02}", cents / 100, cents % 100)
-}
-
-/// How long `ms` is, in whole minutes, for a reason a person reads.
-pub fn minutes(ms: i64) -> String {
-    let m = (ms / MINUTE_MS).max(1);
-    if m == 1 {
-        "1 minute".into()
-    } else {
-        format!("{m} minutes")
-    }
 }
 
 /// The free memory now, in MB (`None` when it cannot be read).
@@ -208,28 +191,6 @@ pub fn take_request(service: &str) -> Result<(), String> {
 }
 
 // ---- the model a step asks for ---------------------------------------------------------
-
-/// The longest model name passed on.
-pub const MODEL_MAX: usize = 128;
-
-/// Why `model` cannot be passed to an agent tool as a model name, if it
-/// cannot. It comes from an automation's values table, so it must be one
-/// plain word: never a switch of its own (`--…`), never two words, nothing
-/// a shell or a reader would see differently from what is passed.
-pub fn model_word_refusal(model: &str) -> Option<String> {
-    let ok_char =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@');
-    if model.is_empty() || model.len() > MODEL_MAX {
-        return Some(format!("a model name is 1 to {MODEL_MAX} characters"));
-    }
-    if model.starts_with('-') {
-        return Some(format!("`{model}` is not a model name: it starts with `-`"));
-    }
-    if !model.chars().all(ok_char) {
-        return Some("a model name is letters, digits and . _ - : / @ only".to_owned());
-    }
-    None
-}
 
 /// The model switch an agent tool takes, if it can be asked for a model.
 pub fn model_switch(tool_type: ToolType) -> Option<&'static str> {

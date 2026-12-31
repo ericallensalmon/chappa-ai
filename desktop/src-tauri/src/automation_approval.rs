@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use automation::approval::{self, Document};
 use automation::model::{Automation, AutomationFile};
-use automation::validate::{has_errors, validate, Problem, Severity};
+use automation::validate::{for_engine, has_errors, Problem, Severity};
 use person_gate::grant::ActionKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -183,7 +183,7 @@ pub fn resolve(
 ) -> Resolved {
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
-    let checked = validate(a);
+    let checked = for_engine(a, crate::automation_engine::LEVEL);
     for p in &checked {
         match p.severity {
             Severity::Error => problems.push(problem_text(p)),
@@ -1001,7 +1001,7 @@ impl Proposals {
             return Err(bad(format!("`reason` is at most {MAX_NOTE_BYTES} bytes")));
         }
         let a = read_definition(definition).map_err(bad)?;
-        let problems = validate(&a);
+        let problems = for_engine(&a, crate::automation_engine::LEVEL);
         if has_errors(&problems) {
             let list: Vec<String> = problems
                 .iter()
@@ -1083,7 +1083,7 @@ impl Proposals {
         reason: &str,
         store: &Store,
     ) -> Result<String, String> {
-        let problems = validate(&a);
+        let problems = for_engine(&a, crate::automation_engine::LEVEL);
         if has_errors(&problems) {
             let list: Vec<String> = problems
                 .iter()
@@ -1295,7 +1295,7 @@ pub fn validate_json(definition: &str) -> Value {
             "problems": [{"severity": "error", "code": "parse", "at": "", "message": e}],
         }),
         Ok(a) => {
-            let problems = validate(&a);
+            let problems = for_engine(&a, crate::automation_engine::LEVEL);
             json!({
                 "ok": !has_errors(&problems),
                 "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
