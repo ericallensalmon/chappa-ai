@@ -428,6 +428,7 @@ impl Stage {
                 item: item(version),
                 facts: Facts::new(),
                 linked_run: None,
+                from_source: Default::default(),
             })
             .unwrap()
     }

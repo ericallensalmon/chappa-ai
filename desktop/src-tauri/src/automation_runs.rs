@@ -686,15 +686,68 @@ pub fn running_agent_visits(tx: &Transaction<'_>) -> Result<usize> {
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
-/// What the visits started at or after `since` cost, in millionths of a US
-/// dollar.
+/// What was spent at or after `since`, in millionths of a US dollar: what
+/// the visits started then cost, and the spend sources reported for the
+/// items of runs started then ([`record_source_spend`]).
 pub fn spent_since(tx: &Transaction<'_>, since: i64) -> Result<i64> {
     let n: i64 = tx.query_row(
         "SELECT COALESCE(SUM(cost_micros), 0) FROM automation_visits WHERE started_at >= ?1",
         params![since],
         |r| r.get(0),
     )?;
-    Ok(n)
+    let reported: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(cost_micros), 0) FROM automation_audit \
+         WHERE action = ?1 AND at >= ?2",
+        params![SOURCE_SPEND, since],
+        |r| r.get(0),
+    )?;
+    Ok(n.saturating_add(reported))
+}
+
+/// The audit action a source's reported spend is recorded under.
+pub const SOURCE_SPEND: &str = "source-spend";
+
+/// Record on `run` the spend its item's source reports, `total_micros`: what
+/// the item's work elsewhere has cost so far. What counts against the day
+/// is only what no earlier run of the same item recorded: two automations
+/// started by one item, or a new version reporting the same total, add
+/// nothing.
+pub fn record_source_spend(
+    tx: &Transaction<'_>,
+    run: &RunRow,
+    total_micros: i64,
+    now: i64,
+) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT a.detail FROM automation_audit a JOIN automation_runs r ON r.id = a.run_id \
+         WHERE a.action = ?1 AND r.item_source = ?2 AND r.item_key = ?3 AND r.id != ?4",
+    )?;
+    let earlier = stmt
+        .query_map(
+            params![SOURCE_SPEND, run.item.source_id, run.item.key, run.id],
+            |r| r.get::<_, Option<String>>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|d| json_col(d)?.get("total_micros")?.as_i64())
+        .max()
+        .unwrap_or(0);
+    let counted = total_micros.saturating_sub(earlier).max(0);
+    audit(
+        tx,
+        &Audit {
+            run_id: Some(&run.id),
+            action: SOURCE_SPEND,
+            actor: automation::machine::ENGINE_ACTOR,
+            cost_micros: Some(counted),
+            detail: Some(serde_json::json!({
+                "total_micros": total_micros,
+                "counted_micros": counted,
+            })),
+            ..Audit::default()
+        },
+        now,
+    )
 }
 
 fn ensure_engine_row(tx: &Transaction<'_>) -> Result<()> {

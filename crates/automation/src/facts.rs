@@ -18,6 +18,10 @@
 //! Facts an agent reports are typed fields of its report, never its free
 //! text: routing reads what the app computed or parsed, so text in an
 //! issue or a diff cannot name the next step.
+//!
+//! Beside the list, a source may declare item fields of its own; they are
+//! the `source.<name>` facts ([`crate::source_fields`]), of the item's
+//! scope, typed by the declaration of the source an automation names.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -280,17 +284,26 @@ impl Facts {
         Facts::default()
     }
 
-    /// Set `name`, which must be a listed fact of `value`'s type.
+    /// Set `name`, which must be a listed fact of `value`'s type, or a
+    /// source field's fact (`source.<field>`, see
+    /// [`crate::source_fields`]), whose type its source declared: the
+    /// reading of a row checks it against the declaration before it is set.
     pub fn set(&mut self, name: &str, value: FactValue) -> Result<(), FactError> {
-        let Some(def) = fact(name) else {
-            return Err(FactError(format!("`{name}` is not a known fact")));
-        };
-        if def.ty != value.ty() {
-            return Err(FactError(format!(
-                "`{name}` is {}, not {}",
-                def.ty.as_str(),
-                value.ty().as_str()
-            )));
+        if crate::source_fields::is_source_fact(name) {
+            if crate::source_fields::field_of(name).is_none() {
+                return Err(FactError(format!("`{name}` is not a source field")));
+            }
+        } else {
+            let Some(def) = fact(name) else {
+                return Err(FactError(format!("`{name}` is not a known fact")));
+            };
+            if def.ty != value.ty() {
+                return Err(FactError(format!(
+                    "`{name}` is {}, not {}",
+                    def.ty.as_str(),
+                    value.ty().as_str()
+                )));
+            }
         }
         if let FactValue::Number(n) = value {
             if n < number_floor(name) {
@@ -409,10 +422,19 @@ impl Facts {
             let Some(name) = k.as_str() else {
                 return Err(FactError("a fact name must be text".into()));
             };
-            let Some(def) = fact(name) else {
-                return Err(FactError(format!("`{name}` is not a known fact")));
+            // A source field's type is its source's declaration; an example
+            // gives it by the value it writes.
+            let ty = match fact(name) {
+                Some(def) => def.ty,
+                None if crate::source_fields::is_source_fact(name) => match v {
+                    Value::Number(_) => FactType::Number,
+                    Value::Bool(_) => FactType::Flag,
+                    Value::Sequence(_) => FactType::List,
+                    _ => FactType::Text,
+                },
+                None => return Err(FactError(format!("`{name}` is not a known fact"))),
             };
-            let value = match (def.ty, v) {
+            let value = match (ty, v) {
                 (FactType::Text, Value::String(s)) => FactValue::Text(s.clone()),
                 (FactType::Text, Value::Number(n)) => FactValue::Text(n.to_string()),
                 (FactType::Text, Value::Bool(b)) => FactValue::Text(b.to_string()),

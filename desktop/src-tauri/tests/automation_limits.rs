@@ -280,6 +280,7 @@ fn start(engine: &Engine, automation: &str, key: &str) -> String {
             item: item(key),
             facts: Facts::new(),
             linked_run: None,
+            from_source: Default::default(),
         })
         .unwrap()
 }

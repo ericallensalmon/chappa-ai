@@ -1369,6 +1369,8 @@ pub struct Heard {
     pub manifest_id: String,
     pub view: String,
     pub payload: Value,
+    /// The item fields its trusted manifest declares.
+    pub fields: automation::source_fields::Declared,
 }
 
 /// Called outside every lock of the sources, on the source's poll thread.
@@ -1562,6 +1564,40 @@ impl Sources {
         let row = actions::owned_row(payload, view, key)
             .ok_or_else(|| format!("source {} lists no `{key}` of its own", state.id))?;
         Ok((manifest.id.clone(), row.clone()))
+    }
+
+    /// The item fields the trusted source `source_id` declares (none when
+    /// it is not trusted).
+    pub fn fields_of(&self, source_id: &str) -> automation::source_fields::Declared {
+        let inner = self.lock();
+        Self::trusted_state(&inner, source_id)
+            .ok()
+            .and_then(|s| s.manifest.as_ref())
+            .map(|m| m.fields.clone())
+            .unwrap_or_default()
+    }
+
+    /// What the trusted sources whose manifest id is `manifest_id` declare,
+    /// for checking an automation bound to that id. `None` when none is
+    /// trusted, or when two of them declare differently: an automation is
+    /// checked against one meaning of each field, or refused.
+    pub fn declared_fields(
+        &self,
+        manifest_id: &str,
+    ) -> Option<automation::source_fields::Declared> {
+        let inner = self.lock();
+        let mut found: Option<&automation::source_fields::Declared> = None;
+        for state in inner.sources.values().filter(|s| s.trusted) {
+            let Some(m) = state.manifest.as_ref().filter(|m| m.id == manifest_id) else {
+                continue;
+            };
+            match found {
+                None => found = Some(&m.fields),
+                Some(f) if *f == m.fields => {}
+                Some(_) => return None,
+            }
+        }
+        found.cloned()
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -3019,11 +3055,13 @@ impl Sources {
             let heard = listener
                 .filter(|_| fresh && state.trusted && (view == "work" || view == "prs"))
                 .and_then(|l| {
+                    let manifest = state.manifest.as_ref()?;
                     let heard = Heard {
                         source_id: state.id.clone(),
-                        manifest_id: state.manifest.as_ref()?.id.clone(),
+                        manifest_id: manifest.id.clone(),
                         view: view.to_owned(),
                         payload: state.views.get(view)?.payload.clone()?,
+                        fields: manifest.fields.clone(),
                     };
                     Some((l, heard))
                 });

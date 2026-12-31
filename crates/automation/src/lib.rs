@@ -50,6 +50,10 @@
 //!         next: [{ otherwise: done }]
 //! ```
 //!
+//! - **Source fields.** `source: <id>` binds an automation to one source:
+//!   only that source's items start it, and its conditions may name the
+//!   item fields that source declares, as `source.<name>`
+//!   ([`source_fields`]). The validator is told what the source declares.
 //! - **Conditions** (`when`) name facts from [`facts::FACTS`] and compare
 //!   them with `eq`, `ne`, `in`, `has`, `glob`, `gt`, `lt`, `ge` or `le`.
 //!   `{fact: value}` is `eq`; `{fact: {op: value}}` names the operator. A
@@ -84,6 +88,7 @@ pub mod model;
 pub mod parse;
 pub mod publish;
 pub mod report;
+pub mod source_fields;
 pub mod template;
 pub mod validate;
 

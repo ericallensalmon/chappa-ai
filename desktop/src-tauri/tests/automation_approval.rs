@@ -592,6 +592,7 @@ fn an_approved_automation_runs_and_one_edited_mid_run_is_parked_at_the_next_visi
                 },
                 facts: automation::facts::Facts::new(),
                 linked_run: None,
+                from_source: Default::default(),
             })
             .unwrap();
         while engine.step_once().unwrap() {}

@@ -129,11 +129,19 @@ pub fn automation_from_value(v: &Value, path: &str) -> Result<Automation, ParseE
     let m = mapping(v, path)?;
     only_keys(
         m,
-        &["label", "description", "entry", "steps", "publish"],
+        &[
+            "label",
+            "description",
+            "source",
+            "entry",
+            "steps",
+            "publish",
+        ],
         path,
     )?;
     let label = opt_text(m, "label", path)?;
     let description = opt_text(m, "description", path)?;
+    let source = opt_name(m, "source", path)?;
 
     let entry_path = join(path, "entry");
     let mut entry = Vec::new();
@@ -169,6 +177,7 @@ pub fn automation_from_value(v: &Value, path: &str) -> Result<Automation, ParseE
     Ok(Automation {
         label,
         description,
+        source,
         entry,
         steps,
         publish,

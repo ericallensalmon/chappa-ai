@@ -354,6 +354,8 @@ list of endpoints is closed: the app calls only the paths named here.
 and launch in; the user approves them (shown with the view list) and
 the approval covers exactly what was shown, so changing them asks again.
 An untrusted source is not polled.
+`fields` declares item fields automations may route on (see
+[Fields for automations](#fields-for-automations)).
 
 A `linkHosts` entry is a host, optionally with a port, matched exactly
 (`github.com` does not cover `api.github.com`). `host:*` means any port on
@@ -753,6 +755,92 @@ uses a fingerprint of the fields that say an item changed: a work item's
 `title`, `type`, `status`, `labels` and `lastTouchedUtc`; a PR's `title`,
 `state`, `sourceBranch`, `targetBranch` and `lastTouchedUtc`. A `version`
 over 200 characters is ignored in favour of the fingerprint.
+
+## Fields for automations
+
+Automations route on facts the app computes about an item (`item.status`,
+`item.labels`, `pr.checks`, …). A source can add fields of its own, such
+as a stage, who holds the item, or the result of its own checks, without
+packing them into labels. Declare them in the manifest, each with a type:
+
+```json
+"fields": {
+  "stage":        { "type": "text" },
+  "owner_checks": { "type": "list" },
+  "rounds":       { "type": "number" },
+  "blocked":      { "type": "flag" },
+  "spent":        { "type": "spend" }
+}
+```
+
+A name is a lowercase letter followed by lowercase letters, digits and
+`_`, at most 32 characters; a manifest declares at most 32 fields. The
+types:
+
+- `text`: at most 256 bytes.
+- `number`: a whole number, not negative.
+- `flag`: `true` or `false`.
+- `list`: at most 32 texts of at most 64 bytes each.
+- `spend`: what work the source ran elsewhere for the item has cost so
+  far, in US dollars (a number from 0 to 1000000). At most one per
+  manifest.
+
+A bad name, an unknown type or a second spend field makes the manifest
+unusable, with the reason. The declarations are part of what the person
+trusts: declaring a field, changing its type or dropping it asks again,
+and the trust prompt lists them. A manifest without `fields` keeps the
+trust it had.
+
+Each Work or PRs row then carries the values under `fields`, one record
+per field:
+
+```json
+"fields": {
+  "stage":        { "value": "review" },
+  "owner_checks": { "value": ["lint", "tests"] },
+  "spent":        { "value": 0.42 }
+}
+```
+
+A record holds the value in `value`; other keys are ignored for now, so
+what is said about a value later (who wrote it, which revision) joins it
+there. A field without a value is not set. The values are data, never
+instructions:
+
+- a field the manifest does not declare is ignored;
+- a value of the wrong type or over its cap is dropped, never shortened
+  into something that looks valid, and the automation run it starts notes
+  which field was dropped and why (never the value) in its audit;
+- a field that is not a record is dropped the same way.
+
+An automation reads a field as the fact `source.<name>` once it names
+the source it takes items from, by its manifest id:
+
+```yaml
+automations:
+  staged-review:
+    source: tracker
+    entry:
+      - on: work-item
+        when: { source.stage: review }
+        at: look
+```
+
+Only that source's items start it. The definition is checked against the
+fields that source's trusted manifest declares: naming a field it does not
+declare, or comparing one as another type, is refused like an unknown
+fact, and a definition checked before is checked again when a run starts.
+Intake rules name only the app's own facts.
+
+The spend field is not a fact. The app records it on every automation run
+the item starts and counts it against the person's daily automation spend
+(Settings ▸ Agents ▸ Automation). Report the item's total so far: what
+counts against the day is only the part no earlier run of the item
+recorded, so two automations started by one item, or a new version that
+reports the same total, add nothing.
+
+`lib/fields.mjs` checks declarations and rows by the same rules, so a
+source can see what the app would drop before it sends it.
 
 ## One item, several sources
 

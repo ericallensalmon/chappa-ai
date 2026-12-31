@@ -10,6 +10,7 @@ import {
   diffSource,
   pairItems,
   exampleKey,
+  fieldText,
   fileSummary,
   holdSentences,
   outsideRoot,
@@ -1081,6 +1082,37 @@ describe("drawing a source prompt", () => {
     expect(text).toContain("keys like [A-Z]{2,5}-\\d{1,6} (for example ABC-123) become links to tracker.example");
     expect(text).toContain("It is sent the rows of other sources' items it adds to, each time one changes.");
     expect(exampleKey("(?:x|y)+")).toBeNull();
+  });
+
+  it("lists the item fields automations may route on, and a changed field is a change", () => {
+    const fields = ["spent: spend", "stage: text"];
+    const { root, text } = render({ kind: "source", source: sourceDto(), trust: trustDto({ fields }) });
+    const headings = [...root.querySelectorAll(".chappa-trust-heading")].map((h) => h.textContent);
+    expect(headings).toContain("Fields automations may route on");
+    expect(text).toContain("source.stage (text)");
+    expect(text).toContain("spent: what its work elsewhere cost, counted against your daily automation spend");
+    expect(fieldText("owners: list")).toBe("source.owners (list of text)");
+    expect(fieldText("blocked: flag")).toBe("source.blocked (true/false)");
+    const t = trustDto({ fields });
+    const before: ipc.SourceContentDto = {
+      label: t.label,
+      views: t.views,
+      linkHosts: t.linkHosts,
+      roots: t.roots,
+      actions: t.actions,
+      itemActions: t.itemActions,
+      hold: t.hold?.tag ?? null,
+      fields: ["stage: list"],
+    };
+    const changed = diffSource(before, t).items.map(changeText);
+    expect(changed).toContain("added automation field › source.stage (text)");
+    expect(changed).toContain("removed automation field › source.stage (list of text)");
+    expect(changed).toContain(
+      "added automation field › spent: what its work elsewhere cost, counted against your daily automation spend",
+    );
+    // A source that declares none draws no such entry.
+    const plain = render({ kind: "source", source: sourceDto(), trust: trustDto() });
+    expect(plain.text).not.toContain("Fields automations may route on");
   });
 
   it("lists the files a source runs, the ones changed since trusted before everything else", () => {

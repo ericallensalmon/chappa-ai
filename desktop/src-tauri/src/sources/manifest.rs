@@ -325,6 +325,11 @@ pub struct Manifest {
     /// of operations, each through a credential broker service. Part of
     /// what the user trusts.
     pub writes: super::writes::Writes,
+    /// The item fields it declares (`fields`), read by automations as
+    /// `source.<name>` facts, and its spend field. Part of what the user
+    /// trusts: what an automation may route on is what was approved.
+    #[serde(skip)]
+    pub fields: automation::source_fields::Declared,
 }
 
 /// One `itemActions` entry: always an `endpoint` action (an agent or a
@@ -525,6 +530,8 @@ pub fn parse_manifest(value: &Value) -> Result<Manifest, ManifestError> {
         notices: optional("notices")?,
         gateway_ports: optional("gatewayPorts")?,
         writes: super::writes::parse_writes(obj.get("writes"))?,
+        fields: automation::source_fields::Declared::from_json(obj.get("fields"))
+            .map_err(ManifestError::Invalid)?,
         issue_keys: parse_issue_keys(obj.get("issueKeys"), &link_hosts)?,
         link_hosts,
     })
@@ -771,6 +778,10 @@ pub struct TrustSummary {
     /// The actions its views' page headers offer, in view order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionSummary>,
+    /// The item fields it declares for automations, `<name>: <type>`,
+    /// sorted by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
     /// For a launched source: the files it runs, by content (changed ones
     /// first against what was kept when it was last trusted). Empty for an
     /// attached source.
@@ -832,6 +843,8 @@ pub struct SourceContent {
     pub notices: bool,
     #[serde(default)]
     pub issue_keys: Option<IssueKeysSummary>,
+    #[serde(default)]
+    pub fields: Vec<String>,
     /// How it was held ([`super::guard::Hold::tag`]), with its trust folder.
     #[serde(default)]
     pub hold: Option<String>,
@@ -849,6 +862,7 @@ impl SourceContent {
             owner_updates: t.owner_updates,
             notices: t.notices,
             issue_keys: t.issue_keys.clone(),
+            fields: t.fields.clone(),
             hold: t.hold.as_ref().map(|h| h.tag.clone()),
         }
     }
@@ -989,7 +1003,8 @@ fn sorted_item_actions(manifest: &Manifest) -> Vec<&ItemAction> {
 /// `"itemActions":[…sorted by id]` after `views` when the source offers
 /// any, then `"ownerUpdates":"<path>"` when it asks to be sent owner rows,
 /// then `"issueKeys":{"pattern":…,"url":…}` when it links issue keys,
-/// then `"notices"` and `"writes"` (see [`super::writes::canonical_writes`])
+/// then `"notices"` and `"writes"` (see [`super::writes::canonical_writes`]),
+/// then `"fields":{"<name>":"<type>",…}` when it declares item fields
 /// (each left out otherwise, so a source without them keeps the hash it was
 /// trusted under). Built by hand rather than through a map so the key order
 /// cannot depend on how `serde_json` was compiled.
@@ -1053,8 +1068,16 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
     // it, or sending it through another broker service asks again. Left out
     // when it declares none, so every hash trusted before keeps its form.
     let writes = super::writes::canonical_writes(&manifest.writes);
+    // What automations may route on, and what counts as spend: declaring a
+    // field, changing its type or dropping it asks again. Left out when it
+    // declares none, so every hash trusted before keeps its form.
+    let fields = if manifest.fields.is_empty() {
+        String::new()
+    } else {
+        format!(",\"fields\":{}", manifest.fields.canonical_json())
+    };
     format!(
-        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}{}{}}}",
+        "{{\"id\":{},\"linkHosts\":{},\"roots\":{},\"views\":{}{}{}{}{}{}{}}}",
         Value::String(manifest.id.clone()),
         list(&hosts),
         list(&roots),
@@ -1063,7 +1086,8 @@ pub fn canonical_trust_json(manifest: &Manifest) -> String {
         owner_updates,
         issue_keys,
         notices,
-        writes
+        writes,
+        fields
     )
 }
 
@@ -1151,6 +1175,7 @@ pub fn trust_summary(manifest: &Manifest) -> TrustSummary {
             })
             .chain(super::writes::summaries(&manifest.writes))
             .collect(),
+        fields: manifest.fields.lines(),
         files: Vec::new(),
         hold: None,
         previous: crate::trust_prompt::Previous::First,
@@ -1685,8 +1710,10 @@ mod tests {
     #[test]
     fn the_trust_hash_covers_id_hosts_roots_and_view_names_in_canonical_form() {
         let mut m = fixture();
-        // Issue keys have their own test; this one is about the base form.
+        // Issue keys and fields have their own tests; this one is about the
+        // base form.
         m.issue_keys = None;
+        m.fields = Default::default();
         assert_eq!(
             canonical_trust_json(&m),
             r#"{"id":"fixture","linkHosts":["dev.example.test","registry.example"],"roots":["/srv/example"],"views":["attention","environment","prs","work"]}"#
@@ -2115,5 +2142,72 @@ mod tests {
             Some("Create a workspace for {key} — {title}")
         );
         assert_eq!(start.sources, ["fixture"]);
+    }
+
+    #[test]
+    fn declaring_or_changing_a_source_field_asks_for_trust_again() {
+        let base = json!({
+            "contract": 1,
+            "source": {"id": "tracker", "label": "Tracker", "version": "1"},
+            "views": {"work": {"list": "/w"}}
+        });
+        let with = |fields: Value| {
+            let mut v = base.clone();
+            v["fields"] = fields;
+            parse_manifest(&v)
+        };
+        let plain = parse_manifest(&base).unwrap();
+        // Declaring none keeps the form every hash was trusted under.
+        assert!(!canonical_trust_json(&plain).contains("fields"));
+        assert_eq!(
+            trust_hash(&with(json!({})).unwrap()),
+            trust_hash(&plain),
+            "an empty declaration is none"
+        );
+        let declared =
+            with(json!({"stage": {"type": "text"}, "spent": {"type": "spend"}})).unwrap();
+        let hash = trust_hash(&declared);
+        assert_ne!(hash, trust_hash(&plain), "declaring a field asks again");
+        assert!(canonical_trust_json(&declared)
+            .ends_with(r#","fields":{"spent":"spend","stage":"text"}}"#));
+        // The order they are written in is not a change, nor a key the
+        // declaration does not use yet.
+        assert_eq!(
+            trust_hash(
+                &with(json!({"spent": {"type": "spend"}, "stage": {"type": "text", "about": "x"}}))
+                    .unwrap()
+            ),
+            hash
+        );
+        // Another field, another type, a dropped field: each asks again.
+        for changed in [
+            json!({"stage": {"type": "text"}, "spent": {"type": "spend"}, "holder": {"type": "text"}}),
+            json!({"stage": {"type": "list"}, "spent": {"type": "spend"}}),
+            json!({"stage": {"type": "text"}, "spent": {"type": "number"}}),
+            json!({"stage": {"type": "text"}}),
+        ] {
+            assert_ne!(
+                trust_hash(&with(changed.clone()).unwrap()),
+                hash,
+                "{changed}"
+            );
+        }
+        // The prompt lists what is declared.
+        assert_eq!(
+            trust_summary(&declared).fields,
+            ["spent: spend", "stage: text"]
+        );
+        assert!(trust_summary(&plain).fields.is_empty());
+        // A declaration the app cannot read makes the manifest unusable.
+        for bad in [
+            json!({"Stage": {"type": "text"}}),
+            json!({"stage": {"type": "date"}}),
+            json!(["stage"]),
+        ] {
+            assert!(
+                matches!(with(bad.clone()), Err(ManifestError::Invalid(_))),
+                "{bad}"
+            );
+        }
     }
 }

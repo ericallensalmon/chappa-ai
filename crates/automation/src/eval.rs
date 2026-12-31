@@ -197,11 +197,19 @@ pub struct Resolution {
 }
 
 /// The first entry for `trigger` whose conditions hold, with its index.
+/// An automation bound to a source (`source:`) takes only that source's
+/// items: its `source.<field>` facts mean what that source declared, and
+/// another source's fields of the same name could mean something else.
 pub fn entry_for<'a>(
     a: &'a Automation,
     trigger: Trigger,
     facts: &Facts,
 ) -> Option<(usize, &'a Entry)> {
+    if let Some(bound) = &a.source {
+        if !matches!(facts.get("item.source"), Some(FactValue::Text(s)) if s == bound) {
+            return None;
+        }
+    }
     a.entry
         .iter()
         .enumerate()

@@ -342,6 +342,7 @@ fn start(engine: &Engine, text: &str) -> String {
             item: item(),
             facts,
             linked_run: None,
+            from_source: Default::default(),
         })
         .unwrap()
 }
@@ -782,6 +783,7 @@ fn an_automation_that_is_not_approved_starts_no_run_and_a_withdrawn_approval_sto
             item: item(),
             facts: Facts::new(),
             linked_run: None,
+            from_source: Default::default(),
         })
         .unwrap_err();
     assert!(matches!(err, CoordError::Forbidden(_)), "{err:?}");
@@ -905,6 +907,7 @@ fn the_apps_own_parts_approve_nothing_so_no_run_starts() {
                 item: item(),
                 facts: Facts::new(),
                 linked_run: None,
+                from_source: Default::default(),
             })
             .unwrap_err();
         assert!(matches!(err, CoordError::Forbidden(_)), "{err:?}");

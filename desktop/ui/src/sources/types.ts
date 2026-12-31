@@ -63,6 +63,8 @@ export interface WorkItem {
    *  automation runs once per item version; without one, the app
    *  fingerprints the title, type, status, labels and last-touched time. */
   version?: string | null;
+  /** Values of the item fields the manifest declares, for automations. */
+  fields?: FieldValues;
   title: string | null;
   type?: string | null;
   status: { label: string; category?: "todo" | "doing" | "done" | null } | null;
@@ -162,6 +164,8 @@ export interface Pr {
    *  automation runs once per PR version; without one, the app
    *  fingerprints the title, state, branches and last-touched time. */
   version?: string | null;
+  /** Values of the item fields the manifest declares, for automations. */
+  fields?: FieldValues;
   url: string;
   title: string;
   author: Person;
@@ -645,7 +649,24 @@ export interface Manifest {
    *  the source's `needs` as `service:<name>`) its forge call goes through;
    *  the app refuses one that names none. Part of what the user trusts. */
   writes?: WriteEndpoint[];
+  /** Item fields automations may route on, as `source.<name>`: a name of
+   *  a lowercase letter then lowercase letters, digits and `_` (at most
+   *  32), at most 32 fields, at most one `spend`. A bad declaration makes
+   *  the manifest unusable. Part of what the user trusts. */
+  fields?: Record<string, { type: FieldType }>;
 }
+
+/** What a declared field holds: text (at most 256 bytes), a whole number
+ *  (not negative), true/false, a list of at most 32 texts of at most 64
+ *  bytes, or spend (US dollars the item's work elsewhere has cost so far,
+ *  counted against the person's daily automation spend). */
+export type FieldType = "text" | "number" | "flag" | "list" | "spend";
+
+/** A row's field values, one record each. A value of the wrong type or over
+ *  its cap is dropped (and noted on the automation run); an undeclared
+ *  field is ignored. Keys beside `value` are reserved for what is said
+ *  about a value later. */
+export type FieldValues = Record<string, { value: unknown } | null>;
 
 /** The forge writes the app knows. */
 export type WriteOp = "open-pr" | "review-comments" | "reply";

@@ -2412,6 +2412,10 @@ export interface SourceTrustDto {
   issueKeys?: { pattern: string; url: string; host: string };
   /** The actions its views' page headers offer. */
   actions?: SourceActionSummaryDto[];
+  /** The item fields it declares for automations, each `name: type`
+   *  (`text`, `number`, `flag`, `list` or `spend`). Absent when it
+   *  declares none. */
+  fields?: string[];
   /** For a launched source, the files it runs by content (changed ones
    *  first). Absent for an attached source. */
   files?: FilesSummaryDto[];
@@ -2472,6 +2476,7 @@ export interface SourceContentDto {
   ownerUpdates?: boolean;
   notices?: boolean;
   issueKeys?: { pattern: string; url: string; host: string } | null;
+  fields?: string[];
   hold?: string | null;
 }
 
