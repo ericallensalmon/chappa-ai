@@ -70,7 +70,7 @@ function networkLine(f: ipc.PostureFact<ipc.PostureNetwork>): CardLine {
   const label = "Network";
   if (f.state === "unknown") return unknownLine("network", label, f.why);
   if (f.value.kind === "anywhere") return { key: "network", label, tone: "unsafe", text: "anywhere", items: [] };
-  const hosts = f.value.hosts.map(visibleText);
+  const hosts = f.value.hosts.map((t) => visibleText(t));
   return {
     key: "network",
     label,
@@ -99,7 +99,7 @@ function commandsLine(f: ipc.AgentPostureDto["commands"]): CardLine {
   const label = "Runs commands without asking";
   if (f.state === "unknown") return unknownLine("commands", label, f.why);
   if (!f.value.withoutAsking) return { key: "commands", label, tone: "ok", text: "no: it asks you first", items: [] };
-  return { key: "commands", label, tone: "unsafe", text: "yes:", items: f.value.because.map(visibleText) };
+  return { key: "commands", label, tone: "unsafe", text: "yes:", items: f.value.because.map((t) => visibleText(t)) };
 }
 
 function serverText(s: ipc.PostureServer): string {
@@ -139,7 +139,7 @@ function onItsOwnLine(f: ipc.PostureFact<string[]>): CardLine {
     label,
     tone: "unsafe",
     text: "from its folder's settings (trusted for that folder):",
-    items: f.value.map(visibleText),
+    items: f.value.map((t) => visibleText(t)),
   };
 }
 
@@ -147,9 +147,9 @@ function credentialsLine(c: ipc.AgentPostureDto["credentials"]): CardLine {
   const label = "Credentials";
   const items: string[] = [];
   if (c.wholeEnvironment) items.push("everything in your own environment");
-  if (c.env.length) items.push(`the variables ${c.env.map(visibleText).join(", ")}`);
+  if (c.env.length) items.push(`the variables ${c.env.map((t) => visibleText(t)).join(", ")}`);
   if (c.broker.state === "unknown") items.push(`the credential broker's services: ${UNKNOWN} (${c.broker.why})`);
-  else if (c.broker.value.length) items.push(`through the credential broker: ${c.broker.value.map(visibleText).join(", ")}`);
+  else if (c.broker.value.length) items.push(`through the credential broker: ${c.broker.value.map((t) => visibleText(t)).join(", ")}`);
   const tone: FactTone = c.broker.state === "unknown" ? "unknown" : c.wholeEnvironment ? "unsafe" : "ok";
   return {
     key: "credentials",
@@ -309,7 +309,7 @@ export function postureWarningsSection(rows: readonly PostureWarningRow[]): Need
       id: `agent-posture:${r.warning.id}`,
       kind: "posture",
       title: `${visibleText(r.warning.toolName)} in ${visibleText(r.warning.folder)}`,
-      detail: `What it could do if hijacked changed since its last start: ${r.warning.changes.map(visibleText).join("; ")}`,
+      detail: `What it could do if hijacked changed since its last start: ${r.warning.changes.map((t) => visibleText(t)).join("; ")}`,
       badge: { text: "setup changed", tone: "warn" },
       tone: "warn",
       folded: false,
@@ -325,5 +325,5 @@ export function postureWarningsSection(rows: readonly PostureWarningRow[]): Need
 
 /** The toast for a start whose setup changed. */
 export function warningToast(w: ipc.AgentPostureWarningDto): string {
-  return `${visibleText(w.toolName)} in ${visibleText(w.folder)}: what it could do if hijacked changed since its last start (${w.changes.map(visibleText).join("; ")}). It is listed in Needs you.`;
+  return `${visibleText(w.toolName)} in ${visibleText(w.folder)}: what it could do if hijacked changed since its last start (${w.changes.map((t) => visibleText(t)).join("; ")}). It is listed in Needs you.`;
 }
