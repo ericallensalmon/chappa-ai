@@ -17,9 +17,9 @@ use app_lib::automation_runs::ItemRef;
 use app_lib::caller::{AgentGrant, Caller};
 use app_lib::coordination::{Coordination, DB_FILE};
 use automation::conformance::{
-    agent_handle, agent_record, render, replay, replay_recorded, replay_with_restarts, same_as,
-    scenarios, times_of, Answers, Decided, Engine as SuiteEngine, Fed, Feed, InMemory, LiveAgent,
-    Replay, Scenario, Seen, AGENT_TOOL_NAME, START,
+    agent_handle, agent_record, render, replay, replay_limits_with_restarts, replay_recorded,
+    replay_with_restarts, same_as, scenarios, times_of, Answers, Decided, Engine as SuiteEngine,
+    Fed, Feed, InMemory, LiveAgent, Replay, Scenario, Seen, AGENT_TOOL_NAME, START,
 };
 use automation::level::Level;
 use automation::machine::{EnvAnswer, PersonAction, Transition};
@@ -604,4 +604,55 @@ fn every_scenario_holds_its_invariants_across_restarts_on_the_app_engine() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
     assert!(cases >= 100, "{cases} restarts");
+}
+
+/// The visit and round limits with the app stopping as a crash would at
+/// every point near each limit and starting again: the run never writes
+/// more visits or rounds than the limit and ends parked at it, on both
+/// engines, and the app decides every case as the suite's own engine does.
+#[test]
+fn the_limits_hold_across_restarts_at_their_boundary_on_both_engines() {
+    let mut failed = Vec::new();
+    let mut scenarios_run = 0;
+    for s in &scenarios() {
+        let mut ours = || Box::new(InMemory::new()) as Box<dyn SuiteEngine>;
+        let mut app = || Box::new(AppEngine::new()) as Box<dyn SuiteEngine>;
+        let want = match replay_limits_with_restarts(s, &mut ours) {
+            Ok(c) => c,
+            Err(e) => {
+                failed.push(format!("in memory: {e}"));
+                continue;
+            }
+        };
+        if want.is_empty() {
+            continue;
+        }
+        scenarios_run += 1;
+        let got = match replay_limits_with_restarts(s, &mut app) {
+            Ok(c) => c,
+            Err(e) => {
+                failed.push(format!("app: {e}"));
+                continue;
+            }
+        };
+        if want.len() != got.len() {
+            failed.push(format!(
+                "{}: {} restarts against {}",
+                s.name,
+                got.len(),
+                want.len()
+            ));
+            continue;
+        }
+        for (w, g) in want.iter().zip(&got) {
+            let name = format!("{} step {} crash at {}", s.name, g.step, g.point);
+            if (w.step, w.point) != (g.step, g.point) {
+                failed.push(format!("{name}: against step {} point {}", w.step, w.point));
+            } else if let Err(e) = same_as(&name, &w.fed, &g.fed) {
+                failed.push(e);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+    assert_eq!(scenarios_run, 2, "the visit and round limits");
 }

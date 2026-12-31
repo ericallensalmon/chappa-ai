@@ -1728,6 +1728,10 @@ every_scenario_holds_its_invariants_across_restarts_on_the_app_engine
 an_agent_launched_but_never_bound_is_stopped_before_its_visit_is_tried_again
 the_app_engine_stamps_every_write_at_the_suites_times
 the_dry_run_stops_where_the_engine_parks_a_long_loop
+# Near the visit and round limits, a restart at any point (a visit
+# interrupted there and tried again) never lets a run write more visits or
+# rounds than its limit, and the run still ends parked at it.
+the_limits_hold_across_restarts_at_their_boundary_on_both_engines
 
 [ui]
 # The automation diagram (what a person reads before approving an

@@ -448,13 +448,29 @@ pub fn same_as(name: &str, a: &[Fed], b: &[Fed]) -> Result<(), String> {
 
 // ---- restarts ---------------------------------------------------------------------
 
-/// Scenarios with more steps than this are not replayed with restarts:
-/// they repeat one loop many times (the visit and round limits), and each
-/// turn of it is a point a shorter scenario restarts at already.
+/// Scenarios with more steps than this are not replayed with a restart at
+/// every step: they repeat one loop up to a limit (the visit and round
+/// limits), and each turn of it before the end is a point a shorter
+/// scenario restarts at already. Their end is replayed with restarts by
+/// [`replay_limits_with_restarts`].
 pub const RESTART_STEPS: usize = 40;
+
+/// How many of a long scenario's last steps are replayed with a restart at
+/// each of their points. The boundary is where a restart could let a run
+/// slip past its limit: a visit interrupted there is tried again, and the
+/// retry must count toward the limit as any visit does. Nine steps take in
+/// at least the three before the step that reaches the limit, that step,
+/// and the step after it where the run is parked or refused: for the visit
+/// limit the park and the eight steps before it (nearly three turns of
+/// its loop, three steps each); for the round limit the three steps before the last round's
+/// failure, that failure, and the rest of the round up to the refusal.
+pub const LIMIT_WINDOW: usize = 9;
 
 /// Ticks a run gets after a restart to settle.
 const SETTLE: usize = 12;
+
+/// Feeds a run gets after a restart near its limit to reach its end.
+const DRIVE: usize = 40;
 
 /// One restart a replay went through: at which step (from 1) and point,
 /// and what the engine did from that step on (the crashed step, the
@@ -480,46 +496,148 @@ pub fn replay_with_restarts(
     if s.steps.len() > RESTART_STEPS || level_refusal(s, &*make())?.is_some() {
         return Ok(cases);
     }
-    for (i, step) in s.steps.iter().enumerate() {
-        if matches!(step.feed, Feed::Restart | Feed::Clock(_)) || step.crash.is_some() {
-            continue;
-        }
+    for i in 0..s.steps.len() {
         for point in 1.. {
-            let mut engine = make();
-            engine.start(s)?;
-            let mut answers = s.answers.clone();
-            for (k, before) in s.steps[..i].iter().enumerate() {
-                run_step(s, k, before, &mut *engine, &mut answers)?;
+            match restart_case(s, make, i, point, false)? {
+                Some((case, _)) => cases.push(case),
+                None => break,
             }
-            if let Some(f) = step.set {
-                f(&mut answers);
-            }
-            let at = |e: String| format!("{} step {} crash at {point}: {e}", s.name, i + 1);
-            engine.crash_at(Some(point));
-            let fed = engine.feed(&step.feed, &answers);
-            engine.crash_at(None);
-            let fed = fed.map_err(at)?;
-            if !fed.crashed {
-                break;
-            }
-            let mut seen = vec![fed, engine.feed(&Feed::Restart, &answers).map_err(at)?];
-            for _ in 0..SETTLE {
-                let tick = engine.feed(&Feed::Tick, &answers).map_err(at)?;
-                let moved = tick.moved == Some(true);
-                seen.push(tick);
-                if !moved {
-                    break;
-                }
-            }
-            invariants(&engine.seen().map_err(at)?).map_err(at)?;
-            cases.push(RestartCase {
-                step: i + 1,
-                point,
-                fed: seen,
-            });
         }
     }
     Ok(cases)
+}
+
+/// The end of every scenario too long for [`replay_with_restarts`], with a
+/// restart at each point of its last [`LIMIT_WINDOW`] steps. After the
+/// restart the run is driven to its end (ticks, and a pass for each
+/// script it starts); it must then hold the [`invariants`], have written
+/// no more visits than [`machine::VISIT_LIMIT`] and no more failed rounds
+/// of checks per step than [`machine::MAX_CI_ROUNDS`], and end as the
+/// replay without a restart ends: parked, for the same reason.
+pub fn replay_limits_with_restarts(
+    s: &Scenario,
+    make: &mut dyn FnMut() -> Box<dyn Engine>,
+) -> Result<Vec<RestartCase>, String> {
+    let mut cases = Vec::new();
+    if s.steps.len() <= RESTART_STEPS || level_refusal(s, &*make())?.is_some() {
+        return Ok(cases);
+    }
+    let mut plain = make();
+    replay(s, &mut *plain)?;
+    let want = plain.seen()?.journal.run;
+    if want.state != RunState::Parked {
+        return Err(format!("{}: ends {:?}, not parked", s.name, want.state));
+    }
+    for i in s.steps.len() - LIMIT_WINDOW..s.steps.len() {
+        for point in 1.. {
+            let Some((case, seen)) = restart_case(s, make, i, point, true)? else {
+                break;
+            };
+            let at = format!("{} step {} crash at {point}", s.name, i + 1);
+            let run = &seen.journal.run;
+            if (run.state, &run.reason) != (want.state, &want.reason) {
+                return Err(format!(
+                    "{at}: ends {:?} ({:?}), not {:?} ({:?})",
+                    run.state, run.reason, want.state, want.reason
+                ));
+            }
+            within_limits(&seen.journal).map_err(|e| format!("{at}: {e}"))?;
+            cases.push(case);
+        }
+    }
+    Ok(cases)
+}
+
+/// No more visits than the visit limit, and no more failed rounds of
+/// checks for one step than the round limit.
+fn within_limits(j: &Journal) -> Result<(), String> {
+    if j.visits.len() > machine::VISIT_LIMIT {
+        return Err(format!(
+            "{} visits written, over the limit of {}",
+            j.visits.len(),
+            machine::VISIT_LIMIT
+        ));
+    }
+    let mut rounds: BTreeMap<&str, usize> = BTreeMap::new();
+    for v in j.visits.iter().filter(|v| machine::is_ci_failure(v)) {
+        *rounds.entry(v.step.as_str()).or_default() += 1;
+    }
+    for (step, n) in rounds {
+        if n > machine::MAX_CI_ROUNDS {
+            return Err(format!(
+                "{n} failed rounds of checks at {step}, over the limit of {}",
+                machine::MAX_CI_ROUNDS
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Step `i` of `s` with the engine stopping at its `point`th point and
+/// starting again; `None` when the step went by without reaching it. Then
+/// a few ticks to settle, or, with `drive`, feeds until the run is at
+/// rest. The engine must hold the [`invariants`] afterwards.
+fn restart_case(
+    s: &Scenario,
+    make: &mut dyn FnMut() -> Box<dyn Engine>,
+    i: usize,
+    point: usize,
+    drive: bool,
+) -> Result<Option<(RestartCase, Seen)>, String> {
+    let step = &s.steps[i];
+    if matches!(step.feed, Feed::Restart | Feed::Clock(_)) || step.crash.is_some() {
+        return Ok(None);
+    }
+    let mut engine = make();
+    engine.start(s)?;
+    let mut answers = s.answers.clone();
+    for (k, before) in s.steps[..i].iter().enumerate() {
+        run_step(s, k, before, &mut *engine, &mut answers)?;
+    }
+    if let Some(f) = step.set {
+        f(&mut answers);
+    }
+    let at = |e: String| format!("{} step {} crash at {point}: {e}", s.name, i + 1);
+    engine.crash_at(Some(point));
+    let fed = engine.feed(&step.feed, &answers);
+    engine.crash_at(None);
+    let fed = fed.map_err(at)?;
+    if !fed.crashed {
+        return Ok(None);
+    }
+    let mut seen = vec![fed, engine.feed(&Feed::Restart, &answers).map_err(at)?];
+    let rounds = if drive { DRIVE } else { SETTLE };
+    for _ in 0..rounds {
+        let tick = engine.feed(&Feed::Tick, &answers).map_err(at)?;
+        let moved = tick.moved == Some(true);
+        seen.push(tick);
+        if moved {
+            continue;
+        }
+        if !drive || !waits_on_a_script(&engine.seen().map_err(at)?.journal) {
+            break;
+        }
+        let pass = Feed::Script(ScriptOutcome::Done(crate::report::Outcome::Pass));
+        seen.push(engine.feed(&pass, &answers).map_err(at)?);
+    }
+    let found = engine.seen().map_err(at)?;
+    invariants(&found).map_err(at)?;
+    Ok(Some((
+        RestartCase {
+            step: i + 1,
+            point,
+            fed: seen,
+        },
+        found,
+    )))
+}
+
+/// The run's latest visit is a script step that started and has no outcome.
+fn waits_on_a_script(j: &Journal) -> bool {
+    j.run.state.is_live()
+        && j.visits.last().is_some_and(|v| {
+            v.state == VisitState::Started && v.kind == crate::model::StepKind::Script.as_str()
+        })
 }
 
 /// What must hold whenever an engine is at rest: every agent that runs is
