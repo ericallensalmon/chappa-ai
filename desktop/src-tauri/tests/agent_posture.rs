@@ -3,13 +3,12 @@
 //! the app's own state. Building it touches nothing else, and a setup whose
 //! posture changes between two starts warns once.
 
-use std::path::Path;
-
 use app_lib::agent_tools::{AgentTool, Runtime, ToolType, WorktreeAccess};
 use app_lib::posture::{self, Gathered};
 use stack_core::agent_autorun::AutorunSet;
 
-fn write(dir: &Path, rel: &str, text: &str) {
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn write(dir: &std::path::Path, rel: &str, text: &str) {
     let path = dir.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
