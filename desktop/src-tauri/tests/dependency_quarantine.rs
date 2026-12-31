@@ -437,3 +437,23 @@ fn keeping_dependency_instruction_files_needs_the_key() {
         .unwrap();
     assert!(!dq::keep_for(&root));
 }
+
+/// At start the app removes quarantine folders older than the retention
+/// (as long as drafts are kept) and keeps newer ones.
+#[test]
+fn quarantine_folders_past_the_retention_are_removed_at_start() {
+    assert_eq!(
+        dq::QUARANTINE_KEEP.as_millis(),
+        app_lib::automation_runs::DRAFT_KEEP_MS as u128
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("quarantine");
+    write(&root, "run-r1/node_modules/a/AGENTS.md", "x\n");
+    let q = Quarantine::new(root.clone(), Coordination::in_memory().unwrap(), None);
+    let now = std::time::SystemTime::now();
+    let day = Duration::from_secs(24 * 60 * 60);
+    assert!(q.prune(now + 29 * day).is_empty());
+    assert!(on_disk(&root, "run-r1/node_modules/a/AGENTS.md"));
+    assert_eq!(q.prune(now + 31 * day), ["run-r1"]);
+    assert!(!on_disk(&root, "run-r1"));
+}

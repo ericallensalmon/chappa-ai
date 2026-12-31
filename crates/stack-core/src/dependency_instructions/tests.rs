@@ -336,3 +336,99 @@ fn an_update_lists_the_instruction_files_it_changed_per_package() {
         ]
     );
 }
+
+/// A `SKILL.md` a package ships is moved wherever it sits in the dependency
+/// folder, not only under a tool's folder, and a folder that is the skill's
+/// own goes with it. A package's code beside a skill at its root stays, and
+/// the folder's own skills outside dependency folders are not touched (the
+/// folder's trust is unchanged by this).
+#[test]
+fn a_skill_anywhere_in_a_dependency_folder_is_quarantined_with_its_own_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = tmp.path().join("wt");
+    let q = tmp.path().join("q");
+    let package_code = [
+        "node_modules/pkg/package.json",
+        "node_modules/pkg/index.js",
+        "node_modules/other/package.json",
+        "node_modules/nested/lib/package.json",
+        "node_modules/nested/lib/main.js",
+    ];
+    let skill = [
+        // The package's root: only the skill file.
+        "node_modules/pkg/SKILL.md",
+        // A skill's own folder, with what it holds.
+        "node_modules/pkg/skills/review/SKILL.md",
+        "node_modules/pkg/skills/review/notes.md",
+        "node_modules/pkg/skills/review/scripts/run.sh",
+        // Any case of the name.
+        "node_modules/other/docs/Skill.md",
+        "node_modules/other/docs/guide.md",
+        // A package of its own inside: only the skill file.
+        "node_modules/nested/lib/skill.md",
+    ];
+    let own = ["src/skills/x/SKILL.md", "src/skills/x/notes.md", "SKILL.md"];
+    for rel in package_code.iter().chain(&skill).chain(&own) {
+        write(&wt, rel, "text\n");
+    }
+    for rel in own {
+        assert!(
+            !agent_autorun::is_agent_file_path(rel),
+            "{rel}: the folder's own trust list changed"
+        );
+    }
+    let s = sweep(&wt, &q, false, &[]);
+    assert!(s.is_clean(), "{:?}", s.problems);
+    let mut got = paths(&s);
+    got.sort();
+    let mut want = skill.to_vec();
+    want.sort();
+    assert_eq!(got, want);
+    for rel in skill {
+        assert!(!on_disk(&wt, rel), "{rel} is still in the worktree");
+        assert!(on_disk(&q, rel), "{rel} is not in the quarantine");
+    }
+    for rel in package_code.iter().chain(&own) {
+        assert!(on_disk(&wt, rel), "{rel} was moved");
+    }
+    let review = s
+        .files
+        .iter()
+        .find(|f| f.path == "node_modules/pkg/skills/review/scripts/run.sh")
+        .unwrap();
+    assert_eq!(review.package, "node_modules/pkg");
+    assert_eq!(review.sha256, sha("text\n"));
+}
+
+/// Quarantine folders whose newest file is older than the retention are
+/// removed; newer ones, and files beside them, are kept.
+#[test]
+fn quarantine_folders_older_than_the_retention_are_pruned() {
+    use std::time::{Duration, SystemTime};
+    let tmp = tempfile::tempdir().unwrap();
+    let q = tmp.path().join("q");
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_900_000_000);
+    let day = Duration::from_secs(24 * 60 * 60);
+    let keep = 30 * day;
+    let at = |rel: &str, when: SystemTime| {
+        write(&q, rel, "x\n");
+        let f = fs::File::options().write(true).open(q.join(rel)).unwrap();
+        f.set_modified(when).unwrap();
+    };
+    at("run-old/node_modules/a/AGENTS.md", now - 31 * day);
+    // An old folder with one recent file is still in use.
+    at("run-mixed/node_modules/a/AGENTS.md", now - 40 * day);
+    at("run-mixed/node_modules/b/AGENTS.md", now - day);
+    at("agent-new/vendor/x/CLAUDE.md", now - 29 * day);
+    at("loose-file", now - 90 * day);
+    let removed = prune_quarantine(&q, now, keep);
+    assert_eq!(removed, ["run-old"]);
+    assert!(!on_disk(&q, "run-old"));
+    assert!(on_disk(&q, "run-mixed/node_modules/a/AGENTS.md"));
+    assert!(on_disk(&q, "agent-new/vendor/x/CLAUDE.md"));
+    assert!(on_disk(&q, "loose-file"));
+    // Later, the rest is old too; a missing quarantine is no error.
+    let removed = prune_quarantine(&q, now + 31 * day, keep);
+    assert_eq!(removed, ["agent-new", "run-mixed"]);
+    assert!(prune_quarantine(&tmp.path().join("none"), now, keep).is_empty());
+}

@@ -23,6 +23,10 @@
 //!   agent files trust reads: instruction files, agent settings and server
 //!   files, and every file under the tools' folders such as
 //!   `.claude/skills`);
+//! - **and skills anywhere in them**: a [`DEPENDENCY_SKILL_FILES`] file
+//!   (`SKILL.md`) at any depth of a dependency folder, and with it every
+//!   file of the folder it sits in when that folder is the skill's own (below
+//!   the package's root, not a package itself);
 //! - **not** a file the repository tracks: a vendored package committed to
 //!   the repository is the folder's own content, covered by its trust, and
 //!   moving it would show up as a deletion in the agent's change.
@@ -242,6 +246,42 @@ pub const DEPENDENCY_DIRS: &[DependencyDir] = &[
     },
 ];
 
+/// File names (any case) that make a skill inside a dependency folder,
+/// wherever they sit in it, not only under a tool's own folder.
+///
+/// A package's skill does not have to sit under `.claude/skills` to be
+/// offered to an agent or read by one: tools and plugins pick up a
+/// `SKILL.md` from wherever a package ships it, and an agent browsing the
+/// package reads it as instructions. Packages do not need them to work. This
+/// list is for dependency folders only: it does not widen what the folder's
+/// own agent files trust ([`agent_autorun`]) covers, since a `SKILL.md` in
+/// the folder's own code is the person's to review.
+pub const DEPENDENCY_SKILL_FILES: &[&str] = &["SKILL.md"];
+
+/// Files that make a folder a package (or a package's root) of its own. A
+/// folder holding a skill file and one of these is a package with a skill
+/// in it, not a skill: only the skill file moves, the package's code stays.
+pub const PACKAGE_MANIFESTS: &[&str] = &[
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "go.mod",
+    "composer.json",
+    "Gemfile",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "mix.exs",
+    "pubspec.yaml",
+];
+
+/// Whether `name` is a skill file of [`DEPENDENCY_SKILL_FILES`].
+pub fn is_dependency_skill_file(name: &str) -> bool {
+    DEPENDENCY_SKILL_FILES.iter().any(|f| eq(f, name))
+}
+
 /// How deep below the worktree [`find`] goes. Deeper folders are reported
 /// as not looked at.
 pub const MAX_DEPTH: usize = 64;
@@ -364,9 +404,25 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    /// Whether a file or link at `child_rel` (named `child`) inside a
+    /// dependency folder counts; in a skill's own folder everything does.
+    fn counts(&self, child_rel: &str, child: &str, skill: bool) -> bool {
+        (skill || agent_autorun::is_agent_file_path(child_rel) || is_dependency_skill_file(child))
+            && !(self.tracked)(child_rel)
+    }
+
     /// Walk `dir` (`rel` below the worktree, named `name`); `dep` is the
-    /// innermost dependency folder it is in.
-    fn dir(&mut self, dir: &Path, rel: &str, name: &str, dep: Option<&str>, depth: usize) {
+    /// innermost dependency folder it is in; `skill` when `dir` is (inside)
+    /// a skill's own folder, where every file is the skill's.
+    fn dir(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        name: &str,
+        dep: Option<&str>,
+        depth: usize,
+        skill: bool,
+    ) {
         if depth > MAX_DEPTH {
             self.problems.push(format!(
                 "{rel}: deeper than {MAX_DEPTH} folders, not looked at"
@@ -395,6 +451,21 @@ impl Walk<'_> {
             }
         }
         children.sort_by(|a, b| a.0.cmp(&b.0));
+        // A folder below a package's root that holds a skill file and is not
+        // a package or dependency folder itself is the skill's own folder:
+        // its other files (scripts, references) are the skill's too.
+        let skill = skill
+            || dep.is_some_and(|dep| {
+                rel != dep
+                    && children
+                        .iter()
+                        .any(|(n, t)| !t.is_dir() && is_dependency_skill_file(n))
+                    && rel != package_of(dep, &format!("{rel}/x"))
+                    && !children.iter().any(|(n, t)| {
+                        (!t.is_dir() && PACKAGE_MANIFESTS.iter().any(|m| eq(m, n)))
+                            || (t.is_dir() && is_dependency_dir(dir, name, n))
+                    })
+            });
         for (child, ty) in children {
             let child_rel = if rel.is_empty() {
                 child.clone()
@@ -412,8 +483,7 @@ impl Walk<'_> {
                 // instruction file inside a dependency folder is itself
                 // what an agent would open.
                 if let Some(dep) = dep {
-                    if agent_autorun::is_agent_file_path(&child_rel) && !(self.tracked)(&child_rel)
-                    {
+                    if self.counts(&child_rel, &child, skill) {
                         let link = fs::read_link(&path)
                             .map(|t| t.to_string_lossy().into_owned())
                             .unwrap_or_default();
@@ -432,11 +502,18 @@ impl Walk<'_> {
                 } else {
                     dep.map(str::to_owned)
                 };
-                self.dir(&path, &child_rel, &child, inner.as_deref(), depth + 1);
+                self.dir(
+                    &path,
+                    &child_rel,
+                    &child,
+                    inner.as_deref(),
+                    depth + 1,
+                    skill,
+                );
                 continue;
             }
             if let Some(dep) = dep {
-                if agent_autorun::is_agent_file_path(&child_rel) && !(self.tracked)(&child_rel) {
+                if self.counts(&child_rel, &child, skill) {
                     self.found.push(Found {
                         package: package_of(dep, &child_rel),
                         path: child_rel,
@@ -470,7 +547,7 @@ pub fn find(worktree: &Path, recorded: &[RecordedWorktree]) -> (Vec<Found>, Vec<
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     match fs::symlink_metadata(worktree) {
-        Ok(m) if m.is_dir() => walk.dir(worktree, "", &name, None, 0),
+        Ok(m) if m.is_dir() => walk.dir(worktree, "", &name, None, 0, false),
         Ok(_) => walk
             .problems
             .push(format!("{} is not a folder", worktree.display())),
@@ -711,6 +788,61 @@ pub fn sweep(
         out.files.push(entry);
     }
     out
+}
+
+// ---- retention --------------------------------------------------------------------
+
+/// The newest modified time of anything in `dir` (links not followed), or
+/// `None` when nothing in it can be read.
+fn newest_in(dir: &Path, depth: usize) -> Option<std::time::SystemTime> {
+    let mut newest = fs::symlink_metadata(dir).and_then(|m| m.modified()).ok();
+    if depth > MAX_DEPTH {
+        return newest;
+    }
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        let at = if meta.is_dir() {
+            newest_in(&entry.path(), depth + 1)
+        } else {
+            meta.modified().ok()
+        };
+        newest = newest.max(at);
+    }
+    newest
+}
+
+/// Remove each folder directly in `quarantine` whose newest file is older
+/// than `keep` at `now`, answering the names removed (sorted). Files directly
+/// in it and folders whose age cannot be read are left. A run's quarantine
+/// is evidence for a while, not forever.
+pub fn prune_quarantine(
+    quarantine: &Path,
+    now: std::time::SystemTime,
+    keep: std::time::Duration,
+) -> Vec<String> {
+    let Some(cutoff) = now.checked_sub(keep) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(quarantine) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = entry
+            .file_type()
+            .is_ok_and(|t| t.is_dir() && !t.is_symlink());
+        if !is_dir {
+            continue;
+        }
+        if newest_in(&path, 0).is_some_and(|t| t < cutoff) && fs::remove_dir_all(&path).is_ok() {
+            removed.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    removed.sort();
+    removed
 }
 
 // ---- per package, for a dependency update's listing ------------------------------

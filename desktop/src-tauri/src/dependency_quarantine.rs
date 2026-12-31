@@ -65,6 +65,11 @@ pub const PROBLEM: &str = "dependency-instruction-sweep-problem";
 pub const ACTOR: &str = "app";
 /// How often a contained agent's worktree is swept while it runs.
 pub const WATCH_EVERY: Duration = Duration::from_secs(5);
+/// How long a run's or agent's quarantine folder is kept after its newest
+/// file: as long as a posted or discarded draft, long enough to look into
+/// what an install brought along, not kept forever.
+pub const QUARANTINE_KEEP: Duration =
+    Duration::from_millis(crate::automation_runs::DRAFT_KEEP_MS as u64);
 
 /// Who a sweep is for: the folder its files go to and the audit's run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +235,21 @@ impl Quarantine {
             projects,
             one: Mutex::new(()),
         }
+    }
+
+    /// Remove the quarantine folders whose newest file is older than
+    /// [`QUARANTINE_KEEP`] at `now` (the app's start), answering their names.
+    pub fn prune(&self, now: std::time::SystemTime) -> Vec<String> {
+        let removed = deps::prune_quarantine(&self.root, now, QUARANTINE_KEEP);
+        if !removed.is_empty() {
+            log::info!(
+                "[quarantine] removed {} folder(s) older than {} days: {}",
+                removed.len(),
+                QUARANTINE_KEEP.as_secs() / 86_400,
+                removed.join(", ")
+            );
+        }
+        removed
     }
 
     /// Where `owner`'s files go.

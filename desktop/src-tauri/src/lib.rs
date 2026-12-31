@@ -385,13 +385,17 @@ pub fn run() {
             // dependency folders go: the app's data folder, which launched
             // agents are told to refuse. Before the engine, which sweeps
             // its runs' folders, and before any contained agent starts.
-            if let Err(err) = dependency_quarantine::install(std::sync::Arc::new(
-                dependency_quarantine::Quarantine::new(
-                    dirs.data.join(dependency_quarantine::QUARANTINE_SUBDIR),
-                    app.state::<Coordination>().inner().clone(),
-                    Some(app.state::<Projects>().inner().clone()),
-                ),
-            )) {
+            let quarantine = std::sync::Arc::new(dependency_quarantine::Quarantine::new(
+                dirs.data.join(dependency_quarantine::QUARANTINE_SUBDIR),
+                app.state::<Coordination>().inner().clone(),
+                Some(app.state::<Projects>().inner().clone()),
+            ));
+            // Old quarantine folders go at start, off the setup thread.
+            {
+                let q = quarantine.clone();
+                std::thread::spawn(move || q.prune(std::time::SystemTime::now()));
+            }
+            if let Err(err) = dependency_quarantine::install(quarantine) {
                 log::error!("[quarantine] {err}");
             }
             automation_engine::install_app(app.handle());
