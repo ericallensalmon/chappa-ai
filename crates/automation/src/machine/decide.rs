@@ -11,12 +11,12 @@ use crate::report::{Finding, FindingKind, FindingStatus, Outcome, StepReport};
 
 use super::{
     dollars, explain, is_ci_failure, kind_of, label_of, minutes, model_word_refusal, next_visit_no,
-    parse_definition, review, run_active_ms, run_spent, set_fact, Action, Admit, AdmitQuestion,
-    Answer, AuditEntry, Budgets, Checks, Ctx, Effect, EnvAnswer, EnvFacts, EnvQuestion, Event,
-    Journal, LaunchSpec, Observe, PersonAction, PostedPr, Refusal, RunState, RunView,
-    ScriptOutcome, ScriptSpec, Transition, VisitState, VisitView, CI_POLL_MS, ENGINE_ACTOR,
-    GATE_ENV, GATE_REQUEST, GATE_ROUTE, GATE_STEP, MAX_ATTEMPTS, MAX_CI_ROUNDS, NO_VISIT_WAITS,
-    PERSON_ACTOR, VISIT_LIMIT,
+    parse_definition, review, run_active_ms, run_spent, set_fact, visit_limit_reached, Action,
+    Admit, AdmitQuestion, Answer, AuditEntry, Binding, Budgets, Checks, Ctx, Effect, EnvAnswer,
+    EnvFacts, EnvQuestion, Event, Journal, LaunchSpec, Observe, PersonAction, PostedPr, Refusal,
+    RunState, RunView, ScriptOutcome, ScriptSpec, Sweep, Transition, VisitState, VisitView,
+    CI_POLL_MS, ENGINE_ACTOR, GATE_ENV, GATE_REQUEST, GATE_ROUTE, GATE_STEP, INTERRUPTED,
+    MAX_ATTEMPTS, MAX_CI_ROUNDS, NO_VISIT_WAITS, PERSON_ACTOR, STOP_SWITCH, VISIT_LIMIT,
 };
 
 /// What `event` does to the run whose journal is `j`. `Err` is a journal
@@ -30,7 +30,8 @@ pub fn decide(
 ) -> Result<Transition, String> {
     let mut out = Transition::default();
     match event {
-        Event::Tick { now, wall } => tick(&mut out, j, *now, *wall, obs, ctx)?,
+        Event::Tick { now, launch_as } => tick(&mut out, j, *now, launch_as, obs, ctx)?,
+        Event::Restart { now } => restart(&mut out, j, obs, ctx, *now),
         Event::NotPrepared { visit_id, why, now } => {
             if let Some(v) = pending(j, *visit_id) {
                 let mut run = j.run.clone();
@@ -245,6 +246,19 @@ pub fn stop(j: &Journal, reason: &str, by: &str, now: i64) -> Transition {
     out
 }
 
+/// The stop switch turned on: every live run among `journals` stops as a
+/// person's stop would, the reason saying it was the switch. One sweep: its
+/// writes go in one transaction, then every agent is stopped.
+pub fn stop_switch(journals: &[Journal], now: i64) -> Sweep {
+    Sweep {
+        runs: journals
+            .iter()
+            .filter(|j| j.run.state.is_live())
+            .map(|j| (j.run.id.clone(), stop(j, STOP_SWITCH, PERSON_ACTOR, now)))
+            .collect(),
+    }
+}
+
 fn stop_into(
     out: &mut Transition,
     run: &mut RunView,
@@ -406,7 +420,7 @@ fn tick(
     out: &mut Transition,
     j: &Journal,
     now: i64,
-    wall: i64,
+    launch_as: &str,
     obs: &dyn Observe,
     ctx: &Ctx,
 ) -> Result<(), String> {
@@ -414,25 +428,173 @@ fn tick(
     let a = match parse_definition(&run) {
         Ok(a) => a,
         Err(why) => {
-            park_into(out, &mut run, &format!("not continued: {why}"), wall);
+            park_into(out, &mut run, &format!("not continued: {why}"), now);
             return Ok(());
         }
     };
     let Some(latest) = j.visits.last().cloned() else {
-        park_into(out, &mut run, "the run has no step to run", wall);
+        park_into(out, &mut run, "the run has no step to run", now);
         return Ok(());
     };
     match latest.state {
-        VisitState::Pending => begin(out, run, &a, j, latest, now, wall, obs, ctx),
+        VisitState::Pending => begin(out, run, &a, j, latest, now, launch_as, obs, ctx),
         VisitState::Started => {
-            out.watch = Some(latest.id);
+            watch(out, run, j, latest, now, obs, ctx);
             Ok(())
         }
-        VisitState::Reported => route(out, run, &a, &j.visits, latest, wall, obs, ctx),
+        VisitState::Reported => route(out, run, &a, &j.visits, latest, now, obs, ctx),
         VisitState::Routed | VisitState::Failed => {
-            park_into(out, &mut run, "the run has no next step written", wall);
+            park_into(out, &mut run, "the run has no next step written", now);
             Ok(())
         }
+    }
+}
+
+/// The agent behind visit `v`, when one still runs: the one bound to it,
+/// or, when the launch was never bound, one launched under the identity
+/// written with the visit.
+fn live_agent(v: &VisitView, obs: &dyn Observe) -> Option<Binding> {
+    match (&v.binding, &v.launched_as) {
+        (Some(b), _) => obs.bound_alive(b).then(|| b.clone()),
+        (None, Some(uuid)) => obs.running_agent(uuid).map(|process_id| Binding {
+            process_id,
+            uuid: uuid.clone(),
+        }),
+        (None, None) => None,
+    }
+}
+
+/// The watch on a started visit. A script's outcome arrives on its own;
+/// one that never comes is given up at the visit's time budget. An agent's
+/// visit fails, to be tried again, when its agent was never bound to it
+/// (an agent launched under its identity is stopped) or ended without
+/// reporting; what its agent used is written as it arrives; and once the
+/// visit, the run's spend or the run's time goes over its budget the visit
+/// fails and the agent is stopped.
+fn watch(
+    out: &mut Transition,
+    mut run: RunView,
+    j: &Journal,
+    mut v: VisitView,
+    now: i64,
+    obs: &dyn Observe,
+    ctx: &Ctx,
+) {
+    let budgets = obs.budgets();
+    let over_time = budgets
+        .visit_ms
+        .filter(|cap| v.started_at.is_some_and(|s| now - s >= *cap))
+        .map(|cap| {
+            format!(
+                "{} ran longer than its time budget of {}",
+                v.step,
+                minutes(cap)
+            )
+        });
+    if v.kind != StepKind::Agent.as_str() {
+        if let Some(why) = over_time {
+            fail_into(out, &mut run, v, &why, false, ctx, now);
+        }
+        return;
+    }
+    let Some(binding) = v.binding.clone() else {
+        let orphan = live_agent(&v, obs);
+        fail_into(
+            out,
+            &mut run,
+            v,
+            "the step stopped before its agent started",
+            true,
+            ctx,
+            now,
+        );
+        if let Some(binding) = orphan {
+            out.after.push(Action::StopAgent {
+                binding,
+                if_live: true,
+            });
+        }
+        return;
+    };
+    let recorded = take_usage(&mut v, obs);
+    if !obs.bound_alive(&binding) {
+        fail_into(
+            out,
+            &mut run,
+            v,
+            "the agent ended without reporting its result",
+            true,
+            ctx,
+            now,
+        );
+        return;
+    }
+    let spent = j
+        .visits
+        .iter()
+        .filter(|o| o.id != v.id)
+        .filter_map(|o| o.cost_micros)
+        .sum::<i64>()
+        + v.cost_micros.unwrap_or(0);
+    let over_spend = budgets
+        .run_spend_micros
+        .filter(|cap| spent >= *cap)
+        .map(|cap| {
+            format!(
+                "the run went over its spend budget: its agents cost {} of {}",
+                dollars(spent),
+                dollars(cap)
+            )
+        });
+    let used = run_active_ms(&j.visits, now);
+    let over_run = budgets.run_ms.filter(|cap| used >= *cap).map(|cap| {
+        format!(
+            "the run went over its time budget: its steps ran {} of {}",
+            minutes(used),
+            minutes(cap)
+        )
+    });
+    if let Some(why) = over_time.or(over_spend).or(over_run) {
+        fail_into(out, &mut run, v, &why, false, ctx, now);
+        // Stopped right after the failure is written: the visit no longer
+        // waits, so nothing the agent reports afterwards is taken.
+        out.after.push(Action::StopAgent {
+            binding,
+            if_live: false,
+        });
+        return;
+    }
+    if recorded {
+        out.journal.push(Effect::SaveVisit(v));
+    }
+}
+
+/// The engine started again. A started visit of a live run was
+/// interrupted: it fails, to be tried once more. Every agent the run
+/// launched that still runs is stopped, whether bound to its visit or
+/// only launched under the identity written with it: nothing waits on it
+/// any more, and the visit's next attempt launches its own. This holds
+/// for a run that ended too (an agent its routing was to stop).
+fn restart(out: &mut Transition, j: &Journal, obs: &dyn Observe, ctx: &Ctx, now: i64) {
+    let running: Vec<Binding> = j
+        .visits
+        .iter()
+        .filter(|v| v.kind == StepKind::Agent.as_str())
+        .filter_map(|v| live_agent(v, obs))
+        .collect();
+    if let Some(v) = j
+        .visits
+        .last()
+        .filter(|v| v.state == VisitState::Started && j.run.state.is_live())
+    {
+        let mut run = j.run.clone();
+        fail_into(out, &mut run, v.clone(), INTERRUPTED, true, ctx, now);
+    }
+    for binding in running {
+        out.after.push(Action::StopAgent {
+            binding,
+            if_live: true,
+        });
     }
 }
 
@@ -583,7 +745,7 @@ fn begin(
     j: &Journal,
     mut v: VisitView,
     now: i64,
-    wall: i64,
+    launch_as: &str,
     obs: &dyn Observe,
     ctx: &Ctx,
 ) -> Result<(), String> {
@@ -599,7 +761,7 @@ fn begin(
             "the automation has no such step",
             false,
             ctx,
-            wall,
+            now,
         );
         return Ok(());
     };
@@ -612,26 +774,26 @@ fn begin(
                 out,
                 &mut run,
                 "not continued: the automation was changed or approved again after this run started",
-                wall,
+                now,
             );
             return Ok(());
         }
         Err(why) => {
-            park_into(out, &mut run, &format!("not continued: {why}"), wall);
+            park_into(out, &mut run, &format!("not continued: {why}"), now);
             return Ok(());
         }
     };
-    if visits.len() >= VISIT_LIMIT {
+    if visit_limit_reached(visits.len()) {
         park_into(
             out,
             &mut run,
             &format!("the run made {VISIT_LIMIT} visits without finishing"),
-            wall,
+            now,
         );
         return Ok(());
     }
     if let Some(why) = over_run_budget(&obs.budgets(), visits, now) {
-        park_into(out, &mut run, &why, wall);
+        park_into(out, &mut run, &why, now);
         return Ok(());
     }
     match step.gate {
@@ -663,7 +825,7 @@ fn begin(
                     "the `ci` gate waits on the pull request this run opened, and it opened none",
                     false,
                     ctx,
-                    wall,
+                    now,
                 );
                 return Ok(());
             };
@@ -675,7 +837,7 @@ fn begin(
                 }
                 Some("failing") => {
                     let checks = checks.unwrap_or_default();
-                    return checks_failed(out, run, a, j, v, &pr, &checks, now, wall, obs, ctx);
+                    return checks_failed(out, run, a, j, v, &pr, &checks, now, obs, ctx);
                 }
                 other => {
                     // Pending, or not listed yet: look again later.
@@ -697,7 +859,7 @@ fn begin(
                 "the `{}` gate is not available yet; nothing ran",
                 step.gate.as_str()
             );
-            fail_into(out, &mut run, v, &why, false, ctx, wall);
+            fail_into(out, &mut run, v, &why, false, ctx, now);
             return Ok(());
         }
         Gate::None => {}
@@ -715,7 +877,7 @@ fn begin(
             EnvGate::Go => {}
             EnvGate::Asked => return Ok(()),
             EnvGate::Fail(why) => {
-                fail_into(out, &mut run, v, &why, false, ctx, wall);
+                fail_into(out, &mut run, v, &why, false, ctx, now);
                 return Ok(());
             }
             EnvGate::Wait(why) => {
@@ -752,7 +914,7 @@ fn begin(
                 (Some(t), _) => Some(t),
                 (None, Some(name)) => {
                     let why = format!("the approval maps no agent tool to `{name}`");
-                    fail_into(out, &mut run, v, &why, false, ctx, wall);
+                    fail_into(out, &mut run, v, &why, false, ctx, now);
                     return Ok(());
                 }
                 (None, None) => {
@@ -760,7 +922,7 @@ fn begin(
                         "the approval maps no agent tool to the role `{}`",
                         step.role.as_deref().unwrap_or("")
                     );
-                    fail_into(out, &mut run, v, &why, false, ctx, wall);
+                    fail_into(out, &mut run, v, &why, false, ctx, now);
                     return Ok(());
                 }
             }
@@ -787,7 +949,7 @@ fn begin(
                 &format!("not started: {why}"),
                 false,
                 ctx,
-                wall,
+                now,
             );
             return Ok(());
         }
@@ -803,7 +965,7 @@ fn begin(
                     "the step names nothing to run",
                     false,
                     ctx,
-                    wall,
+                    now,
                 );
                 return Ok(());
             }
@@ -813,7 +975,7 @@ fn begin(
     let review = match review::prepare(a, step, &facts, visits, &approved.roles, tool) {
         Ok(r) => r,
         Err(why) => {
-            fail_into(out, &mut run, v, &why, false, ctx, wall);
+            fail_into(out, &mut run, v, &why, false, ctx, now);
             return Ok(());
         }
     };
@@ -823,6 +985,9 @@ fn begin(
     v.started_at = Some(now);
     v.agent_tool = tool;
     v.model = model.clone();
+    if step.kind == StepKind::Agent {
+        v.launched_as = Some(launch_as.to_owned());
+    }
     run.state = RunState::Running;
     run.reason = None;
     run.current_step = Some(v.step.clone());
@@ -855,6 +1020,7 @@ fn begin(
             step: v.step.clone(),
             tool: tool.unwrap_or_default(),
             model,
+            uuid: launch_as.to_owned(),
             review,
         })),
         StepKind::Wait => {
@@ -862,7 +1028,7 @@ fn begin(
                 "waiting on `{}` is not available yet; nothing ran",
                 step.run.as_deref().unwrap_or("something outside")
             );
-            fail_into(out, &mut run, v, &why, false, ctx, wall);
+            fail_into(out, &mut run, v, &why, false, ctx, now);
         }
     }
     Ok(())
@@ -885,7 +1051,6 @@ fn checks_failed(
     pr: &PostedPr,
     checks: &Checks,
     now: i64,
-    wall: i64,
     obs: &dyn Observe,
     ctx: &Ctx,
 ) -> Result<(), String> {
@@ -905,7 +1070,7 @@ fn checks_failed(
         let why = format!(
             "the checks of {pr} still fail{shown} after {MAX_CI_ROUNDS} rounds of fixing; nothing ran"
         );
-        fail_into(out, &mut run, v, &why, false, ctx, wall);
+        fail_into(out, &mut run, v, &why, false, ctx, now);
         return Ok(());
     }
     set_fact(
@@ -943,7 +1108,7 @@ fn checks_failed(
     });
     if !routed {
         let why = format!("the checks of {pr} failed{shown}; nothing ran");
-        fail_into(out, &mut run, v, &why, false, ctx, wall);
+        fail_into(out, &mut run, v, &why, false, ctx, now);
         return Ok(());
     }
     v.state = VisitState::Reported;

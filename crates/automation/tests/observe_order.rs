@@ -22,6 +22,7 @@ fn scenario(definition: &'static str) -> Scenario {
         trigger: Trigger::WorkItem,
         facts: vec![("item.repo", FactValue::text("acme/app"))],
         answers: Answers::default(),
+        backoff_ms: 0,
         steps: Vec::new(),
     }
 }
@@ -33,7 +34,7 @@ fn ask(j: &Journal, answers: &Answers) -> (Vec<String>, Transition) {
         j,
         &Event::Tick {
             now: NOW,
-            wall: NOW,
+            launch_as: "launch-1".into(),
         },
         &obs,
         &Ctx::default(),
