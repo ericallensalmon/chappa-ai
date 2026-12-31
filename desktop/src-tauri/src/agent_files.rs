@@ -802,7 +802,7 @@ pub fn set_in(dir: &Path, reach: &Reach) -> AutorunSet {
     let budget = walk_settings().budget();
     let exempt = exemptions();
     let (folders, _) = folders_in_reach(dir, reach);
-    walks().run_folders(dir, &folders, |progress| {
+    let set = walks().run_folders(dir, &folders, |progress| {
         AutorunSet::collect_with(
             &folders,
             &Options {
@@ -814,7 +814,12 @@ pub fn set_in(dir: &Path, reach: &Reach) -> AutorunSet {
                 ..Options::default()
             },
         )
-    })
+    });
+    // What the settings say about permissions, servers and hooks is kept
+    // for the agent setup card: it reads the set read here, never the
+    // folder again.
+    crate::posture::folder_read(dir, reach.is_contained(), &set);
+    set
 }
 
 /// The grant target of `dir`'s trust: its canonical path.

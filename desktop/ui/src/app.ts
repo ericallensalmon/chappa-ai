@@ -119,6 +119,7 @@ import {
   withAgentFilesTrust,
   type AgentFilesRow,
 } from "./agent_files";
+import { warningToast, type PostureWarningRow } from "./agent_posture";
 import { Dashboard, tailLine, type CardActionId, type CardInput, type CardLive, type DashGroupInput } from "./dashboard";
 import { tauriStackJobs, type StackJobsApi } from "./sources/stack_jobs_page";
 import { RAIL_VIEWS, VIEW_LABELS, servedBy, sourcesStore, unservedText, visibleViews, type RailView, type Source, type SourcesStore } from "./sources_store";
@@ -1881,6 +1882,8 @@ export class App {
   private automationAsks: ipc.AutomationProposalAskDto[] = [];
   /** Folders whose agent settings refused an agent's spawn. */
   private agentFilesAsks: ipc.AgentFilesAskDto[] = [];
+  /** Agent setups whose posture changed between two starts (Needs you). */
+  private postureWarnings: ipc.AgentPostureWarningDto[] = [];
   /** Project environments that wait for the person. */
   private environmentsWaiting: ipc.EnvWaitingDto[] = [];
   /** What the stack showed before the dashboard, restored on Back. */
@@ -4680,6 +4683,13 @@ export class App {
     // files the same way the New agent launch does.
     setAgentFilesAsker((folder, contained) => this.askAgentFiles(folder, contained));
     void this.refreshAgentFilesAsks();
+    // A start found its agent setup changed since its last start (a toast
+    // now, and a Needs you row until dismissed), or one was dismissed.
+    on<ipc.AgentPostureWarningDto | null>("agent-posture-changed", (w) => {
+      if (w) this.showToast(warningToast(w), "warn");
+      void this.refreshPostureWarnings();
+    });
+    void this.refreshPostureWarnings();
     // A project environment was verified, went stale, or has an update
     // proposed: Needs you and an open project's settings read it again.
     on<unknown>(ipc.PROJECT_ENVIRONMENTS_EVENT, () => {
@@ -8289,6 +8299,28 @@ export class App {
     }));
   }
 
+  /** Read the changed agent setups again and repaint Needs you. */
+  private async refreshPostureWarnings(): Promise<void> {
+    try {
+      this.postureWarnings = (await ipc.agentPostureWarnings()) ?? [];
+    } catch {
+      return;
+    }
+    this.renderNeedsYou();
+  }
+
+  private postureWarningRows(): PostureWarningRow[] {
+    return this.postureWarnings.map((warning) => ({
+      warning,
+      dismiss: () => {
+        void ipc.agentPostureDismiss(warning.id).then(
+          () => this.refreshPostureWarnings(),
+          (err: unknown) => void this.showError(errorText(err)),
+        );
+      },
+    }));
+  }
+
   private agentFilesRows(): AgentFilesRow[] {
     return this.agentFilesAsks.map((ask) => {
       const entry = this.entries.get(ask.processId);
@@ -10029,6 +10061,7 @@ export class App {
       toolProposals: this.toolProposalRows(),
       automationApprovals: this.automationApprovalRows(),
       agentFiles: this.agentFilesRows(),
+      postureWarnings: this.postureWarningRows(),
       projectEnvironments: this.environmentRows(),
       notices: this.activeNotices(),
       openSettings: (page) => this.openSettings(page),

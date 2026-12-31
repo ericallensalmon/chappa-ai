@@ -16,6 +16,7 @@
 
 import { SECURE_PROTECTION_CSS, secureAccountCheckCss, secureAccountSummaryCss } from "./security_palette";
 import { mountPageHeader } from "./page_header";
+import { postureSlot, tauriPosture, type PostureApi } from "./agent_posture";
 import { Segmented } from "./segmented";
 import {
   AGENT_TOOL_TYPES,
@@ -379,6 +380,9 @@ export interface AgentsSectionOptions {
   engine?: ContainedEngineApi;
   /** A contained tool's model servers; tests pass a fake. */
   models?: ModelServersApi;
+  /** A saved tool's setup card (what it could do if hijacked); tests pass a
+   *  fake. */
+  posture?: PostureApi;
 }
 
 const MCP_DETAILS =
@@ -430,6 +434,7 @@ export class AgentsSection {
   private readonly accounts: RunAsApi;
   private readonly engine: ContainedEngineApi;
   private readonly models: ModelServersApi;
+  private readonly posture: PostureApi;
   private readonly windows: boolean;
   /** The last check per "account\0program", for the list rows. */
   private readonly runAsChecks = new Map<string, AccountReportDto | string>();
@@ -441,6 +446,7 @@ export class AgentsSection {
     this.accounts = opts.accounts ?? tauriRunAs;
     this.engine = opts.engine ?? tauriEngine;
     this.models = opts.models ?? tauriModels;
+    this.posture = opts.posture ?? tauriPosture;
     this.windows = opts.windows ?? detectHostOs() === "windows";
 
     this.element = document.createElement("div");
@@ -1093,6 +1099,9 @@ export class AgentsSection {
       warn.textContent = draft.warnings.join("\n");
       box.appendChild(warn);
     }
+    // A saved tool's page opens with what an agent started with it could do
+    // if its instructions were hijacked (as saved, not as being edited).
+    if (draft.originalId && !draft.save) box.appendChild(postureSlot(this.posture, draft.originalId));
 
     const field = (label: string, control: HTMLElement, help?: HelpText | FieldHelp): HTMLDivElement => {
       const row = formRow(label, control, help);

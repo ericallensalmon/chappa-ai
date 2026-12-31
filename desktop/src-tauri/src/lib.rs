@@ -60,6 +60,7 @@ pub mod mcp_page;
 pub mod model_endpoints;
 pub mod open_path;
 pub mod person_draft;
+pub mod posture;
 pub mod profile;
 pub mod project_environments;
 pub mod projects;
@@ -359,6 +360,9 @@ pub fn run() {
             // Folders whose agent settings refused an agent's spawn: the
             // window refreshes Needs you when one arrives or is trusted.
             agent_files::install(app.handle().clone());
+            // Each agent setup's posture at its last start, and the changes
+            // the person has not dismissed.
+            posture::install(&config_dir, Some(app.handle().clone()));
             let records = app.state::<Records>();
             records.init(
                 app.state::<Projects>().inner().clone(),
@@ -715,6 +719,9 @@ pub fn run() {
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,
         agent_files::agent_files_dismiss,
+        posture::agent_posture,
+        posture::agent_posture_warnings,
+        posture::agent_posture_dismiss,
         agent_files::agent_files_exemptions,
         agent_files::set_agent_files_exemptions,
         agent_files::agent_files_walk_settings,
@@ -954,6 +961,9 @@ pub fn run() {
         agent_files::confirm_agent_files_trust,
         agent_files::agent_files_waiting,
         agent_files::agent_files_dismiss,
+        posture::agent_posture,
+        posture::agent_posture_warnings,
+        posture::agent_posture_dismiss,
         agent_files::agent_files_exemptions,
         agent_files::set_agent_files_exemptions,
         agent_files::agent_files_walk_settings,

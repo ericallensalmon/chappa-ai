@@ -2396,6 +2396,15 @@ pub fn spawn_agent_with(
             contain::plan::REFUSAL_LEAD
         ));
     }
+    // The setup's posture at this start, against its last start: a change
+    // (a permission flag, a new server, lost containment) is a warning now
+    // and in Needs you. A drafted reply's agent runs the draft's own reduced
+    // tool, not the setup.
+    if req.draft.is_none() {
+        if let Some(dir) = cwd.as_deref() {
+            crate::posture::on_start(&tool, dir, req.project_id, tool.runtime.is_contained());
+        }
+    }
     let run_as = match &account {
         // A hand-edited store can pair the two; the container decides its
         // user, so nothing would run as the account.
