@@ -1704,6 +1704,18 @@ a_not_valid_verdict_never_pushes
 replies_are_one_draft_per_thread_in_that_thread
 own_pull_requests_are_left_out_of_the_review_others_entry_point
 a_review_is_never_posted_on_the_persons_own_pull_request
+# The run loop's decisions are a pure state machine in the definition
+# library: it reads no file, socket, process, thread or clock of its own,
+# and every decision the engines make replays as the conformance suite
+# says, on the library's own engine and on the app's. The world is asked
+# in a fixed order and no further than the first answer that settles a
+# visit, and an engine refuses a definition that needs a higher feature
+# level than it runs.
+the_automation_crate_stays_pure
+every_scenario_replays_on_the_in_memory_engine
+every_scenario_replays_on_the_app_engine
+the_world_is_asked_in_order_and_not_after_the_first_settling_answer
+a_definition_needing_a_higher_level_is_refused
 
 [ui]
 # The automation diagram (what a person reads before approving an
