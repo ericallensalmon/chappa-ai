@@ -45,6 +45,7 @@
 //! | [`component_jobs`] | a component's `jobs:` (build, run, test in a container): the settings, their defaults and caps, and the refusals (writable source, private mounts, shell strings) |
 //! | [`push`] | committing and pushing an agent's worktree as the person: the recorded target, a scratch repository that reads no config of the clone's, the review and the hash its approval covers |
 //! | [`snapshot`] | the snapshot a job builds from: a worktree's commit and changes, read without following a link out, with the patch hash a job record keeps |
+//! | [`posture`] | what an agent started with one setup could do if hijacked, from facts the app already holds: the predicate "is this setup unsafe" and the changes between two starts |
 //! | [`workflow`] | an item's local status flow: moves, human gates, pending approvals, rounds, history, the tracker mismatch, the status block the app shows |
 //!
 //! Engines are CLIs run argv-only through [`cli::EngineCli`]; a verb hands
@@ -101,6 +102,7 @@ pub mod pipes;
 pub mod placeholders;
 pub mod planner;
 pub mod ports;
+pub mod posture;
 pub mod probe;
 pub mod process;
 pub mod provenance;

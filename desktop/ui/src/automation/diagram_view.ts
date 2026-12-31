@@ -59,6 +59,9 @@ export type DiagramInput =
 
 export interface DiagramOptions {
   onSelect?(sel: Selection | null): void;
+  /** More to show in a selected step's side panel (an agent step's setup
+   *  card), or null. */
+  stepExtra?(step: Step): HTMLElement | null;
 }
 
 export const AUTOMATION_DIAGRAM_CSS = `
@@ -551,6 +554,8 @@ export class AutomationDiagram {
     this.panel.appendChild(html("h3", undefined, shown(step.name)));
     this.panel.appendChild(html("div", "chappa-adiag-sub", `${step.kind} step`));
     this.markLine(this.review?.steps.get(step.name));
+    const extra = this.opts.stepExtra?.(step);
+    if (extra) this.panel.appendChild(extra);
     const count = this.overlay?.counts.get(step.name) ?? 0;
     if (this.overlay) this.panel.appendChild(html("div", "chappa-adiag-sub", count === 0 ? "Not visited" : `Visited ${count} ${count === 1 ? "time" : "times"}`));
     const keys = Object.keys(step.fields).filter((k) => k !== "kind");

@@ -4,6 +4,9 @@
 
 use std::path::Path;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod no_io;
+
 /// Write `body` to `path` as an executable that can be run straight away.
 ///
 /// Writing an executable and then running it from a test process races on

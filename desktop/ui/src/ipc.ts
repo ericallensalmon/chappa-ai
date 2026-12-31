@@ -4323,6 +4323,84 @@ export function onAgentFilesChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("agent-files-changed", () => handler());
 }
 
+// --- agent setup posture ----------------------------------------------------
+
+/** One fact of a setup: known, or not known (which counts as unsafe). */
+export type PostureFact<T> = { state: "known"; value: T } | { state: "unknown"; why: string };
+
+export type PostureRunsAs =
+  | { kind: "you" }
+  | { kind: "account"; name: string }
+  | { kind: "container"; name: string }
+  | { kind: "contained"; readOnly: boolean };
+
+export type PostureNetwork = { kind: "anywhere" } | { kind: "only"; hosts: string[] };
+
+export type PostureWrites = { kind: "anywhere" } | { kind: "account"; name: string } | { kind: "worktree" } | { kind: "nothing" };
+
+export interface PostureServer {
+  name: string;
+  kind: "mcp" | "plugin";
+  /** The settings file that names it, relative to the start folder. */
+  file: string;
+  /** Its calls go through a proxy the app watches (none exists yet). */
+  watched: boolean;
+  pinned: PostureFact<boolean>;
+}
+
+/** What an agent started with one setup could do if hijacked. */
+export interface AgentPostureDto {
+  runsAs: PostureRunsAs;
+  network: PostureFact<PostureNetwork>;
+  writes: PostureFact<PostureWrites>;
+  commands: PostureFact<{ withoutAsking: boolean; because: string[] }>;
+  tools: PostureFact<PostureServer[]>;
+  accountSettings: PostureFact<PostureServer[]>;
+  onItsOwn: PostureFact<string[]>;
+  credentials: { env: string[]; wholeEnvironment: boolean; broker: PostureFact<string[]> };
+}
+
+export type PostureUnsafe = "runs-as-you" | "network-anywhere" | "commands-without-asking";
+
+/** An agent tool's card: its setup with the folder of its last start. */
+export interface AgentPostureCardDto {
+  tool: number;
+  toolName: string;
+  posture: AgentPostureDto;
+  unsafeReasons: PostureUnsafe[];
+  /** The folder the folder facts come from; null before its first start. */
+  folder: string | null;
+  startedAtMs: number | null;
+}
+
+/** A setup whose posture changed between two starts. */
+export interface AgentPostureWarningDto {
+  id: string;
+  tool: number;
+  toolName: string;
+  folder: string;
+  changes: string[];
+  atMs: number;
+}
+
+export function agentPosture(toolId: number): Promise<AgentPostureCardDto> {
+  return call("agent_posture", { toolId });
+}
+
+export function agentPostureWarnings(): Promise<AgentPostureWarningDto[]> {
+  return call("agent_posture_warnings");
+}
+
+export function agentPostureDismiss(id: string): Promise<void> {
+  return call("agent_posture_dismiss", { id });
+}
+
+/** `agent-posture-changed`: a start found its setup changed (the warning),
+ *  or a warning was dismissed (null). */
+export function onAgentPostureChanged(handler: (w: AgentPostureWarningDto | null) => void): Promise<UnlistenFn> {
+  return listen<AgentPostureWarningDto | null>("agent-posture-changed", (e) => handler(e.payload ?? null));
+}
+
 /** `push-reviews-changed`: an ask started or stopped waiting. */
 export function onPushReviewsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen("push-reviews-changed", () => handler());

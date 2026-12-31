@@ -23,6 +23,8 @@ import { SECURE_BROKER, SECURE_GATE, SECURE_PROPOSAL, SECURE_TRUST } from "../se
 import { visibleText } from "../visible";
 import { lcsPairs } from "./change_review";
 import { AutomationDiagram } from "./diagram_view";
+import { postureSlot, tauriPosture, type PostureApi } from "../agent_posture";
+import type { Step } from "./definition";
 import { sha256Hex } from "./sha256";
 
 /** The tag the app's document hash is taken under. */
@@ -176,6 +178,8 @@ export interface AutomationApprovalPageOptions {
   onClose(): void;
   /** What happened, for a toast. */
   onDone?(text: string): void;
+  /** Each mapped role's setup card; tests pass a fake. */
+  posture?: PostureApi;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, css: string, text?: string): HTMLElementTagNameMap[K] {
@@ -199,6 +203,7 @@ const DIAGRAM_BOX = "height:420px;min-height:260px;margin:0 0 12px;display:flex;
 export class AutomationApprovalPage {
   readonly host: HTMLDivElement;
   private readonly api: AutomationApprovalApi;
+  private readonly posture: PostureApi;
   private readonly opts: AutomationApprovalPageOptions;
   private readonly header: PageHeader;
   private readonly body: HTMLDivElement;
@@ -215,6 +220,7 @@ export class AutomationApprovalPage {
   constructor(opts: AutomationApprovalPageOptions) {
     this.opts = opts;
     this.api = opts.api ?? tauriAutomationApproval;
+    this.posture = opts.posture ?? tauriPosture;
     this.host = el("div", SECURE_PROPOSAL.page);
     this.host.className = "chappa-automation-approval-page";
     this.host.style.display = "none";
@@ -249,6 +255,11 @@ export class AutomationApprovalPage {
   /** What is shown now (for tests and the window). */
   get shown(): ipc.AutomationReviewDto | null {
     return this.review;
+  }
+
+  /** The diagram drawn now (for tests). */
+  get diagramView(): AutomationDiagram | null {
+    return this.diagram;
   }
 
   /** Show `target`; `backTo` names what the arrow returns to. */
@@ -319,7 +330,7 @@ export class AutomationApprovalPage {
       return;
     }
 
-    const diagram = new AutomationDiagram();
+    const diagram = new AutomationDiagram({ stepExtra: (step) => this.stepPosture(r, step) });
     this.diagram = diagram;
     const frame = el("div", DIAGRAM_BOX);
     frame.dataset.role = "diagram";
@@ -395,8 +406,28 @@ export class AutomationApprovalPage {
       const cell = el("div", SECURE_TRUST.changeValue);
       cell.appendChild(select);
       box.appendChild(cell);
+      if (role.tool !== null) {
+        const card = postureSlot(this.posture, role.tool, { secure: true });
+        card.style.gridColumn = "1 / -1";
+        card.dataset.name = role.role;
+        box.appendChild(card);
+      }
     }
     return box;
+  }
+
+  /** An agent step's setup card in the diagram's side panel: the card of
+   *  the tool its role is mapped to, or why there is none. */
+  private stepPosture(r: ipc.AutomationReviewDto, step: Step): HTMLElement | null {
+    const role = step.fields.role;
+    if (typeof role !== "string" || role === "") return null;
+    const tool = r.roles.find((x) => x.role === role)?.tool ?? null;
+    if (tool === null) {
+      const none = el("div", "margin:6px 0;color:var(--ui-warn);", `The role ${visibleText(role)} runs no agent tool yet, so what this step could do if hijacked is unknown.`);
+      none.dataset.role = "posture";
+      return none;
+    }
+    return postureSlot(this.posture, tool);
   }
 
   private diff(r: ipc.AutomationReviewDto): HTMLElement {

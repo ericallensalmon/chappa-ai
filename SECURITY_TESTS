@@ -1732,6 +1732,18 @@ the_dry_run_stops_where_the_engine_parks_a_long_loop
 # interrupted there and tried again) never lets a run write more visits or
 # rounds than its limit, and the run still ends parked at it.
 the_limits_hold_across_restarts_at_their_boundary_on_both_engines
+# An agent setup's card is built from what the app already holds and
+# touches nothing else: the kernel traps every file open, path lookup,
+# program start and socket on the building thread (the trap itself records
+# a read and a start that the code ignores). A fact the app does not know
+# counts as unsafe, the predicate names each reason, and a changed fact
+# between two starts of a setup warns once.
+the_trap_records_a_file_read_and_a_program_start_and_nothing_else @linux
+building_the_card_reads_no_file_and_starts_no_program @linux
+the_app_card_reads_no_file_and_starts_no_program @linux
+an_unknown_fact_counts_as_unsafe
+the_unsafe_predicate_names_each_reason
+a_changed_fact_raises_the_warning_once
 
 [ui]
 # The automation diagram (what a person reads before approving an
@@ -2128,6 +2140,10 @@ writes text from hooks as text, never as markup
 automatic posting is off until turned on, and turning it on names exactly the hash of the document shown
 an automatic-posting document whose bytes do not match its hash offers no Turn on
 automatic posting cannot be turned on before the automation is approved, or while the app names a problem
+
+# An agent setup's card reads a fact the app does not know as unknown and
+# marks it unsafe, never as fine.
+an unknown fact reads unknown and is marked unsafe
 
 [node]
 gh missing gives an empty list and one clear error

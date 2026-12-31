@@ -182,6 +182,49 @@ describe("the approval screen", () => {
     await vi.waitFor(() => expect(api.review).toHaveBeenCalledTimes(2));
   });
 
+  it("shows each mapped role's setup card, and an agent step's in its side panel", async () => {
+    const asked: number[] = [];
+    const card = (tool: number): ipc.AgentPostureCardDto => ({
+      tool,
+      toolName: "planner",
+      posture: {
+        runsAs: { kind: "you" },
+        network: { state: "known", value: { kind: "anywhere" } },
+        writes: { state: "known", value: { kind: "anywhere" } },
+        commands: { state: "unknown", why: "its folder's agent settings have not been read yet" },
+        tools: { state: "unknown", why: "its folder's agent settings have not been read yet" },
+        accountSettings: { state: "unknown", why: "never read" },
+        onItsOwn: { state: "unknown", why: "its folder's agent settings have not been read yet" },
+        credentials: { env: [], wholeEnvironment: true, broker: { state: "known", value: [] } },
+      },
+      unsafeReasons: ["runs-as-you", "network-anywhere", "commands-without-asking"],
+      folder: null,
+      startedAtMs: null,
+    });
+    const r = dto();
+    const page = new AutomationApprovalPage({
+      api: fakeApi(() => r),
+      onClose: () => undefined,
+      posture: {
+        card: async (tool) => {
+          asked.push(tool);
+          return card(tool);
+        },
+      },
+    });
+    document.body.appendChild(page.host);
+    await page.open({ kind: "stored", id: "ship" }, "Needs you");
+    await vi.waitFor(() => expect(q(page, '[data-role="roles"] [data-role="posture"]')).not.toBeNull());
+    expect(q(page, '[data-role="roles"] [data-role="posture"]')!.textContent).toContain("runs as you: can use anything your account can");
+    expect(asked).toEqual([2]);
+    page.diagramView!.select({ kind: "step", step: "plan" });
+    await vi.waitFor(() => expect(page.host.querySelector('.chappa-adiag-panel [data-role="posture"]')).not.toBeNull());
+    expect(asked).toEqual([2, 2]);
+    // A script step runs no agent tool: no card.
+    page.diagramView!.select({ kind: "step", step: "build" });
+    expect(page.host.querySelector('.chappa-adiag-panel [data-role="posture-slot"]')).toBeNull();
+  });
+
   it("approves or declines a proposal with the agent's words shown as its own", async () => {
     const r = dto({ proposal: { id: "p1", agent: "agent 7", reason: "for your\u200b queue", replacesUnapproved: true } });
     const { api, page } = await openPage(r, "proposal");

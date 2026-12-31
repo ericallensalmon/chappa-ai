@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPane } from "./settings_pane";
-import { AgentsSection } from "./agents_section";
+import { AgentsSection, type AgentsSectionOptions } from "./agents_section";
 import {
   AgentToolsStore,
   CLAUDE_ALT_SCREEN_ENV,
@@ -63,14 +63,14 @@ function fakeApi(initial: AgentTool[]) {
   return api;
 }
 
-async function section(initial: AgentTool[] = []) {
+async function section(initial: AgentTool[] = [], extra: Partial<AgentsSectionOptions> = {}) {
   const api = fakeApi(initial);
   const store = new AgentToolsStore(api);
   const settings = stubSettings();
   await settings.store.load();
   const host = document.createElement("div");
   document.body.appendChild(host);
-  const el = new AgentsSection({ store, settings: settings.store, modalContainer: host });
+  const el = new AgentsSection({ store, settings: settings.store, modalContainer: host, ...extra });
   host.appendChild(el.element);
   el.activate();
   await FLUSH();
@@ -266,6 +266,47 @@ describe("Agents settings section", () => {
     await store.upsert({ ...api.tools()[0], name: "a worker" });
     expect(shown()).toEqual(["a worker", "planner", "Reviewer", "worker 2"]);
     s.dispose();
+  });
+
+  it("a saved tool's page opens with its setup card, a new tool's with none", async () => {
+    const asked: number[] = [];
+    const { host, section: s } = await section([docker(3)], {
+      posture: {
+        card: async (id) => {
+          asked.push(id);
+          return {
+            tool: id,
+            toolName: "worker",
+            posture: {
+              runsAs: { kind: "container", name: "dev-worker" },
+              network: { state: "unknown", why: "it runs in a container the app does not make or watch" },
+              writes: { state: "unknown", why: "it runs in a container the app does not make or watch" },
+              commands: { state: "unknown", why: "the app does not know whether opencode asks before it runs a command" },
+              tools: { state: "known", value: [] },
+              accountSettings: { state: "unknown", why: "never read" },
+              onItsOwn: { state: "known", value: [] },
+              credentials: { env: [], wholeEnvironment: false, broker: { state: "known", value: [] } },
+            },
+            unsafeReasons: ["network-anywhere", "commands-without-asking"],
+            folder: "/srv/app",
+            startedAtMs: 1,
+          };
+        },
+      },
+    });
+    action(host, "editAgent").click();
+    await FLUSH();
+    const card = s.modalElement!.querySelector<HTMLElement>('[data-role="posture"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("in the container dev-worker, which the app does not make or watch");
+    expect(card!.querySelector('[data-fact="network"]')!.getAttribute("data-unsafe")).toBe("true");
+    expect(asked).toEqual([3]);
+    s.dispose();
+    const fresh = await section([], { posture: { card: async () => null } });
+    action(fresh.host, "addAgent").click();
+    await FLUSH();
+    expect(fresh.section.modalElement!.querySelector('[data-role="posture-slot"]')).toBeNull();
+    fresh.section.dispose();
   });
 
   it("the form's back arrow stays at the top and closes it without saving", async () => {
