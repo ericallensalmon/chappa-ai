@@ -453,6 +453,7 @@ impl SuiteEngine for AppEngine {
                 item: item(),
                 facts: s.item_facts(),
                 linked_run: None,
+                from_source: Default::default(),
             })
             .map_err(|e| e.to_string())?;
         self.engine = Some(engine);

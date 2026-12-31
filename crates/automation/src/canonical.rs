@@ -166,6 +166,8 @@ pub fn automation_json(a: &Automation) -> Json {
     let mut m = Map::new();
     opt(&mut m, "label", &a.label);
     opt(&mut m, "description", &a.description);
+    // Left out when absent, like `publish`.
+    opt(&mut m, "source", &a.source);
     if !a.entry.is_empty() {
         m.insert(
             "entry".into(),

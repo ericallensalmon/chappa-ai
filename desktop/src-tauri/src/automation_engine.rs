@@ -355,7 +355,23 @@ pub struct StartRun {
     /// The item's facts (item facts only).
     pub facts: Facts,
     pub linked_run: Option<String>,
+    /// What reading the item's source fields left besides facts.
+    pub from_source: FromSource,
 }
+
+/// What reading an item's source fields left besides its facts: the notes
+/// on values that were dropped, and its spend field's value. Both are
+/// written to the run's audit when it starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FromSource {
+    pub notes: Vec<String>,
+    /// What the item's work elsewhere cost so far, in millionths of a US
+    /// dollar.
+    pub spend_micros: Option<i64>,
+}
+
+/// The audit action a dropped source field value is noted under.
+pub const SOURCE_FIELD_DROPPED: &str = "source-field-dropped";
 
 /// What a person can ask of a run.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1439,15 +1455,33 @@ fn drafts_dto(
     ))
 }
 
-/// Write a new run with its first visit, pending at `at`.
+/// Write a new run with its first visit, pending at `at`, and what its
+/// item's source fields left: a note per dropped value, and its spend.
 fn insert_new_run(
     tx: &Transaction<'_>,
     run: &RunRow,
     at: &str,
     kind: &str,
+    from: &FromSource,
     now: i64,
 ) -> Result<()> {
     store::insert_run(tx, run)?;
+    for note in &from.notes {
+        store::audit(
+            tx,
+            &Audit {
+                run_id: Some(&run.id),
+                action: SOURCE_FIELD_DROPPED,
+                actor: ENGINE_ACTOR,
+                detail: Some(json!({ "note": note })),
+                ..Audit::default()
+            },
+            now,
+        )?;
+    }
+    if let Some(total) = from.spend_micros {
+        store::record_source_spend(tx, run, total, now)?;
+    }
     store::insert_visit(
         tx,
         &NewVisit {
@@ -2004,17 +2038,21 @@ impl Core {
 
     fn start_run(&self, req: StartRun) -> Result<String> {
         let now = self.clock.now();
-        let (run, at, kind) = self.prepare_run(req, now)?;
+        let (run, at, kind, from) = self.prepare_run(req, now)?;
         let _guard = self.lock();
-        self.tx(|tx| insert_new_run(tx, &run, &at, kind, now))?;
+        self.tx(|tx| insert_new_run(tx, &run, &at, kind, &from, now))?;
         Ok(run.id)
     }
 
     /// A run for `req`, checked and not yet written: its definition must be
     /// valid and approved as exactly these bytes, and one of its entries
-    /// must take the item. Answers the run, its first step and that step's
-    /// kind.
-    fn prepare_run(&self, req: StartRun, now: i64) -> Result<(RunRow, String, &'static str)> {
+    /// must take the item. Answers the run, its first step, that step's
+    /// kind and what the item's source fields left besides facts.
+    fn prepare_run(
+        &self,
+        req: StartRun,
+        now: i64,
+    ) -> Result<(RunRow, String, &'static str, FromSource)> {
         let approved = self
             .approvals
             .approved(&req.automation_id)
@@ -2028,7 +2066,7 @@ impl Core {
                 req.automation_id
             )));
         }
-        let problems = automation::validate::for_engine(definition, LEVEL);
+        let problems = crate::automation_approval::check(definition);
         if automation::validate::has_errors(&problems) {
             return Err(CoordError::Invalid(format!(
                 "the automation `{}` has problems; validate it first",
@@ -2087,7 +2125,7 @@ impl Core {
             updated_at: now,
             ended_at: None,
         };
-        Ok((run, at, kind))
+        Ok((run, at, kind, req.from_source))
     }
 
     fn step_report(&self, caller: &Caller, body: &Value) -> Result<Value> {

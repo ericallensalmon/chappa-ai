@@ -565,11 +565,12 @@ impl Core {
                 item,
                 facts: inc.facts.clone(),
                 linked_run: inc.linked_run.clone(),
+                from_source: inc.from_source.clone(),
             };
             // Batches go one at a time in the order they came, which their
             // start times say: one payload's batches are a millisecond apart.
             let started = now.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-            let (mut run, at, kind) = self.prepare_run(req, started)?;
+            let (mut run, at, kind, from) = self.prepare_run(req, started)?;
             if let Some(closes) = batch.closes_at {
                 run.not_before = Some(closes);
                 run.reason = Some(format!(
@@ -579,7 +580,7 @@ impl Core {
             }
             let held = batch.closes_at.is_some();
             self.tx(|tx| {
-                insert_new_run(tx, &run, &at, kind, now)?;
+                insert_new_run(tx, &run, &at, kind, &from, now)?;
                 record_received(tx, &run.id, &batch.comments, batch.closes_at, now)
             })?;
             out.push(if held {

@@ -154,6 +154,7 @@ fn an_agent_launched_but_never_bound_is_stopped_before_its_visit_is_tried_again(
             },
             facts: Facts::new(),
             linked_run: None,
+            from_source: Default::default(),
         })
         .unwrap();
     assert!(first.step_once().is_err(), "the app went away mid-launch");

@@ -33,12 +33,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use automation::approval::{self, Document};
 use automation::model::{Automation, AutomationFile};
-use automation::validate::{for_engine, has_errors, Problem, Severity};
+use automation::source_fields::Declared;
+use automation::validate::{for_engine_with, has_errors, Problem, Severity};
 use person_gate::grant::ActionKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -121,6 +122,40 @@ impl Gate for TouchGate {
     }
 }
 
+// ---- the fields sources declare ---------------------------------------------------
+
+/// Answers what the trusted sources of a manifest id declare.
+pub type SourceFields = Arc<dyn Fn(&str) -> Option<Declared> + Send + Sync>;
+
+static SOURCE_FIELDS: RwLock<Option<SourceFields>> = RwLock::new(None);
+
+/// Check automations bound to a source against what `fields` answers. The
+/// app answers from its trusted sources; without it nothing is declared.
+pub fn set_source_fields(fields: SourceFields) {
+    *SOURCE_FIELDS.write().unwrap_or_else(|e| e.into_inner()) = Some(fields);
+}
+
+/// What the source `a` is bound to declares now, when it is known.
+pub fn source_fields_of(a: &Automation) -> Option<Declared> {
+    let id = a.source.as_deref()?;
+    let fields = SOURCE_FIELDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    fields(id)
+}
+
+/// Every problem with `a` for this engine, told what its source declares
+/// now: a field it no longer declares, or now declares as another type,
+/// refuses it before a run starts as it does before an approval.
+pub fn check(a: &Automation) -> Vec<Problem> {
+    for_engine_with(
+        a,
+        crate::automation_engine::LEVEL,
+        source_fields_of(a).as_ref(),
+    )
+}
+
 // ---- documents -------------------------------------------------------------------
 
 /// An agent tool as the approval document holds it: every field, with each
@@ -183,7 +218,7 @@ pub fn resolve(
 ) -> Resolved {
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
-    let checked = for_engine(a, crate::automation_engine::LEVEL);
+    let checked = check(a);
     for p in &checked {
         match p.severity {
             Severity::Error => problems.push(problem_text(p)),
@@ -1001,7 +1036,7 @@ impl Proposals {
             return Err(bad(format!("`reason` is at most {MAX_NOTE_BYTES} bytes")));
         }
         let a = read_definition(definition).map_err(bad)?;
-        let problems = for_engine(&a, crate::automation_engine::LEVEL);
+        let problems = check(&a);
         if has_errors(&problems) {
             let list: Vec<String> = problems
                 .iter()
@@ -1083,7 +1118,7 @@ impl Proposals {
         reason: &str,
         store: &Store,
     ) -> Result<String, String> {
-        let problems = for_engine(&a, crate::automation_engine::LEVEL);
+        let problems = check(&a);
         if has_errors(&problems) {
             let list: Vec<String> = problems
                 .iter()
@@ -1295,7 +1330,7 @@ pub fn validate_json(definition: &str) -> Value {
             "problems": [{"severity": "error", "code": "parse", "at": "", "message": e}],
         }),
         Ok(a) => {
-            let problems = for_engine(&a, crate::automation_engine::LEVEL);
+            let problems = check(&a);
             json!({
                 "ok": !has_errors(&problems),
                 "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
@@ -1314,7 +1349,7 @@ pub fn dry_run_json(definition: &str, example: &Value) -> Result<Value, (u16, Va
         .map_err(|e| bad(json!({"error": format!("bad example: {e}")})))?;
     let ex = automation::dry_run::Example::from_value(&ex_value)
         .map_err(|e| bad(json!({"error": format!("bad example: {}", e.0)})))?;
-    match automation::dry_run::dry_run(&a, &ex) {
+    match automation::dry_run::dry_run_with(&a, &ex, source_fields_of(&a).as_ref()) {
         Err(automation::dry_run::DryRunError::Invalid(problems)) => Err(bad(json!({
             "error": "the automation has problems",
             "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),

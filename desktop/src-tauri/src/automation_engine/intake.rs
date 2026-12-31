@@ -21,6 +21,14 @@
 //!     rerun: true              # a changed item replaces a run under way
 //! ```
 //!
+//! **Source fields.** The item fields a source's trusted manifest declares
+//! are read from each row's `fields` as `source.<name>` facts
+//! ([`automation::source_fields`]): a value of the wrong type or over its
+//! cap is dropped, and the run it starts notes that in its audit; a
+//! declared spend field is recorded on the run and counted against the
+//! day's spend. Intake rules name only the listed facts; an automation
+//! bound to the source (`source:`) routes on its fields.
+//!
 //! An item that no rule takes starts nothing. An automation still runs only
 //! once it is approved, and only from an entry of its own that takes the
 //! item. An automation that posts a review (`builtin:post-review`) never
@@ -64,11 +72,14 @@ use std::sync::{Arc, Mutex};
 use automation::eval::{all_hold, entry_for};
 use automation::facts::{self as fact_list, FactScope, FactValue, Facts};
 use automation::model::{Automation, Condition, Trigger};
+use automation::source_fields::Declared;
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{insert_new_run, iso, Core, Engine, StartRun, ENGINE_ACTOR, PERSON_ACTOR, RUNS_SHOWN};
+use super::{
+    insert_new_run, iso, Core, Engine, FromSource, StartRun, ENGINE_ACTOR, PERSON_ACTOR, RUNS_SHOWN,
+};
 use crate::automation_runs::{self as store, Audit, DraftRow, ItemRef, NewDraft, RunRow, RunState};
 use crate::coordination::{now_ms, CoordError, Result};
 
@@ -708,6 +719,8 @@ pub struct Incoming {
     pub head: Option<String>,
     /// The run that delegated the work this pull request came from.
     pub linked_run: Option<String>,
+    /// What reading its source fields left besides facts.
+    pub from_source: FromSource,
 }
 
 fn bounded(s: &str, max: usize) -> String {
@@ -795,7 +808,7 @@ fn items(payload: &Value) -> &[Value] {
 
 /// One row of a source's `view` (`work` or `prs`) as an incoming item, if
 /// the source owns it (a work entry adding to another source's item is
-/// not an item of its own).
+/// not an item of its own), for a source that declares no fields.
 pub fn incoming(
     source_id: &str,
     manifest_id: &str,
@@ -803,7 +816,26 @@ pub fn incoming(
     row: &Value,
     now: i64,
 ) -> Option<Incoming> {
-    let mut f = Facts::new();
+    incoming_with(source_id, manifest_id, view, row, now, &Declared::default())
+}
+
+/// [`incoming`], with the row's `fields` read against what its source
+/// declares: each declared field a `source.<name>` fact, a dropped value a
+/// note, the spend field its value. Undeclared fields are ignored.
+pub fn incoming_with(
+    source_id: &str,
+    manifest_id: &str,
+    view: &str,
+    row: &Value,
+    now: i64,
+    declared: &Declared,
+) -> Option<Incoming> {
+    let reading = automation::source_fields::read(declared, row.get("fields"));
+    let from_source = FromSource {
+        notes: reading.notes,
+        spend_micros: reading.spend_micros,
+    };
+    let mut f = reading.facts;
     set_text(&mut f, "item.source", Some(manifest_id));
     let url = text_of(row, "url")
         .filter(|u| u.len() <= URL_MAX && (u.starts_with("https://") || u.starts_with("http://")))
@@ -853,6 +885,7 @@ pub fn incoming(
                 repo: None,
                 head: None,
                 linked_run: None,
+                from_source,
             })
         }
         "prs" => {
@@ -915,23 +948,26 @@ pub fn incoming(
                 repo: Some(repo.to_owned()),
                 head: head.map(str::to_owned),
                 linked_run: None,
+                from_source,
             })
         }
         _ => None,
     }
 }
 
-/// Every item a payload's source owns, at most [`ITEMS_MAX`].
+/// Every item a payload's source owns, at most [`ITEMS_MAX`], with the
+/// fields its source declares read ([`incoming_with`]).
 pub fn incoming_all(
     source_id: &str,
     manifest_id: &str,
     view: &str,
     payload: &Value,
     now: i64,
+    declared: &Declared,
 ) -> Vec<Incoming> {
     items(payload)
         .iter()
-        .filter_map(|row| incoming(source_id, manifest_id, view, row, now))
+        .filter_map(|row| incoming_with(source_id, manifest_id, view, row, now, declared))
         .take(ITEMS_MAX)
         .collect()
 }
@@ -1346,7 +1382,7 @@ impl Core {
         policy: &StartPolicy,
     ) -> Result<IntakeOutcome> {
         let now = self.clock.now();
-        let (mut run, at, kind) = self.prepare_run(req, now)?;
+        let (mut run, at, kind, from) = self.prepare_run(req, now)?;
         let offset = self.clock.offset(now);
         let _guard = self.lock();
         let (outcome, agents) = self.tx(|tx| {
@@ -1421,7 +1457,7 @@ impl Core {
                 }
             }
             run.delayed = delay.to_value();
-            insert_new_run(tx, &run, &at, kind, now)?;
+            insert_new_run(tx, &run, &at, kind, &from, now)?;
             let id = run.id.clone();
             Ok((
                 if held {
@@ -1560,7 +1596,9 @@ impl Engine {
 
     /// A fresh payload of a trusted source's `view`: every item it owns
     /// that an intake rule takes starts (or is matched to) a run of each
-    /// automation the rules name. Answers what each start did.
+    /// automation the rules name. Answers what each start did. For a
+    /// source that declares no fields; [`Engine::intake_payload_with`]
+    /// reads them.
     pub fn intake_payload(
         &self,
         source_id: &str,
@@ -1568,13 +1606,26 @@ impl Engine {
         view: &str,
         payload: &Value,
     ) -> Result<Vec<IntakeOutcome>> {
+        self.intake_payload_with(source_id, manifest_id, view, payload, &Declared::default())
+    }
+
+    /// [`Engine::intake_payload`], with each row's fields read against what
+    /// the source declares.
+    pub fn intake_payload_with(
+        &self,
+        source_id: &str,
+        manifest_id: &str,
+        view: &str,
+        payload: &Value,
+        declared: &Declared,
+    ) -> Result<Vec<IntakeOutcome>> {
         let cfg = self.intake.config();
         if cfg.rules.is_empty() || !matches!(view, "work" | "prs") {
             return Ok(Vec::new());
         }
         let core = self.core()?;
         let now = self.clock.now();
-        let mut incoming = incoming_all(source_id, manifest_id, view, payload, now);
+        let mut incoming = incoming_all(source_id, manifest_id, view, payload, now, declared);
         if view == "prs" {
             let origins = self.origins()?;
             for inc in &mut incoming {
@@ -1605,6 +1656,7 @@ impl Engine {
                     item: inc.item.clone(),
                     facts: inc.facts.clone(),
                     linked_run: inc.linked_run.clone(),
+                    from_source: inc.from_source.clone(),
                 };
                 let policy = StartPolicy {
                     rerun: prefs.rerun,
@@ -1620,7 +1672,13 @@ impl Engine {
             }
         }
         if view == "prs" {
-            out.extend(self.feedback_payload(core, &cfg, source_id, manifest_id, payload, now)?);
+            out.extend(self.feedback_payload(
+                core,
+                &cfg,
+                (source_id, manifest_id, declared),
+                payload,
+                now,
+            )?);
         }
         if out.iter().any(|o| !matches!(o, IntakeOutcome::Same(_))) {
             core.inbox.wake();
@@ -1636,8 +1694,7 @@ impl Engine {
         &self,
         core: &Core,
         cfg: &IntakeConfig,
-        source_id: &str,
-        manifest_id: &str,
+        (source_id, manifest_id, declared): (&str, &str, &Declared),
         payload: &Value,
         now: i64,
     ) -> Result<Vec<IntakeOutcome>> {
@@ -1648,7 +1705,8 @@ impl Engine {
         let origins = self.origins()?;
         let mut out = Vec::new();
         for row in items(payload).iter().take(ITEMS_MAX) {
-            let Some(mut inc) = incoming(source_id, manifest_id, "prs", row, now) else {
+            let Some(mut inc) = incoming_with(source_id, manifest_id, "prs", row, now, declared)
+            else {
                 continue;
             };
             if !super::feedback::is_own(&inc.facts) {
@@ -1732,6 +1790,7 @@ impl Engine {
             item: inc.item.clone(),
             facts: inc.facts.clone(),
             linked_run: inc.linked_run.clone(),
+            from_source: inc.from_source.clone(),
         };
         let policy = StartPolicy {
             rerun: self.intake.config().prefs_of(automation_id).rerun,
@@ -1851,19 +1910,25 @@ impl Engine {
 
 // ---- the app's wiring and the webview's commands ----------------------------------------
 
-/// Hear every fresh Work and PRs payload of a trusted source, and read the
-/// intake rules from the config folder.
+/// Hear every fresh Work and PRs payload of a trusted source, read the
+/// intake rules from the config folder, and check automations bound to a
+/// source against the fields its trusted manifest declares.
 pub fn install_app(app: &tauri::AppHandle, config_dir: &std::path::Path) {
     use tauri::Manager;
     let engine = app.state::<Engine>().inner().clone();
     engine.set_intake_file(config_dir.join(INTAKE_DIR).join(INTAKE_FILE));
     let sources = app.state::<crate::sources::Sources>();
+    let declaring = sources.inner().clone();
+    crate::automation_approval::set_source_fields(Arc::new(move |manifest_id: &str| {
+        declaring.declared_fields(manifest_id)
+    }));
     sources.set_payload_listener(Arc::new(move |heard: &crate::sources::Heard| {
-        if let Err(err) = engine.intake_payload(
+        if let Err(err) = engine.intake_payload_with(
             &heard.source_id,
             &heard.manifest_id,
             &heard.view,
             &heard.payload,
+            &heard.fields,
         ) {
             log::debug!("[automation] intake: {err}");
         }
@@ -1878,7 +1943,8 @@ fn item_of(
     now: i64,
 ) -> std::result::Result<Incoming, String> {
     let (manifest_id, row) = sources.owned_item(source_id, view, key)?;
-    incoming(source_id, &manifest_id, view, &row, now)
+    let declared = sources.fields_of(source_id);
+    incoming_with(source_id, &manifest_id, view, &row, now, &declared)
         .ok_or_else(|| format!("`{key}` is not an item automation can start on"))
 }
 

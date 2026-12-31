@@ -39,5 +39,12 @@
   "jobs": "/api/jobs/{id}",
   "linkHosts": ["registry.example", "dev.example.test"],
   "roots": ["/srv/example"],
+  "fields": {
+    "stage": { "type": "text" },
+    "owner_checks": { "type": "list" },
+    "rounds": { "type": "number" },
+    "blocked": { "type": "flag" },
+    "spent": { "type": "spend" }
+  },
   "issueKeys": { "pattern": "[A-Z]{2,5}-[0-9]{1,6}", "url": "https://registry.example/browse/{key}" }
 }

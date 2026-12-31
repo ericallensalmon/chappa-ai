@@ -262,6 +262,7 @@ impl World {
                 item: item("work-item"),
                 facts,
                 linked_run: None,
+                from_source: Default::default(),
             })
             .unwrap()
     }
@@ -277,6 +278,7 @@ impl World {
                 item: item("pr"),
                 facts,
                 linked_run: None,
+                from_source: Default::default(),
             })
             .unwrap()
     }

@@ -15,7 +15,7 @@ use stack_core::yaml::Value;
 use crate::eval::{entry_for, route_for, values_for};
 use crate::facts::{self, FactError, FactScope, FactValue, Facts};
 use crate::model::{Automation, Gate, Trigger, DONE, NEEDS_YOU, PARK};
-use crate::validate::{has_errors, validate, Problem};
+use crate::validate::{has_errors, validate_with, Problem};
 
 /// Visits a dry run shows at most, whatever the definition's limits: the
 /// engine's own limit ([`crate::machine::VISIT_LIMIT`]), which parks a run
@@ -165,7 +165,17 @@ impl std::error::Error for DryRunError {}
 
 /// Walk `example` through `a`.
 pub fn dry_run(a: &Automation, example: &Example) -> Result<DryRun, DryRunError> {
-    let problems = validate(a);
+    dry_run_with(a, example, None)
+}
+
+/// [`dry_run`], told the fields `a`'s source declares
+/// ([`crate::validate::validate_with`]).
+pub fn dry_run_with(
+    a: &Automation,
+    example: &Example,
+    fields: Option<&crate::source_fields::Declared>,
+) -> Result<DryRun, DryRunError> {
+    let problems = validate_with(a, fields);
     if has_errors(&problems) {
         return Err(DryRunError::Invalid(problems));
     }

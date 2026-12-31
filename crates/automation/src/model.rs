@@ -122,6 +122,10 @@ pub struct AutomationFile {
 pub struct Automation {
     pub label: Option<String>,
     pub description: Option<String>,
+    /// The source whose items it takes, by the id its manifest gives
+    /// itself. Only an item of that source starts it, and its conditions
+    /// may name the `source.<field>` facts that source declares.
+    pub source: Option<String>,
     /// Entry points, in order: an arriving item starts at the first entry
     /// whose trigger is the item's and whose conditions hold.
     pub entry: Vec<Entry>,

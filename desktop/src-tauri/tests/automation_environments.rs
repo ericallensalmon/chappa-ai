@@ -283,6 +283,7 @@ fn start(engine: &Engine, automation: &str, key: &str) -> String {
             },
             facts: Facts::new(),
             linked_run: None,
+            from_source: Default::default(),
         })
         .unwrap()
 }

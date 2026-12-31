@@ -1732,6 +1732,21 @@ the_dry_run_stops_where_the_engine_parks_a_long_loop
 # interrupted there and tried again) never lets a run write more visits or
 # rounds than its limit, and the run still ends parked at it.
 the_limits_hold_across_restarts_at_their_boundary_on_both_engines
+# Item fields a source declares are data held to their declaration: a
+# value of the wrong type or over its cap is dropped with a note, never
+# shortened; an undeclared field is ignored; a bad declaration refuses the
+# manifest, and declaring or changing one asks for trust again. A
+# definition names only fields its own source declares, takes only that
+# source's items, and starts no run while those cannot be checked; a
+# declared spend counts against the daily cap.
+a_wrongly_typed_or_oversize_source_value_is_dropped_with_a_note
+an_undeclared_source_field_is_ignored
+a_manifests_fields_are_read_or_refused_whole
+declaring_or_changing_a_source_field_asks_for_trust_again
+a_definition_naming_an_undeclared_source_field_is_refused
+an_automation_bound_to_a_source_takes_only_that_sources_items
+a_run_does_not_start_while_its_sources_fields_cannot_be_checked
+a_declared_spend_field_counts_against_the_daily_cap
 
 [ui]
 # The automation diagram (what a person reads before approving an

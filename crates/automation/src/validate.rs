@@ -12,7 +12,10 @@
 //!   matches first (its conditions include all of the earlier row's), and
 //!   in a values table a row whose every value an earlier such row sets;
 //! - a condition on a fact that is not listed, not known yet where it is
-//!   used, or of another type than the operator needs;
+//!   used, or of another type than the operator needs; a `source.<field>`
+//!   fact counts as listed only when the automation names its source
+//!   (`source:`) and the caller says that source declares the field
+//!   ([`validate_with`]), with the type it declares;
 //! - any cycle of steps that can go round without a visit limit;
 //! - step fields that do not fit the step's kind.
 //!
@@ -35,6 +38,7 @@ use crate::model::{
     POST_REVIEW, PUBLISH_MODES, PUBLISH_PR, PUBLISH_WRITES, PUSH_BRANCH, RESERVED_TARGETS,
     WRITE_OPEN_PR, WRITE_PUSH, WRITE_REPLY, WRITE_REVIEW_COMMENTS,
 };
+use crate::source_fields::{self, Declared};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
@@ -171,16 +175,69 @@ impl Out {
 /// what [`validate`] finds, and a refusal when the definition needs a
 /// higher level ([`crate::level`]).
 pub fn for_engine(a: &Automation, engine: crate::level::Level) -> Vec<Problem> {
-    let mut out = Out(validate(a));
+    for_engine_with(a, engine, None)
+}
+
+/// [`for_engine`], told the fields `a`'s source declares ([`validate_with`]).
+pub fn for_engine_with(
+    a: &Automation,
+    engine: crate::level::Level,
+    fields: Option<&Declared>,
+) -> Vec<Problem> {
+    let mut out = Out(validate_with(a, fields));
     if let Some(why) = crate::level::refusal(crate::level::needed(a), engine) {
         out.push(Code::EngineLevel, Location::Automation, why);
     }
     out.0
 }
 
-/// Every problem with `a`, errors and warnings, in definition order.
+/// Every problem with `a`, errors and warnings, in definition order. No
+/// source is known to declare anything, so every `source.<field>`
+/// condition is refused.
 pub fn validate(a: &Automation) -> Vec<Problem> {
+    validate_with(a, None)
+}
+
+/// The fact names conditions may use: the listed facts, and the fields the
+/// automation's source declares.
+struct Known<'a> {
+    source: Option<&'a str>,
+    fields: Option<&'a Declared>,
+}
+
+impl Known<'_> {
+    /// A fact's type and scope, or why it cannot be named.
+    fn fact(&self, name: &str) -> Result<(FactType, FactScope), String> {
+        if !source_fields::is_source_fact(name) {
+            return facts::fact(name)
+                .map(|d| (d.ty, d.scope))
+                .ok_or_else(|| format!("`{name}` is not a known fact"));
+        }
+        let Some(source) = self.source else {
+            return Err(format!(
+                "`{name}` is a source's field: name the source with `source: <id>` at the top of the automation"
+            ));
+        };
+        let Some(fields) = self.fields else {
+            return Err(format!(
+                "`{name}`: the fields of source `{source}` are not known (it is not trusted and running now)"
+            ));
+        };
+        fields
+            .fact_type(name)
+            .map(|t| (t, FactScope::Item))
+            .ok_or_else(|| format!("`{name}` is not a field source `{source}` declares"))
+    }
+}
+
+/// Every problem with `a`, told `fields`: what `a`'s source (`source:`)
+/// declares, `None` when it is not known.
+pub fn validate_with(a: &Automation, fields: Option<&Declared>) -> Vec<Problem> {
     let mut out = Out(Vec::new());
+    let known = Known {
+        source: a.source.as_deref(),
+        fields,
+    };
 
     if a.entry.is_empty() {
         out.push(
@@ -210,7 +267,7 @@ pub fn validate(a: &Automation) -> Vec<Problem> {
                 format!("starts at `{}`, which is not a step", e.at),
             );
         }
-        let typed = check_conditions(&e.when, FactScope::Item, &at, &mut out);
+        let typed = check_conditions(&known, &e.when, FactScope::Item, &at, &mut out);
         if typed && !satisfiable(&e.when) {
             out.push(
                 Code::NeverMatches,
@@ -305,7 +362,7 @@ pub fn validate(a: &Automation) -> Vec<Problem> {
                 }
             }
             let conds = row.guard.conditions();
-            let typed = check_conditions(conds, FactScope::Run, &at, &mut out);
+            let typed = check_conditions(&known, conds, FactScope::Run, &at, &mut out);
             if typed && !satisfiable(conds) {
                 out.push(
                     Code::NeverMatches,
@@ -356,7 +413,7 @@ pub fn validate(a: &Automation) -> Vec<Problem> {
                 );
             }
             let conds = row.guard.conditions();
-            let typed = check_conditions(conds, FactScope::Outcome, &at, &mut out);
+            let typed = check_conditions(&known, conds, FactScope::Outcome, &at, &mut out);
             if typed && !satisfiable(conds) {
                 out.push(
                     Code::NeverMatches,
@@ -614,20 +671,25 @@ fn publishing(a: &Automation, out: &mut Out) {
 
 /// Check every comparison's fact, scope and types; whether all were fine
 /// (so the row's satisfiability can be judged).
-fn check_conditions(conds: &[Condition], scope: FactScope, at: &Location, out: &mut Out) -> bool {
+fn check_conditions(
+    known: &Known<'_>,
+    conds: &[Condition],
+    scope: FactScope,
+    at: &Location,
+    out: &mut Out,
+) -> bool {
     let mut ok = true;
     for c in conds {
         let Condition::Compare(cmp) = c;
-        let Some(def) = facts::fact(&cmp.field) else {
-            out.push(
-                Code::UnknownFact,
-                at.clone(),
-                format!("`{}` is not a known fact", cmp.field),
-            );
-            ok = false;
-            continue;
+        let (ty, fact_scope) = match known.fact(&cmp.field) {
+            Ok(found) => found,
+            Err(why) => {
+                out.push(Code::UnknownFact, at.clone(), why);
+                ok = false;
+                continue;
+            }
         };
-        if def.scope > scope {
+        if fact_scope > scope {
             let here = match scope {
                 FactScope::Item => "when an item arrives",
                 FactScope::Run => "before the step runs",
@@ -640,7 +702,7 @@ fn check_conditions(conds: &[Condition], scope: FactScope, at: &Location, out: &
             );
             ok = false;
         }
-        if let Err(why) = type_check(def.ty, cmp) {
+        if let Err(why) = type_check(ty, cmp) {
             out.push(
                 Code::WrongType,
                 at.clone(),

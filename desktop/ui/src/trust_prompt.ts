@@ -841,6 +841,17 @@ function plainWhy(why: string | undefined): string {
   return "the app cannot hold it to its files with Node";
 }
 
+/** How a declared item field reads (`stage: text`): as the fact
+ *  automations name it, and a spend field by what it does. */
+export function fieldText(field: string): string {
+  const at = field.indexOf(": ");
+  if (at < 0) return field;
+  const name = field.slice(0, at);
+  const type = field.slice(at + 2);
+  if (type === "spend") return `${name}: what its work elsewhere cost, counted against your daily automation spend`;
+  return `source.${name} (${type === "list" ? "list of text" : type === "flag" ? "true/false" : type})`;
+}
+
 /** An example key for an issue-key pattern when the pattern is one of the
  *  plain shapes (`[A-Z]+-\d+`), else null. */
 export function exampleKey(pattern: string): string | null {
@@ -874,6 +885,7 @@ export function diffSource(
   list("view", before.views, trust.views, viewName);
   list("link site", before.linkHosts, trust.linkHosts, linkHostText);
   list("folder", before.roots, trust.roots);
+  list("automation field", before.fields ?? [], trust.fields ?? [], fieldText);
   const acts = (xs: { id: string; label: string; mutates: boolean; confirm?: string | null }[] | undefined) =>
     new Map((xs ?? []).map((a) => [a.id, a]));
   const changesThings = (mutates: boolean): ChangeRow[] =>
@@ -1718,6 +1730,9 @@ function sourceModel(source: ipc.SourceDto, trust: ipc.SourceTrustDto, ctx: Rend
   if (trust.notices) {
     out.push(...listEntry("Notices", ["It may raise notices: a toast under its name, kept in the notifications drawer while active."], ctx));
   }
+  if (trust.fields?.length) {
+    out.push(...listEntry("Fields automations may route on", trust.fields.map(fieldText), ctx));
+  }
   const files = trust.files ?? [];
   if (files.length) {
     out.push(heading("Files it runs", "Checked files are part of the trust by their contents."));
@@ -1733,6 +1748,7 @@ function sourceModel(source: ipc.SourceDto, trust: ipc.SourceTrustDto, ctx: Rend
   for (const a of trust.actions ?? []) exact.push(`action ${a.id} (${a.kind}) on ${a.view}${a.mutates ? ", mutates" : ""}${a.confirm ? `, confirm: ${a.confirm}` : ""}`);
   for (const a of trust.itemActions ?? []) exact.push(`itemAction ${a.id} on ${a.view} of ${a.sources.join(", ")}${a.mutates ? ", mutates" : ""}${a.confirm ? `, confirm: ${a.confirm}` : ""}`);
   if (trust.issueKeys) exact.push(`issueKeys: ${trust.issueKeys.pattern} → ${trust.issueKeys.url}`);
+  if (trust.fields?.length) exact.push(`fields: ${trust.fields.join(", ")}`);
   if (trust.hold?.needs.length) exact.push(`needs: ${trust.hold.needs.join(", ")}`);
   exact.push(`hash: ${trust.hash}`);
   const details = entry();
