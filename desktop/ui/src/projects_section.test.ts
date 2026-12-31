@@ -150,4 +150,40 @@ describe("Projects settings section", () => {
     expect(lines.every((l) => !l.hidden)).toBe(true);
     s.dispose();
   });
+
+  it("keeps dependency agent files only as the app says counts, and snaps back on a refusal", async () => {
+    const counts = new Map<number, boolean>([[1, false], [2, true]]);
+    const api = {
+      ...fakeApi([row(1, "web"), row(2, "api")]),
+      dependencyAgentFiles: vi.fn(async (id: number) => counts.get(id) ?? false),
+      setDependencyAgentFiles: vi.fn(async (id: number, keep: boolean) => {
+        if (keep && id === 1) throw new Error("touch required");
+        counts.set(id, keep);
+        return keep;
+      }),
+    };
+    const s = new ProjectsSection(api);
+    await new Promise((r) => setTimeout(r, 0));
+    const box = (i: number) => field(s.element, "keepDependencyAgentFiles", i);
+    expect([box(0).checked, box(1).checked]).toEqual([false, true]);
+    // Refused (no key): it shows off again.
+    box(0).checked = true;
+    box(0).dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.setDependencyAgentFiles).toHaveBeenCalledWith(1, true);
+    expect(box(0).checked).toBe(false);
+    // Off needs nothing.
+    box(1).checked = false;
+    box(1).dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(box(1).checked).toBe(false);
+    expect(counts.get(2)).toBe(false);
+    s.dispose();
+  });
+
+  it("shows no keep box without the app's setting", () => {
+    const s = new ProjectsSection(fakeApi([row(1, "web")]));
+    expect(field(s.element, "keepDependencyAgentFiles")).toBeUndefined();
+    s.dispose();
+  });
 });

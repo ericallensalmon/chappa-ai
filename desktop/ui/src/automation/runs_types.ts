@@ -146,6 +146,31 @@ export interface AutomationRunDto {
   /** What the run's publishing steps drafted, oldest first. Absent from
    *  older engines. */
   drafts?: DraftDto[];
+  /** Agent instruction files found in the dependency folders of the run's
+   *  folder, oldest first. Absent from older engines. */
+  quarantined?: QuarantinedDto[];
+}
+
+/** One instruction file a dependency brought into the run's folder: moved
+ *  out of it (or left there, when the project keeps them). */
+export interface QuarantinedDto {
+  atUtc: string;
+  /** The step whose visit swept it; null for a sweep of no step. */
+  step: string | null;
+  /** When it was swept: `after-script`, `before-agent`, `after-agent`,
+   *  `watch`. */
+  when: string;
+  /** Relative to the run's folder. */
+  path: string;
+  /** The package it came with, by its folder. */
+  package: string;
+  size: number;
+  sha256: string;
+  /** Where the link pointed, when it was a link. */
+  link: string | null;
+  /** Where the file is now; null when it was kept or a link was removed. */
+  movedTo: string | null;
+  kept: boolean;
 }
 
 /** One draft a publishing step left: a push, a pull request, a review or a

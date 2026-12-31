@@ -4258,6 +4258,23 @@ export function setAgentFilesExemptions(exemptions: AgentFilesExemptionsDto): Pr
   return gatedCall("set_agent_files_exemptions", { exemptions });
 }
 
+/** Whether a project keeps the agent instruction files its dependencies
+ *  ship (as stored, and as counts: a stored "on" needs the key's grant). */
+export interface DependencyInstructionsKeepDto {
+  stored: boolean;
+  effective: boolean;
+}
+
+export function dependencyInstructionsKeep(projectId: number): Promise<DependencyInstructionsKeepDto> {
+  return call("dependency_instructions_keep", { projectId });
+}
+
+/** Turning keeping on asks for the security key (gate permitting); turning
+ *  it off does not. */
+export function setDependencyInstructionsKeep(projectId: number, keep: boolean): Promise<DependencyInstructionsKeepDto> {
+  return gatedCall("set_dependency_instructions_keep", { projectId, keep });
+}
+
 /** How long the agent files check may look for instruction files.
  *  `budgetSecs` null: the built-in limit. */
 export interface AgentFilesWalkSettingsDto {

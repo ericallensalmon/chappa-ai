@@ -550,6 +550,10 @@ pub struct Launch<'a> {
     pub instructions: Option<&'a str>,
     /// Whether its arguments name the MCP config, put in the same folder.
     pub mcp_config: bool,
+    /// Who started it, as its row's journal names them
+    /// (`automation:<run id>` for an automation run's agent): where the
+    /// instruction files swept from its worktree are listed.
+    pub journal_actor: Option<&'a str>,
 }
 
 /// The helpers this app mounts, wherever it runs from.
@@ -950,6 +954,29 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
         .map_err(|e| fail(format!("{REFUSAL_LEAD} the MCP config: {e}")))?;
     }
 
+    // Instruction files that installs put in the worktree's dependency
+    // folders: none there when the agent starts (a worktree that cannot be
+    // swept clean is refused), and swept while it runs (below).
+    let quarantine = (*access != crate::agent_tools::WorktreeAccess::ReadOnly)
+        .then(crate::dependency_quarantine::installed)
+        .flatten();
+    let owner = crate::dependency_quarantine::Owner::of_launch(
+        l.journal_actor,
+        &l.registry
+            .uuid_of(l.id)
+            .unwrap_or_else(|| format!("row-{}", l.id)),
+    );
+    if let Some(q) = &quarantine {
+        let swept = q.sweep(&owner, l.project_id, &spec.worktree, None, "before-agent");
+        if !swept.is_clean() {
+            return Err(fail(format!(
+                "{REFUSAL_LEAD} the worktree's dependency folders could not be cleared of agent \
+                 instruction files: {}",
+                swept.problems.join("; ")
+            )));
+        }
+    }
+
     let engine: Arc<dyn contain::engine::Engine> = Arc::new(contain::engine::Cli {
         program: ENGINE.into(),
         env: engine_env,
@@ -996,6 +1023,22 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
                 gw.set_models(&crate::model_endpoints::installed(tool));
             }
         });
+    }
+    if let Some(q) = quarantine {
+        if let Err(e) = crate::dependency_quarantine::watch(
+            q,
+            owner,
+            l.project_id,
+            spec.worktree.clone(),
+            feed_stop.clone(),
+            crate::dependency_quarantine::WATCH_EVERY,
+        ) {
+            feed_stop.store(true, Ordering::SeqCst);
+            contain::engine::cleanup(engine.as_ref(), &the_plan);
+            return Err(fail(format!(
+                "{REFUSAL_LEAD} the watch over the worktree's dependency folders did not start: {e}"
+            )));
+        }
     }
     let command = ENGINE.to_owned();
     let args = the_plan.run_agent.clone();
