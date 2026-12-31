@@ -71,7 +71,7 @@ use automation::facts::{self as fact_list, FactScope, Facts};
 use automation::machine::{
     self, kind_of, label_of, Action, AdmitQuestion, Answer, ApprovalView, Binding, Ctx, Effect,
     EnvAnswer, EnvFacts, EnvQuestion, Event, GateView, Journal, LaunchSpec, Observe, PersonAction,
-    PostedPr, Refusal, RunView, Transition, VisitView, ENGINE_ACTOR,
+    PostedPr, Refusal, RunView, Transition, VisitView, ENGINE_ACTOR, PERSON_ACTOR,
 };
 use automation::model::{Automation, StepKind, Trigger};
 use automation::report::{Outcome, StepReport, Verdict};
