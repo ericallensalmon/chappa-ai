@@ -316,7 +316,7 @@ fn an_update_lists_the_instruction_files_it_changed_per_package() {
     let changes = package_changes(&before, &after);
     assert_eq!(
         changes,
-        vec![
+        [
             PackageChange {
                 package: "node_modules/gone".into(),
                 removed: vec!["node_modules/gone/GEMINI.md".into()],

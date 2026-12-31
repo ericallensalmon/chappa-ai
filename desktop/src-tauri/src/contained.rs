@@ -957,9 +957,11 @@ pub fn launch(l: Launch<'_>) -> Result<(String, Vec<String>), String> {
     // Instruction files that installs put in the worktree's dependency
     // folders: none there when the agent starts (a worktree that cannot be
     // swept clean is refused), and swept while it runs (below).
-    let quarantine = (*access != crate::agent_tools::WorktreeAccess::ReadOnly)
-        .then(crate::dependency_quarantine::installed)
-        .flatten();
+    let quarantine = if *access == crate::agent_tools::WorktreeAccess::ReadOnly {
+        None
+    } else {
+        crate::dependency_quarantine::installed()
+    };
     let owner = crate::dependency_quarantine::Owner::of_launch(
         l.journal_actor,
         &l.registry
