@@ -46,6 +46,7 @@ pub fn apply(j: &mut Journal, effects: &[Effect]) {
                     routed_why: None,
                     agent_tool: None,
                     agent_tool_name: None,
+                    launched_as: None,
                     binding: None,
                     record_id: None,
                     model: None,

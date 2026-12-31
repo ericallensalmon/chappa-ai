@@ -13,13 +13,22 @@
 //! refused rather than run. [`InMemory`] is the engine made of the
 //! decisions here and a journal kept in memory: the suite's own baseline.
 //!
-//! Times are not compared: an engine stamps writes with its own clocks.
-//! Ids are: a new visit or gate takes the next id above the highest one.
+//! Ids are compared: a new visit or gate takes the next id above the
+//! highest one. Times are compared between engines: every engine starts a
+//! scenario's clock at [`START`], so every write a decision stamps carries
+//! the same time on each ([`times_of`], [`same_as`]).
+//!
+//! Every scenario is replayed with restarts too ([`replay_with_restarts`]):
+//! at each step, the engine stops as a crash would after each committed
+//! effect list and after each post-commit action in turn, starts again,
+//! settles, and must then hold the suite's [`invariants`]: no agent runs
+//! that no started visit waits on, and a script step's every attempt
+//! carries one effect key.
 
 mod scenarios;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -38,15 +47,13 @@ pub use scenarios::scenarios;
 /// The id the in-memory engine gives the one run of a scenario.
 pub const RUN_ID: &str = "run-1";
 
+/// The time every engine's clock reads when a scenario starts.
+pub const START: i64 = 1_000_000_000;
+
 /// The handle the `n`th agent launched in a scenario (from 1) reports
 /// under: every engine binds the same handles, so the lines compare.
 pub fn agent_handle(n: u32) -> u32 {
     100 + n
-}
-
-/// The uuid of the row behind handle `pid`.
-pub fn agent_uuid(pid: u32) -> String {
-    format!("row-{pid}")
 }
 
 /// The durable record of the agent behind handle `pid`.
@@ -117,7 +124,8 @@ impl Default for Answers {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Feed {
     /// The loop looks at the run once (it looks only at a queued or
-    /// running run whose own wait is over).
+    /// running run whose own wait is over, and not while the stop switch
+    /// is on).
     Tick,
     /// The script step started last ends so.
     Script(ScriptOutcome),
@@ -132,6 +140,14 @@ pub enum Feed {
     ContinueOpenGate,
     /// The loop's clock moves on.
     Clock(i64),
+    /// The engine goes away and starts again over the same journal: what
+    /// it held only in memory is gone (a script outcome on its way), the
+    /// agents it launched run on, and it recovers each run.
+    Restart,
+    /// The stop switch is turned on or off.
+    StopSwitch(bool),
+    /// The agent launched last stops running on its own.
+    AgentExits,
 }
 
 /// One step of a scenario.
@@ -147,6 +163,9 @@ pub struct Step {
     pub observed: Option<Vec<String>>,
     /// Part of the refusal the event's sender gets, when it is refused.
     pub refused: Option<String>,
+    /// The engine stops as a crash would at this point of the step (see
+    /// [`Engine::crash_at`]).
+    pub crash: Option<usize>,
 }
 
 impl Step {
@@ -157,6 +176,7 @@ impl Step {
             expect,
             observed: None,
             refused: None,
+            crash: None,
         }
     }
 
@@ -174,6 +194,11 @@ impl Step {
         self.refused = Some(part.to_owned());
         self
     }
+
+    pub fn crash(mut self, point: usize) -> Step {
+        self.crash = Some(point);
+        self
+    }
 }
 
 /// One scenario.
@@ -188,6 +213,8 @@ pub struct Scenario {
     /// The item's facts.
     pub facts: Vec<(&'static str, FactValue)>,
     pub answers: Answers,
+    /// How long a failed visit waits before its second attempt.
+    pub backoff_ms: i64,
     pub steps: Vec<Step>,
 }
 
@@ -207,12 +234,13 @@ impl Scenario {
     }
 }
 
-/// One decision an engine made: its lines ([`render`]) and the questions
-/// it asked, in order.
+/// One decision an engine made: its lines ([`render`]), the questions it
+/// asked, in order, and the times it stamped ([`times_of`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Decided {
     pub lines: Vec<String>,
     pub observed: Vec<String>,
+    pub times: Vec<i64>,
 }
 
 /// What an engine did for one step.
@@ -223,6 +251,24 @@ pub struct Fed {
     pub moved: Option<bool>,
     /// The refusal its sender got, if any.
     pub refused: Option<String>,
+    /// The engine stopped as a crash would, at the point it was told to.
+    pub crashed: bool,
+}
+
+/// An agent running in an engine's world.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveAgent {
+    pub process_id: u32,
+    pub uuid: String,
+}
+
+/// What an engine's run and world are now: the journal, the agents that
+/// still run, and every script it started (its visit id and effect key).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    pub journal: Journal,
+    pub agents: Vec<LiveAgent>,
+    pub scripts: Vec<(i64, String)>,
 }
 
 /// An engine taking part in the suite.
@@ -233,6 +279,15 @@ pub trait Engine {
     fn start(&mut self, s: &Scenario) -> Result<(), String>;
     /// Make `feed` happen under `answers`.
     fn feed(&mut self, feed: &Feed, answers: &Answers) -> Result<Fed, String>;
+    /// From the next feed on, stop as a crash would at its `point`th point
+    /// (from 1), counting a point after every effect list committed and
+    /// after every post-commit action done (an agent's launch is done once
+    /// the launcher answered, before its binding is decided). Nothing after
+    /// that point is done, and the feed answers [`Fed::crashed`]. `None`:
+    /// never.
+    fn crash_at(&mut self, point: Option<usize>);
+    /// The run and the world as they are now.
+    fn seen(&self) -> Result<Seen, String>;
 }
 
 /// How a replay ended.
@@ -246,69 +301,110 @@ pub enum Replay {
 /// Replay `s` on `engine`. `Err` says where it went otherwise than the
 /// scenario says.
 pub fn replay(s: &Scenario, engine: &mut dyn Engine) -> Result<Replay, String> {
+    replay_recorded(s, engine).map(|(r, _)| r)
+}
+
+/// Why `engine` does not run `s`, if it does not.
+fn level_refusal(s: &Scenario, engine: &dyn Engine) -> Result<Option<String>, String> {
     let a = s.automation()?;
     let needed = s.needs.max(level::needed(&a));
-    if let Some(why) = level::refusal(needed, engine.level()) {
-        return Ok(Replay::Refused(format!("{}: {why}", s.name)));
+    Ok(level::refusal(needed, engine.level()).map(|why| format!("{}: {why}", s.name)))
+}
+
+/// [`replay`], answering too what the engine did at every step.
+pub fn replay_recorded(
+    s: &Scenario,
+    engine: &mut dyn Engine,
+) -> Result<(Replay, Vec<Fed>), String> {
+    if let Some(why) = level_refusal(s, engine)? {
+        return Ok((Replay::Refused(why), Vec::new()));
     }
     engine.start(s)?;
     let mut answers = s.answers.clone();
+    let mut all = Vec::new();
     for (i, step) in s.steps.iter().enumerate() {
-        if let Some(f) = step.set {
-            f(&mut answers);
-        }
-        let fed = engine
-            .feed(&step.feed, &answers)
-            .map_err(|e| format!("{} step {}: {e}", s.name, i + 1))?;
-        let lines: Vec<Vec<String>> = fed.decided.iter().map(|d| d.lines.clone()).collect();
-        if lines != step.expect {
+        all.push(run_step(s, i, step, engine, &mut answers)?);
+    }
+    Ok((Replay::Passed, all))
+}
+
+/// Feed step `i` of `s` and check what the engine did against it.
+fn run_step(
+    s: &Scenario,
+    i: usize,
+    step: &Step,
+    engine: &mut dyn Engine,
+    answers: &mut Answers,
+) -> Result<Fed, String> {
+    if let Some(f) = step.set {
+        f(answers);
+    }
+    engine.crash_at(step.crash);
+    let fed = engine.feed(&step.feed, answers);
+    engine.crash_at(None);
+    let fed = fed.map_err(|e| format!("{} step {}: {e}", s.name, i + 1))?;
+    check(s, i, step, &fed)?;
+    Ok(fed)
+}
+
+fn check(s: &Scenario, i: usize, step: &Step, fed: &Fed) -> Result<(), String> {
+    let lines: Vec<Vec<String>> = fed.decided.iter().map(|d| d.lines.clone()).collect();
+    if lines != step.expect {
+        return Err(format!(
+            "{} step {} ({:?}): expected\n{}\ngot\n{}",
+            s.name,
+            i + 1,
+            step.feed,
+            show(&step.expect),
+            show(&lines)
+        ));
+    }
+    if let Some(want) = &step.observed {
+        let got: Vec<String> = fed
+            .decided
+            .iter()
+            .flat_map(|d| d.observed.clone())
+            .collect();
+        if &got != want {
             return Err(format!(
-                "{} step {} ({:?}): expected\n{}\ngot\n{}",
+                "{} step {}: asked {got:?}, expected {want:?}",
                 s.name,
-                i + 1,
-                step.feed,
-                show(&step.expect),
-                show(&lines)
+                i + 1
             ));
         }
-        if let Some(want) = &step.observed {
-            let got: Vec<String> = fed
-                .decided
-                .iter()
-                .flat_map(|d| d.observed.clone())
-                .collect();
-            if &got != want {
-                return Err(format!(
-                    "{} step {}: asked {got:?}, expected {want:?}",
-                    s.name,
-                    i + 1
-                ));
-            }
-        }
-        match (&step.refused, &fed.refused) {
-            (None, None) => {}
-            (Some(want), Some(got)) if got.contains(want.as_str()) => {}
-            (want, got) => {
-                return Err(format!(
-                    "{} step {}: refused {got:?}, expected {want:?}",
-                    s.name,
-                    i + 1
-                ))
-            }
-        }
-        if let Some(moved) = fed.moved {
-            let wrote = step.expect.iter().flatten().any(|l| is_write(l));
-            if moved != wrote {
-                return Err(format!(
-                    "{} step {}: the engine says moved = {moved}, and it wrote {}",
-                    s.name,
-                    i + 1,
-                    if wrote { "something" } else { "nothing" }
-                ));
-            }
+    }
+    match (&step.refused, &fed.refused) {
+        (None, None) => {}
+        (Some(want), Some(got)) if got.contains(want.as_str()) => {}
+        (want, got) => {
+            return Err(format!(
+                "{} step {}: refused {got:?}, expected {want:?}",
+                s.name,
+                i + 1
+            ))
         }
     }
-    Ok(Replay::Passed)
+    if fed.crashed != step.crash.is_some() {
+        return Err(format!(
+            "{} step {}: crashed = {}, expected a crash at {:?}",
+            s.name,
+            i + 1,
+            fed.crashed,
+            step.crash
+        ));
+    }
+    if let Some(moved) = fed.moved {
+        let wrote = step.expect.iter().flatten().any(|l| is_write(l));
+        if moved != wrote {
+            return Err(format!(
+                "{} step {}: the engine says moved = {moved}, and it wrote {}",
+                s.name,
+                i + 1,
+                if wrote { "something" } else { "nothing" }
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn show(lists: &[Vec<String>]) -> String {
@@ -319,9 +415,267 @@ fn show(lists: &[Vec<String>]) -> String {
         .join("\n")
 }
 
-/// Whether a rendered line is a journal write (not an action or a watch).
+/// Whether a rendered line is a journal write (not an action).
 pub fn is_write(line: &str) -> bool {
-    !line.starts_with("then ") && !line.starts_with("watch ")
+    !line.starts_with("then ")
+}
+
+/// Whether two replays of one scenario made the same decisions, with the
+/// same lines and the same times. `Err` says where they differ.
+pub fn same_as(name: &str, a: &[Fed], b: &[Fed]) -> Result<(), String> {
+    if a.len() != b.len() {
+        return Err(format!("{name}: {} steps against {}", a.len(), b.len()));
+    }
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        if x.crashed != y.crashed || x.decided.len() != y.decided.len() {
+            return Err(format!("{name} step {}: {x:?}\nagainst\n{y:?}", i + 1));
+        }
+        for (d, e) in x.decided.iter().zip(&y.decided) {
+            if d.lines != e.lines || d.times != e.times {
+                return Err(format!(
+                    "{name} step {}: {:?} at {:?}\nagainst\n{:?} at {:?}",
+                    i + 1,
+                    d.lines,
+                    d.times,
+                    e.lines,
+                    e.times
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- restarts ---------------------------------------------------------------------
+
+/// Scenarios with more steps than this are not replayed with a restart at
+/// every step: they repeat one loop up to a limit (the visit and round
+/// limits), and each turn of it before the end is a point a shorter
+/// scenario restarts at already. Their end is replayed with restarts by
+/// [`replay_limits_with_restarts`].
+pub const RESTART_STEPS: usize = 40;
+
+/// How many of a long scenario's last steps are replayed with a restart at
+/// each of their points. The boundary is where a restart could let a run
+/// slip past its limit: a visit interrupted there is tried again, and the
+/// retry must count toward the limit as any visit does. Nine steps take in
+/// at least the three before the step that reaches the limit, that step,
+/// and the step after it where the run is parked or refused: for the visit
+/// limit the park and the eight steps before it (nearly three turns of
+/// its loop, three steps each); for the round limit the three steps before the last round's
+/// failure, that failure, and the rest of the round up to the refusal.
+pub const LIMIT_WINDOW: usize = 9;
+
+/// Ticks a run gets after a restart to settle.
+const SETTLE: usize = 12;
+
+/// Feeds a run gets after a restart near its limit to reach its end.
+const DRIVE: usize = 40;
+
+/// One restart a replay went through: at which step (from 1) and point,
+/// and what the engine did from that step on (the crashed step, the
+/// restart, then each settling tick).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartCase {
+    pub step: usize,
+    pub point: usize,
+    pub fed: Vec<Fed>,
+}
+
+/// Replay `s` once for every point at which an engine can stop: at each
+/// step in turn, the engine `make` builds replays the steps before it as
+/// the scenario says, stops as a crash would at that point of the step,
+/// starts again, gets a few ticks to settle, and must hold the
+/// [`invariants`]. A step whose own feed is a restart, a clock or a crash
+/// is not restarted in. Answers every case, for comparing engines.
+pub fn replay_with_restarts(
+    s: &Scenario,
+    make: &mut dyn FnMut() -> Box<dyn Engine>,
+) -> Result<Vec<RestartCase>, String> {
+    let mut cases = Vec::new();
+    if s.steps.len() > RESTART_STEPS || level_refusal(s, &*make())?.is_some() {
+        return Ok(cases);
+    }
+    for i in 0..s.steps.len() {
+        for point in 1.. {
+            match restart_case(s, make, i, point, false)? {
+                Some((case, _)) => cases.push(case),
+                None => break,
+            }
+        }
+    }
+    Ok(cases)
+}
+
+/// The end of every scenario too long for [`replay_with_restarts`], with a
+/// restart at each point of its last [`LIMIT_WINDOW`] steps. After the
+/// restart the run is driven to its end (ticks, and a pass for each
+/// script it starts); it must then hold the [`invariants`], have written
+/// no more visits than [`machine::VISIT_LIMIT`] and no more failed rounds
+/// of checks per step than [`machine::MAX_CI_ROUNDS`], and end as the
+/// replay without a restart ends: parked, for the same reason.
+pub fn replay_limits_with_restarts(
+    s: &Scenario,
+    make: &mut dyn FnMut() -> Box<dyn Engine>,
+) -> Result<Vec<RestartCase>, String> {
+    let mut cases = Vec::new();
+    if s.steps.len() <= RESTART_STEPS || level_refusal(s, &*make())?.is_some() {
+        return Ok(cases);
+    }
+    let mut plain = make();
+    replay(s, &mut *plain)?;
+    let want = plain.seen()?.journal.run;
+    if want.state != RunState::Parked {
+        return Err(format!("{}: ends {:?}, not parked", s.name, want.state));
+    }
+    for i in s.steps.len() - LIMIT_WINDOW..s.steps.len() {
+        for point in 1.. {
+            let Some((case, seen)) = restart_case(s, make, i, point, true)? else {
+                break;
+            };
+            let at = format!("{} step {} crash at {point}", s.name, i + 1);
+            let run = &seen.journal.run;
+            if (run.state, &run.reason) != (want.state, &want.reason) {
+                return Err(format!(
+                    "{at}: ends {:?} ({:?}), not {:?} ({:?})",
+                    run.state, run.reason, want.state, want.reason
+                ));
+            }
+            within_limits(&seen.journal).map_err(|e| format!("{at}: {e}"))?;
+            cases.push(case);
+        }
+    }
+    Ok(cases)
+}
+
+/// No more visits than the visit limit, and no more failed rounds of
+/// checks for one step than the round limit.
+fn within_limits(j: &Journal) -> Result<(), String> {
+    if j.visits.len() > machine::VISIT_LIMIT {
+        return Err(format!(
+            "{} visits written, over the limit of {}",
+            j.visits.len(),
+            machine::VISIT_LIMIT
+        ));
+    }
+    let mut rounds: BTreeMap<&str, usize> = BTreeMap::new();
+    for v in j.visits.iter().filter(|v| machine::is_ci_failure(v)) {
+        *rounds.entry(v.step.as_str()).or_default() += 1;
+    }
+    for (step, n) in rounds {
+        if n > machine::MAX_CI_ROUNDS {
+            return Err(format!(
+                "{n} failed rounds of checks at {step}, over the limit of {}",
+                machine::MAX_CI_ROUNDS
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Step `i` of `s` with the engine stopping at its `point`th point and
+/// starting again; `None` when the step went by without reaching it. Then
+/// a few ticks to settle, or, with `drive`, feeds until the run is at
+/// rest. The engine must hold the [`invariants`] afterwards.
+fn restart_case(
+    s: &Scenario,
+    make: &mut dyn FnMut() -> Box<dyn Engine>,
+    i: usize,
+    point: usize,
+    drive: bool,
+) -> Result<Option<(RestartCase, Seen)>, String> {
+    let step = &s.steps[i];
+    if matches!(step.feed, Feed::Restart | Feed::Clock(_)) || step.crash.is_some() {
+        return Ok(None);
+    }
+    let mut engine = make();
+    engine.start(s)?;
+    let mut answers = s.answers.clone();
+    for (k, before) in s.steps[..i].iter().enumerate() {
+        run_step(s, k, before, &mut *engine, &mut answers)?;
+    }
+    if let Some(f) = step.set {
+        f(&mut answers);
+    }
+    let at = |e: String| format!("{} step {} crash at {point}: {e}", s.name, i + 1);
+    engine.crash_at(Some(point));
+    let fed = engine.feed(&step.feed, &answers);
+    engine.crash_at(None);
+    let fed = fed.map_err(at)?;
+    if !fed.crashed {
+        return Ok(None);
+    }
+    let mut seen = vec![fed, engine.feed(&Feed::Restart, &answers).map_err(at)?];
+    let rounds = if drive { DRIVE } else { SETTLE };
+    for _ in 0..rounds {
+        let tick = engine.feed(&Feed::Tick, &answers).map_err(at)?;
+        let moved = tick.moved == Some(true);
+        seen.push(tick);
+        if moved {
+            continue;
+        }
+        if !drive || !waits_on_a_script(&engine.seen().map_err(at)?.journal) {
+            break;
+        }
+        let pass = Feed::Script(ScriptOutcome::Done(crate::report::Outcome::Pass));
+        seen.push(engine.feed(&pass, &answers).map_err(at)?);
+    }
+    let found = engine.seen().map_err(at)?;
+    invariants(&found).map_err(at)?;
+    Ok(Some((
+        RestartCase {
+            step: i + 1,
+            point,
+            fed: seen,
+        },
+        found,
+    )))
+}
+
+/// The run's latest visit is a script step that started and has no outcome.
+fn waits_on_a_script(j: &Journal) -> bool {
+    j.run.state.is_live()
+        && j.visits.last().is_some_and(|v| {
+            v.state == VisitState::Started && v.kind == crate::model::StepKind::Script.as_str()
+        })
+}
+
+/// What must hold whenever an engine is at rest: every agent that runs is
+/// the one a started visit waits on (bound to it, or launched under its
+/// identity and not bound yet), and every attempt of one step's visit runs
+/// its script under one effect key, so what the script did once it can
+/// recognise on a second attempt.
+pub fn invariants(seen: &Seen) -> Result<(), String> {
+    let visits = &seen.journal.visits;
+    for a in &seen.agents {
+        let waited = visits.iter().any(|v| {
+            v.state == VisitState::Started
+                && match &v.binding {
+                    Some(b) => b.process_id == a.process_id && b.uuid == a.uuid,
+                    None => v.launched_as.as_deref() == Some(a.uuid.as_str()),
+                }
+        });
+        if !waited {
+            return Err(format!(
+                "agent {} runs, and no started visit waits on it",
+                a.process_id
+            ));
+        }
+    }
+    let mut keys: BTreeMap<(String, i64), &str> = BTreeMap::new();
+    for (visit_id, key) in &seen.scripts {
+        let Some(v) = visits.iter().find(|v| v.id == *visit_id) else {
+            continue;
+        };
+        let first = *keys.entry((v.step.clone(), v.visit)).or_insert(key);
+        if first != key.as_str() {
+            return Err(format!(
+                "visit {} of {} ran its script as `{first}` and as `{key}`",
+                v.visit, v.step
+            ));
+        }
+    }
+    Ok(())
 }
 
 // ---- rendering ------------------------------------------------------------------
@@ -416,12 +770,38 @@ pub fn action_line(a: &Action) -> String {
     }
 }
 
-/// A transition as lines: its effects, then its actions, then a watch.
+/// A transition as lines: its effects, then its actions.
 pub fn render(t: &Transition) -> Vec<String> {
     let mut out: Vec<String> = t.journal.iter().map(effect_line).collect();
     out.extend(t.after.iter().map(action_line));
-    if let Some(id) = t.watch {
-        out.push(format!("watch visit {id}"));
+    out
+}
+
+/// Every time a transition writes, in order: each effect's stamp, and the
+/// times on the rows it writes.
+pub fn times_of(t: &Transition) -> Vec<i64> {
+    let mut out = Vec::new();
+    for e in &t.journal {
+        match e {
+            Effect::SaveVisit(v) => out.extend(
+                [v.not_before, v.started_at, v.reported_at, v.ended_at]
+                    .into_iter()
+                    .flatten(),
+            ),
+            Effect::InsertVisit { not_before, at, .. } => {
+                out.extend(*not_before);
+                out.push(*at);
+            }
+            Effect::SaveRun { run, at } => {
+                out.extend([run.not_before, run.ended_at].into_iter().flatten());
+                out.push(*at);
+            }
+            Effect::OpenGate { at, .. }
+            | Effect::ResolveGate { at, .. }
+            | Effect::ResolveOpenGates { at, .. }
+            | Effect::Audit { at, .. } => out.push(*at),
+            Effect::DropPendingVisit { .. } => {}
+        }
     }
     out
 }
@@ -441,6 +821,8 @@ pub struct Scripted<'a> {
     pub answers: &'a Answers,
     /// The hash an approval that still stands names.
     pub hash: String,
+    /// The agents that run: uuid to handle.
+    pub agents: BTreeMap<String, u32>,
     pub log: RefCell<Vec<String>>,
 }
 
@@ -449,8 +831,15 @@ impl<'a> Scripted<'a> {
         Scripted {
             answers,
             hash: hash.to_owned(),
+            agents: BTreeMap::new(),
             log: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The same, with these agents running (uuid to handle).
+    pub fn with_agents(mut self, agents: BTreeMap<String, u32>) -> Scripted<'a> {
+        self.agents = agents;
+        self
     }
 
     fn note(&self, what: &str) {
@@ -517,6 +906,16 @@ impl Observe for Scripted<'_> {
         self.answers.usage.clone()
     }
 
+    fn bound_alive(&self, binding: &Binding) -> bool {
+        self.note("alive");
+        self.agents.get(&binding.uuid) == Some(&binding.process_id)
+    }
+
+    fn running_agent(&self, uuid: &str) -> Option<u32> {
+        self.note("running-agent");
+        self.agents.get(uuid).copied()
+    }
+
     fn verdict_refusal(&self, _verdicts: &[Verdict]) -> Option<String> {
         self.note("verdicts");
         self.answers.verdict_refusal.clone()
@@ -567,6 +966,7 @@ pub fn start_journal(s: &Scenario) -> Result<Journal, String> {
             routed_why: None,
             agent_tool: None,
             agent_tool_name: None,
+            launched_as: None,
             binding: None,
             record_id: None,
             model: None,
@@ -582,14 +982,30 @@ pub fn start_journal(s: &Scenario) -> Result<Journal, String> {
     })
 }
 
+/// What a crashed engine's work ends with.
+const CRASHED: &str = "the engine stopped as a crash would";
+
 /// The engine made of [`machine::decide`] and [`journal::apply`].
 #[derive(Debug, Default)]
 pub struct InMemory {
     journal: Option<Journal>,
     now: i64,
+    backoff_ms: i64,
     launched: u32,
+    /// Looks made so far: each gives a launch a new identity.
+    looks: u32,
     /// The visit of the script started last.
     script: Option<i64>,
+    /// Every agent launched: handle to uuid.
+    rows: BTreeMap<u32, String>,
+    /// The handles of the agents that run.
+    live: BTreeSet<u32>,
+    /// Every script started: visit id and effect key.
+    scripts: Vec<(i64, String)>,
+    stopped: bool,
+    crash: Option<usize>,
+    points: usize,
+    crashed: bool,
     /// A level other than the one it runs, to show a refusal.
     pub level: Option<Level>,
 }
@@ -597,7 +1013,7 @@ pub struct InMemory {
 impl InMemory {
     pub fn new() -> InMemory {
         InMemory {
-            now: 1_000_000_000,
+            now: START,
             ..InMemory::default()
         }
     }
@@ -607,45 +1023,77 @@ impl InMemory {
         self.journal.as_ref()
     }
 
+    fn agents(&self) -> BTreeMap<String, u32> {
+        self.live
+            .iter()
+            .filter_map(|pid| self.rows.get(pid).map(|u| (u.clone(), *pid)))
+            .collect()
+    }
+
+    /// One point at which a crash can stop the engine.
+    fn point(&mut self) -> Result<(), String> {
+        self.points += 1;
+        if self.crash == Some(self.points) {
+            self.crashed = true;
+            return Err(CRASHED.into());
+        }
+        Ok(())
+    }
+
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            retry_backoff_ms: self.backoff_ms,
+        }
+    }
+
     fn decide(
         &mut self,
         event: &Event,
         answers: &Answers,
         fed: &mut Fed,
     ) -> Result<Transition, String> {
+        let agents = self.agents();
+        let ctx = self.ctx();
         let j = self.journal.as_mut().ok_or("not started")?;
-        let obs = Scripted::new(answers, &j.run.automation_hash);
-        let ctx = Ctx {
-            retry_backoff_ms: 0,
-        };
+        let obs = Scripted::new(answers, &j.run.automation_hash).with_agents(agents);
         let t = machine::decide(j, event, &obs, &ctx)?;
         journal::apply(j, &t.journal);
         fed.decided.push(Decided {
             lines: render(&t),
             observed: obs.take(),
+            times: times_of(&t),
         });
         if let Answer::Refused(r) = &t.answer {
             fed.refused = Some(refusal_text(r));
+        }
+        if !t.journal.is_empty() {
+            self.point()?;
         }
         Ok(t)
     }
 
     /// Do what a transition asks after its commit: a launch is answered at
     /// once, as the scenario says.
-    fn act(&mut self, t: &Transition, answers: &Answers, fed: &mut Fed) -> Result<(), String> {
-        for a in &t.after {
+    fn act(&mut self, after: &[Action], answers: &Answers, fed: &mut Fed) -> Result<(), String> {
+        for a in after {
             match a {
-                Action::RunScript(s) => self.script = Some(s.visit_id),
+                Action::RunScript(s) => {
+                    self.script = Some(s.visit_id);
+                    self.scripts.push((s.visit_id, s.effect_key.clone()));
+                    self.point()?;
+                }
                 Action::Launch(l) => {
                     let event = match &answers.launch {
                         Ok(()) => {
                             self.launched += 1;
                             let pid = agent_handle(self.launched);
+                            self.rows.insert(pid, l.uuid.clone());
+                            self.live.insert(pid);
                             Event::Launched {
                                 visit_id: l.visit_id,
                                 binding: Binding {
                                     process_id: pid,
-                                    uuid: agent_uuid(pid),
+                                    uuid: l.uuid.clone(),
                                 },
                                 record_id: Some(agent_record(pid)),
                                 tool_name: AGENT_TOOL_NAME.into(),
@@ -658,16 +1106,38 @@ impl InMemory {
                             now: self.now,
                         },
                     };
-                    self.decide(&event, answers, fed)?;
+                    self.point()?;
+                    let t = self.decide(&event, answers, fed)?;
+                    self.act(&t.after, answers, fed)?;
                 }
-                Action::StopAgent { .. } | Action::Notify => {}
+                Action::StopAgent { binding, if_live } => {
+                    let pid = binding.process_id;
+                    let live = self.live.contains(&pid)
+                        && self.rows.get(&pid).map(String::as_str) == Some(binding.uuid.as_str());
+                    if !*if_live || live {
+                        self.live.remove(&pid);
+                    }
+                    self.point()?;
+                }
+                Action::Notify => self.point()?,
             }
         }
         Ok(())
     }
 
-    fn report(&mut self, body: &Value, reused: bool, answers: &Answers) -> Result<Fed, String> {
-        let mut fed = Fed::default();
+    /// Decide `event` and do what comes after.
+    fn event(&mut self, event: &Event, answers: &Answers, fed: &mut Fed) -> Result<(), String> {
+        let t = self.decide(event, answers, fed)?;
+        self.act(&t.after, answers, fed)
+    }
+
+    fn report(
+        &mut self,
+        body: &Value,
+        reused: bool,
+        answers: &Answers,
+        fed: &mut Fed,
+    ) -> Result<(), String> {
         let pid = agent_handle(self.launched);
         let j = self.journal.as_ref().ok_or("not started")?;
         // What the store finds for the handle: its started agent visit.
@@ -683,13 +1153,10 @@ impl InMemory {
             .map(|v| v.id)
         else {
             fed.refused = Some(machine::NO_VISIT_WAITS.into());
-            return Ok(fed);
+            return Ok(());
         };
-        let row_uuid = if reused {
-            format!("{}-reused", agent_uuid(pid))
-        } else {
-            agent_uuid(pid)
-        };
+        let row = self.rows.get(&pid).cloned().unwrap_or_default();
+        let row_uuid = if reused { format!("{row}-reused") } else { row };
         let event = Event::Report {
             visit_id,
             from: pid,
@@ -697,9 +1164,92 @@ impl InMemory {
             body: body.clone(),
             now: self.now,
         };
-        let t = self.decide(&event, answers, &mut fed)?;
-        self.act(&t, answers, &mut fed)?;
-        Ok(fed)
+        self.event(&event, answers, fed)
+    }
+
+    fn feed_into(&mut self, feed: &Feed, answers: &Answers, fed: &mut Fed) -> Result<(), String> {
+        match feed {
+            Feed::Tick => {
+                let j = self.journal.as_ref().ok_or("not started")?;
+                let looked_at = !self.stopped
+                    && matches!(j.run.state, RunState::Queued | RunState::Running)
+                    && j.run.not_before.is_none_or(|t| t <= self.now);
+                fed.moved = Some(false);
+                if looked_at {
+                    self.looks += 1;
+                    let event = Event::Tick {
+                        now: self.now,
+                        launch_as: format!("launch-{}", self.looks),
+                    };
+                    let t = self.decide(&event, answers, fed)?;
+                    fed.moved = Some(t.moved());
+                    self.act(&t.after, answers, fed)?;
+                }
+            }
+            Feed::Script(outcome) => {
+                let visit_id = self.script.ok_or("no script was started")?;
+                let event = Event::ScriptFinished {
+                    visit_id,
+                    outcome: outcome.clone(),
+                    now: self.now,
+                };
+                self.event(&event, answers, fed)?;
+            }
+            Feed::Report(body) => self.report(body, false, answers, fed)?,
+            Feed::ReportFromReusedHandle(body) => self.report(body, true, answers, fed)?,
+            Feed::Person(action) => {
+                let revision = self.journal.as_ref().ok_or("not started")?.run.revision;
+                let event = Event::Person {
+                    action: action.clone(),
+                    revision,
+                    now: self.now,
+                };
+                self.event(&event, answers, fed)?;
+            }
+            Feed::ContinueOpenGate => {
+                let j = self.journal.as_ref().ok_or("not started")?;
+                let gate = j
+                    .gates
+                    .iter()
+                    .find(|g| g.open)
+                    .map(|g| g.id.to_string())
+                    .unwrap_or_default();
+                self.feed_into(&Feed::Person(PersonAction::Continue { gate }), answers, fed)?;
+            }
+            Feed::Clock(ms) => self.now += ms,
+            Feed::AgentExits => {
+                self.live.remove(&agent_handle(self.launched));
+            }
+            Feed::Restart => {
+                // What was held in memory is gone: a script's outcome on its
+                // way is never written.
+                self.script = None;
+                self.event(&Event::Restart { now: self.now }, answers, fed)?;
+            }
+            Feed::StopSwitch(on) => {
+                self.stopped = *on;
+                if *on {
+                    let j = self.journal.as_ref().ok_or("not started")?;
+                    let sweep = machine::stop_switch(std::slice::from_ref(j), self.now);
+                    for (_, t) in &sweep.runs {
+                        let j = self.journal.as_mut().ok_or("not started")?;
+                        journal::apply(j, &t.journal);
+                        fed.decided.push(Decided {
+                            lines: render(t),
+                            observed: Vec::new(),
+                            times: times_of(t),
+                        });
+                    }
+                    if sweep.runs.iter().any(|(_, t)| !t.journal.is_empty()) {
+                        self.point()?;
+                    }
+                    for (_, t) in &sweep.runs {
+                        self.act(&t.after, answers, fed)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -710,62 +1260,39 @@ impl Engine for InMemory {
 
     fn start(&mut self, s: &Scenario) -> Result<(), String> {
         self.journal = Some(start_journal(s)?);
+        self.backoff_ms = s.backoff_ms;
         Ok(())
     }
 
     fn feed(&mut self, feed: &Feed, answers: &Answers) -> Result<Fed, String> {
         let mut fed = Fed::default();
-        match feed {
-            Feed::Tick => {
-                let j = self.journal.as_ref().ok_or("not started")?;
-                let looked_at = matches!(j.run.state, RunState::Queued | RunState::Running)
-                    && j.run.not_before.is_none_or(|t| t <= self.now);
-                if looked_at {
-                    let event = Event::Tick {
-                        now: self.now,
-                        wall: self.now,
-                    };
-                    let t = self.decide(&event, answers, &mut fed)?;
-                    fed.moved = Some(t.moved());
-                    self.act(&t, answers, &mut fed)?;
-                } else {
-                    fed.moved = Some(false);
-                }
+        match self.feed_into(feed, answers, &mut fed) {
+            Ok(()) => Ok(fed),
+            Err(_) if self.crashed => {
+                fed.crashed = true;
+                fed.moved = None;
+                self.crashed = false;
+                self.crash = None;
+                Ok(fed)
             }
-            Feed::Script(outcome) => {
-                let visit_id = self.script.ok_or("no script was started")?;
-                let event = Event::ScriptFinished {
-                    visit_id,
-                    outcome: outcome.clone(),
-                    now: self.now,
-                };
-                let t = self.decide(&event, answers, &mut fed)?;
-                self.act(&t, answers, &mut fed)?;
-            }
-            Feed::Report(body) => return self.report(body, false, answers),
-            Feed::ReportFromReusedHandle(body) => return self.report(body, true, answers),
-            Feed::Person(action) => {
-                let revision = self.journal.as_ref().ok_or("not started")?.run.revision;
-                let event = Event::Person {
-                    action: action.clone(),
-                    revision,
-                    now: self.now,
-                };
-                let t = self.decide(&event, answers, &mut fed)?;
-                self.act(&t, answers, &mut fed)?;
-            }
-            Feed::ContinueOpenGate => {
-                let j = self.journal.as_ref().ok_or("not started")?;
-                let gate = j
-                    .gates
-                    .iter()
-                    .find(|g| g.open)
-                    .map(|g| g.id.to_string())
-                    .unwrap_or_default();
-                return self.feed(&Feed::Person(PersonAction::Continue { gate }), answers);
-            }
-            Feed::Clock(ms) => self.now += ms,
+            Err(e) => Err(e),
         }
-        Ok(fed)
+    }
+
+    fn crash_at(&mut self, point: Option<usize>) {
+        self.crash = point;
+        self.points = 0;
+    }
+
+    fn seen(&self) -> Result<Seen, String> {
+        Ok(Seen {
+            journal: self.journal.clone().ok_or("not started")?,
+            agents: self
+                .agents()
+                .into_iter()
+                .map(|(uuid, process_id)| LiveAgent { process_id, uuid })
+                .collect(),
+            scripts: self.scripts.clone(),
+        })
     }
 }

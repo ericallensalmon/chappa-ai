@@ -2068,6 +2068,11 @@ pub struct SpawnAgentRequest {
     /// fresh one (`records::Records::resume` sets it). Never on the wire.
     #[serde(skip)]
     pub resume: Option<ResumeSpec>,
+    /// Internal: the spawn uuid to give the agent, made by the caller
+    /// before the spawn so it can find the agent again by it (an
+    /// automation run writes it on its visit first). Never on the wire.
+    #[serde(skip)]
+    pub spawn_uuid: Option<String>,
     /// Internal: run this launch in the tool's machine mode even when the
     /// tool uses the terminal transport, so the first prompt is written to
     /// the CLI's standard input and never put on its command line. Only a
@@ -2415,7 +2420,10 @@ pub fn spawn_agent_with(
         }
         None => None,
     };
-    let uuid = new_uuid()?;
+    let uuid = match req.spawn_uuid.take() {
+        Some(uuid) => uuid,
+        None => new_uuid()?,
+    };
     // The guard check and the entry that makes the NEXT check see this
     // spawn happen under one lock: two concurrent spawns can otherwise both
     // read "0 busy" and both pass a `max_busy = 1` limit.

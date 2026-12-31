@@ -17,8 +17,11 @@ use crate::facts::{self, FactError, FactScope, FactValue, Facts};
 use crate::model::{Automation, Gate, Trigger, DONE, NEEDS_YOU, PARK};
 use crate::validate::{has_errors, validate, Problem};
 
-/// Visits after which a dry run stops, whatever the definition's limits.
-pub const VISIT_CAP: usize = 500;
+/// Visits a dry run shows at most, whatever the definition's limits: the
+/// engine's own limit ([`crate::machine::VISIT_LIMIT`]), which parks a run
+/// as its last visit is about to start, so that visit never runs and the
+/// dry run stops where the engine would.
+pub const VISIT_CAP: usize = crate::machine::VISIT_LIMIT - 1;
 
 /// An example item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +120,8 @@ pub enum End {
     NeedsYou(Option<String>),
     /// No entry takes the item: the automation would not start.
     NoEntry,
-    /// [`VISIT_CAP`] visits without an end.
+    /// [`VISIT_CAP`] visits without an end: the engine would park the run
+    /// at its visit limit.
     VisitCap,
 }
 
@@ -200,7 +204,7 @@ pub fn dry_run(a: &Automation, example: &Example) -> Result<DryRun, DryRunError>
     let mut visits = Vec::new();
     let mut step = e.at.clone();
     let end = loop {
-        if visits.len() >= VISIT_CAP {
+        if crate::machine::visit_limit_reached(visits.len() + 1) {
             break End::VisitCap;
         }
         let n = {

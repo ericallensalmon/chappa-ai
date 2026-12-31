@@ -16,10 +16,13 @@
 //! actions in order. A transition "moved" the run exactly when its effect
 //! list is not empty.
 //!
-//! What a run does over time beyond one event (recovery after a restart,
-//! the watch on started visits and their budgets, the stop switch over
-//! every run) is the caller's; it calls [`fail`] and [`stop`] here so the
-//! outcome is the same as when a decision made here fails or stops a run.
+//! Every decision reads exactly one time, the `now` its event carries: a
+//! write is stamped with it and a wait is measured against it, so an
+//! engine whose clock is moved (a test's) decides as one whose clock runs.
+//!
+//! Beyond one run's events, two decisions take more: [`stop_switch`] stops
+//! every live run at once, and [`Event::Restart`] is what an engine feeds
+//! each run it finds after it starts again.
 
 mod decide;
 pub mod journal;
@@ -33,7 +36,7 @@ use crate::facts::{FactValue, Facts};
 use crate::model::{Automation, StepKind};
 use crate::report::{Outcome, Verdict};
 
-pub use decide::{decide, facts_before, fail, stop};
+pub use decide::{decide, facts_before, fail, stop, stop_switch};
 
 /// Attempts one visit gets: a failed or interrupted visit is tried once
 /// more, then the run is parked.
@@ -41,8 +44,16 @@ pub const MAX_ATTEMPTS: i64 = 2;
 
 /// Visits one run may make before it is parked, whatever its loops say:
 /// every loop is bounded by its definition, and this bounds a definition
-/// that bounds them generously.
+/// that bounds them generously. The visit that reaches it is parked as it
+/// is about to start, so it never runs. A dry run stops at the same place
+/// ([`visit_limit_reached`]).
 pub const VISIT_LIMIT: usize = 200;
+
+/// Whether a run whose journal holds `written` visits (the one about to
+/// start among them) is at the visit limit: that visit does not start.
+pub fn visit_limit_reached(written: usize) -> bool {
+    written >= VISIT_LIMIT
+}
 
 /// How many times one step's `ci` gate may send the run to fix failing
 /// checks before it stops, whatever the definition's own visit limits say.
@@ -66,6 +77,13 @@ pub const GATE_REQUEST: &str = "request";
 /// Opened before a run first uses an environment whose use needs the
 /// person.
 pub const GATE_ENV: &str = "environment";
+
+/// Why a visit an engine finds started after it starts again fails: tried
+/// once more.
+pub const INTERRUPTED: &str = "interrupted: the app stopped while this step ran";
+
+/// Why the stop switch stopped a run.
+pub const STOP_SWITCH: &str = "stopped by the stop switch";
 
 /// Why an agent's report is refused when no visit waits on it.
 pub const NO_VISIT_WAITS: &str =
@@ -218,6 +236,10 @@ pub struct VisitView {
     pub routed_why: Option<String>,
     pub agent_tool: Option<u32>,
     pub agent_tool_name: Option<String>,
+    /// The identity its agent is launched under, written with `started`
+    /// before anything is launched: what finds that agent when the launch
+    /// was never bound to the visit (the app went away in between).
+    pub launched_as: Option<String>,
     /// Written once, when the agent is launched; never cleared.
     pub binding: Option<Binding>,
     pub record_id: Option<String>,
@@ -394,6 +416,11 @@ pub trait Observe {
     /// What the agent bound as `binding` reported it used so far, while it
     /// is still that row.
     fn usage(&self, binding: &Binding) -> Option<Usage>;
+    /// Whether the agent bound as `binding` still runs, as that row.
+    fn bound_alive(&self, binding: &Binding) -> bool;
+    /// The handle of a running agent launched under identity `uuid`, if
+    /// one runs.
+    fn running_agent(&self, uuid: &str) -> Option<u32>;
     /// Why a feedback run's verdicts are refused, if they are.
     fn verdict_refusal(&self, verdicts: &[Verdict]) -> Option<String>;
 }
@@ -443,10 +470,14 @@ pub enum PersonAction {
 /// Something that happened to a run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// The loop looks at the run. `now` is the loop's clock; `wall` the
-    /// time failures and routing are stamped with. They are two readings
-    /// today, kept apart so every stamp stays what it was.
-    Tick { now: i64, wall: i64 },
+    /// The loop looks at the run. `launch_as` is a new identity, made by
+    /// the caller for this look: an agent this look starts is launched
+    /// under it, and it is written with the visit before the launch.
+    Tick { now: i64, launch_as: String },
+    /// The engine started again and finds the run as its journal says: a
+    /// started visit was interrupted, and an agent the run launched that
+    /// still runs is stopped.
+    Restart { now: i64 },
     /// What a launch needs could not be made before the visit started
     /// (its review section): the pending visit fails, not tried again.
     NotPrepared {
@@ -594,6 +625,8 @@ pub struct LaunchSpec {
     pub step: String,
     pub tool: u32,
     pub model: Option<String>,
+    /// The identity to launch it under (written on the visit already).
+    pub uuid: String,
     /// What a review section of its prompt holds, when it has one.
     pub review: Option<review::ReviewPart>,
 }
@@ -645,9 +678,6 @@ pub struct Transition {
     /// Done after the commit, in order.
     pub after: Vec<Action>,
     pub answer: Answer,
-    /// The latest visit is started: it is the caller's watch that looks at
-    /// it, not a decision here.
-    pub watch: Option<i64>,
 }
 
 impl Transition {
@@ -655,6 +685,13 @@ impl Transition {
     pub fn moved(&self) -> bool {
         !self.journal.is_empty()
     }
+}
+
+/// What the stop switch does: per run id, what it does to that run. Every
+/// run's writes go in one transaction; then every run's actions, in order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Sweep {
+    pub runs: Vec<(String, Transition)>,
 }
 
 // ---- texts and small rules ----------------------------------------------------------

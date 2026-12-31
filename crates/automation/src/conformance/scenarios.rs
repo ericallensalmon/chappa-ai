@@ -5,7 +5,8 @@ use serde_json::json;
 use crate::facts::FactValue;
 use crate::level::BASE;
 use crate::machine::{
-    Admit, Checks, EnvAnswer, FailingCheck, PersonAction, PostedPr, RunPlace, ScriptOutcome,
+    Admit, Budgets, Checks, EnvAnswer, FailingCheck, PersonAction, PostedPr, RunPlace,
+    ScriptOutcome, Usage,
 };
 use crate::model::Trigger;
 use crate::report::Outcome;
@@ -41,6 +42,7 @@ fn scenario(
         trigger: Trigger::WorkItem,
         facts: vec![("item.repo", FactValue::text("acme/app"))],
         answers,
+        backoff_ms: 0,
         steps,
     }
 }
@@ -1136,6 +1138,332 @@ fn approval_asked_at_visit_start() -> Scenario {
     )
 }
 
+/// A failed visit waits its backoff on the engine's own clock, however far
+/// that clock was moved: the time the retry may start and the time it is
+/// compared with are one reading.
+fn retry_waits_its_backoff() -> Scenario {
+    let mut s = scenario(
+        "retry-waits-its-backoff",
+        ONE_SCRIPT,
+        Answers::default(),
+        vec![
+            tick(&[&[
+                "visit 1 started",
+                "run running",
+                "audit visit-started by automation",
+                "then run script builtin:classify for visit 1",
+            ]]),
+            feed(Feed::Clock(3_600_000), &[]),
+            feed(
+                Feed::Script(ScriptOutcome::Failed("it broke".into())),
+                &[&[
+                    "visit 1 failed: it broke",
+                    "insert prepare visit 1 attempt 2 waits",
+                    "run running: prepare is tried again after: it broke",
+                    "audit visit-failed by automation",
+                ]],
+            ),
+            tick(&[&[]]),
+            feed(Feed::Clock(29_999), &[]),
+            tick(&[&[]]),
+            feed(Feed::Clock(1), &[]),
+            tick(&[&[
+                "visit 2 started",
+                "run running",
+                "audit visit-started by automation",
+                "then run script builtin:classify for visit 2",
+            ]]),
+        ],
+    );
+    s.backoff_ms = 30_000;
+    s
+}
+
+/// An agent that stops running before it reports fails its visit, which is
+/// tried again with a new agent.
+fn agent_ending_without_a_report() -> Scenario {
+    let mut steps = to_the_agent();
+    steps.extend([
+        tick(&[&[]]).observed(&["budgets", "usage", "alive"]),
+        feed(Feed::AgentExits, &[]),
+        tick(&[&[
+            "visit 2 failed tool 8 agent 101: the agent ended without reporting its result",
+            "insert work visit 1 attempt 2 waits",
+            "run running: work is tried again after: the agent ended without reporting its result",
+            "audit visit-failed by automation",
+        ]])
+        .observed(&["budgets", "usage", "alive"]),
+        tick(&[
+            &[
+                "visit 3 started tool 8",
+                "run running",
+                "audit visit-started by automation",
+                "then launch tool 8 for visit 3",
+            ],
+            &[
+                "visit 3 started tool 8 agent 102",
+                "audit agent-launched by automation",
+            ],
+        ]),
+    ]);
+    scenario(
+        "agent-ending-without-a-report-is-tried-again",
+        LINEAR,
+        Answers::default(),
+        steps,
+    )
+}
+
+/// A visit that runs past its time budget fails, and its agent is stopped.
+fn visit_over_its_time_budget() -> Scenario {
+    let mut steps = to_the_agent();
+    steps.extend([
+        feed(Feed::Clock(59_999), &[]),
+        tick(&[&[]]),
+        feed(Feed::Clock(1), &[]),
+        tick(&[&[
+            "visit 2 failed tool 8 agent 101: work ran longer than its time budget of 1 minute",
+            "resolve open gates parked by automation",
+            "run parked: work ran longer than its time budget of 1 minute",
+            "audit run-parked by automation",
+            "then stop agent 101",
+        ]])
+        .observed(&["budgets", "usage", "alive"]),
+    ]);
+    scenario(
+        "visit-over-its-time-budget-is-stopped",
+        LINEAR,
+        Answers {
+            budgets: Budgets {
+                visit_ms: Some(60_000),
+                ..Budgets::default()
+            },
+            ..Answers::default()
+        },
+        steps,
+    )
+}
+
+fn costing(micros: i64) -> Option<Usage> {
+    Some(Usage {
+        cost_micros: Some(micros),
+        ..Usage::default()
+    })
+}
+
+/// What an agent used is written while it runs, once per change; past the
+/// run's spend budget its visit fails and the agent is stopped.
+fn spend_written_then_over_budget() -> Scenario {
+    let mut steps = to_the_agent();
+    steps.extend([
+        tick(&[&["visit 2 started tool 8 agent 101 cost 5000"]])
+            .set(|a| a.usage = costing(5_000))
+            .observed(&["budgets", "usage", "alive"]),
+        tick(&[&[]]),
+        tick(&[&[
+            "visit 2 failed tool 8 agent 101 cost 20000: the run went over its spend budget: its agents cost $0.02 of $0.01",
+            "resolve open gates parked by automation",
+            "run parked: the run went over its spend budget: its agents cost $0.02 of $0.01",
+            "audit run-parked by automation",
+            "then stop agent 101",
+        ]])
+        .set(|a| a.usage = costing(20_000)),
+    ]);
+    scenario(
+        "spend-written-then-over-budget-stops-the-agent",
+        LINEAR,
+        Answers {
+            budgets: Budgets {
+                run_spend_micros: Some(10_000),
+                ..Budgets::default()
+            },
+            ..Answers::default()
+        },
+        steps,
+    )
+}
+
+/// The stop switch stops every live run as one sweep; while it is on
+/// nothing moves; a stopped run is resumed one by one.
+fn stop_switch() -> Scenario {
+    let mut steps = to_the_agent();
+    steps.extend([
+        feed(
+            Feed::StopSwitch(true),
+            &[&[
+                "visit 2 failed tool 8 agent 101: stopped: stopped by the stop switch",
+                "resolve open gates stopped by person",
+                "run stopped: stopped by the stop switch",
+                "audit run-stopped by person",
+                "then stop agent 101 if live",
+            ]],
+        ),
+        tick(&[]),
+        feed(Feed::StopSwitch(false), &[]),
+        feed(
+            Feed::Person(PersonAction::Rerun {
+                step: "work".into(),
+            }),
+            &[&[
+                "resolve open gates rerun by person",
+                "insert work visit 2 attempt 1",
+                "run running",
+                "audit rerun by person",
+            ]],
+        ),
+        tick(&[
+            &[
+                "visit 3 started tool 8",
+                "run running",
+                "audit visit-started by automation",
+                "then launch tool 8 for visit 3",
+            ],
+            &[
+                "visit 3 started tool 8 agent 102",
+                "audit agent-launched by automation",
+            ],
+        ]),
+    ]);
+    scenario(
+        "stop-switch-stops-the-run",
+        LINEAR,
+        Answers::default(),
+        steps,
+    )
+}
+
+/// A script's outcome lost when the engine went away: its visit was
+/// interrupted and is tried again, under the same effect key.
+fn lost_script_outcome() -> Scenario {
+    scenario(
+        "a-lost-script-outcome-is-tried-again",
+        LINEAR,
+        Answers::default(),
+        vec![
+            tick(&[&[
+                "visit 1 started",
+                "run running",
+                "audit visit-started by automation",
+                "then run script builtin:classify for visit 1",
+            ]]),
+            feed(
+                Feed::Restart,
+                &[&[
+                    "visit 1 failed: interrupted: the app stopped while this step ran",
+                    "insert prepare visit 1 attempt 2 waits",
+                    "run running: prepare is tried again after: interrupted: the app stopped while this step ran",
+                    "audit visit-failed by automation",
+                ]],
+            )
+            .observed(&[]),
+            tick(&[&[
+                "visit 2 started",
+                "run running",
+                "audit visit-started by automation",
+                "then run script builtin:classify for visit 2",
+            ]]),
+            feed(
+                pass(),
+                &[&[
+                    "visit 2 reported pass",
+                    "run running",
+                    "audit script-finished by automation",
+                ]],
+            ),
+            tick(&[&[
+                "visit 2 routed pass row 1 to work",
+                "insert work visit 1 attempt 1",
+                "run running",
+                "audit routed by automation row 1",
+            ]]),
+        ],
+    )
+}
+
+/// The engine went away after an agent was launched and before it was
+/// bound to its visit. Found again by the identity written with the visit,
+/// it is stopped before the visit is tried again with an agent of its own.
+fn agent_launched_but_not_bound() -> Scenario {
+    let mut steps: Vec<Step> = to_the_agent().into_iter().take(3).collect();
+    steps.extend([
+        tick(&[&[
+            "visit 2 started tool 8",
+            "run running",
+            "audit visit-started by automation",
+            "then launch tool 8 for visit 2",
+        ]])
+        .crash(2),
+        feed(
+            Feed::Restart,
+            &[&[
+                "visit 2 failed tool 8: interrupted: the app stopped while this step ran",
+                "insert work visit 1 attempt 2 waits",
+                "run running: work is tried again after: interrupted: the app stopped while this step ran",
+                "audit visit-failed by automation",
+                "then stop agent 101 if live",
+            ]],
+        )
+        .observed(&["running-agent"]),
+        tick(&[
+            &[
+                "visit 3 started tool 8",
+                "run running",
+                "audit visit-started by automation",
+                "then launch tool 8 for visit 3",
+            ],
+            &[
+                "visit 3 started tool 8 agent 102",
+                "audit agent-launched by automation",
+            ],
+        ]),
+        feed(
+            Feed::Report(json!({ "result": "pass" })),
+            &[&[
+                "visit 3 reported pass tool 8 agent 102",
+                "run running",
+                "audit report-accepted by agent:102",
+            ]],
+        ),
+    ]);
+    scenario(
+        "an-agent-launched-but-not-bound-is-stopped",
+        LINEAR,
+        Answers::default(),
+        steps,
+    )
+}
+
+/// The engine went away after routing ended the run and before the
+/// reporting agent was stopped: starting again stops it.
+fn agent_routed_past() -> Scenario {
+    let mut steps = to_the_agent();
+    steps.extend([
+        feed(
+            Feed::Report(json!({ "result": "pass" })),
+            &[&[
+                "visit 2 reported pass tool 8 agent 101",
+                "run running",
+                "audit report-accepted by agent:101",
+            ]],
+        ),
+        tick(&[&[
+            "visit 2 routed pass row 1 to done tool 8 agent 101",
+            "run done",
+            "audit routed by automation row 1",
+            "then stop agent 101 if live",
+        ]])
+        .crash(1),
+        feed(Feed::Restart, &[&["then stop agent 101 if live"]]).observed(&["alive"]),
+        tick(&[]),
+    ]);
+    scenario(
+        "an-agent-routed-past-is-stopped-after-a-restart",
+        LINEAR,
+        Answers::default(),
+        steps,
+    )
+}
+
 /// Every base-level scenario.
 pub fn scenarios() -> Vec<Scenario> {
     vec![
@@ -1162,5 +1490,13 @@ pub fn scenarios() -> Vec<Scenario> {
         admission_waits(),
         skip_routes_without_an_outcome(),
         approval_asked_at_visit_start(),
+        retry_waits_its_backoff(),
+        agent_ending_without_a_report(),
+        visit_over_its_time_budget(),
+        spend_written_then_over_budget(),
+        stop_switch(),
+        lost_script_outcome(),
+        agent_launched_but_not_bound(),
+        agent_routed_past(),
     ]
 }

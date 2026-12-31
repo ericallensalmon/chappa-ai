@@ -103,18 +103,25 @@ const DAY_MS: i64 = 86_400_000;
 
 // ---- the clock -------------------------------------------------------------------
 
-/// The engine's time: the wall clock, which a test can move forward and
-/// pin to a time zone.
+/// The engine's time: the wall clock, which a test can move forward, hold
+/// still, and pin to a time zone.
 #[derive(Debug, Default)]
 pub struct Clock {
     shift_ms: AtomicI64,
+    /// Where a held clock stands; `None`: it runs with the wall clock.
+    held: Mutex<Option<i64>>,
     /// Minutes east of UTC; `None`: the system's.
     zone: Mutex<Option<i32>>,
 }
 
 impl Clock {
     pub fn now(&self) -> i64 {
-        now_ms().saturating_add(self.shift_ms.load(Ordering::Relaxed))
+        let base = self
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(now_ms);
+        base.saturating_add(self.shift_ms.load(Ordering::Relaxed))
     }
 
     /// Minutes east of UTC at `at`.
@@ -1528,6 +1535,12 @@ impl Engine {
     pub fn pin_clock(&self, shift_ms: i64, utc_offset_min: i32) {
         self.clock.shift_ms.store(shift_ms, Ordering::Relaxed);
         *self.clock.zone.lock().unwrap_or_else(|e| e.into_inner()) = Some(utc_offset_min);
+    }
+
+    /// Hold the engine's clock at `at`: it stands there, moved only by
+    /// [`Engine::pin_clock`], so a test reads the same times on every run.
+    pub fn hold_clock(&self, at: i64) {
+        *self.clock.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
     }
 
     /// The engine's time now.

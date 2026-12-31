@@ -1,7 +1,7 @@
 //! The conformance suite on the in-memory engine: the decisions and a
 //! journal kept in memory.
 
-use automation::conformance::{replay, scenarios, InMemory, Replay};
+use automation::conformance::{replay, replay_with_restarts, scenarios, Engine, InMemory, Replay};
 use automation::level::BASE;
 
 #[test]
@@ -49,4 +49,22 @@ fn no_scenario_writes_a_run_waiting_on_something_outside() {
             }
         }
     }
+}
+
+/// Every scenario again, with the engine stopping as a crash would at each
+/// point in turn (after each committed effect list, after each post-commit
+/// action) and starting again: the invariants hold after every restart.
+#[test]
+fn every_scenario_holds_its_invariants_across_restarts_on_the_in_memory_engine() {
+    let mut failed = Vec::new();
+    let mut cases = 0;
+    for s in scenarios() {
+        let mut make = || Box::new(InMemory::new()) as Box<dyn Engine>;
+        match replay_with_restarts(&s, &mut make) {
+            Ok(c) => cases += c.len(),
+            Err(e) => failed.push(e),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+    assert!(cases >= 100, "{cases} restarts");
 }

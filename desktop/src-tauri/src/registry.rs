@@ -1932,6 +1932,17 @@ impl Registry {
             .and_then(|inner| inner.entries.get(&id).map(|e| e.uuid.clone()))
     }
 
+    /// The entry whose stable uuid is `uuid`, if one is open.
+    pub fn id_of_uuid(&self, uuid: &str) -> Option<TermId> {
+        self.inner.lock().ok().and_then(|inner| {
+            inner
+                .entries
+                .iter()
+                .find(|(_, e)| e.uuid == uuid)
+                .map(|(id, _)| *id)
+        })
+    }
+
     /// The record id entry `id` runs for; `None` for an unknown id or an
     /// ephemeral row. How a spawner's terminal id becomes a child's
     /// `parent_record_id`.
